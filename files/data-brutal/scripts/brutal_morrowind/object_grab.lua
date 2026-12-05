@@ -397,6 +397,12 @@ return {
         end,
     },
     eventHandlers = {
+        BrutalObjectGripLost = function(data)
+            if data and (data.object == heldItem or data.object == requestedItem) then
+                stats.drops = stats.drops + 1
+                restoreStance()
+            end
+        end,
         BrutalObjectHeld = function(data)
             if state ~= 'picking' or not data or data.object ~= requestedItem then
                 if data and data.object then fireRelease(0, false) end

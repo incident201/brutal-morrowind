@@ -1070,6 +1070,17 @@ namespace MWLua
         });
     }
 
+    void LuaManager::objectGripLost(const MWWorld::Ptr& player, const MWWorld::Ptr& item)
+    {
+        if (player.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["object"] = GObject(item);
+            sendLocalEvent(player, "BrutalObjectGripLost", data);
+        });
+    }
+
     void LuaManager::objectThrowResolved(const MWWorld::Ptr& player, std::uint64_t throwId, bool released)
     {
         if (player.isEmpty() || throwId == 0)

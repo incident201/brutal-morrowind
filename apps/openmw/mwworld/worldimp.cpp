@@ -2597,8 +2597,20 @@ namespace MWWorld
             const auto sweep = [&](const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& orientation) {
                 return mPhysics->sweepHeldObject(from, to, orientation);
             };
-            if (animation->fitHeldObjectGrip(mPhysics->getHeldGrip(), mPhysics->getHeldPickupTransform(),
-                    eye, camera->getOrient(), sweep, frameStamp, position, rotation, lifted))
+            const auto clear = [&](const osg::Vec3f& origin, const osg::Quat& orientation) {
+                return mPhysics->heldObjectPoseClear(origin, orientation, eye);
+            };
+            const auto result = animation->fitHeldObjectGrip(mPhysics->getHeldGrip(), mPhysics->getHeldPickupTransform(),
+                eye, camera->getOrient(), sweep, clear, frameStamp, position, rotation, lifted);
+            if (result == MWRender::NpcAnimation::HeldGripResult::Blocked)
+            {
+                clearHeldVisual();
+                resolveHeldThrow(false);
+                mPhysics->releaseHeldObject(player, eye, camera->getOrient() * osg::Vec3f(0, 1, 0), 0.f, false);
+                MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
+                return;
+            }
+            if (result == MWRender::NpcAnimation::HeldGripResult::Placed)
             {
                 mPhysics->placeHeldObject(position, rotation, mTimeManager->isPaused() ? 0.f : duration);
                 if (corpse)

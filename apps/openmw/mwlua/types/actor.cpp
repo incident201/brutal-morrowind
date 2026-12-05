@@ -1186,6 +1186,19 @@ namespace MWLua
                 return state;
             state["armsMask"] = animation->getObjectRoot()->getNodeMask();
             {
+                const auto& fit = animation->getHeldGripPoseForAudit();
+                sol::table pose(lua->unsafeState(), sol::create);
+                pose["frame"] = fit.frame;
+                pose["time"] = fit.time;
+                pose["picking"] = fit.picking;
+                pose["offset"] = fit.offset;
+                pose["retreat"] = fit.retreat;
+                pose["rightHand"] = fit.rightHand;
+                pose["leftHand"] = fit.leftHand;
+                pose["item"] = fit.item;
+                state["heldGripPose"] = std::move(pose);
+            }
+            {
                 sol::table bones(lua->unsafeState(), sol::create);
                 for (const auto& [name, bone] : { std::pair{ "rightHand", "Bip01 R Hand" },
                          std::pair{ "leftHand", "Bip01 L Hand" }, std::pair{ "weapon", "Weapon Bone" },

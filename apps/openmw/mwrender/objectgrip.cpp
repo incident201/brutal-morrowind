@@ -2,6 +2,8 @@
 
 #include <osg/FrameStamp>
 
+#include <cmath>
+
 #include <components/sceneutil/skeleton.hpp>
 
 #include "../mwphysics/physicssystem.hpp"
@@ -270,13 +272,15 @@ namespace MWRender
         }
     }
 
-    bool NpcAnimation::fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
+    NpcAnimation::HeldGripResult NpcAnimation::fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip,
+        const osg::Matrixf& pickupTransform,
         const osg::Vec3f& eye, const osg::Quat& view,
         const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&)>& sweep,
+        const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
         const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted)
     {
         if (mViewMode != VM_FirstPerson || !mObjectRoot)
-            return false;
+            return HeldGripResult::Waiting;
 
         const bool throwing = isPlaying(grip.dual ? "brutal_throw_dual" : "brutal_throw_solo");
         const std::string grab = grip.dual ? "brutal_grab_dual" : "brutal_grab_solo";
@@ -286,7 +290,7 @@ namespace MWRender
         const float pickupStop = getTextKeyTime(grab + ": pickup stop");
         const bool animatedPickup = pickupStart >= 0.f && pickupContact > pickupStart && pickupStop > pickupContact;
         if (animatedPickup && time < pickupStart && !throwing)
-            return false;
+            return HeldGripResult::Waiting;
         const auto ease = [](float value) {
             const float t = std::clamp(value, 0.f, 1.f);
             return t * t * (3.f - 2.f * t);
@@ -319,7 +323,7 @@ namespace MWRender
         const auto rightHand = getBoneWorldMatrix("Bip01 R Hand");
         const auto leftHand = grip.dual ? getBoneWorldMatrix("Bip01 L Hand") : std::optional<osg::Matrixf>();
         if (!rightHand || (grip.dual && !leftHand))
-            return false;
+            return HeldGripResult::Waiting;
 
         std::array<osg::Matrixf, 2> original{ *rightHand, leftHand.value_or(osg::Matrixf()) }, goals = original;
         const osg::Vec3f up = view * osg::Vec3f(0, 0, 1);
@@ -405,9 +409,10 @@ namespace MWRender
             soloPose(goals[0]);
         }
 
+        osg::Vec3f avoidanceOffset;
         const auto retreat = [&] {
             const auto offset = rotation * grip.center;
-            const auto from = eye - offset;
+            const auto from = eye + avoidanceOffset - offset;
             const float fraction = sweep(from, position, rotation);
             const auto delta = from - position;
             return delta * std::min(1.f, 1.f - fraction + (fraction < 1.f ? .65f / std::max(delta.length(), 1.f) : 0.f));
@@ -424,85 +429,308 @@ namespace MWRender
             reachOffset *= reachWeight;
             position += reachOffset;
         }
-        const auto wallCorrection = retreat();
-        const auto correction = reachOffset + wallCorrection;
-        position += wallCorrection;
-        if (grip.dual)
-        {
-            center += correction;
-            for (unsigned i = 0; i < 2; ++i)
+        const unsigned count = grip.dual ? 2 : 1;
+        std::array<GripArm, 2> arms;
+        std::array<osg::Matrixf, 2> hands;
+        GripClearance heldClearance;
+        const auto desiredPosition = position;
+        const auto desiredRotation = rotation;
+        const auto desiredCenter = center;
+        const auto desiredDepth = depth;
+        const auto desiredGoals = goals;
+        const auto cameraClear = [&] {
+            // Keep the eye outside the prop's oriented render envelope. A
+            // world-axis AABB grows as the player turns and can falsely reject
+            // an unchanged grip, forcing a sudden switch to another pose.
+            const auto delta = rotation.inverse() * (eye - position) - grip.center;
+            osg::Vec3f outside;
+            for (unsigned axis = 0; axis < 3; ++axis)
+                outside[axis] = std::max(0.f, std::abs(delta[axis]) - grip.half[axis]);
+            return outside.length2() >= 36.f;
+        };
+        const double elapsed = frameStamp.getSimulationTime() - mHeldGripSimulationTime;
+        const bool history = !picking && mHeldGripSimulationTime >= 0. && elapsed >= 0. && elapsed <= .15
+            && pickupTransform == mHeldGripPickupTransform;
+        osg::Vec3f fittedRetreat;
+        bool solvable = true;
+        const auto fitGoals = [&] {
+            std::array<osg::Matrixf, 2> corrections;
+            hands = goals;
+            GripArmLimits limits;
+            limits.minElbowBend = .16f + holdWeight * .36f;
+            limits.maxElbowBend = 2.55f;
+            limits.elbows[0] = { screenRight * .55f - up, .28f * holdWeight };
+            limits.elbows[1] = { screenRight * -.55f - up, .28f * holdWeight };
+            std::array<osg::Vec3f, 2> contact;
+            for (unsigned i = 0; i < count; ++i)
+                contact[i] = palms[i].center * goals[i];
+            float clamped = 0.f;
+            for (unsigned pass = 0; pass < 2; ++pass)
             {
-                const auto out = lateral * (i == 0 ? 1.f : -1.f);
-                osg::Vec3f point = center + out * grip.span;
-                if (grip.shieldStraps)
+                for (unsigned i = 0; i < count; ++i)
                 {
-                    const auto bar = rotation * osg::Vec3f(0, 1, 0);
-                    goals[i] = turnPalmAroundHandle(original[i], palms[i], bar, depth * .62f - out, ahead);
-                    point = center + rotation * (grip.shieldGrips[i] - shieldCenter)
-                        - direction(palms[i].normal, goals[i]) * (strapRadius[i] + .65f);
+                    const auto wrist = contact[i] - osg::Matrixf::transform3x3(palms[i].center, hands[i]);
+                    corrections[i] = osg::Matrixf::translate(wrist - osg::Vec3f(original[i].getTrans()));
                 }
-                else if (grip.shaft)
+                if (!solveGripArms(nodes, osg::Matrixf(), [](osg::MatrixTransform* bone) { return bone->getMatrix(); },
+                        arms, clamped, limits, &corrections, count))
                 {
-                    auto across = up;
-                    if (grip.uprightShaft)
+                    solvable = false;
+                    return false;
+                }
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    auto& arm = arms[i];
+                    const osg::Matrixf forearm = arm.result[1] * arm.result[0] * arm.parent;
+                    const osg::Matrixf authoredHand = arm.source[2] * forearm;
+                    auto desired = goals[i];
+                    desired.setTrans(authoredHand.getTrans());
+                    hands[i] = grip.uprightShaft ? fitPalmToUprightShaft(authoredHand, forearm, palms[i], lateral)
+                                                : limitGripWrist(desired, forearm, authoredHand, palms[i], grip.shieldStraps);
+                    arm.result[2] = hands[i] * osg::Matrixf::inverse(forearm);
+                    arm.result[2].setTrans(arm.source[2].getTrans());
+                }
+            }
+
+            std::array<osg::Vec3f, 2> solved;
+            for (unsigned i = 0; i < count; ++i)
+            {
+                hands[i] = arms[i].result[2] * arms[i].result[1] * arms[i].result[0] * arms[i].parent;
+                solved[i] = palms[i].center * hands[i];
+            }
+
+            heldClearance = {};
+            if (grip.dual)
+            {
+                auto anchors = solved;
+                if (grip.shaft)
+                {
+                    const auto right = direction(palms[0].normal, hands[0]);
+                    const auto left = direction(palms[1].normal, hands[1]);
+                    anchors[0] += right * shaftOffset;
+                    // The supporting palm carries the shaft across the pad below the fingers.
+                    anchors[1] += left * (shaftOffset + .52f);
+                    if ((right + left).length2() > .01f)
+                        depth = right + left;
+                }
+                if (grip.shieldStraps)
+                    for (unsigned i = 0; i < 2; ++i)
+                        anchors[i] += direction(palms[i].normal, hands[i]) * (strapRadius[i] + .65f);
+                osg::Vec3f midpoint = (anchors[0] + anchors[1]) * .5f;
+                auto span = anchors[0] - anchors[1];
+                if (span.normalize() > .001f)
+                {
+                    if (grip.shieldStraps)
                     {
-                        across = lateral ^ ahead;
-                        if (across.normalize() < .001f)
-                            across = up;
+                        auto modelSpan = grip.shieldGrips[0] - grip.shieldGrips[1];
+                        modelSpan.normalize();
+                        osg::Quat align;
+                        align.makeRotate(rotation * modelSpan, span);
+                        rotation *= align;
                     }
-                    const auto support = i == 0 ? ahead * .85f - across * .3f : across * .82f + ahead * .53f;
-                    goals[i] = turnPalmAroundHandle(original[i], palms[i], lateral, support, ahead);
+                    else
+                    {
+                        if ((span ^ depth).length2() < .01f)
+                            depth = std::abs(span * up) < .9f ? up : ahead;
+                        rotation = alignObject(grip, span * shaftSign, depth);
+                    }
+                }
+                else
+                    span = lateral;
+                if (grip.shield && !grip.shieldStraps)
+                {
+                    osg::Vec3f normal;
+                    normal[grip.depthAxis] = 1.f;
+                    depth = rotation * normal;
+                    midpoint += depth * shieldOffset;
+                    heldClearance = { midpoint - depth * grip.shieldDepth, depth, 0.f, true };
+                }
+                position = midpoint - rotation * pivot;
+                if (grip.shaft)
+                    heldClearance = { midpoint, span, grip.thickness + .32f, false };
+            }
+            else
+                soloPose(hands[0]);
+            return picking || (cameraClear() && clear(position, rotation));
+        };
+        // Evaluate candidates without changing the displayed skeleton. The
+        // collision predicate applies to the final, joint-limited hand pose.
+        const auto evaluate = [&](const osg::Vec3f& offset) {
+            avoidanceOffset = screenRight * offset.x() + ahead * offset.y() + up * offset.z();
+            position = desiredPosition + avoidanceOffset;
+            rotation = desiredRotation;
+            center = desiredCenter + avoidanceOffset;
+            depth = desiredDepth;
+            goals = desiredGoals;
+            for (unsigned i = 0; i < count; ++i)
+                goals[i].setTrans(goals[i].getTrans() + avoidanceOffset);
+            auto wallCorrection = retreat();
+            fittedRetreat = wallCorrection;
+            const auto correction = reachOffset + wallCorrection;
+            position += wallCorrection;
+            if (grip.dual)
+            {
+                center += correction;
+                for (unsigned i = 0; i < 2; ++i)
+                {
+                    const auto out = lateral * (i == 0 ? 1.f : -1.f);
+                    osg::Vec3f point = center + out * grip.span;
+                    if (grip.shieldStraps)
+                    {
+                        const auto bar = rotation * osg::Vec3f(0, 1, 0);
+                        goals[i] = turnPalmAroundHandle(original[i], palms[i], bar, depth * .62f - out, ahead);
+                        point = center + rotation * (grip.shieldGrips[i] - shieldCenter)
+                            - direction(palms[i].normal, goals[i]) * (strapRadius[i] + .65f);
+                    }
+                    else if (grip.shaft)
+                    {
+                        auto across = up;
+                        if (grip.uprightShaft)
+                        {
+                            across = lateral ^ ahead;
+                            if (across.normalize() < .001f)
+                                across = up;
+                        }
+                        const auto support = i == 0 ? ahead * .85f - across * .3f : across * .82f + ahead * .53f;
+                        goals[i] = turnPalmAroundHandle(original[i], palms[i], lateral, support, ahead);
+                    }
+                    else
+                    {
+                        osg::Quat align, turn;
+                        auto support = grip.shield ? depth - out * .55f : -out;
+                        support.normalize();
+                        align.makeRotate(direction(palms[i].normal, original[i]), support);
+                        turn.slerp(.85f, osg::Quat(), align);
+                        goals[i] = original[i] * osg::Matrixf::rotate(turn);
+                    }
+                    goals[i].setTrans(point
+                        - osg::Matrixf::transform3x3(palms[i].center, goals[i]));
+                }
+            }
+            else
+                goals[0].setTrans(goals[0].getTrans() + correction);
+
+            return fitGoals();
+        };
+        // Refine a collision boundary instead of displaying the coarse search
+        // samples. Always reevaluate the accepted side so hands and item share
+        // one tested pose; interpolating their final transforms could clip.
+        const auto refine = [&](osg::Vec3f blocked, osg::Vec3f safe) {
+            for (unsigned step = 0; step < 8 && solvable; ++step)
+            {
+                const auto midpoint = (blocked + safe) * .5f;
+                if (evaluate(midpoint))
+                    safe = midpoint;
+                else
+                    blocked = midpoint;
+            }
+            return evaluate(safe);
+        };
+        bool placed = false;
+        osg::Vec3f previous;
+        if (history)
+        {
+            previous = mHeldGripPose.offset;
+            if (evaluate(previous))
+            {
+                // Release the avoidance gradually as room opens up. Its view
+                // space history follows the player while walking and looking.
+                auto goal = previous * float(std::exp(-8. * elapsed));
+                if (goal.length2() < .0001f)
+                    goal = {};
+                placed = evaluate(goal) || refine(goal, previous);
+            }
+        }
+        if (!placed && solvable)
+        {
+            osg::Vec3f blocked = history ? previous : osg::Vec3f();
+            placed = evaluate(blocked);
+            if (!placed && history && evaluate(osg::Vec3f()))
+                placed = refine(previous, osg::Vec3f());
+            for (unsigned attempt = 1; !placed && solvable && attempt <= 32; ++attempt)
+            {
+                osg::Vec3f candidate;
+                if (attempt <= 16)
+                {
+                    candidate = history ? previous : osg::Vec3f();
+                    candidate.z() = std::max(-64.f, candidate.z() - float(attempt * 4));
                 }
                 else
                 {
-                    osg::Quat align, turn;
-                    auto support = grip.shield ? depth - out * .55f : -out;
-                    support.normalize();
-                    align.makeRotate(direction(palms[i].normal, original[i]), support);
-                    turn.slerp(.85f, osg::Quat(), align);
-                    goals[i] = original[i] * osg::Matrixf::rotate(turn);
+                    const unsigned sample = (attempt - 17) % 8;
+                    const float side = attempt < 25 ? 1.f : -1.f;
+                    candidate = { side * (12.f + 8.f * (sample % 4)), 0.f, -12.f - 12.f * (sample / 4) };
                 }
-                goals[i].setTrans(point
-                    - osg::Matrixf::transform3x3(palms[i].center, goals[i]));
+                if (evaluate(candidate))
+                    placed = refine(blocked, candidate);
+                else
+                    blocked = candidate;
             }
         }
-        else
-            goals[0].setTrans(goals[0].getTrans() + correction);
+        if (!solvable)
+            return HeldGripResult::Waiting;
+        if (!placed)
+            return HeldGripResult::Blocked;
 
-        const unsigned count = grip.dual ? 2 : 1;
-        std::array<osg::Matrixf, 2> corrections;
-        std::array<GripArm, 2> arms;
-        std::array<osg::Matrixf, 2> hands = goals;
-        GripArmLimits limits;
-        limits.minElbowBend = .16f + holdWeight * .36f;
-        limits.maxElbowBend = 2.55f;
-        limits.elbows[0] = { screenRight * .55f - up, .28f * holdWeight };
-        limits.elbows[1] = { screenRight * -.55f - up, .28f * holdWeight };
-        std::array<osg::Vec3f, 2> contact;
-        for (unsigned i = 0; i < count; ++i)
-            contact[i] = palms[i].center * goals[i];
-        float clamped = 0.f;
-        for (unsigned pass = 0; pass < 2; ++pass)
+        if (history && !throwing)
         {
+            // Smooth the solved hand goals, not the prop transform. Retraction
+            // and collision-search branches can change even after refining an
+            // offset. Refit the arms and revalidate the prop at every trial.
+            const auto target = hands;
+            const auto targetArms = arms;
+            const auto targetPosition = position;
+            const auto targetRotation = rotation;
+            const auto targetDepth = depth;
+            const auto targetClearance = heldClearance;
+            const auto viewToWorld = osg::Matrixf::rotate(view) * osg::Matrixf::translate(eye);
+            std::array<osg::Matrixf, 2> previousHands;
+            float distance = 0.f;
             for (unsigned i = 0; i < count; ++i)
             {
-                const auto wrist = contact[i] - osg::Matrixf::transform3x3(palms[i].center, hands[i]);
-                corrections[i] = osg::Matrixf::translate(wrist - osg::Vec3f(original[i].getTrans()));
+                previousHands[i] = mHeldGripHands[i] * viewToWorld;
+                distance = std::max(distance,
+                    (osg::Vec3f(target[i].getTrans()) - osg::Vec3f(previousHands[i].getTrans())).length());
             }
-            if (!solveGripArms(nodes, osg::Matrixf(), [](osg::MatrixTransform* bone) { return bone->getMatrix(); },
-                    arms, clamped, limits, &corrections, count))
-                return false;
-            for (unsigned i = 0; i < count; ++i)
+            const auto blend = [&](float weight) {
+                rotation = targetRotation;
+                depth = targetDepth;
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    osg::Quat orientation;
+                    orientation.slerp(weight, previousHands[i].getRotate(), target[i].getRotate());
+                    goals[i] = osg::Matrixf::rotate(orientation);
+                    goals[i].setTrans(previousHands[i].getTrans() * (1.f - weight) + target[i].getTrans() * weight);
+                }
+                return fitGoals();
+            };
+            const float weight = std::min(float(1. - std::exp(-16. * elapsed)),
+                float(90. * elapsed) / std::max(distance, .001f));
+            if (!blend(weight))
             {
-                auto& arm = arms[i];
-                const osg::Matrixf forearm = arm.result[1] * arm.result[0] * arm.parent;
-                const osg::Matrixf authoredHand = arm.source[2] * forearm;
-                auto desired = goals[i];
-                desired.setTrans(authoredHand.getTrans());
-                hands[i] = grip.uprightShaft ? fitPalmToUprightShaft(authoredHand, forearm, palms[i], lateral)
-                                            : limitGripWrist(desired, forearm, authoredHand, palms[i], grip.shieldStraps);
-                arm.result[2] = hands[i] * osg::Matrixf::inverse(forearm);
-                arm.result[2].setTrans(arm.source[2].getTrans());
+                // Walking into an obstacle can require faster correction.
+                // Keep the nearest tested safe blend instead of easing through
+                // a wall. The full target was already found to fit above.
+                float blocked = weight, safe = 1.f;
+                for (unsigned step = 0; step < 8; ++step)
+                {
+                    const float midpoint = (blocked + safe) * .5f;
+                    if (blend(midpoint))
+                        safe = midpoint;
+                    else
+                        blocked = midpoint;
+                }
+                if (!blend(safe))
+                {
+                    // Re-solving an already clamped wrist can differ slightly
+                    // at a contact boundary. Preserve the validated target if
+                    // no intermediate refit survives that numerical change.
+                    arms = targetArms;
+                    hands = target;
+                    position = targetPosition;
+                    rotation = targetRotation;
+                    heldClearance = targetClearance;
+                }
             }
         }
 
@@ -510,67 +738,9 @@ namespace MWRender
             mHeldGripSourcePose.emplace_back(bone, bone->getMatrix());
             bone->setMatrix(pose);
         };
-        std::array<osg::Vec3f, 2> solved;
         for (unsigned i = 0; i < count; ++i)
-        {
             for (unsigned joint = 0; joint < arms[i].bones.size(); ++joint)
                 setPose(arms[i].bones[joint], arms[i].result[joint]);
-            hands[i] = osg::computeLocalToWorld(arms[i].bones[2]->getParentalNodePaths().front());
-            solved[i] = palms[i].center * hands[i];
-        }
-
-        GripClearance heldClearance;
-        if (grip.dual)
-        {
-            auto anchors = solved;
-            if (grip.shaft)
-            {
-                const auto right = direction(palms[0].normal, hands[0]);
-                const auto left = direction(palms[1].normal, hands[1]);
-                anchors[0] += right * shaftOffset;
-                // The supporting palm carries the shaft across the pad below the fingers.
-                anchors[1] += left * (shaftOffset + .52f);
-                if ((right + left).length2() > .01f)
-                    depth = right + left;
-            }
-            if (grip.shieldStraps)
-                for (unsigned i = 0; i < 2; ++i)
-                    anchors[i] += direction(palms[i].normal, hands[i]) * (strapRadius[i] + .65f);
-            osg::Vec3f midpoint = (anchors[0] + anchors[1]) * .5f;
-            auto span = anchors[0] - anchors[1];
-            if (span.normalize() > .001f)
-            {
-                if (grip.shieldStraps)
-                {
-                    auto modelSpan = grip.shieldGrips[0] - grip.shieldGrips[1];
-                    modelSpan.normalize();
-                    osg::Quat align;
-                    align.makeRotate(rotation * modelSpan, span);
-                    rotation *= align;
-                }
-                else
-                {
-                    if ((span ^ depth).length2() < .01f)
-                        depth = std::abs(span * up) < .9f ? up : ahead;
-                    rotation = alignObject(grip, span * shaftSign, depth);
-                }
-            }
-            else
-                span = lateral;
-            if (grip.shield && !grip.shieldStraps)
-            {
-                osg::Vec3f normal;
-                normal[grip.depthAxis] = 1.f;
-                depth = rotation * normal;
-                midpoint += depth * shieldOffset;
-                heldClearance = { midpoint - depth * grip.shieldDepth, depth, 0.f, true };
-            }
-            position = midpoint - rotation * pivot;
-            if (grip.shaft)
-                heldClearance = { midpoint, span, grip.thickness + .32f, false };
-        }
-        else
-            soloPose(hands[0]);
 
         for (unsigned i = 0; i < count; ++i)
         {
@@ -614,6 +784,19 @@ namespace MWRender
         bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
         bounds.setNodeMaskOverride(~0u);
         mObjectRoot->accept(bounds);
-        return true;
+        // Cache the completed fit: a later animation transition may restore the
+        // source bones before a Lua audit runs on the following frame.
+        const auto worldToView = osg::Matrixf::translate(-eye) * osg::Matrixf::rotate(view.inverse());
+        for (unsigned i = 0; i < count; ++i)
+            mHeldGripHands[i] = hands[i] * worldToView;
+        mHeldGripSimulationTime = frameStamp.getSimulationTime();
+        mHeldGripPickupTransform = pickupTransform;
+        const auto inverseView = view.inverse();
+        mHeldGripPose = { frameStamp.getFrameNumber(), time, picking,
+            inverseView * avoidanceOffset, inverseView * fittedRetreat,
+            inverseView * (osg::Vec3f(hands[0].getTrans()) - eye),
+            count > 1 ? inverseView * (osg::Vec3f(hands[1].getTrans()) - eye) : osg::Vec3f(),
+            inverseView * (position - eye) };
+        return HeldGripResult::Placed;
     }
 }

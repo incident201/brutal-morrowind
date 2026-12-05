@@ -95,6 +95,14 @@ namespace MWRender
             std::map<std::string, float> scalars;
         };
 
+        struct HeldGripPose
+        {
+            unsigned frame = 0;
+            float time = 0.f;
+            bool picking = false;
+            osg::Vec3f offset, retreat, rightHand, leftHand, item;
+        };
+
         struct NpcGuardGeometry
         {
             bool enabled = false, active = false, shield = false, fitted = false;
@@ -310,6 +318,10 @@ namespace MWRender
         std::array<WallWeaponState, 2> mWallWeapons;
         unsigned mWallStruckMount = 0;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mHeldGripSourcePose;
+        HeldGripPose mHeldGripPose;
+        std::array<osg::Matrixf, 2> mHeldGripHands;
+        double mHeldGripSimulationTime = -1.;
+        osg::Matrixf mHeldGripPickupTransform;
         std::string mSwordWallGroup, mSwordWallKey;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSwordWallSourcePose;
         bool mSwordWallStruck = false;
@@ -549,9 +561,12 @@ namespace MWRender
         std::optional<NpcGuardRigAudit> getNpcGuardRigForAudit() const;
 
         void configureSwordWallSweep(std::uint64_t swing, std::string_view group, std::string_view key);
-        bool fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
+        enum class HeldGripResult { Waiting, Placed, Blocked };
+        const HeldGripPose& getHeldGripPoseForAudit() const { return mHeldGripPose; }
+        HeldGripResult fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
             const osg::Vec3f& eye, const osg::Quat& view,
             const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&)>& sweep,
+            const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
             const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted);
         osg::ref_ptr<osg::Callback> makeHeldObjectCullCallback() const;
         std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;

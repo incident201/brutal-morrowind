@@ -282,6 +282,7 @@ namespace MWPhysics
         void poseHeldFragment(MWRender::Animation& animation) const;
         void placeHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation, float duration);
         float sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation) const;
+        bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline);
         bool hasHeldObject() const;

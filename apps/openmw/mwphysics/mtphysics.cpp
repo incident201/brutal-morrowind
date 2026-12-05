@@ -18,6 +18,7 @@
 
 #include <BulletCollision/BroadphaseCollision/btDbvtBroadphase.h>
 #include <BulletCollision/CollisionShapes/btBoxShape.h>
+#include <BulletCollision/CollisionShapes/btSphereShape.h>
 #include <BulletCollision/CollisionShapes/btCollisionShape.h>
 #include <LinearMath/btThreads.h>
 
@@ -1512,6 +1513,45 @@ namespace MWPhysics
         for (const auto& part : mHeldState.fragment)
             sweep(part.body, part.relative);
         return hit.m_closestHitFraction;
+    }
+
+    bool PhysicsTaskScheduler::heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation,
+        const osg::Vec3f& eye) const
+    {
+        MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
+        std::lock_guard holdLock(mHoldStateMutex);
+        if (!mHeldState.body)
+            return false;
+        struct Contact final : btCollisionWorld::ContactResultCallback
+        {
+            bool blocked = false;
+            btScalar addSingleResult(btManifoldPoint& point, const btCollisionObjectWrapper*, int, int,
+                const btCollisionObjectWrapper*, int, int) override
+            {
+                blocked = blocked || point.getDistance() < -.1f;
+                return 0;
+            }
+        } contact;
+        contact.m_collisionFilterGroup = CollisionType_Dynamic;
+        contact.m_collisionFilterMask = CollisionType_World | CollisionType_Door | CollisionType_HeightMap
+            | CollisionType_CameraOnly;
+        btSphereShape eyeShape(6.f);
+        btCollisionObject camera;
+        camera.setCollisionShape(&eyeShape);
+        camera.setWorldTransform(btTransform(btQuaternion::getIdentity(), Misc::Convert::toBullet(eye)));
+        const btTransform pose(Misc::Convert::toBullet(rotation), Misc::Convert::toBullet(center));
+        const auto clear = [&](const btRigidBody* body, const btTransform& relative) {
+            btCollisionObject probe;
+            probe.setCollisionShape(const_cast<btCollisionShape*>(body->getCollisionShape()));
+            probe.setWorldTransform(pose * relative);
+            ContactTestWrapper::contactTest(mCollisionWorld, &probe, contact);
+            ContactTestWrapper::contactPairTest(mCollisionWorld, &probe, &camera, contact);
+            return !contact.blocked;
+        };
+        if (mHeldState.fragment.empty())
+            return clear(mHeldState.body, btTransform::getIdentity());
+        return std::all_of(mHeldState.fragment.begin(), mHeldState.fragment.end(),
+            [&](const auto& part) { return clear(part.body, part.relative); });
     }
 
     bool PhysicsTaskScheduler::releaseHeldObject(const btCollisionObject* owner, const osg::Vec3f& linearVelocity,

@@ -2983,9 +2983,15 @@ namespace MWPhysics
             if (found == mRagdolls.end())
                 return false;
             const auto& ragdoll = *found->second;
+            auto bodies = ragdoll.detachedBodies(fragment);
+            const bool arm = fragment == 4u || fragment == 8u;
+            // Grip the forearm, retaining the elbow's relative pose. The upper-arm
+            // capsule can end at a broad clothing/cut surface that is not a handle.
+            if (arm && bodies.size() == 2)
+                std::swap(bodies[0], bodies[1]);
             osg::Vec3f lo, hi;
             const float mass = mTaskScheduler->holdDetachedFragment(
-                ragdoll.detachedBodies(fragment), ragdoll.detachedJoint(fragment), owner, lo, hi, mHeldPickupTransform);
+                bodies, ragdoll.detachedJoint(fragment), owner, lo, hi, mHeldPickupTransform);
             if (mass <= 0.f)
                 return false;
             mHeldObject = ptr;
@@ -3013,13 +3019,14 @@ namespace MWPhysics
             }
             else
             {
-                // The proximal collider's Y axis follows the upper arm or calf.
-                // Hold this segment so a bent elbow cannot place the hand in empty space.
+                // The grip collider's Y axis follows the forearm or calf. A limb
+                // needs a closed cylindrical grip rather than the open prop-support pose.
                 grip.lengthAxis = 1;
                 grip.depthAxis = 2;
-                grip.contact = osg::Vec3f(0.f, -2.f, 0.f);
+                grip.contact = arm ? osg::Vec3f() : osg::Vec3f(0.f, -2.f, 0.f);
                 grip.narrowEnd = true;
-                grip.thickness = (fragment & 3u) ? 5.f : 4.5f;
+                grip.shaft = arm;
+                grip.thickness = arm ? 4.f : 5.f;
             }
             if (info)
                 *info = { grip.half, mass, grip.half.length(), grip.dual };
@@ -3258,6 +3265,16 @@ namespace MWPhysics
             if (const auto* object = getObject(mHeldObject))
                 offset = Misc::Convert::toOsg(object->getDynamicCenterWorldOffset(rotation));
         return mTaskScheduler->sweepHeldPose(from + offset, to + offset, rotation);
+    }
+
+    bool PhysicsSystem::heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation,
+        const osg::Vec3f& eye) const
+    {
+        osg::Vec3f offset;
+        if (!mHeldFragment)
+            if (const auto* object = getObject(mHeldObject))
+                offset = Misc::Convert::toOsg(object->getDynamicCenterWorldOffset(rotation));
+        return mTaskScheduler->heldPoseClear(origin + offset, rotation, eye);
     }
 
     bool PhysicsSystem::releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos,
