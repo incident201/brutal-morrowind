@@ -3020,9 +3020,10 @@ namespace MWRender
                             if (!rig->getVerticesInfluencedBy(name).empty())
                             {
                                 auto found = nodes.find(name);
-                                if (found == nodes.end() || found->second->getParentalNodePaths().empty()) continue;
-                                const bool upper = std::any_of(found->second->getParentalNodePaths().front().begin(),
-                                    found->second->getParentalNodePaths().front().end(),
+                                if (found == nodes.end()) continue;
+                                const auto paths = found->second->getParentalNodePaths();
+                                if (paths.empty()) continue;
+                                const bool upper = std::any_of(paths.front().begin(), paths.front().end(),
                                     [](const osg::Node* n) { return Misc::StringUtils::ciEqual(n->getName(), "Bip01 Spine1"); });
                                 branches |= upper ? 2u : 1u;
                             }
@@ -3050,12 +3051,15 @@ namespace MWRender
                 for (const auto& [rig, path] : rigs.rigs)
                     for (const auto& name : rig->getInfluencingBoneNames())
                         if (!rig->getVerticesInfluencedBy(name).empty())
-                            if (auto found = nodes.find(name); found != nodes.end() && !found->second->getParentalNodePaths().empty())
+                            if (auto found = nodes.find(name); found != nodes.end())
+                            {
+                                const auto paths = found->second->getParentalNodePaths();
+                                if (paths.empty()) continue;
                                 for (const auto& cut : mLimbSevering->cuts)
-                                    if (std::any_of(found->second->getParentalNodePaths().front().begin(),
-                                            found->second->getParentalNodePaths().front().end(),
+                                    if (std::any_of(paths.front().begin(), paths.front().end(),
                                             [&](const osg::Node* n) { return Misc::StringUtils::ciEqual(n->getName(), cut.child); }))
                                         return true;
+                            }
                 return false;
             };
             for (int part = 0; part < ESM::PRT_Count; ++part)
@@ -4382,9 +4386,13 @@ namespace MWRender
         {
             mBisectionFailure = 2;
             std::vector<DecapitationGeometry::Snapshot> snapshots;
-            // A custom full-body mesh installed in an extremity slot must not
-            // remain as an uncut skin bridge. Ordinary modular limbs stay on
-            // their existing bone branch and do not enter the clipping path.
+            // Some body replacers blend a leg mesh into Spine1. Bone weights
+            // spanning the waist do not make a mesh unsupported: include it in
+            // the same split so its cross-waist weights follow the proper half.
+            // Single-branch modular limbs retain their ordinary attachment.
+            std::array<bool, ESM::PRT_Count> splitParts{};
+            for (auto part : { ESM::PRT_Cuirass, ESM::PRT_Groin, ESM::PRT_Skirt })
+                splitParts[part] = true;
             for (int part = 0; part < ESM::PRT_Count; ++part)
                 if (part != ESM::PRT_Cuirass && part != ESM::PRT_Groin && part != ESM::PRT_Skirt
                     && mObjectParts[part])
@@ -4402,11 +4410,11 @@ namespace MWRender
                                 if (side < 0) { mBisectionFailure = 13; return false; }
                                 branches |= 1u << side;
                             }
-                        if (branches == 3) { mBisectionFailure = 13; return false; }
+                        if (branches == 3) splitParts[part] = true;
                     }
                 }
-            for (auto part : { ESM::PRT_Cuirass, ESM::PRT_Groin, ESM::PRT_Skirt })
-                if (mObjectParts[part])
+            for (int part = 0; part < ESM::PRT_Count; ++part)
+                if (splitParts[part] && mObjectParts[part])
                 {
                     DecapitationGeometry::SnapshotVisitor visitor(snapshots, boneWorld, osg::Matrixf::identity(), false);
                     const std::size_t first = snapshots.size();
@@ -4452,8 +4460,8 @@ namespace MWRender
             // Geometry, contours, materials, and both draw buffers are ready.
             // This is the only mutation of the actor's visible source graph.
             if (mBisection) mBisection->restore();
-            for (auto part : { ESM::PRT_Cuirass, ESM::PRT_Groin, ESM::PRT_Skirt })
-                if (mObjectParts[part])
+            for (int part = 0; part < ESM::PRT_Count; ++part)
+                if (splitParts[part] && mObjectParts[part])
                 {
                     auto node = mObjectParts[part]->getNode();
                     prepared->originals.emplace_back(node, node->getNodeMask());
