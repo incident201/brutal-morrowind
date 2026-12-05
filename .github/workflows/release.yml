@@ -1,6 +1,6 @@
 name: Release
 
-# For a version tag: builds both packages and creates a draft GitHub release
+# For a version tag: builds all packages and creates a draft GitHub release
 # for review, with CI/brutal/release-notes.md as its description.
 
 on:
@@ -19,8 +19,11 @@ jobs:
       build-type: Release
       package: true
 
+  macOS:
+    uses: ./.github/workflows/macos.yml
+
   Draft:
-    needs: [Linux, Windows]
+    needs: [Linux, Windows, macOS]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -38,12 +41,17 @@ jobs:
         name: brutalmorrowind-windows-2022-${{ github.sha }}
         path: dist
 
+    - uses: actions/download-artifact@v5
+      with:
+        name: brutalmorrowind-macos-${{ github.sha }}
+        path: dist
+
     - name: Create the draft release
       env:
         GH_TOKEN: ${{ github.token }}
       run: >
         gh release create "${{ github.ref_name }}"
-        dist/*.tar.gz dist/*.exe
+        dist/*.tar.gz dist/*.exe dist/*.dmg
         --title "Brutal Morrowind ${GITHUB_REF_NAME#v}"
         --notes-file CI/brutal/release-notes.md
         --draft

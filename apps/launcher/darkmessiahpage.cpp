@@ -55,6 +55,14 @@ namespace
             }
         }
         roots << QStringLiteral("C:/Program Files (x86)/Steam") << QStringLiteral("C:/Program Files/Steam");
+#elif defined(Q_OS_MACOS)
+        // Dark Messiah is Windows-only, so look in CrossOver bottles too.
+        const QString support = QDir::homePath() + "/Library/Application Support";
+        roots << support + "/Steam";
+        for (const QFileInfo& bottle :
+            QDir(support + "/CrossOver/Bottles").entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+            roots << bottle.filePath() + "/drive_c/Program Files (x86)/Steam"
+                  << bottle.filePath() + "/drive_c/Program Files/Steam";
 #else
         const QString home = QDir::homePath();
         roots << home + "/.steam/steam" << home + "/.steam/root" << home + "/.local/share/Steam"
@@ -74,6 +82,12 @@ namespace
         {
             QString path = it.next().captured(1);
             path.replace(QStringLiteral("\\\\"), QStringLiteral("\\"));
+#ifdef Q_OS_MACOS
+            // A CrossOver bottle lists its libraries by drive letter; dosdevices maps the letters.
+            const qsizetype driveC = root.indexOf(QStringLiteral("/drive_c/"));
+            if (driveC >= 0 && path.size() >= 2 && path[1] == QLatin1Char(':'))
+                path = root.left(driveC) + "/dosdevices/" + path.left(2).toLower() + path.mid(2).replace('\\', '/');
+#endif
             libraries << QDir::fromNativeSeparators(path);
         }
         return libraries;

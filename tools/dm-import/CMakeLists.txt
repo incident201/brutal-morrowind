@@ -45,6 +45,12 @@ elseif (UNIX AND NOT APPLE)
     set(DM_IMPORT_INSTALL_DIR "${DATADIR}/dm-import")
     set(DM_IMPORT_BIN_DIR "${BINDIR}")
     file(RELATIVE_PATH DM_IMPORT_RELATIVE "${BINDIR}" "${DM_IMPORT_INSTALL_DIR}")
+elseif (APPLE)
+    # brutalmorrowind-import is built into the app bundle next to the launcher.
+    # dm-import goes in Contents/Resources: codesign takes folders with a dot in
+    # their name (python3.12, *.dist-info) under Contents/MacOS for bundles and
+    # fails. The bundle is installed whole, so nothing is installed from here.
+    set(DM_IMPORT_RELATIVE "../Resources/dm-import")
 endif ()
 
 openmw_add_executable(brutalmorrowind-import launcher.cpp)
@@ -53,8 +59,12 @@ add_dependencies(brutalmorrowind-import dm-import-dependencies)
 if (BRUTAL_PYTHON_RUNTIME)
     add_dependencies(brutalmorrowind-import dm-import-python)
 endif ()
+set(DM_IMPORT_PLACE_DIR "$<TARGET_FILE_DIR:brutalmorrowind-import>/dm-import")
+if (APPLE)
+    set(DM_IMPORT_PLACE_DIR "$<TARGET_FILE_DIR:brutalmorrowind-import>/${DM_IMPORT_RELATIVE}")
+endif ()
 add_custom_target(dm-import-place ALL
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${DM_IMPORT_BUILD_DIR}" "$<TARGET_FILE_DIR:brutalmorrowind-import>/dm-import"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${DM_IMPORT_BUILD_DIR}" "${DM_IMPORT_PLACE_DIR}"
     DEPENDS brutalmorrowind-import
     COMMENT "Placing the importer next to brutalmorrowind-import")
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the Python runtime that ships with brutalmorrowind-import.
 
-    package_python.py TARGET [--platform linux-x86_64|windows-x86_64] [--cache DIR]
+    package_python.py TARGET [--platform linux-x86_64|windows-x86_64|darwin-aarch64] [--cache DIR]
 
 Downloads the pinned standalone CPython (python.json), checks its SHA-256,
 unpacks it to TARGET, installs requirements.txt from binary wheels only,
@@ -23,8 +23,15 @@ HERE = Path(__file__).resolve().parent
 UNUSED = ('test', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'lib2to3', 'pydoc_data')
 
 
+PLATFORMS = ('linux-x86_64', 'windows-x86_64', 'darwin-aarch64')
+
+
 def default_platform():
-    return 'windows-x86_64' if sys.platform == 'win32' else 'linux-x86_64'
+    if sys.platform == 'win32':
+        return 'windows-x86_64'
+    if sys.platform == 'darwin':
+        return 'darwin-aarch64'
+    return 'linux-x86_64'
 
 
 def fetch(entry, cache):
@@ -43,7 +50,7 @@ def fetch(entry, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('target', type=Path)
-    parser.add_argument('--platform', default=default_platform(), choices=('linux-x86_64', 'windows-x86_64'))
+    parser.add_argument('--platform', default=default_platform(), choices=PLATFORMS)
     parser.add_argument('--cache', type=Path, default=HERE / '.cache')
     args = parser.parse_args()
     entry = json.loads((HERE / 'python.json').read_text())[args.platform]
@@ -63,7 +70,7 @@ def main():
     unpack.rmdir()
     windows = args.platform.startswith('windows')
     python = target / ('python.exe' if windows else 'bin/python3')
-    if windows != (sys.platform == 'win32'):
+    if args.platform.split('-')[0] != default_platform().split('-')[0]:
         sys.exit('Build the Python runtime on the platform it is for')
     subprocess.run([str(python), '-m', 'pip', 'install', '--no-cache-dir', '--disable-pip-version-check',
                     '--only-binary', ':all:', '--no-warn-script-location', '-r', str(HERE / 'requirements.txt')],
@@ -86,6 +93,9 @@ def main():
             if path.is_symlink() or (path.parent.name == 'bin' and path != real):
                 unused.add(path)
         unused.discard(real)
+        if args.platform.startswith('darwin'):
+            # The macOS interpreter links libpython statically.
+            unused |= set((target / 'lib').glob('libpython*')) | {target / 'lib' / 'pkgconfig'}
         for path in sorted(unused):
             shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
         if real.name != 'python3':
