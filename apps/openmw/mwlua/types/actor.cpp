@@ -1810,6 +1810,18 @@ namespace MWLua
                         }
                     }
                     const float healthDamage = std::max(0.f, healthBefore - stats.getHealth().getCurrent());
+                    if (Settings::game().mBrutalEnabled && aliveBefore && !stats.isDead() && allowReaction
+                        && physicalHealthDamage > 0.f && successful && !blocked && charged && !weak
+                        && !powered && !groundFinisher && !specialMelee && !brutalSlide && !brutalSuperKick
+                        && sourceType == MWMechanics::DamageSourceType::Melee && lethalVelocity
+                        && !attackerPtr.isEmpty() && target.getClass().isNpc() && target != MWMechanics::getPlayer())
+                    {
+                        // The same authored impulse as a lethal charged hit: slash side,
+                        // diagonal chop or forward thrust. Only a clear drop in that
+                        // direction can hand a surviving NPC to the kick's physical fall.
+                        MWBase::Environment::get().getWorld()->applyNpcMeleeLedgePush(
+                            target, *lethalVelocity, attackerPtr);
+                    }
                     if (worldBlood && successful && aliveBefore && physicalHealthDamage > 0.f)
                     {
                         if (auto* blood = MWRender::BrutalBlood::get())

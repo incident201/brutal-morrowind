@@ -428,6 +428,7 @@ namespace MWWorld
             bool knockDown = false, bool slideTrip = false) override;
         bool applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker,
             std::uint64_t kickId) override;
+        bool applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker) override;
         std::map<std::string, double> getNpcSuperKickState(const Ptr& ptr) const override;
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const override;
         bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const override;

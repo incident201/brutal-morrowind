@@ -1193,9 +1193,15 @@ namespace MWPhysics
         return applyNpcKickImpl(ptr, kick, attacker, continuing, knockDown, false, slideTrip, {}, nullptr);
     }
 
+    bool PhysicsSystem::applyNpcMeleeLedgePush(
+        const MWWorld::Ptr& ptr, const osg::Vec3f& velocity, const MWWorld::Ptr& attacker)
+    {
+        return applyNpcKickImpl(ptr, velocity, attacker, false, false, false, false, {}, nullptr, true);
+    }
+
     bool PhysicsSystem::applyNpcKickImpl(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
         const MWWorld::Ptr& attacker, bool continuing, bool knockDown, bool superKick, bool slideTrip,
-        std::string_view reactionOverride, const osg::Vec3f* impactPointOverride)
+        std::string_view reactionOverride, const osg::Vec3f* impactPointOverride, bool ledgeOnly)
     {
         auto world=MWBase::Environment::get().getWorld();
         auto* actor=getActor(ptr);
@@ -1238,8 +1244,14 @@ namespace MWPhysics
         {
             const osg::Vec3f shoulders=position+osg::Vec3f(0,0,1.6f*half.z());
             if (castSphere(shoulders,shoulders+direction*(60.f*units),half.x()*.5f,mask).mHit) ledge=false;
-            else trip=castSphere(chest,chest+direction*(60.f*units),half.x()*.8f,mask).mHit
-                || tripObstacleBehind(position,direction,half,units);
+            else
+            {
+                const bool blocked = castSphere(chest,chest+direction*(60.f*units),half.x()*.8f,mask).mHit;
+                if (ledgeOnly)
+                    ledge = !blocked;
+                else
+                    trip = blocked || tripObstacleBehind(position,direction,half,units);
+            }
         }
         const osg::Vec3f side(-direction.y(),direction.x(),0);
         // A knockdown falls on open ground; only a kick needs the void behind the target.
@@ -1249,6 +1261,28 @@ namespace MWPhysics
                 const auto p=position+direction*(60.f*units)+side*(half.x()*lateral);
                 const auto support=castRay(p+osg::Vec3f(0,0,8),p-osg::Vec3f(0,0,40.f*units),mask);
                 if (support.mHit && support.mHitNormal.z()>.5f) { ledge=false; break; }
+            }
+        if (ledge && ledgeOnly)
+            for (float lateral : {-0.7f, 0.f, 0.7f})
+            {
+                // A lower distant endpoint can be a staircase or a ramp. Follow
+                // walkable support down instead of treating its total descent as
+                // one drop. A real ledge loses support within a single probe.
+                float height = position.z();
+                bool followsFloor = true;
+                for (int step = 1; step <= 6; ++step)
+                {
+                    auto p = position + direction * (10.f * step * units) + side * (half.x() * lateral);
+                    p.z() = height;
+                    const auto support = castRay(p + osg::Vec3f(0, 0, 8), p - osg::Vec3f(0, 0, 40.f * units), mask);
+                    if (!support.mHit || support.mHitNormal.z() <= .5f)
+                    {
+                        followsFloor = false;
+                        break;
+                    }
+                    height = support.mHitPos.z();
+                }
+                if (followsFloor) { ledge = false; break; }
             }
         Ragdoll::BoneMatrices bones;
         if (ledge && rig)
@@ -1260,7 +1294,9 @@ namespace MWPhysics
         { auto bone=animation->getBoneWorldMatrix(name); if (!bone) {ledge=false;break;} bones.emplace(name,*bone); }
         if (!ledge)
         {
-            if (superKick) return false; // Missing bones must not turn a rejected power kick into an ordinary push.
+            // A charged melee ledge probe must not introduce the kick's ordinary
+            // ground push, trip tests or continuing kick watch on supported ground.
+            if (superKick || ledgeOnly) return false;
             if (!continuing)
             {
                 if (!immobile) actor->addExternalVelocity(push);

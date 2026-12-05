@@ -1719,6 +1719,14 @@ namespace MWWorld
             return false;
         return mPhysics->applyNpcKick(ptr,kick,attacker,false,knockDown,slideTrip);
     }
+    bool World::applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker)
+    {
+        if (ptr.isEmpty() || !ptr.getClass().isNpc()
+            || !ptr.getClass().getCreatureStats(ptr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+            return false;
+        return mPhysics->applyNpcMeleeLedgePush(ptr, velocity, attacker);
+    }
+
     bool World::applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, std::uint64_t kickId)
     {
         if (!ptr.isEmpty() && ptr.getClass().isActor()

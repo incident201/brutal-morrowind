@@ -337,6 +337,8 @@ namespace MWPhysics
             bool knockDown = false, bool slideTrip = false);
         bool applyNpcSuperKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
             const MWWorld::Ptr& attacker, std::uint64_t kickId);
+        bool applyNpcMeleeLedgePush(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
+            const MWWorld::Ptr& attacker);
         std::map<std::string, double> getNpcSuperKickState(const MWWorld::Ptr& ptr) const;
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const;
         bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const;
@@ -450,7 +452,8 @@ namespace MWPhysics
         void updateWater();
         bool applyNpcKickImpl(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
             bool continuing, bool knockDown, bool superKick, bool slideTrip = false,
-            std::string_view reactionOverride = {}, const osg::Vec3f* impactPointOverride = nullptr);
+            std::string_view reactionOverride = {}, const osg::Vec3f* impactPointOverride = nullptr,
+            bool ledgeOnly = false);
         void refreshSuperKickActors();
         void processSuperKickContacts();
         osg::Vec3f findSafeRecoveryPosition(Actor* actor, const osg::Vec3f& com, float bottomZ,

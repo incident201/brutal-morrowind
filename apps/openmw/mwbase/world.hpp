@@ -328,6 +328,9 @@ namespace MWBase
             = 0;
         virtual bool applyNpcSuperKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
             const MWWorld::Ptr& attacker, std::uint64_t kickId) = 0;
+        // A surviving charged melee hit only falls over a ledge, never over furniture.
+        virtual bool applyNpcMeleeLedgePush(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
+            const MWWorld::Ptr& attacker) = 0;
         virtual std::map<std::string, double> getNpcSuperKickState(const MWWorld::Ptr& ptr) const = 0;
         virtual std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const = 0;
         virtual bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const = 0;
