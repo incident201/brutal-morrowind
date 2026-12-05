@@ -63,6 +63,10 @@ namespace MWWorld
     public:
         bool mPhysicsPostponed : 1;
 
+        // Discard the old snapshot after repairing a placed corpse's position.
+        // Persists until its first safe ragdoll handoff, even if saved beforehand.
+        bool mBrutalCorpsePositionRepaired = false;
+
     private:
         bool mChanged : 1;
 

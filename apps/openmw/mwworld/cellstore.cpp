@@ -2,7 +2,9 @@
 #include "magiceffects.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <set>
 
 #include <components/debug/debuglog.hpp>
 
@@ -216,7 +218,7 @@ namespace
 
     template <typename T>
     void readReferenceCollection(ESM::ESMReader& reader, MWWorld::CellRefList<T>& collection, const ESM::CellRef& cref,
-        const MWWorld::ESMStore& esmStore, MWWorld::CellStore* cellstore)
+        const MWWorld::ESMStore& esmStore, MWWorld::CellStore* cellstore, std::set<ESM::RefNum>& repairedCorpses)
     {
         using StateType = typename RecordToState<T>::StateType;
         StateType state;
@@ -274,7 +276,29 @@ namespace
                 {
                     // overwrite existing reference
                     float oldscale = iter->mRef.getScale();
+                    bool repairCorpse = false;
+                    if constexpr (std::is_same_v<T, ESM::NPC>)
+                    {
+                        // Old masked-root ragdolls could throw pre-placed dead
+                        // NPCs many cells away and high above/below the world.
+                        // Repair only that extreme signature, never ordinary
+                        // corpse movement, living actors or disposed references.
+                        const auto original = iter->mRef.getPosition();
+                        const auto offset = state.mPosition.asVec3() - original.asVec3();
+                        repairCorpse = record->mNpdtType == ESM::NPC::NPC_DEFAULT && record->mNpdt.mHealth == 0
+                            && state.mHasCustomState && state.mCreatureStats.mDead && state.mEnabled
+                            && state.mRef.mCount > 0 && !iter->mData.isDeletedByContentFile()
+                            && std::abs(offset.z()) > 8192.f && offset.length2() > 8192.f * 8192.f;
+                        if (repairCorpse)
+                        {
+                            state.mPosition = original;
+                            repairedCorpses.insert(state.mRef.mRefNum);
+                            Log(Debug::Info) << "Restored misplaced pre-placed corpse " << state.mRef.mRefID
+                                            << " to its content-file position";
+                        }
+                    }
                     iter->load(state);
+                    iter->mData.mBrutalCorpsePositionRepaired |= repairCorpse;
                     const ESM::Position& oldpos = iter->mRef.getPosition();
                     const ESM::Position& newpos = iter->mData.getPosition();
                     const MWWorld::Ptr ptr(&*iter, cellstore);
@@ -1046,6 +1070,7 @@ namespace MWWorld
     void CellStore::readReferences(ESM::ESMReader& reader, GetCellStoreCallback* callback)
     {
         mHasState = true;
+        std::set<ESM::RefNum> repairedCorpses;
 
         while (reader.isNextSub("OBJE"))
         {
@@ -1072,12 +1097,12 @@ namespace MWWorld
             if (type != 0)
             {
                 bool foundCorrespondingStore = false;
-                Misc::tupleForEach(
-                    this->mCellStoreImp->mRefLists, [&reader, this, &cref, &foundCorrespondingStore, type](auto&& x) {
+                Misc::tupleForEach(this->mCellStoreImp->mRefLists,
+                    [&reader, this, &cref, &foundCorrespondingStore, type, &repairedCorpses](auto&& x) {
                         recNameSwitcher(x, static_cast<ESM::RecNameInts>(type),
-                            [&reader, this, &cref, &foundCorrespondingStore](auto& store) {
+                            [&reader, this, &cref, &foundCorrespondingStore, &repairedCorpses](auto& store) {
                                 foundCorrespondingStore = true;
-                                readReferenceCollection(reader, store, cref, mStore, this);
+                                readReferenceCollection(reader, store, cref, mStore, this, repairedCorpses);
                             });
                     });
 
@@ -1097,6 +1122,11 @@ namespace MWWorld
                                     << " (content file no longer exists)";
                 continue;
             }
+
+            // Its restored coordinates belong to this original cell. Replaying
+            // the old moved-cell tag would strand the repaired corpse again.
+            if (repairedCorpses.contains(refnum))
+                continue;
 
             // Search for the reference. It might no longer exist if its content file was changed.
             Ptr movedRef = MWBase::Environment::get().getWorldModel()->getPtr(refnum);

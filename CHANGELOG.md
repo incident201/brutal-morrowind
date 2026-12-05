@@ -1,3 +1,10 @@
+Brutal Morrowind 0.4.4
+----------------------------
+
+    Hotfix: Preserve world-space bone transforms for actors hidden outside processing range and defer initial ragdoll restoration until the completed death pose is ready. Fixes missing pre-placed corpses, including Processus Vitellius (#78, related to #50).
+    Save recovery: Automatically restore severely displaced pre-placed corpses to their original content-file positions without replacing NPCs, inventory or quest state. Preserve the pending recovery through saves made before approaching the corpse; leave disposed and disabled bodies untouched.
+    Updating: Import recipe 45 is unchanged from 0.4.3. No new game or reimport is required when updating from 0.4.3.
+
 Brutal Morrowind 0.4.3
 ----------------------------
 

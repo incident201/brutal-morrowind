@@ -1,5 +1,7 @@
-> [!WARNING]
-> **This is a test pre-release.** It includes major combat, AI, physics, and balance changes that have not been broadly playtested yet and may contain serious bugs or regressions. **Use at your own risk** and back up your saves before updating.
+## 0.4.4 Hotfix — Missing Quest Corpses
+- **Placed corpses:** Fixed ragdoll activation and saved bone transforms for NPCs outside actor processing range, which could send existing corpses far away and make quests such as the missing tax collector impossible to find (#78, related to #50).
+- **Automatic save recovery:** Severely displaced pre-placed corpses are returned to their original locations when loading affected saves. The same NPC reference, inventory and quest state are preserved; disposed or disabled bodies are not recreated. Recovery also survives saving again before approaching the corpse.
+- **Updating from 0.4.3:** Replace the Linux package or run the Windows installer. No new game or Dark Messiah reimport is required (recipe **45**, unchanged).
 
 ## Melee Combat & Weapons
 - **Unarmed & weapon draws:** Added *Dark Messiah* first-person unarmed hands (using the relaxed *Dark Messiah* idle pose without equip/unequip camera bob) and full weapon draw animations, with smoothly damped arm pitch blending.
@@ -69,4 +71,6 @@
 - **NPC retreat after loading:** Wounded NPCs resume their remaining retreat time after save/load instead of losing or restarting the countdown. Older saves still load, but cannot restore a timer that was never saved.
 
 ## Updating
-To update from **0.4.2**, **0.4.1**, **0.4.0**, **0.3.4**, or earlier, replace the Linux package or run the Windows installer. This release uses Dark Messiah import recipe **45** (updated from recipe **42** in 0.4.2 and 0.4.1 for the dedicated dual-dagger finisher, corrected unarmed framing, and sword-finisher grip). Choose **Import and play** in the launcher to rebuild the import from your installed games. Saves and settings carry over.
+To update from **0.4.3**, replace the Linux package or run the Windows installer; the existing Dark Messiah import (recipe **45**) is reused. Affected saves are repaired automatically, and saves and settings carry over.
+
+Updating from **0.4.2**, **0.4.1**, **0.4.0**, **0.3.4**, or earlier requires **Import and play** in the launcher to rebuild recipe **45**.

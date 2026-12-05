@@ -46,6 +46,7 @@
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/riggeometry.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -1922,7 +1923,7 @@ namespace MWPhysics
             if (!root) { mRagdollAnimation.erase(ref); continue; }
             const auto paths = root->getParentalNodePaths();
             if (paths.empty()) { mRagdollAnimation.erase(ref); continue; }
-            const osg::Matrixf rootWorld = osg::computeLocalToWorld(paths.front());
+            const osg::Matrixf rootWorld = SceneUtil::computeLocalToWorldUnmasked(paths.front());
             bool finiteRoot = true;
             for (int i = 0; i < 16; ++i)
                 finiteRoot = finiteRoot && std::isfinite(rootWorld.ptr()[i]);

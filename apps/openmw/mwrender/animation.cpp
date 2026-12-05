@@ -2010,7 +2010,10 @@ namespace MWRender
         const osg::NodePathList paths = found->second->getParentalNodePaths();
         if (paths.empty())
             return std::nullopt;
-        return osg::computeLocalToWorld(paths.front());
+        // Actors outside processing range have a masked scene root. OSG's
+        // transform visitor skips that root, turning world poses into model
+        // coordinates and corrupting ragdoll activation and saved poses.
+        return SceneUtil::computeLocalToWorldUnmasked(paths.front());
     }
 
     std::optional<osg::Matrixf> Animation::sampleBoneInModelSpace(
@@ -2065,7 +2068,7 @@ namespace MWRender
             return;
         osg::NodePath& toParent = paths.front();
         toParent.pop_back();
-        found->second->setMatrix(world * osg::Matrixf::inverse(osg::computeLocalToWorld(toParent)));
+        found->second->setMatrix(world * osg::Matrixf::inverse(SceneUtil::computeLocalToWorldUnmasked(toParent)));
     }
 
     void Animation::stopAllAnimations()

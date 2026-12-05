@@ -190,7 +190,10 @@ return {eventHandlers = {
                 local velocity = deathVelocity()
                 restoreRagdoll = false
                 core.sendGlobalEvent('BrutalRagdollDeath', { actor = self, velocity = velocity })
-            elseif settings.get('ragdollEnabled') and restoreRagdoll then
+            elseif settings.get('ragdollEnabled') and restoreRagdoll
+                and types.Actor.isInActorsProcessingRange(self) then
+                -- Distant placed corpses have not evaluated their death pose.
+                -- Keep the restore pending until ordinary actor updates resume.
                 restoreDelay = math.max(0, restoreDelay - dt)
                 if restoreDelay == 0 then
                     restoreRagdoll = false

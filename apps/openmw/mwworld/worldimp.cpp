@@ -1465,11 +1465,12 @@ namespace MWWorld
             for (const auto& name : boneNames)
                 bones.emplace(name, *animation->getBoneWorldMatrix(name));
         }
-        const bool poseRestored = fromSave && !savedPose.empty()
+        const bool poseRestored = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
             && MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones);
         animation->beginRagdollPose();
         try { mPhysics->createNpcRagdoll(ptr, bones, kick, contact, fromSave, poseRestored); }
         catch (...) { animation->endRagdollPose(); throw; }
+        ptr.getRefData().mBrutalCorpsePositionRepaired = false;
         return true;
     }
 

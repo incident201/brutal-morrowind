@@ -19,7 +19,8 @@ namespace
         Flag_SuppressActivate = 1, // If set, activation will be suppressed and redirected to the OnActivate flag, which
                                    // can then be handled by a script.
         Flag_OnActivate = 2,
-        Flag_ActivationBuffered = 4
+        Flag_ActivationBuffered = 4,
+        Flag_BrutalCorpsePositionRepair = 8
     };
 }
 
@@ -42,6 +43,7 @@ namespace MWWorld
         mDeletedByContentFile = refData.mDeletedByContentFile;
         mFlags = refData.mFlags;
         mPhysicsPostponed = refData.mPhysicsPostponed;
+        mBrutalCorpsePositionRepaired = refData.mBrutalCorpsePositionRepaired;
 
         mAnimationState = refData.mAnimationState;
         mReleasedEquipment = refData.mReleasedEquipment;
@@ -122,6 +124,8 @@ namespace MWWorld
         , mPhysicsPostponed(false)
         , mChanged(true)
     {
+        mBrutalCorpsePositionRepaired = (mFlags & Flag_BrutalCorpsePositionRepair) != 0;
+        mFlags &= ~Flag_BrutalCorpsePositionRepair;
         // "Note that the ActivationFlag_UseEnabled is saved to the reference,
         // which will result in permanently suppressed activation if the reference script is removed.
         // This occurred when removing the animated containers mod, and the fix in MCP is to reset UseEnabled to true on
@@ -152,6 +156,8 @@ namespace MWWorld
         objectState.mEnabled = mEnabled;
         objectState.mPosition = mPosition;
         objectState.mFlags = mFlags;
+        if (mBrutalCorpsePositionRepaired)
+            objectState.mFlags |= Flag_BrutalCorpsePositionRepair;
 
         objectState.mAnimationState = mAnimationState;
         objectState.mReleasedEquipment = mReleasedEquipment;
