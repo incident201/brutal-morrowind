@@ -59,5 +59,14 @@
 ## Changes Since 0.4.1 Pre-Release
 - **Windows adrenaline hotfix:** Grouped constants and combat-tracking state in `adrenaline.lua` into local tables to stay well under stock LuaJIT's 60-upvalue-per-function limit, fixing the regression in `0.4.1` where adrenaline (HUD bar, fullscreen effect, charging, and finishers) failed to load on Windows builds.
 
+## Changes Since 0.4.2 Pre-Release
+- **Ground finishers:** Dual daggers now use Dark Messiah's dedicated ground-finisher animation, including its grip changes and camera motion. Sword finishers keep the left hand on the reversed hilt, and victims react locally to the impact and blade pull-out without being launched away.
+- **Unarmed first-person framing:** Corrected the idle arms' alignment with the body and camera, keeping the relaxed hands in their intended position when looking down.
+- **Kicks against corpses and items:** Corpse kicks apply their impulse only to the struck body part, with joints carrying the response through the ragdoll. Items rotate from the actual surface contact, including hits near a sword's tip; weapon and shield kicks also preserve their mass, respond to weight, match boot-contact timing, and settle cleanly.
+- **Charged attacks at cliffs:** Surviving NPCs struck toward a nearby cliff now fall into ragdoll with the charged blow's directional momentum. This applies to real drops, including bridge ends and ledges; furniture and ordinary stairs do not trigger it.
+- **Blood on severed bodies:** Fixed opaque blood rectangles, missing decals, and seams on severed heads, helmets, limbs, and bisected corpses. Post-mortem melee blood marks now survive save/reload.
+- **Object grabbing in menus:** Opening the inventory or another menu now preserves a held object and ignores grab/throw input until gameplay resumes.
+- **NPC retreat after loading:** Wounded NPCs resume their remaining retreat time after save/load instead of losing or restarting the countdown. Older saves still load, but cannot restore a timer that was never saved.
+
 ## Updating
-To update from **0.4.1**, **0.4.0**, **0.3.4**, or earlier, replace the Linux package or run the Windows installer. This release uses Dark Messiah import recipe **42**—updating from **0.4.1** reuses your existing import with no reimport required. If updating from **0.4.0** (recipe **41**) or **0.3.4** (recipe **38**), choose **Import and play** in the launcher to rebuild the import from your installed games. Saves and settings carry over.
+To update from **0.4.2**, **0.4.1**, **0.4.0**, **0.3.4**, or earlier, replace the Linux package or run the Windows installer. This release uses Dark Messiah import recipe **45** (updated from recipe **42** in 0.4.2 and 0.4.1 for the dedicated dual-dagger finisher, corrected unarmed framing, and sword-finisher grip). Choose **Import and play** in the launcher to rebuild the import from your installed games. Saves and settings carry over.

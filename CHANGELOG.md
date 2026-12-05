@@ -1,3 +1,15 @@
+Brutal Morrowind 0.4.3
+----------------------------
+
+    Ground finishers: Use Dark Messiah's dedicated dual-dagger ground-finisher animation and camera, keep the left hand on the reversed sword hilt, and add local victim recoil on impact and blade pull-out without launching the corpse away.
+    First-person view: Correct unarmed idle arm alignment with the body and camera when looking down.
+    Kicks: Apply corpse impulses only to the struck body part and let joints carry the response. Rotate items from the actual surface contact, including sword-tip hits; preserve equipment mass, scale kicks by weight, match boot-contact timing, and settle resting items cleanly.
+    Charged attacks: Push surviving NPCs into ragdoll when the blow's impulse points over a nearby cliff, including bridge ends and ledges, without triggering on furniture or ordinary stairs.
+    Blood: Fix opaque rectangles, missing decals, and seams on severed heads, helmets, limbs, and bisected corpses; preserve post-mortem melee blood marks across save/load.
+    Object grabbing: Keep held objects when opening menus and ignore grab/throw input until gameplay resumes.
+    NPC retreat: Preserve the remaining retreat countdown across save/load. Old saves remain readable, but cannot restore a timer that was never saved.
+    Updating: Uses Dark Messiah import recipe 45 (updated from recipe 42 in 0.4.2 and 0.4.1). Choose Import and play in the launcher to rebuild the import; saves and settings carry over.
+
 Brutal Morrowind 0.4.2
 ----------------------------
 
