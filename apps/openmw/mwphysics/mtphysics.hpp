@@ -64,7 +64,8 @@ namespace MWPhysics
             unsigned int frameNumber, osg::Stats& stats);
 
         void resetSimulation(const ActorMap& actors);
-        void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass);
+        void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         void addReleasedObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass);
         void setReleasedObjectMotion(const std::shared_ptr<Object>& object, const osg::Vec3f& linear,
             const osg::Vec3f& angular, const std::vector<btRigidBody*>& gripBodies);

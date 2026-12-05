@@ -5,6 +5,17 @@
 -- @usage local world = require('openmw.world')
 
 ---
+-- Brutal engine extension. Promotes a loose item to a dynamic body and queues
+-- one impulse. An optional kick origin selects the nearest collision surface
+-- and adds that contact's r-cross-J, capped at 10 rad/s of added
+-- spin. Without an origin the impulse acts through the centre of mass.
+-- @function [parent=#world] applyObjectImpulse
+-- @param openmw.core#GameObject object Loose inventory item in the active scene.
+-- @param openmw.util#Vector3 impulse Finite mass*game-units/s, impulse/mass <=2000.
+-- @param #number mass Body mass, 0.05..500; use the existing mass for released equipment.
+-- @param openmw.util#Vector3 contactOrigin Optional finite world-space kick origin.
+
+---
 -- Brutal engine extension. Queues an immediate enhanced NPC ragdoll launch.
 -- Sends BrutalSuperKickResolved {kickId, accepted} to the player after the native
 -- action. Only a player contact within190 units in the same active cell is

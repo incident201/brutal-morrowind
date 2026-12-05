@@ -393,19 +393,15 @@ namespace MWPhysics
                 if (sameFragment(part, i)) component.push_back(mBodies[i]);
             const auto plan = RagdollKick::prepare(component, mBodies[part], point, velocity);
             if (!plan) { ++mInvalidCount; return false; }
-            // The ordinary point-impact owner records/deduplicates the event and
-            // adds its bounded joint response. Primary momentum is committed below
-            // once, under the same scheduler lock, through the fragment plan.
-            if (mConfig.enabled)
-            {
-                if (!impact({ id, part, point, plan->totalImpulse, true })) return false;
-            }
-            else
-            {
-                if (std::find(mSeen.begin(), mSeen.end(), id) != mSeen.end())
-                { ++mDuplicateCount; return false; }
-                mSeen[mSeenCursor++ % mSeen.size()] = id;
-            }
+            // This contact has one physical recipient. Do not route it through
+            // impact()'s optional procedural torques on the other limbs.
+            if (std::find(mSeen.begin(), mSeen.end(), id) != mSeen.end())
+            { ++mDuplicateCount; return false; }
+            mSeen[mSeenCursor++ % mSeen.size()] = id;
+            mLastImpulse = plan->totalImpulse;
+            mLastProceduralH = 0;
+            mLastImpactScale = 1;
+            if (mConfig.enabled) ++mImpactCount;
             plan->apply();
             if (const unsigned frag = fragmentIndex(part); frag < mFootWakeTime.size())
             {
@@ -415,7 +411,7 @@ namespace MWPhysics
             }
             mLastPrimaryAngularImpulse = plan->pointAngularImpulse;
             mLastKickMass = plan->mass;
-            mLastKickLocalSpeed = plan->pointImpulse.length() * mBodies[part]->getInvMass();
+            mLastKickLocalSpeed = plan->totalImpulse.length() * mBodies[part]->getInvMass();
             mLastKickVelocity = velocity; mLastKickPoint = point; mLastKickPart = part;
             ++mFragmentKickCount;
             return true;

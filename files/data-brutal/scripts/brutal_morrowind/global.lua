@@ -50,7 +50,7 @@ return {
         local speed = math.max(220, math.min(650, 500 / math.sqrt(1 + weight / 12)))
         local velocity = direction:normalize() * speed
             + util.vector3(0, 0, math.max(95, math.min(180, speed * 0.36)))
-        world.applyObjectImpulse(item, velocity * mass, mass)
+        world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, 40))
     end, BrutalGrabRequest = function(data)
         if not S.get('enabled') or not S.get('objectGrabEnabled') then return end
         local item, player = data.object, data.player

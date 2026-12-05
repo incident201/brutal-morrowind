@@ -1,5 +1,7 @@
 #ifndef GAME_MWBASE_WORLD_H
 #define GAME_MWBASE_WORLD_H
+#include <optional>
+
 #include <map>
 
 #include "rotationflags.hpp"
@@ -353,7 +355,8 @@ namespace MWBase
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) = 0;
         virtual MWWorld::Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
             float minimumDot, const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart) = 0;
-        virtual void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass) = 0;
+        virtual void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt) = 0;
         virtual bool canHoldObject(const MWWorld::ConstPtr& ptr) const = 0;
         virtual std::pair<MWWorld::Ptr, unsigned> findDetachedGrabFragment(const MWWorld::Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const = 0;

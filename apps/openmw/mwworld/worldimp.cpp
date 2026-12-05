@@ -2127,11 +2127,12 @@ namespace MWWorld
         return mPhysics->kickNpcRagdoll(origin, forward, reach, minimumDot, velocity, headHit, hitPoint, hitPart);
     }
 
-    void World::applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass)
+    void World::applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
+        const std::optional<osg::Vec3f>& contactOrigin)
     {
         if (!ptr.isInCell() || !ptr.getRefData().getBaseNode() || !ptr.getRefData().isEnabled())
             throw std::runtime_error("Dynamic prop must be enabled in an active scene");
-        mPhysics->applyObjectImpulse(ptr, impulse, mass);
+        mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
     }
 
     bool World::canHoldObject(const ConstPtr& ptr) const

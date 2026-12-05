@@ -7,6 +7,7 @@
 #include <osg/Node>
 
 #include <map>
+#include <optional>
 #include <mutex>
 #include <vector>
 
@@ -55,7 +56,8 @@ namespace MWPhysics
         void makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
             const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity);
         void makeGrabbableDynamic(float mass, const std::vector<osg::Vec3f>& vertices);
-        void applyDynamicImpulse(const osg::Vec3f& impulse, float mass);
+        void applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         bool isDynamic() const { return mDynamicShape != nullptr && mDynamicMass > 0.f; }
         float getDynamicMass() const { return mDynamicMass; }
         osg::Vec3f getDynamicHalfExtents() const;

@@ -793,7 +793,8 @@ namespace MWPhysics
     // Dynamic object bodies: derived from sunspotdark/morrowind-modern-physics
     // (https://github.com/sunspotdark/morrowind-modern-physics, commit eb50a40), GPLv3.
     void PhysicsTaskScheduler::applyObjectImpulse(
-        const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass)
+        const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
+        const std::optional<osg::Vec3f>& contactOrigin)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
@@ -813,7 +814,7 @@ namespace MWPhysics
             mDynamicObjects.emplace_back(object);
             mDynamicTransforms.emplace(body, DynamicTransformHistory(body->getWorldTransform()));
         }
-        object->applyDynamicImpulse(impulse, mass);
+        object->applyDynamicImpulse(impulse, mass, contactOrigin);
         const auto& item = object->getPtr();
         if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
             if (const auto* body = btRigidBody::upcast(object->getCollisionObject()))

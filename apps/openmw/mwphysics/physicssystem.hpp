@@ -307,7 +307,8 @@ namespace MWPhysics
 
         /// Apply new positions to actors
         void moveActors();
-        void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass);
+        void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         void addReleasedEquipment(const MWWorld::Ptr& ptr);
         void initializeReleasedEquipment(const MWWorld::Ptr& item, const MWWorld::Ptr& actor,
             const osg::Vec3f& linear, const osg::Vec3f& angular);

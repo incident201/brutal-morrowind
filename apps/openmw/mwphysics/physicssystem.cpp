@@ -915,7 +915,8 @@ namespace MWPhysics
         osg::BoundingBox computeChildLocalBounds(const osg::Node* baseNode);
     }
 
-    void PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass)
+    void PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
+        const std::optional<osg::Vec3f>& contactOrigin)
     {
         if (!Settings::game().mBrutalDynamicProps) return;
         auto found = mObjects.find(ptr.mRef);
@@ -952,7 +953,7 @@ namespace MWPhysics
         }
         if (found == mObjects.end() || found->second->isAnimated() || !found->second->isSolid())
             throw std::runtime_error("Dynamic prop requires a solid, non-animated collision shape");
-        mTaskScheduler->applyObjectImpulse(found->second, impulse, mass);
+        mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin);
     }
 
     void PhysicsSystem::addReleasedEquipment(const MWWorld::Ptr& ptr)

@@ -788,7 +788,10 @@ namespace MWLua
                 });
             }, "KickNpcRagdoll");
         };
-        api["applyObjectImpulse"] = [context](const GObject& object, Misc::FiniteVec3f value, Misc::FiniteFloat massValue) {
+        api["applyObjectImpulse"] = [context](const GObject& object, Misc::FiniteVec3f value, Misc::FiniteFloat massValue,
+            sol::optional<Misc::FiniteVec3f> originValue) {
+            const std::optional<osg::Vec3f> contactOrigin = originValue
+                ? std::optional<osg::Vec3f>(*originValue) : std::nullopt;
             const osg::Vec3f impulse = value;
             const float mass = massValue;
             if (mass < 0.05f || mass > 500.f || impulse.length2() > mass * mass * 2000.f * 2000.f)
@@ -799,10 +802,10 @@ namespace MWLua
                 && type != ESM::REC_APPA && type != ESM::REC_INGR && type != ESM::REC_LIGH
                 && type != ESM::REC_LOCK && type != ESM::REC_PROB && type != ESM::REC_REPA)
                 throw std::runtime_error("Dynamic prop: a loose inventory object is required");
-            context.mLuaManager->addAction([object, impulse, mass] {
+            context.mLuaManager->addAction([object, impulse, mass, contactOrigin] {
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty())
-                    MWBase::Environment::get().getWorld()->applyObjectImpulse(ptr, impulse, mass);
+                    MWBase::Environment::get().getWorld()->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
             }, "ApplyObjectImpulse");
         };
         api["canHoldObject"] = [](const GObject& object) {

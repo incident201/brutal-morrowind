@@ -8,25 +8,19 @@
 
 namespace MWPhysics::RagdollKick
 {
-    // One contact transaction, never a per-step force. The component receives
-    // exactly M*deltaVelocity. A small point impulse supplies local articulation;
-    // subtracting its share from the common impulse keeps total momentum exact.
+    // One point contact on the struck body. Connected bodies respond through
+    // Bullet's joints; never assign a shared launch or rotation to the fragment.
     struct Plan
     {
         std::vector<btRigidBody*> bodies;
         btRigidBody* hit = nullptr;
-        btVector3 commonVelocity{ 0, 0, 0 }, pointImpulse{ 0, 0, 0 }, arm{ 0, 0, 0 };
-        btVector3 totalImpulse{ 0, 0, 0 }, pointAngularImpulse{ 0, 0, 0 };
+        btVector3 totalImpulse{ 0, 0, 0 }, arm{ 0, 0, 0 }, pointAngularImpulse{ 0, 0, 0 };
         btScalar mass = 0;
 
         void apply() const
         {
-            for (auto* body : bodies)
-            {
-                body->activate(true);
-                body->applyCentralImpulse(commonVelocity / body->getInvMass());
-            }
-            hit->applyImpulse(pointImpulse, arm);
+            for (auto* body : bodies) body->activate(true);
+            hit->applyImpulse(totalImpulse, arm);
         }
     };
 
@@ -49,37 +43,42 @@ namespace MWPhysics::RagdollKick
             plan.mass += 1 / body->getInvMass();
         }
         if (!containsHit || !std::isfinite(plan.mass) || plan.mass <= 0) return {};
-        plan.totalImpulse = deltaVelocity * plan.mass;
-        if (!finite(plan.totalImpulse) || !finite(plan.totalImpulse.length2())
-            || plan.totalImpulse.length2() > btScalar(200000) * 200000) return {};
-        const btScalar speed = deltaVelocity.length();
-        plan.pointImpulse = speed > btScalar(1e-6)
-            ? deltaVelocity * (btMin(btScalar(.15), btScalar(80) / speed) / hit->getInvMass())
-            : btVector3(0, 0, 0);
-        plan.arm = point - hit->getCenterOfMassPosition();
-        plan.pointAngularImpulse = plan.arm.cross(plan.pointImpulse);
-        btVector3 angular = (hit->getInvInertiaTensorWorld() * plan.pointAngularImpulse) * hit->getAngularFactor();
-        if (!finite(plan.arm) || !finite(plan.pointAngularImpulse) || !finite(angular)
-            || !finite(angular.length2())) return {};
-        // Bound the contact's own angular increment, independent of frame rate,
-        // slow motion, body mass and whichever extremity the boot reaches first.
-        if (angular.length2() > 9)
-        {
-            const btScalar scale = 3 / angular.length();
-            plan.pointImpulse *= scale;
-            plan.pointAngularImpulse *= scale;
-            angular *= scale;
-        }
-        plan.commonVelocity = deltaVelocity - plan.pointImpulse / plan.mass;
+        // Use the fragment's contact effective mass to size the kick. At an
+        // extremity some of the boot's motion turns the body rather than
+        // translating its entire mass. This only sizes J: do not assign the
+        // fragment a rigid velocity field; its joints transmit the contact.
+        const auto reference = hit->getCenterOfMassPosition();
+        btVector3 offset(0, 0, 0);
+        for (auto* body : bodies)
+            offset += (body->getCenterOfMassPosition() - reference) / body->getInvMass();
+        offset /= plan.mass;
+        btMatrix3x3 inertia(0, 0, 0, 0, 0, 0, 0, 0, 0);
         for (auto* body : bodies)
         {
-            const btVector3 linear = body->getLinearVelocity() + plan.commonVelocity
-                + (body == hit ? plan.pointImpulse * body->getInvMass() : btVector3(0, 0, 0));
-            const btVector3 nextAngular = body->getAngularVelocity()
-                + (body == hit ? angular : btVector3(0, 0, 0));
-            if (!finite(linear) || !finite(linear.length2()) || !finite(nextAngular)
-                || !finite(nextAngular.length2())) return {};
+            const auto inverse = body->getInvInertiaTensorWorld();
+            if (!finite(inverse.determinant()) || inverse.determinant() <= 0) return {};
+            const auto r = body->getCenterOfMassPosition() - reference - offset;
+            inertia += inverse.inverse() + btMatrix3x3(
+                r.y() * r.y() + r.z() * r.z(), -r.x() * r.y(), -r.x() * r.z(),
+                -r.y() * r.x(), r.x() * r.x() + r.z() * r.z(), -r.y() * r.z(),
+                -r.z() * r.x(), -r.z() * r.y(), r.x() * r.x() + r.y() * r.y()) * (1 / body->getInvMass());
         }
+        if (!finite(inertia.determinant()) || inertia.determinant() <= 0) return {};
+        const auto speed = deltaVelocity.length();
+        const btVector3 direction = speed > btScalar(1e-6) ? deltaVelocity / speed : btVector3(0, 0, 0);
+        const auto lever = (point - reference - offset).cross(direction);
+        const btScalar inverseMass = 1 / plan.mass + lever.dot(inertia.inverse() * lever);
+        if (!finite(inverseMass) || inverseMass <= 0) return {};
+        plan.totalImpulse = deltaVelocity / inverseMass;
+        plan.arm = point - hit->getCenterOfMassPosition();
+        plan.pointAngularImpulse = plan.arm.cross(plan.totalImpulse);
+        const btVector3 linear = hit->getLinearVelocity() + plan.totalImpulse * hit->getInvMass();
+        const btVector3 angular = hit->getAngularVelocity()
+            + (hit->getInvInertiaTensorWorld() * plan.pointAngularImpulse) * hit->getAngularFactor();
+        if (!finite(plan.totalImpulse) || !finite(plan.totalImpulse.length2())
+            || plan.totalImpulse.length2() > btScalar(200000) * 200000 || !finite(plan.arm)
+            || !finite(plan.pointAngularImpulse) || !finite(plan.pointAngularImpulse.length2())
+            || !finite(linear) || !finite(linear.length2()) || !finite(angular) || !finite(angular.length2())) return {};
         return plan;
     }
 }

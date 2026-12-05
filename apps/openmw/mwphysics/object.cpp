@@ -1,4 +1,5 @@
 #include "object.hpp"
+#include "objectkick.hpp"
 #include "mtphysics.hpp"
 
 #include <components/bullethelpers/collisionobject.hpp>
@@ -291,7 +292,8 @@ namespace MWPhysics
         return quatRotate(Misc::Convert::toBullet(rotation), mDynamicCenter * ratio);
     }
 
-    void Object::applyDynamicImpulse(const osg::Vec3f& impulse, float mass)
+    void Object::applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
+        const std::optional<osg::Vec3f>& contactOrigin)
     {
         auto* body = btRigidBody::upcast(mCollisionObject.get());
         if (!body)
@@ -306,25 +308,8 @@ namespace MWPhysics
         }
         body->activate(true);
         const btVector3 btImpulse = Misc::Convert::toBullet(impulse);
-        body->applyCentralImpulse(btImpulse);
-        const btVector3 deltaV = btImpulse * body->getInvMass();
-        const btVector3 horiz(deltaV.x(), deltaV.y(), 0.f);
-        const btScalar horizSpeed = horiz.length();
-        if (horizSpeed >= 120.f)
-        {
-            const btVector3 fwd = horiz / horizSpeed;
-            const btVector3 right(fwd.y(), -fwd.x(), 0.f);
-            const btScalar scale = std::min(btScalar(1), horizSpeed / btScalar(320));
-            const btVector3 pos = body->getWorldTransform().getOrigin();
-            const btScalar yawSign = (std::fmod(std::abs(pos.x() + pos.y()), 2.f) >= 1.f) ? btScalar(1) : btScalar(-1);
-            btVector3 omega = body->getAngularVelocity()
-                + right * (btScalar(3.8) * scale)
-                + btVector3(0.f, 0.f, yawSign * btScalar(1.2) * scale);
-            constexpr btScalar maxKickSpin = 10.f;
-            if (omega.length2() > maxKickSpin * maxKickSpin)
-                omega = omega.normalized() * maxKickSpin;
-            body->setAngularVelocity(omega);
-        }
+        ObjectKick::apply(*body, btImpulse, contactOrigin
+            ? std::optional(Misc::Convert::toBullet(*contactOrigin)) : std::nullopt);
         btVector3 velocity = body->getLinearVelocity();
         if (velocity.length2() > 2000.f * 2000.f)
             body->setLinearVelocity(velocity.normalized() * 2000.f);
