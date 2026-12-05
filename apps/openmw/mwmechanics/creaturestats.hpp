@@ -14,6 +14,7 @@
 #include "aisetting.hpp"
 #include "brutalstamina.hpp"
 #include "brutalhitreaction.hpp"
+#include "brutalnpccombat.hpp"
 #include "drawstate.hpp"
 #include "magiceffects.hpp"
 #include "spells.hpp"
@@ -190,6 +191,9 @@ namespace MWMechanics
         std::string mBrutalClinchLastReason;
         osg::Vec3f mBrutalClinchVelocity; // World-space collision-resolved alignment only.
         bool mBrutalParried = false; // NPC: the player timed a parry of this actor's blow; recoil next update.
+        bool mBrutalGuardBreakRecoil = false; // Short NPC guard break, separate from a timed parry punish.
+        bool mBrutalInterruptMelee = false; // Authenticated NPC kick/bash contact, consumed by the player controller.
+        std::uint64_t mBrutalKickAttempt = 0;
         // A wounded NPC knocked down by a blow (WoundedFallChance): the push, applied next update.
         osg::Vec3f mBrutalWoundedFall;
         MWWorld::SafePtr mBrutalWoundedFallAttacker;
@@ -228,6 +232,7 @@ namespace MWMechanics
         bool mBrutalBlockAttackBracing = false; // Active shield brace window inside brutal_npc_block_attack.
         BrutalStamina::State mBrutalStamina;
         BrutalHitReaction::State mBrutalHitReaction;
+        BrutalNpcCombat::State mBrutalNpcCombat;
         int mBrutalCounterPhase = 0;
         unsigned mBrutalCounterRequests = 0;
         unsigned mBrutalCounterStarts = 0;

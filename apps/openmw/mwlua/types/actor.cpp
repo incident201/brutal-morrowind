@@ -782,21 +782,29 @@ namespace MWLua
             return MWMechanics::isBrutalMeleeExhausted(self.ptr());
         };
 
-        actor["stagger"] = [context](const SelfObject& self, sol::optional<bool> light) {
+        actor["stagger"] = [context](const SelfObject& self, sol::optional<bool> light, sol::optional<bool> charged) {
             const auto initial = self.ptr();
             if (!initial.getClass().isActor() || initial == MWMechanics::getPlayer())
                 throw std::runtime_error("Stagger requires a non-player actor SELF");
             if (!initial.isInCell() || !initial.getRefData().isEnabled()
                 || initial.getClass().getCreatureStats(initial).isDead())
                 return false;
-            context.mLuaManager->addAction([object = Object(self), light = light.value_or(false)] {
+            context.mLuaManager->addAction([object = Object(self), light = light.value_or(false),
+                charged = charged.value_or(false)] {
                 const auto ptr = object.ptrOrEmpty();
                 if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled()) return;
-                auto& reaction = ptr.getClass().getCreatureStats(ptr).mBrutalHitReaction;
+                auto& stats = ptr.getClass().getCreatureStats(ptr);
+                auto& reaction = stats.mBrutalHitReaction;
                 const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-                if (light && (now < reaction.mProtectedUntil || now < reaction.mReplyUntil)) return;
-                if (MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr) && light)
-                    reaction.mLightReaction = true;
+                if (light && (now < reaction.mProtectedUntil || now < reaction.mReplyUntil
+                        || now < reaction.mCounterUntil)) return;
+                if (charged && now < reaction.mHeavyProtectedUntil) return;
+                if (MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr))
+                {
+                    if (light) reaction.mLightReaction = true;
+                    if (charged && stats.mBrutalHeavyPressure >= 2 && now - stats.mBrutalLastHeavyPressureAt <= 6.)
+                        reaction.mHeavyReaction = true;
+                }
             }, "StaggerNpc");
             return true; // Accepted for the main-thread controller; death/unload is rechecked there.
         };
@@ -1364,6 +1372,15 @@ namespace MWLua
             result["fatigue"] = stats.getFatigue().getCurrent();
             result["maximumFatigue"] = stats.getFatigue().getModified();
             result["fastPressure"] = stats.mBrutalFastPressure;
+            result["persistentPressure"] = stats.mBrutalNpcCombat.mLightPressure;
+            result["recoveringReserve"] = stats.mBrutalNpcCombat.mRecovering;
+            result["freeIdle"] = stats.mBrutalNpcCombat.mFreeIdle;
+            result["woundedEscapeUsed"] = stats.mBrutalNpcCombat.mWoundedEscapeUsed;
+            result["lowReserveCounterUsed"] = stats.mBrutalNpcCombat.mLowReserveCounterUsed;
+            result["kicksObserved"] = stats.mBrutalKicksTaken;
+            result["kickAttempt"] = stats.mBrutalKickAttempt;
+            result["counterPoiseUntil"] = stats.mBrutalHitReaction.mCounterUntil;
+            result["heavyProtectedUntil"] = stats.mBrutalHitReaction.mHeavyProtectedUntil;
             result["guardRequested"] = stats.mBrutalNpcGuardRequested;
             result["missileAimed"] = stats.mBrutalMissileAimed;
             result["missileGuard"] = stats.mBrutalMissileGuard;
@@ -1741,9 +1758,13 @@ namespace MWLua
                         && target != MWMechanics::getPlayer() && attackerPtr == MWMechanics::getPlayer())
                     {
                         const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-                        stats.mBrutalKicksTaken = (now - stats.mBrutalLastKickTakenAt <= 20.0)
-                            ? std::min(8, stats.mBrutalKicksTaken + 1) : 1;
-                        stats.mBrutalLastKickTakenAt = now;
+                        const auto attempt = attackerPtr.getClass().getCreatureStats(attackerPtr).mBrutalKickAttempt;
+                        if (brutalSuperKick || attempt == 0 || stats.mBrutalNpcCombat.observeKick(attempt))
+                        {
+                            stats.mBrutalKicksTaken = (now - stats.mBrutalLastKickTakenAt <= 20.0)
+                                ? std::min(8, stats.mBrutalKicksTaken + 1) : 1;
+                            stats.mBrutalLastKickTakenAt = now;
+                        }
                     }
                     const MWWorld::Ptr pendingAttacker = stats.mBrutalDeferredOnStrikeAttacker.ptrOrEmpty();
                     const bool deferredOnStrikeKill = stats.mBrutalDeferredOnStrikeKill
@@ -1768,8 +1789,9 @@ namespace MWLua
                     const bool light = target.getClass().isNpc() && target != MWMechanics::getPlayer()
                         && Settings::game().mBrutalEnabled && attackerPtr == MWMechanics::getPlayer()
                         && sourceType == MWMechanics::DamageSourceType::Melee && !charged && !specialMelee;
-                    const bool allowReaction = stats.mBrutalHitReaction.allows(weak, light,
-                        MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime());
+                    // This gate authenticates physical ledge pushes, not repeat-stagger poise.
+                    const bool allowReaction = !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
+                        MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()));
                     {
                         struct PendingKillGuard
                         {
@@ -1781,8 +1803,16 @@ namespace MWLua
                         // from another attacker's native enchantment receipt.
                         if (foreignPendingKill)
                             stats.mBrutalDeferOnStrikeLethal = true;
-                        target.getClass().onHit(
-                            target, damages, weaponId, attackerPtr, successful, sourceType, charged, weak, specialMelee);
+                        auto appliedDamage = damages;
+                        if (ordinaryKick && target.getClass().isNpc() && target != MWMechanics::getPlayer()
+                            && Settings::game().mDarkMessiahNpcCombat && Settings::game().mBrutalStamina
+                            && Settings::game().mBrutalStaminaCombat)
+                        {
+                            if (auto fatigue = appliedDamage.find("fatigue"); fatigue != appliedDamage.end())
+                                fatigue->second = std::min(fatigue->second, std::max(0.f, stats.getFatigue().getCurrent()));
+                        }
+                        target.getClass().onHit(target, appliedDamage, weaponId, attackerPtr,
+                            successful, sourceType, charged, weak, specialMelee);
                     }
                     if (aliveBefore && attackerPtr == MWMechanics::getPlayer() && target != attackerPtr
                         && target.getClass().isActor() && (specialMelee || brutalSlide || brutalSuperKick))

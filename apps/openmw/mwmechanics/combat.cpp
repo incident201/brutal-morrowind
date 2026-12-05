@@ -577,7 +577,7 @@ namespace MWMechanics
             stats.mBrutalParryResult = BrutalParry_Broken;
             if (npcBlocker)
             {
-                stats.mBrutalParried = true;
+                stats.mBrutalGuardBreakRecoil = true;
                 BrutalStamina::delayNpcRecovery(stats.mBrutalStamina, now, BrutalStamina::NpcGuardBreakRecoveryDelay);
             }
         }
@@ -681,7 +681,7 @@ namespace MWMechanics
             {
                 const float blockerFraction = heavy
                     ? (npcBlocker ? BrutalStamina::NpcHeavyShieldBlockFraction : heavyBlockStaminaFraction)
-                    : 1.f / 9.f;
+                    : (npcBlocker ? BrutalStamina::NpcLightBlockFraction : 1.f / 9.f);
                 spend(blocker, defenderBlockStaminaCost(blocker, blockerFraction, true, heavy));
                 auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
                 if (npcBlocker)
@@ -921,6 +921,7 @@ namespace MWMechanics
                 blockerStats.mBrutalFastPressure = now - blockerStats.mBrutalLastFastPressureAt <= 1.8
                     ? std::min(3, blockerStats.mBrutalFastPressure + 1) : 1;
                 blockerStats.mBrutalLastFastPressureAt = now;
+                blockerStats.mBrutalNpcCombat.observeLight(now);
                 if (blockerStats.mBrutalFastPressure == 2)
                     blockerStats.mBrutalGuardReactAt = now + .12;
             }
@@ -1063,7 +1064,10 @@ namespace MWMechanics
                 }
                 if (disarmed && MWBase::Environment::get().getMechanicsManager()->staggerActor(blocker,
                         "brutal_npc_disarmed"))
+                {
                     blockerStats.mBrutalParried = false;
+                    blockerStats.mBrutalGuardBreakRecoil = false;
+                }
                 if (Settings::game().mBrutalCombatSounds)
                     MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
                         ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
@@ -1305,6 +1309,9 @@ namespace MWMechanics
             target.getClass().skillUsageSucceeded(target, ESM::Skill::Block, ESM::Skill::Block_Success);
             return;
         }
+
+        if (isPlayer && !godmode)
+            targetStats.mBrutalInterruptMelee = true;
 
         if (targetGuarding)
         {

@@ -29,10 +29,19 @@ namespace MWMechanics::BrutalCounter
             mPhase = Phase::None;
         }
 
-        void update(double now, bool exhausted, bool canAct, bool hasReserve, bool nearby, bool attacking)
+        void observeTarget(bool exhausted)
         {
             if (!exhausted)
+            {
                 mConsumed = false;
+                if (mPhase == Phase::Reaction || mPhase == Phase::Ready)
+                    cancel();
+            }
+        }
+
+        void update(double now, bool exhausted, bool canAct, bool hasReserve, bool nearby, bool attacking)
+        {
+            observeTarget(exhausted);
             if (active())
             {
                 if (!canAct || (mPhase != Phase::Committed && (!exhausted || !hasReserve || now >= mUntil)))

@@ -12,13 +12,14 @@ namespace MWMechanics::BrutalStamina
     constexpr float JumpBaseFraction = .5f / 9.f;
     // Adaptive NPC combat stamina: slower regen and longer impact pauses than the player
     // so sustained pressure still breaks guards, while preventing 30-second vanilla stalls.
-    constexpr float NpcRegenFraction = 0.038f;
+    constexpr float NpcRegenFraction = 0.052f;
     constexpr double NpcAttackRecoveryDelay = 0.60;
-    constexpr double NpcBlockHitRecoveryDelay = 1.10;
-    constexpr double NpcGuardBreakRecoveryDelay = 1.60;
-    constexpr float NpcGuardHoldRegenBase = 0.15f;
+    constexpr double NpcBlockHitRecoveryDelay = 0.75;
+    constexpr double NpcGuardBreakRecoveryDelay = 1.10;
+    constexpr float NpcGuardHoldRegenBase = 0.22f;
     constexpr float NpcGuardHoldRegenBlockDiv = 1000.f;
     constexpr float NpcHeavyShieldBlockFraction = 4.5f / 9.f;
+    constexpr float NpcLightBlockFraction = .8f / 9.f;
     constexpr float NpcHeavyBlockSkillFloor = 0.82f;
     constexpr float PlayerHeavyBlockedFraction = 2.f / 9.f;
     constexpr float NpcChargeGuardMinStaminaFraction = 0.22f;

@@ -1910,6 +1910,8 @@ namespace MWMechanics
         if (mReadyToHit)
             return;
 
+        mBrutalStrokeInterrupted = false;
+
         ++mBrutalWallSwing;
         mBrutalWallBodyHit = false;
         mBrutalOffhandType = -1;
@@ -1969,6 +1971,8 @@ namespace MWMechanics
 
     void CharacterController::applyMeleeImpact(int attackType)
     {
+        if (mBrutalStrokeInterrupted)
+            return;
         bool sweep = false;
         if (mPtr == getPlayer() && !mWeapon.isEmpty() && brutalDmFirstPerson() && Settings::game().mBrutalMeleeGeometry)
         {
@@ -4012,11 +4016,13 @@ namespace MWMechanics
             mBrutalSprinting = false;
             return;
         }
-        if (cls.isActor() && cls.getCreatureStats(mPtr).mBrutalParried)
+        if (cls.isActor() && (cls.getCreatureStats(mPtr).mBrutalParried
+                || cls.getCreatureStats(mPtr).mBrutalGuardBreakRecoil))
         {
-            // ACT_MELEE_PARRY_BREAK: the player timed a parry of this actor's blow.
-            cls.getCreatureStats(mPtr).mBrutalParried = false;
-            stagger("brutal_parrybroken");
+            auto& stats = cls.getCreatureStats(mPtr);
+            const bool parried = stats.mBrutalParried;
+            stats.mBrutalParried = stats.mBrutalGuardBreakRecoil = false;
+            stagger("brutal_parrybroken", parried ? 0.f : BrutalNpcCombat::GuardBreakReaction);
         }
         if (cls.isNpc() && mPtr != MWMechanics::getPlayer())
         {
@@ -4027,6 +4033,31 @@ namespace MWMechanics
         }
 
         bool isPlayer = mPtr == MWMechanics::getPlayer();
+        if (isPlayer && cls.isActor())
+        {
+            auto& stats = cls.getCreatureStats(mPtr);
+            const bool kicking = isBrutalPlayerKicking();
+            if (kicking && !mBrutalWasKicking)
+                ++stats.mBrutalKickAttempt;
+            mBrutalWasKicking = kicking;
+            if (std::exchange(stats.mBrutalInterruptMelee, false) && isBrutalMeleeAttackActive()
+                && !mGroundFinisher && mBackstab.mPhase == BrutalBackstabPhase::None
+                && mBrutalCombo == BrutalCombo::None && !stats.mBrutalClinchActive)
+            {
+                // A released swing keeps its authored recovery but loses all pending contacts/queue.
+                // A still-held charge has no released recovery to preserve.
+                if (mUpperBodyState == UpperBodyState::AttackWindUp)
+                    cancelAttackForKick();
+                mBrutalStrokeInterrupted = true;
+                mReadyToHit = false;
+                mBrutalOffhandType = -1;
+                mBrutalFastQueued = false;
+                mBrutalFastHeld = 0.f;
+                resetBrutalFastContinuation();
+                mBrutalAttackCancelled = true;
+                setAttackingOrSpell(false);
+            }
+        }
         if (isPlayer && cls.isActor() && cls.getCreatureStats(mPtr).mBrutalCarryingObject)
         {
             auto& st = cls.getCreatureStats(mPtr);
@@ -5160,7 +5191,7 @@ namespace MWMechanics
         stats.mPowerStrike = {};
         stats.mBrutalBlockRaised = stats.mBrutalParry = stats.mBrutalBlockImpact = false;
         stats.mBrutalParryResult = BrutalParry_None;
-        stats.mBrutalParried = false;
+        stats.mBrutalParried = stats.mBrutalGuardBreakRecoil = false;
         stats.mBrutalSlashRight = stats.mBrutalSlideAttack = false;
         stats.setHitRecovery(false);
         stats.setBlock(false);
@@ -5227,8 +5258,12 @@ namespace MWMechanics
             mAnimation->enableHeadAnimation(!stats.isDead());
     }
 
-    bool CharacterController::stagger(std::string_view preferred)
+    bool CharacterController::stagger(std::string_view preferred, float maximumDuration)
     {
+        // The standing kick recoil lasts longer than the player's next boot. Finish the current
+        // authored reaction instead of restarting it forever; every hit still owns damage/push.
+        if (preferred.starts_with("brutal_push_") && isRecovery() && mCurrentHit.starts_with("brutal_push_"))
+            return false;
         // A damage receipt can upgrade a small flinch once, but must not restart
         // a full-body reaction on every following hit. Named kicks remain separate.
         if (preferred.empty() && isRecovery() && !isUpperBodyRecovery())
@@ -5296,9 +5331,12 @@ namespace MWMechanics
             mAnimation->disable(mBrutalNpcGuardGroup);
         mBrutalNpcGuardGroup.clear();
         stats.mBrutalNpcGuardRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
-        stats.mBrutalFastPressure = 0;
+        const bool adaptive = mPtr.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat;
+        if (!adaptive)
+            stats.mBrutalFastPressure = 0;
         stats.mBrutalGuardBreakingAttack = false;
-        stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, brutalSimulationTime() + .8);
+        if (!adaptive)
+            stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, brutalSimulationTime() + .8);
         mBrutalBlock = BrutalBlock::None;
         stats.mBrutalSlashRight = false;
         stats.mBrutalSlideAttack = false;
@@ -5306,11 +5344,18 @@ namespace MWMechanics
         stats.setHitRecovery(true);
         mHitState = CharState_Hit;
         mCurrentHit = std::move(group);
+        float speed = 1.f;
+        if (maximumDuration > 0.f)
+        {
+            const float length = mAnimation->getTextKeyTime(mCurrentHit + ": stop")
+                - mAnimation->getTextKeyTime(mCurrentHit + ": start");
+            speed = std::max(1.f, length / maximumDuration);
+        }
         if (mCurrentHit == "brutal_standup_front" || mCurrentHit == "brutal_standup_back")
             mAnimation->play(mCurrentHit, Priority_Knockdown, MWRender::BlendMask_All, true, 1.f, "start", "stop", 0.f, 0);
         else
             playBlendedAnimation(mCurrentHit, Priority_Knockdown, MWRender::BlendMask_All,
-                true, 1.f, "start", "stop", 0.f, 0);
+                true, speed, "start", "stop", 0.f, 0);
         return true;
     }
 
@@ -5538,7 +5583,10 @@ namespace MWMechanics
         // CreatureStats. Clear it even if this controller owns no action.
         // During world teardown cleared CustomData must never be recreated.
         if (mPtr.getRefData().getCustomData() && mPtr.getClass().isActor())
+        {
             mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
+            mPtr.getClass().getCreatureStats(mPtr).mBrutalHitReaction.mCounterUntil = 0.;
+        }
         if (mBrutalNpcAction == BrutalNpcAction::None && mBrutalNpcActionGroup.empty())
             return;
         if (mAnimation && !mBrutalNpcActionGroup.empty())
@@ -5554,7 +5602,20 @@ namespace MWMechanics
         mBrutalNpcActionPrevTime = 0.f;
     }
 
-    bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target)
+    bool CharacterController::readyToDodgeBrutalKick() const
+    {
+        if (readyToStartAttack() || isUpperBodyRecovery())
+            return true;
+        if (!mAnimation || mBrutalNpcAction != BrutalNpcAction::None
+            || mUpperBodyState != UpperBodyState::AttackWindUp || mCurrentWeapon.empty())
+            return false;
+        const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + getAttackAnimationType() + " start");
+        const float time = mAnimation->getCurrentTime(mCurrentWeapon);
+        return start >= 0.f && time >= start && time - start <= .35f;
+    }
+
+    bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
+        BrutalNpcCombat::Intent intent)
     {
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
             || !mPtr.getClass().isNpc() || mPtr == getPlayer() || !mAnimation
@@ -5570,7 +5631,17 @@ namespace MWMechanics
             return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const bool blockCounter = action == BrutalNpcAction::BlockAttack;
-        const bool minorRecovery = blockCounter && isUpperBodyRecovery();
+        const bool dodge = action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
+            || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium;
+        const bool defensiveDodge = dodge && (intent == BrutalNpcCombat::Intent::KickDodge
+            || intent == BrutalNpcCombat::Intent::Recovery);
+        const bool minorRecovery = (blockCounter || defensiveDodge) && isUpperBodyRecovery();
+        const bool earlyWindup = defensiveDodge && mUpperBodyState == UpperBodyState::AttackWindUp
+            && readyToDodgeBrutalKick();
+        const bool wounded = isBrutalWoundedNpc(mPtr);
+        if (wounded && (intent == BrutalNpcCombat::Intent::Ordinary
+                || stats.mBrutalNpcCombat.mWoundedEscapeUsed))
+            return false;
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || isDead()
             || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
             || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
@@ -5578,7 +5649,7 @@ namespace MWMechanics
             || (mHitState != CharState_None && mHitState != CharState_Block && !minorRecovery)
             || (stats.getHitRecovery() && !minorRecovery)
             || stats.getDrawState() != DrawState::Weapon
-            || mUpperBodyState != UpperBodyState::WeaponEquipped)
+            || (mUpperBodyState != UpperBodyState::WeaponEquipped && !earlyWindup))
             return false;
         const auto world = MWBase::Environment::get().getWorld();
         if (!world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr))
@@ -5588,8 +5659,7 @@ namespace MWMechanics
         if (wt->mWeaponClass != ESM::WeaponType::Melee || mWeapon.isEmpty())
             return false;
         const bool oneHanded = (wt->mFlags & ESM::WeaponType::TwoHanded) == 0 && mWeaponType != ESM::Weapon::HandToHand;
-        const bool needsOneHanded = (action != BrutalNpcAction::DodgeLeft && action != BrutalNpcAction::DodgeRight
-            && action != BrutalNpcAction::DodgeBackSmall && action != BrutalNpcAction::DodgeBackMedium);
+        const bool needsOneHanded = !dodge && action != BrutalNpcAction::MeleeKick;
         if (needsOneHanded && !oneHanded)
             return false;
 
@@ -5612,12 +5682,14 @@ namespace MWMechanics
         float fatigueCost = 0.f;
         if (action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
             || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium)
-            fatigueCost = std::max(1.f, fatigue.getBase() * 0.08f);
+            fatigueCost = std::max(1.f, fatigue.getBase() * (defensiveDodge ? .04f : .08f));
         else if (action == BrutalNpcAction::DodgeStrikeLeft || action == BrutalNpcAction::DodgeStrikeRight
             || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
             || action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::AttackFast)
             fatigueCost = std::max(1.f, fatigue.getBase() * 0.10f);
-        if (Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
+        const bool lowReserveEscape = defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
+            && stats.mBrutalKicksTaken >= 2 && brutalSimulationTime() - stats.mBrutalLastKickTakenAt <= 20.;
+        if (!lowReserveEscape && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
             && fatigue.getCurrent() < std::max(1.f, fatigueCost * 0.5f))
             return false;
 
@@ -5630,7 +5702,8 @@ namespace MWMechanics
             stats.setHitRecovery(false);
         }
         stats.setBlock(false);
-        if (!mCurrentWeapon.empty())
+        const bool twoHandedKick = action == BrutalNpcAction::MeleeKick && !oneHanded;
+        if (!mCurrentWeapon.empty() && !twoHandedKick)
             mAnimation->disable(mCurrentWeapon);
         if (!mBrutalNpcGuardGroup.empty())
         {
@@ -5648,6 +5721,7 @@ namespace MWMechanics
         mAttackStrength = -1.f;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
+        mUpperBodyState = UpperBodyState::WeaponEquipped;
 
         if (fatigueCost > 0.f)
         {
@@ -5664,9 +5738,29 @@ namespace MWMechanics
         mBrutalNpcActionHit2Done = false;
         mBrutalNpcActionBraceEnded = false;
         mBrutalNpcActionPrevTime = 0.f;
-        stats.mBrutalBlockAttackBracing = (action == BrutalNpcAction::BlockAttack && hasShield);
+        stats.mBrutalBlockAttackBracing = hasShield
+            && (action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::ShieldBash);
+        stats.mBrutalNpcCombat.mFreeIdle = 0.f;
+        if (wounded)
+            stats.mBrutalNpcCombat.mWoundedEscapeUsed = true;
+        if (action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick)
+        {
+            stats.mBrutalNpcCombat.mLightPressure = 0;
+            if (fatigue.getCurrent() < fatigue.getBase() * .15f)
+                stats.mBrutalNpcCombat.mLowReserveCounterUsed = true;
+        }
+        if ((intent == BrutalNpcCombat::Intent::Counter || intent == BrutalNpcCombat::Intent::KickDodge) && !dodge)
+        {
+            const char* key = action == BrutalNpcAction::AttackFast ? ": hit1" : ": hit";
+            const float contact = mAnimation->getTextKeyTime(std::string(group) + key)
+                - mAnimation->getTextKeyTime(std::string(group) + ": start");
+            stats.mBrutalHitReaction.mCounterUntil = brutalSimulationTime()
+                + std::clamp<double>(contact, 0., BrutalNpcCombat::CounterPoise);
+        }
 
-        playBlendedAnimation(mBrutalNpcActionGroup, Priority_Weapon, MWRender::BlendMask_All,
+        const int mask = twoHandedKick ? MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso
+                                       : MWRender::BlendMask_All;
+        playBlendedAnimation(mBrutalNpcActionGroup, Priority_Weapon, mask,
             true, 1.f, "start", "stop", 0.f, 0);
         return true;
     }
@@ -5690,8 +5784,15 @@ namespace MWMechanics
             return;
         }
         // Keep BlockAttack brace flag active only before "guard end".
-        if (mBrutalNpcAction == BrutalNpcAction::BlockAttack)
-            stats.mBrutalBlockAttackBracing = !mBrutalNpcActionBraceEnded;
+        if (mBrutalNpcAction == BrutalNpcAction::BlockAttack || mBrutalNpcAction == BrutalNpcAction::ShieldBash)
+        {
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            const bool valid = shield != inv.end() && shield->getCellRef().getRefNum() == mBrutalNpcActionShield
+                && shield->getClass().getItemHealth(*shield) > 0;
+            stats.mBrutalBlockAttackBracing = valid && (mBrutalNpcAction == BrutalNpcAction::BlockAttack
+                ? !mBrutalNpcActionBraceEnded : !mBrutalNpcActionHit1Done);
+        }
         else
             stats.mBrutalBlockAttackBracing = false;
     }
@@ -5702,8 +5803,11 @@ namespace MWMechanics
             return;
         if (action == "guard end")
         {
-            mBrutalNpcActionBraceEnded = true;
-            mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
+            if (mBrutalNpcAction == BrutalNpcAction::BlockAttack)
+            {
+                mBrutalNpcActionBraceEnded = true;
+                mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
+            }
             return;
         }
         if (action == "swing" || action == "swing1" || action == "swing2")
@@ -5716,6 +5820,7 @@ namespace MWMechanics
             if (action == "hit" && !mBrutalNpcActionHit1Done)
             {
                 mBrutalNpcActionHit1Done = true;
+                mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
                 hitBrutalNpcGuardBreaker(mBrutalNpcAction == BrutalNpcAction::ShieldBash);
             }
             return;
@@ -6436,6 +6541,7 @@ namespace MWMechanics
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (phase == BrutalFast::Attack)
         {
+            mBrutalStrokeInterrupted = false;
             mBrutalFastClip = key;
             // Announce the authored stroke before its impact, rather than
             // leaving defenders to react to the preceding combo's hit key.
@@ -6540,7 +6646,8 @@ namespace MWMechanics
             return;
         }
         const bool button = getAttackingOrSpell();
-        const bool pressed = button && !mBrutalFastButton;
+        const bool interrupted = mBrutalStrokeInterrupted && mBrutalFast == BrutalFast::Attack;
+        const bool pressed = button && !mBrutalFastButton && !interrupted;
         if (pressed && !mBrutalFastQueued)
             mBrutalSpearStrafe = getBrutalSpearStrafe();
         mBrutalFastButton = button;
@@ -6550,7 +6657,7 @@ namespace MWMechanics
         const bool staff = isBrutalChainStaff();
         // Dark Messiah's mm_player_mintime_to_bigslash 400 (daggers 200) after its time
         // scale: .36 and .18 s.
-        const bool charged = button && mBrutalFastHeld >= (dagger ? .18f : .36f);
+        const bool charged = button && !interrupted && mBrutalFastHeld >= (dagger ? .18f : .36f);
         const bool finished = !animPlaying || complete >= 1.f;
         const std::string group = mCurrentWeapon + ": ";
         const char letter = static_cast<char>('a' + std::max(mBrutalFastIndex, 1) - 1);
@@ -7152,7 +7259,9 @@ namespace MWMechanics
             && (mUpperBodyState == UpperBodyState::WeaponEquipped || minorRecovery)
             && hasGuardPose && !MWBase::Environment::get().getWorld()->isSwimming(mPtr)
             && (!(Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
-                || stats.getFatigue().getCurrent() > 0.f);
+                || (stats.getFatigue().getCurrent() > 0.f && (wasRaised
+                    || stats.mBrutalMissileGuard || stats.getFatigue().getCurrent()
+                        >= stats.getFatigue().getBase() * BrutalNpcCombat::GuardReserve)));
         if (able)
         {
             // A small reaction may yield to a deliberate defence; a kick, knockdown

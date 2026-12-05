@@ -9,6 +9,7 @@
 #include "../mwworld/ptr.hpp"
 
 #include "../mwrender/animation.hpp"
+#include "brutalnpccombat.hpp"
 
 namespace MWWorld
 {
@@ -284,6 +285,8 @@ namespace MWMechanics
         int mBrutalFastIndex{ 0 }; // First_basic chain counter: 1 is A.
         std::string mBrutalFastClip;
         bool mBrutalFastQueued{ false };
+        bool mBrutalStrokeInterrupted{ false };
+        bool mBrutalWasKicking{ false };
         bool mBrutalFastButton{ false };
         float mBrutalFastHeld{ 0.f };
         // Adapted input tolerance: authored recovery may play while the next
@@ -499,7 +502,7 @@ namespace MWMechanics
 
         void forceStateUpdate();
         // Full-body recovery; group is a preferred reaction clip (falls back to brutal_hit).
-        bool stagger(std::string_view group = {});
+        bool stagger(std::string_view group = {}, float maximumDuration = 0.f);
         // Dark Messiah's ACT_GRAB_WEAPON: the NPC crouches and, at the clip's "pickup contact",
         // takes this loose weapon or shield straight into its hand without drawing it.
         bool canBrutalPickup() const;
@@ -511,7 +514,9 @@ namespace MWMechanics
         bool startBrutalBowKick(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
-        bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target);
+        bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
+            BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary);
+        bool readyToDodgeBrutalKick() const;
         void cancelBrutalNpcAction();
         bool isBrutalNpcActionActive() const { return mBrutalNpcAction != BrutalNpcAction::None; }
         bool isBrutalNpcDodging() const;

@@ -1,0 +1,81 @@
+#ifndef OPENMW_MWMECHANICS_BRUTALNPCCOMBAT_H
+#define OPENMW_MWMECHANICS_BRUTALNPCCOMBAT_H
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+namespace MWMechanics::BrutalNpcCombat
+{
+    constexpr double PressureWindow = 1.8;
+    constexpr float GuardReserve = .12f;
+    constexpr float CounterDelay = 1.6f;
+    constexpr double GuardDelay = .55;
+    constexpr double GuardBreakReaction = .85;
+    constexpr double CounterPoise = .55;
+    constexpr double HeavyReplyWindow = 1.05;
+    constexpr float RecoveryEnter = .55f;
+    constexpr float RecoveryExit = .75f;
+    constexpr float RecoveryCounterReserve = .35f;
+
+    enum class Intent { Ordinary, Counter, KickDodge, Recovery };
+
+    // Transient combat observations. Guard changes and hit reactions do not erase pressure.
+    struct State
+    {
+        int mLightPressure = 0;
+        double mLastLightAt = -1e9;
+        struct Loss { double time; float health; };
+        std::vector<Loss> mLightLosses;
+        bool mRecovering = false;
+        bool mWoundedEscapeUsed = false;
+        bool mLowReserveCounterUsed = false;
+        float mFreeIdle = 0.f;
+        std::uint64_t mLastKickAttempt = 0;
+
+        void observeLight(double now)
+        {
+            mLightPressure = now - mLastLightAt <= PressureWindow ? std::min(8, mLightPressure + 1) : 1;
+            mLastLightAt = now;
+        }
+
+        bool pressured(double now) const { return mLightPressure >= 2 && now - mLastLightAt <= PressureWindow; }
+
+        bool counterReserve(float fraction) const { return fraction >= (mLowReserveCounterUsed ? .15f : .08f); }
+
+        void recordLoss(double now, float health)
+        {
+            mLightLosses.erase(std::remove_if(mLightLosses.begin(), mLightLosses.end(),
+                [now](const Loss& loss) { return now - loss.time > PressureWindow; }), mLightLosses.end());
+            if (health > 0.f)
+                mLightLosses.push_back({ now, health });
+        }
+
+        bool urgent(double now, float maximumHealth) const
+        {
+            float loss = 0.f;
+            for (const auto& hit : mLightLosses)
+                if (now - hit.time <= PressureWindow)
+                    loss += hit.health;
+            return maximumHealth > 0.f && loss >= .14f * maximumHealth;
+        }
+
+        void updateRecovery(float fraction, bool denseHeavy, bool enabled)
+        {
+            if (!enabled || fraction >= RecoveryExit)
+                mRecovering = false;
+            else if (denseHeavy && fraction < RecoveryEnter)
+                mRecovering = true;
+        }
+
+        bool observeKick(std::uint64_t attempt)
+        {
+            if (attempt == 0 || attempt == mLastKickAttempt)
+                return false;
+            mLastKickAttempt = attempt;
+            return true;
+        }
+    };
+}
+
+#endif

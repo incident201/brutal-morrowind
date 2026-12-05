@@ -277,7 +277,10 @@ return {
                 local light = types.NPC.objectIsInstance(self) and attack and attack.sourceType == 'melee'
                     and not attack.brutalCharged and not attack.brutalKick and not attack.brutalBash
                     and attack.attacker and types.Player.objectIsInstance(attack.attacker)
-                if stagger(self, light == true) then heavyStaggers = heavyStaggers + 1 end
+                local charged = attack and attack.sourceType == 'melee' and attack.brutalCharged
+                    and not attack.brutalKick and not attack.brutalBash
+                    and attack.attacker and types.Player.objectIsInstance(attack.attacker)
+                if stagger(self, light == true, charged == true) then heavyStaggers = heavyStaggers + 1 end
             end
             if not attack or damage <= 0 then return end
             attack.damage = {health = damage}

@@ -827,8 +827,12 @@ namespace MWClass
         const bool light = ptr != MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
             && attacker == MWMechanics::getPlayer()
             && sourceType == MWMechanics::DamageSourceType::Melee && !charged && !specialMelee;
-        const bool allowReaction = stats.mBrutalHitReaction.allows(weak, light,
-            MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime());
+        const double hitTime = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+        const bool chargedMelee = ptr != MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
+            && attacker == MWMechanics::getPlayer() && sourceType == MWMechanics::DamageSourceType::Melee
+            && charged && !specialMelee;
+        const bool allowReaction = (light || chargedMelee)
+            ? stats.mBrutalHitReaction.allows(weak, light, hitTime) : !weak;
         const bool clinchLossDamage = stats.mBrutalClinchApplyingLossDamage
             && ptr == MWMechanics::getPlayer() && stats.mBrutalClinchPhase == 4
             && attacker == stats.mBrutalClinchOpponent.ptrOrEmpty() && sourceType == MWMechanics::DamageSourceType::Melee;
@@ -985,6 +989,11 @@ namespace MWClass
             if (allowReaction && light && (stats.getHitRecovery() || stats.getKnockedDown()
                     || stats.mBrutalWoundedFall.length2() > 0.f))
                 stats.mBrutalHitReaction.mLightReaction = true;
+            if (light && hasHealthDamage && !weak)
+                stats.mBrutalNpcCombat.recordLoss(hitTime, healthDamage);
+            if (allowReaction && chargedMelee && stats.getHitRecovery()
+                && stats.mBrutalHeavyPressure >= 2 && hitTime - stats.mBrutalLastHeavyPressureAt <= 6.0)
+                stats.mBrutalHitReaction.mHeavyReaction = true;
         }
 
         if (hasHealthDamage && healthDamage > 0.0f)
