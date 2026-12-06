@@ -115,10 +115,6 @@ namespace MWMechanics
             return false;
         if (target == getPlayer())
             return false;
-        // Quest scripts can surrender, heal or change phase between damage ticks.
-        // Do not skip their health thresholds by predicting death several seconds early.
-        if (target.getClass().isEssential(target) || !target.getClass().getScript(target).empty())
-            return false;
         if (target.getType() != ESM::REC_NPC_ && !MWPhysics::findCreatureRig(target))
             return false;
         const auto& stats = target.getClass().getCreatureStats(target);
@@ -455,7 +451,7 @@ namespace MWMechanics
                     if (deferLethalForHitAction && !defer && aliveBefore
                         && victim.getClass().getCreatureStats(victim).isDead())
                     {
-                        // Scripted/essential targets retain native damage ticks,
+                        // Non-compressed targets retain native damage ticks,
                         // including real instant deaths. weaponPrimary suppressed
                         // the spell launch, and a later HitAction sees a dead
                         // victim, so attach its weapon-sized impulse here once.
