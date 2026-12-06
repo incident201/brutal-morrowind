@@ -651,7 +651,8 @@ namespace MWLua
                 g.mBrutalStaminaCombat.set(staminaOn && on("staminaCombat"));
                 g.mBrutalStaminaSprint.set(staminaOn && on("staminaSprint"));
                 g.mBrutalStaminaVanillaMovement.set(!staminaOn || on("staminaVanillaMovement"));
-                g.mPlayerFatigueRegenFraction.set(staminaOn && on("staminaRegen") ? 1.f/18.f : 0.f);
+                g.mPlayerFatigueRegenFraction.set(
+                    staminaOn && on("staminaRegen") ? MWMechanics::BrutalStamina::PlayerRegenFraction : 0.f);
                 g.mBrutalWallBounce.set(on("wallBounce"));
                 g.mBrutalControlsEnabled.set(on("controlsEnabled"));
                 g.mBrutalSlide.set(on("slide"));

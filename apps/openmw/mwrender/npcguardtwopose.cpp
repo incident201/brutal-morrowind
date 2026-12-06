@@ -1123,20 +1123,22 @@ namespace MWRender
                             return a.travel < b.travel;
                         });
                         const auto evaluate = [&](const Choice& c, bool coarseOnly) {
-                            if (audit.searchCandidates >= 96)
+                            if (audit.searchCandidates >= 192)
                                 return;
                             auto solution = solveWideHeadEndpoint(rigs, candidateItem(c.witness, c.turn, c.offset),
-                                handFromItem, wideStyle, audit.searchCandidates, 96, coarseOnly);
+                                handFromItem, wideStyle, audit.searchCandidates, 192, coarseOnly);
                             const bool preferred = pairedPreferredStyle(rigs, solution, headStyle, &wideStyle);
                             const float score = pairedViolation(solution) * 10000.
                                 + pairedStyleCost(rigs, solution, headStyle, &wideStyle);
-                            if (preferred || score < best)
+                            if (preferred || (solution.natural && !desired.natural)
+                                || (solution.natural == desired.natural && score < best))
                             {
                                 best = score;
                                 desired = solution;
                                 witnessIndex = c.witness;
                                 pose.cachedTurn = c.turn;
                                 pose.cachedSwivel = solution.swivel;
+                                pose.cachedPronation = solution.pronation;
                                 pose.cachedOffset = c.offset;
                             }
                             found = preferred;
@@ -1150,16 +1152,19 @@ namespace MWRender
                             evaluate(choices[index], true);
                             if (found)
                                 return;
-                            if (audit.searchCandidates >= 96)
+                            if (audit.searchCandidates >= 120)
                                 break;
                         }
                         for (unsigned index = 0; index < choices.size(); ++index)
                         {
                             evaluate(choices[index], false);
-                            if (found || audit.searchCandidates >= 96)
-                                return;
+                            if (found || audit.searchCandidates >= 192)
+                                break;
                         }
-                        return;
+                        if (found || desired.natural)
+                            return;
+                        // Fall through to the general paired orientation search when the
+                        // diagonal wide-head family could not find any natural interception.
                     }
                     // The native slash-ready blade points away from the body.
                     // A guard must also admit cross-body, upright and hanging
@@ -1227,20 +1232,21 @@ namespace MWRender
                     std::stable_sort(choices.begin(), choices.end(),
                         [](const Choice& a, const Choice& b) { return a.score < b.score; });
                     const auto evaluate = [&](const Choice& choice) {
-                        if (audit.searchCandidates >= 96)
+                        if (audit.searchCandidates >= 260)
                             return;
                         auto solution = solvePaired(rigs, candidateItem(choice.witness, choice.turn, choice.offset),
                             handFromItem, { 0.f, 0.f }, {}, true);
                         ++audit.searchCandidates;
                         const float score = solution.arms[0].metrics.score() + solution.arms[1].metrics.score()
                             + solution.gripError * 1000.f;
-                        if (solution.natural || score < best)
+                        if (solution.natural || (!desired.natural && score < best))
                         {
                             best = score;
                             desired = solution;
                             witnessIndex = choice.witness;
                             pose.cachedTurn = choice.turn;
                             pose.cachedSwivel = solution.swivel;
+                            pose.cachedPronation = solution.pronation;
                             pose.cachedOffset = choice.offset;
                         }
                         found = solution.natural;
@@ -1255,14 +1261,14 @@ namespace MWRender
                             visited[choices[index].orientation] = true;
                             tested[index] = true;
                             evaluate(choices[index]);
-                            if (found || audit.searchCandidates >= 96)
+                            if (found || audit.searchCandidates >= 260)
                                 return;
                         }
                     for (unsigned index = 0; index < choices.size(); ++index)
                         if (!tested[index])
                         {
                             evaluate(choices[index]);
-                            if (found || audit.searchCandidates >= 96)
+                            if (found || audit.searchCandidates >= 260)
                                 return;
                         }
                 };
@@ -1365,7 +1371,7 @@ namespace MWRender
                 }
                 desired = quality.pose;
                 witnessIndex = pose.cachedWitness;
-                pose.cachedNatural = found;
+                pose.cachedNatural = found || desired.natural;
                 if (found || pose.refinementFinished)
                 {
                     pose.cachedTurn = refinedTurn(pose.refinementParameters);
@@ -1407,7 +1413,7 @@ namespace MWRender
             audit.goalContact = pose.witnesses[witnessIndex] * goalItemWorld;
             const float goalOffset = pose.refining ? pose.refinementParameters[3] : pose.cachedOffset;
             audit.goalContactError = (audit.goalContact - (pose.target - pose.incoming * goalOffset)).length();
-            if (!found)
+            if (!found && !desired.natural)
             {
                 bool retained = false;
                 if (pose.published)

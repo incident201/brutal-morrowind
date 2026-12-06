@@ -1983,6 +1983,16 @@ namespace MWWorld
                         || dropped.getCellRef().getOwner() != candidate.item.getCellRef().getOwner()
                         || dropped.getCellRef().getSoul() != candidate.item.getCellRef().getSoul())
                         throw std::runtime_error("Released equipment instance data changed during copy");
+                    // Initial NPC inventory items carry the NPC's ref as ownership. Equipment dropped
+                    // via disarm, in combat, or on death must be lootable without being marked
+                    // stolen (matching MechanicsManager::isAllowedToUse for dead/combat NPCs).
+                    if (disarmVelocity || dead || ptr.getClass().getCreatureStats(ptr).getAiSequence().isInCombat())
+                    {
+                        dropped.getCellRef().setOwner(ESM::RefId());
+                        dropped.getCellRef().setFaction(ESM::RefId());
+                        dropped.getCellRef().setFactionRank(-2);
+                        dropped.getCellRef().resetGlobalVariable();
+                    }
                     dropped.getRefData().setReleasedEquipment(candidate.snapshot);
                     retryOnGround = candidate.allowGroundFallback && candidate.snapshot;
                     initObjectInCell(dropped, *cell, !candidate.snapshot, false);
@@ -2207,8 +2217,20 @@ namespace MWWorld
         }
         resolveHeldThrow(false);
         const bool held = mPhysics->holdObject(ptr, holder, info, fragment);
-        if (held && !fragment && supportBounds.valid())
-            wakeSupportedProps(ptr, supportBounds);
+        if (held && !fragment)
+        {
+            if (supportBounds.valid())
+                wakeSupportedProps(ptr, supportBounds);
+            MWWorld::Ptr victim;
+            auto mechanics = MWBase::Environment::get().getMechanicsManager();
+            if (!mechanics->isAllowedToUse(holder, ptr, victim))
+            {
+                const int count = std::max(1, ptr.getCellRef().getCount());
+                const int value = count * std::max(0, ptr.getClass().getValue(ptr));
+                mechanics->commitCrime(holder, victim, MWBase::MechanicsManager::OT_Theft,
+                    ptr.getCellRef().getFaction(), value);
+            }
+        }
         return held;
     }
 

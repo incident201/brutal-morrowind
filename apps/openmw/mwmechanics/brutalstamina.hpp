@@ -7,6 +7,7 @@ namespace MWMechanics::BrutalStamina
 {
     constexpr double RecoveryDelay = .35;
     constexpr double SeriesWindow = 1.5;
+    constexpr float PlayerRegenFraction = 1.3f / 18.f;
     constexpr float ExhaustionReserve = .15f;
     constexpr float ExhaustedDamageMultiplier = .25f;
     constexpr float JumpBaseFraction = .5f / 9.f;

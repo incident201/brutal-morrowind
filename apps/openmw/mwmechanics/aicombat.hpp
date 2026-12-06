@@ -90,8 +90,10 @@ namespace MWMechanics
         float mDmChargedHold = 0.f;
         float mDmBlockAttackCooldown = 0.f;
         float mDmGuardBreakerCooldown = 0.f;
+        float mDmMeleeKickCooldown = 0.f;
         float mDmKickDodgeCooldown = 0.f;
         float mDmChargeInterruptCooldown = 0.f;
+        bool mDmClosingForGuardBreak = false;
         float mDmTargetAttackHoldTime = 0.f;
         float mDmChargeReactThreshold = 0.f;
         int mDmLastMove = 0; // 1=chop, 2=slash, 3=thrust, 4=right, 5=fast, 6=bash, 7=kick, 8=block_attack

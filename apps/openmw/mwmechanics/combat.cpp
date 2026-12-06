@@ -906,13 +906,12 @@ namespace MWMechanics
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart, bool brutalPowered)
     {
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
-        const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
         const bool adaptiveNpc = blocker.getClass().isNpc() && blocker != getPlayer()
             && Settings::game().mDarkMessiahNpcCombat;
         if (adaptiveNpc && attacker == getPlayer() && !weapon.isEmpty())
         {
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-            if (attackerStats.mBrutalFastStrike)
+            if (!brutalGuardBreakingAttack(attacker, attackStrength))
             {
                 blockerStats.mBrutalFastPressure = now - blockerStats.mBrutalLastFastPressureAt <= 1.8
                     ? std::min(3, blockerStats.mBrutalFastPressure + 1) : 1;
@@ -921,7 +920,7 @@ namespace MWMechanics
                 if (blockerStats.mBrutalFastPressure == 2)
                     blockerStats.mBrutalGuardReactAt = now + .12;
             }
-            else if (brutalGuardBreakingAttack(attacker, attackStrength))
+            else
             {
                 blockerStats.mBrutalHeavyPressure = now - blockerStats.mBrutalLastHeavyPressureAt <= 6.0
                     ? std::min(3, blockerStats.mBrutalHeavyPressure + 1) : 1;

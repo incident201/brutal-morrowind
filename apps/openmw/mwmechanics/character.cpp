@@ -5625,12 +5625,22 @@ namespace MWMechanics
     {
         if (readyToStartAttack() || isUpperBodyRecovery())
             return true;
-        if (!mAnimation || mBrutalNpcAction != BrutalNpcAction::None
-            || mUpperBodyState != UpperBodyState::AttackWindUp || mCurrentWeapon.empty())
+        if (!mAnimation || mBrutalNpcAction != BrutalNpcAction::None)
+            return false;
+        // The standing kick recoil outlasts the player's kick cooldown; allow
+        // dodging out of its late recovery tail so repeated kicks cannot lock out dodges.
+        if (mHitState == CharState_Hit && mCurrentHit.starts_with("brutal_push_")
+            && mAnimation->isPlaying(mCurrentHit) && mAnimation->getCurrentTime(mCurrentHit) >= 0.55f)
+            return true;
+        // Post-hit sword follow-through (AttackEnd) has already resolved its strike;
+        // allow an alert NPC to sidestep an incoming kick instead of eating it.
+        if (mUpperBodyState == UpperBodyState::AttackEnd)
+            return true;
+        if (mUpperBodyState != UpperBodyState::AttackWindUp || mCurrentWeapon.empty())
             return false;
         const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + getAttackAnimationType() + " start");
         const float time = mAnimation->getCurrentTime(mCurrentWeapon);
-        return start >= 0.f && time >= start && time - start <= .35f;
+        return start >= 0.f && time >= start && time - start <= .60f;
     }
 
     bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
@@ -5654,8 +5664,12 @@ namespace MWMechanics
             || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium;
         const bool defensiveDodge = dodge && (intent == BrutalNpcCombat::Intent::KickDodge
             || intent == BrutalNpcCombat::Intent::Recovery);
-        const bool minorRecovery = (blockCounter || defensiveDodge) && isUpperBodyRecovery();
-        const bool earlyWindup = defensiveDodge && mUpperBodyState == UpperBodyState::AttackWindUp
+        const bool kickPushTail = defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
+            && mHitState == CharState_Hit && mCurrentHit.starts_with("brutal_push_")
+            && mAnimation->isPlaying(mCurrentHit) && mAnimation->getCurrentTime(mCurrentHit) >= 0.55f;
+        const bool minorRecovery = ((blockCounter || defensiveDodge) && isUpperBodyRecovery()) || kickPushTail;
+        const bool earlyWindup = defensiveDodge
+            && (mUpperBodyState == UpperBodyState::AttackWindUp || mUpperBodyState == UpperBodyState::AttackEnd)
             && readyToDodgeBrutalKick();
         const bool wounded = isBrutalWoundedNpc(mPtr);
         if (wounded && (intent == BrutalNpcCombat::Intent::Ordinary
