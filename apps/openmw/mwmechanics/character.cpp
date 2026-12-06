@@ -7354,13 +7354,10 @@ namespace MWMechanics
                 stats.mBrutalBlockLoweredAt = now;
             stats.mBrutalBlockRaised = stats.mBrutalParry = false;
             mBrutalBlock = BrutalBlock::None;
+            // Clear any guard request the controller cannot currently fulfill.
+            stats.mBrutalNpcGuardRequested = false;
             if (!hasGuardPose)
-            {
-                // No compatible imported pose: leave the stock block/attack
-                // controller in charge instead of requesting an invisible guard.
-                stats.mBrutalNpcGuardRequested = false;
                 stats.mBrutalFastPressure = 0;
-            }
         }
         stats.mBrutalBlockImpact = false;
         stats.mBrutalParryResult = BrutalParry_None;
@@ -8034,10 +8031,35 @@ namespace MWMechanics
     bool CharacterController::readyToStartBrutalGuard() const
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        return mBrutalNpcAction == BrutalNpcAction::None
-            && stats.getAiSequence().isInCombat() && stats.getDrawState() == DrawState::Weapon
-            && mUpperBodyState >= UpperBodyState::WeaponEquipped && mAnimation && mAnimation->getWeaponsShown()
-            && (readyToPrepareAttack() || isUpperBodyRecovery());
+        if (!mPtr.getClass().isNpc() || !Settings::game().mDarkMessiahNpcCombat
+            || mBrutalNpcAction != BrutalNpcAction::None
+            || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
+            || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
+            || stats.mBrutalClinchActive || !mAnimation || mAnimation->isRagdollPose()
+            || (stats.getHitRecovery() && !isUpperBodyRecovery())
+            || !stats.getAiSequence().isInCombat() || stats.getDrawState() != DrawState::Weapon
+            || mWeaponType == ESM::Weapon::HandToHand
+            || mWeaponType == ESM::Weapon::Spell || mWeaponType == ESM::Weapon::None
+            || mUpperBodyState < UpperBodyState::WeaponEquipped || !mAnimation->getWeaponsShown()
+            || !(readyToPrepareAttack() || isUpperBodyRecovery())
+            || MWBase::Environment::get().getWorld()->isSwimming(mPtr))
+            return false;
+        bool hasShield = false;
+        if (mPtr.getClass().hasInventoryStore(mPtr))
+        {
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            hasShield = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
+                && updateCarriedLeftVisible(mWeaponType);
+        }
+        const auto* guardWeapon = getWeaponType(mWeaponType);
+        const bool twoHandedGuard = guardWeapon->mWeaponClass == ESM::WeaponType::Melee
+            && (guardWeapon->mFlags & ESM::WeaponType::TwoHanded);
+        const std::string group = hasShield ? "shield" : twoHandedGuard
+            ? (guardWeapon->mShortGroup == "2w" ? "brutal_weapon_guard_2w" : "brutal_weapon_guard_2c")
+            : "brutal_weapon_guard";
+        return mAnimation->hasAnimation(group)
+            && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
     }
 
     bool CharacterController::isBrutalMeleeAttackActive() const

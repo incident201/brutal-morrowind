@@ -980,7 +980,7 @@ namespace MWMechanics
             const bool timedPlayerGuard = playerGuard
                 && now - blockerStats.mBrutalBlockRaisedAt <= Settings::game().mDarkMessiahParryWindow.get();
             if (now < blockerStats.mBrutalGuardBrokenUntil
-                || (npcGuard && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart)))
+                || (npcGuard && !blockAttackBrace && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart)))
                 return false;
             // A wounded NPC's guard gives way: Dark Messiah's WoundedParryBreakChance (0.5) for a
             // sword parry and WoundedBlockBreakChance (0.8) for a shield block.

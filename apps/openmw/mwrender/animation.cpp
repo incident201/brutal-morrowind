@@ -429,6 +429,18 @@ namespace
         return rules;
     }
 
+    osg::ref_ptr<const SceneUtil::AnimBlendRules> npcGuardRaiseBlendRules()
+    {
+        // Snappy smooth raise into adaptive guard so reactive blocks physically
+        // reach the intercept pose before incoming swings instead of lingering
+        // through the generic locomotion crossfade.
+        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> rules = new SceneUtil::AnimBlendRules(
+            std::vector<SceneUtil::AnimBlendRules::BlendRule>{
+                { "*", "*", "*", "*", .06f, "sineOut" },
+            });
+        return rules;
+    }
+
     osg::ref_ptr<const SceneUtil::AnimBlendRules> npcFallbackPoseRules(bool locomotion, bool weapon)
     {
         static const osg::ref_ptr<const SceneUtil::AnimBlendRules> movement = new SceneUtil::AnimBlendRules(
@@ -2452,8 +2464,11 @@ namespace MWRender
                 const bool npcLocomotion = stateData.mGroupname.starts_with("walk")
                     || stateData.mGroupname.starts_with("run") || stateData.mGroupname.starts_with("turn")
                     || stateData.mGroupname.starts_with("idle") || stateData.mGroupname.starts_with("sneak");
+                const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty() && mPtr.getClass().isNpc()
+                    && stateData.mStartKey == "brutal guard hold";
                 const auto poseRules = npcFallbackHistory
                     ? npcFallbackPoseRules(npcLocomotion, blendMask == 0 && stateData.mGroupname.starts_with("weapon"))
+                    : npcAdaptiveGuardRaise ? npcGuardRaiseBlendRules()
                     : animsrc->mAnimBlendRules;
 
                 for (AnimSource::ControllerMap::iterator it = animsrc->mControllerMap[blendMask].begin();

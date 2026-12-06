@@ -762,7 +762,9 @@ namespace MWRender
         if (!pose.referenceReady)
             for (const auto& arm : original)
                 for (osg::Node* parent = arm.bones[0]->getNumParents() ? arm.bones[0]->getParent(0) : nullptr;
-                    parent && parent != mObjectRoot.get();
+                    parent && parent != mObjectRoot.get()
+                    && !Misc::StringUtils::ciEqual(parent->getName(), "Bip01 Spine")
+                    && !Misc::StringUtils::ciEqual(parent->getName(), "Bip01 Pelvis");
                     parent = parent->getNumParents() ? parent->getParent(0) : nullptr)
                     inspectBlend(parent);
         if (!pose.referenceReady && (!audit.sourceGroupMatches || !audit.sourceHoldReached || audit.sourceBlendActive))
@@ -976,7 +978,7 @@ namespace MWRender
         }
         else
         {
-            pose.weight = std::clamp(pose.weight + duration / .18f, 0.f, 1.f);
+            pose.weight = std::clamp(pose.weight + duration / .09f, 0.f, 1.f);
             audit.weight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
             const auto candidateItem = [&](unsigned witness, const osg::Quat& turn, float offset) {
                 const auto anchor = (pose.target - pose.incoming * offset) * actorInverse;

@@ -549,7 +549,9 @@ namespace MWRender
             inspectBlend(bone);
         if (!pose.referencePrepared)
             for (osg::Node* parent = arm.bones[0]->getNumParents() ? arm.bones[0]->getParent(0) : nullptr;
-                parent && parent != mObjectRoot.get();
+                parent && parent != mObjectRoot.get()
+                && !Misc::StringUtils::ciEqual(parent->getName(), "Bip01 Spine")
+                && !Misc::StringUtils::ciEqual(parent->getName(), "Bip01 Pelvis");
                 parent = parent->getNumParents() ? parent->getParent(0) : nullptr)
                 inspectBlend(parent);
         if (!pose.referencePrepared && !pose.releasing
@@ -729,7 +731,7 @@ namespace MWRender
             pose.localStroke += (localStroke - pose.localStroke) * response;
         }
         if (pose.enabled)
-            pose.weight = std::clamp(pose.weight + duration / .18f, 0.f, 1.f);
+            pose.weight = std::clamp(pose.weight + duration / .09f, 0.f, 1.f);
         float weight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
         if (pose.releasing)
         {
