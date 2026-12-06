@@ -780,7 +780,14 @@ namespace MWPhysics
     void PhysicsTaskScheduler::setCollisionFilterMask(btCollisionObject* collisionObject, int collisionFilterMask)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
-        collisionObject->getBroadphaseHandle()->m_collisionFilterMask = collisionFilterMask;
+        const auto* proxy = collisionObject->getBroadphaseHandle();
+        if (proxy->m_collisionFilterMask == collisionFilterMask)
+            return;
+        // Changing the proxy bits alone leaves cached contact pairs alive. In
+        // particular, a new ragdoll must stop colliding with its own actor hull.
+        const int group = proxy->m_collisionFilterGroup;
+        mCollisionWorld->removeCollisionObject(collisionObject);
+        mCollisionWorld->addCollisionObject(collisionObject, group, collisionFilterMask);
     }
 
     void PhysicsTaskScheduler::addCollisionObject(
@@ -1245,7 +1252,7 @@ namespace MWPhysics
             | CollisionType_HeightMap | CollisionType_Projectile | CollisionType_CameraOnly;
         constexpr int sGrabNormalMask = sGrabHeldMask | CollisionType_Actor;
         constexpr int sRagdollMask = CollisionType_World | CollisionType_Door | CollisionType_HeightMap
-            | CollisionType_Dynamic | CollisionType_Projectile | CollisionType_CameraOnly;
+            | CollisionType_Dynamic | CollisionType_Projectile | CollisionType_CameraOnly | CollisionType_Actor;
 
         void setGrabCollisionFilter(btDiscreteDynamicsWorld* world, btRigidBody* body, int group, int mask)
         {

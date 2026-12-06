@@ -133,7 +133,10 @@ namespace MWPhysics
 
         mCollisionObject = std::make_unique<btCollisionObject>();
         mCollisionObject->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
-        mCollisionObject->setActivationState(DISABLE_DEACTIVATION);
+        // MovementSolver owns character motion. A permanently awake kinematic
+        // hull would keep every touching corpse awake too. Incoming rigid bodies
+        // still collide with it; moving feet explicitly wake resting ragdolls.
+        mCollisionObject->setActivationState(ISLAND_SLEEPING);
         mCollisionObject->setCollisionShape(mShape.get());
         mCollisionObject->setUserPointer(this);
 
@@ -191,7 +194,7 @@ namespace MWPhysics
             return 0;
         int collisionMask = CollisionType_World | CollisionType_HeightMap;
         if (mExternalCollisionMode)
-            collisionMask |= CollisionType_Actor | CollisionType_Projectile | CollisionType_Door;
+            collisionMask |= CollisionType_Actor | CollisionType_Projectile | CollisionType_Door | CollisionType_Dynamic;
         if (mCanWaterWalk)
             collisionMask |= CollisionType_Water;
         return collisionMask;

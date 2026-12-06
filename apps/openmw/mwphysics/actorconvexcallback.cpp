@@ -28,6 +28,10 @@ namespace MWPhysics
 
     bool ActorConvexCallback::needsCollision(btBroadphaseProxy* proxy0) const
     {
+        // Ragdolls respond to the actor in Bullet, but must not become character
+        // movement/ground obstacles. Dynamic props also carry the World bit.
+        if (proxy0->m_collisionFilterGroup == CollisionType_Dynamic)
+            return false;
         if (mMe && mMe->getBroadphaseHandle()
             && !(mMe->getBroadphaseHandle()->m_collisionFilterMask & CollisionType_Actor)
             && (proxy0->m_collisionFilterGroup & CollisionType_Dynamic) != 0)

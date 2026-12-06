@@ -59,6 +59,10 @@ namespace MWPhysics
 
             bool needsCollision(btBroadphaseProxy* proxy0) const override
             {
+                // Ragdoll contact is resolved on the rigid bodies, not by
+                // ejecting the character from their articulated pose.
+                if (proxy0->m_collisionFilterGroup == CollisionType_Dynamic)
+                    return false;
                 if (mIgnoreDynamic && (proxy0->m_collisionFilterGroup & CollisionType_Dynamic) != 0)
                     return false;
                 return ContactResultCallback::needsCollision(proxy0);

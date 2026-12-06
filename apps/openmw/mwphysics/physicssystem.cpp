@@ -16,7 +16,9 @@
 #include <osg/Transform>
 
 #include <BulletCollision/BroadphaseCollision/btDbvtBroadphase.h>
+#include <BulletCollision/BroadphaseCollision/btCollisionAlgorithm.h>
 #include <BulletCollision/CollisionDispatch/btCollisionObject.h>
+#include <BulletCollision/CollisionDispatch/btCollisionDispatcher.h>
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
 #include <BulletCollision/CollisionDispatch/btDefaultCollisionConfiguration.h>
 #include <BulletCollision/CollisionShapes/btBoxShape.h>
@@ -93,6 +95,29 @@
 
 namespace
 {
+    void ragdollActorContact(btBroadphasePair& pair, btCollisionDispatcher& dispatcher,
+        const btDispatcherInfo& info)
+    {
+        btCollisionDispatcher::defaultNearCallback(pair, dispatcher, info);
+        const int a = pair.m_pProxy0->m_collisionFilterGroup;
+        const int b = pair.m_pProxy1->m_collisionFilterGroup;
+        if (!pair.m_algorithm || !((a == MWPhysics::CollisionType_Dynamic && b == MWPhysics::CollisionType_Actor)
+                || (b == MWPhysics::CollisionType_Dynamic && a == MWPhysics::CollisionType_Actor)))
+            return;
+        btManifoldArray manifolds;
+        pair.m_algorithm->getAllContactManifolds(manifolds);
+        for (int m = 0; m < manifolds.size(); ++m)
+            for (int i = 0; i < manifolds[m]->getNumContacts(); ++i)
+            {
+                auto& point = manifolds[m]->getContactPoint(i);
+                // Character hulls move in discrete steps. Do not turn their
+                // overlap into an unbounded depenetration launch. The solver
+                // still stops incoming ragdolls; walking uses bounded foot nudges.
+                point.m_contactPointFlags |= BT_CONTACT_FLAG_HAS_CONTACT_ERP;
+                point.m_contactERP = 0;
+            }
+    }
+
     void handleJump(const MWWorld::Ptr& ptr)
     {
         if (!ptr.getClass().isActor())
@@ -172,6 +197,7 @@ namespace MWPhysics
 
         mCollisionConfiguration = std::make_unique<btDefaultCollisionConfiguration>();
         mDispatcher = std::make_unique<btCollisionDispatcher>(mCollisionConfiguration.get());
+        mDispatcher->setNearCallback(ragdollActorContact);
         mBroadphase = std::make_unique<btDbvtBroadphase>();
 
         mDynamicsSolver = std::make_unique<btSequentialImpulseConstraintSolver>();
