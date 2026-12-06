@@ -1392,4 +1392,83 @@ namespace
 
         EXPECT_EQ(extentsUnassigned, true);
     }
+
+    TEST_F(TestBulletNifLoader, coarse_bookshelf_root_collision_falls_back_to_visible_geometry)
+    {
+        Nif::NiNode root;
+        Nif::NiNode colNode;
+        Nif::NiTriShape colShape;
+        Nif::NiTriShapeData colData;
+        Nif::NiTriShape visShape;
+        Nif::NiTriShapeData visData;
+        init(root);
+        init(colNode);
+        init(colShape);
+        init(visShape);
+
+        colNode.mRecordType = Nif::RC_RootCollisionNode;
+        colData.mRecordType = Nif::RC_NiTriShapeData;
+        colData.mVertices = { osg::Vec3f(0, 0, 0), osg::Vec3f(10, 0, 0), osg::Vec3f(10, 10, 0) };
+        colData.mNumTriangles = 1;
+        colData.mTriangles = { 0, 1, 2 };
+        colShape.mData = Nif::NiGeometryDataPtr(&colData);
+        colShape.mParents.push_back(&colNode);
+        colNode.mChildren = Nif::NiAVObjectList{ Nif::NiAVObjectPtr(&colShape) };
+        colNode.mParents.push_back(&root);
+
+        visData.mRecordType = Nif::RC_NiTriShapeData;
+        for (int i = 0; i < 30; ++i)
+        {
+            const float x = static_cast<float>(i);
+            const unsigned short base = static_cast<unsigned short>(visData.mVertices.size());
+            visData.mVertices.push_back(osg::Vec3f(x, 0, 1));
+            visData.mVertices.push_back(osg::Vec3f(x + 1, 0, 1));
+            visData.mVertices.push_back(osg::Vec3f(x, 1, 1));
+            visData.mTriangles.push_back(base);
+            visData.mTriangles.push_back(base + 1);
+            visData.mTriangles.push_back(base + 2);
+        }
+        visData.mNumTriangles = 30;
+        visShape.mData = Nif::NiGeometryDataPtr(&visData);
+        visShape.mParents.push_back(&root);
+
+        root.mChildren = Nif::NiAVObjectList{ Nif::NiAVObjectPtr(&colNode), Nif::NiAVObjectPtr(&visShape) };
+
+        const auto countResultVertices = [](const btCollisionShape* shape) -> std::size_t {
+            if (const auto* compound = dynamic_cast<const btCompoundShape*>(shape))
+            {
+                std::size_t total = 0;
+                for (int i = 0; i < compound->getNumChildShapes(); ++i)
+                {
+                    const auto* child = compound->getChildShape(i);
+                    if (const auto* scaled = dynamic_cast<const btScaledBvhTriangleMeshShape*>(child))
+                        child = scaled->getChildShape();
+                    if (const auto* mesh = dynamic_cast<const btBvhTriangleMeshShape*>(child))
+                        total += getTriangles(*mesh).size();
+                }
+                return total;
+            }
+            if (const auto* scaled = dynamic_cast<const btScaledBvhTriangleMeshShape*>(shape))
+                shape = scaled->getChildShape();
+            if (const auto* mesh = dynamic_cast<const btBvhTriangleMeshShape*>(shape))
+                return getTriangles(*mesh).size();
+            return 0;
+        };
+
+        Nif::NIFFile shelfFile(VFS::Path::NormalizedView("meshes/f/furn_de_bookshelf_02.nif"));
+        shelfFile.mRoots.push_back(&root);
+        shelfFile.mHash = mHash;
+        const auto shelfResult = mLoader.load(shelfFile);
+        ASSERT_NE(shelfResult->mCollisionShape, nullptr);
+        EXPECT_EQ(shelfResult->mVisualCollisionType, Resource::VisualCollisionType::None);
+        EXPECT_EQ(countResultVertices(shelfResult->mCollisionShape.get()), 90u);
+
+        // Non-shelf meshes must still honor their coarse RootCollisionNode.
+        Nif::NIFFile genericFile(testNif);
+        genericFile.mRoots.push_back(&root);
+        genericFile.mHash = mHash;
+        const auto genericResult = mLoader.load(genericFile);
+        ASSERT_NE(genericResult->mCollisionShape, nullptr);
+        EXPECT_EQ(countResultVertices(genericResult->mCollisionShape.get()), 3u);
+    }
 }

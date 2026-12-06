@@ -66,7 +66,11 @@ local function isKickableItem(item)
     return types.Item.objectIsInstance(item)
 end
 
+local kickVisualTarget = nil
+local kickVisualSeq = 0
+
 local function hasPropLos(eyePos, item, center, halfZ, radius, physMask)
+    if kickVisualTarget == item then return true end
     local function clearTo(pt)
         local delta = pt - eyePos
         local len = delta:length()
@@ -82,7 +86,14 @@ local function hasPropLos(eyePos, item, center, halfZ, radius, physMask)
     if halfZ > 2 then
         -- Items set back on an upper shelf can have their lower center grazed by the
         -- shelf lip from eye level; test the visible upper part as well.
-        return clearTo(center + util.vector3(0, 0, math.min(12, halfZ * 0.7)))
+        if clearTo(center + util.vector3(0, 0, math.min(12, halfZ * 0.7))) then return true end
+    end
+    local horiz = util.vector3(center.x - eyePos.x, center.y - eyePos.y, 0)
+    local hLen = horiz:length()
+    if hLen > 8 and radius > 3 then
+        -- Items tucked under an overhanging upper shelf plank can still expose their front edge.
+        local towardEye = horiz * (-math.min(10, radius * 0.6) / hLen)
+        if clearTo(center + towardEye) then return true end
     end
     return false
 end
@@ -181,6 +192,15 @@ local function tryKick()
         return false, lastResult
     end
     cooldown, windup, lastResult = C.cooldown, C.windup, 'windup'
+    kickVisualTarget = nil
+    kickVisualSeq = kickVisualSeq + 1
+    local visualSeq = kickVisualSeq
+    local visualEye, visualForward = propAimVectors()
+    nearby.asyncCastRenderingRay(async:callback(function(hit)
+        if visualSeq == kickVisualSeq and hit and hit.hit and isKickableItem(hit.hitObject) then
+            kickVisualTarget = hit.hitObject
+        end
+    end), visualEye, visualEye + visualForward * (C.reach + 35), {ignore = self})
     self:sendEvent('BreakInvisibility', {})
     local kickGroup = 'brutal_kick'
     local kickMask = animation.BLEND_MASK.All
@@ -401,6 +421,7 @@ local function update(dt)
             if not target and physicsAvailable and settings.get('dynamicProps') then
                 -- The global engine API lazily creates a native Bullet body.
                 target = choosePropTarget(direction)
+                kickVisualTarget = nil
                 if target then
                     payKick(C.kickStaminaOther)
                     core.sendGlobalEvent('BrutalPropImpulse', {item = target, attacker = self, direction = direction})
