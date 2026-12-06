@@ -8023,7 +8023,10 @@ namespace MWMechanics
 
     bool CharacterController::readyToPrepareAttack() const
     {
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         return mBrutalNpcAction == BrutalNpcAction::None
+            && !stats.mBrutalClinchActive && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            && !stats.mBrutalBackstabVictim && !stats.mBrutalGroundFinisherVictim
             && (mHitState == CharState_None || mHitState == CharState_Block)
             && mUpperBodyState <= UpperBodyState::WeaponEquipped;
     }

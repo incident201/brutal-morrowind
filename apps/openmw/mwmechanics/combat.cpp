@@ -1251,7 +1251,8 @@ namespace MWMechanics
         const bool godmode = isPlayer && world->getGodModeState();
         const double now = world->getTimeManager()->getSimulationTime();
 
-        const bool targetGuarding = isPlayer && targetStats.mBrutalBlockRaised
+        const bool targetGuarding = (isPlayer || (target.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat))
+            && (targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing)
             && now >= targetStats.mBrutalGuardBrokenUntil && isInFrontalGuard(attacker, target);
         bool carriesShield = false;
         if (target.getClass().hasInventoryStore(target))
@@ -1264,7 +1265,7 @@ namespace MWMechanics
                 && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
             carriesShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId && !twoHanded;
         }
-        const bool timedShieldBlock = targetGuarding && carriesShield && !targetStats.mBrutalParry
+        const bool timedShieldBlock = isPlayer && targetGuarding && carriesShield && !targetStats.mBrutalParry
             && (now - targetStats.mBrutalBlockRaisedAt <= Settings::game().mDarkMessiahParryWindow.get());
 
         auto spendTargetFatigue = [&](float amount) {
@@ -1352,6 +1353,8 @@ namespace MWMechanics
             return;
         spendTargetFatigue(20.f);
         world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
+        if (!isPlayer)
+            env.getMechanicsManager()->staggerActor(target, isBash ? "brutal_hit" : "brutal_push_front");
         env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, isBash ? 7.f : 6.f, true,
             getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);

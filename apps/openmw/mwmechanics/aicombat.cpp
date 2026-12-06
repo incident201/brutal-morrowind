@@ -582,6 +582,17 @@ namespace MWMechanics
             return false;
         }
 
+        // Paired animations own movement, stance and actions until they release this actor.
+        if (actorStats.mBrutalClinchActive || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim)
+        {
+            clearDefence();
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            return false;
+        }
+
         if (characterController.isBrutalBowKicking()
             || (!storage.isFleeing() && characterController.startBrutalBowKick(target)))
         {
@@ -703,8 +714,10 @@ namespace MWMechanics
                 // the lateral stride with tiny forward/backward steps.
                 // Scale only the navigator's movement; never invent a shortcut.
                 const float gap = getDistanceToBounds(actor, target);
-                const float desiredSpeed
-                    = storage.mDmTargetAwaySpeed + 4.f * (gap - std::max(0.f, storage.mDmStrikeRange - DmPursuitInset));
+                float followRange = std::max(0.f, storage.mDmStrikeRange - DmPursuitInset);
+                if (storage.mDmClosingForGuardBreak)
+                    followRange = std::min(followRange, 56.f);
+                const float desiredSpeed = storage.mDmTargetAwaySpeed + 4.f * (gap - followRange);
                 const float factor
                     = std::clamp(desiredSpeed / std::max(1.f, actor.getClass().getMaxSpeed(actor)), 0.f, 1.f);
                 auto& movement = actor.getClass().getMovementSettings(actor);
@@ -957,11 +970,15 @@ namespace MWMechanics
             return false;
         }
 
-        // A knockdown, a paired clinch, paralysis, flight or a health low enough to flee end it;
-        // the ordinary combat decision then runs.
-        const float health = stats.getHealth().getCurrent();
-        const bool shouldFlee = Settings::game().mBrutalNpcFlee
-            && health < Settings::game().mBrutalNpcFleeHealthFraction * stats.getHealth().getModified();
+        // A knockdown, a paired clinch, paralysis, or an active flight ends pickup;
+        // once a timed flight finishes and the fighter turns back, weapon pickup works again.
+        const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+        if (Settings::game().mBrutalNpcFlee && storage.mBrutalLastHealth >= 0.f)
+        {
+            recordBrutalNpcHealthLoss(actor, storage.mBrutalLastHealth);
+            storage.mBrutalLastHealth = stats.getHealth().getCurrent();
+        }
+        const bool shouldFlee = Settings::game().mBrutalNpcFlee && now < stats.mBrutalFleeUntil;
         if (storage.isFleeing() || shouldFlee || stats.getKnockedDown() || stats.isParalyzed()
             || characterController.isKnockedDown() || characterController.isKnockedOut() || stats.mBrutalClinchActive
             || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
@@ -971,7 +988,6 @@ namespace MWMechanics
         const bool wantShield = armed && !hasShield(actor) && !holdsTwoHanded(actor);
         if (armed && !wantShield)
             return finish(false);
-        const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
         if (wantShield)
         {
             // An already armed fighter should not drop its guard and turn its back
@@ -1342,6 +1358,13 @@ namespace MWMechanics
             case AiCombatStorage::FleeState_Idle:
             {
                 float triggerDist = getMaxAttackDistance(target);
+                static const float fFleeDistance = MWBase::Environment::get()
+                                                       .getESMStore()
+                                                       ->get<ESM::GameSetting>()
+                                                       .find("fFleeDistance")
+                                                       ->mValue.getFloat();
+                if (storage.mBrutalFleeing)
+                    triggerDist = std::max(triggerDist, fFleeDistance);
                 const MWWorld::Cell* cellVariant = storage.mCell->getCell();
                 if (storage.mLOS && (triggerDist >= 1000 || getDistanceMinusHalfExtents(actor, target) <= triggerDist))
                 {
