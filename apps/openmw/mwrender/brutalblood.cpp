@@ -641,6 +641,101 @@ namespace MWRender
         return state(style, fade, dry, true);
     }
 
+    osg::StateSet* BrutalBlood::wipeSmearState(float fade, float dry)
+    {
+        if (!mWipeSmearImage)
+        {
+            constexpr int w = 256, h = 128;
+            auto hash2 = [](int ix, int iy) {
+                std::uint32_t n = static_cast<std::uint32_t>(ix) * 374761393u
+                    + static_cast<std::uint32_t>(iy) * 668265263u;
+                n = (n ^ (n >> 13)) * 1274126177u;
+                return static_cast<float>((n ^ (n >> 16)) & 0xffffu) / 65535.f;
+            };
+            auto vnoise = [&](float x, float y) {
+                const int ix = static_cast<int>(std::floor(x));
+                const int iy = static_cast<int>(std::floor(y));
+                const float fx = x - float(ix), fy = y - float(iy);
+                const float ux = fx * fx * (3.f - 2.f * fx);
+                const float uy = fy * fy * (3.f - 2.f * fy);
+                const float a = hash2(ix, iy), b = hash2(ix + 1, iy);
+                const float c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+                return (a * (1.f - ux) + b * ux) * (1.f - uy) + (c * (1.f - ux) + d * ux) * uy;
+            };
+            auto fbm = [&](float x, float y, int octaves) {
+                float val = 0.f, amp = 0.5f, freq = 1.f;
+                for (int o = 0; o < octaves; ++o)
+                {
+                    val += amp * vnoise(x * freq, y * freq);
+                    freq *= 2.03f;
+                    amp *= 0.5f;
+                }
+                return val;
+            };
+            auto step = [](float e0, float e1, float x) {
+                const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+                return t * t * (3.f - 2.f * t);
+            };
+
+            osg::ref_ptr<osg::Image> image = new osg::Image;
+            image->allocateImage(w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+            auto* data = image->data();
+            for (int y = 0; y < h; ++y)
+            {
+                const float v = (float(y) + 0.5f) / float(h);
+                for (int x = 0; x < w; ++x)
+                {
+                    const float u = (float(x) + 0.5f) / float(w);
+                    const float wobble = (fbm(u * 2.6f + 1.7f, 2.3f, 3) - 0.5f) * 0.08f;
+                    const float dv = std::abs(v - 0.5f - wobble);
+                    const float halfW = (0.31f - 0.13f * step(0.30f, 0.92f, u))
+                        * (0.86f + 0.28f * fbm(u * 4.2f + 4.1f, 7.2f, 3));
+                    const float crossProfile = 1.f - step(halfW * 0.25f, halfW, dv);
+                    const float leadIn = step(0.06f, 0.30f, u + (fbm(1.3f, v * 10.f, 3) - 0.5f) * 0.12f);
+                    const float tailFade = 1.f - step(0.28f, 0.94f, u);
+                    const float s1 = fbm(u * 1.9f + 0.5f, v * 16.f + 3.1f, 3);
+                    const float s2 = fbm(u * 3.8f + 9.2f, v * 40.f + 1.4f, 3);
+                    const float s3 = fbm(u * 7.5f + 3.7f, v * 85.f + 6.2f, 2);
+                    const float streaks = 0.45f * s1 + 0.35f * s2 + 0.20f * s3;
+                    const float lo = 0.20f + 0.36f * step(0.35f, 0.90f, u);
+                    const float streakMask = step(lo, lo + 0.42f, streaks);
+                    const float grain = 0.78f + 0.22f * fbm(u * 12.f + 2.f, v * 12.f + 5.f, 3);
+                    const float border = step(0.f, 0.06f, u) * step(0.f, 0.06f, 1.f - u)
+                        * step(0.f, 0.08f, v) * step(0.f, 0.08f, 1.f - v);
+                    const float alpha = std::clamp(
+                        leadIn * (0.28f * tailFade + 0.72f * tailFade * streakMask) * crossProfile * grain * border * 1.65f,
+                        0.f, 0.96f);
+                    const float pool = std::clamp(alpha * 1.15f, 0.f, 1.f);
+                    const int idx = (y * w + x) * 4;
+                    if (alpha < 0.004f)
+                    {
+                        data[idx + 0] = 128;
+                        data[idx + 1] = 128;
+                        data[idx + 2] = 128;
+                        data[idx + 3] = 0;
+                    }
+                    else
+                    {
+                        // Rich crimson matching weapon blood under DecalModulate (2 * SRC * DST):
+                        // high R keeps bright red even on dark cloth/metal while low G/B saturates blood hue.
+                        data[idx + 0] = static_cast<unsigned char>(std::lround(156.f - 54.f * pool));
+                        data[idx + 1] = static_cast<unsigned char>(std::lround(7.f - 6.f * pool));
+                        data[idx + 2] = static_cast<unsigned char>(std::lround(6.f - 5.f * pool));
+                        data[idx + 3] = static_cast<unsigned char>(std::lround(alpha * 255.f));
+                    }
+                }
+            }
+            mWipeSmearImage = image;
+        }
+        const int f = std::clamp(int(std::lround(fade * FadeLevels)), 0, FadeLevels);
+        const int d = std::clamp(int(std::lround(dry * DryLevels)), 0, DryLevels);
+        const std::uint64_t key = (std::uint64_t(2) << 24) | (std::uint64_t(f) << 8) | std::uint64_t(d);
+        auto& entry = mStates[key];
+        if (!entry)
+            entry = createState(mWipeSmearImage.get(), float(f) / FadeLevels, float(d) / DryLevels, DecalSurface::Weapon);
+        return entry;
+    }
+
     const std::array<osg::ref_ptr<osg::StateSet>, 4>& BrutalBlood::woundStates()
     {
         if (!mWoundStates)

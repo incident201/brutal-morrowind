@@ -13,6 +13,7 @@
 #include "decapitation.hpp"
 #include "bisection.hpp"
 #include "limbsevering.hpp"
+#include "griparms.hpp"
 #include "npcanimation.hpp"
 #include "releasedequipmentcapture.hpp"
 #include "vismask.hpp"
@@ -1153,7 +1154,12 @@ namespace MWRender
         {
             BrutalBlood::WeaponMark mark;
             std::vector<float> distances;
+            std::vector<std::int8_t> triangleSides;
             float minimum = 0.f, maximum = 0.f;
+            std::array<float, 2> sideMinimum{ std::numeric_limits<float>::infinity(),
+                std::numeric_limits<float>::infinity() };
+            std::array<float, 2> sideMaximum{ -std::numeric_limits<float>::infinity(),
+                -std::numeric_limits<float>::infinity() };
         };
 
         struct SwordWipe
@@ -1166,20 +1172,26 @@ namespace MWRender
             float length = 0.f;
             float time = -1.f;
             float cleanedTo = -std::numeric_limits<float>::infinity();
+            std::array<float, 2> cleanedSide{ -std::numeric_limits<float>::infinity(),
+                -std::numeric_limits<float>::infinity() };
+            std::array<bool, 2> sleeveStamped{ false, false };
 
             void captureMarks(const BrutalBlood::ItemBlood& blood)
             {
                 original.clear();
                 revision = blood.revision;
                 cleanedTo = -std::numeric_limits<float>::infinity();
+                cleanedSide = { -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity() };
                 for (const auto& mark : blood.marks)
                 {
-                    auto& sample = original.emplace_back(WipeMark{ mark, {} });
+                    auto& sample = original.emplace_back(WipeMark{ mark, {}, {} });
                     for (const auto& surface : surfaces)
                     {
                         if (surface.model != mark.model || surface.ordinal != mark.ordinal
                             || surface.fingerprint != mark.fingerprint)
                             continue;
+                        std::vector<osg::Vec3f> points;
+                        points.reserve(mark.anchors->size());
                         sample.distances.reserve(mark.anchors->size());
                         for (const auto& anchor : *mark.anchors)
                         {
@@ -1187,18 +1199,37 @@ namespace MWRender
                                     [&](unsigned index) { return index >= surface.vertices.size(); }))
                             {
                                 sample.distances.clear();
+                                points.clear();
                                 break;
                             }
-                            float y = 0.f;
+                            osg::Vec3f pos(0.f, 0.f, 0.f);
                             for (unsigned i = 0; i < 3; ++i)
-                                y += surface.vertices[anchor.indices[i]].y() * anchor.weights[i];
-                            sample.distances.push_back(y);
+                                pos += surface.vertices[anchor.indices[i]] * anchor.weights[i];
+                            points.push_back(pos);
+                            sample.distances.push_back(pos.y());
                         }
                         if (!sample.distances.empty())
                         {
                             const auto [minimum, maximum] = std::ranges::minmax(sample.distances);
                             sample.minimum = minimum;
                             sample.maximum = maximum;
+                            sample.triangleSides.reserve(points.size() / 3);
+                            for (std::size_t base = 0; base + 2 < points.size(); base += 3)
+                            {
+                                const osg::Vec3f& p0 = points[base];
+                                const osg::Vec3f& p1 = points[base + 1];
+                                const osg::Vec3f& p2 = points[base + 2];
+                                const osg::Vec3f normal = (p1 - p0) ^ (p2 - p0);
+                                const float zMetric
+                                    = std::abs(normal.z()) > 1e-6f ? normal.z() : (p0.z() + p1.z() + p2.z());
+                                const std::int8_t side = zMetric < 0.f ? -1 : 1;
+                                sample.triangleSides.push_back(side);
+                                const std::size_t slot = side < 0 ? 0 : 1;
+                                const float triMin = std::min({ p0.y(), p1.y(), p2.y() });
+                                const float triMax = std::max({ p0.y(), p1.y(), p2.y() });
+                                sample.sideMinimum[slot] = std::min(sample.sideMinimum[slot], triMin);
+                                sample.sideMaximum[slot] = std::max(sample.sideMaximum[slot], triMax);
+                            }
                         }
                         break;
                     }
@@ -1234,12 +1265,20 @@ namespace MWRender
             }
         };
 
-        Anchors clipWipedMark(const WipeMark& original, float cleanTo, bool trimEdges = true)
+        Anchors clipWipedMark(const WipeMark& original, float cleanNegZ, float cleanPosZ, bool trimEdges = true)
         {
             Anchors result;
             const auto& anchors = *original.mark.anchors;
-            for (std::size_t base = 0; base < anchors.size(); base += 3)
+            for (std::size_t base = 0; base + 2 < anchors.size(); base += 3)
             {
+                const std::size_t tri = base / 3;
+                const float cleanTo
+                    = (tri < original.triangleSides.size() && original.triangleSides[tri] < 0) ? cleanNegZ : cleanPosZ;
+                if (!std::isfinite(cleanTo))
+                {
+                    result.insert(result.end(), { anchors[base], anchors[base + 1], anchors[base + 2] });
+                    continue;
+                }
                 std::array<SceneUtil::SurfaceDecals::Anchor, 4> polygon;
                 std::size_t count = 0;
                 const auto& y = original.distances;
@@ -1264,7 +1303,7 @@ namespace MWRender
             }
             // Keep the save and draw limits on pathological, heavily tessellated patches.
             if (trimEdges && result.size() > BrutalBlood::MaxWeaponMarkVertices)
-                return clipWipedMark(original, cleanTo, false);
+                return clipWipedMark(original, cleanNegZ, cleanPosZ, false);
             return result;
         }
 
@@ -1301,9 +1340,27 @@ namespace MWRender
                 attached = 0;
             }
         };
+        struct SleeveStain
+        {
+            int part = ESM::PRT_LForearm;
+            float baseFade = .18f;
+            std::shared_ptr<const Anchors> anchors;
+            BloodPatch patch;
+            osg::StateSet* material = nullptr;
+            osg::observer_ptr<osg::Node> node;
+            float age = 0.f;
+        };
         std::array<Hand, 2> hands;
         std::optional<SwordWipe> wipe;
+        std::vector<SleeveStain> sleeveStains;
         std::uint64_t drips = 0, rebuilds = 0, rejected = 0, materialUpdates = 0;
+
+        void clearSleeveStains()
+        {
+            for (auto& stain : sleeveStains)
+                stain.patch.remove();
+            sleeveStains.clear();
+        }
         double lastLength = 0, lastThickness = 0, lastWidth = 0;
         std::size_t lastSides = 0, lastMarks = 0;
 
@@ -1648,18 +1705,23 @@ namespace MWRender
     {
         constexpr std::string_view group = "brutal_sword_wipe";
         auto* store = BrutalBlood::get();
-        if (!store || !mWeaponBloodView)
+        if (!store)
             return;
-        auto& view = *mWeaponBloodView;
         if (!mSwordWipeItem.isSet() || !isPlaying(group) || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
             || mBodyAwareness || mPtr.getClass().getCreatureStats(mPtr).isDead())
         {
-            view.wipe.reset();
+            if (mWeaponBloodView)
+                mWeaponBloodView->wipe.reset();
             return;
         }
+        if (!mWeaponBloodView)
+            mWeaponBloodView = std::make_shared<WeaponBloodView>();
+        auto& view = *mWeaponBloodView;
 
         const float align = getTextKeyTime("brutal_sword_wipe: align");
         const float start = getTextKeyTime("brutal_sword_wipe: contact start");
+        const float pass1End = getTextKeyTime("brutal_sword_wipe: pass1 end");
+        const float pass2Start = getTextKeyTime("brutal_sword_wipe: pass2 start");
         const float end = getTextKeyTime("brutal_sword_wipe: contact end");
         const float release = getTextKeyTime("brutal_sword_wipe: release");
         const float t = getCurrentTime(group);
@@ -1668,6 +1730,7 @@ namespace MWRender
             view.wipe.reset();
             return;
         }
+        const bool twoPass = pass1End > start && pass2Start > pass1End && end > pass2Start;
         auto* part = getWeaponNode();
         const auto held = heldMeleeWeapon(mPtr, false);
         if (!part || held.item.isEmpty() || held.item.getCellRef().getRefNum() != mSwordWipeItem)
@@ -1677,10 +1740,10 @@ namespace MWRender
         const auto paths = part->getParentalNodePaths();
         if (paths.empty())
             return;
-        const osg::Matrixf weapon = osg::computeLocalToWorld(paths.front());
+        osg::Matrixf weapon = osg::computeLocalToWorld(paths.front());
         if (!view.wipe || view.wipe->part.get() != part || view.wipe->item != key || t < view.wipe->time)
         {
-            if (!blood || blood->marks.empty() || t > end)
+            if (t > end)
                 return;
             auto& wipe = view.wipe.emplace();
             wipe.part = part;
@@ -1708,37 +1771,116 @@ namespace MWRender
                     if (std::ranges::all_of(triangle, [&](unsigned index) { return index < vertices->size(); }))
                         sample.triangles.push_back(triangle);
             }
-            wipe.captureMarks(*blood);
+            if (blood && !blood->marks.empty())
+                wipe.captureMarks(*blood);
         }
         auto& wipe = *view.wipe;
         wipe.time = t;
         if (wipe.length < 8.f || wipe.length > 250.f)
             return;
-        // Match the reference sweep baked into the imported clip. Only the
-        // difference between that reference and this mesh moves the left arm.
+        // Match the reference sweep baked into the clip. Only the difference
+        // between that reference and this mesh moves the left arm.
         constexpr float referenceLength = 60.f;
-        constexpr float bladeStart = .135f;
-        const float fraction = std::lerp(bladeStart, 1.f, easeWipe((t - start) / (end - start)));
-        const float position = fraction * wipe.length;
+        const float bladeStart = twoPass ? (13.f / referenceLength) : .135f;
+        const float bladeEnd = twoPass ? (52.f / referenceLength) : 1.f;
+        float progress = 0.f;
+        float weight = 0.f;
+        if (!twoPass)
         {
-            const float weight = easeWipe((t - align) / (start - align)) * easeWipe((release - t) / (release - end));
-            const auto node = getNodeMap().find("Bip01 L Clavicle");
-            if (node != getNodeMap().end())
+            progress = easeWipe((t - start) / (end - start));
+            weight = easeWipe((t - align) / (start - align)) * easeWipe((release - t) / (release - end));
+        }
+        else
+        {
+            const float flipMid = .5f * (pass1End + pass2Start);
+            if (t < flipMid)
             {
-                const auto clavicle = node->second.get();
-                const auto parentPaths = clavicle->getParentalNodePaths();
-                if (!parentPaths.empty())
+                progress = easeWipe((t - start) / (pass1End - start));
+                weight = easeWipe((t - align) / (start - align))
+                    * easeWipe((flipMid - t) / std::max(1e-4f, flipMid - pass1End));
+            }
+            else
+            {
+                progress = easeWipe((t - pass2Start) / (end - pass2Start));
+                weight = easeWipe((t - flipMid) / std::max(1e-4f, pass2Start - flipMid))
+                    * easeWipe((release - t) / (release - end));
+            }
+        }
+        const float refFraction = std::lerp(bladeStart, bladeEnd, progress);
+        const float position = std::lerp(bladeStart * wipe.length, wipe.length, progress);
+        if (weight > 0.f)
+        {
+            const osg::Vec3f delta = wipe.bladeCentre(position) - osg::Vec3f(0.f, refFraction * referenceLength, 0.f);
+            if (twoPass)
+            {
+                // In two-pass shield wipe the left arm holds the shield steady while the right hand
+                // sweeps the blade, so keep L Clavicle fixed and adjust R Clavicle's sweep travel.
+                const osg::Vec3f weaponShift = -delta * weight;
+                if (weaponShift.length2() > 1e-8f)
                 {
-                    auto parent = parentPaths.front();
-                    parent.pop_back();
-                    const osg::Vec3f delta = wipe.bladeCentre(position) - osg::Vec3f(0.f, fraction * referenceLength, 0.f);
-                    auto matrix = clavicle->getMatrix();
-                    mSwordWipeSourcePose = { clavicle, matrix };
-                    const auto local = weapon * osg::Matrixf::inverse(osg::computeLocalToWorld(parent));
-                    matrix.setTrans(matrix.getTrans() + osg::Matrixf::transform3x3(delta * weight, local));
-                    clavicle->setMatrix(matrix);
+                    const auto node = getNodeMap().find("Bip01 R Clavicle");
+                    if (node != getNodeMap().end())
+                    {
+                        auto* clavicle = node->second.get();
+                        const auto parentPaths = clavicle->getParentalNodePaths();
+                        if (!parentPaths.empty())
+                        {
+                            auto parent = parentPaths.front();
+                            parent.pop_back();
+                            auto matrix = clavicle->getMatrix();
+                            mSwordWipeSourcePose.emplace_back(clavicle, matrix);
+                            const auto local = weapon * osg::Matrixf::inverse(osg::computeLocalToWorld(parent));
+                            matrix.setTrans(matrix.getTrans() + osg::Matrixf::transform3x3(weaponShift, local));
+                            clavicle->setMatrix(matrix);
+                            if (mSkeleton)
+                                mSkeleton->markDirty();
+                            weapon = osg::computeLocalToWorld(paths.front());
+                        }
+                    }
+                }
+            }
+            else
+            {
+                // In shieldless wipe keep both shoulders fixed and re-solve both arms via two-bone
+                // IK with outward/downward elbow guides so:
+                //  1. short blades (daggers) never pinch the elbows together across the chest, and
+                //  2. the left elbow never inverts inward at the far tip of the sweep (even on longswords).
+                const osg::Vec3f worldDelta = osg::Matrixf::transform3x3(delta * weight, weapon);
+                const float yaw = mPtr.getRefData().getPosition().rot[2];
+                const osg::Vec3f rightDir(std::cos(yaw), -std::sin(yaw), 0.f);
+                const osg::Vec3f upDir(0.f, 0.f, 1.f);
+                GripArmLimits limits;
+                limits.clavicleTurn = osg::DegreesToRadians(18.f);
+                limits.minElbowBend = .25f * weight;
+                limits.maxElbowBend = 2.45f;
+                limits.elbows[0] = { rightDir * .55f - upDir * .85f, 1.8f * weight };
+                limits.elbows[1] = { -rightDir * .85f - upDir * .45f, float(osg::PI) * weight };
+                const std::array<osg::Matrixf, 2> corrections{
+                    osg::Matrixf::translate(-worldDelta * .25f),
+                    osg::Matrixf::translate(worldDelta * .75f),
+                };
+                std::array<GripArm, 2> arms;
+                float maxClamp = 0.f;
+                if (solveGripArms(getNodeMap(), osg::Matrixf(),
+                        [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, maxClamp, limits,
+                        &corrections))
+                {
+                    for (const auto& arm : arms)
+                    {
+                        if (arm.clavicle)
+                        {
+                            mSwordWipeSourcePose.emplace_back(arm.clavicle, arm.clavicleSource);
+                            arm.clavicle->setMatrix(arm.clavicleResult);
+                        }
+                        for (unsigned j = 0; j < arm.bones.size(); ++j)
+                        {
+                            mSwordWipeSourcePose.emplace_back(arm.bones[j], arm.source[j]);
+                            arm.bones[j]->setMatrix(arm.result[j]);
+                        }
+                    }
                     if (mSkeleton)
                         mSkeleton->markDirty();
+                    weapon = osg::computeLocalToWorld(paths.front());
                 }
             }
         }
@@ -1746,33 +1888,202 @@ namespace MWRender
             return;
         if (blood->revision != wipe.revision)
             wipe.captureMarks(*blood);
-        const float cleanTo = t >= end ? wipe.length + .05f : position;
-        if (cleanTo <= wipe.cleanedTo)
+        const auto stampSleeveStain = [&](std::size_t passIndex, bool isTwoPass) {
+            if (passIndex >= wipe.sleeveStamped.size() || wipe.sleeveStamped[passIndex])
+                return;
+            if (!Settings::game().mBrutalWeaponBlood)
+                return;
+            // Use the dedicated directional flat-blade blood smear texture so the stain reads
+            // as wiped blood streaks matching the sword's crimson hue: Pass 1 leaves a clear
+            // smear, Pass 2 deepens it to full fresh-blood saturation.
+            const float initialFade = passIndex == 0 ? .10f : 0.f;
+            auto* mat = store->wipeSmearState(initialFade, 0.f);
+            if (!mat)
+                return;
+
+            // Project a tight, shallow smear strictly onto the top face of the forearm/sleeve
+            // right where the blade flat rubs (staying well clear of the forearm strap and never
+            // wrapping around the sides/underside of the arm).
+            const osg::Vec3f contact = wipe.bladeCentre(position) * weapon;
+            osg::Vec3f outward
+                = osg::Matrixf::transform3x3(osg::Vec3f(0.f, 0.f, passIndex == 0 ? 1.f : -1.f), weapon);
+            if (outward.normalize() < 1e-4f)
+                outward = osg::Vec3f(0.f, 0.f, 1.f);
+            osg::Vec3f tangent = osg::Matrixf::transform3x3(osg::Vec3f(0.f, 1.f, 0.f), weapon);
+            if (tangent.normalize() < 1e-4f)
+                tangent = osg::Vec3f(1.f, 0.f, 0.f);
+            // Pull the projector origin slightly outward along the surface normal so the shallow
+            // projection box only catches the upward-facing contact strip, never the underside.
+            const osg::Vec3f cross = outward ^ tangent;
+            const osg::Vec3f origin = contact + outward * .8f + (passIndex == 1 ? cross * .25f : osg::Vec3f());
+
+            const std::array<int, 4> candidates = isTwoPass
+                ? std::array<int, 4>{ ESM::PRT_LForearm, ESM::PRT_LWrist, ESM::PRT_LHand, ESM::PRT_Cuirass }
+                : std::array<int, 4>{ ESM::PRT_LHand, ESM::PRT_LWrist, ESM::PRT_LForearm, ESM::PRT_Cuirass };
+            std::vector<Surface> armSurfaces;
+            for (const int partIdx : candidates)
+            {
+                if (!mObjectParts[partIdx])
+                    continue;
+                SurfacesVisitor visitor(armSurfaces, partIdx, mPartModels[partIdx]);
+                visitor.collect(mObjectParts[partIdx]->getNode(), mPtr.getRefData().getBaseNode());
+            }
+            if (armSurfaces.empty())
+                return;
+            const auto bones = [this](std::string_view name) { return getBoneWorldMatrix(name); };
+            const double width = isTwoPass ? 5.6 : 4.6;
+            const double height = 3.0;
+            const double depth = 2.6;
+            SceneUtil::DecalProjector::Result best;
+            Surface* selected = nullptr;
+            for (auto& surface : armSurfaces)
+            {
+                auto geometry = posed(surface, bones);
+                if (!geometry)
+                    continue;
+                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
+                if (!vertices)
+                    continue;
+                std::vector<osg::Vec3d> worldVerts(vertices->begin(), vertices->end());
+                auto projection = SceneUtil::DecalProjector::project(worldVerts, surface.triangles,
+                    osg::Vec3d(origin), osg::Vec3d(outward), osg::Vec3d(tangent), width, height, depth, 16.0, true);
+                if (!projection.vertices.empty() && projection.distance <= depth && projection.distance < best.distance)
+                {
+                    best = std::move(projection);
+                    selected = &surface;
+                }
+            }
+            if (!selected)
+                return;
+            // Pass 2 replaces the Pass 1 smear on the same spot with the slightly deeper combined
+            // smear so there is always ONE crisp local mark rather than scattered duplicates.
+            if (passIndex == 1 && !view.sleeveStains.empty())
+            {
+                view.sleeveStains.back().patch.remove();
+                view.sleeveStains.pop_back();
+            }
+            constexpr std::size_t maxSleeveStains = 4;
+            while (view.sleeveStains.size() >= maxSleeveStains)
+            {
+                view.sleeveStains.front().patch.remove();
+                view.sleeveStains.erase(view.sleeveStains.begin());
+            }
+            auto anchors = std::make_shared<const Anchors>(std::move(best.vertices));
+            WeaponBloodView::SleeveStain stain;
+            stain.part = selected->part;
+            stain.baseFade = initialFade;
+            stain.anchors = anchors;
+            stain.material = mat;
+            stain.node = mObjectParts[selected->part] ? mObjectParts[selected->part]->getNode().get() : nullptr;
+            stain.age = 0.f;
+            if (stain.patch.attach(*selected, *anchors, mat))
+            {
+                view.sleeveStains.push_back(std::move(stain));
+                wipe.sleeveStamped[passIndex] = true;
+            }
+        };
+
+        if (!twoPass)
+        {
+            const float cleanTo = t >= end ? wipe.length + .05f : position;
+            if (cleanTo <= wipe.cleanedTo)
+                return;
+            const bool changed = std::ranges::any_of(wipe.original, [&](const WipeMark& mark) {
+                return !mark.distances.empty() && mark.minimum < cleanTo && mark.maximum >= wipe.cleanedTo;
+            });
+            wipe.cleanedTo = cleanTo;
+            if (!changed)
+                return;
+            if (progress >= .22f)
+                stampSleeveStain(0, false);
+            std::vector<BrutalBlood::WeaponMark> remaining;
+            remaining.reserve(wipe.original.size());
+            for (const auto& original : wipe.original)
+            {
+                if (original.distances.empty() || cleanTo <= original.minimum)
+                    remaining.push_back(original.mark);
+                else if (cleanTo < original.maximum)
+                {
+                    auto anchors = clipWipedMark(original, cleanTo, cleanTo);
+                    if (!anchors.empty())
+                    {
+                        auto& mark = remaining.emplace_back(original.mark);
+                        mark.anchors = std::make_shared<const Anchors>(std::move(anchors));
+                    }
+                }
+            }
+            // Write the clipped anchors to the item itself. If movement, combat or
+            // saving interrupts the animation, the uncleaned side remains intact.
+            blood->marks = std::move(remaining);
+            blood->revision = wipe.revision = store->nextRevision();
+            if (blood->marks.empty())
+            {
+                blood->wash = 0.;
+                blood->dripUntil = 0.f;
+            }
+            view.sync(view.hands[0], *store, blood, key, ESM::PRT_Weapon, part, mPartModels[ESM::PRT_Weapon],
+                mPtr.getRefData().getBaseNode());
+            return;
+        }
+        // Two-pass sleeve wipe: Pass 1 cleans the -Z flat (slot 0); Pass 2 cleans the +Z flat (slot 1).
+        std::array<float, 2> targetSide = wipe.cleanedSide;
+        if (t >= pass1End)
+            targetSide[0] = std::max(targetSide[0], wipe.length + .05f);
+        else
+            targetSide[0] = std::max(targetSide[0],
+                std::lerp(bladeStart * wipe.length, wipe.length, easeWipe((t - start) / (pass1End - start))));
+        if (t >= end)
+            targetSide[1] = std::max(targetSide[1], wipe.length + .05f);
+        else if (t >= pass2Start)
+            targetSide[1] = std::max(targetSide[1],
+                std::lerp(bladeStart * wipe.length, wipe.length, easeWipe((t - pass2Start) / (end - pass2Start))));
+        if (targetSide[0] <= wipe.cleanedSide[0] && targetSide[1] <= wipe.cleanedSide[1])
             return;
         const bool changed = std::ranges::any_of(wipe.original, [&](const WipeMark& mark) {
-            return !mark.distances.empty() && mark.minimum < cleanTo && mark.maximum >= wipe.cleanedTo;
+            if (mark.distances.empty())
+                return false;
+            for (std::size_t slot = 0; slot < 2; ++slot)
+                if (targetSide[slot] > wipe.cleanedSide[slot] && mark.sideMinimum[slot] < targetSide[slot]
+                    && mark.sideMaximum[slot] >= wipe.cleanedSide[slot])
+                    return true;
+            return false;
         });
-        wipe.cleanedTo = cleanTo;
+        wipe.cleanedSide = targetSide;
         if (!changed)
             return;
+        if (t < pass2Start && progress >= .22f)
+            stampSleeveStain(0, true);
+        else if (t >= pass2Start && progress >= .22f)
+            stampSleeveStain(1, true);
         std::vector<BrutalBlood::WeaponMark> remaining;
         remaining.reserve(wipe.original.size());
         for (const auto& original : wipe.original)
         {
-            if (original.distances.empty() || cleanTo <= original.minimum)
-                remaining.push_back(original.mark);
-            else if (cleanTo < original.maximum)
+            if (original.distances.empty())
             {
-                auto anchors = clipWipedMark(original, cleanTo);
-                if (!anchors.empty())
-                {
-                    auto& mark = remaining.emplace_back(original.mark);
-                    mark.anchors = std::make_shared<const Anchors>(std::move(anchors));
-                }
+                remaining.push_back(original.mark);
+                continue;
+            }
+            const bool clean0 = targetSide[0] > original.sideMinimum[0];
+            const bool clean1 = targetSide[1] > original.sideMinimum[1];
+            if (!clean0 && !clean1)
+            {
+                remaining.push_back(original.mark);
+                continue;
+            }
+            const bool gone0 = targetSide[0] >= original.sideMaximum[0];
+            const bool gone1 = targetSide[1] >= original.sideMaximum[1];
+            if (gone0 && gone1)
+                continue;
+            auto anchors = clipWipedMark(original, targetSide[0], targetSide[1]);
+            if (!anchors.empty())
+            {
+                auto& mark = remaining.emplace_back(original.mark);
+                mark.anchors = std::make_shared<const Anchors>(std::move(anchors));
             }
         }
-        // Write the clipped anchors to the item itself. If movement, combat or
-        // saving interrupts the animation, the uncleaned side remains intact.
+        // Write the per-side clipped anchors to the item itself: interrupting after
+        // Pass 1 keeps Side 1 clean while Side 2 retains its blood until wiped.
         blood->marks = std::move(remaining);
         blood->revision = wipe.revision = store->nextRevision();
         if (blood->marks.empty())
@@ -1852,6 +2163,65 @@ namespace MWRender
                 }
             }
         }
+
+        // Age and smoothly fade temporary blood smears transferred onto the first-person sleeve
+        // during weapon wiping; water and rain wash them faster, and changing clothes drops them.
+        if (mWeaponBloodView && !mWeaponBloodView->sleeveStains.empty())
+        {
+            if (!enabled || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
+                || mPtr.getClass().getCreatureStats(mPtr).isDead())
+            {
+                mWeaponBloodView->clearSleeveStains();
+            }
+            else
+            {
+                float rate = 1.f;
+                if (mPtr.isInCell())
+                {
+                    if (world->isSwimming(mPtr) || world->isUnderwater(MWWorld::ConstPtr(mPtr), .75f))
+                        rate = 12.f;
+                    else
+                    {
+                        const auto* cell = mPtr.getCell()->getCell();
+                        const int weather = world->getCurrentWeatherScriptId();
+                        if ((cell->isExterior() || cell->isQuasiExterior()) && (weather == 4 || weather == 5))
+                            rate = 3.f;
+                    }
+                }
+                constexpr float holdSeconds = 25.f;
+                constexpr float lifetimeSeconds = 45.f;
+                auto& stains = mWeaponBloodView->sleeveStains;
+                for (auto it = stains.begin(); it != stains.end();)
+                {
+                    osg::Node* currentPart
+                        = it->part >= 0 && it->part < ESM::PRT_Count && mObjectParts[it->part]
+                        ? mObjectParts[it->part]->getNode().get()
+                        : nullptr;
+                    it->age += dt * rate;
+                    if (!currentPart || currentPart != it->node.get() || it->age >= lifetimeSeconds)
+                    {
+                        it->patch.remove();
+                        it = stains.erase(it);
+                        continue;
+                    }
+                    const float dry = .05f + std::clamp(it->age / holdSeconds, 0.f, 1.f) * .80f
+                        + std::clamp((it->age - holdSeconds) / (lifetimeSeconds - holdSeconds), 0.f, 1.f) * .15f;
+                    const float fade = it->baseFade
+                        + (1.f - it->baseFade)
+                            * std::clamp((it->age - holdSeconds) / (lifetimeSeconds - holdSeconds), 0.f, 1.f);
+                    if (auto* decals = it->patch.decals.get())
+                    {
+                        if (auto* state = store->wipeSmearState(fade, dry); state && state != it->material)
+                        {
+                            decals->setPatchState(it->patch.id, state);
+                            it->material = state;
+                            ++mWeaponBloodView->materialUpdates;
+                        }
+                    }
+                    ++it;
+                }
+            }
+        }
     }
 
     std::map<std::string, double> NpcAnimation::getWeaponBloodStats() const
@@ -1880,6 +2250,7 @@ namespace MWRender
             result["halfWidth"] = view.lastWidth;
             result["sides"] = double(view.lastSides);
             result["sideMarks"] = double(view.lastMarks);
+            result["sleeveStains"] = double(view.sleeveStains.size());
         }
         if (auto* store = BrutalBlood::get())
         {

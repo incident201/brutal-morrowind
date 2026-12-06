@@ -166,14 +166,24 @@ namespace MWWorld
         ptr.getClass().getNpcStats(ptr).setDrawState(state);
     }
 
-    void Player::requestWeaponWipe()
+    void Player::requestWeaponWipe(bool manual)
     {
-        mWeaponWipeRequested = getDrawState() == MWMechanics::DrawState::Nothing;
+        const auto state = getDrawState();
+        if (manual)
+        {
+            if (state == MWMechanics::DrawState::Weapon)
+                mWeaponWipeRequested = WeaponWipeRequest::Manual;
+        }
+        else
+        {
+            mWeaponWipeRequested
+                = state == MWMechanics::DrawState::Nothing ? WeaponWipeRequest::Sheath : WeaponWipeRequest::None;
+        }
     }
 
-    bool Player::takeWeaponWipeRequest()
+    Player::WeaponWipeRequest Player::takeWeaponWipeRequest()
     {
-        return std::exchange(mWeaponWipeRequested, false);
+        return std::exchange(mWeaponWipeRequested, WeaponWipeRequest::None);
     }
 
     void Player::yaw(float yaw)
@@ -274,7 +284,7 @@ namespace MWWorld
         mMarkedCell = nullptr;
         mTeleported = false;
         mJumping = false;
-        mWeaponWipeRequested = false;
+        mWeaponWipeRequested = WeaponWipeRequest::None;
         mCurrentCrimeId = -1;
         mPaidCrimeId = -1;
         mPreviousItems.clear();

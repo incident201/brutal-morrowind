@@ -3,12 +3,15 @@
 local input=require('openmw.input')
 local storage=require('openmw.storage')
 local S=require('scripts.brutal_morrowind.settings')
-local KICK,SPRINT,GRAB='BrutalKick','BrutalSprint','BrutalGrab'
+local KICK,SPRINT,GRAB,WIPE='BrutalKick','BrutalSprint','BrutalGrab','BrutalWipe'
 if not input.triggers[KICK] then
     input.registerTrigger{key=KICK,l10n='BrutalMorrowind',name='kickBinding',description='kickBindingDescription'}
 end
 if not input.triggers[GRAB] then
     input.registerTrigger{key=GRAB,l10n='BrutalMorrowind',name='grabBinding',description='grabBindingDescription'}
+end
+if not input.triggers[WIPE] then
+    input.registerTrigger{key=WIPE,l10n='BrutalMorrowind',name='wipeBinding',description='wipeBindingDescription'}
 end
 if not input.actions[SPRINT] then
     input.registerAction{key=SPRINT,type=input.ACTION_TYPE.Boolean,defaultValue=false,
@@ -30,4 +33,5 @@ end
 default(S.DEFAULTS.kickBinding,'trigger',KICK,input.KEY.V)
 default(S.DEFAULTS.grabBinding,'trigger',GRAB,input.KEY.G)
 default(S.DEFAULTS.sprintBinding,'action',SPRINT,input.KEY.LeftShift)
-return {KICK=KICK,SPRINT=SPRINT,GRAB=GRAB}
+default(S.DEFAULTS.wipeBinding,'trigger',WIPE,input.KEY.H)
+return {KICK=KICK,SPRINT=SPRINT,GRAB=GRAB,WIPE=WIPE}

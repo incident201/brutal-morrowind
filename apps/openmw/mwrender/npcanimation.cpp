@@ -3137,26 +3137,196 @@ namespace MWRender
             && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("meshes/brutal_fp/xbase_anim.1st.nif")))
         {
             // Dark Messiah first-person shield clips orient Shield Bone with +Y downward
-            // and +X rightward relative to Morrowind's vanilla Shield Bone convention (+Y up, +Z front),
-            // centered on the reference shield's local center (-5.76, -1.72, 0.96).
-            // Rotate every shield (vanilla and modded) 180 deg around local Z to match vanilla OpenMW's
-            // upright orientation, re-center its geometry on the grip anchor, and keep tall tower shields
-            // below the crosshair.
-            osg::ComputeBoundsVisitor bounds;
-            attached->accept(bounds);
-            const osg::BoundingBox bb = bounds.getBoundingBox();
-            if (bb.valid())
+            // and +X rightward relative to Morrowind's vanilla Shield Bone convention (+Y up, +Z front).
+            // Rotate every shield 180 deg around local Z so it faces upright and the Morrowind
+            // hand/forearm straps align with the player's fist and forearm. When the shield mesh
+            // carries Morrowind's dedicated grip/strap geometry, align directly to its hand strap
+            // and gently arch the cloned strap loops outward so they wrap cleanly around the fist
+            // and forearm instead of clipping through the arm.
+            struct ShieldStrapFinder : osg::NodeVisitor
             {
-                const osg::Vec3f center = bb.center();
-                const float halfHeight = (bb.yMax() - bb.yMin()) * 0.5f;
-                const float halfDepth = (bb.zMax() - bb.zMin()) * 0.5f;
-                const osg::Vec3f refCenter(-5.76f, -1.72f, 0.96f);
-                // Positive Shield Bone +Y moves downward in view space.
-                const float extraDrop = std::max(0.f, halfHeight - 26.f)
-                    + std::max(0.f, halfDepth - 8.f) * 0.35f;
-                const osg::Matrixf align = osg::Matrixf::translate(-center)
+                struct Entry
+                {
+                    osg::Geometry* geom;
+                    osg::Group* parent;
+                    osg::Matrixf toRoot;
+                };
+                std::vector<Entry> straps;
+                osg::Matrixf matrix;
+                bool inStrapState = false;
+                ShieldStrapFinder()
+                    : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                {
+                }
+                static bool stateSetHasStrapTexture(const osg::StateSet* ss)
+                {
+                    if (!ss)
+                        return false;
+                    for (unsigned unit = 0; unit < 4; ++unit)
+                    {
+                        const auto* attr = ss->getTextureAttribute(unit, osg::StateAttribute::TEXTURE);
+                        const auto* tex = dynamic_cast<const osg::Texture*>(attr);
+                        if (!tex)
+                            continue;
+                        std::string name = Misc::StringUtils::lowerCase(tex->getName());
+                        if (name.find("grip") != std::string::npos || name.find("strap") != std::string::npos)
+                            return true;
+                        if (const auto* img = tex->getNumImages() > 0 ? tex->getImage(0) : nullptr)
+                        {
+                            name = Misc::StringUtils::lowerCase(img->getFileName());
+                            if (name.find("grip") != std::string::npos || name.find("strap") != std::string::npos)
+                                return true;
+                        }
+                    }
+                    return false;
+                }
+                void apply(osg::Node& node) override
+                {
+                    const bool prevStrap = inStrapState;
+                    if (!inStrapState && stateSetHasStrapTexture(node.getStateSet()))
+                        inStrapState = true;
+                    traverse(node);
+                    inStrapState = prevStrap;
+                }
+                void apply(osg::Transform& node) override
+                {
+                    const bool prevStrap = inStrapState;
+                    if (!inStrapState && stateSetHasStrapTexture(node.getStateSet()))
+                        inStrapState = true;
+                    const osg::Matrixf prev = matrix;
+                    osg::Matrixd local;
+                    node.computeLocalToWorldMatrix(local, this);
+                    matrix = osg::Matrixf(local) * matrix;
+                    traverse(node);
+                    matrix = prev;
+                    inStrapState = prevStrap;
+                }
+                void apply(osg::Geometry& geom) override
+                {
+                    if (inStrapState || stateSetHasStrapTexture(geom.getStateSet()))
+                    {
+                        osg::Group* directParent = nullptr;
+                        const auto& path = getNodePath();
+                        if (path.size() >= 2)
+                            directParent = path[path.size() - 2]->asGroup();
+                        straps.push_back({ &geom, directParent, matrix });
+                    }
+                }
+            };
+
+            ShieldStrapFinder finder;
+            attached->accept(finder);
+
+            osg::Vec3f handRawSum(0.f, 0.f, 0.f);
+            unsigned handRawCount = 0;
+            for (const auto& entry : finder.straps)
+            {
+                const auto* verts = dynamic_cast<const osg::Vec3Array*>(entry.geom->getVertexArray());
+                if (!verts)
+                    continue;
+                for (const auto& v : *verts)
+                {
+                    const osg::Vec3f p = v * entry.toRoot;
+                    if (p.x() < -5.f && p.z() < -0.5f)
+                    {
+                        handRawSum += p;
+                        ++handRawCount;
+                    }
+                }
+            }
+
+            osg::Matrixf align;
+            bool hasAlign = false;
+            if (handRawCount > 0)
+            {
+                const osg::Vec3f pHandRaw = handRawSum / static_cast<float>(handRawCount);
+                // Seat the hand-strap arch at canonical (0.25, -4.48) inside the curled fist,
+                // preserving the shield framing in the viewport while keeping the shield plate's
+                // Z depth unchanged.
+                align = osg::Matrixf::translate(-pHandRaw.x(), -pHandRaw.y(), 0.f)
                     * osg::Matrixf::rotate(osg::PIf, osg::Z_AXIS)
-                    * osg::Matrixf::translate(refCenter + osg::Vec3f(0.f, extraDrop, 0.f));
+                    * osg::Matrixf::translate(0.25f, -4.48f, 0.f);
+                hasAlign = true;
+
+                // Clone strap vertex arrays onto fresh VBO-backed Vec3Arrays and replace the
+                // geometry inside THIS attached instance's direct parent (leaving cached NPC /
+                // world shield templates untouched).
+                // Forearm centerline passes through aligned Shield Y = -2.03 => raw Y = pHandRaw.y - 2.45.
+                const float yForeRaw = pHandRaw.y() - 2.45f;
+                for (const auto& entry : finder.straps)
+                {
+                    auto* geom = entry.geom;
+                    const auto* srcVerts = dynamic_cast<const osg::Vec3Array*>(geom->getVertexArray());
+                    if (!srcVerts)
+                        continue;
+                    osg::Matrixf fromRoot;
+                    if (!fromRoot.invert(entry.toRoot))
+                        continue;
+                    osg::ref_ptr<osg::Vec3Array> dstVerts = new osg::Vec3Array(srcVerts->begin(), srcVerts->end());
+                    for (auto& v : *dstVerts)
+                    {
+                        osg::Vec3f p = v * entry.toRoot;
+                        if (p.x() < -5.f)
+                        {
+                            // Hand-grip strap: arch the leather grip bar out into the hollow
+                            // between palm (z=-3.6) and curled fingertips (z=-5.3), keeping
+                            // rivet ends (z >= 0.7) pinned flush to the shield plate.
+                            const float dy = (p.y() - pHandRaw.y()) / 9.0f;
+                            const float bell = dy * dy < 1.f ? (1.f - dy * dy) * (1.f - dy * dy) : 0.f;
+                            const float depth = std::clamp((0.7f - p.z()) / 1.8f, 0.f, 1.f);
+                            p.z() -= 2.3f * bell * depth;
+                            p.x() += (pHandRaw.x() - p.x()) * (0.65f * bell * depth);
+                        }
+                        else if (p.x() > 0.f)
+                        {
+                            // Forearm strap: form a smooth wide U-arch (1 - dy^4) centered over
+                            // the forearm centerline (yForeRaw) so both the top and side shoulders
+                            // clear bare forearms, sleeved robes, and bulky armored bracers/gauntlets
+                            // (iron, ebony, daedric) while keeping rivet ends pinned to the shield.
+                            const float dy = std::abs(p.y() - yForeRaw) / 12.5f;
+                            const float d2 = dy * dy;
+                            const float bell = dy < 1.f ? (1.f - d2 * d2) : 0.f;
+                            const float depth = std::clamp((3.2f - p.z()) / 3.0f, 0.f, 1.f);
+                            p.z() -= 3.4f * bell * depth;
+                        }
+                        v = p * fromRoot;
+                    }
+                    dstVerts->dirty();
+                    osg::ref_ptr<osg::Geometry> cloned
+                        = static_cast<osg::Geometry*>(geom->clone(osg::CopyOp::SHALLOW_COPY));
+                    cloned->setUseDisplayList(false);
+                    cloned->setUseVertexBufferObjects(true);
+                    cloned->setVertexArray(dstVerts);
+                    cloned->dirtyBound();
+                    cloned->dirtyGLObjects();
+                    if (entry.parent)
+                        entry.parent->replaceChild(geom, cloned);
+                }
+                Log(Debug::Verbose) << "First-person shield strap fit: straps=" << finder.straps.size()
+                                    << " handVerts=" << handRawCount << " pHandRaw=(" << pHandRaw.x() << ","
+                                    << pHandRaw.y() << "," << pHandRaw.z() << ")";
+            }
+            else
+            {
+                osg::ComputeBoundsVisitor bounds;
+                attached->accept(bounds);
+                const osg::BoundingBox bb = bounds.getBoundingBox();
+                if (bb.valid())
+                {
+                    const osg::Vec3f center = bb.center();
+                    const float halfHeight = (bb.yMax() - bb.yMin()) * 0.5f;
+                    const float halfDepth = (bb.zMax() - bb.zMin()) * 0.5f;
+                    const osg::Vec3f refCenter(-5.76f, -1.72f, 0.96f);
+                    const float extraDrop = std::max(0.f, halfHeight - 26.f)
+                        + std::max(0.f, halfDepth - 8.f) * 0.35f;
+                    align = osg::Matrixf::translate(-center)
+                        * osg::Matrixf::rotate(osg::PIf, osg::Z_AXIS)
+                        * osg::Matrixf::translate(refCenter + osg::Vec3f(0.f, extraDrop, 0.f));
+                    hasAlign = true;
+                }
+            }
+            if (hasAlign)
+            {
                 if (osg::Group* parent = attached->getNumParents() > 0 ? attached->getParent(0) : nullptr)
                 {
                     osg::ref_ptr<osg::MatrixTransform> wrapper = new osg::MatrixTransform(align);

@@ -157,12 +157,11 @@ namespace MWRender
         };
         restoreNpcGuardPose();
         restoreNpcTwoHandGuardPose();
-        const bool wipeFitted = mSwordWipeSourcePose.first.valid();
-        if (wipeFitted)
-        {
-            mSwordWipeSourcePose.first->setMatrix(mSwordWipeSourcePose.second);
-            mSwordWipeSourcePose.first = nullptr;
-        }
+        const bool wipeFitted = !mSwordWipeSourcePose.empty();
+        for (const auto& [node, source] : mSwordWipeSourcePose)
+            if (node.valid())
+                node->setMatrix(source);
+        mSwordWipeSourcePose.clear();
         if (!wipeFitted && mClinchSourcePose.empty() && mSwordWallSourcePose.empty() && mHeldGripSourcePose.empty()
             && mBackstabSourcePose.empty())
         {

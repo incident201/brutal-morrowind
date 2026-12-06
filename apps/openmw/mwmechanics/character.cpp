@@ -2893,10 +2893,12 @@ namespace MWMechanics
         }
     }
 
-    ESM::RefNum CharacterController::getWeaponWipeItem() const
+    ESM::RefNum CharacterController::getWeaponWipeItem(bool manual) const
     {
-        if (mWeaponType != ESM::Weapon::LongBladeOneHand || mUpperBodyState != UpperBodyState::WeaponEquipped
-            || !brutalDmFirstPerson() || !Settings::game().mBrutalWeaponBlood || mWeapon.isEmpty()
+        const bool bladed = mWeaponType == ESM::Weapon::LongBladeOneHand
+            || mWeaponType == ESM::Weapon::ShortBladeOneHand;
+        if (!bladed || mUpperBodyState != UpperBodyState::WeaponEquipped
+            || !brutalDmFirstPerson() || (!manual && !Settings::game().mBrutalWeaponBlood) || mWeapon.isEmpty()
             || mInJump || isKnockedDown() || isKnockedOut() || isRecovery() || isScriptedAnimPlaying()
             || mBrutalBlock != BrutalBlock::None || mBrutalCombo != BrutalCombo::None
             || mGroundFinisher || mBackstab.mPhase != BrutalBackstabPhase::None
@@ -2906,26 +2908,39 @@ namespace MWMechanics
 
         const auto world = MWBase::Environment::get().getWorld();
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (stats.getDrawState() != DrawState::Nothing || stats.isDead() || stats.mBrutalClinchActive
-            || stats.mBrutalCarryingObject || stats.mBrutalSlidePhase != 0 || !world->isFirstPerson()
-            || !world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr)
-            || world->getPlayer().isInCombat())
+        const DrawState requiredState = manual ? DrawState::Weapon : DrawState::Nothing;
+        if (stats.getDrawState() != requiredState || stats.isDead() || stats.isParalyzed()
+            || stats.mBrutalClinchActive || stats.mBrutalCarryingObject || stats.mBrutalSlidePhase != 0
+            || stats.mBrutalBlockRequested || !world->isFirstPerson() || !world->isOnGround(mPtr)
+            || world->isSwimming(mPtr) || world->isFlying(mPtr)
+            || (!manual && world->getPlayer().isInCombat()))
             return {};
+        if (manual)
+        {
+            const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(mPtr);
+            if (controls && controls->mUse != AttackType::NoAttack)
+                return {};
+        }
 
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         if (right == inventory.end() || *right != mWeapon)
             return {};
-        if (inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) != inventory.end())
+        const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+        if (left != inventory.end() && left->getType() != ESM::Armor::sRecordId)
             return {};
         return mWeapon.getCellRef().getRefNum();
     }
 
-    bool CharacterController::updateBrutalWeaponWipe(bool requested)
+    bool CharacterController::updateBrutalWeaponWipe(int requestKind)
     {
-        if (!requested && !mBrutalWipeWeapon.isSet())
+        const auto request = static_cast<MWWorld::Player::WeaponWipeRequest>(requestKind);
+        if (request == MWWorld::Player::WeaponWipeRequest::None && !mBrutalWipeWeapon.isSet())
             return false;
-        const auto item = getWeaponWipeItem();
+        const bool manual = mBrutalWipeWeapon.isSet()
+            ? mBrutalWipeManual
+            : (request == MWWorld::Player::WeaponWipeRequest::Manual);
+        const auto item = getWeaponWipeItem(manual);
         if (mBrutalWipeWeapon.isSet())
         {
             if (item == mBrutalWipeWeapon && mAnimation->isPlaying(sSwordWipe))
@@ -2936,12 +2951,13 @@ namespace MWMechanics
 
         auto* blood = MWRender::BrutalBlood::get();
         auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
-        if (!animation || !blood || !blood->isBloody(item))
+        if (!item.isSet() || !animation || (!manual && (!blood || !blood->isBloody(item))))
             return false;
 
         MWRender::Animation::AnimPriority priority = Priority_Weapon;
         priority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
         mBrutalWipeWeapon = item;
+        mBrutalWipeManual = manual;
         playBlendedAnimation(sSwordWipe, priority, MWRender::BlendMask_All, true, 1.f, "start", "stop", 0.f, 0);
         if (mAnimation->isPlaying(sSwordWipe))
         {
@@ -2957,6 +2973,7 @@ namespace MWMechanics
         if (!mBrutalWipeWeapon.isSet())
             return;
         mBrutalWipeWeapon = {};
+        mBrutalWipeManual = false;
         if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
             animation->setSwordWipeItem({});
         mAnimation->disable(sSwordWipe);
@@ -2965,7 +2982,8 @@ namespace MWMechanics
     bool CharacterController::updateWeaponState()
     {
         if (mPtr == getPlayer()
-            && updateBrutalWeaponWipe(MWBase::Environment::get().getWorld()->getPlayer().takeWeaponWipeRequest()))
+            && updateBrutalWeaponWipe(
+                static_cast<int>(MWBase::Environment::get().getWorld()->getPlayer().takeWeaponWipeRequest())))
             return false;
 
         auto& inputStats = mPtr.getClass().getCreatureStats(mPtr);

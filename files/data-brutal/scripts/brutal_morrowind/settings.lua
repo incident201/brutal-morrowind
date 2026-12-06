@@ -33,6 +33,7 @@ local DEFAULTS={
     kickBinding='BrutalMorrowindKick',
     grabBinding='BrutalMorrowindGrab',
     sprintBinding='BrutalMorrowindSprint',
+    wipeBinding='BrutalMorrowindWipe',
     firstPersonBody=true,
     cameraMotionMovement=true,
     dualWieldEnabled=true,

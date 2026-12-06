@@ -29,7 +29,7 @@ ANIMATION = ROOT / 'scripts/animation'
 CREATURES = ROOT / 'scripts/creatures'
 EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
-RECIPE_VERSION = 45  # Misc::DarkMessiahData::sRecipe in the engine must match.
+RECIPE_VERSION = 46  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
 TOTAL_STEPS = 49
 KEYFRAMES = ('.kf', '.yaml')
@@ -551,6 +551,7 @@ class Importer:
                          '--body', self.stage('body-jump'))
                 self.run('Sword cleaning', ANIMATION / 'import_sword_wipe.py', *self.source,
                          '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
+                self.run('Shield strap seating', ANIMATION / 'seat_shield_straps.py', '--arms', arms)
                 self.run('Swimming arms', ANIMATION / 'import_swim.py', *self.source,
                          '--camera-contract', self.contract, '--arms', arms)
                 self.run('Unarmed hands and locomotion', ANIMATION / 'import_unarmed.py', *self.source,

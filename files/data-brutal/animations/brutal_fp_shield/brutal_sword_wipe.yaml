@@ -1,0 +1,10 @@
+blending_rules:
+  - from: '*'
+    to: 'brutal_sword_wipe:start'
+    easing: linear
+    duration: 0.200000003
+    clock: animation
+  - from: ''
+    to: 'brutal_sword_wipe:start'
+    easing: linear
+    duration: 0

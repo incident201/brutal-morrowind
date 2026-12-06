@@ -480,7 +480,17 @@ local function update(dt)
     end
 end
 
+local function tryWipeWeapon()
+    if not settings.get('enabled') or I.UI.getMode() or types.Actor.isDead(self)
+        or types.Actor.getStance(self) ~= types.Actor.STANCE.Weapon
+        or clinching() or carrying() then return end
+    if type(types.Player._requestWeaponWipe) == 'function' then
+        types.Player._requestWeaponWipe(self, true)
+    end
+end
+
 input.registerTriggerHandler(bindings.KICK,async:callback(tryKick))
+input.registerTriggerHandler(bindings.WIPE,async:callback(tryWipeWeapon))
 
 return {
     interfaceName = 'BrutalMorrowind',

@@ -328,6 +328,7 @@ namespace MWMechanics
         int mWeaponType{ ESM::Weapon::None };
         std::string mCurrentWeapon;
         ESM::RefNum mBrutalWipeWeapon;
+        bool mBrutalWipeManual = false;
         double mBrutalBowRepeatUntil = -1.;
         bool mBrutalBowRepeatQueued = false;
         bool mBrutalBowFastDraw = false;
@@ -544,8 +545,8 @@ namespace MWMechanics
         void updateBrutalNpcGuard();
         void updateBrutalNpcGuardTarget(bool enabled, bool shield);
         void updateBrutalPlayerSteps(float duration, CharacterState movestate, bool grounded);
-        ESM::RefNum getWeaponWipeItem() const;
-        bool updateBrutalWeaponWipe(bool requested);
+        ESM::RefNum getWeaponWipeItem(bool manual) const;
+        bool updateBrutalWeaponWipe(int requestKind);
         void cancelBrutalWeaponWipe();
         bool updateBrutalCombo(bool freshPress);
         void prepareBrutalCombo();

@@ -281,7 +281,7 @@ namespace MWRender
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
         std::optional<float> mGroundFinisherPitch;
         float mGroundFinisherLowering = 0.f;
-        std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf> mSwordWipeSourcePose;
+        std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSwordWipeSourcePose;
         ESM::RefNum mSwordWipeItem;
         std::optional<std::pair<osg::Vec3f, osg::Vec3f>> mBackstabBlade;
         osg::observer_ptr<osg::Node> mClinchBladeNode;
