@@ -24,6 +24,7 @@
 #include <components/vfs/manager.hpp>
 
 #include <osg/BlendFunc>
+#include <osg/BoundingBox>
 #include <osg/ColorMask>
 #include <osg/Geometry>
 #include <osg/MatrixTransform>
@@ -31,6 +32,9 @@
 #include <osg/TexMat>
 #include <osg/Texture2D>
 #include <osgUtil/IncrementalCompileOperation>
+#include <osgUtil/RenderBin>
+#include <osgUtil/RenderLeaf>
+#include <osgUtil/StateGraph>
 
 #include <algorithm>
 #include <bitset>
@@ -438,6 +442,90 @@ namespace MWRender
             }
             return direction;
         }
+
+        // Two-pass DecalModulate draw callback: each non-overlapping decal leaf
+        // first multiplies the already-fogged framebuffer by the blood factor,
+        // then adds back (1 - factor) * fogVeil so fog in front of the surface
+        // is preserved instead of darkened.
+        class BloodDecalBinCallback final : public osgUtil::RenderBin::DrawCallback
+        {
+        public:
+            BloodDecalBinCallback()
+                : mFogPassState(new osg::StateSet)
+            {
+                constexpr auto flags
+                    = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED;
+                mFogPassState->setAttributeAndModes(new osg::BlendFunc(GL_ONE, GL_ONE, GL_ZERO, GL_ONE), flags);
+                mFogPassState->addUniform(new osg::Uniform("bloodFogPass", true), flags);
+            }
+
+            void drawImplementation(
+                osgUtil::RenderBin* bin, osg::RenderInfo& renderInfo, osgUtil::RenderLeaf*& previous) override
+            {
+                osg::State& state = *renderInfo.getState();
+                unsigned int insertStateSetPosition = 0;
+                const bool hasBinState = bin->getStateSet() != nullptr;
+                if (hasBinState)
+                {
+                    unsigned int numToPop = previous ? osgUtil::StateGraph::numToPop(previous->_parent) : 0;
+                    if (numToPop > 1)
+                        --numToPop;
+                    insertStateSetPosition = state.getStateSetStackSize() - numToPop;
+                    state.insertStateSet(insertStateSetPosition, bin->getStateSet());
+                }
+
+                auto& bins = bin->getRenderBinList();
+                auto binIt = bins.begin();
+                for (; binIt != bins.end() && binIt->first < 0; ++binIt)
+                    binIt->second->draw(renderInfo, previous);
+
+                auto drawLeaf = [&](osgUtil::RenderLeaf* leaf) {
+                    if (!leaf || !leaf->_drawable)
+                        return;
+                    leaf->render(renderInfo, previous);
+                    previous = leaf;
+                    const osg::StateSet* leafState = leaf->_parent ? leaf->_parent->getStateSet() : nullptr;
+                    if (leafState)
+                        state.pushStateSet(leafState);
+                    state.pushStateSet(mFogPassState.get());
+                    state.apply();
+                    leaf->_drawable->draw(renderInfo);
+                    state.popStateSet();
+                    if (leafState)
+                        state.popStateSet();
+                    state.apply(leafState);
+                };
+
+                for (auto* leaf : bin->getRenderLeafList())
+                    drawLeaf(leaf);
+                for (auto* sg : bin->getStateGraphList())
+                    for (auto& leaf : sg->_leaves)
+                        drawLeaf(leaf.get());
+
+                for (; binIt != bins.end(); ++binIt)
+                    binIt->second->draw(renderInfo, previous);
+
+                if (hasBinState)
+                {
+                    state.removeStateSet(insertStateSetPosition);
+                    if (previous)
+                        osgUtil::StateGraph::moveStateGraph(state, previous->_parent, nullptr);
+                    previous = nullptr;
+                }
+            }
+
+        private:
+            osg::ref_ptr<osg::StateSet> mFogPassState;
+        };
+
+        void ensureBloodDecalRenderBin()
+        {
+            if (osgUtil::RenderBin::getRenderBinPrototype("BloodDecal"))
+                return;
+            osg::ref_ptr<osgUtil::RenderBin> bin(new osgUtil::RenderBin);
+            bin->setDrawCallback(new BloodDecalBinCallback);
+            osgUtil::RenderBin::addRenderBinPrototype("BloodDecal", bin);
+        }
     }
 
     BrutalBlood::BrutalBlood(
@@ -497,9 +585,10 @@ namespace MWRender
         state->setMode(
             GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED);
         state->setAttribute(new osg::ColorMask(true, true, true, false), flags);
+        ensureBloodDecalRenderBin();
         // Protected: inside the first-person depth-clearing bin this becomes a
         // nested bin drawn right after the held weapon or held severed part.
-        state->setRenderBinDetails(1, "RenderBin",
+        state->setRenderBinDetails(1, "BloodDecal",
             wound ? osg::StateSet::OVERRIDE_PROTECTED_RENDERBIN_DETAILS : osg::StateSet::PROTECTED_RENDERBIN_DETAILS);
         state->addUniform(new osg::Uniform("bloodFade", fade), flags);
         state->addUniform(new osg::Uniform("bloodDry", dry), flags);
@@ -507,6 +596,7 @@ namespace MWRender
             new osg::Uniform("bloodFeather", surface == DecalSurface::Weapon || surface == DecalSurface::Wound), flags);
         state->addUniform(new osg::Uniform("bloodScale", 1.f), flags);
         state->addUniform(new osg::Uniform("bloodVertexData", false), flags);
+        state->addUniform(new osg::Uniform("bloodFogPass", false), flags);
         mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(state, false);
         mResourceSystem->getSceneManager()->recreateShaders(geometry, "blooddecal");
         osg::ref_ptr<osg::StateSet> result = geometry->getStateSet();
@@ -1173,16 +1263,19 @@ namespace MWRender
         if (!mSplatBatchesDirty) return;
         // Immutable replacements keep the draw thread's previous VBOs alive.
         // Spatial cells retain useful culling and precision in large exteriors.
+        // Overlapping splats sharing a StateSet are split into separate layers so
+        // each layer's multiply + fog-restore passes run atomically per pixel.
         struct Batch
         {
             osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
             osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
             osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
             osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array;
+            std::vector<osg::BoundingBoxf> bounds;
             osg::Vec3f origin;
             osg::ref_ptr<osg::StateSet> state;
         };
-        std::map<std::tuple<osg::StateSet*, int, int, int>, Batch> batches;
+        std::map<std::tuple<osg::StateSet*, int, int, int>, std::vector<Batch>> batches;
         for (const auto& [id, built] : mBuilt)
         {
             if (built.growth)
@@ -1194,32 +1287,55 @@ namespace MWRender
             const auto origin = node->getMatrix().getTrans();
             const int x = int(std::floor(origin.x() / 1024)), y = int(std::floor(origin.y() / 1024)),
                 z = int(std::floor(origin.z() / 1024));
+            osg::BoundingBoxf splatBounds;
+            for (const auto& p : positions)
+                splatBounds.expandBy(p + osg::Vec3f(origin));
+            const osg::Vec3f pad(2.f, 2.f, 2.f);
+            splatBounds._min -= pad;
+            splatBounds._max += pad;
             auto* state = built.node->getStateSet();
-            auto& batch = batches[{state, x, y, z}];
-            batch.origin.set(x * 1024.f, y * 1024.f, z * 1024.f);
-            batch.state = state;
+            auto& layers = batches[{state, x, y, z}];
+            Batch* target = nullptr;
+            for (auto& layer : layers)
+            {
+                const bool overlaps = std::ranges::any_of(
+                    layer.bounds, [&](const osg::BoundingBoxf& other) { return other.intersects(splatBounds); });
+                if (!overlaps)
+                {
+                    target = &layer;
+                    break;
+                }
+            }
+            if (!target)
+            {
+                target = &layers.emplace_back();
+                target->origin.set(x * 1024.f, y * 1024.f, z * 1024.f);
+                target->state = state;
+            }
+            target->bounds.push_back(splatBounds);
             for (std::size_t i = 0; i < positions.size(); ++i)
             {
-                batch.positions->push_back(positions[i] + osg::Vec3f(origin) - batch.origin);
-                batch.uvs->push_back(uvs[i]);
-                batch.colors->push_back(osg::Vec4f(built.fade, built.dry, built.opacity, 1.f));
+                target->positions->push_back(positions[i] + osg::Vec3f(origin) - target->origin);
+                target->uvs->push_back(uvs[i]);
+                target->colors->push_back(osg::Vec4f(built.fade, built.dry, built.opacity, 1.f));
             }
         }
         osg::ref_ptr<osg::Group> root = new osg::Group;
-        for (auto& [key, batch] : batches)
-        {
-            auto& geometry = batch.geometry;
-            geometry->setUseDisplayList(false);
-            geometry->setUseVertexBufferObjects(true);
-            geometry->setVertexArray(batch.positions);
-            geometry->setTexCoordArray(0, batch.uvs, osg::Array::BIND_PER_VERTEX);
-            geometry->setColorArray(batch.colors, osg::Array::BIND_PER_VERTEX);
-            geometry->setStateSet(batch.state);
-            geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, batch.positions->size()));
-            osg::ref_ptr<osg::MatrixTransform> node = new osg::MatrixTransform(osg::Matrix::translate(batch.origin));
-            node->addChild(geometry);
-            root->addChild(node);
-        }
+        for (auto& [key, layers] : batches)
+            for (auto& batch : layers)
+            {
+                auto& geometry = batch.geometry;
+                geometry->setUseDisplayList(false);
+                geometry->setUseVertexBufferObjects(true);
+                geometry->setVertexArray(batch.positions);
+                geometry->setTexCoordArray(0, batch.uvs, osg::Array::BIND_PER_VERTEX);
+                geometry->setColorArray(batch.colors, osg::Array::BIND_PER_VERTEX);
+                geometry->setStateSet(batch.state);
+                geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, batch.positions->size()));
+                osg::ref_ptr<osg::MatrixTransform> node = new osg::MatrixTransform(osg::Matrix::translate(batch.origin));
+                node->addChild(geometry);
+                root->addChild(node);
+            }
         root->setNodeMask(Mask_Effect);
         if (mSplatBatches) mSplatRoot->replaceChild(mSplatBatches, root);
         else mSplatRoot->addChild(root);
