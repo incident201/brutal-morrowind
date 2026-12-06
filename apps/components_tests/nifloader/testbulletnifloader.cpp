@@ -1463,6 +1463,18 @@ namespace
         EXPECT_EQ(shelfResult->mVisualCollisionType, Resource::VisualCollisionType::None);
         EXPECT_EQ(countResultVertices(shelfResult->mCollisionShape.get()), 90u);
 
+        // Stepped writing desks and hutches with coarse sloped-wedge RootCollisionNodes also fall back.
+        for (const char* path : { "meshes/o/contain_de_desk_01.nif", "meshes/o/contain_com_hutch_01.nif" })
+        {
+            Nif::NIFFile deskFile{ VFS::Path::NormalizedView(path) };
+            deskFile.mRoots.push_back(&root);
+            deskFile.mHash = mHash;
+            const auto deskResult = mLoader.load(deskFile);
+            ASSERT_NE(deskResult->mCollisionShape, nullptr);
+            EXPECT_EQ(deskResult->mVisualCollisionType, Resource::VisualCollisionType::None);
+            EXPECT_EQ(countResultVertices(deskResult->mCollisionShape.get()), 90u);
+        }
+
         // Non-shelf meshes must still honor their coarse RootCollisionNode.
         Nif::NIFFile genericFile(testNif);
         genericFile.mRoots.push_back(&root);
