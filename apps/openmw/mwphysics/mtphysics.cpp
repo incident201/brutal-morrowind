@@ -543,7 +543,9 @@ namespace MWPhysics
         , mFrameStart(0)
         , mWorkersSync(mNumThreads >= 1 ? std::make_unique<WorkersSync>() : nullptr)
     {
-        mRagdollBaselineSolverMode = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo().m_solverMode;
+        const auto& info = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo();
+        mRagdollBaselineSolverMode = info.m_solverMode;
+        mBaselineSolverIterations = info.m_numIterations;
         if (mNumThreads >= 1)
         {
             Log(Debug::Info) << "Using " << mNumThreads << " async physics threads";
@@ -780,14 +782,14 @@ namespace MWPhysics
     void PhysicsTaskScheduler::setCollisionFilterMask(btCollisionObject* collisionObject, int collisionFilterMask)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
-        const auto* proxy = collisionObject->getBroadphaseHandle();
-        if (proxy->m_collisionFilterMask == collisionFilterMask)
+        auto* proxy = collisionObject ? collisionObject->getBroadphaseHandle() : nullptr;
+        if (!proxy || proxy->m_collisionFilterMask == collisionFilterMask)
             return;
         // Changing the proxy bits alone leaves cached contact pairs alive. In
         // particular, a new ragdoll must stop colliding with its own actor hull.
-        const int group = proxy->m_collisionFilterGroup;
-        mCollisionWorld->removeCollisionObject(collisionObject);
-        mCollisionWorld->addCollisionObject(collisionObject, group, collisionFilterMask);
+        // Refresh only the broadphase proxy, preserving rigid-body registration.
+        proxy->m_collisionFilterMask = collisionFilterMask;
+        mCollisionWorld->refreshBroadphaseProxy(collisionObject);
     }
 
     void PhysicsTaskScheduler::addCollisionObject(
@@ -1766,7 +1768,17 @@ namespace MWPhysics
         const auto start = Misc::Convert::toBullet(from);
         const auto end = Misc::Convert::toBullet(to);
         const auto orientation = Misc::Convert::toBullet(rotation);
-        btCollisionWorld::ClosestConvexResultCallback hit(start, end);
+        struct Sweep final : btCollisionWorld::ClosestConvexResultCallback
+        {
+            using ClosestConvexResultCallback::ClosestConvexResultCallback;
+            bool needsCollision(btBroadphaseProxy* proxy) const override
+            {
+                // Loose props share the World bit for ordinary traces, but must
+                // not turn a neighbouring item into a wall for the held grip.
+                return !(proxy->m_collisionFilterGroup & CollisionType_Dynamic)
+                    && ClosestConvexResultCallback::needsCollision(proxy);
+            }
+        } hit(start, end);
         hit.m_collisionFilterGroup = CollisionType_Dynamic;
         hit.m_collisionFilterMask = CollisionType_World | CollisionType_Door | CollisionType_HeightMap
             | CollisionType_CameraOnly;
@@ -1793,6 +1805,11 @@ namespace MWPhysics
         struct Contact final : btCollisionWorld::ContactResultCallback
         {
             bool blocked = false;
+            bool needsCollision(btBroadphaseProxy* proxy) const override
+            {
+                return !(proxy->m_collisionFilterGroup & CollisionType_Dynamic)
+                    && ContactResultCallback::needsCollision(proxy);
+            }
             btScalar addSingleResult(btManifoldPoint& point, const btCollisionObjectWrapper*, int, int,
                 const btCollisionObjectWrapper*, int, int) override
             {
@@ -2648,7 +2665,7 @@ namespace MWPhysics
             mRagdollActions.erase(std::remove(mRagdollActions.begin(), mRagdollActions.end(), action), mRagdollActions.end());
             if (mRagdollActions.empty())
             {
-                world->getSolverInfo().m_numIterations = 20;
+                world->getSolverInfo().m_numIterations = mBaselineSolverIterations;
                 world->getSolverInfo().m_solverMode = mRagdollBaselineSolverMode;
             }
         }
@@ -3334,6 +3351,12 @@ namespace MWPhysics
                 // created by joint impulses after the initial tangent was chosen.
                 info.m_solverMode = mRagdollBaselineSolverMode;
                 if (iterations > 20) info.m_solverMode |= SOLVER_USE_2_FRICTION_DIRECTIONS;
+            }
+            else
+            {
+                auto& info = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo();
+                info.m_numIterations = mBaselineSolverIterations;
+                info.m_solverMode = mRagdollBaselineSolverMode;
             }
             for (auto& [body, history] : mRagdollTransforms)
                 history.previous = history.current;

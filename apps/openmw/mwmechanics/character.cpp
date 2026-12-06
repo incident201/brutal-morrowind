@@ -3831,6 +3831,7 @@ namespace MWMechanics
                 // See the weapon->weapon mid-attack skip logic above
                 if (mUpperBodyState == UpperBodyState::AttackEnd)
                 {
+                    mBrutalStrokeInterrupted = false;
                     mBrutalBowFastDraw = false;
                     if (!repeatBow)
                         mBrutalBowRepeatQueued = false;
@@ -4046,9 +4047,9 @@ namespace MWMechanics
             {
                 // A released swing keeps its authored recovery but loses all pending contacts/queue.
                 // A still-held charge has no released recovery to preserve.
+                mBrutalStrokeInterrupted = true;
                 if (mUpperBodyState == UpperBodyState::AttackWindUp)
                     cancelAttackForKick();
-                mBrutalStrokeInterrupted = true;
                 mReadyToHit = false;
                 mBrutalOffhandType = -1;
                 mBrutalFastQueued = false;
@@ -6037,6 +6038,7 @@ namespace MWMechanics
         cancelGroundFinisher();
         cancelBackstab(false);
         cancelBrutalCombo();
+        mBrutalStrokeInterrupted = false;
         if (!mCurrentWeapon.empty())
             mAnimation->disable(mCurrentWeapon);
         mReadyToHit = false;
@@ -6671,6 +6673,7 @@ namespace MWMechanics
             return priority;
         };
         const auto finishChain = [&] {
+            mBrutalStrokeInterrupted = false;
             mBrutalFast = BrutalFast::None;
             mBrutalFastIndex = 0;
             complete = 1.f;
@@ -7028,6 +7031,8 @@ namespace MWMechanics
         CreatureStats& stats = cls.getCreatureStats(mPtr);
         if (stats.isDead())
             return;
+        // A combo contact belongs to a fresh action, not the interrupted weapon stroke.
+        mBrutalStrokeInterrupted = false;
         // The native melee hit: target choice, blocking, blood, receipts and adrenaline stay
         // those of an ordinary full-strength swing; only the damage ratio differs.
         // The falling attack strikes down (impactdir Z -1); the rush's two diagonal strokes
@@ -7627,6 +7632,7 @@ namespace MWMechanics
         }
         mCanCast = false;
         mCastingScriptedSpell = false;
+        mBrutalStrokeInterrupted = false;
         mReadyToHit = false;
         mAttackVictim = {};
         mAttackSuccess = false;

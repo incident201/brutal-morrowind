@@ -80,8 +80,10 @@ namespace MWRender
     inline bool solveGripArms(const Animation::NodeMap& nodes, const osg::Matrixf& total,
         const std::function<osg::Matrixf(osg::MatrixTransform*)>& sourceLocal, std::array<GripArm, 2>& arms,
         float& maxClamp, const GripArmLimits& limits = {},
-        const std::array<osg::Matrixf, 2>* separate = nullptr, unsigned count = 2)
+        const std::array<osg::Matrixf, 2>* separate = nullptr, unsigned count = 2, bool* degenerateGoal = nullptr)
     {
+        if (degenerateGoal)
+            *degenerateGoal = false;
         unsigned side = 0;
         // The shaft follows the right hand; any safety clamp moves both goals.
         for (const char* prefix : { "Bip01 R ", "Bip01 L " })
@@ -131,7 +133,11 @@ namespace MWRender
             osg::Vec3f axis = requested - shoulder;
             const float distance = axis.normalize();
             if (distance < .001f)
+            {
+                if (degenerateGoal)
+                    *degenerateGoal = true;
                 return false;
+            }
             const auto elbowReach = [&](float bend) {
                 return std::sqrt(std::max(0.f, upperLength * upperLength + foreLength * foreLength
                     + 2.f * upperLength * foreLength * std::cos(bend)));

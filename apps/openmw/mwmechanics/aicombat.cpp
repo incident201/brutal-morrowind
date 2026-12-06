@@ -1815,7 +1815,7 @@ namespace MWMechanics
                 else if ((freshBlock && guardAge >= 0.14 && totalAbsorbed >= mDmGuardCounterBlocks)
                     || losingGuard || pauseWindow)
                 {
-                    mDmGuardDamageCheckedAt = lastLoss;
+                    mDmGuardDamageCheckedAt = std::max(mDmGuardDamageCheckedAt, lastLoss);
                     if (freshBlock)
                         mDmGuardBlocksChecked = stats.mBrutalGuardBlocks;
                     if (pauseWindow)

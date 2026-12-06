@@ -2325,16 +2325,16 @@ namespace MWWorld
         mPhysics->updateAnimatedCollisionShape(ptr);
     }
 
-    void World::promoteNearbyUntouchedProps(float duration, const std::optional<osg::Vec3f>& heldEye,
-        const std::optional<osg::Vec3f>& heldForward)
+    void World::promoteNearbyUntouchedProps(float duration)
     {
         if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return;
         auto boxes = mPhysics->getDynamicPropPromotionBoxes(duration);
-        if (heldEye && heldForward && mPhysics->hasHeldObject())
+        if (mPhysics->hasHeldObject())
         {
-            const osg::Vec3f p0 = *heldEye;
-            const osg::Vec3f p1 = p0 + (*heldForward) * 95.f;
+            const auto* camera = mRendering->getCamera();
+            const osg::Vec3f p0(camera->getViewPosition());
+            const osg::Vec3f p1 = p0 + camera->getOrient() * osg::Vec3f(0, 95.f, 0);
             const float pad = std::max(28.f, mPhysics->getHeldGrip().half.length() + 24.f);
             const osg::Vec3f lo(std::min(p0.x(), p1.x()) - pad, std::min(p0.y(), p1.y()) - pad,
                 std::min(p0.z(), p1.z()) - pad);
@@ -2373,7 +2373,8 @@ namespace MWWorld
             if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
                 return true;
             const auto* baseNode = item.getRefData().getBaseNode();
-            if (!baseNode || mPhysics->getObject(item) != nullptr)
+            const auto* object = mPhysics->getObject(item);
+            if (!baseNode || (object && object->isDynamic()))
                 return true;
             const osg::Vec3f pos = item.getRefData().getPosition().asVec3();
             if (pos.x() < allMin.x() - coarseMargin || pos.x() > allMax.x() + coarseMargin
@@ -2763,6 +2764,13 @@ namespace MWWorld
 
     void World::samplePlayerObjectGrip(float duration, const osg::FrameStamp& frameStamp)
     {
+        const Ptr player = getPlayerPtr();
+        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player));
+        if (animation)
+        {
+            animation->advanceHeldGripFade(mTimeManager->isPaused() ? 0.f : duration);
+            animation->setHeldGripHidden(false);
+        }
         const Ptr item = mPhysics->getHeldObject();
         if (item.isEmpty())
         {
@@ -2770,8 +2778,6 @@ namespace MWWorld
             resolveHeldThrow(false);
             return;
         }
-        const Ptr player = getPlayerPtr();
-        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player));
         const auto* camera = mRendering->getCamera();
         auto* node = item.getRefData().getBaseNode();
         const unsigned fragment = mPhysics->getHeldFragment();
@@ -2795,7 +2801,6 @@ namespace MWWorld
             osg::Quat rotation;
             bool lifted = false;
             const osg::Vec3f eye(camera->getViewPosition());
-            promoteNearbyUntouchedProps(duration, eye, camera->getOrient() * osg::Vec3f(0, 1, 0));
             const auto sweep = [&](const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& orientation) {
                 return mPhysics->sweepHeldObject(from, to, orientation);
             };
@@ -2804,15 +2809,10 @@ namespace MWWorld
             };
             const auto result = animation->fitHeldObjectGrip(mPhysics->getHeldGrip(), mPhysics->getHeldPickupTransform(),
                 eye, camera->getOrient(), sweep, clear, frameStamp, position, rotation, lifted);
-            if (result == MWRender::NpcAnimation::HeldGripResult::Blocked)
-            {
-                clearHeldVisual();
-                resolveHeldThrow(false);
-                mPhysics->releaseHeldObject(player, eye, camera->getOrient() * osg::Vec3f(0, 1, 0), 0.f, false);
-                MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
-                return;
-            }
-            if (result == MWRender::NpcAnimation::HeldGripResult::Placed)
+            // Failed visual fitting changes visibility, never ownership of the item.
+            if (result == MWRender::NpcAnimation::HeldGripResult::Occluded)
+                animation->setHeldGripHidden(true);
+            if (result != MWRender::NpcAnimation::HeldGripResult::Waiting)
             {
                 mPhysics->placeHeldObject(position, rotation, mTimeManager->isPaused() ? 0.f : duration);
                 if (corpse)
@@ -2822,18 +2822,19 @@ namespace MWWorld
                     mRendering->moveObject(item, position);
                     mRendering->rotateObject(item, rotation);
                 }
-                if (lifted && (mHeldVisuals.size() != nodes.size()
-                    || !std::equal(nodes.begin(), nodes.end(), mHeldVisuals.begin(),
-                        [](auto* current, const auto& tracked) { return current == tracked.first.get(); })))
+            }
+            if (lifted && result != MWRender::NpcAnimation::HeldGripResult::Waiting
+                && (mHeldVisuals.size() != nodes.size()
+                || !std::equal(nodes.begin(), nodes.end(), mHeldVisuals.begin(),
+                    [](auto* current, const auto& tracked) { return current == tracked.first.get(); })))
+            {
+                clearHeldVisual();
+                mHeldVisualCull = animation->makeHeldObjectCullCallback();
+                for (auto* visual : nodes)
                 {
-                    clearHeldVisual();
-                    mHeldVisualCull = animation->makeHeldObjectCullCallback();
-                    for (auto* visual : nodes)
-                    {
-                        mHeldVisuals.emplace_back(visual, visual->getNodeMask());
-                        visual->setNodeMask(MWRender::Mask_Player);
-                        visual->addCullCallback(mHeldVisualCull);
-                    }
+                    mHeldVisuals.emplace_back(visual, visual->getNodeMask());
+                    visual->setNodeMask(MWRender::Mask_Player);
+                    visual->addCullCallback(mHeldVisualCull);
                 }
             }
         }
@@ -2852,6 +2853,8 @@ namespace MWWorld
         if (release >= 0.f && !atRelease && mHeldThrow->wait < .45f)
             return;
         clearHeldVisual();
+        if (animation)
+            animation->setHeldGripHidden(false);
         // Follow live player aim at release, without the throw animation's camera
         // pitch/yaw/roll. Its downward follow-through must not steer the object
         // into the floor. Use the same aim when the release-key fallback fires.

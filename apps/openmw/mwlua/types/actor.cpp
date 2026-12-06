@@ -1185,6 +1185,8 @@ namespace MWLua
             if (!animation)
                 return state;
             state["armsMask"] = animation->getObjectRoot()->getNodeMask();
+            state["heldGripHidden"] = animation->isHeldGripHidden();
+            state["heldGripOpacity"] = animation->getHeldGripOpacity();
             {
                 const auto& fit = animation->getHeldGripPoseForAudit();
                 sol::table pose(lua->unsafeState(), sol::create);

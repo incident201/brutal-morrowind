@@ -282,6 +282,17 @@ namespace MWRender
         if (mViewMode != VM_FirstPerson || !mObjectRoot)
             return HeldGripResult::Waiting;
 
+        const auto updateBounds = [&] {
+            if (mSkeleton)
+                mSkeleton->markDirty();
+            osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+            bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
+            bounds.setTraversalNumber(frameStamp.getFrameNumber());
+            bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
+            bounds.setNodeMaskOverride(~0u);
+            mObjectRoot->accept(bounds);
+        };
+
         const bool throwing = isPlaying(grip.dual ? "brutal_throw_dual" : "brutal_throw_solo");
         const std::string grab = grip.dual ? "brutal_grab_dual" : "brutal_grab_solo";
         const float time = getCurrentTime(grab);
@@ -409,6 +420,24 @@ namespace MWRender
             soloPose(goals[0]);
         }
 
+        if (!picking && !throwing)
+        {
+            // Measure room for the natural grip, before lowering it. This keeps
+            // avoidance tied to approaching/leaving scenery instead of fading
+            // a stationary pose only after every placement has failed.
+            const auto naturalCenter = position + rotation * grip.center;
+            const auto aheadAtEyeHeight = position + up * ((eye - naturalCenter) * up);
+            const float fraction = sweep(eye - rotation * grip.center, aheadAtEyeHeight, rotation);
+            const float obstruction = std::clamp((1.f - fraction) / .65f, 0.f, 1.f);
+            mHeldGripVisibilityTarget = 1.f - obstruction;
+            mHeldGripHidden = obstruction >= .999f;
+            const auto lower = up * (52.f * (1.f - getHeldGripOpacity()));
+            position -= lower;
+            center -= lower;
+            for (unsigned i = 0; i < (grip.dual ? 2u : 1u); ++i)
+                goals[i].setTrans(goals[i].getTrans() - lower);
+        }
+
         osg::Vec3f avoidanceOffset;
         const auto retreat = [&] {
             const auto offset = rotation * grip.center;
@@ -472,10 +501,13 @@ namespace MWRender
                     const auto wrist = contact[i] - osg::Matrixf::transform3x3(palms[i].center, hands[i]);
                     corrections[i] = osg::Matrixf::translate(wrist - osg::Vec3f(original[i].getTrans()));
                 }
+                bool degenerateGoal = false;
                 if (!solveGripArms(nodes, osg::Matrixf(), [](osg::MatrixTransform* bone) { return bone->getMatrix(); },
-                        arms, clamped, limits, &corrections, count))
+                        arms, clamped, limits, &corrections, count, &degenerateGoal))
                 {
-                    solvable = false;
+                    // A wrist coinciding with its shoulder invalidates only this
+                    // candidate. Missing or malformed bones invalidate the rig.
+                    solvable = degenerateGoal;
                     return false;
                 }
                 for (unsigned i = 0; i < count; ++i)
@@ -670,7 +702,30 @@ namespace MWRender
         if (!solvable)
             return HeldGripResult::Waiting;
         if (!placed)
-            return HeldGripResult::Blocked;
+        {
+            // Fade the last fitted grip as a whole. Restoring the authored hold
+            // here would visibly snap the wrists away from the prop before the
+            // opacity reaches zero. Keep the hidden item following the view too.
+            if (pickupTransform == mHeldGripPickupTransform && !mHeldGripDisplayPose.empty()
+                && std::all_of(mHeldGripDisplayPose.begin(), mHeldGripDisplayPose.end(),
+                    [](const auto& entry) { return entry.first.valid(); }))
+            {
+                for (const auto& [bone, pose] : mHeldGripDisplayPose)
+                {
+                    mHeldGripSourcePose.emplace_back(bone, bone->getMatrix());
+                    bone->setMatrix(pose);
+                }
+                position = eye + view * mHeldGripPose.item;
+                rotation = view * mHeldGripViewRotation;
+                updateBounds();
+            }
+            else
+            {
+                position = pickupTransform.getTrans();
+                rotation = pickupTransform.getRotate();
+            }
+            return HeldGripResult::Occluded;
+        }
 
         if (history && !throwing)
         {
@@ -776,14 +831,13 @@ namespace MWRender
             rotation.slerp(pickupWeight, pickupTransform.getRotate(), carriedRotation);
             position = pickupPoint - rotation * pivot;
         }
-        if (mSkeleton)
-            mSkeleton->markDirty();
-        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-        bounds.setTraversalNumber(frameStamp.getFrameNumber());
-        bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
-        bounds.setNodeMaskOverride(~0u);
-        mObjectRoot->accept(bounds);
+        updateBounds();
+        mHeldGripDisplayPose.clear();
+        for (const auto& [bone, source] : mHeldGripSourcePose)
+            if (bone.valid() && std::none_of(mHeldGripDisplayPose.begin(), mHeldGripDisplayPose.end(),
+                    [&](const auto& entry) { return entry.first == bone; }))
+                mHeldGripDisplayPose.emplace_back(bone, bone->getMatrix());
+        mHeldGripViewRotation = view.inverse() * rotation;
         // Cache the completed fit: a later animation transition may restore the
         // source bones before a Lua audit runs on the following frame.
         const auto worldToView = osg::Matrixf::translate(-eye) * osg::Matrixf::rotate(view.inverse());

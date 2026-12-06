@@ -27,6 +27,7 @@
 #include <osg/BoundingBox>
 #include <osg/ColorMask>
 #include <osg/Geometry>
+#include <osg/Fog>
 #include <osg/MatrixTransform>
 #include <osg/PolygonOffset>
 #include <osg/TexMat>
@@ -443,6 +444,26 @@ namespace MWRender
             return direction;
         }
 
+        // A draw can skip fog restoration only when its entire local envelope is
+        // before the shader's fog onset. Use the evaluated modelview (also for
+        // first-person weapons); centre depth alone misses large/rotated decals.
+        bool bloodFogPassNeeded(const osg::BoundingBox& bounds, const osg::Matrix& modelview,
+            const osg::Fog* fog, bool exponential, bool radial, bool skyBlending)
+        {
+            // Sky colour is a separate veil; retain its pass conservatively.
+            if (skyBlending || !fog || !bounds.valid() || fog->getEnd() <= fog->getStart())
+                return true;
+            const double onset = fog->getStart() * (exponential ? .5 : 1.);
+            for (unsigned i = 0; i < 8; ++i)
+            {
+                const osg::Vec3d point = osg::Vec3d(bounds.corner(i)) * modelview;
+                const double distance = radial || exponential ? point.length() : std::abs(point.z());
+                if (!std::isfinite(distance) || distance >= onset)
+                    return true;
+            }
+            return false;
+        }
+
         // Two-pass DecalModulate draw callback: each non-overlapping decal leaf
         // first multiplies the already-fogged framebuffer by the blood factor,
         // then adds back (1 - factor) * fogVeil so fog in front of the surface
@@ -452,6 +473,9 @@ namespace MWRender
         public:
             BloodDecalBinCallback()
                 : mFogPassState(new osg::StateSet)
+                , mExponentialFog(Settings::fog().mExponentialFog)
+                , mRadialFog(Settings::fog().mRadialFog)
+                , mSkyBlending(Settings::fog().mSkyBlending)
             {
                 constexpr auto flags
                     = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED;
@@ -484,6 +508,10 @@ namespace MWRender
                         return;
                     leaf->render(renderInfo, previous);
                     previous = leaf;
+                    const auto* fog = dynamic_cast<const osg::Fog*>(state.getLastAppliedAttribute(osg::StateAttribute::FOG));
+                    if (leaf->_modelview && !bloodFogPassNeeded(leaf->_drawable->getBoundingBox(), *leaf->_modelview,
+                            fog, mExponentialFog, mRadialFog, mSkyBlending))
+                        return;
                     const osg::StateSet* leafState = leaf->_parent ? leaf->_parent->getStateSet() : nullptr;
                     if (leafState)
                         state.pushStateSet(leafState);
@@ -516,6 +544,7 @@ namespace MWRender
 
         private:
             osg::ref_ptr<osg::StateSet> mFogPassState;
+            const bool mExponentialFog, mRadialFog, mSkyBlending;
         };
 
         void ensureBloodDecalRenderBin()

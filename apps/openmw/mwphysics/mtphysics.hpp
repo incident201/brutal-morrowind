@@ -301,6 +301,7 @@ namespace MWPhysics
         void afterSuperKickStep(btScalar duration);
         void forgetSuperKickObject(const btCollisionObject* object);
         int mRagdollBaselineSolverMode = 0;
+        int mBaselineSolverIterations = 12;
         float mRagdollInterpolation = 1.f;
         std::vector<std::weak_ptr<Object>> mDynamicObjects;
         // Separate registry: loose items must not alter ragdoll substep policy.

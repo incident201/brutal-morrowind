@@ -618,6 +618,11 @@ namespace Shader
         defineMap["parallax"] = reqs.mNormalHeight ? "1" : "0";
         defineMap["reconstructNormalZ"] = reqs.mReconstructNormalZ ? "1" : "0";
 
+        // A local neutral value prevents first-person fade state leaking to
+        // subsequent draws that share the same cached shader program.
+        writableStateSet->addUniform(new osg::Uniform("heldGripFade", 0.f));
+        addedState->addUniform("heldGripFade");
+
         writableStateSet->addUniform(new osg::Uniform("colorMode", reqs.mColorMode));
         addedState->addUniform("colorMode");
 

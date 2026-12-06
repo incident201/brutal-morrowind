@@ -197,7 +197,7 @@ local function tryKick()
     local visualSeq = kickVisualSeq
     local visualEye, visualForward = propAimVectors()
     nearby.asyncCastRenderingRay(async:callback(function(hit)
-        if visualSeq == kickVisualSeq and hit and hit.hit and isKickableItem(hit.hitObject) then
+        if visualSeq == kickVisualSeq and windup and hit and hit.hit and isKickableItem(hit.hitObject) then
             kickVisualTarget = hit.hitObject
         end
     end), visualEye, visualEye + visualForward * (C.reach + 35), {ignore = self})
@@ -403,12 +403,14 @@ local function update(dt)
         if windup <= 0 then
             windup = nil
             if not canKick() or carrying() then
+                kickVisualTarget = nil
                 lastResult = 'unavailable'
                 return
             end
             -- Recheck before every contact path, including props and corpses.
             -- The reserve can disappear after a healthy windup has started.
             if types.Actor.isAttackExhausted(self) then
+                kickVisualTarget = nil
                 lastResult = 'exhausted'
                 return
             end
@@ -418,18 +420,19 @@ local function update(dt)
                 core.sendGlobalEvent('BrutalRagdollKick', {attacker = self,
                     origin = self.position + util.vector3(0, 0, 40), direction = direction})
             end
+            local propTarget
             if not target and physicsAvailable and settings.get('dynamicProps') then
+                propTarget = choosePropTarget(direction)
+            end
+            kickVisualTarget = nil
+            if propTarget then
                 -- The global engine API lazily creates a native Bullet body.
-                target = choosePropTarget(direction)
-                kickVisualTarget = nil
-                if target then
-                    payKick(C.kickStaminaOther)
-                    core.sendGlobalEvent('BrutalPropImpulse', {item = target, attacker = self, direction = direction})
-                    if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end
-                    lastResult = 'prop'
-                    strikes = strikes + 1
-                    return
-                end
+                payKick(C.kickStaminaOther)
+                core.sendGlobalEvent('BrutalPropImpulse', {item = propTarget, attacker = self, direction = direction})
+                if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end
+                lastResult = 'prop'
+                strikes = strikes + 1
+                return
             end
             if target then
                 if not strikeActor(target, direction, false) then

@@ -10,6 +10,9 @@
 #include "renderprewarm.hpp"
 #include <components/resource/imagemanager.hpp>
 #include <components/sceneutil/texturetype.hpp>
+#include <components/sceneutil/statesetupdater.hpp>
+#include <osg/BlendFunc>
+#include <osg/ColorMaski>
 #include <osg/Texture2D>
 #include <cmath>
 #include <limits>
@@ -1356,6 +1359,47 @@ namespace MWRender
         }
     };
 
+    // Per-cull-visitor StateSets keep fading independent of animation/update
+    // traversal and of the previous frame's draw thread.
+    class HeldGripFadeCallback : public SceneUtil::StateSetUpdater
+    {
+    public:
+        HeldGripFadeCallback(NpcAnimation* actor, bool normalsRT) : mActor(actor), mNormalsRT(normalsRT) {}
+        void setDefaults(osg::StateSet* state) override
+        {
+            state->addUniform(new osg::Uniform("heldGripFade", 0.f),
+                osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+        }
+        void apply(osg::StateSet* state, osg::NodeVisitor* visitor) override
+        {
+            osg::ref_ptr<NpcAnimation> actor;
+            const float opacity = (visitor->getTraversalMask() & Mask_FirstPerson) && mActor.lock(actor)
+                ? actor->getHeldGripOpacity() : 1.f;
+            state->getUniform("heldGripFade")->set(1.f - opacity);
+            if (opacity < 1.f)
+            {
+                constexpr auto flags = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE;
+                state->setAttributeAndModes(mBlend, flags);
+                state->setAttributeAndModes(mDepth, flags);
+                if (mNormalsRT)
+                    state->setAttributeAndModes(mNormalsMask, flags);
+            }
+            else
+            {
+                state->removeAttribute(osg::StateAttribute::BLENDFUNC);
+                state->removeMode(GL_BLEND);
+                state->removeAttribute(osg::StateAttribute::DEPTH);
+                state->removeAttribute(mNormalsMask->getType(), mNormalsMask->getMember());
+            }
+        }
+    private:
+        osg::observer_ptr<NpcAnimation> mActor;
+        bool mNormalsRT;
+        osg::ref_ptr<osg::ColorMaski> mNormalsMask = new osg::ColorMaski(1, false, false, false, false);
+        osg::ref_ptr<osg::BlendFunc> mBlend = new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        osg::ref_ptr<osg::Depth> mDepth = new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0., 1., false);
+    };
+
     /// Overrides Field of View to given value for rendering the subgraph.
     /// Must be added as cull callback.
     class OverrideFieldOfViewCallback : public osg::NodeCallback
@@ -1445,9 +1489,12 @@ namespace MWRender
 
     osg::ref_ptr<osg::Callback> NpcAnimation::makeHeldObjectCullCallback() const
     {
-        return new OverrideFieldOfViewCallback(
+        osg::ref_ptr<osg::Callback> callback = new OverrideFieldOfViewCallback(
             mFirstPersonFieldOfView, MWBase::Environment::get().getWorld()->getRenderingManager(),
             !useFullBodyFirstPerson());
+        callback->addNestedCallback(new HeldGripFadeCallback(const_cast<NpcAnimation*>(this),
+            mResourceSystem->getSceneManager()->getSupportsNormalsRT()));
+        return callback;
     }
 
     std::vector<osg::Node*> NpcAnimation::getDetachedFragmentNodes(unsigned fragment) const
@@ -1515,6 +1562,8 @@ namespace MWRender
 
     void NpcAnimation::updateNpcBase()
     {
+        mHeldGripDisplayPose.clear();
+        mHeldGripSimulationTime = -1.;
         clearNpcGuardPose();
         clearNpcTwoHandGuardPose();
         clearRagdollGarmentCoverage();
@@ -1666,6 +1715,8 @@ namespace MWRender
                 addSingleAnimSource(kf, smodel, true);
         }
 
+        if (mViewMode == VM_FirstPerson)
+            mObjectRoot->addCullCallback(new HeldGripFadeCallback(this, mResourceSystem->getSceneManager()->getSupportsNormalsRT()));
         if (is1stPerson)
         {
             mObjectRoot->setNodeMask(Mask_FirstPerson);

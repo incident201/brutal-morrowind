@@ -11,6 +11,7 @@
 
 #include "../mwworld/inventorystore.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -318,7 +319,12 @@ namespace MWRender
         std::array<WallWeaponState, 2> mWallWeapons;
         unsigned mWallStruckMount = 0;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mHeldGripSourcePose;
+        std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mHeldGripDisplayPose;
+        osg::Quat mHeldGripViewRotation;
         HeldGripPose mHeldGripPose;
+        bool mHeldGripHidden = false;
+        float mHeldGripVisibility = 1.f;
+        float mHeldGripVisibilityTarget = 1.f;
         std::array<osg::Matrixf, 2> mHeldGripHands;
         double mHeldGripSimulationTime = -1.;
         osg::Matrixf mHeldGripPickupTransform;
@@ -561,7 +567,22 @@ namespace MWRender
         std::optional<NpcGuardRigAudit> getNpcGuardRigForAudit() const;
 
         void configureSwordWallSweep(std::uint64_t swing, std::string_view group, std::string_view key);
-        enum class HeldGripResult { Waiting, Placed, Blocked };
+        enum class HeldGripResult { Waiting, Placed, Occluded };
+        void setHeldGripHidden(bool hidden)
+        {
+            mHeldGripHidden = hidden;
+            mHeldGripVisibilityTarget = hidden ? 0.f : 1.f;
+        }
+        bool isHeldGripHidden() const { return mHeldGripHidden; }
+        void advanceHeldGripFade(float duration)
+        {
+            const float step = std::clamp(duration, 0.f, .05f) / .15f;
+            mHeldGripVisibility += std::clamp(mHeldGripVisibilityTarget - mHeldGripVisibility, -step, step);
+        }
+        float getHeldGripOpacity() const
+        {
+            return mHeldGripVisibility * mHeldGripVisibility * (3.f - 2.f * mHeldGripVisibility);
+        }
         const HeldGripPose& getHeldGripPoseForAudit() const { return mHeldGripPose; }
         HeldGripResult fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
             const osg::Vec3f& eye, const osg::Quat& view,

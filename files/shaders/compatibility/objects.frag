@@ -66,6 +66,7 @@ uniform vec2 screenRes;
 uniform float near;
 uniform float far;
 uniform float alphaRef;
+uniform float heldGripFade;
 uniform float distortionStrength;
 
 #define PER_PIXEL_LIGHTING (@normalMap || @specularMap || @forcePPL)
@@ -116,6 +117,8 @@ varying vec3 orthoDepthMapCoord;
 
 void main()
 {
+    if (heldGripFade >= 1.0)
+        discard;
 #if @particleOcclusion
     applyOcclusionDiscard(orthoDepthMapCoord, texture2D(orthoDepthMap, orthoDepthMapCoord.xy * 0.5 + 0.5).r);
 #endif
@@ -270,5 +273,6 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     gl_FragData[1].xyz = viewNormal * 0.5 + 0.5;
 #endif
 
+    gl_FragData[0].a *= 1.0 - clamp(heldGripFade, 0.0, 1.0);
     applyShadowDebugOverlay();
 }
