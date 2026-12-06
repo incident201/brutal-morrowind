@@ -857,47 +857,6 @@ namespace MWPhysics
         }
     }
 
-    void PhysicsTaskScheduler::keepDynamicObjectsAboveFloorUnsafe(
-        const std::vector<std::pair<btRigidBody*, btTransform>>& before)
-    {
-        // Only fixed world geometry: static meshes and terrain, not movable bodies, actors or doors.
-        struct StaticFloor final : btCollisionWorld::ClosestRayResultCallback
-        {
-            using ClosestRayResultCallback::ClosestRayResultCallback;
-            bool needsCollision(btBroadphaseProxy* proxy) const override
-            {
-                if (!(proxy->m_collisionFilterGroup & (CollisionType_World | CollisionType_HeightMap | CollisionType_CameraOnly))
-                    || (proxy->m_collisionFilterGroup & (CollisionType_Dynamic | CollisionType_Actor)))
-                    return false;
-                const auto* object = static_cast<const btCollisionObject*>(proxy->m_clientObject);
-                const auto* body = btRigidBody::upcast(object);
-                return !(body && body->getInvMass() > 0.f);
-            }
-        };
-        for (const auto& [body, previous] : before)
-        {
-            const btVector3 from = previous.getOrigin();
-            const btVector3 to = body->getWorldTransform().getOrigin();
-            if (to.z() >= from.z())
-                continue;
-            StaticFloor ray(from, to);
-            mCollisionWorld->rayTest(from, to, ray);
-            if (!ray.hasHit() || std::abs(ray.m_hitNormalWorld.z()) < .5f)
-                continue;
-            // The pose before this step was above the floor. The item has met the floor, so it keeps
-            // no motion: nothing is added, and a resting item still comes to sleep.
-            body->setWorldTransform(previous);
-            body->setInterpolationWorldTransform(previous);
-            body->setLinearVelocity(btVector3(0, 0, 0));
-            body->setInterpolationLinearVelocity(btVector3(0, 0, 0));
-            body->setAngularVelocity(btVector3(0, 0, 0));
-            body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
-            body->clearForces();
-            body->setDeactivationTime(btScalar(0));
-            body->setActivationState(ISLAND_SLEEPING);
-        }
-    }
-
     namespace
     {
         struct StaticWorldRay final : btCollisionWorld::ClosestRayResultCallback
@@ -923,7 +882,125 @@ namespace MWPhysics
             return len2 > btScalar(1e-8) ? normal / btSqrt(len2) : btVector3(0, 0, 1);
         }
 
+        btScalar supportDepthAlong(const btRigidBody* body, const btTransform& transform, const btVector3& unitDir)
+        {
+            const auto* shape = body->getCollisionShape();
+            if (shape->isConvex())
+            {
+                const btVector3 localDir = transform.getBasis().transpose() * unitDir;
+                const btVector3 support
+                    = transform * static_cast<const btConvexShape*>(shape)->localGetSupportingVertex(localDir);
+                return std::max(btScalar(0.1), (support - transform.getOrigin()).dot(unitDir));
+            }
+            btVector3 lo, hi;
+            shape->getAabb(transform, lo, hi);
+            const btVector3 corner(unitDir.x() >= 0 ? hi.x() : lo.x(),
+                unitDir.y() >= 0 ? hi.y() : lo.y(), unitDir.z() >= 0 ? hi.z() : lo.z());
+            return std::max(btScalar(0.1), (corner - transform.getOrigin()).dot(unitDir));
+        }
+    }
 
+    void PhysicsTaskScheduler::keepDynamicObjectsAboveFloorUnsafe(
+        const std::vector<std::pair<btRigidBody*, btTransform>>& before)
+    {
+        auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
+        for (const auto& [body, previous] : before)
+        {
+            if (body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0))
+                continue;
+            btTransform current = body->getWorldTransform();
+            const btVector3 from = previous.getOrigin();
+            btVector3 to = current.getOrigin();
+            const btVector3 delta = to - from;
+            const btScalar dist2 = delta.length2();
+            if (dist2 <= btScalar(1e-8))
+                continue;
+
+            const auto projectOutOfPlane = [&](const btVector3& hitPoint, const btVector3& normal,
+                                               btScalar supportDepth, bool crossedCenter) {
+                const btScalar clearance = (to - hitPoint).dot(normal);
+                const btScalar targetClearance = supportDepth + btScalar(0.02);
+                const btScalar needed = targetClearance - clearance;
+                if (!crossedCenter && needed <= btScalar(0.22))
+                    return false;
+                if (needed <= btScalar(1e-4))
+                    return false;
+                const btVector3 candidate = to + normal * needed;
+                StaticWorldRay block(from, candidate);
+                mCollisionWorld->rayTest(from, candidate, block);
+                if (block.hasHit())
+                {
+                    if (!crossedCenter)
+                        return false;
+                    body->setWorldTransform(previous);
+                    body->setInterpolationWorldTransform(previous);
+                    btVector3 velocity = body->getLinearVelocity();
+                    const btScalar inward = velocity.dot(normal);
+                    if (inward < btScalar(0))
+                        velocity -= normal * inward;
+                    body->setLinearVelocity(velocity);
+                    body->setInterpolationLinearVelocity(velocity);
+                    world->updateSingleAabb(body);
+                    current = previous;
+                    to = from;
+                    return true;
+                }
+                current.setOrigin(candidate);
+                body->setWorldTransform(current);
+                body->setInterpolationWorldTransform(current);
+                btVector3 velocity = body->getLinearVelocity();
+                const btScalar inward = velocity.dot(normal);
+                if (inward < btScalar(0))
+                    velocity -= normal * inward;
+                body->setLinearVelocity(velocity);
+                body->setInterpolationLinearVelocity(velocity);
+                world->updateSingleAabb(body);
+                to = candidate;
+                return true;
+            };
+
+            // Pass 1: catch any center crossing a zero-thickness static triangle (table, shelf, floor, wall).
+            StaticWorldRay crossRay(from, to);
+            mCollisionWorld->rayTest(from, to, crossRay);
+            if (crossRay.hasHit())
+            {
+                const btVector3 normal = outwardRayNormal(crossRay.m_hitNormalWorld, delta);
+                const btScalar depth = supportDepthAlong(body, current, -normal);
+                projectOutOfPlane(crossRay.m_hitPointWorld, normal, depth, true);
+                continue;
+            }
+
+            // Pass 2: catch deep leading-face penetration along travel direction before the center
+            // gets close enough to flip a single-sided triangle normal on the next substep.
+            const btVector3 dir = delta / btSqrt(dist2);
+            const btScalar depthDir = supportDepthAlong(body, current, dir);
+            StaticWorldRay leadRay(to, to + dir * depthDir);
+            mCollisionWorld->rayTest(to, to + dir * depthDir, leadRay);
+            if (leadRay.hasHit())
+            {
+                const btVector3 normal = outwardRayNormal(leadRay.m_hitNormalWorld, dir);
+                const btScalar depth = supportDepthAlong(body, current, -normal);
+                projectOutOfPlane(leadRay.m_hitPointWorld, normal, depth, false);
+            }
+
+            // Pass 3: thin items compressed vertically into a tabletop/shelf while sliding sideways.
+            if (delta.z() < btScalar(-1e-4))
+            {
+                const btVector3 down(0, 0, -1);
+                const btScalar depthDown = supportDepthAlong(body, current, down);
+                StaticWorldRay floorRay(to, to + down * depthDown);
+                mCollisionWorld->rayTest(to, to + down * depthDown, floorRay);
+                if (floorRay.hasHit())
+                {
+                    const btVector3 normal = outwardRayNormal(floorRay.m_hitNormalWorld, down);
+                    if (normal.z() > btScalar(0.5))
+                    {
+                        const btScalar depth = supportDepthAlong(body, current, -normal);
+                        projectOutOfPlane(floorRay.m_hitPointWorld, normal, depth, false);
+                    }
+                }
+            }
+        }
     }
 
     void PhysicsTaskScheduler::sanitizeRagdollSpawnUnsafe(const std::vector<btRigidBody*>& bodies,
@@ -1356,6 +1433,97 @@ namespace MWPhysics
                 return (proxy0->m_collisionFilterGroup & CollisionType_Actor) != 0 || mIsRagdoll(obj);
             }
         };
+    }
+
+    void PhysicsTaskScheduler::addSleepingProp(
+        const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass)
+    {
+        if (!object)
+            return;
+        MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
+        auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
+        if (!world)
+            return;
+        if (object->commitPositionChange())
+            resetDynamicObjectHistory(*object);
+        btCollisionObject* oldCol = object->getCollisionObject();
+        if (btRigidBody::upcast(oldCol))
+            return;
+        if (oldCol)
+        {
+            clearObjectTrackingUnsafe(oldCol);
+            mCollisionObjects.erase(oldCol);
+            world->removeCollisionObject(oldCol);
+        }
+        object->makeGrabbableDynamic(mass, vertices);
+        auto* body = btRigidBody::upcast(object->getCollisionObject());
+        if (!body)
+            return;
+        world->addRigidBody(body, sGrabHeldGroup, sGrabNormalMask);
+        body->setLinearVelocity(btVector3(0, 0, 0));
+        body->setInterpolationLinearVelocity(btVector3(0, 0, 0));
+        body->setAngularVelocity(btVector3(0, 0, 0));
+        body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
+        body->clearForces();
+        body->setDeactivationTime(btScalar(0));
+        body->setActivationState(ISLAND_SLEEPING);
+        mCollisionObjects.insert(body);
+        const bool tracked = std::any_of(mDynamicObjects.begin(), mDynamicObjects.end(), [&](const auto& existing) {
+            return !existing.owner_before(object) && !object.owner_before(existing);
+        });
+        if (!tracked)
+            mDynamicObjects.push_back(object);
+        mDynamicTransforms.insert_or_assign(body, DynamicTransformHistory(body->getWorldTransform()));
+    }
+
+    std::vector<std::pair<osg::Vec3f, osg::Vec3f>> PhysicsTaskScheduler::getActiveDynamicPropBoxes(float dt) const
+    {
+        MaybeSharedLock lock(mCollisionWorldMutex, mLockingPolicy);
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> boxes;
+        const btRigidBody* heldBody = nullptr;
+        std::vector<const btRigidBody*> heldParts;
+        {
+            std::lock_guard holdLock(mHoldStateMutex);
+            heldBody = mHeldState.body;
+            heldParts.reserve(mHeldState.fragment.size());
+            for (const auto& part : mHeldState.fragment)
+                heldParts.push_back(part.body);
+        }
+        if (heldBody && heldBody->isInWorld())
+        {
+            btVector3 lo, hi;
+            heldBody->getAabb(lo, hi);
+            for (const auto* part : heldParts)
+            {
+                if (!part || !part->isInWorld())
+                    continue;
+                btVector3 partLo, partHi;
+                part->getAabb(partLo, partHi);
+                lo.setMin(partLo);
+                hi.setMax(partHi);
+            }
+            const btVector3 pad(24.f, 24.f, 24.f);
+            boxes.emplace_back(Misc::Convert::toOsg(lo - pad), Misc::Convert::toOsg(hi + pad));
+        }
+        const btScalar step = std::clamp<btScalar>(dt, mPhysicsDt, btScalar(0.1));
+        const btVector3 pad(16.f, 16.f, 16.f);
+        for (const auto& [body, history] : mDynamicTransforms)
+        {
+            if (!body || body == heldBody || body->isStaticOrKinematicObject() || !body->isActive()
+                || !body->isInWorld())
+                continue;
+            btVector3 lo, hi;
+            body->getAabb(lo, hi);
+            btVector3 sweep = body->getLinearVelocity() * step;
+            for (int axis = 0; axis < 3; ++axis)
+                sweep[axis] = std::clamp<btScalar>(sweep[axis], btScalar(-120), btScalar(120));
+            const btVector3 minSweep(std::min<btScalar>(0, sweep.x()), std::min<btScalar>(0, sweep.y()),
+                std::min<btScalar>(0, sweep.z()));
+            const btVector3 maxSweep(std::max<btScalar>(0, sweep.x()), std::max<btScalar>(0, sweep.y()),
+                std::max<btScalar>(0, sweep.z()));
+            boxes.emplace_back(Misc::Convert::toOsg(lo + minSweep - pad), Misc::Convert::toOsg(hi + maxSweep + pad));
+        }
+        return boxes;
     }
 
     void PhysicsTaskScheduler::holdObject(const std::shared_ptr<Object>& object,
@@ -3081,7 +3249,21 @@ namespace MWPhysics
             // by up to 9 units. Sleeping corpses require no extra solver frequency.
             const bool activeRagdoll = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
                 [](const auto& entry) { return entry.first->isActive(); });
-            const int substeps = activeRagdoll ? 4 : 1;
+            const bool activeDynamicProp = std::any_of(mDynamicTransforms.begin(), mDynamicTransforms.end(),
+                [](const auto& entry) {
+                    return !entry.first->isStaticOrKinematicObject() && entry.first->isActive();
+                });
+            {
+                auto& info = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo();
+                // Keep ragdoll solver behavior unchanged; enable split impulse and firmer
+                // contact iterations for loose dynamic props so stacking thin items cannot
+                // convert overlap error into a downward velocity spike through thin surfaces.
+                info.m_splitImpulse = activeRagdoll ? 0 : 1;
+                info.m_splitImpulsePenetrationThreshold = btScalar(-0.02);
+                if (!activeRagdoll && activeDynamicProp)
+                    info.m_numIterations = std::max(info.m_numIterations, 20);
+            }
+            const int substeps = activeRagdoll ? 4 : (activeDynamicProp ? 2 : 1);
             const btScalar subDt = mPhysicsDt / substeps;
             std::vector<std::pair<btRigidBody*, btTransform>> floorGuard;
             floorGuard.reserve(mDynamicTransforms.size());
@@ -3092,8 +3274,10 @@ namespace MWPhysics
                     static_cast<RagdollStepAction*>(action)->beforeStep(subDt);
                 beforeSuperKickStep();
                 floorGuard.clear();
+                // Remember sleeping props too: a colliding item can wake a resting prop and
+                // push it across a zero-thickness tabletop/shelf within this very substep.
                 for (const auto& [body, history] : mDynamicTransforms)
-                    if (body->isActive())
+                    if (!body->isStaticOrKinematicObject() && body->getInvMass() > btScalar(0))
                         floorGuard.emplace_back(const_cast<btRigidBody*>(body), body->getWorldTransform());
                 // Retain nodes across substeps/frames; registration owns their lifetime.
                 // Remember sleeping parts too: a contact can wake one during this step.

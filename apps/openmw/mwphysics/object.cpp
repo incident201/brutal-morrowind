@@ -163,6 +163,8 @@ namespace MWPhysics
         mDynamicCenter = center;
         mDynamicInitialScale = mScale.x();
         mDynamicMass = mass;
+        mDynamicTransform = dynamicItemRoot(body->getWorldTransform(), mDynamicCenter, 1.f);
+        mDynamicTransformReady = false;
         mDynamicShape = std::move(shape);
         mCollisionObject = std::move(body);
     }
@@ -265,6 +267,8 @@ namespace MWPhysics
         mDynamicCenter = center;
         mDynamicInitialScale = mScale.x();
         mDynamicMass = mass;
+        mDynamicTransform = dynamicItemRoot(body->getWorldTransform(), mDynamicCenter, 1.f);
+        mDynamicTransformReady = false;
         mDynamicShape = std::move(shape);
         mCollisionObject = std::move(body);
     }

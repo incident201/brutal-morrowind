@@ -2894,6 +2894,26 @@ namespace MWPhysics
                         child->accept(cbv);
             return cbv.getBoundingBox();
         }
+
+        std::vector<osg::Vec3f> collectObjectVertices(const osg::Node* baseNode)
+        {
+            CollectUnscaledVerticesVisitor visitor;
+            if (const auto* group = baseNode ? baseNode->asGroup() : nullptr)
+                for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                    if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
+                        child->accept(visitor);
+            if (visitor.mVertices.size() < 4 && baseNode)
+            {
+                const osg::BoundingBox bb = computeChildLocalBounds(baseNode);
+                if (bb.valid())
+                {
+                    visitor.mVertices.clear();
+                    for (unsigned c = 0; c < 8; ++c)
+                        visitor.mVertices.push_back(bb.corner(c));
+                }
+            }
+            return visitor.mVertices;
+        }
     }
 
     bool PhysicsSystem::canHoldObject(const MWWorld::ConstPtr& ptr) const
@@ -2923,6 +2943,34 @@ namespace MWPhysics
             radius = bb.radius() * std::max(0.1f, ptr.getCellRef().getScale());
         }
         return std::isfinite(radius) && radius <= 110.f;
+    }
+
+    std::vector<std::pair<osg::Vec3f, osg::Vec3f>> PhysicsSystem::getDynamicPropPromotionBoxes(float dt) const
+    {
+        return mTaskScheduler->getActiveDynamicPropBoxes(dt);
+    }
+
+    bool PhysicsSystem::promoteSleepingProp(const MWWorld::Ptr& ptr)
+    {
+        if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
+            return false;
+        if (mObjects.contains(ptr.mRef) || !canHoldObject(ptr))
+            return false;
+        const auto* baseNode = ptr.getRefData().getBaseNode();
+        if (!baseNode)
+            return false;
+        const auto vertices = collectObjectVertices(baseNode);
+        auto shape = osg::ref_ptr<Resource::BulletShape>(new Resource::BulletShape);
+        shape->mCollisionShape.reset(new btBoxShape(btVector3(1.f, 1.f, 1.f)));
+        shape->mVisualCollisionType = Resource::VisualCollisionType::Default;
+        auto instance = Resource::makeInstance(shape);
+        auto object = std::make_shared<Object>(
+            ptr, instance, baseNode->getAttitude(), CollisionType_World, mTaskScheduler.get());
+        mObjects.emplace(ptr.mRef, object);
+        const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
+        const float mass = std::clamp(weight * .5f, .25f, 50.f);
+        mTaskScheduler->addSleepingProp(object, vertices, mass);
+        return true;
     }
 
     std::pair<MWWorld::Ptr, unsigned> PhysicsSystem::findDetachedGrabFragment(
@@ -3063,21 +3111,7 @@ namespace MWPhysics
         const auto* baseNode = ptr.getRefData().getBaseNode();
         if (!baseNode)
             return false;
-        CollectUnscaledVerticesVisitor visitor;
-        if (const auto* group = baseNode->asGroup())
-            for (unsigned i = 0; i < group->getNumChildren(); ++i)
-                if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
-                    child->accept(visitor);
-        if (visitor.mVertices.size() < 4)
-        {
-            const osg::BoundingBox bb = computeChildLocalBounds(baseNode);
-            if (bb.valid())
-            {
-                visitor.mVertices.clear();
-                for (unsigned c = 0; c < 8; ++c)
-                    visitor.mVertices.push_back(bb.corner(c));
-            }
-        }
+        const auto vertices = collectObjectVertices(baseNode);
         std::shared_ptr<Object> object;
         if (auto found = mObjects.find(ptr.mRef); found != mObjects.end())
             object = found->second;
@@ -3095,7 +3129,7 @@ namespace MWPhysics
         const float mass = std::clamp(weight * .5f, .25f, 50.f);
         mHeldPickupTransform.makeRotate(baseNode->getAttitude());
         mHeldPickupTransform.setTrans(baseNode->getPosition());
-        mTaskScheduler->holdObject(object, visitor.mVertices, mass, owner);
+        mTaskScheduler->holdObject(object, vertices, mass, owner);
         mHeldObject = ptr;
         mHeldFragment = 0;
         mHeldMass = mass;
@@ -3111,7 +3145,7 @@ namespace MWPhysics
             && ptr.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
         const float scale = ptr.getCellRef().getScale();
         osg::BoundingBox bounds;
-        for (const auto& vertex : visitor.mVertices)
+        for (const auto& vertex : vertices)
             bounds.expandBy(vertex * scale);
         grip.center = bounds.valid() ? bounds.center() : osg::Vec3f();
         grip.half = bounds.valid() ? (bounds._max - bounds._min) * .5f : half;
@@ -3120,7 +3154,7 @@ namespace MWPhysics
         const auto section = [&](int axis, float fraction, float band) {
             const float along = grip.center[axis] + fraction * grip.half[axis];
             osg::BoundingBox slice;
-            for (const auto& vertex : visitor.mVertices)
+            for (const auto& vertex : vertices)
             {
                 const auto point = vertex * scale;
                 if (std::abs(point[axis] - along) <= grip.half[axis] * band)
@@ -3144,7 +3178,7 @@ namespace MWPhysics
             if (grip.shield)
             {
                 float nearRim = grip.center[grip.depthAxis];
-                for (const auto& vertex : visitor.mVertices)
+                for (const auto& vertex : vertices)
                 {
                     const auto point = vertex * scale;
                     if (std::abs(point[length] - grip.center[length]) >= grip.span * .86f)
@@ -3155,7 +3189,7 @@ namespace MWPhysics
                 // The vanilla rings and straps are reused by several shield meshes.
                 // Only fit their grips when both pieces of hardware are present.
                 const auto containsVertex = [&](const osg::Vec3f& sample) {
-                    return std::any_of(visitor.mVertices.begin(), visitor.mVertices.end(),
+                    return std::any_of(vertices.begin(), vertices.end(),
                         [&](const auto& vertex) { return (vertex - sample).length2() < .04f; });
                 };
                 if (grip.depthAxis == 2 && grip.lengthAxis == 0

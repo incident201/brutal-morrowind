@@ -2304,10 +2304,92 @@ namespace MWWorld
         mPhysics->updateAnimatedCollisionShape(ptr);
     }
 
+    void World::promoteNearbyUntouchedProps(float duration, const std::optional<osg::Vec3f>& heldEye,
+        const std::optional<osg::Vec3f>& heldForward)
+    {
+        if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
+            return;
+        auto boxes = mPhysics->getDynamicPropPromotionBoxes(duration);
+        if (heldEye && heldForward && mPhysics->hasHeldObject())
+        {
+            const osg::Vec3f p0 = *heldEye;
+            const osg::Vec3f p1 = p0 + (*heldForward) * 95.f;
+            const float pad = std::max(28.f, mPhysics->getHeldGrip().half.length() + 24.f);
+            const osg::Vec3f lo(std::min(p0.x(), p1.x()) - pad, std::min(p0.y(), p1.y()) - pad,
+                std::min(p0.z(), p1.z()) - pad);
+            const osg::Vec3f hi(std::max(p0.x(), p1.x()) + pad, std::max(p0.y(), p1.y()) + pad,
+                std::max(p0.z(), p1.z()) + pad);
+            boxes.emplace_back(lo, hi);
+        }
+        if (boxes.empty())
+            return;
+
+        osg::Vec3f allMin = boxes.front().first;
+        osg::Vec3f allMax = boxes.front().second;
+        for (std::size_t i = 1; i < boxes.size(); ++i)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                allMin[axis] = std::min(allMin[axis], boxes[i].first[axis]);
+                allMax[axis] = std::max(allMax[axis], boxes[i].second[axis]);
+            }
+        }
+        constexpr float coarseMargin = 220.f;
+        const auto intersectsAnyBox = [&](const osg::Vec3f& center, float radius) {
+            const float r2 = radius * radius;
+            for (const auto& [bMin, bMax] : boxes)
+            {
+                const float dx = std::clamp(center.x(), bMin.x(), bMax.x()) - center.x();
+                const float dy = std::clamp(center.y(), bMin.y(), bMax.y()) - center.y();
+                const float dz = std::clamp(center.z(), bMin.z(), bMax.z()) - center.z();
+                if (dx * dx + dy * dy + dz * dz <= r2)
+                    return true;
+            }
+            return false;
+        };
+
+        const auto visit = [&](const Ptr& item) {
+            if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
+                return true;
+            const auto* baseNode = item.getRefData().getBaseNode();
+            if (!baseNode || mPhysics->getObject(item) != nullptr)
+                return true;
+            const osg::Vec3f pos = item.getRefData().getPosition().asVec3();
+            if (pos.x() < allMin.x() - coarseMargin || pos.x() > allMax.x() + coarseMargin
+                || pos.y() < allMin.y() - coarseMargin || pos.y() > allMax.y() + coarseMargin
+                || pos.z() < allMin.z() - coarseMargin || pos.z() > allMax.z() + coarseMargin)
+                return true;
+            const osg::BoundingSphere bs = baseNode->getBound();
+            const osg::Vec3f center = bs.valid() ? bs.center() : pos;
+            const float radius = bs.valid() ? std::min(bs.radius(), 110.f) : 16.f;
+            if (!intersectsAnyBox(center, radius))
+                return true;
+            mPhysics->promoteSleepingProp(item);
+            return true;
+        };
+
+        for (CellStore* cell : mWorldScene->getActiveCells())
+        {
+            cell->forEachType<ESM::Book>(visit);
+            cell->forEachType<ESM::Miscellaneous>(visit);
+            cell->forEachType<ESM::Potion>(visit);
+            cell->forEachType<ESM::Ingredient>(visit);
+            cell->forEachType<ESM::Apparatus>(visit);
+            cell->forEachType<ESM::Clothing>(visit);
+            cell->forEachType<ESM::Armor>(visit);
+            cell->forEachType<ESM::Weapon>(visit);
+            cell->forEachType<ESM::Lockpick>(visit);
+            cell->forEachType<ESM::Probe>(visit);
+            cell->forEachType<ESM::Repair>(visit);
+            cell->forEachType<ESM::Light>(visit);
+        }
+    }
+
     void World::doPhysics(float duration, osg::Timer_t frameStart, unsigned int frameNumber, osg::Stats& stats)
     {
         processDoors(duration);
         mProjectileManager->update(duration);
+        promoteNearbyUntouchedProps(duration);
         mPhysics->stepSimulation(duration, mDiscardMovements, frameStart, frameNumber, stats);
         mProjectileManager->processHits();
         mDiscardMovements = false;
@@ -2594,6 +2676,7 @@ namespace MWWorld
             osg::Quat rotation;
             bool lifted = false;
             const osg::Vec3f eye(camera->getViewPosition());
+            promoteNearbyUntouchedProps(duration, eye, camera->getOrient() * osg::Vec3f(0, 1, 0));
             const auto sweep = [&](const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& orientation) {
                 return mPhysics->sweepHeldObject(from, to, orientation);
             };

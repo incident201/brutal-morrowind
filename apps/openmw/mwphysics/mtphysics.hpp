@@ -189,6 +189,8 @@ namespace MWPhysics
         };
         std::vector<DynamicObjectTransform> readDynamicObjectTransforms();
         void disableDynamicObjects(bool props, bool equipment);
+        void addSleepingProp(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass);
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveDynamicPropBoxes(float dt) const;
         void holdObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices,
             float mass, const btCollisionObject* owner);
         float holdDetachedFragment(const std::vector<btRigidBody*>& bodies, btTypedConstraint* joint,

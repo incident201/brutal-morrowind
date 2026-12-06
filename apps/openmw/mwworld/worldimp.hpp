@@ -186,6 +186,8 @@ namespace MWWorld
 
         void doPhysics(float duration, osg::Timer_t frameStart, unsigned int frameNumber, osg::Stats& stats);
         ///< Run physics simulation and modify \a world accordingly.
+        void promoteNearbyUntouchedProps(float duration, const std::optional<osg::Vec3f>& heldEye = std::nullopt,
+            const std::optional<osg::Vec3f>& heldForward = std::nullopt);
         void processThrownObjects();
 
         void updateNavigator();
