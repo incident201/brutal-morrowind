@@ -1823,8 +1823,13 @@ namespace MWPhysics
         if (!bestRagdoll->applyCorpseImpulse(bestPart, bestPoint, localDeltaV, carryDeltaV, true))
             return false;
 
-        MWBase::Environment::get().getSoundManager()->playSound3D(
-            bestPtr, ESM::RefId::stringRefId("Health Damage"), 0.85f, charged ? 0.92f : 1.02f);
+        // Play at the actual hit point rather than bestPtr: detached heads and severed limbs
+        // can lie far from the corpse reference, where attaching to bestPtr attenuates the hit.
+        MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
+        const float hitPitch = charged ? 0.92f : 1.02f;
+        if (!bestPtr.getClass().isNpc()
+            || !sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Brutal Flesh Hit"), 0.85f, hitPitch))
+            sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Health Damage"), 0.85f, hitPitch);
         const bool redBlood = (bestPtr.getType() == ESM::NPC::sRecordId && bestPtr.get<ESM::NPC>()->mBase->mBloodType == 0)
             || (bestPtr.getType() == ESM::Creature::sRecordId && bestPtr.get<ESM::Creature>()->mBase->mBloodType == 0);
         if (Settings::game().mBrutalEnabled && redBlood)
