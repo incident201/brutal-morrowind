@@ -7,23 +7,23 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleExecutable</key>
-	<string>openmw-launcher</string>
+	<string>brutalmorrowind-launcher</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.openmw.openmw</string>
+	<string>io.github.brutalmorrowind</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleLongVersionString</key>
 	<string></string>
 	<key>CFBundleName</key>
-	<string>OpenMW</string>
+	<string>Brutal Morrowind</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleShortVersionString</key>
-	<string>${OPENMW_VERSION}</string>
+	<string>${BRUTAL_VERSION}</string>
 	<key>CFBundleVersion</key>
-	<string>${OPENMW_VERSION}</string>
+	<string>${BRUTAL_VERSION}</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSRequiresCarbon</key>

@@ -16,6 +16,12 @@
 #include <unistd.h>
 #endif
 
+#ifdef __APPLE__
+#include <climits>
+#include <cstdint>
+#include <mach-o/dyld.h>
+#endif
+
 #ifndef DM_IMPORT_RELATIVE
 #define DM_IMPORT_RELATIVE "dm-import"
 #endif
@@ -29,6 +35,16 @@ namespace
         const DWORD size = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
         buffer.resize(size);
         return std::filesystem::path(buffer).parent_path();
+#elif defined(__APPLE__)
+        uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::string buffer(size, '\0');
+        if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+            return {};
+        char resolved[PATH_MAX];
+        if (realpath(buffer.c_str(), resolved) == nullptr)
+            return std::filesystem::path(buffer.c_str()).parent_path();
+        return std::filesystem::path(resolved).parent_path();
 #else
         return std::filesystem::read_symlink("/proc/self/exe").parent_path();
 #endif
@@ -152,6 +168,10 @@ int main(int argc, char** argv)
     if (bundled)
     {
         unsetenv("LD_LIBRARY_PATH");
+#ifdef __APPLE__
+        unsetenv("DYLD_LIBRARY_PATH");
+        unsetenv("DYLD_FALLBACK_LIBRARY_PATH");
+#endif
         unsetenv("QT_PLUGIN_PATH");
         unsetenv("QT_QPA_PLATFORM_PLUGIN_PATH");
     }

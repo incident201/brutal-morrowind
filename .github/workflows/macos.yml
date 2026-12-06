@@ -1,0 +1,54 @@
+name: Reusable macOS workflow
+
+# Builds the Apple Silicon .dmg with CI/brutal/build-macos.sh, using the arm64
+# vcpkg bundle and Homebrew qt@6 from CI/before_install.macos.sh.
+
+on:
+  workflow_call:
+
+jobs:
+  Package:
+    runs-on: macos-15
+    # macOS support is experimental and untested by the maintainer: a failed or
+    # stalled macOS build must not fail CI or hold up a release.
+    continue-on-error: true
+    timeout-minutes: 60
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_BASEDIR: ${{ github.workspace }}
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install the dependencies
+      run: |
+        bash CI/before_install.macos.sh
+        brew install ccache ninja
+
+    - name: Restore the compiler cache
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-macos-${{ github.sha }}
+        restore-keys: ccache-macos-
+
+    - name: Build the package
+      run: bash CI/brutal/build-macos.sh "$PWD/build-macos" "$PWD/dist"
+
+    - name: Save the compiler cache
+      if: always()
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-macos-${{ github.sha }}
+
+    - name: Check the package
+      run: bash CI/check_package.osx.sh dist/*.dmg
+
+    - name: Store the package
+      uses: actions/upload-artifact@v6
+      with:
+        name: brutalmorrowind-macos-${{ github.sha }}
+        path: ${{ github.workspace }}/dist/*.dmg

@@ -1,14 +1,17 @@
-# This script re-signs OpenMW.app and OpenMW-CS.app after CPack packages them. This is necessary because CPack modifies
+# This script re-signs BrutalMorrowind.app (and OpenMW-CS.app, when built) after CPack packages them. This is necessary because CPack modifies
 # the library references used by OpenMW to App relative paths, invalidating the code signature.
 
 # Obviously, we only need to run this on Apple targets.
 if (APPLE)
-    set(OPENMW_APP "OpenMW")
+    set(OPENMW_APP "BrutalMorrowind")
     set(OPENMW_CS_APP "OpenMW-CS")
 
     set(APPLICATIONS "${OPENMW_APP}" "${OPENMW_CS_APP}")
     foreach(app_name IN LISTS APPLICATIONS)
         set(FULL_APP_PATH "${CPACK_TEMPORARY_INSTALL_DIRECTORY}/ALL_IN_ONE/${app_name}.app")
+        if (NOT EXISTS "${FULL_APP_PATH}")
+            continue()
+        endif ()
         message(STATUS "Re-signing ${app_name}.app")
         # Apple's codesign utility does not like directories with periods (.) in their names, so we'll remove it and
         # create a symlink using the original name, which codesign is fine with.
