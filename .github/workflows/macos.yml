@@ -9,6 +9,10 @@ on:
 jobs:
   Package:
     runs-on: macos-15
+    # macOS support is experimental and untested by the maintainer: a failed or
+    # stalled macOS build must not fail CI or hold up a release.
+    continue-on-error: true
+    timeout-minutes: 60
 
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache

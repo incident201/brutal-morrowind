@@ -24,6 +24,8 @@ jobs:
 
   Draft:
     needs: [Linux, Windows, macOS]
+    # macOS is optional: release whenever Linux and Windows succeed.
+    if: ${{ !cancelled() && needs.Linux.result == 'success' && needs.Windows.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -41,7 +43,10 @@ jobs:
         name: brutalmorrowind-windows-2022-${{ github.sha }}
         path: dist
 
+    # The macOS job continues on error, so it can report success without a .dmg.
     - uses: actions/download-artifact@v5
+      if: ${{ needs.macOS.result == 'success' }}
+      continue-on-error: true
       with:
         name: brutalmorrowind-macos-${{ github.sha }}
         path: dist
@@ -49,10 +54,12 @@ jobs:
     - name: Create the draft release
       env:
         GH_TOKEN: ${{ github.token }}
-      run: >
-        gh release create "${{ github.ref_name }}"
-        dist/*.tar.gz dist/*.exe dist/*.dmg
-        --title "Brutal Morrowind ${GITHUB_REF_NAME#v}"
-        --notes-file CI/brutal/release-notes.md
-        --draft
-        --verify-tag
+      run: |
+        shopt -s nullglob
+        assets=(dist/*.tar.gz dist/*.exe dist/*.dmg)
+        gh release create "${{ github.ref_name }}" \
+          "${assets[@]}" \
+          --title "Brutal Morrowind ${GITHUB_REF_NAME#v}" \
+          --notes-file CI/brutal/release-notes.md \
+          --draft \
+          --verify-tag
