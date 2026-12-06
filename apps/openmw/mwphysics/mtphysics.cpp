@@ -1533,21 +1533,33 @@ namespace MWPhysics
         for (std::size_t idx = 0; idx < queue.size(); ++idx)
         {
             const auto [aMin, aMax] = queue[idx];
+            const btScalar aWidthX = std::max<btScalar>(0, aMax.x() - aMin.x());
+            const btScalar aWidthY = std::max<btScalar>(0, aMax.y() - aMin.y());
             const btScalar aHeight = std::max<btScalar>(0, aMax.z() - aMin.z());
-            const btScalar minStep = std::min<btScalar>(btScalar(0.5), aHeight * btScalar(0.25));
+            const btScalar minStep = std::min<btScalar>(btScalar(0.25), aHeight * btScalar(0.15));
             for (auto& c : sleeping)
             {
                 if (c.woken)
                     continue;
+                const btScalar bWidthX = std::max<btScalar>(0, c.hi.x() - c.lo.x());
+                const btScalar bWidthY = std::max<btScalar>(0, c.hi.y() - c.lo.y());
                 const btScalar insetX
-                    = std::min<btScalar>(btScalar(0.25), btScalar(0.2) * std::min(aMax.x() - aMin.x(), c.hi.x() - c.lo.x()));
+                    = std::min<btScalar>(btScalar(0.25), btScalar(0.2) * std::min(aWidthX, bWidthX));
                 const btScalar insetY
-                    = std::min<btScalar>(btScalar(0.25), btScalar(0.2) * std::min(aMax.y() - aMin.y(), c.hi.y() - c.lo.y()));
+                    = std::min<btScalar>(btScalar(0.25), btScalar(0.2) * std::min(aWidthY, bWidthY));
                 if (c.hi.x() <= aMin.x() + insetX || c.lo.x() >= aMax.x() - insetX
                     || c.hi.y() <= aMin.y() + insetY || c.lo.y() >= aMax.y() - insetY)
                     continue;
-                if (c.lo.z() < aMin.z() + minStep || c.lo.z() > aMax.z() + btScalar(3.5)
-                    || c.hi.z() <= aMax.z() + btScalar(0.1))
+                const bool restingAbove = c.lo.z() >= aMin.z() + minStep && c.lo.z() <= aMax.z() + btScalar(3.5);
+                const btScalar bCenterX = btScalar(0.5) * (c.lo.x() + c.hi.x());
+                const btScalar bCenterY = btScalar(0.5) * (c.lo.y() + c.hi.y());
+                const btScalar bCenterZ = btScalar(0.5) * (c.lo.z() + c.hi.z());
+                const bool nestedInside = bCenterX >= aMin.x() && bCenterX <= aMax.x()
+                    && bCenterY >= aMin.y() && bCenterY <= aMax.y()
+                    && bWidthX * bWidthY < aWidthX * aWidthY * btScalar(0.85)
+                    && c.lo.z() >= aMin.z() - btScalar(3) && c.lo.z() <= aMax.z() + btScalar(3.5)
+                    && bCenterZ > aMin.z() + btScalar(0.25) && c.hi.z() > aMin.z() + btScalar(0.5);
+                if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
                 c.body->setDeactivationTime(btScalar(0));

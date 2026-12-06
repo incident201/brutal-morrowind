@@ -2954,19 +2954,29 @@ namespace MWPhysics
     {
         if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return false;
-        if (mObjects.contains(ptr.mRef) || !canHoldObject(ptr))
+        if (!canHoldObject(ptr))
             return false;
+        std::shared_ptr<Object> object;
+        if (auto found = mObjects.find(ptr.mRef); found != mObjects.end())
+        {
+            if (btRigidBody::upcast(found->second->getCollisionObject()))
+                return false;
+            object = found->second;
+        }
         const auto* baseNode = ptr.getRefData().getBaseNode();
         if (!baseNode)
             return false;
         const auto vertices = collectObjectVertices(baseNode);
-        auto shape = osg::ref_ptr<Resource::BulletShape>(new Resource::BulletShape);
-        shape->mCollisionShape.reset(new btBoxShape(btVector3(1.f, 1.f, 1.f)));
-        shape->mVisualCollisionType = Resource::VisualCollisionType::Default;
-        auto instance = Resource::makeInstance(shape);
-        auto object = std::make_shared<Object>(
-            ptr, instance, baseNode->getAttitude(), CollisionType_World, mTaskScheduler.get());
-        mObjects.emplace(ptr.mRef, object);
+        if (!object)
+        {
+            auto shape = osg::ref_ptr<Resource::BulletShape>(new Resource::BulletShape);
+            shape->mCollisionShape.reset(new btBoxShape(btVector3(1.f, 1.f, 1.f)));
+            shape->mVisualCollisionType = Resource::VisualCollisionType::Default;
+            auto instance = Resource::makeInstance(shape);
+            object = std::make_shared<Object>(
+                ptr, instance, baseNode->getAttitude(), CollisionType_World, mTaskScheduler.get());
+            mObjects.emplace(ptr.mRef, object);
+        }
         const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
         const float mass = std::clamp(weight * .5f, .25f, 50.f);
         mTaskScheduler->addSleepingProp(object, vertices, mass);
@@ -2979,8 +2989,7 @@ namespace MWPhysics
             return false;
         if (!canHoldObject(ptr))
             return false;
-        if (!mObjects.contains(ptr.mRef))
-            promoteSleepingProp(ptr);
+        promoteSleepingProp(ptr);
         const auto found = mObjects.find(ptr.mRef);
         if (found == mObjects.end())
             return false;

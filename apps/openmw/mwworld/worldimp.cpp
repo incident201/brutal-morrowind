@@ -2469,21 +2469,33 @@ namespace MWWorld
         std::vector<osg::BoundingBoxf> queue{ supportBounds };
         for (std::size_t idx = 0; idx < queue.size(); ++idx)
         {
-            const osg::BoundingBoxf& a = queue[idx];
+            const osg::BoundingBoxf a = queue[idx];
+            const float aWidthX = std::max(0.f, a._max.x() - a._min.x());
+            const float aWidthY = std::max(0.f, a._max.y() - a._min.y());
             const float aHeight = std::max(0.f, a._max.z() - a._min.z());
-            const float minStep = std::min(0.5f, aHeight * 0.25f);
+            const float minStep = std::min(0.25f, aHeight * 0.15f);
             for (auto& c : candidates)
             {
                 if (c.woken)
                     continue;
                 const osg::BoundingBoxf& b = c.bounds;
-                const float insetX = std::min(0.25f, 0.2f * std::min(a._max.x() - a._min.x(), b._max.x() - b._min.x()));
-                const float insetY = std::min(0.25f, 0.2f * std::min(a._max.y() - a._min.y(), b._max.y() - b._min.y()));
+                const float bWidthX = std::max(0.f, b._max.x() - b._min.x());
+                const float bWidthY = std::max(0.f, b._max.y() - b._min.y());
+                const float insetX = std::min(0.25f, 0.2f * std::min(aWidthX, bWidthX));
+                const float insetY = std::min(0.25f, 0.2f * std::min(aWidthY, bWidthY));
                 if (b._max.x() <= a._min.x() + insetX || b._min.x() >= a._max.x() - insetX
                     || b._max.y() <= a._min.y() + insetY || b._min.y() >= a._max.y() - insetY)
                     continue;
-                if (b._min.z() < a._min.z() + minStep || b._min.z() > a._max.z() + 3.5f
-                    || b._max.z() <= a._max.z() + 0.1f)
+                const bool restingAbove = b._min.z() >= a._min.z() + minStep && b._min.z() <= a._max.z() + 3.5f;
+                const float bCenterX = 0.5f * (b._min.x() + b._max.x());
+                const float bCenterY = 0.5f * (b._min.y() + b._max.y());
+                const float bCenterZ = 0.5f * (b._min.z() + b._max.z());
+                const bool nestedInside = bCenterX >= a._min.x() && bCenterX <= a._max.x()
+                    && bCenterY >= a._min.y() && bCenterY <= a._max.y()
+                    && bWidthX * bWidthY < aWidthX * aWidthY * 0.85f
+                    && b._min.z() >= a._min.z() - 3.f && b._min.z() <= a._max.z() + 3.5f
+                    && bCenterZ > a._min.z() + 0.25f && b._max.z() > a._min.z() + 0.5f;
+                if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
                 mPhysics->wakeDynamicProp(c.item);
