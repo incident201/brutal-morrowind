@@ -160,7 +160,7 @@ namespace MWMechanics
         return mWeapon.get<ESM::Weapon>()->mBase;
     }
 
-    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)
+    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)
     {
         Spells& spells = actor.getClass().getCreatureStats(actor).getSpells();
 
@@ -170,7 +170,6 @@ namespace MWMechanics
         std::unique_ptr<Action> bestAction = std::make_unique<ActionWeapon>(MWWorld::Ptr());
         if (actor.getClass().isNpc() && actor.getClass().getNpcStats(actor).isWerewolf())
         {
-            bestAction->prepare(actor);
             return bestAction;
         }
 
@@ -264,10 +263,15 @@ namespace MWMechanics
         if (makeFleeDecision(actor, enemy, antiFleeRating))
             bestAction = std::make_unique<ActionFlee>();
 
-        if (bestAction.get())
-            bestAction->prepare(actor);
-
         return bestAction;
+    }
+
+    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)
+    {
+        auto action = chooseNextAction(actor, enemy);
+        if (action)
+            action->prepare(actor);
+        return action;
     }
 
     float getBestActionRating(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)

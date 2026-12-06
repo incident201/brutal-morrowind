@@ -76,9 +76,17 @@ namespace MWMechanics
         float mBrutalPickupStill = 0.f;
         float mBrutalPickupTime = 0.f;
         float mBrutalPickupScan = 0.f;
+        float mBrutalPickupPriorityScan = 0.f;
+        bool mBrutalPickupPreferAction = false;
         osg::Vec3f mBrutalPickupActorLast; // the NPC's position in the direct approach
         float mBrutalPickupStall = 0.f; // seconds the direct approach has not advanced
-        std::vector<ESM::RefNum> mBrutalPickupRejected;
+        struct PickupRejection
+        {
+            ESM::RefNum item;
+            osg::Vec3f position;
+            double retryAt;
+        };
+        std::vector<PickupRejection> mBrutalPickupRejected;
 
         // Dark Messiah guard pacing (npc_guard.qct, mm_game_settings.txt).
         bool mDmBerserk = false;

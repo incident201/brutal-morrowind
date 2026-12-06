@@ -825,11 +825,11 @@ namespace MWClass
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
         bool wasDead = stats.isDead();
         const bool light = ptr != MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
-            && attacker == MWMechanics::getPlayer()
+            && !attacker.isEmpty()
             && sourceType == MWMechanics::DamageSourceType::Melee && !charged && !specialMelee;
         const double hitTime = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
         const bool chargedMelee = ptr != MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
-            && attacker == MWMechanics::getPlayer() && sourceType == MWMechanics::DamageSourceType::Melee
+            && !attacker.isEmpty() && sourceType == MWMechanics::DamageSourceType::Melee
             && charged && !specialMelee;
         const bool allowReaction = (light || chargedMelee)
             ? stats.mBrutalHitReaction.allows(weak, light, hitTime) : !weak;

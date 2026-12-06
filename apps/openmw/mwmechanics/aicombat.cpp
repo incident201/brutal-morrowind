@@ -118,12 +118,13 @@ namespace MWMechanics
                 && item.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
         }
 
-        bool hasWeapon(const MWWorld::Ptr& actor)
+        bool hasUsableWeapon(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
         {
             auto& inventory = actor.getClass().getInventoryStore(actor);
+            const float arrows = rateAmmo(actor, target, ESM::Weapon::Arrow);
+            const float bolts = rateAmmo(actor, target, ESM::Weapon::Bolt);
             for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Weapon); it != inventory.end(); ++it)
-                if (getWeaponType(it->get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass != ESM::WeaponType::Ammo
-                    && (!it->getClass().hasItemHealth(*it) || it->getClass().getItemHealth(*it) > 0))
+                if (rateWeapon(*it, actor, target, -1, arrows, bolts) > 0.f)
                     return true;
             return false;
         }
@@ -189,14 +190,15 @@ namespace MWMechanics
             return std::clamp(0.55f + (avg / 50.f) * 0.45f, 0.60f, 1.40f);
         }
 
-        bool isPlayerKicking(const MWWorld::Ptr& target, bool* inWindup = nullptr)
+        bool isTargetKicking(const MWWorld::Ptr& target, bool* inWindup = nullptr)
         {
-            if (target != getPlayer())
+            if (target != getPlayer() && !target.getClass().isNpc())
                 return false;
             const auto* anim = MWBase::Environment::get().getWorld()->getAnimation(target);
             if (!anim)
                 return false;
-            for (const char* g : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low" })
+            for (const char* g : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low",
+                     "brutal_npc_kick", "brutal_npc_bow_kick" })
             {
                 if (anim->isPlaying(g))
                 {
@@ -413,7 +415,7 @@ namespace MWMechanics
         // Weapons are ranked as the AI ranks its own inventory (damage, condition, enchantment and the
         // NPC's skill with the type), a little less the farther they lie; shields by distance only.
         MWWorld::Ptr findBrutalPickup(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool shield, double now,
-            const std::vector<ESM::RefNum>& rejected)
+            std::vector<AiCombatStorage::PickupRejection>& rejected)
         {
             const float radius = shield ? Settings::game().mBrutalNpcShieldPickupRadius.get()
                                         : Settings::game().mBrutalNpcWeaponPickupRadius.get();
@@ -424,6 +426,12 @@ namespace MWMechanics
             MWBase::Environment::get().getWorld()->getLooseEquipmentInRange(origin, radius, items);
             for (auto it = sBrutalPickupClaims.begin(); it != sBrutalPickupClaims.end();)
                 it = it->second.second < now ? sBrutalPickupClaims.erase(it) : std::next(it);
+            const MWWorld::WorldModel* model = MWBase::Environment::get().getWorldModel();
+            std::erase_if(rejected, [&](const auto& entry) {
+                const auto item = model->getPtr(entry.item);
+                return now >= entry.retryAt || !isBrutalPickupPresent(item)
+                    || (item.getRefData().getPosition().asVec3() - entry.position).length2() > 24.f * 24.f;
+            });
             const ESM::RefNum self = actor.getCellRef().getRefNum();
             auto& inventory = actor.getClass().getInventoryStore(actor);
             const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
@@ -437,7 +445,8 @@ namespace MWMechanics
                 const ESM::RefNum number = item.getCellRef().getRefNum();
                 if (number.isSet())
                 {
-                    if (std::find(rejected.begin(), rejected.end(), number) != rejected.end())
+                    if (std::any_of(rejected.begin(), rejected.end(),
+                            [&](const auto& entry) { return entry.item == number; }))
                         continue;
                     const auto claim = sBrutalPickupClaims.find(number);
                     if (claim != sBrutalPickupClaims.end() && claim->second.first != self)
@@ -450,7 +459,9 @@ namespace MWMechanics
                 if (!shield)
                 {
                     // With a shield still on its arm the NPC prefers a one-handed weapon.
-                    const float rating = std::max(rateWeapon(item, actor, enemy), .01f);
+                    const float rating = rateWeapon(item, actor, enemy);
+                    if (rating <= 0.f)
+                        continue;
                     score = rating * nearness * (shieldInHand && isTwoHanded(item) ? .5f : 1.f);
                 }
                 if (score > bestScore)
@@ -624,7 +635,7 @@ namespace MWMechanics
                     - actor.getRefData().getPosition().asVec3();
                 zTurn(actor, getZAngleToDir(dir));
             }
-            if (isPlayerKicking(target) && getDistanceToBounds(actor, target) <= 165.f
+            if (isTargetKicking(target) && getDistanceToBounds(actor, target) <= 165.f
                 && actorStats.mBrutalNpcCombat.observeKick(target.getClass().getCreatureStats(target).mBrutalKickAttempt))
             {
                 const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
@@ -703,7 +714,9 @@ namespace MWMechanics
 
             storage.updateCombatMove(duration);
             storage.updateDarkMessiah(duration, actor, target, characterController);
-            const bool tacticalMove = actorStats.mBrutalNpcGuardRequested || (brutalMelee && storage.mCombatMove);
+            // A missile guard covers the advance; it must not replace the navigator with a stationary wait.
+            const bool tacticalMove = (actorStats.mBrutalNpcGuardRequested && !storage.mDmMissileGuard)
+                || (brutalMelee && storage.mCombatMove);
             if (tacticalMove)
                 storage.mDmPursuing = false;
             if (storage.mDmPursuing && (storage.mDmTargetWithdrawing || storage.mBrutalSpreadSide != 0.f)
@@ -801,7 +814,8 @@ namespace MWMechanics
         const float gap = getDistanceToBounds(actor, target);
         storage.mReadyToAttack = storage.mLOS && gap <= storage.mDmStrikeRange;
         const auto& stats = actor.getClass().getCreatureStats(actor);
-        const bool canPursue = !stats.mBrutalNpcGuardRequested && !storage.mCombatMove && !stats.getKnockedDown()
+        const bool canPursue = (!stats.mBrutalNpcGuardRequested || storage.mDmMissileGuard)
+            && !storage.mCombatMove && !stats.getKnockedDown()
             && !stats.isParalyzed() && !stats.mBrutalClinchActive;
         // Keep the navigator in control until its existing inner stopping gap is
         // reached. Attack readiness above still uses the physical strike range.
@@ -938,12 +952,17 @@ namespace MWMechanics
         CharacterController& characterController, AiCombatStorage& storage, float duration)
     {
         auto& stats = actor.getClass().getCreatureStats(actor);
+        const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+        const auto self = actor.getCellRef().getRefNum();
         const auto finish = [&](bool reject) {
             if (storage.mBrutalPickupItem.isSet())
             {
                 if (reject)
-                    storage.mBrutalPickupRejected.push_back(storage.mBrutalPickupItem);
-                sBrutalPickupClaims.erase(storage.mBrutalPickupItem);
+                    storage.mBrutalPickupRejected.push_back(
+                        { storage.mBrutalPickupItem, storage.mBrutalPickupLastPos, now + 3.0 });
+                const auto claim = sBrutalPickupClaims.find(storage.mBrutalPickupItem);
+                if (claim != sBrutalPickupClaims.end() && claim->second.first == self)
+                    sBrutalPickupClaims.erase(claim);
             }
             storage.mBrutalPickupItem = ESM::RefNum();
             storage.mBrutalPickupCrouching = false;
@@ -960,6 +979,7 @@ namespace MWMechanics
         {
             if (characterController.isBrutalPickingUp())
             {
+                sBrutalPickupClaims[storage.mBrutalPickupItem] = { self, now + 1.0 };
                 stopMovementForBrutalAction(actor);
                 stats.setAttackingOrSpell(false);
                 return true;
@@ -972,7 +992,6 @@ namespace MWMechanics
 
         // A knockdown, a paired clinch, paralysis, or an active flight ends pickup;
         // once a timed flight finishes and the fighter turns back, weapon pickup works again.
-        const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
         if (Settings::game().mBrutalNpcFlee && storage.mBrutalLastHealth >= 0.f)
         {
             recordBrutalNpcHealthLoss(actor, storage.mBrutalLastHealth);
@@ -984,7 +1003,26 @@ namespace MWMechanics
             || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return finish(false);
 
-        const bool armed = hasWeapon(actor);
+        // Never interrupt a selected potion/cast to scavenge, including its cooldown.
+        // Re-evaluate during approach too: newly needed healing can preempt an existing claim.
+        if (storage.mCurrentAction && !storage.mCurrentAction->isFleeing()
+            && !dynamic_cast<const ActionWeapon*>(storage.mCurrentAction.get()))
+            return finish(false);
+        storage.mBrutalPickupPriorityScan -= duration;
+        if (storage.mBrutalPickupPriorityScan <= 0.f)
+        {
+            storage.mBrutalPickupPriorityScan = AI_REACTION_TIME;
+            const auto choice = chooseNextAction(actor, target);
+            storage.mBrutalPickupPreferAction = choice && !choice->isFleeing()
+                && !dynamic_cast<const ActionWeapon*>(choice.get());
+        }
+        if (storage.mBrutalPickupPreferAction)
+        {
+            storage.mActionCooldown = std::min(storage.mActionCooldown, 0.f);
+            return finish(false);
+        }
+
+        const bool armed = hasUsableWeapon(actor, target);
         const bool wantShield = armed && !hasShield(actor) && !holdsTwoHanded(actor);
         if (armed && !wantShield)
             return finish(false);
@@ -994,7 +1032,7 @@ namespace MWMechanics
             // to chase a loose shield while actively pressed in melee range.
             const float enemyDist = getDistanceToBounds(actor, target);
             const bool enemyPressing = enemyDist <= 170.f
-                && (targetAttackActive(target) || isPlayerKicking(target) || stats.mBrutalNpcCombat.pressured(now)
+                && (targetAttackActive(target) || isTargetKicking(target) || stats.mBrutalNpcCombat.pressured(now)
                     || (stats.mBrutalFastPressure >= 1 && now - stats.mBrutalLastFastPressureAt <= 1.2));
             if (enemyPressing)
                 return finish(false);
@@ -1004,6 +1042,9 @@ namespace MWMechanics
         if (storage.mBrutalPickupItem.isSet())
         {
             item = model->getPtr(storage.mBrutalPickupItem);
+            const auto claim = sBrutalPickupClaims.find(storage.mBrutalPickupItem);
+            if (claim != sBrutalPickupClaims.end() && claim->second.first != self)
+                return finish(false);
             // Taken by someone else, grabbed by the player, or the need changed.
             if (!isBrutalPickupPresent(item) || storage.mBrutalPickupShield != wantShield
                 || (item.getClass().hasItemHealth(item) && item.getClass().getItemHealth(item) <= 0))
@@ -1013,6 +1054,8 @@ namespace MWMechanics
                 storage.mBrutalPickupScan = 0.f;
             }
         }
+        if (!item.isEmpty())
+            sBrutalPickupClaims[storage.mBrutalPickupItem] = { self, now + 1.0 };
         // A blow's reaction: keep the chosen item and resume once it ends.
         if (characterController.isRecovery())
         {
@@ -1718,6 +1761,10 @@ namespace MWMechanics
         if (mCurrentAction)
             mCurrentAction->getCombatRange(ranged);
         const auto& targetStats = target.getClass().getCreatureStats(target);
+        const float reactivityScale = target == getPlayer() ? BrutalDifficulty::aiReactivityScale() : 1.f;
+        const float guardCooldownScale = target == getPlayer() ? BrutalDifficulty::aiGuardCooldownScale() : 1.f;
+        const float attackCadenceScale = target == getPlayer() ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
+        const float chargeThresholdScale = target == getPlayer() ? BrutalDifficulty::aiChargeThresholdScale() : 1.f;
         if (mDmBackstep
             && (!mCurrentAction || !darkMessiahMelee(actor, ranged) || stats.getDrawState() != DrawState::Weapon
                 || isFleeing()))
@@ -1750,20 +1797,25 @@ namespace MWMechanics
             mDmMissileGuard = false;
             mDmChargeGuard = false;
             mDmChargeReactThreshold = 0.f;
+            mDmTargetAttackHoldTime = mDmTargetGuardTime = 0.f;
+            mDmSawTargetAttack = mDmSawTargetKick = mDmSawTargetCharge = mDmSawEarlyCharge = false;
+            mDmHaveTargetPosition = false;
         }
         if (mDmPressureTarget.ptrOrEmpty() != target)
         {
             if (!mDmPressureTarget.ptrOrEmpty().isEmpty())
             {
-                const auto kickAttempt = stats.mBrutalNpcCombat.mLastKickAttempt;
                 stats.mBrutalNpcCombat = {};
-                stats.mBrutalNpcCombat.mLastKickAttempt = kickAttempt;
+                stats.mBrutalBlockedByTarget = 0;
             }
             mDmPressureTarget = MWWorld::SafePtr(target);
             mDmRecoveryAttack = false;
         }
-        const bool missileEligible = able && target == getPlayer() && MWMechanics::physicalProjectiles()
-            && carriesShield(actor) && !holdsTwoHanded(actor) && hasMissileDrawn(target);
+        const float distToBounds = getDistanceToBounds(actor, target);
+        // Once inside our stopping gap, engage the archer instead of waiting indefinitely for a shot.
+        const bool missileEligible = able && MWMechanics::physicalProjectiles()
+            && carriesShield(actor) && !holdsTwoHanded(actor) && hasMissileDrawn(target)
+            && distToBounds > std::max(0.f, mAttackRange - DmPursuitInset);
         mDmMissileAimed = missileEligible
             && MWBase::Environment::get().getMechanicsManager()->isMissileAttackActive(target)
             && aimsMissileAt(target, actor);
@@ -1772,7 +1824,6 @@ namespace MWMechanics
             reaction += (BrutalMissileGuard::ReactionMax - BrutalMissileGuard::ReactionMin)
                 * Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng());
         const bool missileThreat = mDmMissile.update(missileEligible, mDmMissileAimed, now, reaction);
-        const float distToBounds = getDistanceToBounds(actor, target);
         float targetMeleeRange = mAttackRange;
         if (target.getClass().hasInventoryStore(target))
         {
@@ -1812,8 +1863,9 @@ namespace MWMechanics
         }
         // Count only a continuous guard the NPC can see at close range. A
         // newly raised guard starts over even if the lowered frame fell between updates.
-        const bool observingGuard = able && distToBounds <= mAttackRange + 32.f && target == getPlayer()
-            && targetStats.mBrutalBlockRequested && targetStats.mBrutalBlockRaised;
+        const bool observingGuard = able && distToBounds <= mAttackRange + 32.f
+            && (target == getPlayer() ? targetStats.mBrutalBlockRequested : targetStats.mBrutalNpcGuardRequested)
+            && targetStats.mBrutalBlockRaised;
         mDmTargetGuardTime = observingGuard
             ? std::min(mDmTargetGuardTime + duration, static_cast<float>(now - targetStats.mBrutalBlockRaisedAt))
             : 0.f;
@@ -1877,7 +1929,7 @@ namespace MWMechanics
             // attack, while the absolute cap still forces a counterattack gap.
             const bool incomingAttack
                 = MWBase::Environment::get().getMechanicsManager()->isAttackingOrSpell(target);
-            const bool canGuardCounter = !mDmMissileGuard && guardAvailable && target == getPlayer()
+            const bool canGuardCounter = !mDmMissileGuard && guardAvailable
                 && stats.mBrutalBlockRaised && emergency && defensiveReserve && resourceCounter;
             bool startedGuardCounter = false;
             if (canGuardCounter)
@@ -1955,7 +2007,7 @@ namespace MWMechanics
                     const float triggerChance = losingGuard ? .85f
                         : (freshBlock ? (totalAbsorbed >= 2 ? 0.85f : 0.72f) : 0.45f);
                     if (!opts.empty() && Misc::Rng::rollClosedProbability(prng)
-                        < triggerChance * BrutalDifficulty::aiReactivityScale())
+                        < triggerChance * reactivityScale)
                     {
                         float totalW = 0.f;
                         for (auto& o : opts)
@@ -1975,7 +2027,7 @@ namespace MWMechanics
                                 break;
                             }
                         }
-                        const float cadenceScale = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
+                        const float cadenceScale = (target == getPlayer()) ? attackCadenceScale : 1.f;
                         if (picked.moveId == 9)
                         {
                             stats.mBrutalNpcGuardRequested = false;
@@ -1992,7 +2044,7 @@ namespace MWMechanics
                             if (tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, true,
                                     BrutalNpcCombat::Intent::Counter))
                             {
-                                mDmDodgeCooldown = DmDodgeDelay * BrutalDifficulty::aiGuardCooldownScale();
+                                mDmDodgeCooldown = DmDodgeDelay * guardCooldownScale;
                                 mDmLastMove = 10;
                                 stopAttack();
                                 stopCombatMove();
@@ -2041,7 +2093,7 @@ namespace MWMechanics
                     {
                         stats.mBrutalNpcGuardRequested = false;
                         const double cdScale = (target == getPlayer())
-                            ? static_cast<double>(BrutalDifficulty::aiGuardCooldownScale()) : 1.0;
+                            ? static_cast<double>(guardCooldownScale) : 1.0;
                         const double guardCooldown = mDmMissileGuard ? .25
                             : (mDmChargeGuard ? (3.0 * cdScale) : BrutalNpcCombat::GuardDelay);
                         stats.mBrutalGuardCooldownUntil
@@ -2053,7 +2105,7 @@ namespace MWMechanics
                 }
             }
         }
-        else if (!mDmCounter.active() && guardAvailable && target == getPlayer()
+        else if (!mDmCounter.active() && guardAvailable
             && ((!targetExhausted && hasMeleeDrawn(target) && stats.mBrutalFastPressure >= 2
                     && now - stats.mBrutalLastFastPressureAt <= 1.8 && now >= stats.mBrutalGuardReactAt)
                 || missileThreat)
@@ -2081,17 +2133,19 @@ namespace MWMechanics
         // Frame-accurate reactive dodges (no i-frames), kick-spam dodge escalation (DM 0x222abda0),
         // and adaptive defence (shield block / interrupt / dodge) against held charged swings.
         bool kickInWindup = false;
-        const bool playerKick = isPlayerKicking(target, &kickInWindup);
-        const bool playerMeleeAttack = target == getPlayer() && hasMeleeDrawn(target) && targetAttackActive(target);
-        const bool playerHoldingMelee = playerMeleeAttack && targetStats.getAttackingOrSpell();
-        mDmTargetAttackHoldTime = playerHoldingMelee ? (mDmTargetAttackHoldTime + duration) : 0.f;
-        if (!playerKick)
+        const bool targetKick = isTargetKicking(target, &kickInWindup);
+        const bool meleeAttack = hasMeleeDrawn(target) && targetAttackActive(target);
+        // NPCs publish whether their windup is the deliberate charged guard breaker.
+        const bool holdingMelee = meleeAttack && targetStats.getAttackingOrSpell()
+            && (target == getPlayer() || targetStats.mBrutalGuardBreakingAttack);
+        mDmTargetAttackHoldTime = holdingMelee ? (mDmTargetAttackHoldTime + duration) : 0.f;
+        if (!targetKick)
             mDmSawTargetKick = false;
         else if (!kickInWindup)
             mDmSawTargetKick = true;
-        if (!playerMeleeAttack)
+        if (!meleeAttack)
             mDmSawTargetAttack = false;
-        if (!playerHoldingMelee)
+        if (!holdingMelee)
         {
             mDmSawEarlyCharge = false;
             mDmSawTargetCharge = false;
@@ -2107,31 +2161,31 @@ namespace MWMechanics
                 mDmChargeReactThreshold = 0.47f + 0.26f * u;
             else
                 mDmChargeReactThreshold = 0.55f + 0.30f * u; // optimal first charges land before the block
-            mDmChargeReactThreshold *= BrutalDifficulty::aiChargeThresholdScale();
+            mDmChargeReactThreshold *= chargeThresholdScale;
         }
 
         const bool hasDodgeClips = characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeLeft)
             || characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeRight);
-        if (playerKick && mobile && distToBounds <= 165.f && policy.observeKick(targetStats.mBrutalKickAttempt))
+        if (targetKick && mobile && distToBounds <= 165.f && policy.observeKick(targetStats.mBrutalKickAttempt))
         {
             stats.mBrutalKicksTaken = now - stats.mBrutalLastKickTakenAt <= 20.
                 ? std::min(8, stats.mBrutalKicksTaken + 1) : 1;
             stats.mBrutalLastKickTakenAt = now;
         }
         const int recentKicks = (now - stats.mBrutalLastKickTakenAt <= 20.0) ? stats.mBrutalKicksTaken : 0;
-        const int precedingKicks = std::max(0, recentKicks - (playerKick && targetStats.mBrutalKickAttempt != 0
+        const int precedingKicks = std::max(0, recentKicks - (targetKick && targetStats.mBrutalKickAttempt != 0
             && policy.mLastKickAttempt == targetStats.mBrutalKickAttempt ? 1 : 0));
         const bool kickEmergency = !wounded
             || (!policy.mWoundedEscapeUsed && (policy.pressured(now) || precedingKicks >= 1));
-        const bool canKickDodge = mobile && !mDmCounter.active() && kickEmergency && target == getPlayer()
+        const bool canKickDodge = mobile && !mDmCounter.active() && kickEmergency
             && (!exhausted || (precedingKicks >= 1 && stats.getFatigue().getCurrent() >= 0.f))
             && hasDodgeClips && characterController.readyToDodgeBrutalKick();
         const bool canMeleeDodge = able && !stats.mBrutalNpcGuardRequested && !mDmCounter.active()
-            && characterController.readyToStartAttack() && !isBrutalWoundedNpc(actor) && target == getPlayer()
+            && characterController.readyToStartAttack() && !isBrutalWoundedNpc(actor)
             && hasDodgeClips;
 
         bool dodged = false;
-        if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && playerHoldingMelee
+        if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
             && !mDmSawEarlyCharge && mDmTargetAttackHoldTime >= .14f
             && stats.mBrutalHeavyPressure >= 2 && now - stats.mBrutalLastHeavyPressureAt <= 2.25
             && characterController.readyToStartAttack() && defensiveReserve && resourceCounter
@@ -2139,7 +2193,7 @@ namespace MWMechanics
             && distToBounds <= 78.f && aimsMeleeAt(target, actor))
         {
             mDmSawEarlyCharge = true;
-            const float chance = (.15f + (recentKicks >= 1 ? .80f : 0.f)) * BrutalDifficulty::aiReactivityScale();
+            const float chance = (.15f + (recentKicks >= 1 ? .80f : 0.f)) * reactivityScale;
             const bool earlyShield = carriesShield(actor) && !holdsTwoHanded(actor);
             const auto action = earlyShield
                 ? BrutalNpcAction::ShieldBash
@@ -2148,7 +2202,7 @@ namespace MWMechanics
             if (action != BrutalNpcAction::None && Misc::Rng::rollClosedProbability(prng) < std::min(1.f, chance)
                 && characterController.startBrutalNpcAction(action, target, BrutalNpcCombat::Intent::Counter))
             {
-                const float cadenceScale = BrutalDifficulty::aiAttackCadenceScale();
+                const float cadenceScale = attackCadenceScale;
                 mDmLastMove = action == BrutalNpcAction::ShieldBash ? 6 : 7;
                 mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadenceScale;
                 if (action == BrutalNpcAction::MeleeKick)
@@ -2158,12 +2212,12 @@ namespace MWMechanics
                 stopCombatMove();
             }
         }
-        if (playerKick && !mDmSawTargetKick && canKickDodge && mDmKickDodgeCooldown <= 0.f && distToBounds <= 165.f)
+        if (targetKick && !mDmSawTargetKick && canKickDodge && mDmKickDodgeCooldown <= 0.f && distToBounds <= 165.f)
         {
             mDmSawTargetKick = true;
             // Observe each attempt once, even when the previous boot missed. Short retreats still need safe floor.
             const float skillScale = npcDodgeSkillScale(actor);
-            const float reactScale = BrutalDifficulty::aiReactivityScale();
+            const float reactScale = reactivityScale;
             const float initChance = std::clamp(0.30f * skillScale, 0.16f, 0.55f);
             const float addChance = std::clamp(0.38f * skillScale, 0.28f, 0.58f);
             const float kickChance = std::min(1.0f, (initChance + addChance * precedingKicks) * reactScale);
@@ -2171,11 +2225,11 @@ namespace MWMechanics
                 && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, true, true,
                     BrutalNpcCombat::Intent::KickDodge))
             {
-                mDmKickDodgeCooldown = .8f * BrutalDifficulty::aiGuardCooldownScale();
+                mDmKickDodgeCooldown = .8f * guardCooldownScale;
                 dodged = true;
             }
         }
-        else if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && playerHoldingMelee
+        else if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
             && mDmTargetAttackHoldTime >= mDmChargeReactThreshold && !mDmSawTargetCharge
             && distToBounds <= targetMeleeRange + 64.f && aimsMeleeAt(target, actor)
             && (characterController.readyToStartBrutalGuard() || characterController.readyToStartAttack()))
@@ -2186,7 +2240,7 @@ namespace MWMechanics
             const float blkFactor = 0.55f + 0.65f * (blockSkill / 100.f);
             float reactChance = std::min(0.86f,
                 (0.50f * blkFactor + 0.16f * static_cast<float>(std::min(2, recentHeavy)))
-                    * BrutalDifficulty::aiReactivityScale());
+                    * reactivityScale);
             const bool chargeWounded = isBrutalWoundedNpc(actor);
             if (chargeWounded)
                 reactChance *= 0.35f;
@@ -2255,10 +2309,10 @@ namespace MWMechanics
                             roll -= r.weight;
                             if (roll <= 0.f) { picked = r; break; }
                         }
-                        const float cadenceScale = BrutalDifficulty::aiAttackCadenceScale();
+                        const float cadenceScale = attackCadenceScale;
                         if (picked.moveId == 10)
                         {
-                            const float dodgeCd = DmDodgeDelay * BrutalDifficulty::aiGuardCooldownScale();
+                            const float dodgeCd = DmDodgeDelay * guardCooldownScale;
                             mDmPreventiveTimer = dodgeCd;
                             if (tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, true))
                             {
@@ -2269,14 +2323,14 @@ namespace MWMechanics
                         }
                         else if (picked.moveId == 9)
                         {
-                            mDmChargeInterruptCooldown = 2.6f * BrutalDifficulty::aiGuardCooldownScale();
+                            mDmChargeInterruptCooldown = 2.6f * guardCooldownScale;
                             mAttackCooldown = 0.f;
                             mDmImmediateAttack = true;
                         }
                         else if (picked.action != BrutalNpcAction::None
                             && characterController.startBrutalNpcAction(picked.action, target, BrutalNpcCombat::Intent::Counter))
                         {
-                            mDmChargeInterruptCooldown = 3.0f * BrutalDifficulty::aiGuardCooldownScale();
+                            mDmChargeInterruptCooldown = 3.0f * guardCooldownScale;
                             if (picked.action == BrutalNpcAction::MeleeKick)
                                 mDmMeleeKickCooldown = 3.5f * cadenceScale;
                             mDmLastMove = picked.moveId;
@@ -2290,17 +2344,17 @@ namespace MWMechanics
                 }
             }
         }
-        else if (canMeleeDodge && playerMeleeAttack && !mDmSawTargetAttack && mDmDodgeCooldown <= 0.f
+        else if (canMeleeDodge && meleeAttack && !mDmSawTargetAttack && mDmDodgeCooldown <= 0.f
             && distToBounds <= targetMeleeRange + 64.f)
         {
             const float skillScale = npcDodgeSkillScale(actor);
             mDmSawTargetAttack = true;
             const float dodgeChance = std::clamp(
-                DmDodgeChance * skillScale * BrutalDifficulty::aiReactivityScale(), 0.22f, 0.78f);
+                DmDodgeChance * skillScale * reactivityScale, 0.22f, 0.78f);
             if (Misc::Rng::rollClosedProbability(prng) < dodgeChance
                 && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, true))
             {
-                mDmDodgeCooldown = DmDodgeDelay * BrutalDifficulty::aiGuardCooldownScale();
+                mDmDodgeCooldown = DmDodgeDelay * guardCooldownScale;
                 dodged = true;
             }
         }
@@ -2343,7 +2397,7 @@ namespace MWMechanics
             if (action != BrutalNpcAction::None
                 && characterController.startBrutalNpcAction(action, target, BrutalNpcCombat::Intent::Counter))
             {
-                const float cadenceScale = BrutalDifficulty::aiAttackCadenceScale();
+                const float cadenceScale = attackCadenceScale;
                 mDmLastMove = action == BrutalNpcAction::ShieldBash ? 6 : 7;
                 mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadenceScale;
                 if (action == BrutalNpcAction::MeleeKick)
@@ -2356,7 +2410,7 @@ namespace MWMechanics
                 && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, true,
                     BrutalNpcCombat::Intent::Counter))
             {
-                mDmDodgeCooldown = DmDodgeDelay * BrutalDifficulty::aiGuardCooldownScale();
+                mDmDodgeCooldown = DmDodgeDelay * guardCooldownScale;
                 mDmLastMove = 10;
                 stopAttack();
                 stopCombatMove();
@@ -2385,7 +2439,7 @@ namespace MWMechanics
             mDmRhythmTimer = 10.f + 5.f * Misc::Rng::rollClosedProbability(prng);
         }
         // PlayerNoAttackDelayToGoBersekerMode: a passive opponent invites the berserk rhythm.
-        if (target.getClass().isActor() && (targetAttackActive(target) || playerKick))
+        if (target.getClass().isActor() && (targetAttackActive(target) || targetKick))
             mDmTargetPassive = 0.f;
         else
         {

@@ -628,6 +628,20 @@ namespace MWMechanics
                 >= defenderBlockStaminaCost(blocker, BrutalStamina::NpcHeavyShieldBlockFraction, true, true);
         }
 
+        // Count guard contacts with either set of fatigue rules.
+        void recordBrutalGuardBlock(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker)
+        {
+            ++blocker.getClass().getCreatureStats(blocker).mBrutalGuardBlocks;
+            if (attacker.getClass().isNpc() && attacker != getPlayer())
+            {
+                const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                auto& stats = attacker.getClass().getCreatureStats(attacker);
+                stats.mBrutalBlockedByTarget = now - stats.mBrutalLastBlockedByTargetAt <= 10.0
+                    ? std::min(10, stats.mBrutalBlockedByTarget + 1) : 1;
+                stats.mBrutalLastBlockedByTargetAt = now;
+            }
+        }
+
         // Impacts against a guard cost more to deliver than to absorb. Fractions of
         // maximum match the player's nine-unit stamina scale and do not favour a
         // particular race/level. Ordinary open hits and misses keep their old costs.
@@ -635,7 +649,7 @@ namespace MWMechanics
             const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, bool heavy, bool timedParry = false,
             bool activeGuard = true)
         {
-            ++blocker.getClass().getCreatureStats(blocker).mBrutalGuardBlocks;
+            recordBrutalGuardBlock(attacker, blocker);
             if (!brutalCombatStaminaEnabled())
                 return;
             const auto spend = [](const MWWorld::Ptr& actor, float amount) {
@@ -752,17 +766,7 @@ namespace MWMechanics
             spendBrutalBlockStamina(attacker, blocker,
                 attacker.getClass().getCreatureStats(attacker).mBrutalGuardBreakingAttack, timed);
             if (blocker == getPlayer())
-            {
                 blocker.getClass().skillUsageSucceeded(blocker, ESM::Skill::Block, ESM::Skill::Block_Success);
-                if (attacker.getClass().isNpc() && attacker != getPlayer())
-                {
-                    auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
-                    attackerStats.mBrutalBlockedByTarget
-                        = (now - attackerStats.mBrutalLastBlockedByTargetAt <= 10.0)
-                        ? std::min(10, attackerStats.mBrutalBlockedByTarget + 1) : 1;
-                    attackerStats.mBrutalLastBlockedByTargetAt = now;
-                }
-            }
             return true;
         }
     }
@@ -873,6 +877,7 @@ namespace MWMechanics
 
             blockerStats.setBlock(true);
 
+            recordBrutalGuardBlock(attacker, blocker);
             if (blocker == getPlayer())
                 blocker.getClass().skillUsageSucceeded(blocker, ESM::Skill::Block, ESM::Skill::Block_Success);
 
@@ -908,7 +913,7 @@ namespace MWMechanics
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
         const bool adaptiveNpc = blocker.getClass().isNpc() && blocker != getPlayer()
             && Settings::game().mDarkMessiahNpcCombat;
-        if (adaptiveNpc && attacker == getPlayer() && !weapon.isEmpty())
+        if (adaptiveNpc && !attacker.isEmpty() && !weapon.isEmpty())
         {
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             if (!brutalGuardBreakingAttack(attacker, attackStrength))
@@ -1205,6 +1210,7 @@ namespace MWMechanics
                 || (!activeBlock && !adaptiveNpc
                     && !(attacker == getPlayer() && Settings::game().mBrutalEnabled)))
             {
+                recordBrutalGuardBlock(attacker, blocker);
                 fatigue.setCurrent(fatigue.getCurrent() - fatigueLoss);
                 blockerStats.setFatigue(fatigue);
             }
@@ -1224,18 +1230,7 @@ namespace MWMechanics
                 blockerStats.setBlock(true);
 
             if (blocker == getPlayer())
-            {
                 blocker.getClass().skillUsageSucceeded(blocker, ESM::Skill::Block, ESM::Skill::Block_Success);
-                if (attacker.getClass().isNpc() && attacker != getPlayer())
-                {
-                    const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-                    auto& npcAttackerStats = attacker.getClass().getCreatureStats(attacker);
-                    npcAttackerStats.mBrutalBlockedByTarget
-                        = (now - npcAttackerStats.mBrutalLastBlockedByTargetAt <= 10.0)
-                        ? std::min(10, npcAttackerStats.mBrutalBlockedByTarget + 1) : 1;
-                    npcAttackerStats.mBrutalLastBlockedByTargetAt = now;
-                }
-            }
 
             return true;
         }

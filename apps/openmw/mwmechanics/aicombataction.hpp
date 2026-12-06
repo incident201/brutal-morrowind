@@ -99,6 +99,8 @@ namespace MWMechanics
         const ESM::Weapon* getWeapon() const override;
     };
 
+    // Select without equipping, consuming or changing stance. Pickup uses the same priorities as combat.
+    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
     std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
     float getBestActionRating(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
 

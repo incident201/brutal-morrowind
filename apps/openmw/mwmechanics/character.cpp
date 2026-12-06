@@ -5500,6 +5500,7 @@ namespace MWMechanics
         mBrutalBowKickTarget = MWWorld::SafePtr(target);
         mBrutalBowKickWeapon = mWeapon.getCellRef().getRefNum();
         mBrutalBowKickReadyAt = brutalSimulationTime() + 10.;
+        ++stats.mBrutalKickAttempt;
         return true;
     }
 
@@ -5763,6 +5764,10 @@ namespace MWMechanics
         }
 
         mBrutalNpcAction = action;
+        if (action == BrutalNpcAction::MeleeKick)
+            ++stats.mBrutalKickAttempt;
+        if (!dodge && action != BrutalNpcAction::MeleeKick && action != BrutalNpcAction::ShieldBash)
+            stats.mBrutalAttackKind = 1; // Authored weapon specials use slash contacts.
         mBrutalNpcActionGroup = std::string(group);
         mBrutalNpcActionTarget = MWWorld::SafePtr(target);
         mBrutalNpcActionWeapon = mWeapon.getCellRef().getRefNum();
@@ -7183,7 +7188,8 @@ namespace MWMechanics
         if (!npc)
             return;
         const auto disable = [&] { npc->setNpcGuardTarget(false, shield, {}, {}); };
-        const auto opponent = getPlayer();
+        MWWorld::Ptr opponent;
+        mPtr.getClass().getCreatureStats(mPtr).getAiSequence().getCombatTarget(opponent);
         if (!enabled || opponent.isEmpty() || !opponent.isInCell()
             || opponent.getClass().getCreatureStats(opponent).isDead())
         {
@@ -8008,6 +8014,8 @@ namespace MWMechanics
     void CharacterController::setAIAttackType(std::string_view attackType)
     {
         mAttackType = attackType;
+        mPtr.getClass().getCreatureStats(mPtr).mBrutalAttackKind
+            = attackType == "chop" ? 0 : attackType == "thrust" ? 2 : 1;
     }
 
     std::string_view CharacterController::getRandomAttackType()
