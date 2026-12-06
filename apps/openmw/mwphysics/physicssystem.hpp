@@ -274,6 +274,7 @@ namespace MWPhysics
         bool canHoldObject(const MWWorld::ConstPtr& ptr) const;
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getDynamicPropPromotionBoxes(float dt) const;
         bool promoteSleepingProp(const MWWorld::Ptr& ptr);
+        bool wakeDynamicProp(const MWWorld::Ptr& ptr);
         std::pair<MWWorld::Ptr, unsigned> findDetachedGrabFragment(const MWWorld::Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const;
         bool holdObject(const MWWorld::Ptr& ptr, const MWWorld::Ptr& holder, HeldObjectInfo* info = nullptr,

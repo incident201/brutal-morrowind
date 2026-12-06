@@ -1476,6 +1476,87 @@ namespace MWPhysics
         mDynamicTransforms.insert_or_assign(body, DynamicTransformHistory(body->getWorldTransform()));
     }
 
+    void PhysicsTaskScheduler::wakeDynamicProp(const std::shared_ptr<Object>& object)
+    {
+        if (!object)
+            return;
+        MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
+        auto* body = btRigidBody::upcast(object->getCollisionObject());
+        if (!body || body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0) || !body->isInWorld())
+            return;
+        body->setDeactivationTime(btScalar(0));
+        body->activate(true);
+    }
+
+    void PhysicsTaskScheduler::wakeSleepingPropsAboveUnsafe(
+        const std::vector<std::pair<btRigidBody*, btTransform>>& before)
+    {
+        if (before.empty() || mDynamicTransforms.size() < 2)
+            return;
+        std::vector<std::pair<btVector3, btVector3>> queue;
+        for (const auto& [body, previous] : before)
+        {
+            if (!body || !body->isInWorld() || !body->getCollisionShape())
+                continue;
+            const btTransform current = body->getWorldTransform();
+            const btVector3 delta = current.getOrigin() - previous.getOrigin();
+            const btScalar rotDot = std::abs(current.getRotation().dot(previous.getRotation()));
+            if (delta.length2() <= btScalar(0.01) && rotDot >= btScalar(0.9999))
+                continue;
+            btVector3 lo, hi;
+            body->getCollisionShape()->getAabb(previous, lo, hi);
+            queue.emplace_back(lo, hi);
+        }
+        if (queue.empty())
+            return;
+
+        struct Candidate
+        {
+            btRigidBody* body;
+            btVector3 lo;
+            btVector3 hi;
+            bool woken = false;
+        };
+        std::vector<Candidate> sleeping;
+        for (const auto& [body, history] : mDynamicTransforms)
+        {
+            if (!body || body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0)
+                || body->isActive() || !body->isInWorld())
+                continue;
+            btVector3 lo, hi;
+            body->getAabb(lo, hi);
+            sleeping.push_back({ const_cast<btRigidBody*>(body), lo, hi, false });
+        }
+        if (sleeping.empty())
+            return;
+
+        for (std::size_t idx = 0; idx < queue.size(); ++idx)
+        {
+            const auto [aMin, aMax] = queue[idx];
+            const btScalar aHeight = std::max<btScalar>(0, aMax.z() - aMin.z());
+            const btScalar minStep = std::min<btScalar>(btScalar(0.5), aHeight * btScalar(0.25));
+            for (auto& c : sleeping)
+            {
+                if (c.woken)
+                    continue;
+                const btScalar insetX
+                    = std::min<btScalar>(btScalar(0.25), btScalar(0.2) * std::min(aMax.x() - aMin.x(), c.hi.x() - c.lo.x()));
+                const btScalar insetY
+                    = std::min<btScalar>(btScalar(0.25), btScalar(0.2) * std::min(aMax.y() - aMin.y(), c.hi.y() - c.lo.y()));
+                if (c.hi.x() <= aMin.x() + insetX || c.lo.x() >= aMax.x() - insetX
+                    || c.hi.y() <= aMin.y() + insetY || c.lo.y() >= aMax.y() - insetY)
+                    continue;
+                if (c.lo.z() < aMin.z() + minStep || c.lo.z() > aMax.z() + btScalar(3.5)
+                    || c.hi.z() <= aMax.z() + btScalar(0.1))
+                    continue;
+                c.woken = true;
+                c.body->setDeactivationTime(btScalar(0));
+                c.body->activate(true);
+                queue.emplace_back(c.lo, c.hi);
+            }
+        }
+    }
+
     std::vector<std::pair<osg::Vec3f, osg::Vec3f>> PhysicsTaskScheduler::getActiveDynamicPropBoxes(float dt) const
     {
         MaybeSharedLock lock(mCollisionWorldMutex, mLockingPolicy);
@@ -3285,6 +3366,7 @@ namespace MWPhysics
                     pose = body->getWorldTransform();
                 static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->stepSimulation(subDt, 0);
                 keepDynamicObjectsAboveFloorUnsafe(floorGuard);
+                wakeSleepingPropsAboveUnsafe(floorGuard);
                 keepRagdollsOutOfStaticWorldUnsafe(mRagdollStepTransforms);
                 afterSuperKickStep(subDt);
                 updateFlyingObjectsUnsafe(subDt);

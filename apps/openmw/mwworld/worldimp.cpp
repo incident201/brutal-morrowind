@@ -794,6 +794,12 @@ namespace MWWorld
         if (reference == getPlayerPtr())
             throw std::runtime_error("can not disable player object");
 
+        osg::BoundingBoxf supportBounds;
+        const bool activeWithCount = mWorldScene->getActiveCells().find(reference.getCell()) != mWorldScene->getActiveCells().end()
+            && reference.getCellRef().getCount() > 0;
+        if (activeWithCount && mPhysics && mPhysics->canHoldObject(reference))
+            supportBounds = mRendering->getCullSafeBoundingBox(reference);
+
         reference.getRefData().disable();
 
         if (reference.getCellRef().getRefNum().hasContentFile())
@@ -803,9 +809,10 @@ namespace MWWorld
                 mWorldScene->reloadTerrain();
         }
 
-        if (mWorldScene->getActiveCells().find(reference.getCell()) != mWorldScene->getActiveCells().end()
-            && reference.getCellRef().getCount())
+        if (activeWithCount)
         {
+            if (supportBounds.valid())
+                wakeSupportedProps(reference, supportBounds);
             mWorldScene->removeObjectFromScene(reference);
             mWorldScene->addPostponedPhysicsObjects();
         }
@@ -978,12 +985,19 @@ namespace MWWorld
             if (ptr == getPlayerPtr())
                 throw std::runtime_error("can not delete player object");
 
+            osg::BoundingBoxf supportBounds;
+            const bool activeEnabled = ptr.isInCell()
+                && mWorldScene->getActiveCells().find(ptr.getCell()) != mWorldScene->getActiveCells().end()
+                && ptr.getRefData().isEnabled();
+            if (activeEnabled && mPhysics && mPhysics->canHoldObject(ptr))
+                supportBounds = mRendering->getCullSafeBoundingBox(ptr);
+
             ptr.getCellRef().setCount(0);
 
-            if (ptr.isInCell()
-                && mWorldScene->getActiveCells().find(ptr.getCell()) != mWorldScene->getActiveCells().end()
-                && ptr.getRefData().isEnabled())
+            if (activeEnabled)
             {
+                if (supportBounds.valid())
+                    wakeSupportedProps(ptr, supportBounds);
                 mWorldScene->removeObjectFromScene(ptr);
                 mLocalScripts.remove(ptr);
                 removeContainerScripts(ptr);
@@ -2133,7 +2147,10 @@ namespace MWWorld
     {
         if (!ptr.isInCell() || !ptr.getRefData().getBaseNode() || !ptr.getRefData().isEnabled())
             throw std::runtime_error("Dynamic prop must be enabled in an active scene");
+        const auto bounds = mRendering->getCullSafeBoundingBox(ptr);
         mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
+        if (bounds.valid())
+            wakeSupportedProps(ptr, bounds);
     }
 
     bool World::canHoldObject(const ConstPtr& ptr) const
@@ -2167,6 +2184,7 @@ namespace MWWorld
             return false;
         const auto* camera = mRendering->getCamera();
         const osg::Vec3f eye(camera->getViewPosition());
+        osg::BoundingBoxf supportBounds;
         if (fragment)
         {
             const auto* corpse = dynamic_cast<const MWRender::NpcAnimation*>(getAnimation(ptr));
@@ -2178,17 +2196,20 @@ namespace MWWorld
         }
         else
         {
-            const auto bounds = mRendering->getCullSafeBoundingBox(ptr);
-            if (!bounds.valid())
+            supportBounds = mRendering->getCullSafeBoundingBox(ptr);
+            if (!supportBounds.valid())
                 return false;
             osg::Vec3f closest;
             for (unsigned axis = 0; axis < 3; ++axis)
-                closest[axis] = std::clamp(eye[axis], bounds._min[axis], bounds._max[axis]);
+                closest[axis] = std::clamp(eye[axis], supportBounds._min[axis], supportBounds._max[axis]);
             if ((closest - eye).length2() > sGrabReach * sGrabReach)
                 return false;
         }
         resolveHeldThrow(false);
-        return mPhysics->holdObject(ptr, holder, info, fragment);
+        const bool held = mPhysics->holdObject(ptr, holder, info, fragment);
+        if (held && !fragment && supportBounds.valid())
+            wakeSupportedProps(ptr, supportBounds);
+        return held;
     }
 
     bool World::releaseHeldObject(const Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
@@ -2382,6 +2403,92 @@ namespace MWWorld
             cell->forEachType<ESM::Probe>(visit);
             cell->forEachType<ESM::Repair>(visit);
             cell->forEachType<ESM::Light>(visit);
+        }
+    }
+
+    void World::wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds)
+    {
+        if (!mPhysics || !(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab)
+            || !supportBounds.valid())
+            return;
+        const Ptr held = mPhysics->getHeldObject();
+        constexpr float xyMargin = 90.f;
+        constexpr float zBelow = 8.f;
+        constexpr float zAbove = 140.f;
+        const osg::Vec3f searchMin(supportBounds._min.x() - xyMargin, supportBounds._min.y() - xyMargin,
+            supportBounds._min.z() - zBelow);
+        const osg::Vec3f searchMax(supportBounds._max.x() + xyMargin, supportBounds._max.y() + xyMargin,
+            supportBounds._max.z() + zAbove);
+
+        struct Candidate
+        {
+            Ptr item;
+            osg::BoundingBoxf bounds;
+            bool woken = false;
+        };
+        std::vector<Candidate> candidates;
+        const auto visit = [&](const Ptr& item) {
+            if (item == support || item == held || item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled()
+                || !item.getRefData().getBaseNode())
+                return true;
+            const osg::Vec3f pos = item.getRefData().getPosition().asVec3();
+            if (pos.x() < searchMin.x() - 120.f || pos.x() > searchMax.x() + 120.f
+                || pos.y() < searchMin.y() - 120.f || pos.y() > searchMax.y() + 120.f
+                || pos.z() < searchMin.z() - 120.f || pos.z() > searchMax.z() + 120.f)
+                return true;
+            if (!mPhysics->canHoldObject(item))
+                return true;
+            const auto bounds = mRendering->getCullSafeBoundingBox(item);
+            if (!bounds.valid()
+                || bounds._max.x() < searchMin.x() || bounds._min.x() > searchMax.x()
+                || bounds._max.y() < searchMin.y() || bounds._min.y() > searchMax.y()
+                || bounds._max.z() < searchMin.z() || bounds._min.z() > searchMax.z())
+                return true;
+            candidates.push_back({ item, bounds, false });
+            return true;
+        };
+
+        for (CellStore* cell : mWorldScene->getActiveCells())
+        {
+            cell->forEachType<ESM::Book>(visit);
+            cell->forEachType<ESM::Miscellaneous>(visit);
+            cell->forEachType<ESM::Potion>(visit);
+            cell->forEachType<ESM::Ingredient>(visit);
+            cell->forEachType<ESM::Apparatus>(visit);
+            cell->forEachType<ESM::Clothing>(visit);
+            cell->forEachType<ESM::Armor>(visit);
+            cell->forEachType<ESM::Weapon>(visit);
+            cell->forEachType<ESM::Lockpick>(visit);
+            cell->forEachType<ESM::Probe>(visit);
+            cell->forEachType<ESM::Repair>(visit);
+            cell->forEachType<ESM::Light>(visit);
+        }
+        if (candidates.empty())
+            return;
+
+        std::vector<osg::BoundingBoxf> queue{ supportBounds };
+        for (std::size_t idx = 0; idx < queue.size(); ++idx)
+        {
+            const osg::BoundingBoxf& a = queue[idx];
+            const float aHeight = std::max(0.f, a._max.z() - a._min.z());
+            const float minStep = std::min(0.5f, aHeight * 0.25f);
+            for (auto& c : candidates)
+            {
+                if (c.woken)
+                    continue;
+                const osg::BoundingBoxf& b = c.bounds;
+                const float insetX = std::min(0.25f, 0.2f * std::min(a._max.x() - a._min.x(), b._max.x() - b._min.x()));
+                const float insetY = std::min(0.25f, 0.2f * std::min(a._max.y() - a._min.y(), b._max.y() - b._min.y()));
+                if (b._max.x() <= a._min.x() + insetX || b._min.x() >= a._max.x() - insetX
+                    || b._max.y() <= a._min.y() + insetY || b._min.y() >= a._max.y() - insetY)
+                    continue;
+                if (b._min.z() < a._min.z() + minStep || b._min.z() > a._max.z() + 3.5f
+                    || b._max.z() <= a._max.z() + 0.1f)
+                    continue;
+                c.woken = true;
+                mPhysics->wakeDynamicProp(c.item);
+                queue.push_back(b);
+            }
         }
     }
 

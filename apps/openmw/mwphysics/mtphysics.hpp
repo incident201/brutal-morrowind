@@ -190,6 +190,7 @@ namespace MWPhysics
         std::vector<DynamicObjectTransform> readDynamicObjectTransforms();
         void disableDynamicObjects(bool props, bool equipment);
         void addSleepingProp(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass);
+        void wakeDynamicProp(const std::shared_ptr<Object>& object);
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveDynamicPropBoxes(float dt) const;
         void holdObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices,
             float mass, const btCollisionObject* owner);
@@ -356,6 +357,7 @@ namespace MWPhysics
         // where it was before the step: Bullet's contact against a triangle mesh flips once a thin hull
         // sinks deeper than half its thickness, and the item then falls through the world.
         void keepDynamicObjectsAboveFloorUnsafe(const std::vector<std::pair<btRigidBody*, btTransform>>& before);
+        void wakeSleepingPropsAboveUnsafe(const std::vector<std::pair<btRigidBody*, btTransform>>& before);
         // Prevent thin/fast ragdoll limbs and joints from crossing zero-thickness static triangle meshes
         // (walls, rocks, Telvanni roots, doors, floors) where Bullet's double-sided contact normal flips.
         void sanitizeRagdollSpawnUnsafe(const std::vector<btRigidBody*>& bodies,

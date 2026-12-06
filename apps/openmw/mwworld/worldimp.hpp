@@ -188,6 +188,7 @@ namespace MWWorld
         ///< Run physics simulation and modify \a world accordingly.
         void promoteNearbyUntouchedProps(float duration, const std::optional<osg::Vec3f>& heldEye = std::nullopt,
             const std::optional<osg::Vec3f>& heldForward = std::nullopt);
+        void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
 
         void updateNavigator();

@@ -2973,6 +2973,21 @@ namespace MWPhysics
         return true;
     }
 
+    bool PhysicsSystem::wakeDynamicProp(const MWWorld::Ptr& ptr)
+    {
+        if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
+            return false;
+        if (!canHoldObject(ptr))
+            return false;
+        if (!mObjects.contains(ptr.mRef))
+            promoteSleepingProp(ptr);
+        const auto found = mObjects.find(ptr.mRef);
+        if (found == mObjects.end())
+            return false;
+        mTaskScheduler->wakeDynamicProp(found->second);
+        return true;
+    }
+
     std::pair<MWWorld::Ptr, unsigned> PhysicsSystem::findDetachedGrabFragment(
         const MWWorld::Ptr& player, const osg::Vec3f& from, const osg::Vec3f& to) const
     {
