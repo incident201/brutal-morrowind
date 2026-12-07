@@ -64,6 +64,7 @@ namespace MWPhysics
         std::vector<std::pair<btRigidBody*, btRigidBody*>> mHeadCollisionPending;
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
         bool mTorsoDetached = false;
+        bool mCreature = false;
         unsigned mSeveredLimbsMask = 0;
         std::vector<unsigned> mPartFragment;
         // Populated only before the locked controller handoff, cleared by inherit.
@@ -236,6 +237,7 @@ namespace MWPhysics
         }
 
         int solverIterations() const override { return mConfig.enabled ? 120 : 20; }
+        bool isCreature() const override { return mCreature; }
 
         void beforeStep(btScalar dt) override
         {
@@ -938,6 +940,7 @@ namespace MWPhysics
             // Called exclusively inside the scheduler's detach transaction.
             const auto& old = static_cast<const JointFriction&>(previous);
             mBodies = old.mBodies; mConfig = old.mConfig; mGeneration = old.mGeneration;
+            mCreature = old.mCreature;
             mWaterBodies = old.mWaterBodies;
             mShapes = old.mShapes; // Part owns both shapes across the head-cut controller handoff.
             mSerial = old.mSerial; mSeen = old.mSeen; mSeenCursor = old.mSeenCursor;
@@ -1089,7 +1092,10 @@ namespace MWPhysics
             }
             flushCollisionFilters(world);
             // Standard ragdoll friction, mass-weighted on the angular part.
-            const btScalar fraction = 1 - std::exp(btScalar(-14) * dt);
+            // Creatures use plain joints without the anatomical NPC controller; keep creature
+            // damping gentle so raised arms fall under gravity and knees/spine fold naturally,
+            // while keeping NPC baseline behavior unchanged from main.
+            const btScalar fraction = 1 - std::exp((mCreature ? btScalar(-2.2) : btScalar(-14)) * dt);
             for (const auto& [a, b] : mPairs)
             {
                 if (!a->isActive() && !b->isActive()) continue;

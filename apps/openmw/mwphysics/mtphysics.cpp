@@ -2943,9 +2943,10 @@ namespace MWPhysics
         world->addAction(newAction);
         mRagdollActions.push_back(newAction);
         const bool launch = !result.poseRestored && cutVelocity.length2() > 0;
+        const bool isCreature = static_cast<const RagdollStepAction*>(newAction)->isCreature();
         btVector3 upperCom(0, 0, 0);
         btVector3 upperSpin(0, 0, 0);
-        if (launch)
+        if (launch && isCreature)
         {
             btScalar upperMass = 0;
             for (std::size_t i = 0; i < bodies.size(); ++i)
@@ -2958,14 +2959,14 @@ namespace MWPhysics
             if (upperMass > 0)
                 upperCom /= upperMass;
             // A horizontal cut at the waist delivers its impulse below the upper torso's COM,
-            // pitching the upper half off-vertical so it tumbles onto the ground instead of landing upright.
+            // pitching a creature's upper half off-vertical so it tumbles instead of landing upright.
             btVector3 dir(cutVelocity.x(), cutVelocity.y(), 0);
             if (dir.length2() > btScalar(1))
                 dir.normalize();
             else
                 dir.setValue(1, 0, 0);
             const btVector3 pitchAxis = btVector3(0, 0, 1).cross(dir);
-            upperSpin = -pitchAxis * btScalar(3.2) + dir * btScalar(0.8);
+            upperSpin = -pitchAxis * btScalar(2.8) + dir * btScalar(1.1);
         }
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
@@ -2973,12 +2974,13 @@ namespace MWPhysics
             const auto before = body->getWorldTransform();
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
-                : (launch && isUpper(i)) ? (body->getAngularVelocity() + upperSpin)
-                                         : body->getAngularVelocity();
+                : (launch && isCreature && isUpper(i)) ? (body->getAngularVelocity() + upperSpin)
+                                                       : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
                 : launch ? cutVelocity
                         + (isUpper(i)
-                            ? upperSeparation + upperSpin.cross(body->getCenterOfMassPosition() - upperCom)
+                            ? upperSeparation
+                                + (isCreature ? upperSpin.cross(body->getCenterOfMassPosition() - upperCom) : btVector3(0, 0, 0))
                             : btVector3(0, 0, 0))
                          : body->getLinearVelocity();
             if (result.poseRestored)
@@ -3002,7 +3004,7 @@ namespace MWPhysics
             else if (launch)
             {
                 body->setLinearVelocity(desiredLinear);
-                if (isUpper(i))
+                if (isCreature && isUpper(i))
                     body->setAngularVelocity(desiredAngular);
             }
             body->activate(true);
@@ -3065,7 +3067,8 @@ namespace MWPhysics
         mRagdollActions.push_back(newAction);
         const btVector3 separation = result.poseRestored ? btVector3(0, 0, 0)
             : LimbSevering::separationVelocity(cutVelocity);
-        const bool freshLimbCut = !result.poseRestored && cutVelocity.length2() > 0;
+        const bool isCreature = static_cast<const RagdollStepAction*>(newAction)->isCreature();
+        const bool freshLimbCut = isCreature && !result.poseRestored && cutVelocity.length2() > 0;
         std::array<btVector3, 5> fragCom{};
         std::array<btScalar, 5> fragMass{};
         btVector3 bodySpin(0, 0, 0), limbSpin(0, 0, 0);

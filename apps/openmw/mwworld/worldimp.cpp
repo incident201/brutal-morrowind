@@ -1822,13 +1822,13 @@ namespace MWWorld
     bool World::releaseNpcEquipment(
         const Ptr& ptr, bool afterKnockdown, const osg::Vec3f* disarmVelocity, int disarmSlot)
     {
-        if (!Settings::game().mBrutalEquipmentPhysics || !ptr.getClass().isNpc())
+        if (!Settings::game().mBrutalEquipmentPhysics || !ptr.getClass().hasInventoryStore(ptr))
             return false;
         const bool player = ptr == getPlayerPtr();
         const bool dead = ptr.getClass().getCreatureStats(ptr).isDead();
         if (disarmVelocity ? (player || dead) : (player && !dead))
             return false;
-        const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(getAnimation(ptr));
+        const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation || animation->isRagdollPose() == (disarmVelocity != nullptr))
             return false;
         auto& inventory = ptr.getClass().getInventoryStore(ptr);

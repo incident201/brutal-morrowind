@@ -65,6 +65,11 @@ namespace MWRender
         /// to indicate the facing orientation of the character.
         void setPitchFactor(float factor) override { mPitchFactor = factor; }
 
+        std::shared_ptr<const ESM::ReleasedEquipmentState> captureReleasedEquipment(int slot,
+            const osg::Matrixf& itemRoot, float mass, float& maxWorldVertexError) const override;
+        osg::Matrixf getShieldReleaseTransform(const osg::Matrixf& releasedRoot) const override;
+        bool getReleasedEquipmentOwnerIsLeft(int slot) const override;
+
     protected:
         bool isArrowAttached() const override;
         std::vector<const osg::Node*> getDismembermentExcludedRoots() const override;
@@ -72,6 +77,8 @@ namespace MWRender
     private:
         PartHolderPtr mWeapon;
         PartHolderPtr mShield;
+        VFS::Path::Normalized mWeaponModel;
+        VFS::Path::Normalized mShieldModel;
         bool mShowWeapons;
         bool mShowCarriedLeft;
 

@@ -608,8 +608,9 @@ namespace MWPhysics
         const std::optional<osg::Vec3f>& contact, KickProfile kickProfile, bool skipSanitize)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(true)
     {
-        for (const auto& def : rig.mParts)
+        for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
         {
+            const auto& def = rig.mParts[partIdx];
             const auto found = bones.find(def.mBone);
             if (found == bones.end())
                 throw std::runtime_error("Creature ragdoll requires bone: " + def.mBone);
@@ -631,15 +632,46 @@ namespace MWPhysics
             : (flags & ESM::Creature::Flies) ? .7f
             : ((flags & ESM::Creature::Swims) && !(flags & ESM::Creature::Walks)) ? .9f
             : (flags & ESM::Creature::Bipedal) ? .95f : 1.05f;
+        unsigned realThighs = 0;
         for (const auto& def : rig.mParts)
+            if (def.mParent == 0 && def.mHalfLength > 1.f
+                && Misc::StringUtils::lowerCase(def.mBone).find("thigh") != std::string::npos)
+                ++realThighs;
+        const bool hasThighChildren = (flags & ESM::Creature::Bipedal) && realThighs >= 2;
+        float spineUpZ = 0.f;
+        if (rig.mParts.size() >= 2)
         {
+            osg::Vec3f spineDir = boneAt(rig.mParts[1]).getTrans() - boneAt(rig.mParts[0]).getTrans();
+            if (spineDir.normalize() > 1e-3f)
+                spineUpZ = spineDir.z();
+        }
+        const bool uprightBiped = (flags & ESM::Creature::Bipedal) || (realThighs >= 2 && spineUpZ > 0.55f);
+        for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
+        {
+            const auto& def = rig.mParts[partIdx];
             const osg::Matrixf& bone = boneAt(def);
             // The bone already carries the reference's scale and the mesh's own.
             const osg::Vec3f scale = bone.getScale();
             const float size = (scale.x() + scale.y() + scale.z()) / 3.f;
             if (!std::isfinite(size) || size <= 1e-3f)
                 throw std::runtime_error("Invalid creature bone scale: " + def.mBone);
-            const osg::Vec3f center = def.mCenter * bone;
+            osg::Vec3f localCenter = def.mCenter;
+            float defHalfLength = def.mHalfLength;
+            // Some skirted bipedal rigs (e.g. dremora, almalexia) fit a floor-reaching Pelvis capsule
+            // to skirt vertices, turning the lower body into a rigid plank. Keep Pelvis compact at the
+            // hips when real thigh/calf capsules already support the legs.
+            if (def.mParent < 0 && hasThighChildren && defHalfLength > 15.f)
+            {
+                osg::Vec3f localAxis = def.mAxis;
+                if (localAxis.normalize() > 1e-4f)
+                {
+                    const float along = localCenter * localAxis;
+                    const float clampedAlong = std::clamp(along, -6.f, 6.f);
+                    localCenter += localAxis * (clampedAlong - along);
+                }
+                defHalfLength = 8.f;
+            }
+            const osg::Vec3f center = localCenter * bone;
             osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, bone);
             if (axisWorld.normalize() < 1e-6f)
                 axisWorld = osg::Vec3f(0, 0, 1);
@@ -649,7 +681,66 @@ namespace MWPhysics
             const btTransform bodyWorld(shortestArcQuat(btVector3(0, 1, 0), Misc::Convert::toBullet(axisWorld)),
                 Misc::Convert::toBullet(center));
             const float radius = def.mRadius * size;
-            part->mShape = std::make_unique<btCapsuleShape>(radius, std::max(2.f * def.mHalfLength * size, .1f));
+            const float cylHeight = std::max(2.f * defHalfLength * size, .1f);
+            // Broad-shouldered creatures (e.g. minotaurs, cave trolls) have shoulder joints much wider
+            // than the vertical chest capsule radius. Without shoulder support in the chest hull, lying
+            // on a side drives the bottom shoulder underground so floor pushback levers the bottom arm up.
+            std::vector<std::size_t> upperArmChildren;
+            for (std::size_t c = 0; c < rig.mParts.size(); ++c)
+                if (rig.mParts[c].mParent == static_cast<int>(partIdx)
+                    && Misc::StringUtils::lowerCase(rig.mParts[c].mBone).find("upperarm") != std::string::npos)
+                    upperArmChildren.push_back(c);
+            bool builtShoulderHull = false;
+            if (upperArmChildren.size() == 2)
+            {
+                const auto& armA = rig.mParts[upperArmChildren[0]];
+                const auto& armB = rig.mParts[upperArmChildren[1]];
+                const btTransform worldToBody = bodyWorld.inverse();
+                const btVector3 localA = worldToBody * Misc::Convert::toBullet(boneAt(armA).getTrans());
+                const btVector3 localB = worldToBody * Misc::Convert::toBullet(boneAt(armB).getTrans());
+                const btVector3 span = localB - localA;
+                const btScalar spanLen = span.length();
+                const auto boneSizeOf = [&](const CreatureRigPart& p) {
+                    const osg::Vec3f s = boneAt(p).getScale();
+                    return (s.x() + s.y() + s.z()) / 3.f;
+                };
+                const btScalar armRadius = std::max(armA.mRadius * boneSizeOf(armA), armB.mRadius * boneSizeOf(armB));
+                if (btScalar(0.5) * spanLen + armRadius > radius && spanLen > btScalar(1))
+                {
+                    const btScalar barRadius = std::min(btScalar(radius * 0.85f), std::max(armRadius + btScalar(1.5), btScalar(radius * 0.45f)));
+                    const btScalar halfH = btScalar(0.5) * cylHeight;
+                    auto hull = std::make_unique<btConvexHullShape>();
+                    hull->setMargin(btScalar(0.15));
+                    // Smooth hemispherical capsule envelope (multiple latitudes so bottom never forms a flat standable facet)
+                    constexpr int segs = 12, lats = 4;
+                    for (int end : { -1, 1 })
+                    {
+                        hull->addPoint(btVector3(0, end * (halfH + radius), 0), false);
+                        for (int lat = 1; lat <= lats; ++lat)
+                        {
+                            const btScalar phi = SIMD_HALF_PI * lat / lats;
+                            const btScalar rRing = radius * btSin(phi);
+                            const btScalar yOff = end * (halfH + radius * btCos(phi));
+                            for (int s = 0; s < segs; ++s)
+                            {
+                                const btScalar a = SIMD_2_PI * s / segs;
+                                hull->addPoint(btVector3(rRing * btCos(a), yOff, rRing * btSin(a)), false);
+                            }
+                        }
+                    }
+                    // Clavicle / shoulder spheres at both shoulder joints
+                    for (const btVector3& sh : { localA, localB })
+                        for (const btVector3& dir : { btVector3(1, 0, 0), btVector3(-1, 0, 0),
+                                 btVector3(0, 1, 0), btVector3(0, -1, 0), btVector3(0, 0, 1), btVector3(0, 0, -1) })
+                            hull->addPoint(sh + dir * barRadius, false);
+                    hull->optimizeConvexHull();
+                    hull->recalcLocalAabb();
+                    part->mShape = std::move(hull);
+                    builtShoulderHull = true;
+                }
+            }
+            if (!builtShoulderHull)
+                part->mShape = std::make_unique<btCapsuleShape>(radius, cylHeight);
             const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.getRotation()))
                 * osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.getOrigin()));
             part->mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
@@ -657,10 +748,13 @@ namespace MWPhysics
             part->mRelativeDensity = density;
             makeBody(*part, bodyWorld, mass, radius);
             // Large creature torso/pelvis capsules would otherwise balance upright on their
-            // rounded ends due to rolling resistance; cap rolling/spinning friction for creatures.
-            part->mBody->setRollingFriction(std::min(radius * 0.35f, 3.0f));
-            part->mBody->setSpinningFriction(std::min(radius * 0.15f, 1.5f));
-            if (def.mHalfLength > def.mRadius * 6.f)
+            // rounded ends due to rolling resistance; cap rolling/spinning friction and keep
+            // angular damping/sleep thresholds low so limbs drop naturally onto the floor.
+            part->mBody->setRollingFriction(std::min(radius * 0.22f, 1.8f));
+            part->mBody->setSpinningFriction(std::min(radius * 0.12f, 1.2f));
+            part->mBody->setDamping(0.08f, 0.20f);
+            part->mBody->setSleepingThresholds(1.5f, 0.12f);
+            if (defHalfLength > def.mRadius * 6.f)
             {
                 // A long tentacle is one stiff piece: if its tip grips the floor, a netch's
                 // corpse stands on its tentacles as on stilts. Let the tips slide out instead.
@@ -710,7 +804,7 @@ namespace MWPhysics
                         spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
                 }
             }
-            else if (flags & ESM::Creature::Bipedal)
+            else if (uprightBiped)
             {
                 // A standing bipedal creature struck without an explicit contact point would
                 // otherwise translate uniformly on its heels and sleep upright. Tip it over
@@ -734,7 +828,9 @@ namespace MWPhysics
         }
         mJointFriction = std::make_unique<JointFriction>();
         static std::atomic<std::uint64_t> generation{ 0 };
-        static_cast<JointFriction*>(mJointFriction.get())->mGeneration = (std::uint64_t(1) << 62) | ++generation;
+        auto* creatureControl = static_cast<JointFriction*>(mJointFriction.get());
+        creatureControl->mGeneration = (std::uint64_t(1) << 62) | ++generation;
+        creatureControl->mCreature = true;
         for (std::size_t i = 0; i < mParts.size(); ++i)
         {
             const auto& def = rig.mParts[i];
@@ -748,7 +844,49 @@ namespace MWPhysics
                 Misc::Convert::toBullet(boneAt(def).getTrans()));
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
                 parent, child, parent.getWorldTransform().inverse() * jointWorld, childWorld.inverse() * jointWorld);
-            joint->setLimit(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist), .9f, .6f, 1.f);
+            float swing1 = def.mSwing1, swing2 = def.mSwing2, twist = def.mTwist;
+            // Creature joints have no anatomical neutral frame (their cone is centered on the live
+            // death-pose axis with an arbitrary shortestArc twist). Relax limb swing limits so arms
+            // raised forward at death or knees bent mid-stride can drop flat onto the ground instead
+            // of propping up in mid-air. Strictly creature-only; NPC ragdolls are untouched.
+            const std::string lowerBone = Misc::StringUtils::lowerCase(def.mBone);
+            if (lowerBone.find("upperarm") != std::string::npos)
+            {
+                swing1 = std::max(swing1, 120.f);
+                swing2 = std::max(swing2, 120.f);
+                twist = std::max(twist, 120.f);
+            }
+            else if (lowerBone.find("forearm") != std::string::npos || lowerBone.find("la_l") != std::string::npos)
+            {
+                swing1 = std::max(swing1, 105.f);
+                swing2 = std::max(swing2, 90.f);
+                twist = std::max(twist, 90.f);
+            }
+            else if (lowerBone.find("thigh") != std::string::npos)
+            {
+                swing1 = std::max(swing1, 90.f);
+                swing2 = std::max(swing2, 75.f);
+                twist = std::max(twist, 45.f);
+            }
+            else if (lowerBone.find("calf") != std::string::npos)
+            {
+                swing1 = std::max(swing1, 95.f);
+                swing2 = std::max(swing2, 70.f);
+                twist = std::max(twist, 45.f);
+            }
+            else if (lowerBone.find("spine") != std::string::npos)
+            {
+                swing1 = std::max(swing1, 35.f);
+                swing2 = std::max(swing2, 35.f);
+                twist = std::max(twist, 25.f);
+            }
+            else if (lowerBone.find("head") != std::string::npos)
+            {
+                swing1 = std::max(swing1, 55.f);
+                swing2 = std::max(swing2, 55.f);
+                twist = std::max(twist, 50.f);
+            }
+            joint->setLimit(btRadians(swing1), btRadians(swing2), btRadians(twist), .9f, .3f, 1.f);
             joint->setOverrideNumSolverIterations(120);
             for (int axis = 0; axis < 3; ++axis)
             {
@@ -1308,12 +1446,24 @@ namespace MWPhysics
             if (!contact && mCreature)
             {
                 // The player can walk into a corpse. A boot starting inside a big creature's
-                // capsule finds no surface to cross, yet it plainly touches that part.
-                const auto* capsule = static_cast<const btCapsuleShape*>(mParts[i]->mShape.get());
-                const btVector3 local = transforms[i].invXform(from);
-                const btScalar along = btClamped(local.y(), -capsule->getHalfHeight(), capsule->getHalfHeight());
-                if ((local - btVector3(0, along, 0)).length() <= capsule->getRadius())
-                    contact = from;
+                // shape finds no surface to cross, yet it plainly touches that part.
+                const btCollisionShape* shape = mParts[i]->mShape.get();
+                if (shape->getShapeType() == CAPSULE_SHAPE_PROXYTYPE)
+                {
+                    const auto* capsule = static_cast<const btCapsuleShape*>(shape);
+                    const btVector3 local = transforms[i].invXform(from);
+                    const btScalar along = btClamped(local.y(), -capsule->getHalfHeight(), capsule->getHalfHeight());
+                    if ((local - btVector3(0, along, 0)).length() <= capsule->getRadius())
+                        contact = from;
+                }
+                else
+                {
+                    btVector3 lo, hi;
+                    shape->getAabb(transforms[i], lo, hi);
+                    if (from.x() >= lo.x() && from.x() <= hi.x() && from.y() >= lo.y() && from.y() <= hi.y()
+                        && from.z() >= lo.z() && from.z() <= hi.z())
+                        contact = from;
+                }
             }
             if (!contact) continue;
             const float distance = (*contact - from).length();
@@ -1561,7 +1711,14 @@ namespace MWPhysics
 
     bool Ragdoll::getEquipmentFrame(bool left, osg::Matrixf& frame, osg::Vec3f& linear, osg::Vec3f& angular) const
     {
-        const std::size_t index = left ? 4 : 6; // Actual hand geometry is rigidly owned by its forearm.
+        std::size_t index = left ? 4 : 6; // Actual hand geometry is rigidly owned by its forearm.
+        if (mCreature)
+        {
+            const auto found = findPartByCanonicalBone(left ? "Bip01 L Forearm" : "Bip01 R Forearm");
+            if (!found)
+                return false;
+            index = *found;
+        }
         if (mBodies.size() <= index)
             return false;
         std::vector<btVector3> velocities, spins;
@@ -1576,6 +1733,15 @@ namespace MWPhysics
 
     std::vector<btRigidBody*> Ragdoll::getEquipmentGripBodies() const
     {
+        if (mCreature)
+        {
+            std::vector<btRigidBody*> bodies;
+            if (const auto l = findPartByCanonicalBone("Bip01 L Forearm"); l && *l < mBodies.size())
+                bodies.push_back(mBodies[*l]);
+            if (const auto r = findPartByCanonicalBone("Bip01 R Forearm"); r && *r < mBodies.size())
+                bodies.push_back(mBodies[*r]);
+            return bodies;
+        }
         if (mBodies.size() <= 6)
             return {};
         return { mBodies[4], mBodies[6] };

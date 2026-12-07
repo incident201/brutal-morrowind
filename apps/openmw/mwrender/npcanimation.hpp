@@ -595,9 +595,9 @@ namespace MWRender
         };
         WeaponGripGeometry getWeaponGripGeometryForAudit() const;
         std::shared_ptr<const ESM::ReleasedEquipmentState> captureReleasedEquipment(int slot,
-            const osg::Matrixf& itemRoot, float mass, float& maxWorldVertexError) const;
-        osg::Matrixf getShieldReleaseTransform(const osg::Matrixf& releasedRoot) const;
-        bool getReleasedEquipmentOwnerIsLeft(int slot) const;
+            const osg::Matrixf& itemRoot, float mass, float& maxWorldVertexError) const override;
+        osg::Matrixf getShieldReleaseTransform(const osg::Matrixf& releasedRoot) const override;
+        bool getReleasedEquipmentOwnerIsLeft(int slot) const override;
         RagdollExtremityVertices getRagdollExtremityVertices(
             UnsupportedRagdollExtremityBones* unsupportedBones = nullptr) const override;
         bool setHeadSevered(bool severed) override;

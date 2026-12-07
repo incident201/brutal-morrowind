@@ -1,7 +1,9 @@
 #include "creatureanimation.hpp"
 #include "actoranimation.hpp"
+#include "releasedequipmentcapture.hpp"
 
 #include <osg/MatrixTransform>
+#include <components/misc/strings/algorithm.hpp>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadcrea.hpp>
@@ -85,6 +87,8 @@ namespace MWRender
         mAmmunition.reset();
         mWeapon.reset();
         mShield.reset();
+        mWeaponModel.clear();
+        mShieldModel.clear();
 
         updateHolsteredWeapon(!mShowWeapons);
         updateQuiver();
@@ -145,6 +149,10 @@ namespace MWRender
                 = attach(itemModel, bonename, bonename, item.getType() == ESM::Light::sRecordId);
 
             scene = std::make_unique<PartHolder>(attached);
+            if (slot == MWWorld::InventoryStore::Slot_CarriedRight)
+                mWeaponModel = itemModel;
+            else if (slot == MWWorld::InventoryStore::Slot_CarriedLeft)
+                mShieldModel = itemModel;
 
             if (!item.getClass().getEnchantment(item).empty())
                 mGlowUpdater
@@ -271,6 +279,79 @@ namespace MWRender
         WeaponAnimation::configureControllers(mPtr.getRefData().getPosition().rot[0] + getBodyPitchRadians());
 
         return ret;
+    }
+
+    std::shared_ptr<const ESM::ReleasedEquipmentState> CreatureWeaponAnimation::captureReleasedEquipment(int slot,
+        const osg::Matrixf& itemRoot, float mass, float& maxWorldVertexError) const
+    {
+        const bool ammunition = slot == MWWorld::InventoryStore::Slot_Ammunition;
+        const bool left = slot == MWWorld::InventoryStore::Slot_CarriedLeft;
+        if ((!left && !ammunition && slot != MWWorld::InventoryStore::Slot_CarriedRight)
+            || !(left ? mShowCarriedLeft : mShowWeapons))
+            return {};
+        const auto* root = ammunition ? mAmmunition.get() : (left ? mShield.get() : mWeapon.get());
+        const auto& model = left ? mShieldModel : mWeaponModel;
+        if (!root || (!ammunition && model.empty()))
+            return {};
+        const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+        const auto item = inventory.getSlot(slot);
+        if (item == inventory.end())
+            return {};
+        auto saved = std::make_shared<ESM::ReleasedEquipmentState>();
+        if (ammunition)
+            saved->mModel = item->getClass().getCorrectedModel(*item).value();
+        else
+            saved->mModel = model.value();
+        saved->mMass = mass;
+        const std::function<std::optional<osg::Matrixd>(std::string_view)> bones
+            = [&](std::string_view name) -> std::optional<osg::Matrixd> {
+            const auto found = getNodeMap().find(std::string(name));
+            if (found == getNodeMap().end())
+                return {};
+            return osg::computeLocalToWorld(
+                releasedEquipmentPath(found->second, mPtr.getRefData().getBaseNode()));
+        };
+        ReleasedEquipmentCapture capture(*saved, root->getNode(),
+            !ammunition && mAmmunition ? mAmmunition->getNode().get() : nullptr, itemRoot, bones,
+            mPtr.getRefData().getBaseNode(), item->getType() == ESM::Light::sRecordId);
+        capture.snapshot();
+        maxWorldVertexError = capture.maxWorldVertexError;
+        if (!saved->valid())
+            throw std::runtime_error("Equipped item capture descriptor is invalid");
+        if (!std::isfinite(maxWorldVertexError) || maxWorldVertexError > .001f)
+            throw std::runtime_error("Equipped item continuity error " + std::to_string(maxWorldVertexError)
+                + " exceeds 0.001 world units");
+        return saved;
+    }
+
+    osg::Matrixf CreatureWeaponAnimation::getShieldReleaseTransform(const osg::Matrixf& releasedRoot) const
+    {
+        if (!mShield)
+            return {};
+        return osg::computeLocalToWorld(releasedEquipmentPath(mShield->getNode(), mPtr.getRefData().getBaseNode()))
+            * osg::Matrixd::inverse(osg::Matrixd(releasedRoot));
+    }
+
+    bool CreatureWeaponAnimation::getReleasedEquipmentOwnerIsLeft(int slot) const
+    {
+        const PartHolder* part = slot == MWWorld::InventoryStore::Slot_Ammunition ? mAmmunition.get()
+            : (slot == MWWorld::InventoryStore::Slot_CarriedLeft ? mShield.get() : mWeapon.get());
+        if (part)
+        {
+            const auto path = releasedEquipmentPath(part->getNode(), mPtr.getRefData().getBaseNode());
+            for (auto node = path.rbegin(); node != path.rend(); ++node)
+            {
+                if (Misc::StringUtils::ciEqual((*node)->getName(), "Bip01 L Forearm")
+                    || Misc::StringUtils::ciEqual((*node)->getName(), "Bip01 L Hand")
+                    || Misc::StringUtils::ciEqual((*node)->getName(), "Shield Bone"))
+                    return true;
+                if (Misc::StringUtils::ciEqual((*node)->getName(), "Bip01 R Forearm")
+                    || Misc::StringUtils::ciEqual((*node)->getName(), "Bip01 R Hand")
+                    || Misc::StringUtils::ciEqual((*node)->getName(), "Weapon Bone"))
+                    return false;
+            }
+        }
+        return slot == MWWorld::InventoryStore::Slot_CarriedLeft;
     }
 
     std::vector<const osg::Node*> CreatureWeaponAnimation::getDismembermentExcludedRoots() const

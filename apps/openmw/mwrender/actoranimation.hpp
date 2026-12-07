@@ -23,6 +23,11 @@ namespace osg
     class NodeVisitor;
 }
 
+namespace ESM
+{
+    struct ReleasedEquipmentState;
+}
+
 namespace MWWorld
 {
     class ConstPtr;
@@ -74,6 +79,13 @@ namespace MWRender
         void startBisectionBloodFlow();
         void startLimbSeveringBloodFlow();
         std::optional<CutPoolPoint> getCutPoolPoint(BloodPoolOutlet outlet) const;
+        virtual std::shared_ptr<const ESM::ReleasedEquipmentState> captureReleasedEquipment(
+            int slot, const osg::Matrixf& itemRoot, float mass, float& maxWorldVertexError) const
+        {
+            return {};
+        }
+        virtual osg::Matrixf getShieldReleaseTransform(const osg::Matrixf& releasedRoot) const { return {}; }
+        virtual bool getReleasedEquipmentOwnerIsLeft(int slot) const { return false; }
 
     protected:
         struct CutBloodFlow;

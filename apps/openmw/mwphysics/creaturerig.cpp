@@ -357,16 +357,16 @@ namespace MWPhysics
             };
             constexpr std::array<PartSpec, 11> specs = { {
                 { "Bip01 Pelvis", "Bip01 Spine1", 11.f, 12.f, -1, 0, 0, 0 },
-                { "Bip01 Spine1", "Bip01 Neck", 12.f, 15.f, 0, 25, 25, 15 },
-                { "Bip01 Head", "", 8.f, 5.f, 1, 40, 40, 40 },
-                { "Bip01 L UpperArm", "Bip01 L Forearm", 4.5f, 3.f, 1, 80, 80, 40 },
-                { "Bip01 L Forearm", "Bip01 L Hand", 4.f, 2.f, 3, 70, 10, 20 },
-                { "Bip01 R UpperArm", "Bip01 R Forearm", 4.5f, 3.f, 1, 80, 80, 40 },
-                { "Bip01 R Forearm", "Bip01 R Hand", 4.f, 2.f, 5, 70, 10, 20 },
-                { "Bip01 L Thigh", "Bip01 L Calf", 6.5f, 7.f, 0, 60, 40, 15 },
-                { "Bip01 L Calf", "Bip01 L Foot", 5.f, 4.f, 7, 70, 10, 10 },
-                { "Bip01 R Thigh", "Bip01 R Calf", 6.5f, 7.f, 0, 60, 40, 15 },
-                { "Bip01 R Calf", "Bip01 R Foot", 5.f, 4.f, 9, 70, 10, 10 },
+                { "Bip01 Spine1", "Bip01 Neck", 12.f, 15.f, 0, 35, 35, 25 },
+                { "Bip01 Head", "", 8.f, 5.f, 1, 55, 55, 50 },
+                { "Bip01 L UpperArm", "Bip01 L Forearm", 4.5f, 3.f, 1, 120, 120, 120 },
+                { "Bip01 L Forearm", "Bip01 L Hand", 4.f, 2.f, 3, 105, 90, 90 },
+                { "Bip01 R UpperArm", "Bip01 R Forearm", 4.5f, 3.f, 1, 120, 120, 120 },
+                { "Bip01 R Forearm", "Bip01 R Hand", 4.f, 2.f, 5, 105, 90, 90 },
+                { "Bip01 L Thigh", "Bip01 L Calf", 6.5f, 7.f, 0, 90, 75, 45 },
+                { "Bip01 L Calf", "Bip01 L Foot", 5.f, 4.f, 7, 95, 70, 45 },
+                { "Bip01 R Thigh", "Bip01 R Calf", 6.5f, 7.f, 0, 90, 75, 45 },
+                { "Bip01 R Calf", "Bip01 R Foot", 5.f, 4.f, 9, 95, 70, 45 },
             } };
             const auto boneMat = [&](std::string_view canonical, std::string& resolved) -> std::optional<osg::Matrixf> {
                 resolved = resolveHumanoidBoneName(animation, canonical);
