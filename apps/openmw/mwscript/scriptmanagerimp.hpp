@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <components/compiler/fileparser.hpp>
 #include <components/compiler/streamerrorhandler.hpp>
@@ -35,6 +36,14 @@ namespace Interpreter
 
 namespace MWScript
 {
+    struct HealthThresholdAnalysis
+    {
+        bool mProtectsSelf = false;
+        std::vector<ESM::RefId> mExplicitTargets;
+    };
+
+    HealthThresholdAnalysis analyzeHealthThresholdProtection(const Interpreter::Program& program);
+
     class ScriptManager : public MWBase::ScriptManager
     {
         Compiler::StreamErrorHandler mErrorHandler;
@@ -48,10 +57,12 @@ namespace MWScript
             Interpreter::Program mProgram;
             Compiler::Locals mLocals;
             std::set<ESM::RefId> mInactive;
+            HealthThresholdAnalysis mHealthAnalysis;
 
             explicit CompiledScript(Interpreter::Program&& program, const Compiler::Locals& locals)
                 : mProgram(std::move(program))
                 , mLocals(locals)
+                , mHealthAnalysis(analyzeHealthThresholdProtection(mProgram))
             {
             }
         };
@@ -78,6 +89,8 @@ namespace MWScript
 
         const Compiler::Locals& getLocals(const ESM::RefId& name) override;
         ///< Return locals for script \a name.
+
+        bool protectsHealthThresholds(const ESM::RefId& name, const ESM::RefId& target) override;
 
         GlobalScripts& getGlobalScripts() override;
 

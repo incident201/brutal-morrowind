@@ -56,6 +56,10 @@ namespace MWBase
         virtual const Compiler::Locals& getLocals(const ESM::RefId& name) = 0;
         ///< Return locals for script \a name.
 
+        virtual bool protectsHealthThresholds(const ESM::RefId& name, const ESM::RefId& target) = 0;
+        ///< Return true if script \a name inspects non-trivial health thresholds, positively
+        ///  modifies/restores health, or resurrects its implicit target (or explicit \a target).
+
         virtual MWScript::GlobalScripts& getGlobalScripts() = 0;
 
         virtual const Compiler::Extensions& getExtensions() const = 0;

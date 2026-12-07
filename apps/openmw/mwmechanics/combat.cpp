@@ -29,6 +29,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
+#include "../mwbase/scriptmanager.hpp"
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
@@ -119,6 +120,11 @@ namespace MWMechanics
             return false;
         const auto& stats = target.getClass().getCreatureStats(target);
         if (stats.isDead() || stats.mBrutalBackstabVictim || isBrutalClinchProtected(target))
+            return false;
+        const ESM::RefId& script = target.getClass().getScript(target);
+        if (!script.empty()
+            && MWBase::Environment::get().getScriptManager()->protectsHealthThresholds(
+                script, target.getCellRef().getRefId()))
             return false;
         return true;
     }
