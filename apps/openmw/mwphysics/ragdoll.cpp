@@ -656,6 +656,10 @@ namespace MWPhysics
             const float mass = def.mMass * std::pow(size, 2.25f);
             part->mRelativeDensity = density;
             makeBody(*part, bodyWorld, mass, radius);
+            // Large creature torso/pelvis capsules would otherwise balance upright on their
+            // rounded ends due to rolling resistance; cap rolling/spinning friction for creatures.
+            part->mBody->setRollingFriction(std::min(radius * 0.35f, 3.0f));
+            part->mBody->setSpinningFriction(std::min(radius * 0.15f, 1.5f));
             if (def.mHalfLength > def.mRadius * 6.f)
             {
                 // A long tentacle is one stiff piece: if its tip grips the floor, a netch's
@@ -704,6 +708,20 @@ namespace MWPhysics
                     // A tumble's pace, whatever the size of the body.
                     if (axis.length() > 1.f)
                         spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
+                }
+            }
+            else if (flags & ESM::Creature::Bipedal)
+            {
+                // A standing bipedal creature struck without an explicit contact point would
+                // otherwise translate uniformly on its heels and sleep upright. Tip it over
+                // around its center of mass in the direction of the blow.
+                btVector3 along(kick.x(), kick.y(), 0);
+                const btScalar speed = along.length();
+                if (speed > 1.f)
+                {
+                    along /= speed;
+                    const btVector3 axis = btVector3(0, 0, 1).cross(along);
+                    spin = axis * btMin(btScalar(2.4), btMax(btScalar(1.4), speed * btScalar(0.015)));
                 }
             }
             for (std::size_t i = 0; i < mParts.size(); ++i)

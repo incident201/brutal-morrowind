@@ -30,10 +30,12 @@ namespace MWRender
         float surfaceRadius = 0, cutDistance = 0, reconstructionError = 0;
         std::size_t sourceTriangles = 0, resultTriangles = 0, capTriangles = 0, capLoops = 0;
         std::size_t uncappedMeshes = 0; // Open meshes split without a cap of their own.
+        std::size_t uncappedOpaqueMeshes = 0;
         std::size_t protectedTriangles = 0, articulatedSurfaces = 0, decalTriangles = 0;
         double preparationMilliseconds = 0;
         int failure = 0;
         bool committed = false;
+        bool usedGapClosing = false;
 
         BisectionGeometry();
         ~BisectionGeometry();
@@ -42,7 +44,8 @@ namespace MWRender
             const BoneWorld& bones, const BoneWorld& liveBones, const BoneSide& boneSide, const LimbSide& limbSide,
             const osg::Matrixf& pelvis, const osg::Matrixf& spine, const osg::Vec3f& axis,
             float offset, osg::StateSet* lowerCap, osg::StateSet* upperCap,
-            float scale = 1.f, std::string pelvisBone = "Bip01 Pelvis", std::string spineBone = "Bip01 Spine1");
+            float scale = 1.f, std::string pelvisBone = "Bip01 Pelvis", std::string spineBone = "Bip01 Spine1",
+            bool allowGapClosing = true);
         void bindDecalSource(osg::Drawable* source, int part, unsigned ordinal,
             const std::string& model, std::uint64_t fingerprint);
         void addDecal(int part, unsigned ordinal, const std::string& model, std::uint64_t fingerprint,

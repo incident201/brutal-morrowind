@@ -330,7 +330,7 @@ namespace MWRender
         const BoneWorld& bones, const BoneWorld& liveBones, const BoneSide& boneSide, const LimbSide& limbSide,
         const osg::Matrixf& pelvis, const osg::Matrixf& spine, const osg::Vec3f& axis,
         float offset, osg::StateSet* lowerCap, osg::StateSet* upperCap,
-        float scale, std::string pelvisBone, std::string spineBone)
+        float scale, std::string pelvisBone, std::string spineBone, bool allowGapClosing)
     {
         failure = 2;
         if (snapshots.empty() || snapshots.size() > 64 || !finite(axis) || std::abs(axis.length2() - 1) > 1e-4f)
@@ -504,8 +504,12 @@ namespace MWRender
             std::vector<osg::Vec3f> mergedPoints;
             std::vector<std::vector<int>> mergedLoops;
             bool closed = buildCutContours(openOpaqueSegments, mergedPoints, mergedLoops) == 0;
-            if (!closed && closeOpenCutChains(openOpaqueSegments, maxGap))
+            if (!closed && allowGapClosing && closeOpenCutChains(openOpaqueSegments, maxGap))
+            {
                 closed = buildCutContours(openOpaqueSegments, mergedPoints, mergedLoops) == 0;
+                if (closed)
+                    usedGapClosing = true;
+            }
             if (closed)
                 loopSets.emplace_back(std::move(mergedPoints), std::move(mergedLoops));
             else
@@ -514,21 +518,37 @@ namespace MWRender
                 {
                     mergedPoints.clear();
                     mergedLoops.clear();
-                    if (closeOpenCutChains(meshSegs, maxGap)
+                    if (allowGapClosing && closeOpenCutChains(meshSegs, maxGap)
                         && buildCutContours(meshSegs, mergedPoints, mergedLoops) == 0)
+                    {
+                        usedGapClosing = true;
                         loopSets.emplace_back(std::move(mergedPoints), std::move(mergedLoops));
+                    }
                     else
+                    {
                         ++uncappedMeshes;
+                        ++uncappedOpaqueMeshes;
+                    }
                 }
             }
+        }
+        // Never mask an uncapped opaque torso shell behind an alpha decor cap (e.g. a loincloth).
+        if (uncappedOpaqueMeshes > 0 && (!allowGapClosing || loopSets.empty()))
+        {
+            failure = 4;
+            return false;
         }
         if (loopSets.empty() && !alphaSegments.empty())
         {
             std::vector<osg::Vec3f> mergedPoints;
             std::vector<std::vector<int>> mergedLoops;
             bool closed = buildCutContours(alphaSegments, mergedPoints, mergedLoops) == 0;
-            if (!closed && closeOpenCutChains(alphaSegments, maxGap))
+            if (!closed && allowGapClosing && closeOpenCutChains(alphaSegments, maxGap))
+            {
                 closed = buildCutContours(alphaSegments, mergedPoints, mergedLoops) == 0;
+                if (closed)
+                    usedGapClosing = true;
+            }
             if (closed)
                 loopSets.emplace_back(std::move(mergedPoints), std::move(mergedLoops));
         }
@@ -633,6 +653,13 @@ namespace MWRender
         for (const auto& point : exteriorPoints) surfaceCenter += point - center;
         surfaceCenter = center + surfaceCenter / float(exteriorPoints.size());
         for (const auto& point : exteriorPoints) surfaceRadius = std::max(surfaceRadius, (point - surfaceCenter).length());
+        // In strict contour pass, reject degenerate tiny slivers (e.g. when protected thigh triangles
+        // leave only 2 unprotected triangles crossing a pelvis-coincident Spine1 plane).
+        if (!allowGapClosing && (capTriangles < 6 || surfaceRadius < 2.5f * safeScale))
+        {
+            failure = 4;
+            return false;
+        }
         for (unsigned side = 0; side < 2; ++side)
         {
             surfaceCenters[side] = surfaceCenter * inverse[side];

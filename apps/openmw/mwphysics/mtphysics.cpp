@@ -2943,14 +2943,43 @@ namespace MWPhysics
         world->addAction(newAction);
         mRagdollActions.push_back(newAction);
         const bool launch = !result.poseRestored && cutVelocity.length2() > 0;
+        btVector3 upperCom(0, 0, 0);
+        btVector3 upperSpin(0, 0, 0);
+        if (launch)
+        {
+            btScalar upperMass = 0;
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                if (!isUpper(i) || bodies[i]->getInvMass() <= 0) continue;
+                const btScalar m = btScalar(1) / bodies[i]->getInvMass();
+                upperCom += bodies[i]->getCenterOfMassPosition() * m;
+                upperMass += m;
+            }
+            if (upperMass > 0)
+                upperCom /= upperMass;
+            // A horizontal cut at the waist delivers its impulse below the upper torso's COM,
+            // pitching the upper half off-vertical so it tumbles onto the ground instead of landing upright.
+            btVector3 dir(cutVelocity.x(), cutVelocity.y(), 0);
+            if (dir.length2() > btScalar(1))
+                dir.normalize();
+            else
+                dir.setValue(1, 0, 0);
+            const btVector3 pitchAxis = btVector3(0, 0, 1).cross(dir);
+            upperSpin = -pitchAxis * btScalar(3.2) + dir * btScalar(0.8);
+        }
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
             auto* body = bodies[i];
             const auto before = body->getWorldTransform();
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
-            const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0) : body->getAngularVelocity();
+            const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
+                : (launch && isUpper(i)) ? (body->getAngularVelocity() + upperSpin)
+                                         : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
-                : launch ? cutVelocity + (isUpper(i) ? upperSeparation : btVector3(0, 0, 0))
+                : launch ? cutVelocity
+                        + (isUpper(i)
+                            ? upperSeparation + upperSpin.cross(body->getCenterOfMassPosition() - upperCom)
+                            : btVector3(0, 0, 0))
                          : body->getLinearVelocity();
             if (result.poseRestored)
             {
@@ -2970,7 +2999,12 @@ namespace MWPhysics
                 const btScalar cosine = btClamped(btFabs(a.dot(b)) / btSqrt(a.length2() * b.length2()), btScalar(0), btScalar(1));
                 result.poseRestoreRotation = btMax(result.poseRestoreRotation, 2 * btAcos(cosine));
             }
-            else if (launch) body->setLinearVelocity(desiredLinear);
+            else if (launch)
+            {
+                body->setLinearVelocity(desiredLinear);
+                if (isUpper(i))
+                    body->setAngularVelocity(desiredAngular);
+            }
             body->activate(true);
             const auto& after = body->getWorldTransform();
             result.errors[0] = btMax(result.errors[0], transformError(after, desiredTransform));
@@ -3031,6 +3065,34 @@ namespace MWPhysics
         mRagdollActions.push_back(newAction);
         const btVector3 separation = result.poseRestored ? btVector3(0, 0, 0)
             : LimbSevering::separationVelocity(cutVelocity);
+        const bool freshLimbCut = !result.poseRestored && cutVelocity.length2() > 0;
+        std::array<btVector3, 5> fragCom{};
+        std::array<btScalar, 5> fragMass{};
+        btVector3 bodySpin(0, 0, 0), limbSpin(0, 0, 0);
+        if (freshLimbCut)
+        {
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
+                if (frag >= fragCom.size() || bodies[i]->getInvMass() <= 0) continue;
+                const btScalar m = btScalar(1) / bodies[i]->getInvMass();
+                fragCom[frag] += bodies[i]->getCenterOfMassPosition() * m;
+                fragMass[frag] += m;
+            }
+            for (std::size_t f = 0; f < fragCom.size(); ++f)
+                if (fragMass[f] > 0)
+                    fragCom[f] /= fragMass[f];
+            // Tip the remaining body off-vertical (especially important for double-leg cuts and
+            // upright bipedal creatures) while giving each severed limb a natural tumble spin.
+            btVector3 dir(cutVelocity.x(), cutVelocity.y(), 0);
+            if (dir.length2() > btScalar(1e-4))
+                dir.normalize();
+            else
+                dir.setValue(1, 0, 0);
+            const btVector3 toppleAxis = btVector3(0, 0, 1).cross(dir);
+            bodySpin = toppleAxis * btScalar(2.6) + dir * btScalar(0.6);
+            limbSpin = -toppleAxis * btScalar(3.8) + btVector3(0, 0, 2.2);
+        }
         const auto transformError = [](const btTransform& actual, const btTransform& expected) {
             btScalar error = 0;
             for (int row = 0; row < 3; ++row)
@@ -3044,11 +3106,19 @@ namespace MWPhysics
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
             auto* body = bodies[i];
+            const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
+            const btVector3 spin = !freshLimbCut ? btVector3(0, 0, 0)
+                : isDetachedLimb(i) ? limbSpin : bodySpin;
+            const btVector3 lever = (freshLimbCut && frag < fragCom.size())
+                ? (body->getCenterOfMassPosition() - fragCom[frag])
+                : btVector3(0, 0, 0);
             const auto before = body->getWorldTransform();
             const auto desiredTransform = result.poseRestored ? (*desiredPose)[i] : before;
-            const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0) : body->getAngularVelocity();
+            const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
+                : (body->getAngularVelocity() + spin);
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
-                : body->getLinearVelocity() + (isDetachedLimb(i) ? separation : btVector3(0, 0, 0));
+                : body->getLinearVelocity() + (isDetachedLimb(i) ? separation : btVector3(0, 0, 0))
+                    + spin.cross(lever);
             if (result.poseRestored)
             {
                 body->setCenterOfMassTransform(desiredTransform);
@@ -3059,6 +3129,11 @@ namespace MWPhysics
                 body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
                 body->clearForces();
                 mRagdollTransforms.at(body) = RagdollTransformHistory{ desiredTransform, desiredTransform };
+            }
+            else if (freshLimbCut)
+            {
+                body->setLinearVelocity(desiredLinear);
+                body->setAngularVelocity(desiredAngular);
             }
             else if (separation.length2() > 0 && isDetachedLimb(i))
                 body->setLinearVelocity(desiredLinear);

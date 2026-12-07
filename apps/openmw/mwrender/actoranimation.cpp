@@ -1549,6 +1549,22 @@ namespace MWRender
             return -1;
         };
         const float scale = std::max(1.f, caps.torsoScale);
+        // Some rigs (e.g. pc_minotaur_01/02) place Bip01 Spine1 directly on Bip01 Pelvis inside the thighs.
+        // Detect coincident Pelvis/Spine1 and prefer cutting near Bip01 Spine2 where the waist ring is closed.
+        float preferredOffset = 0.f;
+        if ((spine.getTrans() - pelvis->getTrans()).length() < 2.f * scale)
+        {
+            const std::string spine2Bone = MWPhysics::resolveHumanoidBoneName(*this, "Bip01 Spine2");
+            if (!spine2Bone.empty())
+            {
+                if (const auto actualSpine2 = getBoneWorldMatrix(spine2Bone))
+                {
+                    const float spine2Dist = (((*actualSpine2) * correction).getTrans() - spine.getTrans()) * axis;
+                    if (std::isfinite(spine2Dist) && spine2Dist > 4.f * scale && spine2Dist < 60.f * scale)
+                        preferredOffset = spine2Dist;
+                }
+            }
+        }
 
         try
         {
@@ -1560,7 +1576,7 @@ namespace MWRender
             std::vector<osg::ref_ptr<osg::Drawable>> replacedDrawables;
             const auto isSpineNode
                 = [&](const osg::Node* n) { return Misc::StringUtils::ciEqual(n->getName(), spineBone); };
-            const float band = 4.f * scale;
+            const float band = std::max(4.f * scale, preferredOffset + 6.f * scale);
 
             for (const auto& item : collector.drawables)
             {
@@ -1642,19 +1658,32 @@ namespace MWRender
                 mBisectionFailure = 11;
                 return false;
             }
-            std::unique_ptr<BisectionGeometry> prepared;
-            for (float baseOffset : { 0.f, .125f, -.125f, .5f, -.5f, 1.f, -1.f, 2.f, -2.f, 3.5f, -3.5f, 5.f, -5.f,
-                     8.f, -8.f, 12.f, 16.f })
+            std::vector<float> candidateOffsets;
+            if (preferredOffset > 0.f)
             {
-                auto candidate = std::make_unique<BisectionGeometry>();
-                if (candidate->build(snapshots, boneWorld, liveBoneWorld, boneSide, limbSide, *pelvis, spine, axis,
-                        baseOffset * scale, mDecapitationCapState, mDecapitationHeadCapState, scale, pelvisBone,
-                        spineBone))
+                for (float delta : { 0.f, -2.f, 2.f, -4.f, 4.f, -8.f, 8.f })
+                    candidateOffsets.push_back(preferredOffset + delta * scale);
+            }
+            for (float baseOffset : { 0.f, .125f, -.125f, .5f, -.5f, 1.f, -1.f, 2.f, -2.f, 3.5f, -3.5f, 5.f, -5.f,
+                     8.f, -8.f, 12.f, 16.f, 20.f, 24.f, 28.f, 32.f })
+                candidateOffsets.push_back(baseOffset * scale);
+            std::unique_ptr<BisectionGeometry> prepared;
+            for (bool allowGapClosing : { false, true })
+            {
+                for (float offset : candidateOffsets)
                 {
-                    prepared = std::move(candidate);
-                    break;
+                    auto candidate = std::make_unique<BisectionGeometry>();
+                    if (candidate->build(snapshots, boneWorld, liveBoneWorld, boneSide, limbSide, *pelvis, spine, axis,
+                            offset, mDecapitationCapState, mDecapitationHeadCapState, scale, pelvisBone,
+                            spineBone, allowGapClosing))
+                    {
+                        prepared = std::move(candidate);
+                        break;
+                    }
+                    mBisectionFailure = candidate->failure;
                 }
-                mBisectionFailure = candidate->failure;
+                if (prepared)
+                    break;
             }
             if (!prepared)
             {

@@ -161,7 +161,6 @@ namespace MWPhysics
                 { "r\\daedroth.nif", {} },
                 { "r\\wingedtwilight.nif", {} },
                 { "r\\hunger.nif", {} },
-                { "r\\clannfear_daddy.nif", {} },
                 // Sixth House & corprus
                 { "r\\ashslave.nif", {} },
                 { "r\\ashzombie.nif", {} },
@@ -178,16 +177,13 @@ namespace MWPhysics
                 { "r\\goblin01.nif", {} },
                 { "r\\goblin02.nif", {} },
                 { "r\\goblin03.nif", {} },
-                { "r\\ice troll.nif", {} },
                 { "r\\udyrfrykte.nif", {} },
                 { "wolf\\skinnpc.nif", {} },
                 // Aliased Bip01 humanoids (Stage 3)
-                { "r\\frostgiant.nif", {} },
                 { "r\\iceminion.nif", {} },
                 // Verified Tamriel Rebuilt / Project Tamriel fleshy humanoids
                 { "pc\\cr\\pc_minotaur_01.nif", {} },
                 { "pc\\cr\\pc_minotaur_02.nif", {} },
-                { "pc\\cr\\pc_sload_01.nif", {} },
                 { "sky\\r\\sky_draugr_axeman.nif", {} },
                 { "sky\\r\\sky_draugrlord.nif", {} },
                 { "sky\\r\\sky_giant.nif", {} },
@@ -260,6 +256,11 @@ namespace MWPhysics
                 "r\\heart_akulakhan.nif",
                 "r\\hircine_bear_larger.nif",
                 "r\\hircinewolf.nif",
+                // Very wide / oversized creatures where halving across the torso looks unnatural
+                "r\\clannfear_daddy.nif", // Ogrim / Ogrim Titan (waist ~98x85, shoulders ~105)
+                "r\\frostgiant.nif", // Frost Giant / Karstaag (height ~270, shoulders ~73)
+                "r\\ice troll.nif", // Grahl (height ~202, waist ~62x50, massive torso capsule)
+                "pc\\cr\\pc_sload_01.nif", // Sload (bloated torso waist ~86x56)
                 // Tamriel Rebuilt / Project Tamriel non-flesh blood=0 models
                 "pc\\cr\\pc_spriggan.nif",
                 "pc\\cr\\pc_wraith_01.nif",
@@ -310,6 +311,12 @@ namespace MWPhysics
             const osg::Vec3f spineVec = *neck - hipOrigin;
             const float spineLen = spineVec.length();
             if (!std::isfinite(spineLen) || spineLen < 5.f)
+                return false;
+            // Reject overly wide or giant modded creatures (e.g. ogres/giants) in runtime fallback.
+            const float shoulderSpan = (*lUpper - *rUpper).length();
+            const float bodyHeight = (*head - midFoot).length();
+            if (!std::isfinite(shoulderSpan) || !std::isfinite(bodyHeight)
+                || shoulderSpan > 62.f || bodyHeight > 225.f)
                 return false;
             outSpineLength = spineLen;
 
@@ -386,6 +393,12 @@ namespace MWPhysics
             const float humanScale = std::clamp(spineLen / 45.f, 0.35f, 4.f);
             const float massRatio = std::pow(humanScale, 2.25f);
             const float unscaledMassRatio = massRatio / std::pow(actorScale, 2.25f);
+            std::string spine1Name, spine2Name;
+            const auto spine1Mat = boneMat("Bip01 Spine1", spine1Name);
+            const auto spine2Mat = boneMat("Bip01 Spine2", spine2Name);
+            const bool coincidentPelvisSpine1 = spine1Mat && spine2Mat
+                && (spine1Mat->getTrans() - hipWorld).length() < 2.f * humanScale
+                && (spine2Mat->getTrans() - hipWorld).length() > 4.f * humanScale;
 
             CreatureRig rig;
             rig.mParts.reserve(specs.size());
@@ -398,7 +411,9 @@ namespace MWPhysics
                 const float boneSize = (scaleVec.x() + scaleVec.y() + scaleVec.z()) / 3.f;
                 if (!std::isfinite(boneSize) || boneSize <= 1e-3f) return std::nullopt;
                 osg::Vec3f endWorld;
-                if (!spec.end.empty())
+                if (coincidentPelvisSpine1 && spec.parent < 0)
+                    endWorld = spine2Mat->getTrans();
+                else if (!spec.end.empty())
                 {
                     std::string endResolved;
                     const auto endMat = boneMat(spec.end, endResolved);
@@ -413,7 +428,10 @@ namespace MWPhysics
                 }
                 const osg::Matrixf invStart = osg::Matrixf::inverse(*startMat);
                 const osg::Vec3f localStart = (spec.parent < 0 && pelvisAtFloor)
-                    ? (hipWorld * invStart) : osg::Vec3f(0.f, 0.f, 0.f);
+                    ? osg::Vec3f(hipWorld * invStart)
+                    : (coincidentPelvisSpine1 && spec.parent == 0 && spec.bone == "Bip01 Spine1")
+                        ? osg::Vec3f(osg::Vec3f(spine2Mat->getTrans()) * invStart)
+                        : osg::Vec3f(0.f, 0.f, 0.f);
                 const osg::Vec3f localEnd = endWorld * invStart;
                 osg::Vec3f axis = localEnd - localStart;
                 const float localLen = axis.normalize();
