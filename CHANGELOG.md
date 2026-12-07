@@ -1,3 +1,13 @@
+Brutal Morrowind 0.4.5
+----------------------------
+
+    Combat & Weapons: Added a two-pass one-handed sword/short-blade wipe animation when carrying a shield, a manual wipe keybind (default H), fading first-person sleeve blood smears, and dynamic vanilla shield-strap fitting. Prioritized sideways power attacks during diagonal movement (#89), allowed jump-canceling sprint rush attacks (#56), increased base player Fatigue regeneration (1.3x), cleared stolen ownership on disarmed NPC gear, and enabled 3-second lethal magic compression on essential and ordinary scripted NPCs while preserving MWScript health-threshold/surrender/heal/resurrect scripts (#92).
+    NPC Combat AI: Improved NPC responses to sustained melee pressure, repeated kicks, and prolonged blocking, adding counter-kicks for two-handed and spear users, wider attack/reaction variety, cleaner two-handed/spear guard interception, reliable guard-break approaches, and improved post-flee equipment recovery.
+    Gore, Audio & Visuals: Imported Dark Messiah's dismemberment chop sound (#90), replaced static dismemberment blood bursts with directional arterial spray jets and pulsing stump splashes (#62), interrupted NPC speech on death with native hurt vocalizations or silent decapitation cutoffs (configurable in settings, #91), played severed-limb melee impact sounds at the hit point (#95), and preserved the scene's fog veil on blood pools and decals (#88).
+    Physics, Props & Grabbing: Collided held/thrown/kicked items with untouched world props, prevented thin-surface phasing, and woke stacked items and props nested in bowls, baskets, and platters when supports move or disappear (#83). Fixed coarse collision boxes on open shelves, wine racks, writing desks, hutches, and colony shelves (#85), lowered and faded carried objects near walls, fixed severed-arm grips (#82, #86), enforced theft crime checks on grabbed owned items, stabilized ragdoll collisions with living actors (#84), and fixed Robert's Bodies waist bisection and corpse looting crashes (#79).
+    Platforms: Added experimental Apple Silicon macOS (.dmg) builds with bundled importer Python, Steam/CrossOver Dark Messiah detection, and per-pixel lighting by default (#77).
+    Updating: Uses Dark Messiah import recipe 47 (updated from recipe 45 in 0.4.4 and 0.4.3 for shield-arm grip seating and Dark Messiah dismemberment sounds). Choose Import and play in the launcher to rebuild the import; saves and settings carry over.
+
 Brutal Morrowind 0.4.4
 ----------------------------
 
