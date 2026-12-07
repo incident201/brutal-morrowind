@@ -1917,7 +1917,13 @@ namespace MWWorld
                     }
                 }
                 else
+                {
                     hasFrame = mPhysics->getRagdollEquipmentFrame(ptr, leftHand, frame, candidate.linear, candidate.angular);
+                    // A shield/weapon dropped from a stationary creature arm would otherwise drop straight down
+                    // onto its rim and balance vertically; add a small natural release tumble spin (creatures only).
+                    if (hasFrame && !ptr.getClass().isNpc() && candidate.angular.length2() < 4.f)
+                        candidate.angular += osg::Vec3f(2.5f, 1.5f, 1.0f);
+                }
                 if (hasFrame)
                 {
                     const auto angles = Misc::toEulerAnglesZYX(frame);
@@ -1949,7 +1955,7 @@ namespace MWWorld
             }
             if (!candidate.snapshot)
             {
-                if (!guaranteed)
+                if (!guaranteed || !ptr.getClass().isNpc())
                     continue;
                 // A missing or unsupported hand attachment still leaves a real item to drop.
                 candidate.position = getGroundDropPosition(ptr);

@@ -2946,6 +2946,7 @@ namespace MWPhysics
         const bool isCreature = static_cast<const RagdollStepAction*>(newAction)->isCreature();
         btVector3 upperCom(0, 0, 0);
         btVector3 upperSpin(0, 0, 0);
+        btVector3 extraSeparation(0, 0, 0);
         if (launch && isCreature)
         {
             btScalar upperMass = 0;
@@ -2958,15 +2959,27 @@ namespace MWPhysics
             }
             if (upperMass > 0)
                 upperCom /= upperMass;
-            // A horizontal cut at the waist delivers its impulse below the upper torso's COM,
-            // pitching a creature's upper half off-vertical so it tumbles instead of landing upright.
+            // Set a consistent sideways-roll + backward-pitch tumble on the severed creature upper half
+            // so pre-cut forward spin can neither cancel it into an upright landing nor over-rotate it
+            // 180 deg onto its head.
             btVector3 dir(cutVelocity.x(), cutVelocity.y(), 0);
             if (dir.length2() > btScalar(1))
                 dir.normalize();
             else
                 dir.setValue(1, 0, 0);
             const btVector3 pitchAxis = btVector3(0, 0, 1).cross(dir);
-            upperSpin = -pitchAxis * btScalar(2.8) + dir * btScalar(1.1);
+            const btVector3 targetOmega = -pitchAxis * btScalar(1.0) + dir * btScalar(1.1);
+            const btVector3 currentOmega = upperAnchor < bodies.size()
+                ? bodies[upperAnchor]->getAngularVelocity() : btVector3(0, 0, 0);
+            upperSpin = targetOmega - currentOmega;
+            // Large creatures (e.g. minotaurs) have wide torsos/limbs that otherwise pile directly
+            // onto their own sliding lower half; add a lateral clearance perpendicular to the cut.
+            if (lowerAnchor < bodies.size())
+            {
+                const btScalar torsoHeight = upperCom.z() - bodies[lowerAnchor]->getCenterOfMassPosition().z();
+                if (torsoHeight > btScalar(28))
+                    extraSeparation = pitchAxis * btMin(btScalar(110), (torsoHeight - btScalar(28)) * btScalar(3.2));
+            }
         }
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
@@ -2979,7 +2992,7 @@ namespace MWPhysics
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
                 : launch ? cutVelocity
                         + (isUpper(i)
-                            ? upperSeparation
+                            ? upperSeparation + extraSeparation
                                 + (isCreature ? upperSpin.cross(body->getCenterOfMassPosition() - upperCom) : btVector3(0, 0, 0))
                             : btVector3(0, 0, 0))
                          : body->getLinearVelocity();

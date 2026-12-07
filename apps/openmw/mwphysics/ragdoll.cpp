@@ -638,14 +638,101 @@ namespace MWPhysics
                 && Misc::StringUtils::lowerCase(def.mBone).find("thigh") != std::string::npos)
                 ++realThighs;
         const bool hasThighChildren = (flags & ESM::Creature::Bipedal) && realThighs >= 2;
-        float spineUpZ = 0.f;
-        if (rig.mParts.size() >= 2)
+
+        // Identify standard 11-part humanoid skeleton indices first so upright humanoid creatures
+        // (including coincident Pelvis==Spine1 rigs like minotaurs and hunched bipeds like daedroths)
+        // get compact anatomical capsules and the same anatomical RagdollEnhancement profile as NPCs.
+        enum class HumanoidRole { None, Pelvis, Spine, Head, LUpperArm, LForearm, RUpperArm, RForearm, LThigh, LCalf, RThigh, RCalf };
+        std::vector<HumanoidRole> partRoles(rig.mParts.size(), HumanoidRole::None);
+        auto findRole = [&](HumanoidRole role) -> std::optional<std::size_t> {
+            for (std::size_t idx = 0; idx < partRoles.size(); ++idx)
+                if (partRoles[idx] == role)
+                    return idx;
+            return std::nullopt;
+        };
+        if (realThighs >= 2)
+        {
+            for (std::size_t idx = 0; idx < rig.mParts.size(); ++idx)
+            {
+                const std::string lb = Misc::StringUtils::lowerCase(rig.mParts[idx].mBone);
+                const bool isLeft = lb.find(" l ") != std::string::npos || lb.find("_l_") != std::string::npos
+                    || lb.find("la_l") != std::string::npos;
+                const bool isRight = lb.find(" r ") != std::string::npos || lb.find("_r_") != std::string::npos;
+                if (idx == 0 && lb.find("pelvis") != std::string::npos) partRoles[idx] = HumanoidRole::Pelvis;
+                else if (lb.find("spine") != std::string::npos || lb.find("spjne") != std::string::npos)
+                {
+                    if (!findRole(HumanoidRole::Spine)) partRoles[idx] = HumanoidRole::Spine;
+                }
+                else if (lb.find("head") != std::string::npos && !findRole(HumanoidRole::Head))
+                    partRoles[idx] = HumanoidRole::Head;
+                else if (lb.find("upperarm") != std::string::npos)
+                    partRoles[idx] = isLeft ? HumanoidRole::LUpperArm : (isRight ? HumanoidRole::RUpperArm : HumanoidRole::None);
+                else if (lb.find("forearm") != std::string::npos || lb.find("la_l") != std::string::npos)
+                    partRoles[idx] = isLeft ? HumanoidRole::LForearm : (isRight ? HumanoidRole::RForearm : HumanoidRole::None);
+                else if (lb.find("thigh") != std::string::npos)
+                    partRoles[idx] = isLeft ? HumanoidRole::LThigh : (isRight ? HumanoidRole::RThigh : HumanoidRole::None);
+                else if (lb.find("calf") != std::string::npos)
+                    partRoles[idx] = isLeft ? HumanoidRole::LCalf : (isRight ? HumanoidRole::RCalf : HumanoidRole::None);
+            }
+        }
+        const auto idxPelvis = findRole(HumanoidRole::Pelvis);
+        const auto idxSpine = findRole(HumanoidRole::Spine);
+        const auto idxHead = findRole(HumanoidRole::Head);
+        const auto idxLSh = findRole(HumanoidRole::LUpperArm);
+        const auto idxRSh = findRole(HumanoidRole::RUpperArm);
+        const auto idxLTh = findRole(HumanoidRole::LThigh);
+        const auto idxRTh = findRole(HumanoidRole::RThigh);
+        float bodyUpZ = 0.f;
+        if (idxHead && idxLTh && idxRTh)
+        {
+            const osg::Vec3f midHip = (boneAt(rig.mParts[*idxLTh]).getTrans() + boneAt(rig.mParts[*idxRTh]).getTrans()) * 0.5f;
+            osg::Vec3f upDir = boneAt(rig.mParts[*idxHead]).getTrans() - midHip;
+            if (upDir.normalize() > 1e-3f)
+                bodyUpZ = upDir.z();
+        }
+        else if (rig.mParts.size() >= 2)
         {
             osg::Vec3f spineDir = boneAt(rig.mParts[1]).getTrans() - boneAt(rig.mParts[0]).getTrans();
             if (spineDir.normalize() > 1e-3f)
-                spineUpZ = spineDir.z();
+                bodyUpZ = spineDir.z();
         }
-        const bool uprightBiped = (flags & ESM::Creature::Bipedal) || (realThighs >= 2 && spineUpZ > 0.55f);
+        const bool uprightBiped = (flags & ESM::Creature::Bipedal) || (realThighs >= 2 && bodyUpZ > 0.45f);
+        bool humanoidAnatomical = uprightBiped && idxPelvis && idxSpine && idxHead && idxLSh && idxRSh && idxLTh && idxRTh
+            && findRole(HumanoidRole::LForearm) && findRole(HumanoidRole::RForearm)
+            && findRole(HumanoidRole::LCalf) && findRole(HumanoidRole::RCalf);
+        btVector3 torsoR(1, 0, 0), torsoF(0, 1, 0), torsoU(0, 0, 1);
+        float humanScale = 1.f;
+        if (humanoidAnatomical)
+        {
+            const btVector3 midHip = (Misc::Convert::toBullet(boneAt(rig.mParts[*idxLTh]).getTrans())
+                + Misc::Convert::toBullet(boneAt(rig.mParts[*idxRTh]).getTrans())) * btScalar(0.5);
+            const btVector3 headPos = Misc::Convert::toBullet(boneAt(rig.mParts[*idxHead]).getTrans());
+            const btVector3 lShPos = Misc::Convert::toBullet(boneAt(rig.mParts[*idxLSh]).getTrans());
+            const btVector3 rShPos = Misc::Convert::toBullet(boneAt(rig.mParts[*idxRSh]).getTrans());
+            const btVector3 midSh = (lShPos + rShPos) * btScalar(0.5);
+            // Use midHip -> midShoulder for torsoU so forward-jutting snouts/bull heads (daedroth,
+            // minotaur) do not tilt the torso coordinate frame 30+ deg forward/downward.
+            const btVector3 upVec = (midSh - midHip).length2() > btScalar(100) ? (midSh - midHip) : (headPos - midHip);
+            const btScalar upLen = upVec.length();
+            btVector3 rVec = rShPos - lShPos;
+            if (upLen > btScalar(10) && rVec.length2() > btScalar(4))
+            {
+                torsoU = upVec / upLen;
+                rVec -= torsoU * rVec.dot(torsoU);
+                if (rVec.length2() > btScalar(4))
+                {
+                    torsoR = rVec.normalized();
+                    torsoF = torsoU.cross(torsoR).normalized();
+                    humanScale = std::clamp(static_cast<float>((headPos - midHip).length()) / 58.f, 0.35f, 4.f);
+                }
+                else
+                    humanoidAnatomical = false;
+            }
+            else
+                humanoidAnatomical = false;
+        }
+        mHumanoidEnhancement = humanoidAnatomical;
+
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
         {
             const auto& def = rig.mParts[partIdx];
@@ -671,76 +758,59 @@ namespace MWPhysics
                 }
                 defHalfLength = 8.f;
             }
-            const osg::Vec3f center = localCenter * bone;
+            osg::Vec3f center = localCenter * bone;
             osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, bone);
             if (axisWorld.normalize() < 1e-6f)
                 axisWorld = osg::Vec3f(0, 0, 1);
+            float radius = def.mRadius * size;
+            float cylHeight = std::max(2.f * defHalfLength * size, .1f);
+
+            // Normalize bloated armor/pauldron/greave capsules on upright humanoid creatures
+            // (e.g. dremora/golden saint horizontal Spine1 barrels and oversized greave calves)
+            // so fallen bodies rest flush on the floor instead of hovering above it.
+            if (humanoidAnatomical)
+            {
+                const HumanoidRole role = partRoles[partIdx];
+                if (role == HumanoidRole::Spine)
+                {
+                    const btVector3 spineAxis = Misc::Convert::toBullet(axisWorld);
+                    if (std::abs(spineAxis.dot(torsoU)) < btScalar(0.55) && cylHeight > 16.f * humanScale)
+                    {
+                        const osg::Vec3f spineStart = bone.getTrans();
+                        const osg::Vec3f headPos = boneAt(rig.mParts[*idxHead]).getTrans();
+                        osg::Vec3f vert = headPos - spineStart;
+                        const float vLen = vert.normalize();
+                        if (vLen > 8.f)
+                        {
+                            radius = std::min(radius, 9.5f * humanScale);
+                            center = spineStart + vert * (0.45f * vLen);
+                            axisWorld = vert;
+                            cylHeight = std::max(0.75f * vLen - 2.f * radius, 0.1f);
+                        }
+                    }
+                    else
+                        radius = std::min(radius, 9.8f * humanScale);
+                }
+                else if (role == HumanoidRole::Pelvis)
+                    radius = std::min(radius, 8.5f * humanScale);
+                else if (role == HumanoidRole::Head)
+                    radius = std::min(radius, 7.0f * humanScale);
+                else if (role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm)
+                    radius = std::min(radius, 4.0f * humanScale);
+                else if (role == HumanoidRole::LForearm || role == HumanoidRole::RForearm)
+                    radius = std::min(radius, 3.3f * humanScale);
+                else if (role == HumanoidRole::LThigh || role == HumanoidRole::RThigh)
+                    radius = std::min(radius, 5.2f * humanScale);
+                else if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf)
+                    radius = std::min(radius, 4.0f * humanScale);
+            }
+
             auto part = std::make_unique<Part>(actor);
             part->mBone = def.mBone;
             part->mParent = def.mParent;
             const btTransform bodyWorld(shortestArcQuat(btVector3(0, 1, 0), Misc::Convert::toBullet(axisWorld)),
                 Misc::Convert::toBullet(center));
-            const float radius = def.mRadius * size;
-            const float cylHeight = std::max(2.f * defHalfLength * size, .1f);
-            // Broad-shouldered creatures (e.g. minotaurs, cave trolls) have shoulder joints much wider
-            // than the vertical chest capsule radius. Without shoulder support in the chest hull, lying
-            // on a side drives the bottom shoulder underground so floor pushback levers the bottom arm up.
-            std::vector<std::size_t> upperArmChildren;
-            for (std::size_t c = 0; c < rig.mParts.size(); ++c)
-                if (rig.mParts[c].mParent == static_cast<int>(partIdx)
-                    && Misc::StringUtils::lowerCase(rig.mParts[c].mBone).find("upperarm") != std::string::npos)
-                    upperArmChildren.push_back(c);
-            bool builtShoulderHull = false;
-            if (upperArmChildren.size() == 2)
-            {
-                const auto& armA = rig.mParts[upperArmChildren[0]];
-                const auto& armB = rig.mParts[upperArmChildren[1]];
-                const btTransform worldToBody = bodyWorld.inverse();
-                const btVector3 localA = worldToBody * Misc::Convert::toBullet(boneAt(armA).getTrans());
-                const btVector3 localB = worldToBody * Misc::Convert::toBullet(boneAt(armB).getTrans());
-                const btVector3 span = localB - localA;
-                const btScalar spanLen = span.length();
-                const auto boneSizeOf = [&](const CreatureRigPart& p) {
-                    const osg::Vec3f s = boneAt(p).getScale();
-                    return (s.x() + s.y() + s.z()) / 3.f;
-                };
-                const btScalar armRadius = std::max(armA.mRadius * boneSizeOf(armA), armB.mRadius * boneSizeOf(armB));
-                if (btScalar(0.5) * spanLen + armRadius > radius && spanLen > btScalar(1))
-                {
-                    const btScalar barRadius = std::min(btScalar(radius * 0.85f), std::max(armRadius + btScalar(1.5), btScalar(radius * 0.45f)));
-                    const btScalar halfH = btScalar(0.5) * cylHeight;
-                    auto hull = std::make_unique<btConvexHullShape>();
-                    hull->setMargin(btScalar(0.15));
-                    // Smooth hemispherical capsule envelope (multiple latitudes so bottom never forms a flat standable facet)
-                    constexpr int segs = 12, lats = 4;
-                    for (int end : { -1, 1 })
-                    {
-                        hull->addPoint(btVector3(0, end * (halfH + radius), 0), false);
-                        for (int lat = 1; lat <= lats; ++lat)
-                        {
-                            const btScalar phi = SIMD_HALF_PI * lat / lats;
-                            const btScalar rRing = radius * btSin(phi);
-                            const btScalar yOff = end * (halfH + radius * btCos(phi));
-                            for (int s = 0; s < segs; ++s)
-                            {
-                                const btScalar a = SIMD_2_PI * s / segs;
-                                hull->addPoint(btVector3(rRing * btCos(a), yOff, rRing * btSin(a)), false);
-                            }
-                        }
-                    }
-                    // Clavicle / shoulder spheres at both shoulder joints
-                    for (const btVector3& sh : { localA, localB })
-                        for (const btVector3& dir : { btVector3(1, 0, 0), btVector3(-1, 0, 0),
-                                 btVector3(0, 1, 0), btVector3(0, -1, 0), btVector3(0, 0, 1), btVector3(0, 0, -1) })
-                            hull->addPoint(sh + dir * barRadius, false);
-                    hull->optimizeConvexHull();
-                    hull->recalcLocalAabb();
-                    part->mShape = std::move(hull);
-                    builtShoulderHull = true;
-                }
-            }
-            if (!builtShoulderHull)
-                part->mShape = std::make_unique<btCapsuleShape>(radius, cylHeight);
+            part->mShape = std::make_unique<btCapsuleShape>(radius, cylHeight);
             const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.getRotation()))
                 * osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.getOrigin()));
             part->mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
@@ -748,12 +818,16 @@ namespace MWPhysics
             part->mRelativeDensity = density;
             makeBody(*part, bodyWorld, mass, radius);
             // Large creature torso/pelvis capsules would otherwise balance upright on their
-            // rounded ends due to rolling resistance; cap rolling/spinning friction and keep
-            // angular damping/sleep thresholds low so limbs drop naturally onto the floor.
-            part->mBody->setRollingFriction(std::min(radius * 0.22f, 1.8f));
-            part->mBody->setSpinningFriction(std::min(radius * 0.12f, 1.2f));
-            part->mBody->setDamping(0.08f, 0.20f);
-            part->mBody->setSleepingThresholds(1.5f, 0.12f);
+            // rounded ends due to rolling resistance; cap rolling/spinning friction.
+            part->mBody->setRollingFriction(std::min(radius * 0.15f, 1.0f));
+            part->mBody->setSpinningFriction(std::min(radius * 0.10f, 0.8f));
+            if (humanoidAnatomical)
+                part->mBody->setSleepingThresholds(1.8f, 0.22f);
+            else
+            {
+                part->mBody->setDamping(0.08f, 0.20f);
+                part->mBody->setSleepingThresholds(1.5f, 0.12f);
+            }
             if (defHalfLength > def.mRadius * 6.f)
             {
                 // A long tentacle is one stiff piece: if its tip grips the floor, a netch's
@@ -831,6 +905,34 @@ namespace MWPhysics
         auto* creatureControl = static_cast<JointFriction*>(mJointFriction.get());
         creatureControl->mGeneration = (std::uint64_t(1) << 62) | ++generation;
         creatureControl->mCreature = true;
+        const auto makeJointQuat = [](btVector3 xAxis, btVector3 zHint) {
+            if (xAxis.length2() < btScalar(1e-8))
+                xAxis.setValue(1, 0, 0);
+            else
+                xAxis.normalize();
+            btVector3 zAxis = zHint - xAxis * zHint.dot(xAxis);
+            if (zAxis.length2() < btScalar(1e-6))
+            {
+                const btVector3 fallback = std::abs(xAxis.z()) < btScalar(0.9) ? btVector3(0, 0, 1) : btVector3(0, 1, 0);
+                zAxis = fallback - xAxis * fallback.dot(xAxis);
+            }
+            zAxis.normalize();
+            const btVector3 yAxis = zAxis.cross(xAxis).normalized();
+            zAxis = xAxis.cross(yAxis).normalized();
+            btQuaternion q;
+            btMatrix3x3(
+                xAxis.x(), yAxis.x(), zAxis.x(),
+                xAxis.y(), yAxis.y(), zAxis.y(),
+                xAxis.z(), yAxis.z(), zAxis.z()).getRotation(q);
+            q.normalize();
+            return q;
+        };
+        const auto distalAxisOf = [](const btTransform& bodyWorld, const btVector3& jointPos) {
+            btVector3 axis = bodyWorld.getBasis() * btVector3(0, 1, 0);
+            if (axis.dot(bodyWorld.getOrigin() - jointPos) < 0)
+                axis = -axis;
+            return axis.length2() > btScalar(1e-8) ? axis.normalized() : btVector3(0, 0, -1);
+        };
         for (std::size_t i = 0; i < mParts.size(); ++i)
         {
             const auto& def = rig.mParts[i];
@@ -838,60 +940,136 @@ namespace MWPhysics
                 continue;
             btRigidBody& parent = *mParts[def.mParent]->mBody;
             btRigidBody& child = *mParts[i]->mBody;
+            const btTransform& parentWorld = parent.getWorldTransform();
             const btTransform& childWorld = child.getWorldTransform();
+            const btVector3 jointPos = Misc::Convert::toBullet(boneAt(def).getTrans());
             const btVector3 childAxis = childWorld.getBasis() * btVector3(0, 1, 0);
-            const btTransform jointWorld(shortestArcQuat(btVector3(1, 0, 0), childAxis),
-                Misc::Convert::toBullet(boneAt(def).getTrans()));
+            const btTransform jointWorld(shortestArcQuat(btVector3(1, 0, 0), childAxis), jointPos);
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
-                parent, child, parent.getWorldTransform().inverse() * jointWorld, childWorld.inverse() * jointWorld);
-            float swing1 = def.mSwing1, swing2 = def.mSwing2, twist = def.mTwist;
-            // Creature joints have no anatomical neutral frame (their cone is centered on the live
-            // death-pose axis with an arbitrary shortestArc twist). Relax limb swing limits so arms
-            // raised forward at death or knees bent mid-stride can drop flat onto the ground instead
-            // of propping up in mid-air. Strictly creature-only; NPC ragdolls are untouched.
-            const std::string lowerBone = Misc::StringUtils::lowerCase(def.mBone);
-            if (lowerBone.find("upperarm") != std::string::npos)
-            {
-                swing1 = std::max(swing1, 120.f);
-                swing2 = std::max(swing2, 120.f);
-                twist = std::max(twist, 120.f);
-            }
-            else if (lowerBone.find("forearm") != std::string::npos || lowerBone.find("la_l") != std::string::npos)
-            {
-                swing1 = std::max(swing1, 105.f);
-                swing2 = std::max(swing2, 90.f);
-                twist = std::max(twist, 90.f);
-            }
-            else if (lowerBone.find("thigh") != std::string::npos)
-            {
-                swing1 = std::max(swing1, 90.f);
-                swing2 = std::max(swing2, 75.f);
-                twist = std::max(twist, 45.f);
-            }
-            else if (lowerBone.find("calf") != std::string::npos)
-            {
-                swing1 = std::max(swing1, 95.f);
-                swing2 = std::max(swing2, 70.f);
-                twist = std::max(twist, 45.f);
-            }
-            else if (lowerBone.find("spine") != std::string::npos)
-            {
-                swing1 = std::max(swing1, 35.f);
-                swing2 = std::max(swing2, 35.f);
-                twist = std::max(twist, 25.f);
-            }
-            else if (lowerBone.find("head") != std::string::npos)
-            {
-                swing1 = std::max(swing1, 55.f);
-                swing2 = std::max(swing2, 55.f);
-                twist = std::max(twist, 50.f);
-            }
-            joint->setLimit(btRadians(swing1), btRadians(swing2), btRadians(twist), .9f, .3f, 1.f);
+                parent, child, parentWorld.inverse() * jointWorld, childWorld.inverse() * jointWorld);
+            joint->setLimit(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist), .9f, .6f, 1.f);
             joint->setOverrideNumSolverIterations(120);
             for (int axis = 0; axis < 3; ++axis)
             {
                 joint->setParam(BT_CONSTRAINT_ERP, .9f, axis);
                 joint->setParam(BT_CONSTRAINT_CFM, 0.f, axis);
+            }
+            if (humanoidAnatomical)
+            {
+                RagdollJointControl control;
+                control.joint = joint.get();
+                control.parent = static_cast<std::size_t>(def.mParent);
+                control.child = i;
+                control.baselineA = joint->getAFrame();
+                control.baselineB = joint->getBFrame();
+                control.baselineSpans = btVector3(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist));
+                control.enhancedA = control.baselineA;
+                control.enhancedB = control.baselineB;
+                control.enhancedSpans = control.baselineSpans;
+                control.neutral = btQuaternion(0, 0, 0, 1);
+
+                const HumanoidRole role = partRoles[i];
+                const btVector3 childDistal = distalAxisOf(childWorld, jointPos);
+                const btVector3 parentJointPos = Misc::Convert::toBullet(boneAt(rig.mParts[def.mParent]).getTrans());
+                const btVector3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
+                btScalar gradientBound = btScalar(13);
+
+                auto setAnatomical = [&](const btVector3& xLim, const btVector3& xNeut, const btVector3& zHint,
+                    float s1Deg, float s2Deg, float twDeg, btScalar gBound) {
+                    const btQuaternion qLim = makeJointQuat(xLim, zHint);
+                    const btQuaternion qNeut = makeJointQuat(xNeut, zHint);
+                    const btQuaternion qChild = makeJointQuat(childDistal, zHint);
+                    control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qLim, control.baselineA.getOrigin());
+                    control.enhancedB = btTransform(childWorld.getRotation().inverse() * qChild, control.baselineB.getOrigin());
+                    control.neutral = qLim.inverse() * qNeut;
+                    control.neutral.normalize();
+                    control.enhancedSpans = btVector3(btRadians(s1Deg), btRadians(s2Deg), btRadians(twDeg));
+                    gradientBound = gBound;
+                };
+
+                switch (role)
+                {
+                    case HumanoidRole::Spine:
+                        setAnatomical(torsoU, torsoU, torsoR, 25.f, 25.f, 15.f, btScalar(13));
+                        break;
+                    case HumanoidRole::Head:
+                        setAnatomical(torsoU, torsoU, torsoR, 40.f, 40.f, 40.f, btScalar(12));
+                        break;
+                    case HumanoidRole::LUpperArm:
+                    case HumanoidRole::RUpperArm:
+                    {
+                        // Center the shoulder cone near the natural hanging pose (~11 deg outward,
+                        // ~22 deg forward, matching ragdollneutral.hpp) with spans <= 88 deg so on
+                        // side landings the top arm drapes deeply downward (-74 deg) onto the floor
+                        // instead of being propped up by soft-stops, and back/belly arms lie flat.
+                        const btScalar side = role == HumanoidRole::LUpperArm ? btScalar(-1) : btScalar(1);
+                        const btVector3 xLim = (-btScalar(0.93) * torsoU + btScalar(0.22) * side * torsoR
+                            + btScalar(0.25) * torsoF).normalized();
+                        const btVector3 xNeut = (-btScalar(0.94) * torsoU + btScalar(0.18) * side * torsoR
+                            + btScalar(0.25) * torsoF).normalized();
+                        setAnatomical(xLim, xNeut, torsoF, 88.f, 85.f, 85.f, btScalar(13));
+                        break;
+                    }
+                    case HumanoidRole::LForearm:
+                    case HumanoidRole::RForearm:
+                    {
+                        // Elbow hinges forward (+70 deg center -> [0, 140] deg flexion around +torsoR).
+                        const btQuaternion qParent = makeJointQuat(parentDistal, torsoR);
+                        const btVector3 zHinge = btMatrix3x3(qParent).getColumn(2);
+                        const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
+                        const btVector3 xLim = (btCos(btRadians(70.f)) * parentDistal + btSin(btRadians(70.f)) * yFlex).normalized();
+                        const btVector3 xNeut = (btCos(btRadians(15.f)) * parentDistal + btSin(btRadians(15.f)) * yFlex).normalized();
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 20.f, btScalar(20));
+                        break;
+                    }
+                    case HumanoidRole::LThigh:
+                    case HumanoidRole::RThigh:
+                    {
+                        // Match NPC hip abduction/adduction span (40 deg) biased slightly outward so
+                        // legs settle flat on both back and side landings (including digitigrade bipeds).
+                        const btScalar side = role == HumanoidRole::LThigh ? btScalar(-1) : btScalar(1);
+                        const btVector3 xLim = (-btScalar(0.92) * torsoU + btScalar(0.22) * side * torsoR
+                            + btScalar(0.32) * torsoF).normalized();
+                        const btVector3 xNeut = (-btScalar(0.96) * torsoU + btScalar(0.18) * side * torsoR
+                            + btScalar(0.15) * torsoF).normalized();
+                        setAnatomical(xLim, xNeut, torsoR, 75.f, 32.f, 25.f, btScalar(14));
+                        break;
+                    }
+                    case HumanoidRole::LCalf:
+                    case HumanoidRole::RCalf:
+                    {
+                        // Knee hinges backward (+70 deg center -> [0, 140] deg flexion around -torsoR).
+                        const btQuaternion qParent = makeJointQuat(parentDistal, -torsoR);
+                        const btVector3 zHinge = btMatrix3x3(qParent).getColumn(2);
+                        const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
+                        const btVector3 xLim = (btCos(btRadians(70.f)) * parentDistal + btSin(btRadians(70.f)) * yFlex).normalized();
+                        const btVector3 xNeut = (btCos(btRadians(10.f)) * parentDistal + btSin(btRadians(10.f)) * yFlex).normalized();
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 10.f, 10.f, btScalar(20));
+                        break;
+                    }
+                    case HumanoidRole::Pelvis:
+                    case HumanoidRole::None:
+                        break;
+                }
+
+                const btVector3 inertiaAxis = childWorld.getBasis().getColumn(2);
+                const btScalar inertia = RagdollEnhancement::effectiveInertia(parent, child, inertiaAxis);
+                const btScalar mass = btScalar(1) / child.getInvMass();
+                const btScalar lever = btMax(btScalar(8), (child.getCenterOfMassPosition() - jointPos).length());
+                const btScalar gravityTorque = mass * btScalar(627.2) * lever;
+                control.soft = { btRadians(8), gravityTorque * btScalar(.45) / gradientBound, inertia * 50,
+                    gravityTorque, false };
+                const btScalar frequency = btScalar(.40) * SIMD_2_PI;
+                // Keep torso/hips/shoulders completely limp under gravity, while adding a tiny
+                // (0.05 mgL) straightening bias only on distal elbow/knee hinges so a shin/forearm
+                // balanced vertically at 90 deg on a prone corpse tips down flat.
+                const bool distalLimb = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm
+                    || role == HumanoidRole::LCalf || role == HumanoidRole::RCalf;
+                const btScalar springCap = distalLimb ? btScalar(.05) : btScalar(0);
+                const btScalar springK = springCap > 0 ? (inertia * frequency * frequency) : btScalar(0);
+                control.tone = { springK, btScalar(1.2) * inertia * frequency,
+                    gravityTorque * springCap, gravityTorque * btScalar(.14) };
+                creatureControl->mLinks.push_back(control);
             }
             mJoints.push_back(std::move(joint));
         }
@@ -1606,8 +1784,8 @@ namespace MWPhysics
     {
         const auto& game = Settings::game();
         RagdollControlConfig config;
-        // The anatomical profile describes the human body; a creature keeps plain joints.
-        config.enabled = game.mRagdollEnhancement && !mCreature;
+        // The anatomical profile describes the human body; non-humanoid creatures keep plain joints.
+        config.enabled = game.mRagdollEnhancement && (!mCreature || mHumanoidEnhancement);
         config.softStops = game.mRagdollSoftStops; config.neutralPose = game.mRagdollNeutralPose;
         config.limbResponse = game.mRagdollLimbResponse; config.selfCollision = game.mRagdollSelfCollision;
         config.softStrength = game.mRagdollSoftStrength; config.toneStrength = game.mRagdollToneStrength;

@@ -167,6 +167,7 @@ namespace MWPhysics
         UnsupportedExtremityBones mUnsupportedExtremityBones;
         bool mRegistered = false;
         bool mCreature = false;
+        bool mHumanoidEnhancement = false;
         float mKickScale = 1.f;
         bool mWaterEnabled = false;
         float mWaterHeight = 0.f;

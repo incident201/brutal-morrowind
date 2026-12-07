@@ -1311,6 +1311,7 @@ namespace MWPhysics
 
         static bool collisionCandidate(std::size_t a, std::size_t b)
         {
+            if (a >= 11 || b >= 11) return false;
             // Keep overlapping proximal shoulder/hip proxies excluded. Explicit
             // head/chest contact is necessary even though they share a joint.
             if (a == 2 || b == 2) return true;
