@@ -6,6 +6,7 @@
 #include <components/esm3/loadfact.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadskil.hpp>
+#include <components/settings/values.hpp>
 
 #include "../mwbase/dialoguemanager.hpp"
 #include "../mwbase/environment.hpp"
@@ -435,7 +436,10 @@ int MWDialogue::Filter::getSelectStructInteger(const SelectWrapper& select) cons
         }
         case ESM::DialogueCondition::Function_FriendHit:
         {
-            int hits = mActor.getClass().getCreatureStats(mActor).getFriendlyHits();
+            const auto& stats = mActor.getClass().getCreatureStats(mActor);
+            if (stats.isDead() && Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt)
+                return 0;
+            int hits = stats.getFriendlyHits();
 
             return hits > 4 ? 4 : hits;
         }

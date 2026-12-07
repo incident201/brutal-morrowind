@@ -55,7 +55,7 @@ for _,key in ipairs({
     'clinchEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','npcAiTweaks','npcStagger','woundedNpcs','npcFlee','npcWeaponPickup','hitRecovery',
     'groundFinisherEnabled','backstabEnabled','groundFinisherHealth',
     'dismemberment','normalDismembermentChance','fastAttackDismemberment','damageFlash','lowHealthVignette','bloodEffects','sparkEffects',
-    'bloodDecals','weaponBlood','worldBlood','combatSounds','heroVoice','slideFxEnabled','clinchFxEnabled',
+    'bloodDecals','weaponBlood','worldBlood','combatSounds','heroVoice','deathVoiceInterrupt','slideFxEnabled','clinchFxEnabled',
 }) do
     if key=='ragdollWeaponDrop' or key=='groundFinisherHealth' or key=='normalDismembermentChance' then
         options[#options+1]=setting(key,'number',{integer=true,min=0,max=100})

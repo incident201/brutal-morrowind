@@ -1554,6 +1554,11 @@ namespace MWWorld
             // this path; neither can produce another wound burst.
             try
             {
+                if (Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt)
+                {
+                    ptr.getClass().getCreatureStats(ptr).mBrutalDeferredDeathVoiceTicks = 0;
+                    MWBase::Environment::get().getSoundManager()->stopSay(ptr);
+                }
                 if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
                     MWBase::Environment::get().getSoundManager()->playSound3D(
                         ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);

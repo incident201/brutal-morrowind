@@ -117,6 +117,8 @@ combatSounds: Dark Messiah sounds
 combatSoundsDescription: "Weapon, impact, kick, adrenaline, footstep, jump and landing sounds from Dark Messiah. Off: Morrowind sounds."
 heroVoice: Hero voice
 heroVoiceDescription: "The hero's grunts from Dark Messiah: on an adrenaline strike or super kick, on a throw and on a jump. Other Dark Messiah sounds stay."
+deathVoiceInterrupt: Interrupt voice on death
+deathVoiceInterruptDescription: "Cuts off an NPC's speech on death with a native hurt vocalization of their race and sex, or silent cutoff on decapitation and backstab. Off: Morrowind behavior."
 adrenalineHudEnabled: Adrenaline gauge
 adrenalineHudEnabledDescription: "A charge indicator beside the native status bars."
 adrenalineFxEnabled: Adrenaline screen effect

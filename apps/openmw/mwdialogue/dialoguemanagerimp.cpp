@@ -622,10 +622,10 @@ namespace MWDialogue
         return false;
     }
 
-    bool DialogueManager::say(const MWWorld::Ptr& actor, const ESM::RefId& topic)
+    bool DialogueManager::say(const MWWorld::Ptr& actor, const ESM::RefId& topic, bool interrupt)
     {
         MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
-        if (sndMgr->sayActive(actor))
+        if (!interrupt && sndMgr->sayActive(actor))
         {
             // Actor is already saying something.
             return false;
@@ -637,7 +637,7 @@ namespace MWDialogue
             return false;
         }
 
-        if (actor.getClass().getCreatureStats(actor).getKnockedDown())
+        if (!interrupt && actor.getClass().getCreatureStats(actor).getKnockedDown())
         {
             // Unconscious actors can not speak
             return false;

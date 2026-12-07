@@ -845,11 +845,22 @@ namespace MWClass
 
         const bool silentBackstabHit = stats.mBrutalSilentBackstab
             && !attacker.isEmpty() && attacker == stats.mBrutalBackstabTarget.ptrOrEmpty();
+        const bool interruptDeathVoice
+            = Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt;
+        bool lethalHit = false;
+        if (successful && !(ptr == MWMechanics::getPlayer() && MWBase::Environment::get().getWorld()->getGodModeState()))
+        {
+            float incomingHealthDamage = 0.f;
+            for (const auto& [stat, damage] : damages)
+                if (stat == "health" && damage >= 0.001f)
+                    incomingHealthDamage += damage;
+            lethalHit = incomingHealthDamage > 0.f && stats.getHealth().getCurrent() - incomingHealthDamage <= 0.f;
+        }
         // NOTE: 'object' and/or 'attacker' may be empty.
         if (!silentBackstabHit && !attacker.isEmpty() && attacker.getClass().isActor() && !stats.getAiSequence().isInCombat(attacker))
         {
             stats.setAttacked(true);
-            bool complain = sourceType == MWMechanics::DamageSourceType::Melee;
+            bool complain = sourceType == MWMechanics::DamageSourceType::Melee && !(interruptDeathVoice && lethalHit);
             bool supportFriendlyFire = sourceType != MWMechanics::DamageSourceType::Ranged;
             if (supportFriendlyFire && MWMechanics::friendlyHit(attacker, ptr, complain))
                 setOnPcHitMe = false;
@@ -942,7 +953,7 @@ namespace MWClass
 
             int chance = store.get<ESM::GameSetting>().find("iVoiceHitOdds")->mValue.getInteger();
             auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-            if (!silentBackstabHit && Misc::Rng::roll0to99(prng) < chance)
+            if (!silentBackstabHit && !(interruptDeathVoice && stats.isDead()) && Misc::Rng::roll0to99(prng) < chance)
                 MWBase::Environment::get().getDialogueManager()->say(ptr, ESM::RefId::stringRefId("hit"));
 
             // Check for knockdown

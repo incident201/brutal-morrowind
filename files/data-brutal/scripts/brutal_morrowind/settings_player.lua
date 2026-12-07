@@ -17,7 +17,7 @@ local native={
     staminaEnabled='stamina',staminaRegen='staminaRegen',staminaCombat='staminaCombat',
     staminaSprint='staminaSprint',staminaVanillaMovement='staminaVanillaMovement',
     wallBounceEnabled='wallBounce',clinchEnabled='clinch',dismemberment='dismemberment',
-    slideEnabled='slide',combatSounds='combatSounds',heroVoice='heroVoice',fastAttacksEnabled='fastAttacks',
+    slideEnabled='slide',combatSounds='combatSounds',heroVoice='heroVoice',deathVoiceInterrupt='deathVoiceInterrupt',fastAttacksEnabled='fastAttacks',
     swapSideAttacks='swapSideAttacks',
     bloodEffects='bloodEffects',sparkEffects='sparkEffects',kickAlwaysRagdoll='kickAlwaysRagdoll',
     groundFinisherEnabled='groundFinisher',backstabEnabled='backstab',

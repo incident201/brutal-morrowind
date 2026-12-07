@@ -89,6 +89,7 @@ local DEFAULTS={
     worldBlood=true,
     combatSounds=true,
     heroVoice=true,
+    deathVoiceInterrupt=true,
     adrenalineHudEnabled=true,
     adrenalineFxEnabled=true,
     slideFxEnabled=true,

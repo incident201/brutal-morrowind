@@ -7842,6 +7842,8 @@ namespace MWMechanics
             mAnimation->endRagdollPose();
         cancelBrutalNpcAction();
         resetCurrentDeathState();
+        if (mPtr.getClass().isActor())
+            mPtr.getClass().getCreatureStats(mPtr).mBrutalDeferredDeathVoiceTicks = 0;
         mWeaponType = ESM::Weapon::None;
         if (mPtr == getPlayer())
             if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))

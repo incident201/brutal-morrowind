@@ -535,7 +535,8 @@ namespace MWLua
                 {"staminaCombat", g.mBrutalStaminaCombat}, {"staminaSprint", g.mBrutalStaminaSprint},
                 {"staminaVanillaMovement", g.mBrutalStaminaVanillaMovement}, {"wallBounce", g.mBrutalWallBounce},
                 {"controlsEnabled", g.mBrutalControlsEnabled}, {"slide", g.mBrutalSlide}, {"clinch", g.mBrutalClinch}, {"fastAttacks", g.mBrutalFastAttacks},
-                {"combatSounds", g.mBrutalCombatSounds}, {"heroVoice", g.mBrutalHeroVoice}, {"bloodEffects", g.mBrutalBloodEffects},
+                {"combatSounds", g.mBrutalCombatSounds}, {"heroVoice", g.mBrutalHeroVoice},
+                {"deathVoiceInterrupt", g.mBrutalDeathVoiceInterrupt}, {"bloodEffects", g.mBrutalBloodEffects},
                 {"sparkEffects", g.mBrutalSparkEffects}, {"kickAlwaysRagdoll", g.mBrutalKickAlwaysRagdoll},
                 {"swapSideAttacks", g.mBrutalSwapSideAttacks},
                 {"objectGrab", g.mBrutalObjectGrab}
@@ -661,6 +662,7 @@ namespace MWLua
                 g.mBrutalSwapSideAttacks.set(on("swapSideAttacks"));
                 g.mBrutalCombatSounds.set(on("combatSounds"));
                 g.mBrutalHeroVoice.set(on("heroVoice") && on("combatSounds"));
+                g.mBrutalDeathVoiceInterrupt.set(on("deathVoiceInterrupt"));
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 const auto player = MWMechanics::getPlayer();
                 const auto mechanics = MWBase::Environment::get().getMechanicsManager();

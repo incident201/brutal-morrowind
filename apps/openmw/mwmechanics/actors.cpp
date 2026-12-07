@@ -2016,19 +2016,42 @@ namespace MWMechanics
             if (!stats.isDead())
                 continue;
 
+            if (stats.mBrutalDeferredDeathVoiceTicks > 0)
+            {
+                if (--stats.mBrutalDeferredDeathVoiceTicks == 0
+                    && Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt)
+                    MWBase::Environment::get().getDialogueManager()->say(
+                        actor.getPtr(), ESM::RefId::stringRefId("hit"), true);
+            }
+
             MWBase::Environment::get().getWorld()->removeActorPath(actor.getPtr());
             CharacterController::KillResult killResult = actor.getCharacterController().kill();
             if (killResult == CharacterController::Result_DeathAnimStarted)
             {
+                const bool interruptVoice
+                    = Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt;
+                if (interruptVoice)
+                    MWBase::Environment::get().getSoundManager()->stopSay(actor.getPtr());
+
                 // Play dying words
                 // Note: It's not known whether the soundgen tags scream, roar, and moan are reliable
                 // for NPCs since some of the npc death animation files are missing them.
                 if (!stats.mBrutalSilentBackstab)
-                    MWBase::Environment::get().getDialogueManager()->say(actor.getPtr(), ESM::RefId::stringRefId("hit"));
+                {
+                    const bool deferForDecap = interruptVoice && actor.getPtr().getClass().isNpc()
+                        && actor.getPtr() != getPlayer() && Settings::game().mBrutalDismemberment
+                        && Settings::game().mBrutalRagdoll;
+                    if (deferForDecap)
+                        stats.mBrutalDeferredDeathVoiceTicks = 2;
+                    else
+                        MWBase::Environment::get().getDialogueManager()->say(
+                            actor.getPtr(), ESM::RefId::stringRefId("hit"), interruptVoice);
+                }
                 else
                 {
                     stats.mBrutalSilentBackstab = false;
                     stats.mBrutalBackstabTarget = {};
+                    stats.mBrutalDeferredDeathVoiceTicks = 0;
                 }
 
                 // Apply soultrap
