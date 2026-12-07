@@ -4182,13 +4182,35 @@ namespace MWMechanics
 
             osg::Vec3f rot = cls.getRotationVector(mPtr);
             osg::Vec3f vec(movementSettings.asVec3());
-            // The two source movement events carry the rush. Walking input must
-            // not steer their retained world momentum between the blows, and
-            // jumping mid-rush must not launch that momentum into the air.
+            // The two source movement events carry the rush; walking input must not steer
+            // their retained world momentum while grounded. Matching Dark Messiah, jumping
+            // (or falling off a ledge at >= mm_player_speed_to_active_fall = 125) cancels
+            // the rush at any point, restores normal friction, and allows chaining straight
+            // into a falling attack.
             if (mBrutalCombo == BrutalCombo::Rush)
             {
-                vec = osg::Vec3f();
-                movementSettings.mPosition[2] = 0.f;
+                const float z = mPtr.getRefData().getPosition().pos[2];
+                const float verticalSpeed = duration > 1e-4f ? std::abs(z - mBrutalRushLastZ) / duration : 0.f;
+                mBrutalRushLastZ = z;
+                constexpr float rushFallCancelSpeed = 125.f * MWPhysics::PlayerKinetics::DmScale;
+                const bool rushJumpCancel = vec.z() > 0.f && onground && mJumpState != JumpState_InAir
+                    && !sneak && !inwater && !flying && solid && cls.getJump(mPtr) > 0.f
+                    && stats.mBrutalSlidePhase == 0
+                    && !isKnockedOut() && !isKnockedDown() && !(isRecovery() && !isUpperBodyRecovery())
+                    && !isScriptedAnimPlaying() && mBrutalNpcAction == BrutalNpcAction::None;
+                const bool rushFallCancel = !onground && !inwater && !flying && solid
+                    && verticalSpeed >= rushFallCancelSpeed;
+                if (rushJumpCancel || rushFallCancel)
+                {
+                    cancelBrutalCombo();
+                    mBrutalComboRelease = false;
+                    // Jump-cancelling a rush must not carry the Source lunge impulse into
+                    // mid-air and launch the player forward faster than a normal sprint jump.
+                    if (rushJumpCancel)
+                        stats.mBrutalRushJumpSpeedCap = kineticPlayer ? MWPhysics::PlayerKinetics::SprintSpeed : 0.f;
+                }
+                else
+                    vec.x() = vec.y() = 0.f;
             }
             if (kineticPlayer && !inwater && !flying)
             {
@@ -4445,7 +4467,7 @@ namespace MWMechanics
             bool wasInJump = mInJump;
             mInJump = false;
             const float jumpHeight = cls.getJump(mPtr);
-            if (jumpHeight <= 0.f || sneak || inwater || flying || !solid || mBrutalCombo == BrutalCombo::Rush)
+            if (jumpHeight <= 0.f || sneak || inwater || flying || !solid)
             {
                 vec.z() = 0.f;
                 // Following code might assign some vertical movement regardless, need to reset this manually
@@ -6293,6 +6315,7 @@ namespace MWMechanics
         mBrutalCombo = BrutalCombo::Rush;
         mBrutalComboRelease = true;
         mBrutalRushPushes = 0;
+        mBrutalRushLastZ = mPtr.getRefData().getPosition().pos[2];
         // Spears keep their authored start/drive impulses, but must carry the
         // incoming run velocity through the same rush friction channel too.
         if (mWeaponType == ESM::Weapon::SpearTwoWide)
@@ -6524,10 +6547,12 @@ namespace MWMechanics
             stats.mBrutalSlashRight = false;
             return;
         }
-        if (std::abs(move[1]) > std::abs(move[0]) + 0.2f)
-            mAttackType = move[1] > 0.f && !brutalActiveKey("brutal spear grip") ? "chop" : "thrust";
-        else if (std::abs(move[0]) > std::abs(move[1]) + 0.2f)
+        // Sideways takes priority on diagonal movement (matching Dark Messiah) rather than
+        // falling through to the stationary neutral power attack.
+        if (std::abs(move[0]) > 0.2f)
             mAttackType = "slash";
+        else if (std::abs(move[1]) > 0.2f)
+            mAttackType = move[1] > 0.f && !brutalActiveKey("brutal spear grip") ? "chop" : "thrust";
         else if (brutalActiveKey("brutal spear grip"))
             mAttackType = "thrust";
         else if (brutalActiveKey("neutral start"))

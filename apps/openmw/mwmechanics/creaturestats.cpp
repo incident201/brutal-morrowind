@@ -604,6 +604,7 @@ namespace MWMechanics
         mBrutalBackstabVictim = mBrutalSilentBackstab = false;
         mBrutalGroundFinisherVictim = false;
         mBrutalRushing = false;
+        mBrutalRushJumpSpeedCap = -1.f;
         mBrutalSlideImpactStop = false;
         mBrutalSlideEntryMultiplier = 1.15f;
         mBrutalSlideBrakeScale = 1.f;

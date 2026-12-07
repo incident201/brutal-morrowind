@@ -257,6 +257,42 @@ namespace
                     const float speed = frameData.mExternalVelocity.length();
                     if (speed > 2000.f)
                         frameData.mExternalVelocity *= 2000.f / speed;
+                    if (frameData.mIsPlayer)
+                    {
+                        auto& stats = actor->getPtr().getClass().getCreatureStats(actor->getPtr());
+                        if (stats.mBrutalRushJumpSpeedCap >= 0.f)
+                        {
+                            const float cap = std::exchange(stats.mBrutalRushJumpSpeedCap, -1.f);
+                            if (frameData.mKineticMovement)
+                            {
+                                // Absorb any pending same-tick rush impulse before clamping so it
+                                // cannot survive un-decayed into the jump.
+                                frameData.mLocomotionVelocity.x() += frameData.mExternalVelocity.x();
+                                frameData.mLocomotionVelocity.y() += frameData.mExternalVelocity.y();
+                                frameData.mExternalVelocity.x() = 0.f;
+                                frameData.mExternalVelocity.y() = 0.f;
+                                const float hspeed
+                                    = std::hypot(frameData.mLocomotionVelocity.x(), frameData.mLocomotionVelocity.y());
+                                if (hspeed > cap && hspeed > 0.f)
+                                {
+                                    const float scale = cap / hspeed;
+                                    frameData.mLocomotionVelocity.x() *= scale;
+                                    frameData.mLocomotionVelocity.y() *= scale;
+                                }
+                            }
+                            else
+                            {
+                                const float hspeed
+                                    = std::hypot(frameData.mExternalVelocity.x(), frameData.mExternalVelocity.y());
+                                if (hspeed > cap && hspeed > 0.f)
+                                {
+                                    const float scale = cap / hspeed;
+                                    frameData.mExternalVelocity.x() *= scale;
+                                    frameData.mExternalVelocity.y() *= scale;
+                                }
+                            }
+                        }
+                    }
                     if (!frameData.mFlying && !isUnderWater(frameData))
                     {
                         // Let vanilla gravity, landing and fall damage own the

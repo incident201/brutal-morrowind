@@ -229,6 +229,7 @@ namespace MWMechanics
         BrutalCombo mBrutalCombo{ BrutalCombo::None };
         bool mBrutalComboRelease{ false }; // The attack that started a combo must be released first.
         unsigned mBrutalRushPushes = 0; // Consumed source movement events, independent of hits.
+        float mBrutalRushLastZ = 0.f; // Previous Z while rushing, for airborne fall-speed cancel.
         struct GroundFinisher
         {
             MWWorld::SafePtr mVictim;
