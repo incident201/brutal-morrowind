@@ -73,9 +73,14 @@ namespace MWRender
         osg::ref_ptr<osg::PositionAttitudeTransform> mBrutalWarmTransform;
         struct BrutalParticle
         {
-            osg::Vec3f position, velocity;
-            float age = 0.f, life = 0.5f, size = 1.f;
+            osg::Vec3f position, velocity, direction;
+            float age = 0.f, life = 0.5f, size = 1.f, endSize = 0.f;
+            float gravity = 180.f, drag = 0.f;
+            float roll = 0.f, rollRate = 0.f;
+            float aspect = 1.f;
             bool spark = false;
+            bool alignVelocity = false;
+            bool alignDirection = false;
             float opacity = 1.f;
             int variant = 0;
         };

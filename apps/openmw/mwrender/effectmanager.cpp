@@ -31,6 +31,7 @@
 #include "vismask.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 namespace MWRender
 {
@@ -234,7 +235,7 @@ namespace MWRender
             {"batches", double(std::count_if(mBrutalParticleBatches.begin(), mBrutalParticleBatches.end(),
                 [](const auto& entry) { return entry.second.attached; }))},
             {"cachedBatches", double(mBrutalParticleBatches.size())}, {"batchBuilds", double(mBrutalBatchBuilds)},
-            {"alive", double(mBrutalParticles.size())}, {"limit", 512.0},
+            {"alive", double(mBrutalParticles.size())}, {"limit", 1536.0},
             {"bloodPrepared", mBrutalImpactTemplates[0] ? 1.0 : 0.0},
             {"sparksPrepared", mBrutalImpactTemplates[1] ? 1.0 : 0.0},
             {"preparationMilliseconds", mBrutalPrewarmMilliseconds},
@@ -248,11 +249,22 @@ namespace MWRender
     bool EffectManager::spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
         const osg::Vec3f& direction, float intensity, bool power)
     {
+        constexpr std::size_t maxParticles = 1536;
         const bool wallSpark = kind == "wall_sparks";
         const bool spark = kind == "sparks" || wallSpark;
-        const int variant=spark?1:kind=="blood"?0:kind=="cutdrop"?2:kind=="cutcore"?3:kind=="cutspray"?4:kind=="cutspatter"?5:-1;
-        const bool flow=variant>=2;
-        if (!Settings::game().mBrutalEnabled || (spark ? !Settings::game().mBrutalSparkEffects : !Settings::game().mBrutalBloodEffects) || variant<0 || (flow&&intensity<=.0001f) || !Settings::game().mBrutalImpactEffects || mBrutalParticles.size() >= 512)
+        const bool fountain = kind == "cutfountain";
+        const int variant = spark ? 1
+            : kind == "blood" ? 0
+            : (kind == "cutdrop" || fountain) ? 2
+            : kind == "cutcore" ? 3
+            : kind == "cutspray" ? 4
+            : kind == "cutspatter" ? 5
+            : -1;
+        const bool flow = variant >= 2;
+        if (!Settings::game().mBrutalEnabled
+            || (spark ? !Settings::game().mBrutalSparkEffects : !Settings::game().mBrutalBloodEffects)
+            || variant < 0 || (flow && intensity <= .0001f) || !Settings::game().mBrutalImpactEffects
+            || mBrutalParticles.size() >= maxParticles)
             return false;
         prewarmBrutalImpacts();
         const auto& prepared = mBrutalImpactTemplates[variant];
@@ -264,38 +276,133 @@ namespace MWRender
             return float(mBrutalRandom & 0x00ffffff) / float(0x01000000);
         };
         osg::Vec3f normal = direction;
-        if (normal.normalize() < 0.001f) normal.set(0,0,1);
-        const int count = flow?1:std::clamp(int((spark ? 12.f : 7.f) * std::clamp(intensity, 0.1f, 3.f)
-            * (power ? 1.5f : 1.f)), 1, 48);
-        for (int i = 0; i < count && mBrutalParticles.size() < 512; ++i)
+        if (normal.normalize() < 0.001f) normal.set(0, 0, 1);
+        osg::Vec3f tangent = normal ^ osg::Vec3f(0, 0, 1);
+        if (tangent.normalize() < 0.001f) tangent.set(1, 0, 0);
+        const osg::Vec3f bitangent = tangent ^ normal;
+        const float flowIntensity = std::clamp(intensity, 0.f, 1.35f);
+        const int count = fountain
+            ? std::clamp(int(std::lround(10.f * flowIntensity)), 1, 14)
+            : flow ? 1
+            : std::clamp(int((spark ? 12.f : 7.f) * std::clamp(intensity, 0.1f, 3.f) * (power ? 1.5f : 1.f)), 1, 48);
+        for (int i = 0; i < count && mBrutalParticles.size() < maxParticles; ++i)
         {
             BrutalParticle particle;
             particle.spark = spark;
             particle.position = position;
-            // Blood drops must read at first-person melee distance: larger and longer-lived.
-            particle.life = spark ? 0.25f + 0.35f * random() : 0.5f + 0.6f * random();
-            particle.size = (spark ? 2.f + random() * 3.f : 8.f + random() * 10.f) * (power ? 1.25f : 1.f);
-            if(flow)
+            particle.variant = variant;
+            const osg::Vec3f spread(random() * 2.f - 1.f, random() * 2.f - 1.f, random() * 2.f - 0.4f);
+            if (fountain)
             {
-                particle.opacity=std::clamp(intensity,0.f,1.f);
-                particle.size=(variant==3?3.f+random()*4.f:variant==2?4.f+random()*3.f:7.f+random()*7.f)*.6f;
-                particle.life=variant==3?1.5f:variant==4?47.f/25.f:.5f+random()*.5f;
+                // Dark Messiah CutBlood_Start arterial spray: dense core stream plus wider
+                // arcing droplets stretched along velocity and gravitating downward.
+                const float strength = std::clamp(flowIntensity, 0.15f, 1.25f);
+                const float speedScale = 0.35f + 0.65f * strength;
+                const bool wide = i >= (count * 3) / 5;
+                const float cone = wide ? 0.56f : 0.22f;
+                osg::Vec3f jetDir = normal + tangent * ((random() * 2.f - 1.f) * cone)
+                    + bitangent * ((random() * 2.f - 1.f) * cone);
+                if (normal.z() < 0.4f)
+                    jetDir.z() = std::max(jetDir.z(), 0.14f) + (0.24f + 0.24f * random()) * strength;
+                if (jetDir.normalize() < 1e-4f)
+                    jetDir = normal;
+                const float speed = (wide ? 115.f + 185.f * random() : 165.f + 165.f * random()) * speedScale;
+                particle.position = position + tangent * ((random() * 2.f - 1.f) * 2.5f)
+                    + bitangent * ((random() * 2.f - 1.f) * 2.5f);
+                particle.velocity = jetDir * speed;
+                particle.gravity = 760.f;
+                particle.drag = 0.75f;
+                particle.size = (6.f + 5.5f * random()) * (0.55f + 0.45f * strength);
+                particle.endSize = particle.size * 1.25f;
+                particle.aspect = 1.15f + 0.45f * random();
+                particle.life = 0.45f + 0.45f * random();
+                particle.opacity = std::clamp(0.45f + 0.55f * strength, 0.f, 0.95f);
+                particle.alignVelocity = true;
             }
-            const osg::Vec3f spread(random()*2.f-1.f, random()*2.f-1.f, random()*2.f-0.4f);
-            if (spark)
+            else if (flow)
             {
-                osg::Vec3f tangent = normal ^ osg::Vec3f(0,0,1);
-                if (tangent.normalize() < 0.001f) tangent.set(1,0,0);
-                const osg::Vec3f up = tangent ^ normal;
+                const float strength = std::clamp(flowIntensity, 0.05f, 1.25f);
+                particle.opacity = std::clamp(strength, 0.f, 1.f);
+                if (variant == 2)
+                {
+                    // Single gravity-driven blade drip.
+                    particle.size = (4.f + random() * 3.f) * .6f;
+                    particle.life = .5f + random() * .5f;
+                    particle.velocity = normal * (12.f + random() * 24.f) + spread * 8.f;
+                    particle.gravity = 360.f;
+                    particle.aspect = 1.15f;
+                    particle.alignVelocity = true;
+                }
+                else if (variant == 3)
+                {
+                    // Dark Messiah late-phase pulsing arterial blood_core droplets.
+                    particle.size = (5.5f + random() * 6.f) * (0.5f + 0.5f * strength);
+                    particle.endSize = particle.size * 1.2f;
+                    particle.life = 0.55f + random() * 0.45f;
+                    osg::Vec3f dir = normal + spread * 0.35f;
+                    if (normal.z() < 0.35f)
+                        dir.z() = std::max(dir.z(), 0.14f) + 0.22f * strength;
+                    if (dir.normalize() < 1e-4f)
+                        dir = normal;
+                    particle.velocity = dir * ((55.f + 75.f * random()) * (0.45f + 0.55f * strength));
+                    particle.gravity = 640.f;
+                    particle.drag = 2.0f;
+                    particle.roll = random() * 6.2831853f;
+                    particle.rollRate = (random() * 2.f - 1.f) * 4.f;
+                    particle.opacity = std::clamp(0.4f + 0.6f * strength, 0.f, 0.95f);
+                }
+                else if (variant == 4)
+                {
+                    // Dark Messiah 47-frame directional blood_spray jet anchored at the stump.
+                    osg::Vec3f jetDir = normal + tangent * ((random() * 2.f - 1.f) * 0.18f)
+                        + bitangent * ((random() * 2.f - 1.f) * 0.18f);
+                    if (normal.z() < 0.35f)
+                        jetDir.z() = std::max(jetDir.z(), 0.12f) + 0.18f * strength;
+                    if (jetDir.normalize() < 1e-4f)
+                        jetDir = normal;
+                    particle.size = (18.f + random() * 14.f) * (0.45f + 0.55f * strength);
+                    particle.endSize = particle.size * 1.35f;
+                    particle.life = 0.65f + random() * 0.25f;
+                    particle.position = position + jetDir * (particle.size * 0.3f);
+                    particle.direction = jetDir;
+                    particle.velocity = jetDir * ((25.f + random() * 35.f) * (0.4f + 0.6f * strength));
+                    particle.gravity = 220.f;
+                    particle.drag = 1.2f;
+                    particle.opacity = std::clamp(0.45f + 0.55f * strength, 0.f, 0.95f);
+                    particle.alignDirection = true;
+                }
+                else
+                {
+                    // Compact rotating arterial splash right at the severed stump mouth.
+                    particle.size = (7.f + random() * 7.f) * (0.45f + 0.55f * strength);
+                    particle.endSize = particle.size * 1.3f;
+                    particle.life = 0.28f + random() * 0.24f;
+                    particle.velocity = normal * ((25.f + random() * 55.f) * (0.4f + 0.6f * strength)) + spread * 25.f;
+                    particle.gravity = 420.f;
+                    particle.drag = 1.4f;
+                    particle.roll = random() * 6.2831853f;
+                    particle.rollRate = (random() < 0.5f ? -1.f : 1.f) * (3.f + 4.f * random());
+                    particle.opacity = std::clamp(0.35f + 0.6f * strength, 0.f, 0.95f);
+                }
+            }
+            else if (spark)
+            {
+                particle.life = 0.25f + 0.35f * random();
+                particle.size = (2.f + random() * 3.f) * (power ? 1.25f : 1.f);
+                particle.gravity = 280.f;
                 // Scatter across the contact surface; keep outward speed low at first-person melee distance.
                 particle.velocity = normal * (wallSpark ? 8.f + 12.f * random() : 30.f + 45.f * random())
-                    + tangent * ((random()*2.f-1.f)*150.f)
-                    + up * (wallSpark ? 140.f + 140.f * random() : 20.f + 100.f * random());
+                    + tangent * ((random() * 2.f - 1.f) * 150.f)
+                    + bitangent * (wallSpark ? 140.f + 140.f * random() : 20.f + 100.f * random());
             }
             else
-                particle.velocity = normal * (30.f + 75.f*random()) + spread * 45.f;
-            if(flow)particle.velocity=normal*(12.f+random()*24.f)+spread*(variant==3?4.f:12.f);
-            particle.variant = variant;
+            {
+                // Blood drops must read at first-person melee distance: larger and longer-lived.
+                particle.life = 0.5f + 0.6f * random();
+                particle.size = (8.f + random() * 10.f) * (power ? 1.25f : 1.f);
+                particle.gravity = 180.f;
+                particle.velocity = normal * (30.f + 75.f * random()) + spread * 45.f;
+            }
             mBrutalParticles.push_back(std::move(particle));
             if (spark) ++mBrutalSparkCount; else ++mBrutalBloodCount;
         }
@@ -305,26 +412,169 @@ namespace MWRender
     bool EffectManager::spawnBrutalDecapitation(const osg::Vec3f& lowerCenter, const osg::Vec3f& lowerNormal,
         const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity)
     {
-        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects) return false;
-        // Both cap bursts use the ordinary blood material that was drawn during
-        // scene prewarm. Do not load a new shader/texture at the lethal frame.
-        constexpr std::size_t particlesPerSurface = 21; // intensity 2, powered
-        if (!Settings::game().mBrutalImpactEffects || mBrutalParticles.size() + 2 * particlesPerSurface > 512)
+        constexpr std::size_t maxParticles = 1536;
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
+            || !Settings::game().mBrutalImpactEffects)
             return false;
         prewarmBrutalImpacts();
-        if (!mBrutalImpactTemplates[0])
+        if (!mBrutalImpactTemplates[2])
             return false;
+        if (mBrutalParticles.size() + 48 > maxParticles)
+            return false;
+        const auto random = [this]() {
+            mBrutalRandom ^= mBrutalRandom << 13;
+            mBrutalRandom ^= mBrutalRandom >> 17;
+            mBrutalRandom ^= mBrutalRandom << 5;
+            return float(mBrutalRandom & 0x00ffffff) / float(0x01000000);
+        };
+        const auto makeBasis = [](osg::Vec3f n) {
+            if (n.normalize() < 0.001f) n.set(0.f, 0.f, 1.f);
+            osg::Vec3f t = n ^ osg::Vec3f(0.f, 0.f, 1.f);
+            if (t.normalize() < 0.001f) t.set(1.f, 0.f, 0.f);
+            return std::tuple{ n, t, t ^ n };
+        };
+        const auto [lowN, lowT, lowB] = makeBasis(lowerNormal);
+        const auto [upN, upT, upB] = makeBasis(upperNormal);
+        osg::Vec3f swingDir = inheritedVelocity;
+        if (swingDir.normalize() < 0.001f)
+            swingDir = lowN;
+        const auto [swN, swT, swB] = makeBasis(swingDir);
         const std::size_t first = mBrutalParticles.size();
-        if (!spawnBrutalImpact("blood", lowerCenter, lowerNormal, 2.f, true)
-            || !spawnBrutalImpact("blood", upperCenter, upperNormal, 2.f, true))
-            return false;
-        // Newly exposed tissue is moving with the severed body/head. Preserve
-        // that motion in the emitted drops, in addition to outward cap spray.
-        for (std::size_t i = first; i < mBrutalParticles.size(); ++i)
+
+        // Initial stump fountain plume + sweeping airborne blood spray arc (Dark Messiah
+        // server decapitation burst + initial CutBlood_Start), replacing the old blood.png cloud.
+        for (int i = 0; i < 28 && mBrutalParticles.size() < maxParticles; ++i)
         {
-            mBrutalParticles[i].velocity += inheritedVelocity;
-            if (i >= first + particlesPerSurface)
-                mBrutalParticles[i].velocity.z() += Misc::BrutalHeadSeparationSpeed;
+            BrutalParticle p;
+            p.variant = 2;
+            p.alignVelocity = true;
+            p.gravity = 760.f;
+            p.opacity = 0.95f;
+            const bool arcFan = i >= 16;
+            if (arcFan)
+            {
+                osg::Vec3f dir = swN * (0.65f + 0.35f * random())
+                    + swT * ((random() * 2.f - 1.f) * 0.65f)
+                    + swB * ((random() * 2.f - 1.f) * 0.45f)
+                    + osg::Vec3f(0.f, 0.f, 0.30f + 0.45f * random());
+                if (dir.normalize() < 1e-4f) dir = lowN;
+                p.position = lowerCenter + swT * ((random() * 2.f - 1.f) * 5.f)
+                    + osg::Vec3f(0.f, 0.f, (random() * 2.f - 1.f) * 3.f);
+                p.velocity = dir * (190.f + 240.f * random());
+                p.drag = 0.65f;
+                p.size = 7.5f + 6.f * random();
+                p.endSize = p.size * 1.25f;
+                p.aspect = 1.25f + 0.45f * random();
+                p.life = 0.60f + 0.55f * random();
+            }
+            else
+            {
+                const float cone = i < 10 ? 0.24f : 0.58f;
+                osg::Vec3f dir = lowN + lowT * ((random() * 2.f - 1.f) * cone)
+                    + lowB * ((random() * 2.f - 1.f) * cone);
+                if (lowN.z() < 0.5f)
+                    dir.z() += 0.25f + 0.30f * random();
+                if (dir.normalize() < 1e-4f) dir = lowN;
+                p.position = lowerCenter + lowT * ((random() * 2.f - 1.f) * 3.f)
+                    + lowB * ((random() * 2.f - 1.f) * 3.f);
+                p.velocity = dir * (175.f + 215.f * random());
+                p.drag = 0.70f;
+                p.size = 7.f + 5.5f * random();
+                p.endSize = p.size * 1.25f;
+                p.aspect = 1.2f + 0.45f * random();
+                p.life = 0.55f + 0.50f * random();
+            }
+            mBrutalParticles.push_back(std::move(p));
+            ++mBrutalBloodCount;
+        }
+        // Detached head / upper torso / limb fragment leaves a brief falling blood trail in flight.
+        for (int i = 0; i < 14 && mBrutalParticles.size() < maxParticles; ++i)
+        {
+            BrutalParticle p;
+            p.variant = 2;
+            p.alignVelocity = true;
+            p.gravity = 760.f;
+            p.drag = 0.70f;
+            p.opacity = 0.90f;
+            osg::Vec3f dir = upN + upT * ((random() * 2.f - 1.f) * 0.55f)
+                + upB * ((random() * 2.f - 1.f) * 0.55f);
+            if (dir.normalize() < 1e-4f) dir = upN;
+            p.position = upperCenter + upT * ((random() * 2.f - 1.f) * 3.f)
+                + upB * ((random() * 2.f - 1.f) * 3.f);
+            p.velocity = inheritedVelocity * (0.45f + 0.35f * random()) + dir * (95.f + 135.f * random());
+            p.velocity.z() += Misc::BrutalHeadSeparationSpeed * 0.6f;
+            p.size = 6.f + 5.f * random();
+            p.endSize = p.size * 1.2f;
+            p.aspect = 1.15f + 0.4f * random();
+            p.life = 0.50f + 0.45f * random();
+            mBrutalParticles.push_back(std::move(p));
+            ++mBrutalBloodCount;
+        }
+        if (mBrutalImpactTemplates[4])
+        {
+            for (int j = 0; j < 2 && mBrutalParticles.size() < maxParticles; ++j)
+            {
+                osg::Vec3f jetDir = j == 0 ? lowN : (lowN * 0.7f + swN * 0.5f + osg::Vec3f(0.f, 0.f, 0.35f));
+                if (jetDir.normalize() < 1e-4f) jetDir = lowN;
+                BrutalParticle p;
+                p.variant = 4;
+                p.alignDirection = true;
+                p.direction = jetDir;
+                p.size = 24.f + 10.f * random();
+                p.endSize = p.size * 1.35f;
+                p.position = lowerCenter + jetDir * (p.size * 0.3f);
+                p.velocity = jetDir * (40.f + 45.f * random());
+                p.gravity = 220.f;
+                p.drag = 1.1f;
+                p.life = 0.70f + 0.25f * random();
+                p.opacity = 0.92f;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
+            if (mBrutalParticles.size() < maxParticles)
+            {
+                BrutalParticle p;
+                p.variant = 4;
+                p.alignDirection = true;
+                p.direction = upN;
+                p.size = 18.f + 8.f * random();
+                p.endSize = p.size * 1.3f;
+                p.position = upperCenter + upN * (p.size * 0.25f);
+                p.velocity = inheritedVelocity * 0.4f + upN * (30.f + 30.f * random());
+                p.velocity.z() += Misc::BrutalHeadSeparationSpeed * 0.5f;
+                p.gravity = 240.f;
+                p.drag = 1.2f;
+                p.life = 0.55f + 0.2f * random();
+                p.opacity = 0.85f;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
+        }
+        if (mBrutalImpactTemplates[5])
+        {
+            for (int j = 0; j < 3 && mBrutalParticles.size() < maxParticles; ++j)
+            {
+                const bool onUpper = j == 2;
+                const osg::Vec3f& center = onUpper ? upperCenter : lowerCenter;
+                const osg::Vec3f& n = onUpper ? upN : lowN;
+                BrutalParticle p;
+                p.variant = 5;
+                p.position = center;
+                p.velocity = n * (35.f + 55.f * random())
+                    + osg::Vec3f(random() * 2.f - 1.f, random() * 2.f - 1.f, random() * 2.f - 0.3f) * 30.f;
+                if (onUpper)
+                    p.velocity += inheritedVelocity * 0.4f;
+                p.gravity = 420.f;
+                p.drag = 1.4f;
+                p.size = 10.f + 7.f * random();
+                p.endSize = p.size * 1.3f;
+                p.roll = random() * 6.2831853f;
+                p.rollRate = (random() < 0.5f ? -1.f : 1.f) * (3.f + 4.f * random());
+                p.life = 0.30f + 0.22f * random();
+                p.opacity = 0.90f;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
         }
         ++mBrutalDecapitationBursts;
         mBrutalDecapitationParticles += mBrutalParticles.size() - first;
@@ -356,7 +606,8 @@ namespace MWRender
     {
         // A bone callback runs inside scene UPDATE. Defer graph insertion to
         // the normal effect update rather than invalidate an ancestor's child iterator.
-        if(mPendingCutBlood.size()<512)mPendingCutBlood.push_back({std::string(kind),position,direction,intensity});
+        if (mPendingCutBlood.size() < 1024)
+            mPendingCutBlood.push_back({std::string(kind), position, direction, intensity});
     }
 
     void EffectManager::updateBrutalParticleBatches(float dt)
@@ -366,30 +617,55 @@ namespace MWRender
         const bool blendFrames = dt > 0.f && dt < 0.015f;
         for (const auto& particle : mBrutalParticles)
         {
-            const float fade = 1.f - particle.age / particle.life;
-            const float alpha = fade * fade * particle.opacity;
+            const float progress = particle.life > 0.f ? std::clamp(particle.age / particle.life, 0.f, 1.f) : 1.f;
+            const float size = particle.endSize > 0.f
+                ? particle.size + (particle.endSize - particle.size) * progress
+                : particle.size;
+            float alpha = 0.f;
+            if (particle.variant == 2 && particle.alignVelocity)
+            {
+                const float tailFade = progress < 0.6f ? 1.f : (1.f - (progress - 0.6f) / 0.4f);
+                alpha = tailFade * particle.opacity;
+            }
+            else if (particle.variant == 4)
+            {
+                const float tailFade = progress < 0.72f ? 1.f : (1.f - (progress - 0.72f) / 0.28f);
+                alpha = tailFade * particle.opacity;
+            }
+            else
+            {
+                const float fade = 1.f - progress;
+                alpha = fade * fade * particle.opacity;
+            }
+            osg::Vec3f axis;
+            if (particle.alignVelocity && particle.velocity.length2() > 1e-4f)
+                axis = particle.velocity;
+            else if (particle.alignDirection && particle.direction.length2() > 1e-4f)
+                axis = particle.direction;
             if (particle.variant == 4 && !mCutSprayFrames.empty())
             {
                 const int maxFrame = int(mCutSprayFrames.size()) - 1;
-                const float exact = std::clamp(particle.age * 25.f, 0.f, float(maxFrame));
+                const float exact = std::clamp(progress * float(maxFrame), 0.f, float(maxFrame));
                 const int frame0 = int(exact);
                 const int frame1 = std::min(maxFrame, frame0 + 1);
                 const float frac = exact - float(frame0);
                 if (blendFrames && frame1 != frame0 && frac > 0.01f && frac < 0.99f)
                 {
                     particles[{particle.variant, frame0}].push_back(
-                        {particle.position, particle.size, alpha * (1.f - frac)});
+                        {particle.position, size, alpha * (1.f - frac), axis, particle.aspect, particle.roll});
                     particles[{particle.variant, frame1}].push_back(
-                        {particle.position, particle.size, alpha * frac});
+                        {particle.position, size, alpha * frac, axis, particle.aspect, particle.roll});
                 }
                 else
                 {
-                    particles[{particle.variant, frame0}].push_back({particle.position, particle.size, alpha});
+                    particles[{particle.variant, frame0}].push_back(
+                        {particle.position, size, alpha, axis, particle.aspect, particle.roll});
                 }
             }
             else
             {
-                particles[{particle.variant, -1}].push_back({particle.position, particle.size, alpha});
+                particles[{particle.variant, -1}].push_back(
+                    {particle.position, size, alpha, axis, particle.aspect, particle.roll});
             }
         }
         for (auto it = mBrutalParticleBatches.begin(); it != mBrutalParticleBatches.end();)
@@ -444,8 +720,11 @@ namespace MWRender
                 {
                     return true;
                 }
-                particle.velocity.z() -= (particle.spark ? 280.f : 180.f) * dt;
+                particle.velocity.z() -= particle.gravity * dt;
+                if (particle.drag > 0.f)
+                    particle.velocity *= std::exp(-particle.drag * dt);
                 particle.position += particle.velocity * dt;
+                particle.roll += particle.rollRate * dt;
                 return false;
             }), mBrutalParticles.end());
         updateBrutalParticleBatches(dt);

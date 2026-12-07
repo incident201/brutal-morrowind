@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <vector>
 #include <osg/Billboard>
@@ -22,7 +23,11 @@ namespace MWRender
         struct Particle
         {
             osg::Vec3f position;
-            float size, alpha;
+            float size = 1.f;
+            float alpha = 1.f;
+            osg::Vec3f axis;
+            float aspect = 1.f;
+            float roll = 0.f;
         };
 
         BrutalParticleBatch(osg::Billboard* source, osg::StateSet* state)
@@ -64,8 +69,12 @@ namespace MWRender
             buffer.uvs->clear();
             buffer.colors->clear();
             const auto& modelView = *cv->getModelViewMatrix();
-            const auto inverse = osg::Matrix::inverse(modelView);
-            const osg::Vec3f eye = cv->getEyeLocal();
+            osg::Vec3f camRight(modelView(0, 0), modelView(1, 0), modelView(2, 0));
+            osg::Vec3f camUp(modelView(0, 1), modelView(1, 1), modelView(2, 1));
+            if (camRight.normalize() < 1e-5f)
+                camRight.set(1.f, 0.f, 0.f);
+            if (camUp.normalize() < 1e-5f)
+                camUp.set(0.f, 1.f, 0.f);
             auto ordered = mParticles;
             std::stable_sort(ordered.begin(), ordered.end(), [&](const auto& a, const auto& b) {
                 return (a.position * modelView).z() < (b.position * modelView).z();
@@ -75,12 +84,40 @@ namespace MWRender
             const auto& uv = *static_cast<const osg::Vec2Array*>(quad->getTexCoordArray(0));
             for (const auto& particle : ordered)
             {
-                osg::Matrix facing(modelView);
-                mSource->computeMatrix(facing, eye, particle.position);
-                const auto toWorld = facing * inverse;
+                osg::Vec3f dirX = camRight;
+                osg::Vec3f dirY = camUp;
+                float scaleX = particle.size * particle.aspect;
+                const float scaleY = particle.size;
+                const float axisLen2 = particle.axis.length2();
+                if (axisLen2 > 1e-6f)
+                {
+                    const float ax = particle.axis * camRight;
+                    const float ay = particle.axis * camUp;
+                    const float projLen = std::hypot(ax, ay);
+                    if (projLen > 1e-4f)
+                    {
+                        dirX = (camRight * ax + camUp * ay) / projLen;
+                        dirY = (camRight * (-ay) + camUp * ax) / projLen;
+                        const float foreshorten = std::clamp(projLen / std::sqrt(axisLen2), 0.45f, 1.f);
+                        scaleX *= foreshorten;
+                    }
+                    else
+                    {
+                        scaleX = particle.size * 0.55f;
+                    }
+                }
+                else if (std::abs(particle.roll) > 1e-4f)
+                {
+                    const float c = std::cos(particle.roll);
+                    const float s = std::sin(particle.roll);
+                    dirX = camRight * c + camUp * s;
+                    dirY = camRight * (-s) + camUp * c;
+                }
                 for (const unsigned i : { 0u, 1u, 2u, 0u, 2u, 3u })
                 {
-                    buffer.positions->push_back((corners[i] * particle.size) * toWorld);
+                    const osg::Vec3f worldPos = particle.position + dirX * (corners[i].x() * scaleX)
+                        + dirY * (corners[i].z() * scaleY);
+                    buffer.positions->push_back(worldPos);
                     buffer.uvs->push_back(uv[i]);
                     buffer.colors->push_back(osg::Vec4(0, 0, 0, particle.alpha));
                 }

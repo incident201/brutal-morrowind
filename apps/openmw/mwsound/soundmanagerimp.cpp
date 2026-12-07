@@ -594,6 +594,7 @@ namespace MWSound
             { "Weapon Swish", "sword_swing", 4, { .35f, .45f }, { .95f, 1.05f }, nullptr },
             { "Swish", "kick_swing", 2, { .35f, .45f }, { .95f, 1.05f }, "Weapon Swish" },
             { "Critical Damage", "flesh_heavy", 3, { .5f, .6f }, { 1.f, 1.f }, nullptr },
+            { "Brutal Dismember", "chop_head", 2, { .55f, .65f }, { 1.f, 1.f }, "Critical Damage" },
             { "Health Damage", "flesh_hit", 5, { .5f, .6f }, { 1.f, 1.f }, nullptr },
             { "Brutal Flesh Hit", "flesh_hit", 5, { .5f, .6f }, { 1.f, 1.f }, "Health Damage" },
             { "Light Armor Hit", "armor_light", 5, { .4f, .5f }, { 1.f, 1.f }, nullptr },

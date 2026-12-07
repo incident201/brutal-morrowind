@@ -28,6 +28,7 @@ SOUNDS = {
     'sword_swing': ('sword', 'Sword_Swish'),
     'flesh_hit': ('sword', 'Sword_Flesh_Std'),
     'flesh_heavy': ('sword', 'Sword_Flesh_Big'),
+    'chop_head': ('sword', 'Chop_Head'),
     'armor_light': ('sword', 'Sword_Leather_Std'),
     'armor_medium': ('sword', 'Sword_Metal_Std'),
     'armor_heavy': ('sword', 'Sword_Metal_Big'),

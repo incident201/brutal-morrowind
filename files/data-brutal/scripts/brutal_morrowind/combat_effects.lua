@@ -9,6 +9,7 @@ local previous = I.Combat
 local interface = require('openmw_aux.util').shallowCopy(previous)
 local available, requestAvailability = false, true
 local currentAttack, selectedArmor
+local pendingLethalBlood = nil
 local bloodRequests, sparkRequests = 0, 0
 local bloodDecalData, restoreBloodDecals = '', false
 local bloodRestoreWait = 0
@@ -117,9 +118,35 @@ interface.pickRandomArmor = function(actor)
     return item
 end
 
+local function flushPendingLethalBlood()
+    local pending = pendingLethalBlood
+    if not pending then return end
+    pendingLethalBlood = nil
+    if not types.Player.objectIsInstance(self) and not (pending.attack and pending.attack.brutalContactNormal) then
+        burst('blood', pending.position, pending.attack)
+    end
+    if not settings.get('bloodEffects') then return previous.spawnBloodEffect(pending.position) end
+end
+
 interface.spawnBloodEffect = function(position)
+    flushPendingLethalBlood()
     -- Creatures have no wound surfaces here: they keep their own stock blood.
     if not available or not types.NPC.objectIsInstance(self) then return previous.spawnBloodEffect(position) end
+    -- Defer the ordinary hit blood puff on a potentially dismembering lethal player
+    -- melee blow so a successful sever replaces it cleanly with the cut blood fountain.
+    local dmg = currentAttack and currentAttack.damage and currentAttack.damage.health or 0
+    local curHp = types.Actor.stats.dynamic.health(self).current
+    if settings.get('dismemberment') and settings.get('bloodEffects')
+        and types.Actor.getBrutalOption('dismemberment')
+        and not types.Player.objectIsInstance(self)
+        and currentAttack and currentAttack.sourceType == 'melee'
+        and currentAttack.successful and not currentAttack.brutalBlocked
+        and currentAttack.attacker and currentAttack.attacker:isValid()
+        and types.Player.objectIsInstance(currentAttack.attacker)
+        and dmg > 0 and curHp > 0 and dmg >= curHp then
+        pendingLethalBlood = { position = position, attack = currentAttack, ticks = 0 }
+        return
+    end
     -- Marks have their own switch. Native placement can record a wound without
     -- emitting our blood particles; keep stock blood in that combination.
     if not types.Player.objectIsInstance(self) and not (currentAttack and currentAttack.brutalContactNormal) then
@@ -282,10 +309,14 @@ return {
                     and attack.attacker and types.Player.objectIsInstance(attack.attacker)
                 if stagger(self, light == true, charged == true) then heavyStaggers = heavyStaggers + 1 end
             end
-            if not attack or damage <= 0 then return end
+            if not attack or damage <= 0 then
+                flushPendingLethalBlood()
+                return
+            end
             attack.damage = {health = damage}
             reportDamagingHit(attack, data)
             if attack.sourceType == 'ranged' then
+                flushPendingLethalBlood()
                 return
             end
             -- Notify from this native damage action, never from a delayed sample
@@ -308,9 +339,12 @@ return {
             if armEligible or legEligible then
                 local chosen = armEligible and selectedLimb or selectedLeg
                 if chosen ~= 0 and limbMask==0 and not decapSelected and not torsoSelected then
+                    pendingLethalBlood = nil
                     limbMask = chosen
                     limbSelections, legRoll = limbSelections+1, draw
                     requestLimbs(limbMask, attack.brutalImpactDirection or attack.brutalAimDirection or direction(attack))
+                else
+                    flushPendingLethalBlood()
                 end
                 return
             end
@@ -320,18 +354,25 @@ return {
             if waistEligible then
                 bisectionEligible = bisectionEligible + 1
                 if waistSelected and not decapSelected and not torsoSelected and limbMask==0 then
+                    pendingLethalBlood = nil
                     torsoSelected, bisectionSelections = true, bisectionSelections + 1
                     local forceDirection = attack.brutalImpactDirection or attack.brutalAimDirection or direction(attack)
                     requestBisection(forceDirection * (250 * 1.84265547703229), forceDirection)
+                else
+                    flushPendingLethalBlood()
                 end
                 return
             end
             local eligible, selected, draw = decapitation.consider(attack,
                 data.aliveBefore == true, data.deadAfter == true,
                 types.NPC.objectIsInstance(self), types.Player.objectIsInstance(self))
-            if not eligible then return end
+            if not eligible then
+                flushPendingLethalBlood()
+                return
+            end
             decapEligible, decapRoll, decapAttackId = decapEligible + 1, draw, data.attackId
             if selected and limbMask==0 and not torsoSelected then
+                pendingLethalBlood = nil
                 decapSelected, decapSelections = true, decapSelections + 1
                 local outward = direction(attack)
                 local planar = util.vector3(outward.x, outward.y, 0)
@@ -341,11 +382,17 @@ return {
                     and forceDirection * (250 * 1.84265547703229)
                     or planar * 600 + util.vector3(0, 0, 120)
                 requestDecapitation(initialVelocity, forceDirection)
+            else
+                flushPendingLethalBlood()
             end
         end,
     },
     engineHandlers = {
         onUpdate = function(dt)
+            if pendingLethalBlood then
+                pendingLethalBlood.ticks = (pendingLethalBlood.ticks or 0) + 1
+                if pendingLethalBlood.ticks >= 2 then flushPendingLethalBlood() end
+            end
             confirmCuts()
             bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
             if settings.get('bloodDecals') and restoreBloodDecals and bloodRestoreWait == 0 then

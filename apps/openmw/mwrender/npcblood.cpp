@@ -459,7 +459,7 @@ namespace MWRender
         };
         osg::observer_ptr<osg::Group> root;
         osg::ref_ptr<Callback> callback;
-        double age = 0, nextBurst = 0, nextCore = 0;
+        double age = 0, nextBurst = 0, nextCore = 0, lastClock = -1;
         unsigned lastTraversal = ~0u, bursts = 0, cores = 0;
         std::uint32_t random = 0x6f08ab31;
         bool active = true;
@@ -492,7 +492,8 @@ namespace MWRender
             return;
         if (auto* blood = BrutalBlood::get())
             blood->queueCutPool(mPtr, BloodPoolOutlet::Neck);
-        if (!Settings::game().mNpcBloodDecals || !Settings::game().mBrutalImpactEffects)
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
+            || !Settings::game().mBrutalImpactEffects)
             return;
         clearCutBloodFlow();
         mCutBloodFlow = std::make_shared<CutBloodFlow>();
@@ -508,7 +509,8 @@ namespace MWRender
             blood->queueCutPool(mPtr, BloodPoolOutlet::LowerWaist);
             blood->queueCutPool(mPtr, BloodPoolOutlet::UpperWaist);
         }
-        if (!Settings::game().mNpcBloodDecals || !Settings::game().mBrutalImpactEffects)
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
+            || !Settings::game().mBrutalImpactEffects)
             return;
         clearCutBloodFlow();
         mCutBloodFlow = std::make_shared<CutBloodFlow>();
@@ -539,7 +541,8 @@ namespace MWRender
                     blood->queueCutPool(mPtr, stump);
                     blood->queueCutPool(mPtr, fragment);
                 }
-        if (!Settings::game().mNpcBloodDecals || !Settings::game().mBrutalImpactEffects)
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
+            || !Settings::game().mBrutalImpactEffects)
             return;
         clearCutBloodFlow();
         mCutBloodFlow = std::make_shared<CutBloodFlow>();
@@ -578,10 +581,16 @@ namespace MWRender
     void NpcAnimation::updateCutBloodFlow(float dt)
     {
         if (!mCutBloodFlow || !mCutBloodFlow->active)
+        {
+            clearCutBloodFlow();
             return;
+        }
         auto& flow = *mCutBloodFlow;
-        flow.age += std::max(0.f, dt);
-        if ((flow.limbs ? !mLimbSevering : flow.torso ? !mBisection : !mDecapitation) || flow.age >= 18 || !Settings::game().mBrutalImpactEffects)
+        if (flow.lastClock < 0)
+            flow.age += std::max(0.f, dt);
+        if ((flow.limbs ? !mLimbSevering : flow.torso ? !mBisection : !mDecapitation) || flow.age >= 18
+            || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
+            || !Settings::game().mBrutalImpactEffects)
         {
             clearCutBloodFlow();
             return;
@@ -602,45 +611,97 @@ namespace MWRender
             || (mCutBloodFlow->limbs ? !mLimbSevering : mCutBloodFlow->torso ? !mBisection : !mDecapitation))
             return;
         auto& flow = *mCutBloodFlow;
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
+            || !Settings::game().mBrutalImpactEffects)
+        {
+            flow.active = false;
+            return;
+        }
         if (flow.lastTraversal == visitor.getTraversalNumber())
             return;
         flow.lastTraversal = visitor.getTraversalNumber();
+        const double clock = visitor.getFrameStamp() ? visitor.getFrameStamp()->getSimulationTime() : flow.age;
+        if (visitor.getFrameStamp())
+        {
+            if (flow.lastClock >= 0)
+                flow.age += std::max(0., clock - flow.lastClock);
+            flow.lastClock = clock;
+        }
+        if (flow.age >= 18)
+        {
+            flow.active = false;
+            return;
+        }
         const auto surfaces = flow.limbs ? getLimbSeveringSurfacesForAudit()
             : flow.torso ? getBisectionSurfacesForAudit() : getDecapitationSurfacesForAudit();
-        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> outlets;
+        struct Outlet
+        {
+            osg::Vec3f center;
+            osg::Vec3f normal;
+            float scale;
+        };
+        std::vector<Outlet> outlets;
         if (flow.limbs)
         {
             for (const auto& cut : mLimbSevering->cuts)
             {
-                const auto center = surfaces.find(cut.name + "StumpCenter"), normal = surfaces.find(cut.name + "StumpNormal");
-                if (center != surfaces.end() && normal != surfaces.end()) outlets.emplace_back(center->second, normal->second);
+                // Dark Messiah scale_blood_limbs = 0.8 on the body stump; brief trailing
+                // spurt on the severed fragment while it is still tumbling.
+                const auto stumpCenter = surfaces.find(cut.name + "StumpCenter");
+                const auto stumpNormal = surfaces.find(cut.name + "StumpNormal");
+                if (stumpCenter != surfaces.end() && stumpNormal != surfaces.end())
+                    outlets.push_back({ stumpCenter->second, stumpNormal->second, 0.8f });
+                if (flow.age < 2.5)
+                {
+                    const auto fragCenter = surfaces.find(cut.name + "FragmentCenter");
+                    const auto fragNormal = surfaces.find(cut.name + "FragmentNormal");
+                    if (fragCenter != surfaces.end() && fragNormal != surfaces.end())
+                        outlets.push_back({ fragCenter->second, fragNormal->second, 0.45f });
+                }
+            }
+        }
+        else if (flow.torso)
+        {
+            const auto lowerCenter = surfaces.find("lowerCenter"), lowerNormal = surfaces.find("lowerNormal");
+            if (lowerCenter != surfaces.end() && lowerNormal != surfaces.end())
+                outlets.push_back({ lowerCenter->second, lowerNormal->second, 1.1f });
+            if (flow.age < 4.5)
+            {
+                const auto upperCenter = surfaces.find("upperCenter"), upperNormal = surfaces.find("upperNormal");
+                if (upperCenter != surfaces.end() && upperNormal != surfaces.end())
+                    outlets.push_back({ upperCenter->second, upperNormal->second, 0.7f });
             }
         }
         else
         {
             const auto center = surfaces.find("lowerCenter"), normal = surfaces.find("lowerNormal");
-            if (center != surfaces.end() && normal != surfaces.end()) outlets.emplace_back(center->second, normal->second);
+            if (center != surfaces.end() && normal != surfaces.end())
+                outlets.push_back({ center->second, normal->second, 1.f });
         }
         if (outlets.empty()) return;
-        flow.lastPosition = outlets.front().first;
-        const double clock = visitor.getFrameStamp() ? visitor.getFrameStamp()->getSimulationTime() : flow.age;
+        flow.lastPosition = outlets.front().center;
         const double wave = std::abs(std::sin(clock * .5));
         const float envelope = flow.age <= 1 ? 1.f : std::clamp(float((8 - flow.age - wave) / 8), 0.f, 1.f);
+        const float pulse = 0.72f + 0.28f * float(std::abs(std::sin(clock * 4.2)));
+        const float strength = envelope * pulse;
         const auto world = MWBase::Environment::get().getWorld();
         const auto spawn = [&](std::string_view kind, float amount) {
-            for (const auto& [center, normal] : outlets)
-                world->spawnBrutalImpact(kind, center, normal, amount, false);
+            for (const auto& outlet : outlets)
+                world->spawnBrutalImpact(kind, outlet.center, outlet.normal, amount * outlet.scale, false);
         };
-        // Dark Messiah's CutBlood_Start: neck-attached body flow. The Morrowind
-        // cut centre already replaces DM's model-specific Neck+4.7 offset.
+        // Dark Messiah's CutBlood_Start: bone-attached arterial fountain that arcs downward
+        // and gradually weakens over 8.45s, followed by dying pulses up to 14.45s.
         if (flow.age < 8.45 && flow.age >= flow.nextBurst)
         {
             flow.nextBurst = flow.age + .06;
-            ++flow.bursts;
-            spawn("cutspatter", envelope);
-            spawn("cutspray", envelope);
-            if (flow.age < 3.45)
-                spawn("cutdrop", envelope);
+            const unsigned tick = flow.bursts++;
+            const float fountainStrength = flow.age < 3.45 ? strength : strength * 0.45f;
+            spawn("cutfountain", fountainStrength);
+            if (tick % 2 == 0)
+            {
+                spawn("cutspatter", strength);
+                spawn("cutspray", strength);
+            }
         }
         if (flow.age < 14.45 && flow.age >= flow.nextCore)
         {
@@ -861,7 +922,10 @@ namespace MWRender
     {
         if (!mBloodDecals)
             return { { "enabled", Settings::game().mNpcBloodDecals ? 1. : 0. }, { "available", 0 }, { "records", 0 },
-                { "attached", 0 } };
+                { "attached", 0 }, { "cutFlowActive", mCutBloodFlow && mCutBloodFlow->active ? 1. : 0. },
+                { "cutFlowAge", mCutBloodFlow ? mCutBloodFlow->age : 0. },
+                { "cutFlowBursts", mCutBloodFlow ? double(mCutBloodFlow->bursts) : 0. },
+                { "cutFlowCores", mCutBloodFlow ? double(mCutBloodFlow->cores) : 0. } };
         const auto& b = *mBloodDecals;
         std::set<const SceneUtil::SurfaceDecals*> surfaces;
         std::size_t attached = 0, vertices = 0, evaluations = 0;

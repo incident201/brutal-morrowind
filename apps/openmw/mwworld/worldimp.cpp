@@ -1554,6 +1554,9 @@ namespace MWWorld
             // this path; neither can produce another wound burst.
             try
             {
+                if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
+                    MWBase::Environment::get().getSoundManager()->playSound3D(
+                        ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);
                 animation->startCutBloodFlow();
                 const auto surfaces = animation->getDecapitationSurfacesForAudit();
                 if (surfaces.count("lowerCenter") && surfaces.count("lowerNormal")
@@ -1621,6 +1624,9 @@ namespace MWWorld
         if (freshCut)
             try
             {
+                if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
+                    MWBase::Environment::get().getSoundManager()->playSound3D(
+                        ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);
                 animation->startBisectionBloodFlow();
                 if (surfaces.count("lowerCenter") && surfaces.count("lowerNormal")
                     && surfaces.count("upperCenter") && surfaces.count("upperNormal"))
@@ -1709,6 +1715,9 @@ namespace MWWorld
         if (fresh)
             try
             {
+                if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
+                    MWBase::Environment::get().getSoundManager()->playSound3D(
+                        ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);
                 animation->startLimbSeveringBloodFlow();
                 const auto surfaces = animation->getLimbSeveringSurfacesForAudit();
                 for (const auto& [bit, prefix] : std::array<std::pair<unsigned, std::string>, 4>{{
