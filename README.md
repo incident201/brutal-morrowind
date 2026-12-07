@@ -14,6 +14,8 @@ No game files are included. Brutal Morrowind uses the games you own.
 * Linux: Debian 13, Ubuntu 24.04 with updates, Fedora 45 or a newer distribution,
   x86-64 (glibc 2.38+, GCC 14-compatible C++ runtime and desktop OpenGL libraries).
 * Windows: Windows 10 or newer, 64-bit.
+* macOS (experimental): Apple Silicon (`arm64`), macOS 14.8 or newer. macOS builds are
+  experimental and do not go through the same testing cycle as the Windows and Linux builds.
 
 ## Installation
 
@@ -23,6 +25,8 @@ Download the package for your system from the Releases page.
   `brutalmorrowind-launcher` in the unpacked folder.
 * Windows: run `BrutalMorrowind-<version>-Windows-x64.exe` and start Brutal Morrowind from the
   Start menu.
+* macOS (experimental): open the `.dmg` image, drag `BrutalMorrowind.app` to Applications, and run
+  it.
 
 On Steam Deck, add the launcher as a non-Steam game and select Steam Linux
 Runtime 4.0 as its compatibility tool. The Linux package requires a newer glibc
@@ -45,7 +49,9 @@ Run `brutalmorrowind-import --recipe` from the package directory to see its reci
 [changelog](CHANGELOG.md) for the import changes in each release.
 
 Settings, saves and the imported data are kept apart from OpenMW's: in `~/.config/brutalmorrowind`
-and `~/.local/share/brutalmorrowind` on Linux, in `Documents\My Games\Brutal Morrowind` on Windows.
+and `~/.local/share/brutalmorrowind` on Linux, in `Documents\My Games\Brutal Morrowind` on Windows,
+and in `~/Library/Preferences/brutalmorrowind` and `~/Library/Application Support/brutalmorrowind`
+on macOS.
 
 ## FAQ
 
@@ -89,11 +95,11 @@ Apart from the combat modifications, it's just OpenMW.
 
 ### 7. What about balance? Doesn't this mod just make your character OP? How does it integrate with Morrowind's RPG mechanics?
 
-This mod definitely breaks the game's balance and makes your character OP.
+Balance is actively being worked on, is not finished yet, and will keep changing in future versions.
 
-In the current alpha release, I focused mostly on importing and integrating Dark Messiah's animations and physics. Balance is something to work on in future iterations. It's not there yet.
+Right now the main focus is improving NPC combat AI so enemies behave more dynamically and react better to what the player does, rather than retuning raw HP and damage numbers for the player or NPCs. The goal isn't to turn Morrowind into a super hardcore, unforgiving game where a couple of mistakes kill you, but to make fights more varied, active, and visually engaging.
 
-If you care about natural character progression and balance, it's better to use other combat mods for now.
+In practice, that means prioritizing mechanics that punish passive playstyles (like holding block indefinitely or backpedaling) and mindless light-attack spamming, so you have a reason to use the full moveset and experiment instead of falling back to overly cautious turtle-style combat. The combat system will keep evolving with an effort to stay as flexible and customizable as possible, though if you want tightly tuned vanilla RPG progression right now, keep in mind that balance is still a work in progress.
 
 ### 8. I've never played Morrowind before and want to play it for the first time with this mod. Is that a good idea?
 
@@ -120,7 +126,12 @@ It depends. Brutal Morrowind is just regular OpenMW with some changes.
 
 So content and graphics mods that are compatible with the original OpenMW should work just fine. However, if a mod changes game physics, animations, camera, combat, or controls, there is a risk of conflicts.
 
-You'll have to check compatibility yourself.
+A few concrete examples:
+
+* **Body replacers:** There have been compatibility issues in the past with **Better Bodies** and **Robert's Bodies**, and those have been fixed. If you use a different body replacer and something doesn't work right, please open an issue describing the problem.
+* **Mercy: CAO (and similar combat AI overhauls):** They can run alongside Brutal Morrowind, but with a big trade-off. Mercy disables vanilla `AiCombat` and drives NPCs with its own Lua AI. Because most of Brutal Morrowind's custom NPC combat AI — active guarding/blocking, directional dodges, wounded fleeing, and picking up dropped weapons and shields — lives inside native `AiCombat`, Mercy overrides those behaviors and reverts NPCs to vanilla combat animations.
+
+For anything else, you'll have to check compatibility yourself.
 
 ## Building from source
 
@@ -134,6 +145,8 @@ docker run --rm -v "$PWD:/src" -w /src brutal-linux bash CI/brutal/build-linux.s
 The package is written to `dist/`.
 
 Windows: the installer is built by `.github/workflows/windows.yml`.
+
+macOS (experimental): built by `.github/workflows/macos.yml` using `CI/brutal/build-macos.sh`.
 
 Any other build follows the [OpenMW build instructions](https://wiki.openmw.org/index.php?title=Development_Environment_Setup).
 The Dark Messiah importer also needs its Python runtime:
