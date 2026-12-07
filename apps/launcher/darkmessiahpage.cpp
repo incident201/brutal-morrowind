@@ -1,6 +1,7 @@
 #include "darkmessiahpage.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -11,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPair>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -18,6 +20,7 @@
 #include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVector>
 
 #include <components/config/gamesettings.hpp>
 #include <components/files/configurationmanager.hpp>
@@ -103,6 +106,40 @@ namespace
         const QString content = QFileInfo(folder + "/mm").isDir() ? folder + "/mm" : folder;
         return QFileInfo(content + "/models/npc/player/first_basic.mdl").isFile();
     }
+
+    // Dark Messiah keeps the base English sounds in mm_sound_pub.gcf and each
+    // other language in a separate archive, such as mm_russian.gcf.
+    QStringList detectedLanguages(const QString& folder)
+    {
+        QStringList languages;
+        const auto scan = [&languages](const QString& base) {
+            for (const QString& candidate : { base, base + "/vpks", base + "/mm", base + "/mm/vpks" })
+            {
+                for (const QString& name : QDir(candidate).entryList(
+                         { QStringLiteral("mm_*.gcf"), QStringLiteral("mm_*_dir.vpk") }, QDir::Files))
+                {
+                    QString code = QFileInfo(name).completeBaseName().toLower();
+                    if (code.startsWith(QLatin1String("mm_")))
+                        code = code.mid(3);
+                    if (code.endsWith(QLatin1String("_dir")))
+                        code.chop(4);
+                    static const QRegularExpression languageRe(QStringLiteral("^[a-z]+$"));
+                    if (languageRe.match(code).hasMatch())
+                        languages << code;
+                }
+            }
+        };
+        if (!folder.isEmpty())
+        {
+            scan(folder);
+            for (const QFileInfo& child : QDir(folder).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+                if (hasDarkMessiahResources(child.filePath()))
+                    scan(child.filePath());
+        }
+        languages.removeDuplicates();
+        languages.sort();
+        return languages;
+    }
 }
 
 Launcher::DarkMessiahPage::DarkMessiahPage(
@@ -134,6 +171,15 @@ Launcher::DarkMessiahPage::DarkMessiahPage(
     mFolderStatus = new QLabel(gameBox);
     mFolderStatus->setWordWrap(true);
     gameLayout->addWidget(mFolderStatus);
+    auto* languageRow = new QHBoxLayout();
+    auto* languageLabel = new QLabel(tr("Sound language:"), gameBox);
+    mLanguageBox = new QComboBox(gameBox);
+    mLanguageBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    mLanguageBox->setToolTip(tr("Dark Messiah voices and sound effects are imported in this language."));
+    languageRow->addWidget(languageLabel);
+    languageRow->addWidget(mLanguageBox);
+    languageRow->addStretch(1);
+    gameLayout->addLayout(languageRow);
     layout->addWidget(gameBox);
 
     auto* dataBox = new QGroupBox(tr("Imported data"), this);
@@ -207,6 +253,7 @@ void Launcher::DarkMessiahPage::loadSettings()
 {
     QSettings settings(Files::pathToQString(settingsFile()), QSettings::IniFormat);
     QString folder = settings.value(QStringLiteral("folder")).toString();
+    const QString language = settings.value(QStringLiteral("language")).toString().toLower();
     mSkipMissingWarning = settings.value(QStringLiteral("play-without-asking")).toBool();
     if (folder.isEmpty() || !isGameFolder(folder))
     {
@@ -216,12 +263,15 @@ void Launcher::DarkMessiahPage::loadSettings()
     }
     mPathEdit->setText(folder);
     updateStatus();
+    if (!language.isEmpty())
+        selectLanguage(language);
 }
 
 void Launcher::DarkMessiahPage::saveSettings()
 {
     QSettings settings(Files::pathToQString(settingsFile()), QSettings::IniFormat);
     settings.setValue(QStringLiteral("folder"), mPathEdit->text().trimmed());
+    settings.setValue(QStringLiteral("language"), mLanguageBox->currentData().toString());
     settings.setValue(QStringLiteral("play-without-asking"), mSkipMissingWarning);
 }
 
@@ -359,6 +409,8 @@ void Launcher::DarkMessiahPage::updateStatus()
     else
         mFolderStatus->setText(tr("This folder has no Dark Messiah resources (VPK, GCF or extracted mm folder)."));
 
+    updateLanguages();
+
     const std::filesystem::path root = Misc::DarkMessiahData::root(userDataPath());
     if (dataReady())
         mDataStatus->setText(tr("Imported and ready: %1").arg(Files::pathToQString(root)));
@@ -373,11 +425,67 @@ void Launcher::DarkMessiahPage::updateStatus()
     }
 }
 
+void Launcher::DarkMessiahPage::updateLanguages()
+{
+    const QVector<std::pair<QString, QString>> known = { { QStringLiteral("english"), tr("English") },
+        { QStringLiteral("french"), tr("French") }, { QStringLiteral("german"), tr("German") },
+        { QStringLiteral("italian"), tr("Italian") }, { QStringLiteral("polish"), tr("Polish") },
+        { QStringLiteral("russian"), tr("Russian") }, { QStringLiteral("spanish"), tr("Spanish") } };
+    const auto languageName = [&known](const QString& code) {
+        for (const auto& language : known)
+            if (language.first == code)
+                return language.second;
+        QString fallback = code;
+        if (!fallback.isEmpty())
+            fallback[0] = fallback[0].toUpper();
+        return fallback;
+    };
+
+    const QString previous = mLanguageBox->currentData().toString();
+    const QStringList detected = detectedLanguages(mPathEdit->text().trimmed());
+    QStringList languages{ QStringLiteral("english") };
+    for (const QString& language : detected)
+        if (!languages.contains(language))
+            languages << language;
+    if (!previous.isEmpty() && !languages.contains(previous))
+        languages << previous;
+    languages.sort();
+
+    mLanguageBox->blockSignals(true);
+    mLanguageBox->clear();
+    for (const QString& language : languages)
+        mLanguageBox->addItem(languageName(language), language);
+    int index = previous.isEmpty() ? -1 : mLanguageBox->findData(previous);
+    // A single localized archive makes the intended language unambiguous.
+    if (index < 0 && previous.isEmpty() && detected.size() == 1)
+        index = mLanguageBox->findData(detected.front());
+    if (index < 0)
+        index = mLanguageBox->findData(QStringLiteral("english"));
+    mLanguageBox->setCurrentIndex(index);
+    mLanguageBox->blockSignals(false);
+}
+
+void Launcher::DarkMessiahPage::selectLanguage(const QString& language)
+{
+    if (language.isEmpty())
+        return;
+    int index = mLanguageBox->findData(language);
+    if (index < 0)
+    {
+        QString label = language;
+        label[0] = label[0].toUpper();
+        mLanguageBox->addItem(label, language);
+        index = mLanguageBox->count() - 1;
+    }
+    mLanguageBox->setCurrentIndex(index);
+}
+
 void Launcher::DarkMessiahPage::setRunning(bool running)
 {
     mImportButton->setEnabled(!running && gameFolderValid());
     mCancelButton->setEnabled(running);
     mPathEdit->setEnabled(!running);
+    mLanguageBox->setEnabled(!running);
     mBrowseButton->setEnabled(!running);
     mDetectButton->setEnabled(!running);
 }
@@ -395,6 +503,9 @@ void Launcher::DarkMessiahPage::startImport(bool playAfter)
     const QString program = importerProgram();
     if (!QFileInfo(program).isExecutable())
         return fail(tr("The importer is missing: %1").arg(program));
+    const QString language = mLanguageBox->currentData().toString();
+    if (language.isEmpty())
+        return fail(tr("Select the Dark Messiah sound language first."));
 
     saveSettings();
     mPlayAfter = playAfter;
@@ -407,8 +518,9 @@ void Launcher::DarkMessiahPage::startImport(bool playAfter)
     mStepLabel->setText(tr("Starting..."));
     setRunning(true);
     const QStringList arguments{ QStringLiteral("--dark-messiah"), folder, QStringLiteral("--morrowind"), morrowind,
-        QStringLiteral("--output"), Files::pathToQString(Misc::DarkMessiahData::root(userDataPath())),
-        QStringLiteral("--progress"), QStringLiteral("--cancel-on-stdin-close") };
+        QStringLiteral("--language"), language, QStringLiteral("--output"),
+        Files::pathToQString(Misc::DarkMessiahData::root(userDataPath())), QStringLiteral("--progress"),
+        QStringLiteral("--cancel-on-stdin-close") };
     mLog->appendPlainText(QStringLiteral("%1 %2").arg(program, arguments.join(' ')));
     mProcess->start(program, arguments);
 }

@@ -321,6 +321,42 @@ to default Morrowind fonts. Check this box if you still prefer original fonts ov
         <translation>Найти</translation>
     </message>
     <message>
+        <source>Sound language:</source>
+        <translation>Язык звуков:</translation>
+    </message>
+    <message>
+        <source>Dark Messiah voices and sound effects are imported in this language.</source>
+        <translation>Голоса и звуковые эффекты Dark Messiah импортируются на этом языке.</translation>
+    </message>
+    <message>
+        <source>English</source>
+        <translation>Английский</translation>
+    </message>
+    <message>
+        <source>French</source>
+        <translation>Французский</translation>
+    </message>
+    <message>
+        <source>German</source>
+        <translation>Немецкий</translation>
+    </message>
+    <message>
+        <source>Italian</source>
+        <translation>Итальянский</translation>
+    </message>
+    <message>
+        <source>Polish</source>
+        <translation>Польский</translation>
+    </message>
+    <message>
+        <source>Russian</source>
+        <translation>Русский</translation>
+    </message>
+    <message>
+        <source>Spanish</source>
+        <translation>Испанский</translation>
+    </message>
+    <message>
         <source>Imported data</source>
         <translation>Импортированные данные</translation>
     </message>
@@ -387,6 +423,10 @@ to default Morrowind fonts. Check this box if you still prefer original fonts ov
     <message>
         <source>Select the Dark Messiah of Might and Magic folder first.</source>
         <translation>Сначала выберите папку Dark Messiah of Might and Magic.</translation>
+    </message>
+    <message>
+        <source>Select the Dark Messiah sound language first.</source>
+        <translation>Сначала выберите язык звуков Dark Messiah.</translation>
     </message>
     <message>
         <source>Morrowind.bsa was not found in your data folders. Set up Morrowind first.</source>

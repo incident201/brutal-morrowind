@@ -7,6 +7,7 @@
 
 #include <filesystem>
 
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -73,6 +74,8 @@ namespace Launcher
         QString morrowindDataFolder() const;
         QString importerProgram() const;
         void updateStatus();
+        void updateLanguages();
+        void selectLanguage(const QString& language);
         void setRunning(bool running);
         void fail(const QString& message);
         // Delete the imports of previous versions after a successful import.
@@ -81,6 +84,7 @@ namespace Launcher
         const Files::ConfigurationManager& mCfgMgr;
         Config::GameSettings& mGameSettings;
         QLineEdit* mPathEdit;
+        QComboBox* mLanguageBox;
         QLabel* mFolderStatus;
         QLabel* mDataStatus;
         QProgressBar* mProgress;

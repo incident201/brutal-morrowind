@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the Brutal Morrowind animation and effect data from the two installed games.
 
-    dm-import --dark-messiah <dir> --morrowind <dir> --output <dir>
+    dm-import --dark-messiah <dir> --morrowind <dir> --output <dir> [--language <code>]
 
 Reads Dark Messiah VPK/GCF archives or extracted resources and the original Morrowind.bsa, runs every
 conversion step in order and writes eight data directories below --output:
@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -70,8 +71,9 @@ def find_bsa(path):
 
 
 class Importer:
-    def __init__(self, vpks, bsa, output, work):
+    def __init__(self, vpks, bsa, output, work, language='english'):
         self.vpks, self.bsa, self.output, self.work = vpks, bsa, output, work
+        self.language = language
         self.cache = work / 'source-cache'
         self.meshes = work / 'morrowind/meshes'
         self.stages = work / 'stages'
@@ -175,7 +177,10 @@ class Importer:
                               ('Blood decals', 'import_dark_messiah_decals.py'),
                               ('Cut surfaces', 'import_dark_messiah_caps.py'),
                               ('Footstep sounds', 'import_dark_messiah_footsteps.py')):
-            self.run(label, EFFECTS / script, '--vpk-root', self.vpks, '--output', out)
+            arguments = ['--vpk-root', self.vpks, '--output', out]
+            if script in ('import_dark_messiah_effects.py', 'import_dark_messiah_footsteps.py'):
+                arguments += ['--language', self.language]
+            self.run(label, EFFECTS / script, *arguments)
 
     def body(self):
         self.run('Player body', ANIMATION / 'import_body_awareness.py',
@@ -593,6 +598,8 @@ def main():
                         help='Dark Messiah folder with VPK/GCF archives, an extracted mm folder, or their parent folder')
     parser.add_argument('--morrowind', type=Path, required=True,
                         help='Morrowind folder or its Data Files folder (the one holding Morrowind.bsa)')
+    parser.add_argument('--language', default='english',
+                        help='Dark Messiah sound language, such as english or russian (default: english)')
     parser.add_argument('--output', type=Path, required=True, help='Folder that receives the eight data directories')
     parser.add_argument('--work', type=Path, help='Scratch folder (default: <output>/.dm-import-work)')
     parser.add_argument('--timings', action='store_true', help='Print when each step started and ended')
@@ -606,6 +613,9 @@ def main():
         print(RECIPE_VERSION)
         return 0
     arguments = parser.parse_args()
+    arguments.language = arguments.language.lower()
+    if not re.fullmatch('[a-z]+', arguments.language):
+        parser.error('--language must contain only the letters a-z')
     output = arguments.output.resolve()
     work = (arguments.work or output / '.dm-import-work').resolve()
     try:
@@ -614,7 +624,7 @@ def main():
         if work.exists():
             shutil.rmtree(work)
         shutil.rmtree(output / KEPT_LOGS, ignore_errors=True)
-        importer = Importer(vpks, bsa, output, work)
+        importer = Importer(vpks, bsa, output, work, language=arguments.language)
         importer.progress = arguments.progress
         if arguments.cancel_on_stdin_close:
             def watch():
