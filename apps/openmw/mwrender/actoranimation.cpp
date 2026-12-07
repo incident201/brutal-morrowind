@@ -839,6 +839,9 @@ namespace MWRender
             out["resultTriangles"] = mDecapitation->resultTriangles;
             out["capTriangles"] = mDecapitation->capTriangles;
             out["capLoops"] = mDecapitation->capLoops;
+            out["openCutEdges"] = mDecapitation->openCutEdges;
+            out["seamTearEdges"] = mDecapitation->seamTearEdges;
+            out["uncappedOpaqueMeshes"] = mDecapitation->uncappedOpaqueMeshes;
             out["helmetInteriorTriangles"] = mDecapitation->helmetInteriorTriangles;
             out["helmetSurfaceError"] = mDecapitation->helmetSurfaceError;
             out["cutDistance"] = mDecapitation->cutDistance;
@@ -886,6 +889,9 @@ namespace MWRender
             out["resultTriangles"] = cut.resultTriangles;
             out["capTriangles"] = cut.capTriangles;
             out["capLoops"] = cut.capLoops;
+            out["openCutEdges"] = cut.openCutEdges;
+            out["seamTearEdges"] = cut.seamTearEdges;
+            out["uncappedOpaqueMeshes"] = cut.uncappedOpaqueMeshes;
             out["protectedTriangles"] = cut.protectedTriangles;
             out["articulatedSurfaces"] = cut.articulatedSurfaces;
             out["decalTriangles"] = cut.decalTriangles;
@@ -933,6 +939,9 @@ namespace MWRender
         out["resultTriangles"] = cut.resultTriangles;
         out["capTriangles"] = cut.capTriangles;
         out["capLoops"] = cut.capLoops;
+        out["openCutEdges"] = cut.openCutEdges;
+        out["seamTearEdges"] = cut.seamTearEdges;
+        out["uncappedOpaqueMeshes"] = cut.uncappedOpaqueMeshes;
         out["seamFallbacks"] = cut.seamFallbacks;
         out["articulatedSurfaces"] = cut.articulatedSurfaces;
         out["decalTriangles"] = cut.decalTriangles;
@@ -1239,6 +1248,25 @@ namespace MWRender
             };
             const auto isHeadNode = [&](const osg::Node* n) { return Misc::StringUtils::ciEqual(n->getName(), headBone); };
 
+            // Collect all skinned drawables touching Head or Neck; the position-welded BFS below
+            // welds multi-material neck seams cleanly without tearing unconnected chest/back geometry.
+            bool anySkinnedHasHead = false;
+            for (const auto& item : collector.drawables)
+            {
+                if (!item.isRig)
+                    continue;
+                auto* rig = static_cast<SceneUtil::RigGeometry*>(item.drawable.get());
+                for (const auto& name : rig->getInfluencingBoneNames())
+                    if (followsBone(name, headBone) && !rig->getVerticesInfluencedBy(name).empty())
+                    {
+                        anySkinnedHasHead = true;
+                        break;
+                    }
+                if (anySkinnedHasHead)
+                    break;
+            }
+
+            std::vector<std::set<unsigned short>> snapshotSeedVerts;
             for (const auto& item : collector.drawables)
             {
                 if (item.isRig)
@@ -1280,6 +1308,7 @@ namespace MWRender
                         if (!snapshotCollectedDrawable(item, boneWorld, correction, isHeadNode, true, snap))
                             return false;
                         snapshots.push_back(std::move(snap));
+                        snapshotSeedVerts.emplace_back();
                         replacedDrawables.push_back(item.drawable);
                         continue;
                     }
@@ -1303,7 +1332,7 @@ namespace MWRender
                     for (auto idx : neckOrHeadVerts)
                         if (idx < snap.neckVertices.size())
                             snap.neckVertices[idx] = true;
-                    const auto& seedSet = hasHead ? headVerts : neckOrHeadVerts;
+                    const auto& seedSet = anySkinnedHasHead ? headVerts : neckOrHeadVerts;
                     osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> tris;
                     snap.geometry->accept(tris);
                     for (const auto& tri : tris.triangles)
@@ -1315,6 +1344,7 @@ namespace MWRender
                             snap.neckVertices[tri[2]] = true;
                         }
                     snapshots.push_back(std::move(snap));
+                    snapshotSeedVerts.push_back(seedSet);
                     replacedDrawables.push_back(item.drawable);
                 }
                 else if (pathHasBone(item.path, headBone))
@@ -1323,6 +1353,7 @@ namespace MWRender
                     if (!snapshotCollectedDrawable(item, boneWorld, correction, isHeadNode, true, snap))
                         return false;
                     snapshots.push_back(std::move(snap));
+                    snapshotSeedVerts.emplace_back();
                     replacedDrawables.push_back(item.drawable);
                 }
                 else if (pathHasNeckOnly(item.path))
@@ -1331,6 +1362,7 @@ namespace MWRender
                     if (!snapshotCollectedDrawable(item, boneWorld, correction, isHeadNode, false, snap))
                         return false;
                     snapshots.push_back(std::move(snap));
+                    snapshotSeedVerts.emplace_back();
                     replacedDrawables.push_back(item.drawable);
                 }
             }
@@ -1381,55 +1413,200 @@ namespace MWRender
                 return false;
             }
 
-            float cutDistance = neckLength * .5f;
-            bool planeAccepted = false;
-            constexpr float fracs[] = { .5f, .6f, .4f, .7f, .3f, .8f, .2f, .9f, .1f, .05f, .95f, 0.f, -.15f };
-            // Prefer a naturally closed cross-section (gap=0) before allowing gap stitching.
-            for (float passGap : { 0.f, maxGap })
+            // Prebuild one position-welded connectivity graph across all bodySkin snapshots
+            // (bridging both UV seams and multi-material neck seams).
+            using QPt = std::tuple<long long, long long, long long>;
+            const auto quantPt = [](const osg::Vec3f& p) -> QPt {
+                return { std::llround(p.x() * 20.0), std::llround(p.y() * 20.0), std::llround(p.z() * 20.0) };
+            };
+            std::map<QPt, unsigned> weldedIds;
+            std::vector<osg::Vec3f> weldedPos;
+            std::vector<std::vector<std::pair<std::size_t, unsigned>>> weldedMembers;
+            std::vector<std::vector<unsigned>> weldedAdj;
+            std::vector<unsigned> weldedSeeds;
+            for (std::size_t si = 0; si < snapshots.size(); ++si)
             {
-                for (float frac : fracs)
+                const auto& snap = snapshots[si];
+                if (!snap.bodySkin)
+                    continue;
+                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(snap.geometry->getVertexArray());
+                if (!vertices || vertices->empty())
+                    continue;
+                const std::size_t nVerts = vertices->size();
+                std::vector<unsigned> vToNode(nVerts, 0);
+                for (std::size_t vi = 0; vi < nVerts; ++vi)
                 {
-                    const float d = neckLength * frac;
-                    if (hasClosedCutContour(neckTriangles, neck->getTrans() + cutAxis * d, cutAxis, maxExtent, passGap))
+                    const QPt q = quantPt((*vertices)[vi]);
+                    auto [it, inserted] = weldedIds.emplace(q, static_cast<unsigned>(weldedPos.size()));
+                    if (inserted)
                     {
-                        cutDistance = d;
-                        planeAccepted = true;
-                        break;
+                        weldedPos.push_back((*vertices)[vi]);
+                        weldedMembers.emplace_back();
+                        weldedAdj.emplace_back();
+                    }
+                    const unsigned nid = it->second;
+                    vToNode[vi] = nid;
+                    weldedMembers[nid].emplace_back(si, static_cast<unsigned>(vi));
+                    if (snapshotSeedVerts[si].count(static_cast<unsigned short>(vi)))
+                        weldedSeeds.push_back(nid);
+                }
+                osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> tris;
+                snap.geometry->accept(tris);
+                for (const auto& tri : tris.triangles)
+                {
+                    if (tri[0] >= nVerts || tri[1] >= nVerts || tri[2] >= nVerts)
+                        continue;
+                    const unsigned a = vToNode[tri[0]], b = vToNode[tri[1]], c = vToNode[tri[2]];
+                    if (a != b) { weldedAdj[a].push_back(b); weldedAdj[b].push_back(a); }
+                    if (b != c) { weldedAdj[b].push_back(c); weldedAdj[c].push_back(b); }
+                    if (c != a) { weldedAdj[c].push_back(a); weldedAdj[a].push_back(c); }
+                }
+            }
+
+            // Flood-fill neckVertices from head seeds across all position-welded edges on the head
+            // side of the candidate cut plane so the clip mask boundary never tears across the plane.
+            const auto updatePlaneMasks = [&](const osg::Vec3f& normal, float distance) {
+                if (weldedPos.empty() || weldedSeeds.empty())
+                    return;
+                const osg::Vec3f planeCenter = neck->getTrans() + normal * distance;
+                std::vector<bool> visited(weldedPos.size(), false);
+                std::vector<unsigned> queue;
+                queue.reserve(weldedPos.size());
+                for (unsigned nid : weldedSeeds)
+                {
+                    if (!visited[nid])
+                    {
+                        visited[nid] = true;
+                        queue.push_back(nid);
                     }
                 }
-                if (planeAccepted)
-                    break;
-            }
-            if (!planeAccepted)
+                for (std::size_t qi = 0; qi < queue.size(); ++qi)
+                {
+                    const unsigned u = queue[qi];
+                    for (unsigned v : weldedAdj[u])
+                    {
+                        if (visited[v])
+                            continue;
+                        if (((weldedPos[v] - planeCenter) * normal) > -0.25f)
+                        {
+                            visited[v] = true;
+                            queue.push_back(v);
+                        }
+                    }
+                }
+                for (std::size_t si = 0; si < snapshots.size(); ++si)
+                    if (snapshots[si].bodySkin)
+                        std::fill(snapshots[si].neckVertices.begin(), snapshots[si].neckVertices.end(), false);
+                for (unsigned nid = 0; nid < weldedPos.size(); ++nid)
+                    if (visited[nid])
+                        for (const auto& [si, vi] : weldedMembers[nid])
+                            if (vi < snapshots[si].neckVertices.size())
+                                snapshots[si].neckVertices[vi] = true;
+            };
+
+            const auto tryBuild = [&](const osg::Vec3f& normal, float distance, bool allowGapClosing,
+                                      bool requireZeroTears) -> std::unique_ptr<DecapitationGeometry> {
+                updatePlaneMasks(normal, distance);
+                auto candidate = std::make_unique<DecapitationGeometry>();
+                candidate->lower->setName("Brutal Decapitation Lower");
+                candidate->upper->setName("Brutal Decapitation Upper");
+                if (candidate->build(snapshots, *neck, head, mDecapitationCapState, distance, normal,
+                        mDecapitationHeadCapState, scale, neckBone, headBone, allowGapClosing, requireZeroTears))
+                    return candidate;
+                mDecapitationFailure = candidate->failure ? candidate->failure : 12;
+                return nullptr;
+            };
+
+            // Candidate axes: primary Neck->Head, plus Spine1->Head for hunched creatures whose upper
+            // back rises above the horizontal Neck plane (e.g. scamp, corprus_lame, draugr, riekling).
+            std::vector<osg::Vec3f> candidateAxes{ cutAxis };
+            const std::string spineBoneName = MWPhysics::resolveHumanoidBoneName(*this, "Bip01 Spine1");
+            if (!spineBoneName.empty())
             {
+                if (const auto spineMat = getBoneWorldMatrix(spineBoneName))
+                {
+                    osg::Vec3f spineHeadAxis = head.getTrans() - spineMat->getTrans();
+                    if (spineHeadAxis.normalize() > 1e-3f && (spineHeadAxis * cutAxis) > 0.25f
+                        && (spineHeadAxis * cutAxis) < 0.995f)
+                        candidateAxes.push_back(spineHeadAxis);
+                }
+            }
+
+            std::unique_ptr<DecapitationGeometry> prepared;
+            constexpr float fracs[] = { .5f, .6f, .4f, .7f, .3f, .8f, .2f, .9f, .1f, .05f, .95f, 1.0f, 0.f, -.15f };
+            // Pass 1: strictly closed & zero seam tears (no gap closing) across primary/tilted axes & anatomical planes.
+            // Pass 2: allow gap closing, still requiring zero open edges & zero seam tears across all axes & planes.
+            // Pass 3: last-resort fallback picking the candidate with the fewest defects.
+            for (const auto& [allowGap, zeroTears] : std::array<std::pair<bool, bool>, 2>{
+                     { { false, true }, { true, true } } })
+            {
+                const float passGap = allowGap ? maxGap : 0.f;
+                for (const auto& ax : candidateAxes)
+                {
+                    for (float frac : fracs)
+                    {
+                        const float d = neckLength * frac;
+                        if (!hasClosedCutContour(neckTriangles, neck->getTrans() + ax * d, ax, maxExtent, passGap))
+                            continue;
+                        if (auto candidate = tryBuild(ax, d, allowGap, zeroTears))
+                        {
+                            prepared = std::move(candidate);
+                            break;
+                        }
+                    }
+                    if (prepared)
+                        break;
+                }
+                if (prepared)
+                    break;
                 AnatomicalCutPlane posed;
                 if (selectAnatomicalCutPlane(neck->getTrans(), head.getTrans(),
                         osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), head),
                         osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *neck),
                         osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), head), {}, neckPoints, {}, posed,
                         [&](const osg::Vec3f& normal, float distance) {
-                            return hasClosedCutContour(
-                                neckTriangles, neck->getTrans() + normal * distance, normal, maxExtent, maxGap);
+                            if (!hasClosedCutContour(
+                                    neckTriangles, neck->getTrans() + normal * distance, normal, maxExtent, passGap))
+                                return false;
+                            auto candidate = tryBuild(normal, distance, allowGap, zeroTears);
+                            if (!candidate)
+                                return false;
+                            prepared = std::move(candidate);
+                            return true;
                         }))
+                    break;
+            }
+            if (!prepared)
+            {
+                std::size_t bestScore = std::numeric_limits<std::size_t>::max();
+                for (const auto& ax : candidateAxes)
                 {
-                    cutAxis = posed.normal;
-                    cutDistance = posed.distance;
-                    planeAccepted = true;
+                    for (float frac : fracs)
+                    {
+                        const float d = neckLength * frac;
+                        if (!hasClosedCutContour(neckTriangles, neck->getTrans() + ax * d, ax, maxExtent, maxGap))
+                            continue;
+                        if (auto candidate = tryBuild(ax, d, true, false))
+                        {
+                            const std::size_t score
+                                = candidate->openCutEdges + candidate->seamTearEdges + candidate->uncappedOpaqueMeshes * 10;
+                            if (score < bestScore)
+                            {
+                                bestScore = score;
+                                prepared = std::move(candidate);
+                                if (score == 0)
+                                    break;
+                            }
+                        }
+                    }
+                    if (bestScore == 0)
+                        break;
                 }
             }
-            if (!planeAccepted)
+            if (!prepared)
             {
-                mDecapitationFailure = 13;
-                return false;
-            }
-
-            auto prepared = std::make_unique<DecapitationGeometry>();
-            prepared->lower->setName("Brutal Decapitation Lower");
-            prepared->upper->setName("Brutal Decapitation Upper");
-            if (!prepared->build(snapshots, *neck, head, mDecapitationCapState, cutDistance, cutAxis,
-                    mDecapitationHeadCapState, scale, neckBone, headBone))
-            {
-                mDecapitationFailure = prepared->failure ? prepared->failure : 12;
+                if (!mDecapitationFailure)
+                    mDecapitationFailure = 13;
                 return false;
             }
             mResourceSystem->getSceneManager()->recreateShaders(prepared->lower);

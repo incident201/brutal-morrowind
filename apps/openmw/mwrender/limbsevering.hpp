@@ -37,6 +37,7 @@ namespace MWRender
         std::vector<osg::ref_ptr<Surface>> surfaces;
         std::size_t sourceTriangles = 0, resultTriangles = 0, capTriangles = 0, capLoops = 0;
         std::size_t articulatedSurfaces = 0, decalTriangles = 0, seamFallbacks = 0;
+        std::size_t openCutEdges = 0, seamTearEdges = 0, uncappedOpaqueMeshes = 0;
         float reconstructionError = 0;
         double preparationMilliseconds = 0;
         int failure = 0;

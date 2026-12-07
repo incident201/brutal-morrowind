@@ -345,6 +345,7 @@ namespace MWRender
         center = spine.getTrans() + axis * offset;
         normal = axis;
         std::vector<std::pair<std::vector<osg::Vec3f>, std::vector<std::vector<int>>>> loopSets;
+        std::vector<CutSegment> allOpaqueCutSegments;
         std::vector<CutSegment> openOpaqueSegments;
         std::vector<std::vector<CutSegment>> perMeshOpenSegments;
         std::vector<CutSegment> alphaSegments;
@@ -411,6 +412,9 @@ namespace MWRender
             osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> triangles;
             geometry->accept(triangles);
             std::array<std::vector<BoundVertex>, 2> halves;
+            std::vector<int> triAction;
+            if (!alphaDecor)
+                triAction.reserve(triangles.triangles.size());
             for (const auto& tri : triangles.triangles)
             {
                 if (++sourceTriangles > 131072 || tri[0] >= positions->size()
@@ -419,6 +423,8 @@ namespace MWRender
                 const int protectedSide = source->triangleSide(tri);
                 if (protectedSide == -2)
                 { failure = 13; return false; }
+                if (!alphaDecor)
+                    triAction.push_back(protectedSide >= 0 ? protectedSide : -1);
                 std::vector<BoundVertex> input;
                 osg::Vec3f face = ((*positions)[tri[1]] - (*positions)[tri[0]]) ^ ((*positions)[tri[2]] - (*positions)[tri[0]]);
                 face.normalize();
@@ -456,6 +462,8 @@ namespace MWRender
                 for (unsigned side = 0; side < 2; ++side)
                     append(halves[side], clip(input, center, normal, side));
             }
+            if (!alphaDecor && !triAction.empty())
+                seamTearEdges += countSeamTearEdges(*positions, triangles.triangles, triAction, center, normal);
             if (!meshSegments.empty())
             {
                 if (alphaDecor)
@@ -465,6 +473,7 @@ namespace MWRender
                 }
                 else
                 {
+                    allOpaqueCutSegments.insert(allOpaqueCutSegments.end(), meshSegments.begin(), meshSegments.end());
                     std::vector<osg::Vec3f> meshPoints;
                     std::vector<std::vector<int>> meshLoops;
                     if (buildCutContours(meshSegments, meshPoints, meshLoops) == 0)
@@ -595,6 +604,7 @@ namespace MWRender
             absAreas[li] = std::abs(aSum);
         }
         std::vector<osg::Vec3f> exteriorPoints;
+        std::vector<std::vector<osg::Vec3f>> capRingsForAudit;
         for (std::size_t li = 0; li < loops.size(); ++li)
         {
             bool nested = false;
@@ -613,6 +623,10 @@ namespace MWRender
             if (std::abs(area) < .01f || extent > maxExtent)
             { failure = 8; return false; }
             if (area < 0) std::reverse(loop.begin(), loop.end());
+            std::vector<osg::Vec3f> ring3d;
+            ring3d.reserve(loop.size());
+            for (int index : loop) ring3d.push_back(points[index]);
+            capRingsForAudit.push_back(std::move(ring3d));
             osg::ref_ptr<osg::Geometry> polygon = new osg::Geometry;
             osg::ref_ptr<osg::Vec3Array> ring = new osg::Vec3Array;
             for (int index : loop) { ring->push_back(points[index]); exteriorPoints.push_back(points[index]); }
@@ -653,9 +667,10 @@ namespace MWRender
         for (const auto& point : exteriorPoints) surfaceCenter += point - center;
         surfaceCenter = center + surfaceCenter / float(exteriorPoints.size());
         for (const auto& point : exteriorPoints) surfaceRadius = std::max(surfaceRadius, (point - surfaceCenter).length());
-        // In strict contour pass, reject degenerate tiny slivers (e.g. when protected thigh triangles
-        // leave only 2 unprotected triangles crossing a pelvis-coincident Spine1 plane).
-        if (!allowGapClosing && (capTriangles < 6 || surfaceRadius < 2.5f * safeScale))
+        openCutEdges = countUncoveredCutSegments(allOpaqueCutSegments, capRingsForAudit, center, u, v, 0.75f * safeScale);
+        // In strict contour pass, reject degenerate tiny slivers, seam tears, or uncovered opaque rims.
+        if (!allowGapClosing
+            && (capTriangles < 6 || surfaceRadius < 2.5f * safeScale || openCutEdges > 0 || seamTearEdges > 0))
         {
             failure = 4;
             return false;

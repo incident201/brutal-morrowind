@@ -691,6 +691,7 @@ namespace MWRender
             if (u.length2() < .01f) u = cut.normal ^ osg::Vec3f(0, 1, 0);
             u.normalize();
             const osg::Vec3f v = cut.normal ^ u;
+            std::vector<std::vector<CutSegment>> fallbackOpenMeshes;
             if (!openOpaqueSegments[ci].empty())
             {
                 std::vector<osg::Vec3f> mergedPoints;
@@ -709,6 +710,8 @@ namespace MWRender
                         if (closeOpenCutChains(meshSegs, maxGap)
                             && buildCutContours(meshSegs, mergedPoints, mergedLoops) == 0)
                             closedLoopSets[ci].emplace_back(std::move(mergedPoints), std::move(mergedLoops));
+                        else
+                            fallbackOpenMeshes.push_back(std::move(meshSegs));
                     }
                 }
             }
@@ -776,6 +779,44 @@ namespace MWRender
                 if (hull.size() >= 3) rings.push_back(std::move(hull));
                 ++seamFallbacks;
             }
+            // If an open opaque sleeve/pauldron/wrap sub-mesh failed contour closing alongside an
+            // already-closed inner limb ring, cap it via its projected hull (or combined outer hull
+            // when only 1-2 scrap segments remain) so no open rim remains.
+            if (!rings.empty() && !fallbackOpenMeshes.empty())
+            {
+                bool needCombinedHull = false;
+                for (const auto& meshSegs : fallbackOpenMeshes)
+                {
+                    if (countUncoveredCutSegments(meshSegs, rings, cut.center, u, v, 0.75f * safeScale) == 0)
+                        continue;
+                    std::vector<osg::Vec3f> pts;
+                    pts.reserve(meshSegs.size() * 2);
+                    for (const auto& [a, b] : meshSegs) { pts.push_back(a); pts.push_back(b); }
+                    auto hull = projectedHull(pts, cut.center, u, v);
+                    if (hull.size() >= 3)
+                    {
+                        rings.push_back(std::move(hull));
+                        ++seamFallbacks;
+                    }
+                    else
+                        needCombinedHull = true;
+                }
+                if (needCombinedHull && !allSegments[ci].empty())
+                {
+                    std::vector<osg::Vec3f> pts;
+                    pts.reserve(allSegments[ci].size() * 2);
+                    for (const auto& [a, b] : allSegments[ci]) { pts.push_back(a); pts.push_back(b); }
+                    auto hull = projectedHull(pts, cut.center, u, v);
+                    if (hull.size() >= 3)
+                    {
+                        rings.clear();
+                        rings.push_back(std::move(hull));
+                        ++seamFallbacks;
+                    }
+                    else
+                        ++uncappedOpaqueMeshes;
+                }
+            }
             for (unsigned side = 0; side < 2; ++side)
             {
                 auto sideRings = rings;
@@ -798,6 +839,9 @@ namespace MWRender
                     sideRings.push_back(std::move(hull));
                     ++seamFallbacks;
                 }
+                if (side == 0 && !allSegments[ci].empty())
+                    openCutEdges += countUncoveredCutSegments(
+                        allSegments[ci], sideRings, cut.center, u, v, 0.75f * safeScale);
                 std::vector<osg::Vec3f> exterior;
                 const auto toLocal = osg::Matrixf::inverse(side ? cut.childWorld : cut.parentWorld);
                 for (auto ring : sideRings)

@@ -26,6 +26,146 @@
 
 namespace MWRender
 {
+    // Shared topological integrity checks for procedural dismemberment cuts.
+    // 1) countSeamTearEdges: counts original opaque mesh edges shared between a clipped
+    //    triangle (action == -1) and an unclipped/protected triangle (action == 0/1) whose
+    //    vertices extend onto the opposite side of the cut plane, tearing a hole in the shell.
+    inline std::size_t countSeamTearEdges(const osg::Vec3Array& positions,
+        const std::vector<std::array<unsigned, 3>>& triangles, const std::vector<int>& triAction,
+        const osg::Vec3f& center, const osg::Vec3f& normal)
+    {
+        using QPt = std::tuple<long long, long long, long long>;
+        const auto quant = [](const osg::Vec3f& p) -> QPt {
+            return { std::llround(p.x() * 20.0), std::llround(p.y() * 20.0), std::llround(p.z() * 20.0) };
+        };
+        struct EdgeInfo
+        {
+            unsigned mask = 0; // bit 0: clipped (-1), bit 1: side 0, bit 2: side 1
+            osg::Vec3f a, b;
+        };
+        std::map<std::pair<QPt, QPt>, EdgeInfo> edges;
+        const std::size_t count = std::min(triangles.size(), triAction.size());
+        for (std::size_t ti = 0; ti < count; ++ti)
+        {
+            const int act = triAction[ti];
+            if (act < -1 || act > 1)
+                continue;
+            const unsigned bit = act < 0 ? 1u : (act == 0 ? 2u : 4u);
+            const auto& tri = triangles[ti];
+            if (tri[0] >= positions.size() || tri[1] >= positions.size() || tri[2] >= positions.size())
+                continue;
+            for (int e = 0; e < 3; ++e)
+            {
+                const osg::Vec3f& pa = positions[tri[e]];
+                const osg::Vec3f& pb = positions[tri[(e + 1) % 3]];
+                const QPt qa = quant(pa), qb = quant(pb);
+                if (qa == qb)
+                    continue;
+                const auto key = qa < qb ? std::make_pair(qa, qb) : std::make_pair(qb, qa);
+                auto& info = edges[key];
+                if (info.mask == 0)
+                {
+                    info.a = pa;
+                    info.b = pb;
+                }
+                info.mask |= bit;
+            }
+        }
+        std::size_t tears = 0;
+        for (const auto& [key, info] : edges)
+        {
+            if (!(info.mask & 1u))
+                continue;
+            const float da = (info.a - center) * normal;
+            const float db = (info.b - center) * normal;
+            if ((info.mask & 2u) && (da > 0.25f || db > 0.25f))
+                ++tears;
+            else if ((info.mask & 4u) && (da < -0.25f || db < -0.25f))
+                ++tears;
+        }
+        return tears;
+    }
+
+    // 2) countUncoveredCutSegments: counts opaque cut-plane segments whose midpoint is
+    //    neither on the boundary nor inside any generated exterior cap polygon.
+    inline std::size_t countUncoveredCutSegments(const std::vector<CutSegment>& segments,
+        const std::vector<std::vector<osg::Vec3f>>& capRings, const osg::Vec3f& center,
+        const osg::Vec3f& u, const osg::Vec3f& v, float tol)
+    {
+        if (segments.empty())
+            return 0;
+        if (capRings.empty())
+            return segments.size();
+        const float tolSq = tol * tol;
+        std::vector<std::vector<osg::Vec2f>> loops2d;
+        loops2d.reserve(capRings.size());
+        for (const auto& ring : capRings)
+        {
+            if (ring.size() < 3)
+                continue;
+            std::vector<osg::Vec2f> poly;
+            poly.reserve(ring.size());
+            for (const auto& p : ring)
+            {
+                const osg::Vec3f d = p - center;
+                poly.emplace_back(d * u, d * v);
+            }
+            loops2d.push_back(std::move(poly));
+        }
+        if (loops2d.empty())
+            return segments.size();
+        const auto pointInPoly = [](const std::vector<osg::Vec2f>& poly, const osg::Vec2f& pt) {
+            bool inside = false;
+            for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+            {
+                const auto& a = poly[i];
+                const auto& b = poly[j];
+                if ((a.y() > pt.y()) != (b.y() > pt.y())
+                    && pt.x() < (b.x() - a.x()) * (pt.y() - a.y()) / (b.y() - a.y()) + a.x())
+                    inside = !inside;
+            }
+            return inside;
+        };
+        const auto distSqToSeg = [](const osg::Vec2f& pt, const osg::Vec2f& a, const osg::Vec2f& b) {
+            const osg::Vec2f ab = b - a;
+            const float len2 = ab.length2();
+            if (len2 < 1e-10f)
+                return (pt - a).length2();
+            const float t = std::clamp(((pt - a) * ab) / len2, 0.f, 1.f);
+            return (pt - (a + ab * t)).length2();
+        };
+        std::size_t uncovered = 0;
+        for (const auto& [a, b] : segments)
+        {
+            if ((b - a).length2() < 1e-4f)
+                continue;
+            const osg::Vec3f mid = (a + b) * 0.5f - center;
+            const osg::Vec2f pm(mid * u, mid * v);
+            bool covered = false;
+            for (const auto& poly : loops2d)
+            {
+                if (pointInPoly(poly, pm))
+                {
+                    covered = true;
+                    break;
+                }
+                for (std::size_t i = 0; i < poly.size(); ++i)
+                {
+                    if (distSqToSeg(pm, poly[i], poly[(i + 1) % poly.size()]) <= tolSq)
+                    {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (covered)
+                    break;
+            }
+            if (!covered)
+                ++uncovered;
+        }
+        return uncovered;
+    }
+
     struct DecapitationGeometry
     {
         using BoneWorld = std::function<std::optional<osg::Matrixf>(std::string_view)>;
@@ -90,6 +230,7 @@ namespace MWRender
         std::vector<std::pair<osg::ref_ptr<osg::Node>, osg::Node::NodeMask>> originals;
         osg::Matrixf headInNeck;
         std::size_t sourceTriangles = 0, resultTriangles = 0, capTriangles = 0, capLoops = 0;
+        std::size_t openCutEdges = 0, seamTearEdges = 0, uncappedOpaqueMeshes = 0;
         float reconstructionError = 0.f;
         double preparationMilliseconds = 0.;
         bool committed = false;
@@ -607,7 +748,8 @@ namespace MWRender
         bool build(const std::vector<Snapshot>& snapshots, const osg::Matrixf& neck,
             const osg::Matrixf& head, osg::StateSet* capState, float selectedCutDistance,
             osg::Vec3f normal, osg::StateSet* headCapState = nullptr, float scale = 1.f,
-            std::string neckBoneName = "Bip01 Neck", std::string headBoneName = "Bip01 Head")
+            std::string neckBoneName = "Bip01 Neck", std::string headBoneName = "Bip01 Head",
+            bool allowGapClosing = true, bool requireZeroTears = false)
         {
             neckBone = std::move(neckBoneName);
             headBone = std::move(headBoneName);
@@ -650,6 +792,7 @@ namespace MWRender
             const osg::Vec3f center=neck.getTrans()+normal*selectedCutDistance;
             diagnosticCenter=center;diagnosticNormal=normal;
             std::vector<std::pair<osg::Vec3f,osg::Vec3f>> segments;
+            std::vector<CutSegment> allOpaqueCutSegments;
             std::vector<std::pair<std::vector<osg::Vec3f>, std::vector<std::vector<int>>>> extraLoopSets;
             std::vector<CutSegment> openBodySegments;
             std::vector<std::vector<CutSegment>> perMeshOpenBodySegments;
@@ -688,7 +831,10 @@ namespace MWRender
                 std::vector<Vertex> halves[2];
                 std::vector<BoundVertex> articulatedLower;
                 std::vector<CutSegment> bodySegments;
+                std::vector<int> triAction;
                 const bool alphaDecor = snapshot.alphaDecor || isAlphaDecor(geom->getStateSet(), snapshot.statePath);
+                if (snapshot.bodySkin && !alphaDecor)
+                    triAction.reserve(triangles.triangles.size());
                 for (const auto& tri : triangles.triangles)
                 {
                     if (tri[0]>=p->size()||tri[1]>=p->size()||tri[2]>=p->size()) return false;
@@ -720,6 +866,8 @@ namespace MWRender
                             if (tri[j] < snapshot.neckVertices.size() && snapshot.neckVertices[tri[j]])
                                 canClip = true;
                         }
+                        if (!alphaDecor)
+                            triAction.push_back(canClip ? -1 : 0);
                         if (!canClip)
                         {
                             if (((bound[1].vertex.p - bound[0].vertex.p)
@@ -761,7 +909,12 @@ namespace MWRender
                         continue;
                     }
                     if (snapshot.hair) { halves[1].insert(halves[1].end(),input.begin(),input.end()); continue; }
-                    if (!alphaDecor)
+                    if (!alphaDecor && !snapshot.helmet)
+                    {
+                        appendCutSegment({input[0].p,input[1].p,input[2].p},center,normal,segments);
+                        appendCutSegment({input[0].p,input[1].p,input[2].p},center,normal,allOpaqueCutSegments);
+                    }
+                    else if (!alphaDecor)
                         appendCutSegment({input[0].p,input[1].p,input[2].p},center,normal,segments);
                     for (int side=0;side<2;++side)
                     {
@@ -781,12 +934,15 @@ namespace MWRender
                 }
                 if (snapshot.bodySkin)
                 {
+                    if (!alphaDecor && !triAction.empty())
+                        seamTearEdges += countSeamTearEdges(*p, triangles.triangles, triAction, center, normal);
                     if (!bodySegments.empty())
                     {
                         if (alphaDecor)
                             alphaBodySegments.insert(alphaBodySegments.end(), bodySegments.begin(), bodySegments.end());
                         else
                         {
+                            allOpaqueCutSegments.insert(allOpaqueCutSegments.end(), bodySegments.begin(), bodySegments.end());
                             std::vector<osg::Vec3f> bodyPoints;
                             std::vector<std::vector<int>> bodyLoops;
                             if (buildCutContours(bodySegments, bodyPoints, bodyLoops) == 0)
@@ -870,13 +1026,14 @@ namespace MWRender
                 }
             }
             // Weld open body submeshes together (e.g. multi-material creature skins)
-            // before falling back to per-mesh gap closing.
+            // before falling back to per-mesh gap closing. Never accept an uncapped opaque body mesh.
+            bool uncappedOpaqueBody = false;
             if (!openBodySegments.empty())
             {
                 std::vector<osg::Vec3f> bodyPoints;
                 std::vector<std::vector<int>> bodyLoops;
                 bool closed = buildCutContours(openBodySegments, bodyPoints, bodyLoops) == 0;
-                if (!closed && closeOpenCutChains(openBodySegments, maxGap))
+                if (!closed && allowGapClosing && closeOpenCutChains(openBodySegments, maxGap))
                     closed = buildCutContours(openBodySegments, bodyPoints, bodyLoops) == 0;
                 if (closed)
                     extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
@@ -886,18 +1043,28 @@ namespace MWRender
                     {
                         bodyPoints.clear();
                         bodyLoops.clear();
-                        if (closeOpenCutChains(meshSegs, maxGap)
+                        if (allowGapClosing && closeOpenCutChains(meshSegs, maxGap)
                             && buildCutContours(meshSegs, bodyPoints, bodyLoops) == 0)
                             extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
+                        else
+                        {
+                            uncappedOpaqueBody = true;
+                            ++uncappedOpaqueMeshes;
+                        }
                     }
                 }
+            }
+            if (uncappedOpaqueBody)
+            {
+                failure = 4;
+                return false;
             }
             if (segments.empty() && extraLoopSets.empty() && !alphaBodySegments.empty())
             {
                 std::vector<osg::Vec3f> bodyPoints;
                 std::vector<std::vector<int>> bodyLoops;
                 bool closed = buildCutContours(alphaBodySegments, bodyPoints, bodyLoops) == 0;
-                if (!closed && closeOpenCutChains(alphaBodySegments, maxGap))
+                if (!closed && allowGapClosing && closeOpenCutChains(alphaBodySegments, maxGap))
                     closed = buildCutContours(alphaBodySegments, bodyPoints, bodyLoops) == 0;
                 if (closed)
                     extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
@@ -908,7 +1075,7 @@ namespace MWRender
             if (!segments.empty() || extraLoopSets.empty())
             {
                 int contourFailure = buildCutContours(segments, points, loops);
-                if (contourFailure && !segments.empty() && closeOpenCutChains(segments, maxGap))
+                if (contourFailure && allowGapClosing && !segments.empty() && closeOpenCutChains(segments, maxGap))
                 {
                     points.clear();
                     loops.clear();
@@ -916,7 +1083,7 @@ namespace MWRender
                 }
                 if (contourFailure)
                 {
-                    if (extraLoopSets.empty())
+                    if (extraLoopSets.empty() || !allowGapClosing)
                     { failure = contourFailure; return false; }
                     points.clear();
                     loops.clear();
@@ -958,6 +1125,7 @@ namespace MWRender
                 if (!loops[li].empty())
                     centroids[li] = cSum / float(loops[li].size());
             }
+            std::vector<std::vector<osg::Vec3f>> capRingsForAudit;
             for(std::size_t li=0;li<loops.size();++li)
             {
                 // Nested armor/skin contours share one outer blood surface, avoiding coincident cap layers.
@@ -971,6 +1139,10 @@ namespace MWRender
                 for(std::size_t i=0;i<loop.size();++i){auto a=xy(loop[i]),b=xy(loop[(i+1)%loop.size()]);area+=a.x()*b.y()-b.x()*a.y();extent=std::max(extent,a.length());}
                 if(std::abs(area)<.01f||extent>maxExtent){failure=8;return false;}
                 if(area<0)std::reverse(loop.begin(),loop.end());
+                std::vector<osg::Vec3f> ring3d;
+                ring3d.reserve(loop.size());
+                for (int i : loop) ring3d.push_back(points[i]);
+                capRingsForAudit.push_back(std::move(ring3d));
                 osg::ref_ptr<osg::Geometry> polygon=new osg::Geometry;
                 osg::ref_ptr<osg::Vec3Array> vertices=new osg::Vec3Array;
                 for(int i:loop)vertices->push_back(points[i]);
@@ -995,6 +1167,13 @@ namespace MWRender
                     (side?upper:lower)->addChild(makeGeometry(cap,side&&headCapState?headCapState:capState,side?headInv:neckInv));capTriangles+=cap.size()/3;
                 }
                 ++capLoops;
+            }
+            openCutEdges = countUncoveredCutSegments(allOpaqueCutSegments, capRingsForAudit, center, u, v, 0.75f * safeScale);
+            if ((!allowGapClosing || requireZeroTears)
+                && (openCutEdges > 0 || seamTearEdges > 0 || uncappedOpaqueMeshes > 0))
+            {
+                failure = 4;
+                return false;
             }
             // Some helmets contain an opaque painted cavity floor below the neck.
             // Partition that original surface by the real cut footprint: recolor only

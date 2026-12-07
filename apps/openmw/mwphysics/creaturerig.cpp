@@ -167,7 +167,7 @@ namespace MWPhysics
                 { "r\\ashghoul.nif", {} },
                 { "r\\ascendedsleeper.nif", { true, true, true, false } }, // floating robe, dummy leg bones
                 { "r\\ashvampire.nif", {} },
-                { "r\\lame_corprus.nif", {} },
+                { "r\\lame_corprus.nif", { false, true, true, true } }, // dummy Bip01 Head bone (0 head-weighted vertices)
                 { "r\\corprus_stalker.nif", {} },
                 // Fleshy undead & others
                 { "r\\bonewalker.nif", {} },
