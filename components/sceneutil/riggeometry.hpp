@@ -72,6 +72,7 @@ namespace SceneUtil
         void clearBonePoseOverrides();
         std::vector<std::string> getInfluencingBoneNames() const;
         std::vector<unsigned short> getVerticesInfluencedBy(std::string_view bone) const;
+        void accumulateBoneWeights(std::string_view bone, std::vector<float>& weights) const;
 
         // Distal extent in the named bone's bind coordinates, for matching a garment cuff.
         std::optional<float> getBoneLocalMaxX(std::string_view bone) const;

@@ -45,7 +45,7 @@ return {
     end,
     BrutalDecapitationDeath = function(data)
         if not settings.get('dismemberment') then return end
-        if data.actor and data.actor:isValid() and types.NPC.objectIsInstance(data.actor)
+        if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
             and not types.Player.objectIsInstance(data.actor) then
             local entry = pending[data.actor] or newEntry(data.actor,data)
             entry.decapitate = true
@@ -57,7 +57,7 @@ return {
     end,
     BrutalBisectionDeath = function(data)
         if not settings.get('dismemberment') then return end
-        if data.actor and data.actor:isValid() and types.NPC.objectIsInstance(data.actor)
+        if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
             and not types.Player.objectIsInstance(data.actor) then
             local entry = pending[data.actor] or newEntry(data.actor,data)
             entry.bisect = true
@@ -70,7 +70,7 @@ return {
     end,
     BrutalLimbSeveringDeath = function(data)
         if not settings.get('dismemberment') then return end
-        if data.actor and data.actor:isValid() and types.NPC.objectIsInstance(data.actor)
+        if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
             and not types.Player.objectIsInstance(data.actor) and type(data.mask)=='number'
             and data.mask>=1 and data.mask<=15 and data.mask==math.floor(data.mask) then
             local entry = pending[data.actor] or newEntry(data.actor,data)

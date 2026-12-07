@@ -2,7 +2,12 @@
 #define GAME_RENDER_ACTORANIMATION_H
 
 #include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
+#include <osg/StateSet>
 #include <osg/ref_ptr>
 
 #include <components/vfs/pathutil.hpp>
@@ -10,10 +15,12 @@
 #include "../mwworld/containerstore.hpp"
 
 #include "animation.hpp"
+#include "npcblood.hpp"
 
 namespace osg
 {
     class Node;
+    class NodeVisitor;
 }
 
 namespace MWWorld
@@ -29,6 +36,9 @@ namespace SceneUtil
 
 namespace MWRender
 {
+    struct DecapitationGeometry;
+    struct BisectionGeometry;
+    struct LimbSeveringGeometry;
 
     class ActorAnimation : public Animation, public MWWorld::ContainerStoreListener
     {
@@ -43,9 +53,56 @@ namespace MWRender
         bool useShieldAnimations() const override;
         bool updateCarriedLeftVisible(const int weaptype) const override;
 
+        osg::Vec3f runAnimation(float duration) override;
         void removeFromScene() override;
 
+        virtual bool canSeverLegs() const;
+        virtual bool setHeadSevered(bool severed);
+        virtual bool setTorsoSevered(bool severed);
+        virtual bool setLimbsSevered(unsigned mask);
+        unsigned getSeveredLimbsMask() const;
+        bool isHeadSevered() const { return bool(mDecapitation); }
+        bool isTorsoSevered() const { return bool(mBisection); }
+        std::map<std::string, double> getDecapitationStats() const;
+        std::map<std::string, osg::Vec3f> getDecapitationSurfacesForAudit() const;
+        std::map<std::string, double> getBisectionStats() const;
+        std::map<std::string, osg::Vec3f> getBisectionSurfacesForAudit() const;
+        std::map<std::string, double> getLimbSeveringStats() const;
+        std::map<std::string, osg::Vec3f> getLimbSeveringSurfacesForAudit() const;
+        std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
+        void startCutBloodFlow();
+        void startBisectionBloodFlow();
+        void startLimbSeveringBloodFlow();
+        std::optional<CutPoolPoint> getCutPoolPoint(BloodPoolOutlet outlet) const;
+
     protected:
+        struct CutBloodFlow;
+        std::shared_ptr<CutBloodFlow> mCutBloodFlow;
+        void updateCutBloodFlow(float dt);
+        void emitCutBloodFlow(osg::NodeVisitor& visitor);
+        void clearCutBloodFlow();
+        void updateDismembermentState(float dt);
+
+        std::unique_ptr<DecapitationGeometry> mDecapitation;
+        std::unique_ptr<BisectionGeometry> mBisection;
+        std::unique_ptr<LimbSeveringGeometry> mLimbSevering;
+        int mDecapitationFailure = 0;
+        int mBisectionFailure = 0;
+        int mLimbSeveringFailure = 0;
+        osg::ref_ptr<osg::StateSet> mDecapitationCapState;
+        osg::ref_ptr<osg::StateSet> mDecapitationHeadCapState;
+        std::size_t mDecapitationPrewarmQueued = 0;
+        std::size_t mDecapitationWarmDrawn = 0, mDecapitationWarmTimedOut = 0, mDecapitationWarmDrawables = 0;
+
+        bool prewarmDecapitationMaterial();
+        virtual bool canPrewarmDecapitationMaterial() const;
+        virtual bool hasPendingDecapitationWarm() const { return false; }
+        virtual unsigned getLimbReplacedPartMask() const { return 0; }
+        virtual std::vector<const osg::Node*> getDismembermentExcludedRoots() const;
+        virtual bool rebuildSeveredHead(bool prewarmOnly = false);
+        virtual bool rebuildSeveredTorso();
+        virtual bool rebuildSeveredLimbs(unsigned mask);
+
         osg::Group* getBoneByName(std::string_view boneName) const;
         void updateHolsteredWeapon(bool showHolsteredWeapons);
         void updateHolsteredShield(bool showCarriedLeft);

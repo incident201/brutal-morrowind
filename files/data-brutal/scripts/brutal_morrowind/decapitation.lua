@@ -21,11 +21,11 @@ local function cutChance(attack, headBonus)
     if headBonus then chance = chance * HEAD_CHANCE_MULT end
     return math.min(1.0, chance)
 end
-local function eligible(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer, hit, kind, headBonus)
+local function eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer, hit, kind, headBonus)
     if not settings.get('dismemberment') or not types.Actor.getBrutalOption('dismemberment') then return false, 0 end
     local powered = isPoweredFinisher(attack)
     if attack.brutalPowered == true and not powered then return false, 0 end
-    if not aliveBefore or not deadAfter or not victimIsNpc or victimIsPlayer
+    if not aliveBefore or not deadAfter or not victimCanDismember or victimIsPlayer
         or not attack.successful or attack.brutalBlocked
         or attack.brutalShieldRush == true
         or attack.brutalGroundFinisher == true
@@ -44,19 +44,19 @@ local function eligible(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPla
     if chance <= 0 then return false, 0 end
     return true, chance
 end
-function M.consider(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer)
-    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer,
+function M.consider(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
+    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,
         attack.brutalHeadHit == true and attack.brutalSlideAttack ~= true, 'slash', true)
     if not ok then return false, false end
     local value = roll()
     return true, value < chance, value
 end
-function M.considerBisection(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer)
+function M.considerBisection(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
     local slide = attack.brutalSlideAttack == true
     -- Slide finishers share the broad native leg boundary: lower contacts cut
     -- at the knees; every confirmed upper contact splits at the waist.
     local upperSlide = slide and attack.brutalLegHit == false
-    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer,
+    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,
         upperSlide or (not slide and attack.brutalWaistHit == true
             and attack.brutalHeadHit ~= true and attack.brutalLegHit ~= true))
     if not ok then return false, false end
@@ -64,8 +64,8 @@ function M.considerBisection(attack, aliveBefore, deadAfter, victimIsNpc, victim
     local value = roll()
     return true, value < chance, value
 end
-function M.considerLegs(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer)
-    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer,
+function M.considerLegs(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
+    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,
         attack.brutalLegHit == true and attack.brutalLegsAllowed == true)
     if not ok then return false, 0 end
     -- One draw for this confirmed fatal swing. Retrying geometry or restoring
@@ -75,9 +75,9 @@ function M.considerLegs(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPla
     local u = value / chance
     return true, u < 1/3 and 1 or u < 2/3 and 2 or 3, value
 end
-function M.considerArm(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer)
+function M.considerArm(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
     local mask = attack.brutalClosestArm
-    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimIsNpc, victimIsPlayer,
+    local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,
         mask == 4 or mask == 8, 'chop')
     if not ok then return false, 0 end
     if chance >= 1.0 then return true, mask end

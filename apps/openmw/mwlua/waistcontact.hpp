@@ -66,11 +66,14 @@ namespace MWLua::WaistContact
         if (!std::isfinite(span) || span < 1.f) return {};
         // A broad lower-torso band, rather than a precise cut-plane hit. The
         // rendered cut still uses its independently validated Spine1 plane.
-        const float halfWidth = std::clamp(span * .55f, 18.f, 28.f);
+        // Scale proportionally for large/small humanoid creatures while keeping
+        // human NPC bounds (span ~45) unchanged.
+        const float scale = std::clamp(span / 45.f, 0.5f, 3.f);
+        const float halfWidth = std::clamp(span * .55f, 18.f * scale, 28.f * scale);
         const float lower = std::max(-halfWidth, (pelvis - waist) * axis - span * .2f);
-        const float upper = std::min(halfWidth, (neck - waist) * axis - 3.f);
+        const float upper = std::min(halfWidth, (neck - waist) * axis - 3.f * scale);
         if (lower >= upper) return {};
-        return Region{ waist, axis, halfWidth, lower, upper, std::clamp(span * 1.1f, 32.f, 50.f) };
+        return Region{ waist, axis, halfWidth, lower, upper, std::clamp(span * 1.1f, 32.f * scale, 50.f * scale) };
     }
 }
 

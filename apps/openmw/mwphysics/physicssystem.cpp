@@ -1531,7 +1531,7 @@ namespace MWPhysics
     bool PhysicsSystem::detachNpcRagdollHead(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
         const osg::Vec3f& headAngularImpulse)
     {
-        if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isNpc()
+        if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead())
             return false;
         const auto found = mRagdolls.find(ptr.mRef);
@@ -1541,7 +1541,7 @@ namespace MWPhysics
     bool PhysicsSystem::detachNpcRagdollTorso(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
         const osg::Vec3f& upperSeparation, const std::string& savedPose)
     {
-        if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isNpc()
+        if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         const auto found = mRagdolls.find(ptr.mRef);
         if (found == mRagdolls.end() || !found->second->detachTorso(cutVelocity, upperSeparation, savedPose)) return false;
@@ -1561,7 +1561,7 @@ namespace MWPhysics
     bool PhysicsSystem::detachNpcRagdollLimbs(const MWWorld::Ptr& ptr, unsigned mask,
         const osg::Vec3f& cutVelocity, const std::string& savedPose)
     {
-        if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isNpc()
+        if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         const auto found = mRagdolls.find(ptr.mRef);
         if (found == mRagdolls.end() || !found->second->detachLimbs(mask, cutVelocity, savedPose)) return false;

@@ -2731,6 +2731,7 @@ namespace MWPhysics
     PhysicsTaskScheduler::RagdollDetachSnapshot PhysicsTaskScheduler::detachRagdollConstraint(
         btTypedConstraint* constraint, btActionInterface* oldAction, btActionInterface* newAction,
         btRigidBody* detachedBody, const std::vector<btRigidBody*>& bodies,
+        const std::vector<bool>& detachedMask,
         const btVector3& cutVelocity, const btVector3& headAngularImpulse)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
@@ -2739,6 +2740,9 @@ namespace MWPhysics
         if (oldAction && newAction)
             static_cast<RagdollStepAction*>(newAction)->inherit(
                 *static_cast<RagdollStepAction*>(oldAction), constraint, mCollisionWorld);
+        const auto isDetached = [&](std::size_t idx, btRigidBody* body) {
+            return body == detachedBody || (idx < detachedMask.size() && detachedMask[idx]);
+        };
         result.before = detachedBody->getWorldTransform();
         result.linearBefore = detachedBody->getLinearVelocity();
         result.angularBefore = detachedBody->getAngularVelocity();
@@ -2754,9 +2758,10 @@ namespace MWPhysics
         std::vector<PartSnapshot> retained;
         const auto momentum = [&](bool before) {
             RagdollDetachSnapshot::Momentum state;
-            for (btRigidBody* body : bodies)
+            for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                if (body == detachedBody || body->getInvMass() <= 0)
+                btRigidBody* body = bodies[i];
+                if (isDetached(i, body) || body->getInvMass() <= 0)
                     continue;
                 const btScalar mass = 1 / body->getInvMass();
                 state.mass += mass;
@@ -2768,9 +2773,10 @@ namespace MWPhysics
             }
             if (state.mass > 0)
                 state.center /= state.mass;
-            for (btRigidBody* body : bodies)
+            for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                if (body == detachedBody || body->getInvMass() <= 0)
+                btRigidBody* body = bodies[i];
+                if (isDetached(i, body) || body->getInvMass() <= 0)
                     continue;
                 // Spin plus orbital angular momentum about the retained body's COM.
                 state.angular += body->getInvInertiaTensorWorld().inverse() * body->getAngularVelocity()
@@ -2820,6 +2826,21 @@ namespace MWPhysics
                 result.headAngularExpected *= angularLimit / result.headAngularExpected.length();
             detachedBody->applyTorqueImpulse(headAngularImpulse);
             detachedBody->setAngularVelocity(result.headAngularExpected);
+            // Match rigid-body kinematics for any child parts attached to the head
+            // (e.g. scamp ears) so internal head joints experience zero tear on frame 0.
+            const btVector3 headOrigin = detachedBody->getCenterOfMassPosition();
+            const btVector3 headLin = detachedBody->getLinearVelocity();
+            const btVector3 headAng = detachedBody->getAngularVelocity();
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                btRigidBody* body = bodies[i];
+                if (body != detachedBody && isDetached(i, body))
+                {
+                    body->setLinearVelocity(headLin + headAng.cross(body->getCenterOfMassPosition() - headOrigin));
+                    body->setAngularVelocity(headAng);
+                    body->activate(true);
+                }
+            }
         }
         detachedBody->activate(true);
         result.after = detachedBody->getWorldTransform();
@@ -2827,10 +2848,11 @@ namespace MWPhysics
         result.angularAfter = detachedBody->getAngularVelocity();
         result.appliedHeadImpulse = detachedBody->getInvInertiaTensorWorld().inverse()
             * (result.angularAfter - result.angularBefore);
-        for (btRigidBody* body : bodies)
+        for (std::size_t i = 0; i < bodies.size(); ++i)
         {
+            btRigidBody* body = bodies[i];
             result.partLinearAfter.push_back(body->getLinearVelocity());
-            if (result.launched)
+            if (result.launched && (!isDetached(i, body) || body == detachedBody))
                 result.targetLinearVelocityError = btMax(result.targetLinearVelocityError,
                     (body->getLinearVelocity() - cutVelocity
                         - (body == detachedBody ? btVector3(0, 0, Misc::BrutalHeadSeparationSpeed) : btVector3(0, 0, 0))).length());
@@ -2857,12 +2879,14 @@ namespace MWPhysics
 
     PhysicsTaskScheduler::RagdollTorsoDetachSnapshot PhysicsTaskScheduler::detachRagdollTorso(btTypedConstraint* constraint,
         btActionInterface* oldAction, btActionInterface* newAction,
-        const std::vector<btRigidBody*>& bodies, const btVector3& cutVelocity,
+        const std::vector<btRigidBody*>& bodies, std::size_t lowerAnchor, std::size_t upperAnchor,
+        const std::vector<bool>& upperMask, const btVector3& cutVelocity,
         const btVector3& upperSeparation, const std::optional<std::array<btTransform, 2>>& desiredAnchors)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
         RagdollTorsoDetachSnapshot result;
+        const auto isUpper = [&](std::size_t i) { return i < upperMask.size() && upperMask[i]; };
         const auto finiteRigid = [](const btTransform& transform) {
             const auto& p = transform.getOrigin();
             if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z())) return false;
@@ -2891,17 +2915,18 @@ namespace MWPhysics
         // constraints, contacts, or any body. A rejected pose still restores an
         // ordinary boolean cut using the caller's zero restoration velocity.
         std::vector<btTransform> restoredTransforms;
-        if (desiredAnchors && bodies.size() == 11 && finiteRigid((*desiredAnchors)[0])
-            && finiteRigid((*desiredAnchors)[1]) && finiteRigid(bodies[0]->getWorldTransform())
-            && finiteRigid(bodies[1]->getWorldTransform()))
+        if (desiredAnchors && lowerAnchor < bodies.size() && upperAnchor < bodies.size()
+            && upperMask.size() == bodies.size() && finiteRigid((*desiredAnchors)[0])
+            && finiteRigid((*desiredAnchors)[1]) && finiteRigid(bodies[lowerAnchor]->getWorldTransform())
+            && finiteRigid(bodies[upperAnchor]->getWorldTransform()))
         {
             const std::array<btTransform, 2> delta{
-                (*desiredAnchors)[0] * bodies[0]->getWorldTransform().inverse(),
-                (*desiredAnchors)[1] * bodies[1]->getWorldTransform().inverse() };
+                (*desiredAnchors)[0] * bodies[lowerAnchor]->getWorldTransform().inverse(),
+                (*desiredAnchors)[1] * bodies[upperAnchor]->getWorldTransform().inverse() };
             restoredTransforms.reserve(bodies.size());
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                const auto target = delta[i >= 1 && i <= 6 ? 1 : 0] * bodies[i]->getWorldTransform();
+                const auto target = delta[isUpper(i) ? 1 : 0] * bodies[i]->getWorldTransform();
                 if (!finiteRigid(target) || !mRagdollTransforms.contains(bodies[i]))
                 { restoredTransforms.clear(); break; }
                 restoredTransforms.push_back(target);
@@ -2925,7 +2950,7 @@ namespace MWPhysics
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0) : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
-                : launch ? cutVelocity + (i >= 1 && i <= 6 ? upperSeparation : btVector3(0, 0, 0))
+                : launch ? cutVelocity + (isUpper(i) ? upperSeparation : btVector3(0, 0, 0))
                          : body->getLinearVelocity();
             if (result.poseRestored)
             {
@@ -2962,24 +2987,29 @@ namespace MWPhysics
             for (auto* body : bodies)
                 if (auto* proxy = body->getBroadphaseHandle())
                     cache->cleanProxyFromPairs(proxy, world->getDispatcher());
+            const std::array<std::size_t, 2> anchorIndices{ lowerAnchor, upperAnchor };
             for (unsigned side = 0; side < 2; ++side)
                 result.poseRestoreError = btMax(result.poseRestoreError,
-                    transformError(bodies[side]->getWorldTransform(), (*desiredAnchors)[side]));
-            result.poseAnchorDistance = (bodies[1]->getWorldTransform().getOrigin()
-                - bodies[0]->getWorldTransform().getOrigin()).length();
+                    transformError(bodies[anchorIndices[side]]->getWorldTransform(), (*desiredAnchors)[side]));
+            result.poseAnchorDistance = (bodies[upperAnchor]->getWorldTransform().getOrigin()
+                - bodies[lowerAnchor]->getWorldTransform().getOrigin()).length();
         }
         return result;
     }
 
     PhysicsTaskScheduler::RagdollLimbDetachSnapshot PhysicsTaskScheduler::detachRagdollLimbs(
         const std::vector<btTypedConstraint*>& constraints, btActionInterface* oldAction,
-        btActionInterface* newAction, const std::vector<btRigidBody*>& bodies, unsigned mask,
-        const btVector3& cutVelocity, const std::optional<std::array<btTransform, 11>>& desiredPose)
+        btActionInterface* newAction, const std::vector<btRigidBody*>& bodies,
+        const std::vector<unsigned>& partFragments,
+        const btVector3& cutVelocity, const std::optional<std::vector<btTransform>>& desiredPose)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
         RagdollLimbDetachSnapshot result;
-        result.poseRestored = desiredPose.has_value() && bodies.size() == LimbSevering::PartCount;
+        const auto isDetachedLimb = [&](std::size_t i) {
+            return i < partFragments.size() && partFragments[i] != 0;
+        };
+        result.poseRestored = desiredPose.has_value() && !bodies.empty() && desiredPose->size() == bodies.size();
         if (result.poseRestored)
             for (std::size_t i = 0; i < bodies.size(); ++i)
                 if (!LimbSevering::finiteRigid((*desiredPose)[i]) || !mRagdollTransforms.contains(bodies[i]))
@@ -3018,7 +3048,7 @@ namespace MWPhysics
             const auto desiredTransform = result.poseRestored ? (*desiredPose)[i] : before;
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0) : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
-                : body->getLinearVelocity() + (LimbSevering::fragment(i, mask) ? separation : btVector3(0, 0, 0));
+                : body->getLinearVelocity() + (isDetachedLimb(i) ? separation : btVector3(0, 0, 0));
             if (result.poseRestored)
             {
                 body->setCenterOfMassTransform(desiredTransform);
@@ -3030,7 +3060,7 @@ namespace MWPhysics
                 body->clearForces();
                 mRagdollTransforms.at(body) = RagdollTransformHistory{ desiredTransform, desiredTransform };
             }
-            else if (separation.length2() > 0 && LimbSevering::fragment(i, mask))
+            else if (separation.length2() > 0 && isDetachedLimb(i))
                 body->setLinearVelocity(desiredLinear);
             body->activate(true);
             result.errors[0] = btMax(result.errors[0], transformError(body->getWorldTransform(), desiredTransform));

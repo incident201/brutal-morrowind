@@ -1,11 +1,16 @@
 #ifndef OPENMW_MWPHYSICS_CREATURERIG_H
 #define OPENMW_MWPHYSICS_CREATURERIG_H
 #include <string>
+#include <string_view>
 #include <vector>
 #include <osg/Vec3f>
 namespace MWWorld
 {
     class Ptr;
+}
+namespace MWRender
+{
+    class Animation;
 }
 namespace MWPhysics
 {
@@ -29,8 +34,31 @@ namespace MWPhysics
         float kickScale(float actorScale = 1.f) const;
     };
 
-    // The rig planned for this creature's model by scripts/creatures/build_rigs.py, or null
-    // for NPCs, the player, set pieces and models with no rig: those keep their usual behaviour.
+    struct DismemberCapabilities
+    {
+        bool allowed = false;
+        bool canDecapitate = false;
+        bool canBisect = false;
+        bool canSeverArms = false;
+        bool canSeverLegs = false;
+        float torsoScale = 1.f; // Pelvis..Neck distance normalized to human ~45 units
+    };
+
+    // Candidate bone names matching a canonical Bip01 humanoid bone (exact name first, then known aliases).
+    std::vector<std::string> humanoidBoneCandidates(std::string_view canonical);
+
+    // Resolve canonical Bip01 bone name on an animation's skeleton, supporting
+    // Frost Giant ("Bip01 Head nolook"), Riekling ("B_Bip01 *"), and TR aliases.
+    std::string resolveHumanoidBoneName(const MWRender::Animation& animation, std::string_view canonical);
+
+    // Unified native predicate for who can be dismembered (NPCs and upright fleshy humanoid creatures),
+    // which cuts are allowed, and the skeleton's torso scale relative to a human (~45 units).
+    DismemberCapabilities classifyHumanoidDismemberment(
+        const MWWorld::Ptr& ptr, const MWRender::Animation* animation);
+
+    // The rig planned for this creature's model by scripts/creatures/build_rigs.py, or a
+    // runtime-synthesized humanoid rig for unknown upright Bip01 models (Tamriel Rebuilt / mods),
+    // or null for NPCs, the player, set pieces and non-humanoid models with no rig.
     const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr);
 }
 #endif

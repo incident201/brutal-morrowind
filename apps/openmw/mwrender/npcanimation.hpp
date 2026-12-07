@@ -186,14 +186,9 @@ namespace MWRender
         struct GarmentCoverage;
         struct BloodDecals;
         std::shared_ptr<BloodDecals> mBloodDecals;
-        struct CutBloodFlow;
-        std::shared_ptr<CutBloodFlow> mCutBloodFlow;
         struct WeaponBloodView;
         std::shared_ptr<WeaponBloodView> mWeaponBloodView;
         void updateWeaponBlood(float dt);
-        void updateCutBloodFlow(float dt);
-        void emitCutBloodFlow(osg::NodeVisitor& visitor);
-        void clearCutBloodFlow();
         void rebuildBloodDecals();
         bool useBrutalStaffSet() const override;
         void prewarmBloodDecals();
@@ -208,23 +203,15 @@ namespace MWRender
         void updateRagdollGarmentCoverage(float timepassed);
         void evaluateRagdollGarmentCoverage(osg::NodeVisitor& visitor);
 
-        std::unique_ptr<DecapitationGeometry> mDecapitation;
-        std::unique_ptr<BisectionGeometry> mBisection;
-        std::unique_ptr<LimbSeveringGeometry> mLimbSevering;
         std::array<bool, ESM::PRT_Count> mDecapitationReplacedParts{};
         std::array<bool, ESM::PRT_Count> mLimbReplacedParts{};
-        int mLimbSeveringFailure = 0;
-        bool rebuildSeveredLimbs(unsigned mask);
-        int mBisectionFailure = 0;
-        bool rebuildSeveredTorso();
-        bool rebuildSeveredHead(bool prewarmOnly = false);
-        int mDecapitationFailure = 0;
-        osg::ref_ptr<osg::StateSet> mDecapitationCapState;
-        osg::ref_ptr<osg::StateSet> mDecapitationHeadCapState;
-        bool prewarmDecapitationMaterial();
-        std::size_t mDecapitationPrewarmQueued = 0;
+        bool rebuildSeveredLimbs(unsigned mask) override;
+        bool rebuildSeveredTorso() override;
+        bool rebuildSeveredHead(bool prewarmOnly = false) override;
+        bool canPrewarmDecapitationMaterial() const override;
+        bool hasPendingDecapitationWarm() const override { return bool(mDecapitationRenderPrewarm); }
+        unsigned getLimbReplacedPartMask() const override;
         std::unique_ptr<ClippedRenderPrewarm> mDecapitationRenderPrewarm;
-        std::size_t mDecapitationWarmDrawn = 0, mDecapitationWarmTimedOut = 0, mDecapitationWarmDrawables = 0;
 
         // Bounded Parts
         PartHolderPtr mObjectParts[ESM::PRT_Count];
@@ -514,10 +501,6 @@ namespace MWRender
         std::optional<std::pair<osg::Vec3f, osg::Vec3f>> getWeaponBladeForBlood(bool left = false) const;
         auto getBackstabBlade() const { return mBackstabBlade; }
         std::map<std::string, double> getWeaponBloodStats() const;
-        void startCutBloodFlow();
-        void startBisectionBloodFlow();
-        void startLimbSeveringBloodFlow();
-        std::optional<CutPoolPoint> getCutPoolPoint(BloodPoolOutlet outlet) const;
         struct SwordClinchGeometry
         {
             bool active = false, fitted = false, clamped = false;
@@ -590,7 +573,6 @@ namespace MWRender
             const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
             const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted);
         osg::ref_ptr<osg::Callback> makeHeldObjectCullCallback() const;
-        std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
         bool sampleSwordWallContact(float duration, const osg::FrameStamp& frameStamp);
         bool consumeSwordWallContact(std::uint64_t swing, std::string& key);
         const SwordWallContact& getSwordWallContactForAudit() const { return mSwordWallContact; }
@@ -618,18 +600,9 @@ namespace MWRender
         bool getReleasedEquipmentOwnerIsLeft(int slot) const;
         RagdollExtremityVertices getRagdollExtremityVertices(
             UnsupportedRagdollExtremityBones* unsupportedBones = nullptr) const override;
-        bool setHeadSevered(bool severed);
-        bool setTorsoSevered(bool severed);
-        bool setLimbsSevered(unsigned mask);
-        unsigned getSeveredLimbsMask() const;
-        bool canSeverLegs() const;
-        std::map<std::string, double> getLimbSeveringStats() const;
-        std::map<std::string, osg::Vec3f> getLimbSeveringSurfacesForAudit() const;
-        bool isTorsoSevered() const { return bool(mBisection); }
-        std::map<std::string, double> getBisectionStats() const;
-        std::map<std::string, osg::Vec3f> getBisectionSurfacesForAudit() const;
-        std::map<std::string, double> getDecapitationStats() const;
-        std::map<std::string, osg::Vec3f> getDecapitationSurfacesForAudit() const;
+        bool setHeadSevered(bool severed) override;
+        bool setLimbsSevered(unsigned mask) override;
+        bool canSeverLegs() const override;
         bool useFullBodyFirstPerson() const;
         bool useStableCrossbowCamera() const;
         std::optional<osg::Vec3d> getStableFirstPersonEyeWorld() const;

@@ -1491,12 +1491,15 @@ namespace MWWorld
     bool World::startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection)
     {
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
-        if (ptr.getType() != ESM::REC_NPC_ || ptr == getPlayerPtr() || !ptr.isInCell()
+        if (!ptr.getClass().isActor() || ptr == getPlayerPtr() || !ptr.isInCell()
             || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
             || !ptr.getClass().getCreatureStats(ptr).isDead())
             return false;
-        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(ptr));
+        auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation)
+            return false;
+        const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
+        if (!caps.allowed || !caps.canDecapitate)
             return false;
         const bool fromSave = cutDirection.length2() <= 1e-6f;
         // Prepare and publish per-instance geometry within the same update action.
@@ -1588,11 +1591,13 @@ namespace MWWorld
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         const bool freshCut = savedPose.empty() && cutDirection.length2() > 1e-6f;
         const osg::Vec3f initialKick = savedPose.empty() ? kick : osg::Vec3f();
-        if (ptr.getType() != ESM::REC_NPC_ || ptr == getPlayerPtr() || !ptr.isInCell()
+        if (!ptr.getClass().isActor() || ptr == getPlayerPtr() || !ptr.isInCell()
             || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
-        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(ptr));
+        auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation) return false;
+        const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
+        if (!caps.allowed || !caps.canBisect) return false;
         if (!animation->setTorsoSevered(true))
         {
             if (mPhysics->getNpcRagdollState(ptr).empty())
@@ -1680,11 +1685,14 @@ namespace MWWorld
         const osg::Vec3f& cutDirection, const std::string& savedPose)
     {
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
-        if (!mask || (mask & ~15u) || ptr.getType() != ESM::REC_NPC_ || ptr == getPlayerPtr()
+        if (!mask || (mask & ~15u) || !ptr.getClass().isActor() || ptr == getPlayerPtr()
             || !ptr.isInCell() || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
-        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(ptr));
+        auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation) return false;
+        const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
+        if (!caps.allowed || ((mask & 3u) && !caps.canSeverLegs) || ((mask & 12u) && !caps.canSeverArms))
+            return false;
         const unsigned physicalMask = mPhysics->getNpcSeveredLimbsMask(ptr);
         if (physicalMask == mask) return animation->setLimbsSevered(mask);
         if (physicalMask != 0) return false;
@@ -2211,7 +2219,7 @@ namespace MWWorld
         osg::BoundingBoxf supportBounds;
         if (fragment)
         {
-            const auto* corpse = dynamic_cast<const MWRender::NpcAnimation*>(getAnimation(ptr));
+            const auto* corpse = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(ptr));
             const auto viewToWorld = osg::Matrixf::inverse(camera->getViewMatrix());
             const osg::Vec3f end = osg::Vec3f(0, 0, -sGrabReach) * viewToWorld;
             if (!corpse || corpse->getDetachedFragmentNodes(fragment).empty()
@@ -2817,7 +2825,7 @@ namespace MWWorld
         const auto* camera = mRendering->getCamera();
         auto* node = item.getRefData().getBaseNode();
         const unsigned fragment = mPhysics->getHeldFragment();
-        auto* corpse = fragment ? dynamic_cast<MWRender::NpcAnimation*>(getAnimation(item)) : nullptr;
+        auto* corpse = fragment ? dynamic_cast<MWRender::ActorAnimation*>(getAnimation(item)) : nullptr;
         const auto nodes = fragment
             ? (corpse ? corpse->getDetachedFragmentNodes(fragment) : std::vector<osg::Node*>())
             : std::vector<osg::Node*>{ node };

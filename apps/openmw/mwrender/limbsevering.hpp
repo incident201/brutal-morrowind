@@ -48,7 +48,8 @@ namespace MWRender
         bool build(const std::vector<DecapitationGeometry::Snapshot>& snapshots,
             std::vector<Cut> requestedCuts, const BoneWorld& posedBones, const BoneWorld& liveBones,
             const BoneRegion& boneRegion, const BoneTargets& boneTargets, const BoneTargets& distalTargets,
-            osg::StateSet* stumpCap, osg::StateSet* fragmentCap);
+            osg::StateSet* stumpCap, osg::StateSet* fragmentCap,
+            float scale = 1.f, std::string pelvisBone = "Bip01 Pelvis");
         void bindDecalSource(osg::Drawable* source, int part, unsigned ordinal,
             const std::string& model, std::uint64_t fingerprint);
         void addDecal(int part, unsigned ordinal, const std::string& model, std::uint64_t fingerprint,

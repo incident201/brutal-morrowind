@@ -728,7 +728,7 @@ namespace MWLua
                 bones[(i+1)/2] = std::move(bone);
             }
             state["bones"] = std::move(bones);
-            if (const auto* animation = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(object.ptr())))
+            if (const auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(object.ptr())))
             {
                 sol::table geometry(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : animation->getDecapitationStats())

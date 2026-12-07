@@ -61,10 +61,11 @@ namespace MWPhysics
         std::vector<std::pair<btRigidBody*, btScalar>> mWaterBodies; // body, density relative to water
         std::vector<btVector3> mStepTorques;
         btRigidBody* mDetachedHead = nullptr;
-        std::vector<btRigidBody*> mHeadCollisionPending;
+        std::vector<std::pair<btRigidBody*, btRigidBody*>> mHeadCollisionPending;
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
         bool mTorsoDetached = false;
         unsigned mSeveredLimbsMask = 0;
+        std::vector<unsigned> mPartFragment;
         // Populated only before the locked controller handoff, cleared by inherit.
         std::vector<btTypedConstraint*> mRemovedConstraints;
         std::vector<std::pair<std::size_t, std::size_t>> mFragmentCollisionPending;
@@ -101,7 +102,8 @@ namespace MWPhysics
 
         unsigned fragmentIndex(std::size_t part) const
         {
-            if (mDetachedHead && mBodies[part] == mDetachedHead) return 6;
+            if (part < mPartFragment.size()) return mPartFragment[part];
+            if (mDetachedHead && part < mBodies.size() && mBodies[part] == mDetachedHead) return 6;
             if (const unsigned limb = LimbSevering::fragment(part, mSeveredLimbsMask)) return limb;
             if (mTorsoDetached && part >= 1 && part <= 6) return 5;
             return 0;
@@ -211,7 +213,7 @@ namespace MWPhysics
             for (std::size_t a = 0; a < mBodies.size(); ++a)
                 for (std::size_t b = a + 1; b < mBodies.size(); ++b)
                 {
-                    if (mBodies[a] == mDetachedHead || mBodies[b] == mDetachedHead) continue;
+                    if (fragmentIndex(a) == 6 || fragmentIndex(b) == 6) continue;
                     if (!sameFragment(a, b)) continue; // Independently rearmed after physical clearance.
                     allowCollision(mBodies[a], mBodies[b], false);
                     if (!config.enabled || !config.selfCollision || !collisionCandidate(a, b)) continue;
@@ -343,7 +345,7 @@ namespace MWPhysics
                 mFragmentSettled[frag] = false;
             }
             ++mImpactCount;
-            if (!mConfig.limbResponse || hit == mDetachedHead) return true;
+            if (!mConfig.limbResponse || fragmentIndex(event.part) == 6) return true;
             std::vector<AngularImpulse> impulses;
             impulses.reserve(5);
             std::uint64_t random = mGeneration * 0x9e3779b97f4a7c15ULL ^ event.id;
@@ -964,8 +966,11 @@ namespace MWPhysics
                         link.joint) == mRemovedConstraints.end()) mLinks.push_back(link);
             mRemovedConstraints.clear();
             if (mDetachedHead)
-                for (auto* body : mBodies)
-                    if (body != mDetachedHead) allowCollision(mDetachedHead, body, false);
+                for (std::size_t a = 0; a < mBodies.size(); ++a)
+                    if (fragmentIndex(a) == 6)
+                        for (std::size_t b = 0; b < mBodies.size(); ++b)
+                            if (fragmentIndex(b) != 6)
+                                allowCollision(mBodies[a], mBodies[b], false);
             if (mTorsoDetached || mSeveredLimbsMask)
             {
                 // The surviving links/shapes already have their configured frames
@@ -1039,19 +1044,21 @@ namespace MWPhysics
             if (mDetachedHead)
                 for (auto it = mHeadCollisionPending.begin(); it != mHeadCollisionPending.end();)
                 {
+                    auto* headBody = it->first;
+                    auto* otherBody = it->second;
                     bool clear = false;
-                    if (mConfig.enabled) clear = separation(mDetachedHead, *it) >= btScalar(.01);
+                    if (mConfig.enabled) clear = separation(headBody, otherBody) >= btScalar(.01);
                     else
                     {
                         // Without the enhancement: conservative AABB gate.
                         btVector3 amin, amax, bmin, bmax;
-                        mDetachedHead->getAabb(amin, amax); (*it)->getAabb(bmin, bmax);
+                        headBody->getAabb(amin, amax); otherBody->getAabb(bmin, bmax);
                         for (int axis = 0; axis < 3; ++axis)
                             clear = clear || amin[axis] > bmax[axis] + btScalar(.01)
                                 || bmin[axis] > amax[axis] + btScalar(.01);
                     }
                     if (!clear) { ++it; continue; }
-                    allowCollision(mDetachedHead, *it, true);
+                    allowCollision(headBody, otherBody, true);
                     mHeadCollisionPairsEnabled.fetch_add(1, std::memory_order_relaxed);
                     it = mHeadCollisionPending.erase(it);
                 }

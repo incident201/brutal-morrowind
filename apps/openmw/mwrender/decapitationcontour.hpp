@@ -146,7 +146,7 @@ namespace MWRender
     }
 
     inline bool hasClosedCutContour(const std::vector<std::array<osg::Vec3f, 3>>& triangles,
-        const osg::Vec3f& center, const osg::Vec3f& normal)
+        const osg::Vec3f& center, const osg::Vec3f& normal, float maxExtent = 40.f, float maxGap = 0.f)
     {
         std::vector<CutSegment> segments;
         for (const auto& triangle : triangles)
@@ -154,7 +154,11 @@ namespace MWRender
         std::vector<osg::Vec3f> points;
         std::vector<std::vector<int>> loops;
         if (buildCutContours(segments, points, loops) != 0)
-            return false;
+        {
+            if (maxGap <= 0.f || !closeOpenCutChains(segments, maxGap)
+                || buildCutContours(segments, points, loops) != 0)
+                return false;
+        }
         for (const auto& loop : loops)
         {
             float area = 0.f;
@@ -162,7 +166,7 @@ namespace MWRender
             {
                 const auto a = points[loop[i]] - center, b = points[loop[(i + 1) % loop.size()]] - center;
                 area += (a ^ b) * normal;
-                if (a.length() > 40.f)
+                if (a.length() > maxExtent)
                     return false;
             }
             if (std::abs(area) < .01f)

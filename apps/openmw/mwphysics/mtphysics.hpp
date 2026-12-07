@@ -149,6 +149,7 @@ namespace MWPhysics
         };
         RagdollDetachSnapshot detachRagdollConstraint(btTypedConstraint* constraint, btActionInterface* oldAction,
             btActionInterface* newAction, btRigidBody* detachedBody, const std::vector<btRigidBody*>& bodies,
+            const std::vector<bool>& detachedMask,
             const btVector3& cutVelocity, const btVector3& headAngularImpulse);
         // Remove one torso joint and replace its controller under one world lock.
         // Return maximum transform, requested-linear and preserved-angular errors.
@@ -163,7 +164,8 @@ namespace MWPhysics
         };
         RagdollTorsoDetachSnapshot detachRagdollTorso(btTypedConstraint* constraint,
             btActionInterface* oldAction, btActionInterface* newAction,
-            const std::vector<btRigidBody*>& bodies, const btVector3& cutVelocity,
+            const std::vector<btRigidBody*>& bodies, std::size_t lowerAnchor, std::size_t upperAnchor,
+            const std::vector<bool>& upperMask, const btVector3& cutVelocity,
             const btVector3& upperSeparation,
             const std::optional<std::array<btTransform, 2>>& desiredAnchors = {});
         struct RagdollLimbDetachSnapshot
@@ -174,8 +176,9 @@ namespace MWPhysics
         };
         RagdollLimbDetachSnapshot detachRagdollLimbs(const std::vector<btTypedConstraint*>& constraints,
             btActionInterface* oldAction, btActionInterface* newAction,
-            const std::vector<btRigidBody*>& bodies, unsigned mask, const btVector3& cutVelocity,
-            const std::optional<std::array<btTransform, 11>>& desiredPose = {});
+            const std::vector<btRigidBody*>& bodies, const std::vector<unsigned>& partFragments,
+            const btVector3& cutVelocity,
+            const std::optional<std::vector<btTransform>>& desiredPose = {});
         std::vector<btTransform> readRigidBodyTransforms(const std::vector<btRigidBody*>& bodies,
             std::vector<btVector3>* linear = nullptr, std::vector<btVector3>* angular = nullptr,
             std::vector<btTransform>* rendered = nullptr, std::optional<float> interpolation = std::nullopt) const;

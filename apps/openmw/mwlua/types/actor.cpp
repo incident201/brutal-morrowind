@@ -1028,16 +1028,23 @@ namespace MWLua
             return result;
         };
         // Read-only diagnosis of perceived player height against ordinary actors.
+        actor["canBrutalDismember"] = [](const Object& object) {
+            const auto& ptr = object.ptr();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return false;
+            const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
+            return MWPhysics::classifyHumanoidDismemberment(ptr, animation).allowed;
+        };
         actor["isHeadSevered"] = [](const Object& object) {
             const auto& ptr=object.ptr();
-            if(!ptr.getClass().isNpc())return false;
-            const auto* animation=dynamic_cast<const MWRender::NpcAnimation*>(
+            if(!ptr.getClass().isActor())return false;
+            const auto* animation=dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation&&animation->getDecapitationStats().at("severed")!=0;
         };
         actor["getTorsoSeveredPoseData"] = [](const Object& object) {
             const auto& ptr = object.ptr();
-            return ptr.getClass().isNpc()
+            return ptr.getClass().isActor()
                 ? MWBase::Environment::get().getWorld()->getNpcBisectionPoseData(ptr) : std::string();
         };
         actor["getSeveredLimbsMask"] = [](const Object& object) {
@@ -1051,8 +1058,8 @@ namespace MWLua
         };
         actor["isTorsoSevered"] = [](const Object& object) {
             const auto& ptr = object.ptr();
-            if (!ptr.getClass().isNpc()) return false;
-            const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
+            if (!ptr.getClass().isActor()) return false;
+            const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation && animation->isTorsoSevered();
         };

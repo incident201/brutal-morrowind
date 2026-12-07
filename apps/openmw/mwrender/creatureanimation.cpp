@@ -1,4 +1,5 @@
 #include "creatureanimation.hpp"
+#include "actoranimation.hpp"
 
 #include <osg/MatrixTransform>
 
@@ -265,11 +266,23 @@ namespace MWRender
 
     osg::Vec3f CreatureWeaponAnimation::runAnimation(float duration)
     {
-        osg::Vec3f ret = Animation::runAnimation(duration);
+        osg::Vec3f ret = ActorAnimation::runAnimation(duration);
 
         WeaponAnimation::configureControllers(mPtr.getRefData().getPosition().rot[0] + getBodyPitchRadians());
 
         return ret;
+    }
+
+    std::vector<const osg::Node*> CreatureWeaponAnimation::getDismembermentExcludedRoots() const
+    {
+        auto roots = ActorAnimation::getDismembermentExcludedRoots();
+        if (mWeapon)
+            roots.push_back(mWeapon->getNode().get());
+        if (mShield)
+            roots.push_back(mShield->getNode().get());
+        if (mAmmunition)
+            roots.push_back(mAmmunition->getNode().get());
+        return roots;
     }
 
 }

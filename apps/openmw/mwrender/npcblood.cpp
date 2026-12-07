@@ -440,19 +440,19 @@ namespace MWRender
         return dynamic_cast<const BloodMarkedGeometry*>(geometry) != nullptr;
     }
 
-    struct NpcAnimation::CutBloodFlow
+    struct ActorAnimation::CutBloodFlow
     {
         struct Callback final : osg::NodeCallback
         {
-            osg::observer_ptr<NpcAnimation> owner;
-            explicit Callback(NpcAnimation* value)
+            osg::observer_ptr<ActorAnimation> owner;
+            explicit Callback(ActorAnimation* value)
                 : owner(value)
             {
             }
             void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
             {
                 traverse(node, visitor);
-                osg::ref_ptr<NpcAnimation> animation;
+                osg::ref_ptr<ActorAnimation> animation;
                 if (visitor->getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR && owner.lock(animation))
                     animation->emitCutBloodFlow(*visitor);
             }
@@ -475,7 +475,7 @@ namespace MWRender
         }
     };
 
-    void NpcAnimation::clearCutBloodFlow()
+    void ActorAnimation::clearCutBloodFlow()
     {
         if (!mCutBloodFlow)
             return;
@@ -486,7 +486,7 @@ namespace MWRender
         mCutBloodFlow->active = false;
     }
 
-    void NpcAnimation::startCutBloodFlow()
+    void ActorAnimation::startCutBloodFlow()
     {
         if (!mDecapitation)
             return;
@@ -500,7 +500,7 @@ namespace MWRender
         updateCutBloodFlow(0);
     }
 
-    void NpcAnimation::startBisectionBloodFlow()
+    void ActorAnimation::startBisectionBloodFlow()
     {
         if (!mBisection)
             return;
@@ -529,7 +529,7 @@ namespace MWRender
         };
     }
 
-    void NpcAnimation::startLimbSeveringBloodFlow()
+    void ActorAnimation::startLimbSeveringBloodFlow()
     {
         if (!mLimbSevering)
             return;
@@ -550,7 +550,7 @@ namespace MWRender
         updateCutBloodFlow(0);
     }
 
-    std::optional<CutPoolPoint> NpcAnimation::getCutPoolPoint(BloodPoolOutlet outlet) const
+    std::optional<CutPoolPoint> ActorAnimation::getCutPoolPoint(BloodPoolOutlet outlet) const
     {
         const auto sample = [&](std::string_view bone, const osg::Vec3f& center, float radius)
             -> std::optional<CutPoolPoint> {
@@ -559,11 +559,11 @@ namespace MWRender
             return std::nullopt;
         };
         if (outlet == BloodPoolOutlet::Neck && mDecapitation)
-            return sample("Bip01 Neck", mDecapitation->surfaceCenters[0], mDecapitation->surfaceRadius);
+            return sample(mDecapitation->neckBone, mDecapitation->surfaceCenters[0], mDecapitation->surfaceRadius);
         if ((outlet == BloodPoolOutlet::LowerWaist || outlet == BloodPoolOutlet::UpperWaist) && mBisection)
         {
             const bool upper = outlet == BloodPoolOutlet::UpperWaist;
-            return sample(upper ? "Bip01 Spine1" : "Bip01 Pelvis", mBisection->surfaceCenters[upper],
+            return sample(mBisection->anchors[upper], mBisection->surfaceCenters[upper],
                 mBisection->surfaceRadius);
         }
         if (mLimbSevering)
@@ -578,7 +578,7 @@ namespace MWRender
         return std::nullopt;
     }
 
-    void NpcAnimation::updateCutBloodFlow(float dt)
+    void ActorAnimation::updateCutBloodFlow(float dt)
     {
         if (!mCutBloodFlow || !mCutBloodFlow->active)
         {
@@ -605,7 +605,7 @@ namespace MWRender
         }
     }
 
-    void NpcAnimation::emitCutBloodFlow(osg::NodeVisitor& visitor)
+    void ActorAnimation::emitCutBloodFlow(osg::NodeVisitor& visitor)
     {
         if (!mCutBloodFlow || !mCutBloodFlow->active
             || (mCutBloodFlow->limbs ? !mLimbSevering : mCutBloodFlow->torso ? !mBisection : !mDecapitation))

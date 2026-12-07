@@ -35,6 +35,7 @@
 #include <osg/Quat>
 
 #include <components/misc/convert.hpp>
+#include <components/misc/strings/algorithm.hpp>
 
 #include "collisiontype.hpp"
 #include "mtphysics.hpp"
@@ -49,6 +50,7 @@ namespace MWPhysics
         }
 
         std::string mBone;
+        int mParent = -1;
         std::unique_ptr<btCollisionShape> mShape;
         std::unique_ptr<btCollisionShape> mEnhancedShape;
         std::vector<btVector3> mExtremityVertices;
@@ -380,6 +382,7 @@ namespace MWPhysics
         {
             auto part = std::make_unique<Part>(actor);
             part->mBone = def.mBone;
+            part->mParent = def.mParent;
 
             const osg::Vec3f start = position(def.mBone);
             osg::Vec3f end;
@@ -553,7 +556,34 @@ namespace MWPhysics
                 ? std::numeric_limits<std::size_t>::max() : 1;
             applyImpact(part, point, contact ? mImpulse : kick * 27.2f, 0, true);
         }
+        mPartFragment.assign(mParts.size(), 0u);
+        if (const auto head = findPartByCanonicalBone("Bip01 Head"))
+        {
+            mHeadPart = *head;
+            mHasHeadPart = true;
+        }
         recordInitialPose(bones);
+    }
+
+    std::optional<std::size_t> Ragdoll::findPartByCanonicalBone(std::string_view canonical) const
+    {
+        for (const auto& candidate : humanoidBoneCandidates(canonical))
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+                if (Misc::StringUtils::ciEqual(mParts[i]->mBone, candidate))
+                    return i;
+        return std::nullopt;
+    }
+
+    bool Ragdoll::isDescendantOf(std::size_t part, std::size_t root) const
+    {
+        int cur = static_cast<int>(part);
+        for (std::size_t guard = 0; cur >= 0 && cur < static_cast<int>(mParts.size()) && guard <= mParts.size(); ++guard)
+        {
+            if (static_cast<std::size_t>(cur) == root)
+                return true;
+            cur = mParts[cur]->mParent;
+        }
+        return false;
     }
 
     void Ragdoll::recordInitialPose(const BoneMatrices& bones)
@@ -615,6 +645,7 @@ namespace MWPhysics
                 axisWorld = osg::Vec3f(0, 0, 1);
             auto part = std::make_unique<Part>(actor);
             part->mBone = def.mBone;
+            part->mParent = def.mParent;
             const btTransform bodyWorld(shortestArcQuat(btVector3(0, 1, 0), Misc::Convert::toBullet(axisWorld)),
                 Misc::Convert::toBullet(center));
             const float radius = def.mRadius * size;
@@ -712,6 +743,12 @@ namespace MWPhysics
         addToWorld(skipSanitize);
         try { configureEnhancement(); }
         catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mJointFriction.get()); mRegistered = false; throw; }
+        mPartFragment.assign(mParts.size(), 0u);
+        if (const auto head = findPartByCanonicalBone("Bip01 Head"))
+        {
+            mHeadPart = *head;
+            mHasHeadPart = true;
+        }
         recordInitialPose(bones);
     }
 
@@ -875,31 +912,48 @@ namespace MWPhysics
         for (int axis = 0; axis < 3; ++axis)
             if (!std::isfinite(cutVelocity[axis]) || !std::isfinite(headAngularImpulse[axis]))
                 return false;
-        if (!mRegistered || mParts.size() <= sHeadPart)
+        if (!mRegistered || !mHasHeadPart || mHeadPart >= mParts.size())
             return false;
-        btRigidBody* head = mParts[sHeadPart]->mBody;
-        const auto found = std::find_if(mJoints.begin(), mJoints.end(), [head](const auto& joint) {
-            return &joint->getRigidBodyA() == head || &joint->getRigidBodyB() == head;
+        const int parentIdx = mParts[mHeadPart]->mParent;
+        if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= mParts.size())
+            return false;
+        btRigidBody* head = mParts[mHeadPart]->mBody;
+        btRigidBody* parent = mParts[parentIdx]->mBody;
+        const auto found = std::find_if(mJoints.begin(), mJoints.end(), [head, parent](const auto& joint) {
+            return (&joint->getRigidBodyA() == parent && &joint->getRigidBodyB() == head)
+                || (&joint->getRigidBodyB() == parent && &joint->getRigidBodyA() == head);
         });
         if (found == mJoints.end())
             return false;
         btTypedConstraint* removed = found->get();
+        std::vector<bool> headMask(mParts.size(), false);
+        std::vector<unsigned> partFragments(mParts.size(), 0u);
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+            if (isDescendantOf(i, mHeadPart))
+            {
+                headMask[i] = true;
+                partFragments[i] = 6u;
+            }
         auto friction = std::make_unique<JointFriction>();
         for (const auto& joint : mJoints)
             if (joint.get() != removed)
                 friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
         friction->mDetachedHead = head;
-        for (btRigidBody* body : mBodies)
-            if (body != head)
-                friction->mHeadCollisionPending.push_back(body);
+        friction->mPartFragment = partFragments;
+        for (std::size_t a = 0; a < mBodies.size(); ++a)
+            if (headMask[a])
+                for (std::size_t b = 0; b < mBodies.size(); ++b)
+                    if (!headMask[b])
+                        friction->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
 
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const auto snapshot = mTaskScheduler->detachRagdollConstraint(
-            removed, mJointFriction.get(), friction.get(), head, mBodies,
+            removed, mJointFriction.get(), friction.get(), head, mBodies, headMask,
             Misc::Convert::toBullet(cutVelocity), Misc::Convert::toBullet(headAngularImpulse));
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
         mJointFriction = std::move(friction);
+        mPartFragment = std::move(partFragments);
         mHeadDetached = true;
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
@@ -907,7 +961,7 @@ namespace MWPhysics
         configureEnhancement();
 
         const auto renderMatrix = [&](const btTransform& body) {
-            return mParts[sHeadPart]->mRenderFromBody
+            return mParts[mHeadPart]->mRenderFromBody
                 * osg::Matrixf::rotate(Misc::Convert::toOsg(body.getRotation()))
                 * osg::Matrixf::translate(Misc::Convert::toOsg(body.getOrigin()));
         };
@@ -947,12 +1001,15 @@ namespace MWPhysics
 
     std::string Ragdoll::getBisectionPoseData() const
     {
-        if (!mTorsoDetached || !mRegistered || mBodies.size() != 11) return {};
+        if (!mTorsoDetached || !mRegistered) return {};
+        const auto pelvisIdx = findPartByCanonicalBone("Bip01 Pelvis");
+        const auto torsoIdx = findPartByCanonicalBone("Bip01 Spine1");
+        if (!pelvisIdx || !torsoIdx) return {};
         const auto actorFrame = bisectionActorFrame(getPtr());
         if (!actorFrame) return {};
         // Both anchors belong to the same completed physics snapshot, even when
         // the physics worker advances independently of the save operation.
-        const auto anchors = mTaskScheduler->readRigidBodyTransforms({ mBodies[0], mBodies[1] });
+        const auto anchors = mTaskScheduler->readRigidBodyTransforms({ mBodies[*pelvisIdx], mBodies[*torsoIdx] });
         std::string bytes("BSP1");
         bytes.reserve(BisectionPoseBytes);
         for (const auto& world : anchors)
@@ -973,14 +1030,27 @@ namespace MWPhysics
         const std::string& savedPose)
     {
         if (mTorsoDetached) return true;
-        if (mHeadDetached || mSeveredLimbsMask || !mRegistered || mParts.size() != 11) return false;
-        auto* pelvis = mBodies[0];
-        auto* torso = mBodies[1];
+        if (mHeadDetached || mSeveredLimbsMask || !mRegistered) return false;
+        const auto pelvisIdx = findPartByCanonicalBone("Bip01 Pelvis");
+        const auto torsoIdx = findPartByCanonicalBone("Bip01 Spine1");
+        if (!pelvisIdx || !torsoIdx) return false;
+        const int parentIdx = mParts[*torsoIdx]->mParent;
+        if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= mParts.size()) return false;
+        auto* parentBody = mBodies[parentIdx];
+        auto* torso = mBodies[*torsoIdx];
         const auto found = std::find_if(mJoints.begin(), mJoints.end(), [&](const auto& joint) {
-            return (&joint->getRigidBodyA() == pelvis && &joint->getRigidBodyB() == torso)
-                || (&joint->getRigidBodyB() == pelvis && &joint->getRigidBodyA() == torso);
+            return (&joint->getRigidBodyA() == parentBody && &joint->getRigidBodyB() == torso)
+                || (&joint->getRigidBodyB() == parentBody && &joint->getRigidBodyA() == torso);
         });
         if (found == mJoints.end()) return false;
+        std::vector<bool> upperMask(mParts.size(), false);
+        std::vector<unsigned> partFragments(mParts.size(), 0u);
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+            if (isDescendantOf(i, *torsoIdx))
+            {
+                upperMask[i] = true;
+                partFragments[i] = 5u;
+            }
         std::optional<std::array<btTransform, 2>> desiredAnchors;
         if (!savedPose.empty())
             if (const auto actorFrame = bisectionActorFrame(getPtr()))
@@ -989,6 +1059,7 @@ namespace MWPhysics
         auto* removed = found->get();
         auto friction = std::make_unique<JointFriction>();
         friction->mTorsoDetached = true;
+        friction->mPartFragment = partFragments;
         for (const auto& joint : mJoints)
             if (joint.get() != removed)
                 friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
@@ -996,7 +1067,8 @@ namespace MWPhysics
         // from an older/corrupt save. It must never replay a fresh cut launch.
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const auto snapshot = mTaskScheduler->detachRagdollTorso(removed, mJointFriction.get(),
-            friction.get(), mBodies, savedPose.empty() ? Misc::Convert::toBullet(cutVelocity) : btVector3(0, 0, 0),
+            friction.get(), mBodies, *pelvisIdx, *torsoIdx, upperMask,
+            savedPose.empty() ? Misc::Convert::toBullet(cutVelocity) : btVector3(0, 0, 0),
             savedPose.empty() ? Misc::Convert::toBullet(upperSeparation) : btVector3(0, 0, 0), desiredAnchors);
         mTorsoDetachErrors = snapshot.errors;
         mTorsoPoseRestored = snapshot.poseRestored;
@@ -1008,6 +1080,7 @@ namespace MWPhysics
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
         mJointFriction = std::move(friction);
+        mPartFragment = std::move(partFragments);
         mTorsoDetached = true;
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
@@ -1019,37 +1092,48 @@ namespace MWPhysics
     {
         if (!LimbSevering::validMask(mask)) return false;
         if (mSeveredLimbsMask) return mSeveredLimbsMask == mask;
-        if (mHeadDetached || mTorsoDetached || !mRegistered || mBodies.size() != LimbSevering::PartCount)
+        if (mHeadDetached || mTorsoDetached || !mRegistered || mBodies.empty()
+            || mBodies.size() > LimbSevering::MaxParts)
             return false;
         for (int axis = 0; axis < 3; ++axis)
             if (!std::isfinite(cutVelocity[axis])) return false;
         std::vector<btTypedConstraint*> removed;
-        for (std::size_t bit = 0; bit < LimbSevering::Roots.size(); ++bit)
+        std::vector<unsigned> partFragments(mParts.size(), 0u);
+        for (std::size_t bit = 0; bit < LimbSevering::RootBones.size(); ++bit)
         {
             if (!(mask & (1u << bit))) continue;
-            auto* child = mBodies[LimbSevering::Roots[bit]];
-            auto* parent = mBodies[sPartDefs[LimbSevering::Roots[bit]].mParent];
+            const auto rootIdx = findPartByCanonicalBone(LimbSevering::RootBones[bit]);
+            if (!rootIdx) return false;
+            const int parentIdx = mParts[*rootIdx]->mParent;
+            if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= mParts.size()) return false;
+            auto* child = mBodies[*rootIdx];
+            auto* parent = mBodies[parentIdx];
             const auto found = std::find_if(mJoints.begin(), mJoints.end(), [&](const auto& joint) {
                 return (&joint->getRigidBodyA() == parent && &joint->getRigidBodyB() == child)
                     || (&joint->getRigidBodyB() == parent && &joint->getRigidBodyA() == child);
             });
             if (found == mJoints.end()) return false;
             removed.push_back(found->get());
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+                if (isDescendantOf(i, *rootIdx))
+                    partFragments[i] = static_cast<unsigned>(bit + 1);
         }
         auto friction = std::make_unique<JointFriction>();
         friction->mSeveredLimbsMask = mask;
+        friction->mPartFragment = partFragments;
         friction->mRemovedConstraints = removed;
         for (const auto& joint : mJoints)
             if (std::find(removed.begin(), removed.end(), joint.get()) == removed.end())
                 friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
-        std::optional<std::array<btTransform, LimbSevering::PartCount>> desiredPose;
+        std::optional<std::vector<btTransform>> desiredPose;
         if (!savedPose.empty())
             if (const auto frame = bisectionActorFrame(getPtr()))
-                desiredPose = LimbSevering::decodePose(savedPose, mask, *frame);
+                desiredPose = LimbSevering::decodePose(savedPose, mask, mBodies.size(), *frame);
         mLimbPosePayloadRejected = !savedPose.empty() && !desiredPose;
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const auto snapshot = mTaskScheduler->detachRagdollLimbs(removed, mJointFriction.get(), friction.get(),
-            mBodies, mask, savedPose.empty() ? Misc::Convert::toBullet(cutVelocity) : btVector3(0, 0, 0), desiredPose);
+            mBodies, partFragments, savedPose.empty() ? Misc::Convert::toBullet(cutVelocity) : btVector3(0, 0, 0),
+            desiredPose);
         mLimbDetachErrors = snapshot.errors;
         mLimbPoseRestored = snapshot.poseRestored;
         mLimbPosePayloadRejected |= desiredPose.has_value() && !snapshot.poseRestored;
@@ -1061,6 +1145,7 @@ namespace MWPhysics
             return std::find(removed.begin(), removed.end(), joint.get()) != removed.end();
         });
         mJointFriction = std::move(friction);
+        mPartFragment = std::move(partFragments);
         mSeveredLimbsMask = mask;
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
@@ -1070,15 +1155,13 @@ namespace MWPhysics
 
     std::string Ragdoll::getLimbSeveringPoseData() const
     {
-        if (!mSeveredLimbsMask || !mRegistered || mBodies.size() != LimbSevering::PartCount) return {};
+        if (!mSeveredLimbsMask || !mRegistered || mBodies.empty() || mBodies.size() > LimbSevering::MaxParts) return {};
         const auto frame = bisectionActorFrame(getPtr());
         if (!frame) return {};
         // Body and every fragment are read under one completed-step lock. The
         // stable actor frame avoids turning a saved floor gap vertical on reload.
         const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
-        std::array<btTransform, LimbSevering::PartCount> pose;
-        std::copy(transforms.begin(), transforms.end(), pose.begin());
-        return LimbSevering::encodePose(mSeveredLimbsMask, pose, *frame);
+        return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame);
     }
 
     void Ragdoll::sleep()
@@ -1090,17 +1173,17 @@ namespace MWPhysics
     std::vector<osg::Vec3f> Ragdoll::getHeadState() const
     {
         osg::Vec3f position, linear, angular;
-        if (mLastTransforms.size() > sHeadPart)
+        if (mHasHeadPart && mLastTransforms.size() > mHeadPart)
         {
-            const auto& body = mLastTransforms[sHeadPart];
-            position = (mParts[sHeadPart]->mRenderFromBody
+            const auto& body = mLastTransforms[mHeadPart];
+            position = (mParts[mHeadPart]->mRenderFromBody
                 * osg::Matrixf::rotate(Misc::Convert::toOsg(body.getRotation()))
                 * osg::Matrixf::translate(Misc::Convert::toOsg(body.getOrigin()))).getTrans();
         }
-        if (mLinearVelocities.size() > sHeadPart)
-            linear = Misc::Convert::toOsg(mLinearVelocities[sHeadPart]);
-        if (mAngularVelocities.size() > sHeadPart)
-            angular = Misc::Convert::toOsg(mAngularVelocities[sHeadPart]);
+        if (mHasHeadPart && mLinearVelocities.size() > mHeadPart)
+            linear = Misc::Convert::toOsg(mLinearVelocities[mHeadPart]);
+        if (mHasHeadPart && mAngularVelocities.size() > mHeadPart)
+            angular = Misc::Convert::toOsg(mAngularVelocities[mHeadPart]);
         const auto* friction = static_cast<const JointFriction*>(mJointFriction.get());
         std::vector<osg::Vec3f> state{ osg::Vec3f(mHeadDetached, mJoints.size(),
                      friction ? friction->mHeadCollisionPairsEnabled.load(std::memory_order_relaxed) : 0),
@@ -1179,14 +1262,10 @@ namespace MWPhysics
         float z = std::numeric_limits<float>::max();
         for (size_t i = 0; i < mParts.size(); ++i)
         {
-            // A detached head can fall to a different floor. It must not drag
-            // the remaining corpse's persisted scene reference down with it.
-            if (mHeadDetached && mParts[i]->mBone == "Bip01 Head")
+            // Any detached head, upper torso or limb can fall to a different floor.
+            // It must not drag the remaining corpse's persisted scene reference down with it.
+            if (fragmentIndex(i) != 0)
                 continue;
-            if (mTorsoDetached && i >= 1 && i <= 6)
-                continue; // The lower half owns the persisted actor root/floor.
-            if (LimbSevering::fragment(i, mSeveredLimbsMask))
-                continue; // A detached limb on a lower floor cannot move the torso's scene reference.
             z = std::min(z, partSupportBottomZ(mParts[i]->mBody, mLastTransforms[i]));
         }
         return z;
@@ -1237,18 +1316,12 @@ namespace MWPhysics
 
     bool Ragdoll::isDetachedHeadPart(std::size_t part) const
     {
-        return mHeadDetached && part == sHeadPart;
+        return mHeadDetached && fragmentIndex(part) == 6;
     }
 
     unsigned Ragdoll::fragmentIndex(std::size_t part) const
     {
-        if (isDetachedHeadPart(part))
-            return 6;
-        if (const unsigned limb = LimbSevering::fragment(part, mSeveredLimbsMask))
-            return limb;
-        if (mTorsoDetached && part >= 1 && part <= 6)
-            return 5;
-        return 0;
+        return part < mPartFragment.size() ? mPartFragment[part] : 0u;
     }
 
     unsigned Ragdoll::detachedFragment(const btCollisionObject* body) const
@@ -1256,9 +1329,11 @@ namespace MWPhysics
         const auto found = std::find(mBodies.begin(), mBodies.end(), body);
         if (found == mBodies.end())
             return 0;
-        const auto part = std::distance(mBodies.begin(), found);
-        const unsigned limb = LimbSevering::fragment(part, mSeveredLimbsMask);
-        return limb ? 1u << (limb - 1) : (isDetachedHeadPart(part) ? HeadFragment : 0);
+        const auto part = static_cast<std::size_t>(std::distance(mBodies.begin(), found));
+        const unsigned frag = fragmentIndex(part);
+        if (frag >= 1 && frag <= 4)
+            return 1u << (frag - 1);
+        return frag == 6 ? HeadFragment : 0;
     }
 
     std::vector<btRigidBody*> Ragdoll::detachedBodies(unsigned fragment) const
@@ -1298,7 +1373,7 @@ namespace MWPhysics
 
     const osg::Matrixf& Ragdoll::getHeadBoneFromBody() const
     {
-        return mParts[sHeadPart]->mRenderFromBody;
+        return mParts[mHasHeadPart ? mHeadPart : sHeadPart]->mRenderFromBody;
     }
 
     bool Ragdoll::applyKick(std::size_t part, const osg::Vec3f& velocity, const osg::Vec3f& point)

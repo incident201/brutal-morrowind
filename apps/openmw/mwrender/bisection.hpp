@@ -23,6 +23,7 @@ namespace MWRender
         std::vector<std::shared_ptr<Source>> sources;
         std::vector<osg::ref_ptr<Surface>> surfaces;
         std::array<osg::Matrixf, 2> inverse;
+        std::array<std::string, 2> anchors{ "Bip01 Pelvis", "Bip01 Spine1" };
         osg::Matrixf spineInPelvis;
         std::array<osg::Vec3f, 2> surfaceCenters, surfaceU, surfaceV;
         osg::Vec3f center, normal;
@@ -40,7 +41,8 @@ namespace MWRender
         bool build(const std::vector<DecapitationGeometry::Snapshot>& snapshots,
             const BoneWorld& bones, const BoneWorld& liveBones, const BoneSide& boneSide, const LimbSide& limbSide,
             const osg::Matrixf& pelvis, const osg::Matrixf& spine, const osg::Vec3f& axis,
-            float offset, osg::StateSet* lowerCap, osg::StateSet* upperCap);
+            float offset, osg::StateSet* lowerCap, osg::StateSet* upperCap,
+            float scale = 1.f, std::string pelvisBone = "Bip01 Pelvis", std::string spineBone = "Bip01 Spine1");
         void bindDecalSource(osg::Drawable* source, int part, unsigned ordinal,
             const std::string& model, std::uint64_t fingerprint);
         void addDecal(int part, unsigned ordinal, const std::string& model, std::uint64_t fingerprint,

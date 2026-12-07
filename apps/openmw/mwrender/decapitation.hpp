@@ -7,6 +7,7 @@
 // Procedural geometry is owned by one NpcAnimation. No model-cache object is edited.
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
+#include <osg/AlphaFunc>
 #include <osg/BufferObject>
 #include <osg/Material>
 #include <osg/TriangleIndexFunctor>
@@ -41,7 +42,25 @@ namespace MWRender
             BoneWorld liveBones;
             std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> neckBoneOverrides;
             std::vector<bool> neckVertices;
+            bool alphaDecor = false;
         };
+        static bool isAlphaDecorStateSet(const osg::StateSet* state)
+        {
+            if (!state) return false;
+            if ((state->getMode(GL_BLEND) & osg::StateAttribute::ON) != 0)
+                return true;
+            if (state->getAttribute(osg::StateAttribute::ALPHAFUNC) != nullptr)
+                return true;
+            return false;
+        }
+        static bool isAlphaDecor(const osg::StateSet* geomState,
+            const std::vector<osg::ref_ptr<osg::StateSet>>& statePath)
+        {
+            if (isAlphaDecorStateSet(geomState)) return true;
+            for (const auto& state : statePath)
+                if (isAlphaDecorStateSet(state.get())) return true;
+            return false;
+        }
         struct BloodSource
         {
             // Used only to bind the stable identity immediately after build.
@@ -79,6 +98,8 @@ namespace MWRender
         osg::Vec3f diagnosticCenter, diagnosticNormal;
         std::array<osg::Vec3f,2> surfaceCenters, surfaceU, surfaceV;
         float surfaceRadius=0.f;
+        std::string neckBone = "Bip01 Neck";
+        std::string headBone = "Bip01 Head";
 
         void restore()
         {
@@ -97,12 +118,14 @@ namespace MWRender
             const std::function<std::optional<osg::Matrixf>(std::string_view)>& bones;
             osg::Matrixf headCorrection;
             bool hair, helmet, failed = false;
+            std::string headBone = "Bip01 Head";
             osg::Node* partRoot = nullptr;
             SnapshotVisitor(std::vector<Snapshot>& out,
                 const std::function<std::optional<osg::Matrixf>(std::string_view)>& b,
-                const osg::Matrixf& correction, bool isHair, bool isHelmet = false)
+                const osg::Matrixf& correction, bool isHair, bool isHelmet = false,
+                std::string headBoneName = "Bip01 Head")
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN), output(out), bones(b),
-                  headCorrection(correction), hair(isHair), helmet(isHelmet)
+                  headCorrection(correction), hair(isHair), helmet(isHelmet), headBone(std::move(headBoneName))
             { setNodeMaskOverride(~0u); }
             void snapshot(osg::Node* root)
             {
@@ -150,14 +173,14 @@ namespace MWRender
                 {
                     osg::Matrixf matrix = SceneUtil::computeLocalToWorldUnmasked(path);
                     for (auto* node : path)
-                        if (Misc::StringUtils::ciEqual(node->getName(), "Bip01 Head"))
+                        if (Misc::StringUtils::ciEqual(node->getName(), headBone))
                         { matrix *= headCorrection; break; }
                     for (auto& p : *v) p = p * matrix;
                     if (n) for (auto& p : *n) p = osg::Matrixf::transform3x3(p, matrix);
                     if(auto* tangents=dynamic_cast<osg::Vec4Array*>(geometry->getTexCoordArray(7)))
                         for(auto& t:*tangents){auto xyz=osg::Matrixf::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),matrix);t=osg::Vec4f(xyz,t.w());}
                 }
-                Snapshot snapshot{ geometry, hair, helmet, {}, &drawable, path, false, -1, {}, {}, {} };
+                Snapshot snapshot{ geometry, hair, helmet, {}, &drawable, path, false, -1, {}, {}, {}, false };
                 // Keep the actual local state stack, including shader AddedState metadata.
                 // Flattening the entire world stack can reinterpret normal/shadow textures as diffuse maps.
                 auto start=std::find(path.begin(),path.end(),partRoot);
@@ -223,6 +246,7 @@ namespace MWRender
             osg::ref_ptr<SceneUtil::RigGeometry> rig;
             std::vector<osg::observer_ptr<osg::Node>> sourcePath;
             BoneWorld bones;
+            std::string neckBone = "Bip01 Neck";
             std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> neckOverrides;
             std::vector<bool> neckVertices;
             osg::ref_ptr<osg::Geometry> sampled;
@@ -235,7 +259,7 @@ namespace MWRender
                 traversal = frame;
                 sampled = nullptr;
                 if (!bones || !rig) return nullptr;
-                const auto anchor = bones("Bip01 Neck");
+                const auto anchor = bones(neckBone);
                 if (!anchor) return nullptr;
                 toLocal = osg::Matrixf::inverse(*anchor);
                 osg::NodePath path;
@@ -582,8 +606,14 @@ namespace MWRender
         }
         bool build(const std::vector<Snapshot>& snapshots, const osg::Matrixf& neck,
             const osg::Matrixf& head, osg::StateSet* capState, float selectedCutDistance,
-            osg::Vec3f normal, osg::StateSet* headCapState = nullptr)
+            osg::Vec3f normal, osg::StateSet* headCapState = nullptr, float scale = 1.f,
+            std::string neckBoneName = "Bip01 Neck", std::string headBoneName = "Bip01 Head")
         {
+            neckBone = std::move(neckBoneName);
+            headBone = std::move(headBoneName);
+            const float safeScale = std::max(1.f, scale);
+            const float maxExtent = 40.f * safeScale;
+            const float maxGap = 4.f * safeScale;
             const auto neckInv = osg::Matrixf::inverse(neck), headInv = osg::Matrixf::inverse(head);
             headInNeck = head * neckInv;
             bloodNeckInverse = neckInv;
@@ -621,6 +651,9 @@ namespace MWRender
             diagnosticCenter=center;diagnosticNormal=normal;
             std::vector<std::pair<osg::Vec3f,osg::Vec3f>> segments;
             std::vector<std::pair<std::vector<osg::Vec3f>, std::vector<std::vector<int>>>> extraLoopSets;
+            std::vector<CutSegment> openBodySegments;
+            std::vector<std::vector<CutSegment>> perMeshOpenBodySegments;
+            std::vector<CutSegment> alphaBodySegments;
             struct HelmetSurface
             {
                 const Snapshot* snapshot;
@@ -655,6 +688,7 @@ namespace MWRender
                 std::vector<Vertex> halves[2];
                 std::vector<BoundVertex> articulatedLower;
                 std::vector<CutSegment> bodySegments;
+                const bool alphaDecor = snapshot.alphaDecor || isAlphaDecor(geom->getStateSet(), snapshot.statePath);
                 for (const auto& tri : triangles.triangles)
                 {
                     if (tri[0]>=p->size()||tri[1]>=p->size()||tri[2]>=p->size()) return false;
@@ -727,7 +761,8 @@ namespace MWRender
                         continue;
                     }
                     if (snapshot.hair) { halves[1].insert(halves[1].end(),input.begin(),input.end()); continue; }
-                    appendCutSegment({input[0].p,input[1].p,input[2].p},center,normal,segments);
+                    if (!alphaDecor)
+                        appendCutSegment({input[0].p,input[1].p,input[2].p},center,normal,segments);
                     for (int side=0;side<2;++side)
                     {
                         std::vector<Vertex> poly;
@@ -748,13 +783,20 @@ namespace MWRender
                 {
                     if (!bodySegments.empty())
                     {
-                        std::vector<osg::Vec3f> bodyPoints;
-                        std::vector<std::vector<int>> bodyLoops;
-                        bool closed = buildCutContours(bodySegments, bodyPoints, bodyLoops) == 0;
-                        if (!closed && closeOpenCutChains(bodySegments, 4.f))
-                            closed = buildCutContours(bodySegments, bodyPoints, bodyLoops) == 0;
-                        if (closed)
-                            extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
+                        if (alphaDecor)
+                            alphaBodySegments.insert(alphaBodySegments.end(), bodySegments.begin(), bodySegments.end());
+                        else
+                        {
+                            std::vector<osg::Vec3f> bodyPoints;
+                            std::vector<std::vector<int>> bodyLoops;
+                            if (buildCutContours(bodySegments, bodyPoints, bodyLoops) == 0)
+                                extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
+                            else
+                            {
+                                openBodySegments.insert(openBodySegments.end(), bodySegments.begin(), bodySegments.end());
+                                perMeshOpenBodySegments.push_back(std::move(bodySegments));
+                            }
+                        }
                     }
                     auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
                     if (!rig) return false;
@@ -764,6 +806,7 @@ namespace MWRender
                     source->rig = rig;
                     for (auto* node : snapshot.sourcePath) source->sourcePath.emplace_back(node);
                     source->bones = snapshot.liveBones;
+                    source->neckBone = neckBone;
                     source->neckOverrides = snapshot.neckBoneOverrides;
                     source->neckVertices = snapshot.neckVertices;
                     source->initialInverse = neckInv;
@@ -826,13 +869,58 @@ namespace MWRender
                     (side?upper:lower)->addChild(materialNode);resultTriangles+=halves[side].size()/3;
                 }
             }
+            // Weld open body submeshes together (e.g. multi-material creature skins)
+            // before falling back to per-mesh gap closing.
+            if (!openBodySegments.empty())
+            {
+                std::vector<osg::Vec3f> bodyPoints;
+                std::vector<std::vector<int>> bodyLoops;
+                bool closed = buildCutContours(openBodySegments, bodyPoints, bodyLoops) == 0;
+                if (!closed && closeOpenCutChains(openBodySegments, maxGap))
+                    closed = buildCutContours(openBodySegments, bodyPoints, bodyLoops) == 0;
+                if (closed)
+                    extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
+                else
+                {
+                    for (auto& meshSegs : perMeshOpenBodySegments)
+                    {
+                        bodyPoints.clear();
+                        bodyLoops.clear();
+                        if (closeOpenCutChains(meshSegs, maxGap)
+                            && buildCutContours(meshSegs, bodyPoints, bodyLoops) == 0)
+                            extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
+                    }
+                }
+            }
+            if (segments.empty() && extraLoopSets.empty() && !alphaBodySegments.empty())
+            {
+                std::vector<osg::Vec3f> bodyPoints;
+                std::vector<std::vector<int>> bodyLoops;
+                bool closed = buildCutContours(alphaBodySegments, bodyPoints, bodyLoops) == 0;
+                if (!closed && closeOpenCutChains(alphaBodySegments, maxGap))
+                    closed = buildCutContours(alphaBodySegments, bodyPoints, bodyLoops) == 0;
+                if (closed)
+                    extraLoopSets.emplace_back(std::move(bodyPoints), std::move(bodyLoops));
+            }
             // Weld geometric seams, not texture indices. Reject open/nonmanifold contours rather than leave holes.
             std::vector<osg::Vec3f> points;
             std::vector<std::vector<int>> loops;
             if (!segments.empty() || extraLoopSets.empty())
             {
-                if(const int contourFailure=buildCutContours(segments,points,loops))
-                {failure=contourFailure;return false;}
+                int contourFailure = buildCutContours(segments, points, loops);
+                if (contourFailure && !segments.empty() && closeOpenCutChains(segments, maxGap))
+                {
+                    points.clear();
+                    loops.clear();
+                    contourFailure = buildCutContours(segments, points, loops);
+                }
+                if (contourFailure)
+                {
+                    if (extraLoopSets.empty())
+                    { failure = contourFailure; return false; }
+                    points.clear();
+                    loops.clear();
+                }
             }
             for (const auto& [extraPoints, extraLoops] : extraLoopSets)
             {
@@ -881,7 +969,7 @@ namespace MWRender
                 if(nested)continue;
                 auto loop=loops[li];float area=0,extent=0;
                 for(std::size_t i=0;i<loop.size();++i){auto a=xy(loop[i]),b=xy(loop[(i+1)%loop.size()]);area+=a.x()*b.y()-b.x()*a.y();extent=std::max(extent,a.length());}
-                if(std::abs(area)<.01f||extent>40.f){failure=8;return false;}
+                if(std::abs(area)<.01f||extent>maxExtent){failure=8;return false;}
                 if(area<0)std::reverse(loop.begin(),loop.end());
                 osg::ref_ptr<osg::Geometry> polygon=new osg::Geometry;
                 osg::ref_ptr<osg::Vec3Array> vertices=new osg::Vec3Array;

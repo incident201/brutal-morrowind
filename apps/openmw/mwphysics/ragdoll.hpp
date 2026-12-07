@@ -116,6 +116,8 @@ namespace MWPhysics
         void guardSuperKickSpawn();
     private:
         struct Part;
+        std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
+        bool isDescendantOf(std::size_t part, std::size_t root) const;
         static void makeBody(Part& part, const btTransform& bodyWorld, float mass, float thickness);
         void addToWorld(bool skipSanitize = false);
         void addJointFriction();
@@ -144,6 +146,9 @@ namespace MWPhysics
         bool mHeadDetached = false;
         bool mTorsoDetached = false;
         unsigned mSeveredLimbsMask = 0;
+        std::size_t mHeadPart = 0;
+        bool mHasHeadPart = false;
+        std::vector<unsigned> mPartFragment;
         std::array<btScalar, 3> mLimbDetachErrors{};
         bool mLimbPoseRestored = false, mLimbPosePayloadRejected = false;
         btScalar mLimbPoseRestoreError = 0;

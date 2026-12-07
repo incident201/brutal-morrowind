@@ -67,6 +67,7 @@ namespace MWRender
 
     protected:
         bool isArrowAttached() const override;
+        std::vector<const osg::Node*> getDismembermentExcludedRoots() const override;
 
     private:
         PartHolderPtr mWeapon;

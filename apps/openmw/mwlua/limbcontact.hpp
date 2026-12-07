@@ -38,8 +38,9 @@ namespace MWLua::LimbContact
         osg::Vec3f axis = neck - pelvis;
         const float torso = axis.normalize();
         if (!std::isfinite(torso) || torso < 1.f) return {};
-        return Legs{pelvis, axis, std::min((leftFoot-pelvis)*axis, (rightFoot-pelvis)*axis) - 12.f,
-            std::clamp(torso * .15f, 6.f, 10.f)};
+        const float scale = std::clamp(torso / 45.f, 0.5f, 3.f);
+        return Legs{pelvis, axis, std::min((leftFoot-pelvis)*axis, (rightFoot-pelvis)*axis) - 12.f * scale,
+            std::clamp(torso * .15f, 6.f * scale, 10.f * scale)};
     }
 
     inline float segmentDistance2(const osg::Vec3f& point, const osg::Vec3f& a, const osg::Vec3f& b)

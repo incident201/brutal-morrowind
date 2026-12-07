@@ -1497,17 +1497,6 @@ namespace MWRender
         return callback;
     }
 
-    std::vector<osg::Node*> NpcAnimation::getDetachedFragmentNodes(unsigned fragment) const
-    {
-        if (fragment == MWPhysics::Ragdoll::HeadFragment && mDecapitation)
-            return { mDecapitation->upper.get() };
-        if (mLimbSevering)
-            for (std::size_t i = 0; i < mLimbSevering->cuts.size(); ++i)
-                if (mLimbSevering->cuts[i].bit == fragment)
-                    return { mLimbSevering->regions[i + 1].get(), mLimbSevering->cuts[i].caps[1].get() };
-        return {};
-    }
-
     bool NpcAnimation::isPlayingSwimArms() const
     {
         if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
@@ -3654,7 +3643,7 @@ namespace MWRender
     osg::Vec3f NpcAnimation::runAnimation(float timepassed)
     {
         restoreTransientPose();
-        updateCutBloodFlow(timepassed);
+        updateDismembermentState(timepassed);
         updateWeaponBlood(timepassed);
         if(mDecapitationRenderPrewarm)
         {
@@ -3664,12 +3653,6 @@ namespace MWRender
             else if(mDecapitationRenderPrewarm->timedOut())
             {++mDecapitationWarmTimedOut;mDecapitationRenderPrewarm.reset();}
         }
-        if(mDecapitation && (!Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll || !mPtr.getClass().getNpcStats(mPtr).isDead()))
-            setHeadSevered(false);
-        if(mBisection && (!Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll || !mPtr.getClass().getNpcStats(mPtr).isDead()))
-            setTorsoSevered(false);
-        if(mLimbSevering && (!Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll || !mPtr.getClass().getNpcStats(mPtr).isDead()))
-            setLimbsSevered(0);
         osg::Vec3f ret = Animation::runAnimation(timepassed);
         if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson())
         {
@@ -4235,17 +4218,10 @@ namespace MWRender
     {
         if (!severed)
         {
-            mDecapitation.reset();
             mDecapitationReplacedParts.fill(false);
-            return true;
+            return ActorAnimation::setHeadSevered(false);
         }
-        if (mBisection || mLimbSevering) return false;
-        if (mDecapitation) return true;
-        int previous=mDecapitationFailure;
-        bool result=rebuildSeveredHead();
-        if (!result && previous!=mDecapitationFailure)
-            Log(Debug::Warning)<<"Procedural head separation unavailable, stage "<<mDecapitationFailure;
-        return result;
+        return ActorAnimation::setHeadSevered(true);
     }
 
     bool NpcAnimation::canSeverLegs() const
@@ -4256,24 +4232,25 @@ namespace MWRender
             && inventory.getSlot(MWWorld::InventoryStore::Slot_Robe) == inventory.end();
     }
 
-    unsigned NpcAnimation::getSeveredLimbsMask() const
-    {
-        return mLimbSevering ? mLimbSevering->mask : 0u;
-    }
-
     bool NpcAnimation::setLimbsSevered(unsigned mask)
     {
-        if (mask & ~15u) return false;
         if (mask == 0)
-        {
-            if (mLimbSevering) clearCutBloodFlow();
-            mLimbSevering.reset();
             mLimbReplacedParts.fill(false);
-            mLimbSeveringFailure = 0;
-            return true;
-        }
-        if (mask == getSeveredLimbsMask()) return true;
-        return rebuildSeveredLimbs(mask);
+        return ActorAnimation::setLimbsSevered(mask);
+    }
+
+    unsigned NpcAnimation::getLimbReplacedPartMask() const
+    {
+        unsigned replacedPartMask = 0;
+        for (unsigned part = 0; part < ESM::PRT_Count; ++part)
+            if (mLimbReplacedParts[part])
+                replacedPartMask |= 1u << part;
+        return replacedPartMask;
+    }
+
+    bool NpcAnimation::canPrewarmDecapitationMaterial() const
+    {
+        return mPtr != MWMechanics::getPlayer() && !mBodyAwareness && mViewMode == VM_Normal;
     }
 
     bool NpcAnimation::rebuildSeveredLimbs(unsigned mask)
@@ -4479,70 +4456,6 @@ namespace MWRender
         }
     }
 
-    std::map<std::string, double> NpcAnimation::getLimbSeveringStats() const
-    {
-        std::map<std::string, double> out{ { "mask", getSeveredLimbsMask() },
-            { "severed", mLimbSevering ? 1. : 0. }, { "failure", mLimbSeveringFailure } };
-        if (!mLimbSevering) return out;
-        const auto& cut = *mLimbSevering;
-        out["sourceTriangles"] = cut.sourceTriangles;
-        out["resultTriangles"] = cut.resultTriangles;
-        out["capTriangles"] = cut.capTriangles;
-        out["capLoops"] = cut.capLoops;
-        out["seamFallbacks"] = cut.seamFallbacks;
-        out["articulatedSurfaces"] = cut.articulatedSurfaces;
-        out["decalTriangles"] = cut.decalTriangles;
-        out["reconstructionError"] = cut.reconstructionError;
-        out["preparationMilliseconds"] = cut.preparationMilliseconds;
-        out["replacedParts"] = cut.originals.size();
-        unsigned replacedPartMask = 0;
-        for (unsigned part = 0; part < ESM::PRT_Count; ++part)
-            if (mLimbReplacedParts[part]) replacedPartMask |= 1u << part;
-        out["replacedPartMask"] = replacedPartMask;
-        for (const auto& limb : cut.cuts)
-        {
-            out[limb.name + "CutDistance"] = limb.distance;
-            out[limb.name + "StumpRadius"] = limb.surfaceRadii[0];
-            out[limb.name + "FragmentRadius"] = limb.surfaceRadii[1];
-            out[limb.name + "StumpAttached"] = limb.caps[0]->getNumParents();
-            out[limb.name + "FragmentAttached"] = limb.caps[1]->getNumParents();
-        }
-        return out;
-    }
-
-    std::map<std::string, osg::Vec3f> NpcAnimation::getLimbSeveringSurfacesForAudit() const
-    {
-        std::map<std::string, osg::Vec3f> out;
-        if (!mLimbSevering) return out;
-        for (const auto& cut : mLimbSevering->cuts)
-            for (unsigned side = 0; side < 2; ++side)
-            {
-                const auto world = getBoneWorldMatrix(side ? cut.child : cut.parent);
-                if (!world) continue;
-                const auto u = osg::Matrixf::transform3x3(cut.surfaceU[side], *world),
-                    v = osg::Matrixf::transform3x3(cut.surfaceV[side], *world);
-                auto normal = u ^ v;
-                normal.normalize();
-                const auto prefix = cut.name + (side ? "Fragment" : "Stump");
-                out[prefix + "Center"] = cut.surfaceCenters[side] * *world;
-                out[prefix + "Normal"] = normal;
-                out[prefix + "Radius"] = osg::Vec3f(cut.surfaceRadii[side], 0, 0);
-            }
-        return out;
-    }
-
-    bool NpcAnimation::setTorsoSevered(bool severed)
-    {
-        if (!severed)
-        {
-            if (mBisection) clearCutBloodFlow();
-            mBisection.reset();
-            return true;
-        }
-        if (mBisection) return true;
-        return rebuildSeveredTorso();
-    }
-
     bool NpcAnimation::rebuildSeveredTorso()
     {
         const auto started = std::chrono::steady_clock::now();
@@ -4703,149 +4616,6 @@ namespace MWRender
             Log(Debug::Warning) << "Procedural waist separation rejected: " << error.what();
             return false;
         }
-    }
-
-    std::map<std::string, double> NpcAnimation::getBisectionStats() const
-    {
-        std::map<std::string, double> out{ { "severed", mBisection ? 1. : 0. }, { "failure", mBisectionFailure } };
-        if (mBisection)
-        {
-            const auto& cut = *mBisection;
-            out["sourceTriangles"] = cut.sourceTriangles;
-            out["resultTriangles"] = cut.resultTriangles;
-            out["capTriangles"] = cut.capTriangles;
-            out["capLoops"] = cut.capLoops;
-            out["protectedTriangles"] = cut.protectedTriangles;
-            out["articulatedSurfaces"] = cut.articulatedSurfaces;
-            out["decalTriangles"] = cut.decalTriangles;
-            out["cutDistance"] = cut.cutDistance;
-            out["surfaceRadius"] = cut.surfaceRadius;
-            out["reconstructionError"] = cut.reconstructionError;
-            out["preparationMilliseconds"] = cut.preparationMilliseconds;
-            out["lowerAttached"] = cut.lower->getNumParents();
-            out["upperAttached"] = cut.upper->getNumParents();
-            out["replacedParts"] = cut.originals.size();
-        }
-        return out;
-    }
-
-    std::map<std::string, osg::Vec3f> NpcAnimation::getBisectionSurfacesForAudit() const
-    {
-        std::map<std::string, osg::Vec3f> out;
-        if (!mBisection) return out;
-        for (unsigned side = 0; side < 2; ++side)
-        {
-            const auto world = getBoneWorldMatrix(side ? "Bip01 Spine1" : "Bip01 Pelvis");
-            if (!world) continue;
-            const auto u = osg::Matrixf::transform3x3(mBisection->surfaceU[side], *world),
-                v = osg::Matrixf::transform3x3(mBisection->surfaceV[side], *world);
-            auto normal = u ^ v;
-            normal.normalize();
-            const std::string prefix = side ? "upper" : "lower";
-            out[prefix + "Center"] = mBisection->surfaceCenters[side] * *world;
-            out[prefix + "Normal"] = normal;
-            out[prefix + "Radius"] = osg::Vec3f(mBisection->surfaceRadius, 0, 0);
-        }
-        return out;
-    }
-
-    std::map<std::string, double> NpcAnimation::getDecapitationStats() const
-    {
-        std::map<std::string,double> out{{"severed", mDecapitation ? 1. : 0.}, {"failure", mDecapitationFailure}};
-        out["prewarmQueued"]=mDecapitationPrewarmQueued;
-        out["warmDrawn"]=mDecapitationWarmDrawn;
-        out["warmTimedOut"]=mDecapitationWarmTimedOut;
-        out["warmDrawables"]=mDecapitationWarmDrawables;
-        out["warmPending"]=mDecapitationRenderPrewarm ? 1. : 0.;
-        if (mDecapitation)
-        {
-            out["sourceTriangles"]=mDecapitation->sourceTriangles;
-            out["resultTriangles"]=mDecapitation->resultTriangles;
-            out["capTriangles"]=mDecapitation->capTriangles;
-            out["capLoops"]=mDecapitation->capLoops;
-            out["helmetInteriorTriangles"]=mDecapitation->helmetInteriorTriangles;
-            out["helmetSurfaceError"]=mDecapitation->helmetSurfaceError;
-            out["cutDistance"]=mDecapitation->cutDistance;
-            out["posedCutPlane"]=mDecapitation->posedCutPlane;
-            out["retainedRigs"]=mDecapitation->retainedRigs.size();
-            out["retainedVertices"]=mDecapitation->retainedVertices;
-            out["retainedVertexMaximum"]=mDecapitation->retainedVertexMaximum;
-            out["reconstructionError"]=mDecapitation->reconstructionError;
-            out["preparationMilliseconds"]=mDecapitation->preparationMilliseconds;
-            out["lowerAttached"]=mDecapitation->lower->getNumParents();
-            out["upperAttached"]=mDecapitation->upper->getNumParents();
-        }
-        return out;
-    }
-
-    std::map<std::string, osg::Vec3f> NpcAnimation::getDecapitationSurfacesForAudit() const
-    {
-        std::map<std::string,osg::Vec3f> out;
-        if(!mDecapitation)return out;
-        for(int side=0;side<2;++side)
-        {
-            const auto world=getBoneWorldMatrix(side?"Bip01 Head":"Bip01 Neck");
-            if(!world)continue;
-            const auto u=osg::Matrixf::transform3x3(mDecapitation->surfaceU[side],*world);
-            const auto v=osg::Matrixf::transform3x3(mDecapitation->surfaceV[side],*world);
-            auto normal=u^v;normal.normalize();
-            const std::string prefix=side?"upper":"lower";
-            out[prefix+"Center"]=mDecapitation->surfaceCenters[side] * *world;
-            out[prefix+"Normal"]=normal;
-            out[prefix+"Radius"]=osg::Vec3f(mDecapitation->surfaceRadius,0,0);
-        }
-        return out;
-    }
-
-    bool NpcAnimation::prewarmDecapitationMaterial()
-    {
-        if(mDecapitationCapState&&mDecapitationHeadCapState)return true;
-        if(mPtr==MWMechanics::getPlayer()||mBodyAwareness||mViewMode!=VM_Normal)return false;
-        static std::mutex mutex;
-        using MaterialPair=std::array<osg::observer_ptr<osg::StateSet>,2>;
-        static std::map<Resource::ResourceSystem*,MaterialPair> materials;
-        std::lock_guard lock(mutex);
-        auto& cached=materials[mResourceSystem];
-        if(cached[0].lock(mDecapitationCapState)&&cached[1].lock(mDecapitationHeadCapState))return true;
-        try
-        {
-            std::array<osg::ref_ptr<osg::StateSet>,2> prepared;
-            for(unsigned side=0;side<2;++side)
-            {
-                const VFS::Path::NormalizedView original(side?"textures/brutal_dm/cut_head.png":"textures/brutal_dm/cut_body.png");
-                const VFS::Path::NormalizedView fallback("textures/brutal/neck_cut.png");
-                const auto path=mResourceSystem->getVFS()->exists(original)?original:fallback;
-                if(!mResourceSystem->getVFS()->exists(path))return false;
-                osg::ref_ptr<osg::Texture2D> texture=new osg::Texture2D(mResourceSystem->getImageManager()->getImage(path));
-                texture->setWrap(osg::Texture::WRAP_S,osg::Texture::CLAMP_TO_EDGE);
-                texture->setWrap(osg::Texture::WRAP_T,osg::Texture::CLAMP_TO_EDGE);
-                texture->setResizeNonPowerOfTwoHint(false);
-                mResourceSystem->getSceneManager()->applyFilterSettings(texture);
-                osg::ref_ptr<osg::StateSet> state=new osg::StateSet;
-                osg::ref_ptr<osg::Material> material=new osg::Material;
-                material->setDiffuse(osg::Material::FRONT_AND_BACK,osg::Vec4(1,1,1,1));
-                material->setAmbient(osg::Material::FRONT_AND_BACK,osg::Vec4(.6f,.6f,.6f,1));
-                state->setAttributeAndModes(material,osg::StateAttribute::ON);
-                state->setMode(GL_LIGHTING,osg::StateAttribute::ON);
-                state->setMode(GL_CULL_FACE,osg::StateAttribute::ON);
-                state->setMode(GL_BLEND,osg::StateAttribute::OFF);
-                state->setAttributeAndModes(new SceneUtil::AutoDepth);
-                state->setTextureAttributeAndModes(0,texture,osg::StateAttribute::ON);
-                state->setTextureAttribute(0,new SceneUtil::TextureType("diffuseMap"));
-                const std::vector<DecapitationGeometry::Vertex> vertices{
-                    {osg::Vec3f(0,0,0),osg::Vec3f(0,0,1),osg::Vec2f(0,0),osg::Vec4f(1,1,1,1)},
-                    {osg::Vec3f(1,0,0),osg::Vec3f(0,0,1),osg::Vec2f(1,0),osg::Vec4f(1,1,1,1)},
-                    {osg::Vec3f(0,1,0),osg::Vec3f(0,0,1),osg::Vec2f(0,1),osg::Vec4f(1,1,1,1)}};
-                auto warm=DecapitationGeometry::makeGeometry(vertices,state,osg::Matrixf::identity());
-                mResourceSystem->getSceneManager()->recreateShaders(warm);
-                if(auto* compile=mResourceSystem->getSceneManager()->getIncrementalCompileOperation())
-                {compile->add(warm);++mDecapitationPrewarmQueued;}
-                prepared[side]=warm->getStateSet();cached[side]=prepared[side];
-            }
-            mDecapitationCapState=prepared[0];mDecapitationHeadCapState=prepared[1];return true;
-        }
-        catch(const std::exception& error)
-        {Log(Debug::Warning)<<"Could not prewarm neck material: "<<error.what();return false;}
     }
 
     bool NpcAnimation::rebuildSeveredHead(bool prewarmOnly)

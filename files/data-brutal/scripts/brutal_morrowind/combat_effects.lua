@@ -330,12 +330,18 @@ return {
                     healthDamage=data.actualHealthDamage, attackId=data.attackId,
                 })
             end
+            local canDismember
+            if type(types.Actor.canBrutalDismember) == 'function' then
+                canDismember = types.Actor.canBrutalDismember(self) == true
+            else
+                canDismember = types.NPC.objectIsInstance(self)
+            end
             local armEligible, selectedLimb = decapitation.considerArm(attack,
                 data.aliveBefore == true, data.deadAfter == true,
-                types.NPC.objectIsInstance(self), types.Player.objectIsInstance(self))
+                canDismember, types.Player.objectIsInstance(self))
             local legEligible, selectedLeg, draw = decapitation.considerLegs(attack,
                 data.aliveBefore == true, data.deadAfter == true,
-                types.NPC.objectIsInstance(self), types.Player.objectIsInstance(self))
+                canDismember, types.Player.objectIsInstance(self))
             if armEligible or legEligible then
                 local chosen = armEligible and selectedLimb or selectedLeg
                 if chosen ~= 0 and limbMask==0 and not decapSelected and not torsoSelected then
@@ -350,7 +356,7 @@ return {
             end
             local waistEligible, waistSelected = decapitation.considerBisection(attack,
                 data.aliveBefore == true, data.deadAfter == true,
-                types.NPC.objectIsInstance(self), types.Player.objectIsInstance(self))
+                canDismember, types.Player.objectIsInstance(self))
             if waistEligible then
                 bisectionEligible = bisectionEligible + 1
                 if waistSelected and not decapSelected and not torsoSelected and limbMask==0 then
@@ -365,7 +371,7 @@ return {
             end
             local eligible, selected, draw = decapitation.consider(attack,
                 data.aliveBefore == true, data.deadAfter == true,
-                types.NPC.objectIsInstance(self), types.Player.objectIsInstance(self))
+                canDismember, types.Player.objectIsInstance(self))
             if not eligible then
                 flushPendingLethalBlood()
                 return

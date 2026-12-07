@@ -1008,8 +1008,8 @@ namespace MWRender
             float width = source.width;
             if (cut)
             {
-                const auto* npc = dynamic_cast<const NpcAnimation*>(animation);
-                const auto point = npc ? npc->getCutPoolPoint(outlet) : std::nullopt;
+                const auto* actorAnim = dynamic_cast<const ActorAnimation*>(animation);
+                const auto point = actorAnim ? actorAnim->getCutPoolPoint(outlet) : std::nullopt;
                 if (!point)
                 {
                     source.stableSince = -1.f;

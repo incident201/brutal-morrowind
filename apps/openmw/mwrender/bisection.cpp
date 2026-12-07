@@ -70,6 +70,7 @@ namespace MWRender
         osg::ref_ptr<SceneUtil::RigGeometry> rig;
         std::vector<osg::observer_ptr<osg::Node>> sourcePath;
         BoneWorld bones;
+        std::array<std::string, 2> anchors{ "Bip01 Pelvis", "Bip01 Spine1" };
         std::array<std::map<std::string, osg::Matrixf>, 2> overrides;
         std::array<osg::ref_ptr<osg::Geometry>, 2> sampled;
         std::array<osg::Matrixf, 2> toLocal;
@@ -103,7 +104,7 @@ namespace MWRender
                 return sampled[side];
             traversal[side] = frame;
             sampled[side] = nullptr;
-            const auto anchor = bones(side ? "Bip01 Spine1" : "Bip01 Pelvis");
+            const auto anchor = bones(anchors[side]);
             if (!anchor)
                 return nullptr;
             toLocal[side] = osg::Matrixf::inverse(*anchor);
@@ -328,17 +329,25 @@ namespace MWRender
     bool BisectionGeometry::build(const std::vector<DecapitationGeometry::Snapshot>& snapshots,
         const BoneWorld& bones, const BoneWorld& liveBones, const BoneSide& boneSide, const LimbSide& limbSide,
         const osg::Matrixf& pelvis, const osg::Matrixf& spine, const osg::Vec3f& axis,
-        float offset, osg::StateSet* lowerCap, osg::StateSet* upperCap)
+        float offset, osg::StateSet* lowerCap, osg::StateSet* upperCap,
+        float scale, std::string pelvisBone, std::string spineBone)
     {
         failure = 2;
         if (snapshots.empty() || snapshots.size() > 64 || !finite(axis) || std::abs(axis.length2() - 1) > 1e-4f)
             return false;
+        anchors = { std::move(pelvisBone), std::move(spineBone) };
+        const float safeScale = std::max(1.f, scale);
+        const float maxExtent = 80.f * safeScale;
+        const float maxGap = 6.f * safeScale;
         inverse = { osg::Matrixf::inverse(pelvis), osg::Matrixf::inverse(spine) };
         spineInPelvis = spine * inverse[0];
         cutDistance = offset;
         center = spine.getTrans() + axis * offset;
         normal = axis;
-        std::vector<CutSegment> segments;
+        std::vector<std::pair<std::vector<osg::Vec3f>, std::vector<std::vector<int>>>> loopSets;
+        std::vector<CutSegment> openOpaqueSegments;
+        std::vector<std::vector<CutSegment>> perMeshOpenSegments;
+        std::vector<CutSegment> alphaSegments;
         std::size_t totalVertices = 0;
         for (const auto& snapshot : snapshots)
         {
@@ -349,9 +358,12 @@ namespace MWRender
             for (auto* node : snapshot.sourcePath) source->sourcePath.emplace_back(node);
             source->snapshot.sourcePath.clear();
             source->bones = liveBones;
+            source->anchors = anchors;
             source->initialInverse = inverse;
             source->rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
             auto* geometry = snapshot.geometry.get();
+            const bool alphaDecor = snapshot.alphaDecor
+                || DecapitationGeometry::isAlphaDecor(geometry->getStateSet(), snapshot.statePath);
             const auto* positions = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
             const auto* normals = dynamic_cast<const osg::Vec3Array*>(geometry->getNormalArray());
             const auto* colors = dynamic_cast<const osg::Vec4Array*>(geometry->getColorArray());
@@ -364,6 +376,11 @@ namespace MWRender
                 if (!finite(position))
                     return false;
             if (source->rig)
+            {
+                std::array<std::vector<float>, 2> limbWeights{
+                    std::vector<float>(positions->size(), 0.f),
+                    std::vector<float>(positions->size(), 0.f),
+                };
                 for (const auto& name : source->rig->getInfluencingBoneNames())
                 {
                     const auto world = bones(name);
@@ -371,18 +388,18 @@ namespace MWRender
                     if (!world || owner < 0)
                     { failure = 13; return false; }
                     source->overrides[1 - owner].emplace(name, *world * inverse[1 - owner]);
-                    if (limb < 0)
-                        continue;
-                    for (unsigned index : source->rig->getVerticesInfluencedBy(name))
-                    {
-                        if (index >= positions->size())
-                            return false;
-                        auto& value = source->protectedSide[index];
-                        if (value >= 0 && value != limb)
-                        { failure = 13; return false; }
-                        value = limb;
-                    }
+                    if (limb == 0 || limb == 1)
+                        source->rig->accumulateBoneWeights(name, limbWeights[limb]);
                 }
+                for (std::size_t i = 0; i < positions->size(); ++i)
+                {
+                    const float w0 = limbWeights[0][i], w1 = limbWeights[1][i];
+                    if (w0 > .5f && w0 > w1)
+                        source->protectedSide[i] = 0;
+                    else if (w1 > .5f && w1 > w0)
+                        source->protectedSide[i] = 1;
+                }
+            }
             std::array<int, 8> dimensions{};
             for (unsigned unit = 0; unit < 8; ++unit)
                 if (const auto* array = geometry->getTexCoordArray(unit); array && array->getNumElements() == positions->size())
@@ -441,17 +458,23 @@ namespace MWRender
             }
             if (!meshSegments.empty())
             {
-                std::vector<osg::Vec3f> meshPoints;
-                std::vector<std::vector<int>> meshLoops;
-                bool closed = buildCutContours(meshSegments, meshPoints, meshLoops) == 0;
-                if (!closed && closeOpenCutChains(meshSegments, 6.f))
-                    closed = buildCutContours(meshSegments, meshPoints, meshLoops) == 0;
-                // A mesh that still cannot close is split without a cap of its own;
-                // the body and the other layers cap the cut.
-                if (closed)
-                    segments.insert(segments.end(), meshSegments.begin(), meshSegments.end());
-                else
+                if (alphaDecor)
+                {
+                    alphaSegments.insert(alphaSegments.end(), meshSegments.begin(), meshSegments.end());
                     ++uncappedMeshes;
+                }
+                else
+                {
+                    std::vector<osg::Vec3f> meshPoints;
+                    std::vector<std::vector<int>> meshLoops;
+                    if (buildCutContours(meshSegments, meshPoints, meshLoops) == 0)
+                        loopSets.emplace_back(std::move(meshPoints), std::move(meshLoops));
+                    else
+                    {
+                        openOpaqueSegments.insert(openOpaqueSegments.end(), meshSegments.begin(), meshSegments.end());
+                        perMeshOpenSegments.push_back(std::move(meshSegments));
+                    }
+                }
             }
             sources.push_back(source);
             for (unsigned side = 0; side < 2; ++side)
@@ -476,10 +499,54 @@ namespace MWRender
                     surfaces.push_back(surface);
                 }
         }
+        if (!openOpaqueSegments.empty())
+        {
+            std::vector<osg::Vec3f> mergedPoints;
+            std::vector<std::vector<int>> mergedLoops;
+            bool closed = buildCutContours(openOpaqueSegments, mergedPoints, mergedLoops) == 0;
+            if (!closed && closeOpenCutChains(openOpaqueSegments, maxGap))
+                closed = buildCutContours(openOpaqueSegments, mergedPoints, mergedLoops) == 0;
+            if (closed)
+                loopSets.emplace_back(std::move(mergedPoints), std::move(mergedLoops));
+            else
+            {
+                for (auto& meshSegs : perMeshOpenSegments)
+                {
+                    mergedPoints.clear();
+                    mergedLoops.clear();
+                    if (closeOpenCutChains(meshSegs, maxGap)
+                        && buildCutContours(meshSegs, mergedPoints, mergedLoops) == 0)
+                        loopSets.emplace_back(std::move(mergedPoints), std::move(mergedLoops));
+                    else
+                        ++uncappedMeshes;
+                }
+            }
+        }
+        if (loopSets.empty() && !alphaSegments.empty())
+        {
+            std::vector<osg::Vec3f> mergedPoints;
+            std::vector<std::vector<int>> mergedLoops;
+            bool closed = buildCutContours(alphaSegments, mergedPoints, mergedLoops) == 0;
+            if (!closed && closeOpenCutChains(alphaSegments, maxGap))
+                closed = buildCutContours(alphaSegments, mergedPoints, mergedLoops) == 0;
+            if (closed)
+                loopSets.emplace_back(std::move(mergedPoints), std::move(mergedLoops));
+        }
         std::vector<osg::Vec3f> points;
         std::vector<std::vector<int>> loops;
-        if (const int error = buildCutContours(segments, points, loops))
-        { failure = error; return false; }
+        for (const auto& [setPoints, setLoops] : loopSets)
+        {
+            const int base = static_cast<int>(points.size());
+            points.insert(points.end(), setPoints.begin(), setPoints.end());
+            for (const auto& loop : setLoops)
+            {
+                std::vector<int> shifted;
+                shifted.reserve(loop.size());
+                for (int idx : loop) shifted.push_back(base + idx);
+                loops.push_back(std::move(shifted));
+            }
+        }
+        if (loops.empty()) { failure = 4; return false; }
         osg::Vec3f u = normal ^ osg::Vec3f(0, 0, 1);
         if (u.length2() < .01f) u = normal ^ osg::Vec3f(0, 1, 0);
         u.normalize();
@@ -496,12 +563,24 @@ namespace MWRender
             }
             return inside;
         };
+        std::vector<float> absAreas(loops.size(), 0.f);
+        for (std::size_t li = 0; li < loops.size(); ++li)
+        {
+            float aSum = 0.f;
+            for (std::size_t i = 0; i < loops[li].size(); ++i)
+            {
+                const auto a = xy(loops[li][i]), b = xy(loops[li][(i + 1) % loops[li].size()]);
+                aSum += a.x() * b.y() - b.x() * a.y();
+            }
+            absAreas[li] = std::abs(aSum);
+        }
         std::vector<osg::Vec3f> exteriorPoints;
         for (std::size_t li = 0; li < loops.size(); ++li)
         {
             bool nested = false;
             for (std::size_t j = 0; j < loops.size(); ++j)
-                if (j != li && contains(loops[j], xy(loops[li][0]))) nested = true;
+                if (j != li && (absAreas[li] < absAreas[j] || (absAreas[li] == absAreas[j] && li > j))
+                    && contains(loops[j], xy(loops[li][0]))) nested = true;
             if (nested) continue;
             auto loop = loops[li];
             float area = 0, extent = 0;
@@ -511,7 +590,7 @@ namespace MWRender
                 area += a.x() * b.y() - b.x() * a.y();
                 extent = std::max(extent, a.length());
             }
-            if (std::abs(area) < .01f || extent > 80.f)
+            if (std::abs(area) < .01f || extent > maxExtent)
             { failure = 8; return false; }
             if (area < 0) std::reverse(loop.begin(), loop.end());
             osg::ref_ptr<osg::Geometry> polygon = new osg::Geometry;

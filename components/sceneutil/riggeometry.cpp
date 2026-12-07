@@ -271,6 +271,21 @@ namespace SceneUtil
         return result;
     }
 
+    void RigGeometry::accumulateBoneWeights(std::string_view name, std::vector<float>& weights) const
+    {
+        if (!mData)
+            return;
+        for (const auto& [influences, vertices] : mData->mInfluences)
+            for (const auto& [index, weight] : influences)
+                if (weight > 0.f && Misc::StringUtils::ciEqual(mData->mBones[index].mName, name))
+                {
+                    for (unsigned short vertex : vertices)
+                        if (vertex < weights.size())
+                            weights[vertex] += weight;
+                    break;
+                }
+    }
+
     std::optional<float> RigGeometry::getBoneLocalMaxX(std::string_view name) const
     {
         if (!mData || !mSourceGeometry)

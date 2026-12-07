@@ -8,16 +8,21 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <LinearMath/btTransform.h>
 
 namespace MWPhysics::LimbSevering
 {
     inline constexpr unsigned LeftLeg = 1, RightLeg = 2, LeftArm = 4, RightArm = 8;
     inline constexpr std::size_t PartCount = 11;
+    inline constexpr std::size_t MaxParts = 64;
     inline constexpr std::size_t PoseBytes = 8 + PartCount * 7 * sizeof(float);
     inline constexpr btScalar MaximumOffset = 131072;
     inline constexpr btScalar SeparationSpeed = 40;
     inline constexpr std::array<std::size_t, 4> Roots{ 8, 10, 3, 5 };
+    inline constexpr std::array<std::string_view, 4> RootBones{
+        "Bip01 L Calf", "Bip01 R Calf", "Bip01 L UpperArm", "Bip01 R UpperArm"
+    };
 
     inline bool validMask(unsigned mask) { return mask != 0 && (mask & ~15u) == 0; }
 
@@ -62,13 +67,16 @@ namespace MWPhysics::LimbSevering
             out.push_back(static_cast<char>((value >> shift) & 0xff));
     }
 
-    inline std::string encodePose(unsigned mask, const std::array<btTransform, PartCount>& world,
+    inline std::string encodePose(unsigned mask, const std::vector<btTransform>& world,
         const btTransform& actorFrame)
     {
-        if (!validMask(mask) || !finiteRigid(actorFrame)) return {};
-        std::string bytes("LSP1");
-        bytes.reserve(PoseBytes);
+        if (!validMask(mask) || world.empty() || world.size() > MaxParts || !finiteRigid(actorFrame)) return {};
+        const bool legacy = world.size() == PartCount;
+        std::string bytes(legacy ? "LSP1" : "LSP2");
+        bytes.reserve((legacy ? 8 : 12) + world.size() * 7 * sizeof(float));
         appendUnsigned(bytes, mask);
+        if (!legacy)
+            appendUnsigned(bytes, static_cast<std::uint32_t>(world.size()));
         for (const auto& transform : world)
         {
             if (!finiteRigid(transform)) return {};
@@ -84,11 +92,15 @@ namespace MWPhysics::LimbSevering
         return bytes;
     }
 
-    inline std::optional<std::array<btTransform, PartCount>> decodePose(
-        std::string_view bytes, unsigned mask, const btTransform& actorFrame)
+    inline std::optional<std::vector<btTransform>> decodePose(
+        std::string_view bytes, unsigned mask, std::size_t expectedParts, const btTransform& actorFrame)
     {
-        if (bytes.size() != PoseBytes || bytes.substr(0, 4) != "LSP1" || !validMask(mask)
-            || !finiteRigid(actorFrame)) return {};
+        if (!validMask(mask) || expectedParts == 0 || expectedParts > MaxParts || !finiteRigid(actorFrame)
+            || bytes.size() < 8)
+            return {};
+        const bool isV1 = bytes.substr(0, 4) == "LSP1";
+        const bool isV2 = bytes.substr(0, 4) == "LSP2";
+        if (!isV1 && !isV2) return {};
         std::size_t cursor = 4;
         const auto readUnsigned = [&]() {
             std::uint32_t bits = 0;
@@ -97,8 +109,17 @@ namespace MWPhysics::LimbSevering
             return bits;
         };
         if (readUnsigned() != mask) return {};
+        std::size_t count = PartCount;
+        if (isV2)
+        {
+            if (bytes.size() < 12) return {};
+            count = readUnsigned();
+        }
+        if (count != expectedParts) return {};
+        const std::size_t expectedBytes = (isV2 ? 12 : 8) + count * 7 * sizeof(float);
+        if (bytes.size() != expectedBytes) return {};
         const auto read = [&]() { return std::bit_cast<float>(readUnsigned()); };
-        std::array<btTransform, PartCount> world;
+        std::vector<btTransform> world(count);
         for (auto& transform : world)
         {
             const float x = read(), y = read(), z = read();
@@ -114,6 +135,22 @@ namespace MWPhysics::LimbSevering
             if (!finiteRigid(transform)) return {};
         }
         return world;
+    }
+
+    inline std::string encodePose(unsigned mask, const std::array<btTransform, PartCount>& world,
+        const btTransform& actorFrame)
+    {
+        return encodePose(mask, std::vector<btTransform>(world.begin(), world.end()), actorFrame);
+    }
+
+    inline std::optional<std::array<btTransform, PartCount>> decodePose(
+        std::string_view bytes, unsigned mask, const btTransform& actorFrame)
+    {
+        const auto decoded = decodePose(bytes, mask, PartCount, actorFrame);
+        if (!decoded || decoded->size() != PartCount) return {};
+        std::array<btTransform, PartCount> out;
+        std::copy(decoded->begin(), decoded->end(), out.begin());
+        return out;
     }
 }
 #endif
