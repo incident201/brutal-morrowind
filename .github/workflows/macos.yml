@@ -1,10 +1,11 @@
-name: Reusable macOS workflow
+name: macOS
 
 # Builds the Apple Silicon .dmg with CI/brutal/build-macos.sh, using the arm64
-# vcpkg bundle and Homebrew qt@6 from CI/before_install.macos.sh.
+# vcpkg bundle and minimal Homebrew Qt6 (qtbase/qtsvg/qttools/qttranslations).
 
 on:
   workflow_call:
+  workflow_dispatch:
 
 jobs:
   Package:

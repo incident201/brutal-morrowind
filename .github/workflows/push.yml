@@ -29,6 +29,4 @@ jobs:
       image: "2022"
       build-type: Release
       package: true
-
-  macOS:
-    uses: ./.github/workflows/macos.yml
+# macOS builds run on release tags (release.yml) and on demand via macos.yml (workflow_dispatch).
