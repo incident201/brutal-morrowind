@@ -94,6 +94,8 @@ namespace MWPhysics
         btTypedConstraint* detachedJoint(unsigned fragment) const;
         std::vector<std::pair<std::string, osg::Matrixf>> detachedBonePoses(unsigned fragment) const;
         const osg::Matrixf& getHeadBoneFromBody() const;
+        bool isCreature() const { return mCreature; }
+        bool canGrabDetachedFragment(unsigned fragment, float* outMass = nullptr, float* outMaxExtent = nullptr) const;
         // One bounded momentum change for exactly the struck connected fragment.
         bool applyKick(std::size_t part, const osg::Vec3f& velocity, const osg::Vec3f& point);
         bool applyCorpseImpulse(std::size_t part, const osg::Vec3f& point,

@@ -1827,20 +1827,27 @@ namespace MWPhysics
         // can lie far from the corpse reference, where attaching to bestPtr attenuates the hit.
         MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
         const float hitPitch = charged ? 0.92f : 1.02f;
-        if (!bestPtr.getClass().isNpc()
-            || !sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Brutal Flesh Hit"), 0.85f, hitPitch))
-            sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Health Damage"), 0.85f, hitPitch);
         const bool redBlood = (bestPtr.getType() == ESM::NPC::sRecordId && bestPtr.get<ESM::NPC>()->mBase->mBloodType == 0)
             || (bestPtr.getType() == ESM::Creature::sRecordId && bestPtr.get<ESM::Creature>()->mBase->mBloodType == 0);
+        const bool metallicCorpse = bestPtr.getType() == ESM::Creature::sRecordId
+            && bestPtr.get<ESM::Creature>()->mBase->mBloodType == 2;
+        if (metallicCorpse)
+        {
+            if (!sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Brutal Sword Stone"), 0.75f, hitPitch))
+                sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Heavy Armor Hit"), 0.85f, hitPitch);
+        }
+        else if (!redBlood
+            || !sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Brutal Flesh Hit"), 0.85f, hitPitch))
+            sndMgr->playSound3D(bestPoint, ESM::RefId::stringRefId("Health Damage"), 0.85f, hitPitch);
         if (Settings::game().mBrutalEnabled && redBlood)
         {
             const auto world = MWBase::Environment::get().getWorld();
             const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash"
                 : attackType == ESM::Weapon::AT_Chop ? "chop" : "thrust";
-            if (Settings::game().mNpcBloodDecals && bestPtr.getClass().isNpc())
-                if (auto* npc = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(bestPtr)))
-                    if (npc->addBloodDecal(bestPoint, bestNormal, kind, charged, -1))
-                        MWBase::Environment::get().getLuaManager()->storeNpcBloodDecals(bestPtr, npc->getBloodDecalData());
+            if (Settings::game().mNpcBloodDecals)
+                if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(bestPtr)))
+                    if (anim->addBloodDecal(bestPoint, bestNormal, kind, charged, -1))
+                        MWBase::Environment::get().getLuaManager()->storeNpcBloodDecals(bestPtr, anim->getBloodDecalData());
             if (Settings::game().mBrutalWeaponBlood && !weapon.isEmpty() && attacker.getClass().isNpc())
                 if (auto* attackerNpc = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(attacker)))
                 {
@@ -2100,8 +2107,13 @@ namespace MWPhysics
                     }
                 }
                 if (position) { position->x()=dynamics[0].x();position->y()=dynamics[0].y();position->z()=ragdoll->bottom(); }
-                if (supported && ragdoll->speed()<35.f && ragdoll->angularSpeed()<1.5f) push.settled+=duration;
-                else push.settled=0.f;
+                const bool creatureSettled = ragdoll->isCreature()
+                    && supported && dynamics[1].length() < 30.f
+                    && (ragdoll->angularSpeed() < 3.0f || push.age >= 3.0f);
+                if (creatureSettled || (!ragdoll->isCreature() && supported && ragdoll->speed() < 35.f && ragdoll->angularSpeed() < 1.5f))
+                    push.settled += duration;
+                else
+                    push.settled = 0.f;
                 if (stats.isDead())
                 {
                     mPushRagdolls.erase(it); // Retain the same body and momentum as a corpse.
@@ -2183,6 +2195,30 @@ namespace MWPhysics
                         }
                     }
                 }
+                if (animation && ptr.getType() == ESM::REC_CREA && standUp.empty() && poses.size() >= 2)
+                {
+                    // Creatures have no DM stand-up clip and recover via animation blend.
+                    // Align yaw to the lying spine (pelvis->head if prone, head->pelvis if
+                    // supine) so the blend pitches cleanly upright without a 180-deg twist.
+                    const auto at = [&](std::string_view name) -> std::optional<osg::Vec3f> {
+                        for (const auto& [bone, matrix] : poses)
+                            if (bone == name)
+                                return matrix.getTrans();
+                        return std::nullopt;
+                    };
+                    const auto pelvis = at("Bip01 Pelvis"), head = at("Bip01 Head");
+                    const auto left = at("Bip01 L UpperArm"), right = at("Bip01 R UpperArm");
+                    if (pelvis && head && left && right)
+                    {
+                        const osg::Vec3f up = *head - *pelvis;
+                        const osg::Vec3f front = (*left - *right) ^ up;
+                        osg::Vec3f riseDir = front.z() < 0.f
+                            ? osg::Vec3f(up.x(), up.y(), 0.f)
+                            : osg::Vec3f(-up.x(), -up.y(), 0.f);
+                        if (riseDir.normalize() > 1e-3f)
+                            standUpYaw = std::atan2(riseDir.x(), riseDir.y());
+                    }
+                }
                 if (auto* actor = getActor(ptr); actor && !dynamics.empty())
                     safePos = findSafeRecoveryPosition(
                         actor, dynamics[0], found->second->bottom(), fallbackOrigin, standUpYaw, recoveredOnGround);
@@ -2210,7 +2246,8 @@ namespace MWPhysics
                     animation->setBoneWorldMatrix(bone, matrix);
             if (animation)
             {
-                const float baseBlend = standUp.empty() ? .6f : .25f;
+                const float baseBlend = !standUp.empty() ? .25f
+                    : (ptr.getType() == ESM::REC_CREA ? .85f : .6f);
                 const float blendDuration = baseBlend + std::min(.2f, relocateDist / 200.f);
                 animation->endRagdollPose(blendDuration);
             }
@@ -2228,6 +2265,8 @@ namespace MWPhysics
             MWBase::Environment::get().getMechanicsManager()->forceStateUpdate(ptr);
             if (!standUp.empty())
                 MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr, standUp);
+            else if (ptr.getType() == ESM::REC_CREA)
+                MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr);
         }
     }
 
@@ -3035,6 +3074,8 @@ namespace MWPhysics
             for (const auto& [ref, ragdoll] : mRagdolls)
                 if (const unsigned fragment = ragdoll->detachedFragment(ray.m_collisionObject))
                 {
+                    if (!ragdoll->canGrabDetachedFragment(fragment))
+                        return {};
                     const auto ptr = ragdoll->getPtr();
                     if (ptr.isInCell() && player.isInCell() && ptr.getRefData().isEnabled()
                         && ptr.getCell()->getCell()->getWorldSpace() == player.getCell()->getCell()->getWorldSpace())
@@ -3086,6 +3127,9 @@ namespace MWPhysics
             if (found == mRagdolls.end())
                 return false;
             const auto& ragdoll = *found->second;
+            float fragMass = 0.f, fragMaxExtent = 0.f;
+            if (!ragdoll.canGrabDetachedFragment(fragment, &fragMass, &fragMaxExtent))
+                return false;
             auto bodies = ragdoll.detachedBodies(fragment);
             const bool arm = fragment == 4u || fragment == 8u;
             // Grip the forearm, retaining the elbow's relative pose. The upper-arm
@@ -3118,7 +3162,9 @@ namespace MWPhysics
                 grip.headForward -= grip.headUp * (grip.headForward * grip.headUp);
                 grip.headForward.normalize();
                 grip.contact -= grip.headUp * grip.half.y();
-                grip.thickness = grip.half[2];
+                grip.thickness = ragdoll.isCreature() ? std::clamp(grip.half[2], 3.f, 14.f) : grip.half[2];
+                if (ragdoll.isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
+                    grip.dual = true;
             }
             else
             {
@@ -3129,7 +3175,11 @@ namespace MWPhysics
                 grip.contact = arm ? osg::Vec3f() : osg::Vec3f(0.f, -2.f, 0.f);
                 grip.narrowEnd = true;
                 grip.shaft = arm;
-                grip.thickness = arm ? 4.f : 5.f;
+                grip.thickness = ragdoll.isCreature()
+                    ? std::clamp(grip.half[2], arm ? 4.f : 5.f, 10.f)
+                    : (arm ? 4.f : 5.f);
+                if (ragdoll.isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
+                    grip.dual = true;
             }
             if (info)
                 *info = { grip.half, mass, grip.half.length(), grip.dual };

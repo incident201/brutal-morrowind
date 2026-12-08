@@ -50,7 +50,11 @@ eventHandlers = {
         if not available() or (data.kind ~= 'blood' and data.kind ~= 'sparks') then return end
         local actor, player = data.actor, world.players[1]
         if not actor or not actor:isValid() or not actor.enabled or not actor.cell
-            or not player or not player.cell or not types.NPC.objectIsInstance(actor) then return end
+            or not player or not player.cell or not types.Actor.objectIsInstance(actor) then return end
+        if data.kind == 'blood' and not types.NPC.objectIsInstance(actor) then
+            local rec = types.Creature.objectIsInstance(actor) and types.Creature.record(actor) or nil
+            if not rec or (rec.bloodType or 0) ~= 0 then return end
+        end
         local connected = actor.cell == player.cell or (actor.cell.isExterior and player.cell.isExterior)
         if not connected or (actor.position - player.position):length() > 2400 then return end
         if not data.position or (data.position - actor.position):length() > 350 then return end

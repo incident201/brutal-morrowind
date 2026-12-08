@@ -79,6 +79,11 @@ namespace MWRender
         void startBisectionBloodFlow();
         void startLimbSeveringBloodFlow();
         std::optional<CutPoolPoint> getCutPoolPoint(BloodPoolOutlet outlet) const;
+        virtual bool addBloodDecal(const osg::Vec3f& position, const osg::Vec3f& outward,
+            std::string_view kind, bool power, int hitPart = -1);
+        virtual std::string getBloodDecalData() const;
+        virtual bool restoreBloodDecals(std::string_view data, bool merge = false);
+        virtual std::map<std::string, double> getBloodDecalStats() const;
         virtual std::shared_ptr<const ESM::ReleasedEquipmentState> captureReleasedEquipment(
             int slot, const osg::Matrixf& itemRoot, float mass, float& maxWorldVertexError) const
         {
@@ -90,6 +95,13 @@ namespace MWRender
     protected:
         struct CutBloodFlow;
         std::shared_ptr<CutBloodFlow> mCutBloodFlow;
+        struct CreatureBloodDecals;
+        std::shared_ptr<CreatureBloodDecals> mCreatureBloodDecals;
+        void prewarmCreatureBloodDecals();
+        void rebuildCreatureBloodDecals();
+        void transferCreatureBloodDecalsToHead(DecapitationGeometry& target, bool bindSources = false);
+        void transferCreatureBloodDecalsToTorso(BisectionGeometry& target, bool bindSources = false);
+        void transferCreatureBloodDecalsToLimbs(LimbSeveringGeometry& target, bool bindSources = false);
         void updateCutBloodFlow(float dt);
         void emitCutBloodFlow(osg::NodeVisitor& visitor);
         void clearCutBloodFlow();

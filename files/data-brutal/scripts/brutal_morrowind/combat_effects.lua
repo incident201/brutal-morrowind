@@ -128,10 +128,19 @@ local function flushPendingLethalBlood()
     if not settings.get('bloodEffects') then return previous.spawnBloodEffect(pending.position) end
 end
 
+local function isRedBloodActor(actor)
+    if types.NPC.objectIsInstance(actor) then return true end
+    if types.Creature.objectIsInstance(actor) then
+        local rec = types.Creature.record(actor)
+        return rec ~= nil and (rec.bloodType or 0) == 0
+    end
+    return false
+end
+
 interface.spawnBloodEffect = function(position)
     flushPendingLethalBlood()
-    -- Creatures have no wound surfaces here: they keep their own stock blood.
-    if not available or not types.NPC.objectIsInstance(self) then return previous.spawnBloodEffect(position) end
+    -- Non-flesh creatures (skeletons, centurions, ghosts, atronachs) keep their own stock blood.
+    if not available or not isRedBloodActor(self) then return previous.spawnBloodEffect(position) end
     -- Defer the ordinary hit blood puff on a potentially dismembering lethal player
     -- melee blow so a successful sever replaces it cleanly with the cut blood fountain.
     local dmg = currentAttack and currentAttack.damage and currentAttack.damage.health or 0

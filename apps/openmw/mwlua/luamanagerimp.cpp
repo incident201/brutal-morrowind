@@ -22,6 +22,7 @@
 #include <components/esm3/loadskil.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/esm3/loadarmo.hpp>
+#include <components/esm3/loadcrea.hpp>
 
 #include <components/settings/values.hpp>
 
@@ -784,16 +785,19 @@ namespace MWLua
         bool brutalPowered, bool brutalBlocked, int contactPart, bool brutalGroundFinisher,
         const osg::Vec3f* contactNormal, bool brutalCharged, bool brutalOnStrikeMagic, bool brutalNativeImpactSound)
     {
+        const bool redBloodVictim = !victim.isEmpty()
+            && ((victim.getClass().isNpc() && victim.get<ESM::NPC>()->mBase->mBloodType == 0)
+                || (victim.getType() == ESM::Creature::sRecordId && victim.get<ESM::Creature>()->mBase->mBloodType == 0));
         const bool rangedContact
-            = sourceType == MWMechanics::DamageSourceType::Ranged && contactNormal && victim.getClass().isNpc();
+            = sourceType == MWMechanics::DamageSourceType::Ranged && contactNormal && redBloodVictim;
         if (rangedContact && Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals
-            && successful && !brutalBlocked && victim.get<ESM::NPC>()->mBase->mBloodType == 0)
+            && successful && !brutalBlocked)
         {
             // Anchor to the pose that was hit, before damage or the next animation step moves the surface.
-            if (auto* npc
-                = dynamic_cast<MWRender::NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(victim)))
-                if (npc->addBloodDecal(hitPos, *contactNormal, "projectile", false, contactPart))
-                    storeNpcBloodDecals(victim, npc->getBloodDecalData());
+            if (auto* anim
+                = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(victim)))
+                if (anim->addBloodDecal(hitPos, *contactNormal, "projectile", false, contactPart))
+                    storeNpcBloodDecals(victim, anim->getBloodDecalData());
         }
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table damageTable = view.newTable();

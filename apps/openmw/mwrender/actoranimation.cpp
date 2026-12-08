@@ -1611,6 +1611,8 @@ namespace MWRender
             }
             mResourceSystem->getSceneManager()->recreateShaders(prepared->lower);
             mResourceSystem->getSceneManager()->recreateShaders(prepared->upper);
+            if (!prewarmOnly)
+                transferCreatureBloodDecalsToHead(*prepared, true);
             prepared->prepareDrawBuffers();
             if (prewarmOnly)
                 return true;
@@ -1870,6 +1872,7 @@ namespace MWRender
             }
             mResourceSystem->getSceneManager()->recreateShaders(prepared->lower);
             mResourceSystem->getSceneManager()->recreateShaders(prepared->upper);
+            transferCreatureBloodDecalsToTorso(*prepared, true);
             prepared->prepareDrawBuffers();
             if (mBisection)
                 mBisection->restore();
@@ -2095,6 +2098,7 @@ namespace MWRender
             for (const auto& cut : prepared->cuts)
                 for (const auto& cap : cut.caps)
                     mResourceSystem->getSceneManager()->recreateShaders(cap);
+            transferCreatureBloodDecalsToLimbs(*prepared, true);
             prepared->prepareDrawBuffers();
             for (const auto& anchor : prepared->anchors)
                 if (nodes.find(anchor) == nodes.end())

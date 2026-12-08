@@ -310,31 +310,54 @@ namespace MWLua
                 shieldPlacement->lastKind = kind;
                 shieldPlacement->lastExact = contactExact;
                 if (contactExact) ++shieldPlacement->exactContacts;
-                if (Settings::game().mBrutalEnabled
+                bool blockNonRedCreatureBlood = false;
+                if (kind == "blood" && actor)
+                {
+                    const auto ptr = actor->ptrOrEmpty();
+                    if (!ptr.isEmpty() && ptr.getType() == ESM::Creature::sRecordId
+                        && ptr.get<ESM::Creature>()->mBase->mBloodType != 0)
+                        blockNonRedCreatureBlood = true;
+                }
+                if (!blockNonRedCreatureBlood && Settings::game().mBrutalEnabled
                     && (kind == "blood" ? Settings::game().mBrutalBloodEffects : Settings::game().mBrutalSparkEffects))
                     world->spawnBrutalImpact(kind, actualPosition, direction, intensity, power);
-                if(Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && kind=="blood"&&actor)
+                if (!blockNonRedCreatureBlood && Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals
+                    && kind == "blood" && actor)
                 {
-                    const auto ptr=actor->ptrOrEmpty();
-                    if(!ptr.isEmpty()&&ptr.isInCell()&&ptr.getRefData().isEnabled())
-                        if(auto* npc=dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(ptr)))
+                    const auto ptr = actor->ptrOrEmpty();
+                    if (!ptr.isEmpty() && ptr.isInCell() && ptr.getRefData().isEnabled())
+                        if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
                         {
-                            bool added = npc->addBloodDecal(actualPosition,decalDirection,woundKind,power,woundPart);
+                            bool added = anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, woundPart);
                             if (!added && !contactExact)
+                            {
                                 // The stock random bounds point can lie between the
                                 // legs or outside the posed skin. Try real torso
                                 // surfaces rather than discarding a valid wound.
                                 for (const char* bone : { "Bip01 Spine1", "Bip01 Spine2", "Bip01 Pelvis" })
-                                    if (const auto anchor = npc->getBoneWorldMatrix(bone))
+                                    if (const auto anchor = anim->getBoneWorldMatrix(bone))
                                         if (projectBloodSurface(ptr, anchor->getTrans())
-                                            && npc->addBloodDecal(actualPosition,decalDirection,woundKind,power,woundPart))
+                                            && anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, woundPart))
                                         {
                                             added = true;
                                             ++shieldPlacement->bloodProjectionFallbacks;
                                             break;
                                         }
+                                if (!added && ptr.getType() == ESM::Creature::sRecordId)
+                                {
+                                    const auto half = world->getHalfExtents(ptr);
+                                    const osg::Vec3f center = ptr.getRefData().getPosition().asVec3()
+                                        + osg::Vec3f(0.f, 0.f, half.z());
+                                    if (projectBloodSurface(ptr, center)
+                                        && anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, -1))
+                                    {
+                                        added = true;
+                                        ++shieldPlacement->bloodProjectionFallbacks;
+                                    }
+                                }
+                            }
                             if (added)
-                                context.mLuaManager->storeNpcBloodDecals(ptr, npc->getBloodDecalData());
+                                context.mLuaManager->storeNpcBloodDecals(ptr, anim->getBloodDecalData());
                         }
                 }
             }, "SpawnBrutalImpact");
@@ -365,15 +388,15 @@ namespace MWLua
         api["getNpcBloodDecalStats"] = [context](const GObject& object) {
             sol::table result(context.mLua->unsafeState(),sol::create);
             const auto ptr=object.ptrOrEmpty();
-            if(!ptr.isEmpty())if(const auto* npc=dynamic_cast<const MWRender::NpcAnimation*>(
+            if(!ptr.isEmpty())if(const auto* anim=dynamic_cast<const MWRender::ActorAnimation*>(
                     MWBase::Environment::get().getWorld()->getAnimation(ptr)))
-                for(const auto& [key,value]:npc->getBloodDecalStats())result[key]=value;
+                for(const auto& [key,value]:anim->getBloodDecalStats())result[key]=value;
             return result;
         };
         api["getNpcBloodDecalData"] = [](const GObject& object) {
             const auto ptr=object.ptrOrEmpty();
-            if(!ptr.isEmpty())if(const auto* npc=dynamic_cast<const MWRender::NpcAnimation*>(
-                    MWBase::Environment::get().getWorld()->getAnimation(ptr)))return npc->getBloodDecalData();
+            if(!ptr.isEmpty())if(const auto* anim=dynamic_cast<const MWRender::ActorAnimation*>(
+                    MWBase::Environment::get().getWorld()->getAnimation(ptr)))return anim->getBloodDecalData();
             return std::string();
         };
         api["restoreNpcBloodDecals"] = [context](const GObject& object, std::string data,
@@ -381,14 +404,14 @@ namespace MWLua
             if(data.size()>400000)throw std::runtime_error("NPC blood data exceeds bounded save size");
             context.mLuaManager->addAction([context, object, data = std::move(data), requestId] {
                 const auto ptr=object.ptrOrEmpty();if(ptr.isEmpty()||!ptr.isInCell()||!ptr.getRefData().isEnabled())return;
-                if(auto* npc=dynamic_cast<MWRender::NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(ptr)))
+                if(auto* anim=dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(ptr)))
                 {
-                    const bool restored=npc->restoreBloodDecals(data, requestId.has_value());
+                    const bool restored=anim->restoreBloodDecals(data, requestId.has_value());
                     context.mLua->protectedCall([&](LuaUtil::LuaView& view){
                         sol::table receipt=view.newTable();receipt["restored"]=restored;
                         if (requestId)
                             receipt["requestId"] = *requestId;
-                        if(restored)receipt["data"]=npc->getBloodDecalData();
+                        if(restored)receipt["data"]=anim->getBloodDecalData();
                         context.mLuaManager->sendLocalEvent(ptr,"BrutalBloodDecalsStored",receipt);
                     });
                 }

@@ -1918,6 +1918,47 @@ namespace MWPhysics
         return mParts[mHasHeadPart ? mHeadPart : sHeadPart]->mRenderFromBody;
     }
 
+    bool Ragdoll::canGrabDetachedFragment(unsigned fragment, float* outMass, float* outMaxExtent) const
+    {
+        if (!fragment)
+            return false;
+        if (!mCreature)
+            return true;
+        const auto bodies = detachedBodies(fragment);
+        if (bodies.empty())
+            return false;
+        const auto transforms = mTaskScheduler->readRigidBodyTransforms(bodies);
+        if (transforms.size() != bodies.size())
+            return false;
+        const btTransform rootInverse = transforms.front().inverse();
+        btVector3 lower(BT_LARGE_FLOAT, BT_LARGE_FLOAT, BT_LARGE_FLOAT), upper = -lower;
+        float mass = 0.f;
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            const btScalar invMass = bodies[i]->getInvMass();
+            if (invMass <= 0)
+                return false;
+            mass += float(btScalar(1) / invMass);
+            btVector3 lo, hi;
+            bodies[i]->getCollisionShape()->getAabb(rootInverse * transforms[i], lo, hi);
+            lower.setMin(lo);
+            upper.setMax(hi);
+        }
+        const btVector3 ext = upper - lower;
+        const float maxExtent = float(btMax(ext.x(), btMax(ext.y(), ext.z())));
+        const float radius = float(ext.length() * btScalar(0.5));
+        if (outMass)
+            *outMass = mass;
+        if (outMaxExtent)
+            *outMaxExtent = maxExtent;
+        // Reject oversized/heavy creature fragments (e.g. Minotaur/Hircine horned skulls,
+        // Giant limbs) that would be implausible and obscure the first-person viewport.
+        constexpr float maxCreatureGrabMass = 22.f;
+        constexpr float maxCreatureGrabExtent = 54.f;
+        constexpr float maxCreatureGrabRadius = 34.f;
+        return mass <= maxCreatureGrabMass && maxExtent <= maxCreatureGrabExtent && radius <= maxCreatureGrabRadius;
+    }
+
     bool Ragdoll::applyKick(std::size_t part, const osg::Vec3f& velocity, const osg::Vec3f& point)
     {
         if (!mRegistered || part >= mParts.size()) return false;

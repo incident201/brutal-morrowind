@@ -1758,7 +1758,7 @@ namespace MWWorld
     }
     bool World::applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker)
     {
-        if (ptr.isEmpty() || !ptr.getClass().isNpc()
+        if (ptr.isEmpty() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return false;
         return mPhysics->applyNpcMeleeLedgePush(ptr, velocity, attacker);

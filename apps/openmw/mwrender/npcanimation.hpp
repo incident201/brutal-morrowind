@@ -491,10 +491,10 @@ namespace MWRender
         ProjectileAttachment attachStuckProjectileToShield(VFS::Path::NormalizedView model, const osg::Vec3f& hitPosition,
             const osg::Vec3f& flight, const ESM::RefId& item);
         bool addBloodDecal(const osg::Vec3f& position, const osg::Vec3f& outward,
-            std::string_view kind, bool power, int hitPart = -1);
-        std::string getBloodDecalData() const;
-        bool restoreBloodDecals(std::string_view data, bool merge = false);
-        std::map<std::string, double> getBloodDecalStats() const;
+            std::string_view kind, bool power, int hitPart = -1) override;
+        std::string getBloodDecalData() const override;
+        bool restoreBloodDecals(std::string_view data, bool merge = false) override;
+        std::map<std::string, double> getBloodDecalStats() const override;
         // Blood left on a held melee weapon by a hit at this world point.
         bool addWeaponBlood(const osg::Vec3f& contact, std::string_view kind, bool power, bool left = false);
         // Hilt and tip of a drawn melee weapon in world space.
