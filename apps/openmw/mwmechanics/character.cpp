@@ -4103,6 +4103,8 @@ namespace MWMechanics
         const bool forcedWalk = kineticPlayer && cls.getNormalizedEncumbrance(mPtr) > 1.f;
         bool isFirstPersonPlayer = isPlayer && MWBase::Environment::get().getWorld()->isFirstPerson();
         bool godmode = isPlayer && MWBase::Environment::get().getWorld()->getGodModeState();
+        CharacterState brutalPlayerStepMove = CharState_None;
+        bool brutalPlayerStepGrounded = false;
 
         float scale = mPtr.getCellRef().getScale();
         if (kineticPlayer)
@@ -4655,8 +4657,77 @@ namespace MWMechanics
                 jumpstate = JumpState_None;
             }
 
+            bool dmArmTailMove = false;
             if (isPlayer)
-                updateBrutalPlayerSteps(duration, movestate, !mInJump && onground && !inwater && !flying);
+            {
+                brutalPlayerStepMove = movestate;
+                brutalPlayerStepGrounded = !mInJump && onground && !inwater && !flying;
+                if (auto* npc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                {
+                    MWRender::NpcAnimation::FirstPersonLocomotionInput dmInput;
+                    dmInput.mValid = true;
+                    const float rawX = movementSettings.mPosition[0];
+                    const float rawY = movementSettings.mPosition[1];
+                    dmInput.mMoveX = rawX;
+                    dmInput.mMoveY = rawY;
+                    dmInput.mHasMoveInput = (movestate != CharState_None)
+                        && (std::abs(rawX) > 0.01f || std::abs(rawY) > 0.01f);
+                    if (sneak)
+                        dmInput.mGait = 3;
+                    else if (mBrutalSprinting && rawY > 0.01f)
+                        dmInput.mGait = 2;
+                    else if (isrunning)
+                        dmInput.mGait = 1;
+                    else
+                        dmInput.mGait = 0;
+                    dmInput.mGrounded = !mInJump && onground && !inwater && !flying;
+                    const bool attackOrCast = mUpperBodyState == UpperBodyState::AttackWindUp
+                        || mUpperBodyState == UpperBodyState::AttackRelease
+                        || mUpperBodyState == UpperBodyState::AttackEnd
+                        || mUpperBodyState == UpperBodyState::Casting
+                        || stats.getAttackingOrSpell();
+                    dmInput.mActionBlocked = attackOrCast || mBrutalCombo != BrutalCombo::None
+                        || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked || stats.mBrutalSlideBlend > 0.f
+                        || stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f
+                        || stats.mBrutalCarryingObject || isKnockedDown() || isKnockedOut()
+                        || isScriptedAnimPlaying();
+                    dmInput.mBlocking = stats.mBrutalBlockRaised || stats.mBrutalParry;
+                    dmInput.mCameraYaw = mPtr.getRefData().getPosition().rot[2];
+                    dmInput.mCameraPitch = mPtr.getRefData().getPosition().rot[0];
+                    npc->setFirstPersonLocomotionInput(dmInput);
+
+                    // Keep first-person arm locomotion synchronized with the DM body's
+                    // half-step tail and key-spam grace so arms do not snap back to idle
+                    // and twitch on brief taps or rapid movement key spam.
+                    int dmGait = 0;
+                    int dmSector = 0;
+                    if (movestate == CharState_None && dmInput.mGrounded && !dmInput.mActionBlocked
+                        && npc->getDmBodyArmMoveState(dmGait, dmSector))
+                    {
+                        dmArmTailMove = true;
+                        const int s = dmSector & 7;
+                        if (dmGait == 3) // Sneak
+                            movestate = (s == 2) ? CharState_SneakLeft
+                                : (s == 6)       ? CharState_SneakRight
+                                : (s == 3 || s == 4 || s == 5) ? CharState_SneakBack
+                                                               : CharState_SneakForward;
+                        else if (dmGait == 0) // Walk
+                            movestate = (s == 2) ? CharState_WalkLeft
+                                : (s == 6)       ? CharState_WalkRight
+                                : (s == 3 || s == 4 || s == 5) ? CharState_WalkBack
+                                                               : CharState_WalkForward;
+                        else // Run / Sprint
+                        {
+                            movestate = (s == 2) ? CharState_RunLeft
+                                : (s == 6)       ? CharState_RunRight
+                                : (s == 3 || s == 4 || s == 5) ? CharState_RunBack
+                                                               : CharState_RunForward;
+                            if (dmGait == 2 && s == 0)
+                                mBrutalSprinting = true;
+                        }
+                    }
+                }
+            }
 
             updateAnimQueue();
             if (!mAnimQueue.empty())
@@ -4694,13 +4765,18 @@ namespace MWMechanics
             }
             else if (mMovementState != CharState_None && mAdjustMovementAnimSpeed)
             {
-                // Vanilla caps the played animation speed.
-                const float maxSpeedMult = 10.f;
-                const float speedMult = speed / mMovementAnimSpeed;
-                mAnimation->adjustSpeedMult(mCurrentMovement, std::min(maxSpeedMult, speedMult));
-                // Make sure the actual speed is the "expected" speed even though the animation is slower
-                if (isMovementAnimationControlled())
-                    scale *= std::max(1.f, speedMult / maxSpeedMult);
+                if (dmArmTailMove)
+                    mAnimation->adjustSpeedMult(mCurrentMovement, 1.f);
+                else
+                {
+                    // Vanilla caps the played animation speed.
+                    const float maxSpeedMult = 10.f;
+                    const float speedMult = speed / mMovementAnimSpeed;
+                    mAnimation->adjustSpeedMult(mCurrentMovement, std::min(maxSpeedMult, speedMult));
+                    // Make sure the actual speed is the "expected" speed even though the animation is slower
+                    if (isMovementAnimationControlled())
+                        scale *= std::max(1.f, speedMult / maxSpeedMult);
+                }
             }
 
             if (!mSkipAnim)
@@ -4764,6 +4840,8 @@ namespace MWMechanics
             movementFromAnimation = osg::Quat(-stationaryDmPoseYaw, osg::Vec3f(0, 0, 1)) * movementFromAnimation;
         if (!mSkipAnim && duration > 0.f && rushFrom >= 0.f)
             updateBrutalRushMotion(rushFrom, mAnimation->getCurrentTime("brutal_rush"));
+        if (isPlayer && !cls.getCreatureStats(mPtr).isDead())
+            updateBrutalPlayerSteps(duration, brutalPlayerStepMove, brutalPlayerStepGrounded);
 
         if (mPtr.getClass().isActor() && !isScriptedAnimPlaying())
         {
@@ -7147,6 +7225,47 @@ namespace MWMechanics
         // at their own rate, whatever the arms do, with footstep events 2124 (right) and 2123
         // (left) at fixed points of each cycle.
         using Gait = BrutalFootsteps::Gait;
+        if (auto* npc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+        {
+            int dmGait = 0;
+            float from = 0.f;
+            float to = 0.f;
+            if (npc->getDmBodyStepAdvance(dmGait, from, to))
+            {
+                if (!grounded || duration <= 0.f)
+                {
+                    mBrutalStepPhase = 0.f;
+                    return;
+                }
+                const Gait gait = dmGait == 0 ? Gait::Walk
+                    : dmGait == 2             ? Gait::Sprint
+                    : dmGait == 3             ? Gait::Stealth
+                                              : Gait::Run;
+                mBrutalStepGait = static_cast<int>(gait);
+                const float right = gait == Gait::Walk ? .292f : .333f;
+                const float left = gait == Gait::Walk ? .792f : .75f;
+                auto* blood = MWRender::BrutalBlood::get();
+                const auto contact = [&](bool isLeft) {
+                    if (blood)
+                        blood->queueStep(mPtr, isLeft);
+                    BrutalFootsteps::play(mPtr, isLeft, false, gait);
+                };
+                while (true)
+                {
+                    const float end = std::min(to, 1.f);
+                    if (from < right && right <= end)
+                        contact(false);
+                    if (from < left && left <= end)
+                        contact(true);
+                    if (to < 1.f)
+                        break;
+                    from = 0.f;
+                    to -= 1.f;
+                }
+                mBrutalStepPhase = to;
+                return;
+            }
+        }
         Gait gait;
         float cycle = 1.f;
         switch (movestate)

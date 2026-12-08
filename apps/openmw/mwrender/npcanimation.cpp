@@ -1748,7 +1748,7 @@ namespace MWRender
         if (!dmBody)
             return false;
         const std::string_view stem = path.substr(path.find_last_of('/') + 1);
-        for (std::string_view prefix : { "idle", "walk", "run", "sneak", "brutal_sprint" })
+        for (std::string_view prefix : { "idle", "walk", "run", "sneak", "brutal_sprint", "brutal_idle", "brutal_turn" })
             if (stem.starts_with(prefix))
                 return true;
         return false;
@@ -2286,7 +2286,8 @@ namespace MWRender
         const auto passive = [crossbowBodyKick, &isBodyEquipOrUnequip](std::string_view group) {
             if (group.empty())
                 return true;
-            for (std::string_view prefix : { "idle", "walk", "run", "sneak", "brutal_sprint", "jump", "turn", "swim" })
+            for (std::string_view prefix : { "idle", "brutal_idle", "walk", "run", "sneak", "brutal_sprint", "jump",
+                     "turn", "brutal_turn", "swim" })
                 if (group.starts_with(prefix))
                     return true;
             if (isBodyEquipOrUnequip(group))
@@ -2336,21 +2337,22 @@ namespace MWRender
         // The reference is the settled standing pose of whatever the player holds, so
         // standing still keeps exactly the authored eye. A stance change must settle
         // for longer than any crouch blend before it may become the new reference.
-        bool lowerIsStandingIdle = lower.starts_with("idle") && !lower.starts_with("idlesneak")
-            && !lower.starts_with("idleswim");
+        bool lowerIsStandingIdle = (lower.starts_with("idle") || lower.starts_with("brutal_idle"))
+            && !lower.starts_with("idlesneak") && !lower.starts_with("idleswim");
         if (!lowerIsStandingIdle && isBodyEquipOrUnequip(lower))
         {
             lowerIsStandingIdle = true;
             for (const auto& [group, state] : mBodyAwarenessAnimation->mStates)
                 if (state.blendMaskContains(BoneGroup_LowerBody) && group != lower
-                    && (!group.starts_with("idle") || group.starts_with("idlesneak")
-                        || group.starts_with("idleswim")))
+                    && (!(group.starts_with("idle") || group.starts_with("brutal_idle"))
+                        || group.starts_with("idlesneak") || group.starts_with("idleswim")))
                 {
                     lowerIsStandingIdle = false;
                     break;
                 }
         }
-        const bool standing = isPassive && lowerIsStandingIdle
+        const bool standing = isPassive && lowerIsStandingIdle && !mDmBody.turningInPlace
+            && std::abs(mDmBody.legsYawOffset) < 0.05f
             && !stats.getStance(MWMechanics::CreatureStats::Stance_Sneak)
             && MWBase::Environment::get().getWorld()->isOnGround(mPtr);
         mBodyEyeStandingTime = standing ? mBodyEyeStandingTime + duration : 0.f;
@@ -2448,12 +2450,83 @@ namespace MWRender
         }
     }
 
+    namespace
+    {
+        float wrapAnglePi(float angle)
+        {
+            angle = std::fmod(angle + osg::PIf, 2.f * osg::PIf);
+            if (angle < 0.f)
+                angle += 2.f * osg::PIf;
+            return angle - osg::PIf;
+        }
+
+        std::string resolveDmLocomotionGroup(const NpcAnimation& body, int gait, int sector, bool armed)
+        {
+            static constexpr std::array<std::string_view, 8> dirs = {
+                "forward", "forwardleft", "left", "backleft", "back", "backright", "right", "forwardright"
+            };
+            const int s = sector & 7;
+            const auto tryClip = [&](const std::string& base) -> std::string {
+                if (armed && body.hasAnimation(base + "1h"))
+                    return base + "1h";
+                if (body.hasAnimation(base))
+                    return base;
+                return {};
+            };
+            if (gait == 2) // Sprint (N, NW, NE; other sectors fall back to Run)
+            {
+                std::string sprintBase;
+                if (s == 0)
+                    sprintBase = "brutal_sprint";
+                else if (s == 1)
+                    sprintBase = "brutal_sprintforwardleft";
+                else if (s == 7)
+                    sprintBase = "brutal_sprintforwardright";
+                if (!sprintBase.empty())
+                {
+                    if (auto found = tryClip(sprintBase); !found.empty())
+                        return found;
+                }
+                gait = 1;
+            }
+            const std::string_view prefix = gait == 0 ? "walk" : (gait == 3 ? "sneak" : "run");
+            if (auto found = tryClip(std::string(prefix) + std::string(dirs[s])); !found.empty())
+                return found;
+            // Graceful fallback for older asset packs without diagonal clips.
+            const std::string_view fallbackDir = (s == 1 || s == 7) ? "forward"
+                : (s == 3 || s == 5)                                ? "back"
+                                                                    : dirs[s];
+            return tryClip(std::string(prefix) + std::string(fallbackDir));
+        }
+
+        bool isBaseLocomotionOrIdleGroup(std::string_view group)
+        {
+            if (group.starts_with("idleswim") || group.starts_with("swim"))
+                return false;
+            for (std::string_view prefix : { "idle", "brutal_idle", "walk", "run", "sneak", "brutal_sprint", "turn",
+                     "brutal_turn" })
+                if (group.starts_with(prefix))
+                    return true;
+            return false;
+        }
+    }
+
     void NpcAnimation::syncFirstPersonBodyPose(NpcAnimation& body, float duration)
     {
         if (body.mAlpha != mAlpha)
             body.setAlpha(mAlpha);
-        body.mLegsYawRadians = mLegsYawRadians;
-        body.mUpperBodyYawRadians = mUpperBodyYawRadians;
+        if (mDmBody.active)
+        {
+            // Keep legs at world feetYaw while progressive 3-spine twist (1/6, 2/6, 3/6)
+            // traces the camera; disable Animation::mSpineController by matching upper yaw.
+            body.mLegsYawRadians = mDmBody.legsYawOffset;
+            body.mUpperBodyYawRadians = mDmBody.legsYawOffset;
+        }
+        else
+        {
+            body.mLegsYawRadians = mLegsYawRadians;
+            body.mUpperBodyYawRadians = mUpperBodyYawRadians;
+        }
         body.mBodyPitchRadians = mBodyPitchRadians;
 
         bool reset = false;
@@ -2489,14 +2562,73 @@ namespace MWRender
                     swimBodyGroup.clear();
             }
         }
+        std::string dmGroup;
+        const bool dmLowerOverride = !levitationGroup.empty() || !swimBodyGroup.empty() || kicking
+            || !mDmInput.mGrounded || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked
+            || stats.mBrutalSlideBlend > 0.f || stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f
+            || stats.isDead() || stats.getKnockedDown()
+            || isPlaying("brutal_backstab_in") || isPlaying("brutal_backstab_idle")
+            || isPlaying("brutal_backstab_out") || isPlaying("brutal_backstab_cancel")
+            || isPlayingGroundFinisher();
+        if (mDmBody.active && !body.mBeastRace && !dmLowerOverride)
+        {
+            const bool armed = stats.getDrawState() == MWMechanics::DrawState::Weapon;
+            if (mDmBody.moving)
+                dmGroup = resolveDmLocomotionGroup(body, mDmBody.lastGait, mDmBody.lastSector, armed);
+            else if (mDmBody.turningInPlace)
+            {
+                const std::string turnClip = mDmBody.turnRight ? "brutal_turnright" : "brutal_turnleft";
+                if (body.hasAnimation(turnClip))
+                    dmGroup = turnClip;
+            }
+            if (dmGroup.empty())
+            {
+                if (sneaking)
+                    dmGroup = (armed && body.hasAnimation("idlesneak1h")) ? "idlesneak1h"
+                                                                         : (body.hasAnimation("idlesneak") ? "idlesneak" : "");
+                else
+                {
+                    const char* idleClip = "brutal_idle_leftfoot";
+                    switch (mDmBody.idleFoot)
+                    {
+                        case DmIdleFoot::RightFoot:
+                            idleClip = "brutal_idle_rightfoot";
+                            break;
+                        case DmIdleFoot::Middle:
+                            idleClip = "brutal_idle_middle";
+                            break;
+                        case DmIdleFoot::MiddleToLeft:
+                            idleClip = "brutal_idle_middle_to_leftfoot";
+                            break;
+                        case DmIdleFoot::LeftFoot:
+                        default:
+                            idleClip = "brutal_idle_leftfoot";
+                            break;
+                    }
+                    if (body.hasAnimation(idleClip))
+                        dmGroup = idleClip;
+                    else if (body.hasAnimation("brutal_idle_leftfoot"))
+                        dmGroup = "brutal_idle_leftfoot";
+                }
+            }
+            if (!body.mShadowOnly)
+                mDmBody.chosenGroup = dmGroup;
+        }
+        else if (!body.mShadowOnly)
+            mDmBody.chosenGroup.clear();
+
         std::vector<std::pair<std::string, const AnimState*>> sources;
         std::set<std::string, std::less<>> wanted;
         if (!levitationGroup.empty())
             wanted.insert(levitationGroup);
         if (!swimBodyGroup.empty())
             wanted.insert(swimBodyGroup);
+        if (!dmGroup.empty())
+            wanted.insert(dmGroup);
         for (const auto& [group, source] : mStates)
         {
+            if (!dmGroup.empty() && isBaseLocomotionOrIdleGroup(group))
+                continue; // Driven directly by Dark Messiah locomotion/turn/foot-stance state machine.
             if (!body.mShadowOnly && mViewmodelSet == BrutalViewmodel_Crossbow && group == "crossbow")
                 continue; // Keep visible legs/crouch stance instead of overlaying vanilla 3rd-person crossbow pose.
             if (mViewmodelSet == BrutalViewmodel_Spear && group == "weapononehand"
@@ -2590,6 +2722,50 @@ namespace MWRender
                 target.mLoopCount = 0;
                 target.mPlaying = false;
                 target.mAutoDisable = false;
+            }
+            if (!dmGroup.empty() && body.hasAnimation(dmGroup))
+            {
+                const AnimPriority priority(mDmBody.moving || mDmBody.turningInPlace ? 1 : 0);
+                auto found = body.mStates.find(dmGroup);
+                if (found == body.mStates.end() || found->second.mStartKey != "start"
+                    || found->second.mStopKey != "stop")
+                {
+                    for (auto it = body.mStates.begin(); it != body.mStates.end();)
+                        if (it->first == dmGroup || it->second.mPriority == priority)
+                            it = body.mStates.erase(it);
+                        else
+                            ++it;
+                    body.play(dmGroup, priority, BlendMask_All, false, 0.f, "start", "stop", 0.f, 0, false);
+                    found = body.mStates.find(dmGroup);
+                }
+                if (found != body.mStates.end())
+                {
+                    auto& pose = found->second;
+                    if (!(pose.mPriority == priority) || pose.mBlendMask != BlendMask_All)
+                    {
+                        pose.mPriority = priority;
+                        pose.mBlendMask = BlendMask_All;
+                        reset = true;
+                    }
+                    const auto [loopStart, loopStop] = body.getLoopRange(pose);
+                    const float loopLen = loopStop > loopStart ? (loopStop - loopStart) : (pose.mStopTime - pose.mStartTime);
+                    const float baseStart = loopStop > loopStart ? loopStart : pose.mStartTime;
+                    if (mDmBody.moving)
+                        pose.setTime(baseStart + std::clamp(mDmBody.cycle, 0.f, 0.9999f) * std::max(loopLen, 0.f));
+                    else if (mDmBody.turningInPlace && (dmGroup == "brutal_turnleft" || dmGroup == "brutal_turnright"))
+                        pose.setTime(pose.mStartTime
+                            + std::clamp(mDmBody.turnAnimCycle, 0.f, 1.f) * std::max(pose.mStopTime - pose.mStartTime, 0.f));
+                    else if (!sneaking && mDmBody.idleFoot == DmIdleFoot::MiddleToLeft
+                        && dmGroup == "brutal_idle_middle_to_leftfoot")
+                        pose.setTime(std::clamp(pose.mStartTime + mDmBody.middleToLeftTime, pose.mStartTime, pose.mStopTime));
+                    else
+                        pose.setTime(loopLen > 0.f ? baseStart + std::fmod(std::max(0.f, mDmBody.idleLoopTime), loopLen)
+                                                   : pose.mStartTime);
+                    pose.mSpeedMult = 0.f;
+                    pose.mLoopCount = 0;
+                    pose.mPlaying = false;
+                    pose.mAutoDisable = false;
+                }
             }
             if (!levitationGroup.empty())
             {
@@ -2686,6 +2862,24 @@ namespace MWRender
         if (reset || body.mDeferredActiveGroupReset)
             body.resetActiveGroups();
         body.runAnimation(0.f); // Updates pose controllers only; no text-key listener or root motion consumer.
+        {
+            static constexpr std::array<float, 3> spineWeights = { 1.f / 6.f, 2.f / 6.f, 3.f / 6.f };
+            const bool twistActive = mDmBody.active && std::abs(mDmBody.bodyYaw) > 0.001f;
+            float weightSum = 0.f;
+            if (twistActive)
+                for (size_t i = 0; i < body.mBodyTwistControllers.size(); ++i)
+                    if (body.mBodyTwistControllers[i])
+                        weightSum += spineWeights[i];
+            for (size_t i = 0; i < body.mBodyTwistControllers.size(); ++i)
+                if (auto& controller = body.mBodyTwistControllers[i])
+                {
+                    const bool enabled = twistActive && weightSum > 0.f;
+                    controller->setEnabled(enabled);
+                    if (enabled)
+                        controller->setRotate(
+                            osg::Quat(-mDmBody.bodyYaw * (spineWeights[i] / weightSum), osg::Vec3f(0.f, 0.f, 1.f)));
+                }
+        }
         float swayWeight = mLevitationLegsActive ? std::min(mLevitationLegTime / .4f, 1.f)
             : std::max(0.f, 1.f - mLevitationLegTime / .25f);
         swayWeight = swayWeight * swayWeight * (3.f - 2.f * swayWeight);
@@ -3640,6 +3834,547 @@ namespace MWRender
         return 0.4f;
     }
 
+    void NpcAnimation::resetDmBodyState()
+    {
+        mDmBody = DmBodyState{};
+    }
+
+    bool NpcAnimation::getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle) const
+    {
+        if (!mDmBody.active || !mDmBody.stepAdvanced)
+            return false;
+        gait = mDmBody.lastGait;
+        fromCycle = mDmBody.stepPrevCycle;
+        toCycle = mDmBody.stepNextCycle;
+        return true;
+    }
+
+    bool NpcAnimation::getDmBodyArmMoveState(int& gait, int& sector) const
+    {
+        if (!mDmBody.active || !mDmBody.moving)
+            return false;
+        gait = mDmBody.lastGait;
+        sector = mDmBody.lastSector;
+        return true;
+    }
+
+    NpcAnimation::DmBodyAudit NpcAnimation::getDmBodyAudit() const
+    {
+        DmBodyAudit audit;
+        audit.active = mDmBody.active;
+        audit.moving = mDmBody.moving;
+        audit.halfStepTail = mDmBody.halfStepTail;
+        audit.turningInPlace = mDmBody.turningInPlace;
+        audit.turnRight = mDmBody.turnRight;
+        audit.gait = mDmBody.lastGait;
+        audit.sector = mDmBody.lastSector;
+        audit.idleFoot = static_cast<int>(mDmBody.idleFoot);
+        audit.cycle = mDmBody.cycle;
+        audit.savedCycle = mDmBody.savedCycle;
+        audit.stopTargetCycle = mDmBody.stopTargetCycle;
+        audit.moveYawDeg = mDmBody.moveYawDeg;
+        audit.legsYawDeg = osg::RadiansToDegrees(mDmBody.legsYawOffset);
+        audit.bodyYawDeg = osg::RadiansToDegrees(mDmBody.bodyYaw);
+        audit.armYawDeg = osg::RadiansToDegrees(mDmBody.armYawOffset);
+        audit.turnCycle = mDmBody.turnAnimCycle;
+        audit.chosenGroup = mDmBody.chosenGroup;
+        return audit;
+    }
+
+    float NpcAnimation::targetFirstPersonArmYawFactor() const
+    {
+        if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
+            || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson()
+            || mGroundFinisherPitch.has_value())
+            return 1.f;
+
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        if (stats.isDead() || stats.getKnockedDown()
+            || stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f
+            || stats.mBrutalCarryingObject || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked
+            || stats.mBrutalSlideBlend > 0.f || !mDmInput.mGrounded || mDmInput.mActionBlocked
+            || (world->isSwimming(mPtr) && !world->isFlying(mPtr)) || world->isFlying(mPtr))
+            return 1.f;
+
+        if (mDmBody.moving)
+            return 1.f;
+
+        const auto isPassiveArmGroup = [](std::string_view group) {
+            if (group.empty())
+                return true;
+            for (std::string_view prefix : { "idle", "walk", "run", "sneak", "brutal_sprint", "jump", "turn", "torch" })
+                if (group.starts_with(prefix))
+                    return true;
+            return false;
+        };
+        const auto isBlockGroup = [](std::string_view group) {
+            return group == "brutal_block" || group.starts_with("brutal_blockhit");
+        };
+
+        const std::string_view right = getActiveGroup(BoneGroup_RightArm);
+        const std::string_view left = getActiveGroup(BoneGroup_LeftArm);
+        const std::string_view torso = getActiveGroup(BoneGroup_Torso);
+
+        // Dark Messiah server.dll FUN_223dc520:
+        // player_interp_FirstturnYawParry = 0.8
+        if (mDmInput.mBlocking || isBlockGroup(right) || isBlockGroup(left) || isBlockGroup(torso))
+            return 0.8f;
+
+        if (!isPassiveArmGroup(right) || !isPassiveArmGroup(left) || !isPassiveArmGroup(torso))
+            return 1.f;
+
+        const auto drawState = stats.getDrawState();
+        if (drawState == MWMechanics::DrawState::Spell)
+            return 1.f;
+
+        // player_interp_FirstturnYawIdle = 0.4
+        if (drawState == MWMechanics::DrawState::Nothing)
+            return 0.4f;
+
+        if (mPtr.getClass().hasInventoryStore(mPtr))
+        {
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (weapon == inv.end() || weapon->getType() != ESM::Weapon::sRecordId)
+                return 1.f;
+            const int type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
+            if (type == ESM::Weapon::MarksmanBow || type == ESM::Weapon::MarksmanCrossbow
+                || type == ESM::Weapon::MarksmanThrown)
+                return 1.f;
+        }
+
+        // player_interp_FirstturnYaw = 0.707
+        return 0.707f;
+    }
+
+    void NpcAnimation::updateDmBodyMechanics(float duration)
+    {
+        mDmBody.stepAdvanced = false;
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        const bool eligible = !mBodyAwareness && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
+            && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
+            && !mBeastRace && mDmInput.mValid && !stats.isDead() && !stats.getKnockedDown();
+        if (!eligible)
+        {
+            resetDmBodyState();
+            return;
+        }
+
+        const float dt = std::clamp(duration, 0.f, 0.25f);
+        mDmBody.active = true;
+        mDmBody.idleLoopTime += dt;
+
+        const osg::Vec3f curWorldPos = mPtr.getRefData().getPosition().asVec3();
+        bool teleported = false;
+        if (mDmBody.hasPrevWorldPos && dt > 1e-4f)
+        {
+            const osg::Vec3f delta = curWorldPos - mDmBody.prevWorldPos;
+            if (delta.length() >= 100.f)
+                teleported = true;
+        }
+        mDmBody.prevWorldPos = curWorldPos;
+        mDmBody.hasPrevWorldPos = true;
+
+        const float cameraYaw = mPtr.getRefData().getPosition().rot[2];
+        const float cameraPitch = mPtr.getRefData().getPosition().rot[0];
+        if (teleported)
+        {
+            mDmBody.yawInitialized = false;
+            mDmBody.moving = false;
+            mDmBody.halfStepTail = false;
+            mDmBody.releaseGraceTimer = 0.f;
+        }
+        const bool swimming = world->isSwimming(mPtr) && !world->isFlying(mPtr);
+        const bool flying = world->isFlying(mPtr);
+        const bool kicking = isPlaying("brutal_kick") || isPlaying("brutal_kick1h") || isPlaying("brutal_kick1h_low");
+        const bool lowerOverride = !mDmInput.mGrounded || swimming || flying || kicking
+            || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked || stats.mBrutalSlideBlend > 0.f
+            || stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f
+            || isPlaying("brutal_backstab_in") || isPlaying("brutal_backstab_idle")
+            || isPlaying("brutal_backstab_out") || isPlaying("brutal_backstab_cancel")
+            || isPlayingGroundFinisher();
+        const bool sneaking = !kicking && stats.getStance(MWMechanics::CreatureStats::Stance_Sneak)
+            && !swimming && !flying;
+
+        // 1. Half-step, alternating foot phase, and 8-way direction state machine
+        //    (Dark Messiah server.dll FUN_224362c0 & FUN_2240fbb0)
+        const auto clipDurationFor = [&](int gait, int sector) -> float {
+            if (mBodyAwarenessAnimation)
+            {
+                const bool armed = stats.getDrawState() == MWMechanics::DrawState::Weapon;
+                const std::string group = resolveDmLocomotionGroup(*mBodyAwarenessAnimation, gait, sector, armed);
+                if (!group.empty())
+                {
+                    const float l0 = mBodyAwarenessAnimation->getTextKeyTime(group, "loop start");
+                    const float l1 = mBodyAwarenessAnimation->getTextKeyTime(group, "loop stop");
+                    if (l0 >= 0.f && l1 > l0 + 0.05f)
+                        return l1 - l0;
+                    const float s0 = mBodyAwarenessAnimation->getStartTime(group);
+                    const float s1 = mBodyAwarenessAnimation->getTextKeyTime(group, "stop");
+                    if (s0 >= 0.f && s1 > s0 + 0.05f)
+                        return s1 - s0;
+                }
+            }
+            if (gait == 0)
+                return 23.f / 24.f;
+            if (gait == 3)
+                return 25.f / 24.f;
+            return 20.f / 24.f;
+        };
+
+        const auto updateStopTarget = [&](float cyc, int gait, bool isBack) {
+            // Exact bucket logic from server.dll FUN_224362c0 lines 152-185:
+            // Walk lands on Middle at 0.50/1.00 with 2.0s revert timer; Run/Sprint/Sneak
+            // land on RightFoot/LeftFoot at 0.25/0.75 (inverted when moving backward).
+            mDmBody.pendingRevertTimer = -1.f;
+            if (cyc < 0.25f)
+            {
+                mDmBody.stopTargetCycle = 0.25f;
+                mDmBody.pendingIdleFoot = isBack ? DmIdleFoot::LeftFoot : DmIdleFoot::RightFoot;
+            }
+            else if (cyc < 0.50f)
+            {
+                if (gait == 0)
+                {
+                    mDmBody.stopTargetCycle = 0.50f;
+                    mDmBody.pendingIdleFoot = DmIdleFoot::Middle;
+                    mDmBody.pendingRevertTimer = 2.0f;
+                }
+                else
+                {
+                    mDmBody.stopTargetCycle = 0.75f;
+                    mDmBody.pendingIdleFoot = isBack ? DmIdleFoot::RightFoot : DmIdleFoot::LeftFoot;
+                }
+            }
+            else if (cyc < 0.75f)
+            {
+                mDmBody.stopTargetCycle = 0.75f;
+                mDmBody.pendingIdleFoot = isBack ? DmIdleFoot::RightFoot : DmIdleFoot::LeftFoot;
+            }
+            else
+            {
+                if (gait == 0)
+                {
+                    mDmBody.stopTargetCycle = 1.0f;
+                    mDmBody.pendingIdleFoot = DmIdleFoot::Middle;
+                    mDmBody.pendingRevertTimer = 2.0f;
+                }
+                else
+                {
+                    mDmBody.stopTargetCycle = 0.25f;
+                    mDmBody.pendingIdleFoot = isBack ? DmIdleFoot::LeftFoot : DmIdleFoot::RightFoot;
+                }
+            }
+        };
+
+        if (lowerOverride)
+        {
+            mDmBody.moving = false;
+            mDmBody.halfStepTail = false;
+            mDmBody.halfStepTailAge = 0.f;
+            mDmBody.releaseGraceTimer = 0.f;
+            mDmBody.stopTargetCycle = -1.f;
+            mDmBody.revertIdleTimer = -1.f;
+            mDmBody.middleToLeftTime = 0.f;
+            mDmBody.turningInPlace = false;
+            mDmBody.turnDelta = 0.f;
+            mDmBody.turnProgress = 0.f;
+            mDmBody.turnAnimCycle = 0.f;
+        }
+        else if (mDmInput.mHasMoveInput)
+        {
+            mDmBody.releaseGraceTimer = 0.11f;
+            const float targetMoveYawDeg
+                = osg::RadiansToDegrees(std::atan2(-mDmInput.mMoveX, mDmInput.mMoveY));
+            const int curDirY = mDmInput.mMoveY > 0.1f ? 1 : (mDmInput.mMoveY < -0.1f ? -1 : 0);
+            const float wrapped = std::fmod(targetMoveYawDeg + 360.f + 22.5f, 360.f);
+            const int curSector = static_cast<int>(wrapped / 45.f) & 7;
+            const bool isBack = curDirY < 0;
+
+            if (!mDmBody.moving)
+            {
+                // Starting from idle: restore savedCycle and flip +0.5 on Forward<->Backward reversal
+                // (server.dll FUN_2240fbb0 lines 501-509).
+                float startCycle = mDmBody.savedCycle;
+                if (mDmBody.lastMoveDirY != 0 && curDirY != 0 && mDmBody.lastMoveDirY * curDirY < 0)
+                {
+                    startCycle += 0.5f;
+                    if (startCycle >= 1.0f)
+                        startCycle -= 1.0f;
+                }
+                mDmBody.cycle = std::clamp(startCycle, 0.f, 0.9999f);
+                mDmBody.moveYawDeg = targetMoveYawDeg;
+                mDmBody.moving = true;
+                mDmBody.halfStepTail = false;
+                mDmBody.halfStepTailAge = 0.f;
+                mDmBody.revertIdleTimer = -1.f;
+                mDmBody.middleToLeftTime = 0.f;
+            }
+            else
+            {
+                // Mid-stride reversal between forward and backward hemispheres keeps foot phase continuous.
+                if (mDmBody.lastMoveDirY != 0 && curDirY != 0 && mDmBody.lastMoveDirY * curDirY < 0)
+                {
+                    mDmBody.cycle += 0.5f;
+                    if (mDmBody.cycle >= 1.0f)
+                        mDmBody.cycle -= 1.0f;
+                }
+                mDmBody.moveYawDeg = targetMoveYawDeg;
+                mDmBody.halfStepTail = false;
+                mDmBody.halfStepTailAge = 0.f;
+            }
+
+            if (curDirY != 0)
+                mDmBody.lastMoveDirY = curDirY;
+            mDmBody.lastGait = mDmInput.mGait;
+            mDmBody.lastSector = curSector;
+
+            const float prevCycle = mDmBody.cycle;
+            const float clipDur = std::max(clipDurationFor(mDmBody.lastGait, mDmBody.lastSector), 0.1f);
+            const float deltaCycle = dt / clipDur;
+            const float rawNext = prevCycle + deltaCycle;
+            mDmBody.cycle = std::fmod(rawNext, 1.0f);
+            if (deltaCycle > 0.f)
+            {
+                mDmBody.stepAdvanced = true;
+                mDmBody.stepPrevCycle = prevCycle;
+                mDmBody.stepNextCycle = rawNext;
+            }
+            updateStopTarget(mDmBody.cycle, mDmBody.lastGait, isBack);
+        }
+        else if (mDmBody.moving)
+        {
+            // While horizontal momentum is still decelerating (PlayerKinetics / smooth movement)
+            // or within the brief key-spam grace window, keep running continuously (matching
+            // Dark Messiah's velocity-driven PLAYER_WALK -> PLAYER_IDLE handoff). Once momentum
+            // drops below the stop threshold, finish the half-step cleanly to stopTargetCycle.
+            if (mDmBody.releaseGraceTimer > 0.f)
+                mDmBody.releaseGraceTimer = std::max(0.f, mDmBody.releaseGraceTimer - dt);
+            const bool coasting = mDmBody.releaseGraceTimer > 0.f;
+            if (coasting)
+            {
+                mDmBody.halfStepTail = false;
+                mDmBody.halfStepTailAge = 0.f;
+                const float prevCycle = mDmBody.cycle;
+                const float clipDur = std::max(clipDurationFor(mDmBody.lastGait, mDmBody.lastSector), 0.1f);
+                const float deltaCycle = dt / clipDur;
+                const float rawNext = prevCycle + deltaCycle;
+                mDmBody.cycle = std::fmod(rawNext, 1.0f);
+                if (deltaCycle > 0.f)
+                {
+                    mDmBody.stepAdvanced = true;
+                    mDmBody.stepPrevCycle = prevCycle;
+                    mDmBody.stepNextCycle = rawNext;
+                }
+                updateStopTarget(mDmBody.cycle, mDmBody.lastGait, mDmBody.lastMoveDirY < 0);
+            }
+            else
+            {
+                mDmBody.halfStepTail = true;
+                mDmBody.halfStepTailAge += dt;
+
+                const float prevCycle = mDmBody.cycle;
+                const float clipDur = std::max(clipDurationFor(mDmBody.lastGait, mDmBody.lastSector), 0.1f);
+                const float deltaCycle = dt / clipDur;
+                const float rawNext = prevCycle + deltaCycle;
+                const float target = mDmBody.stopTargetCycle;
+                bool finished = (target < 0.f) || (mDmBody.halfStepTailAge >= 0.65f);
+                if (!finished)
+                {
+                    const float requiredRaw = target > prevCycle ? target : (target + 1.0f);
+                    if (rawNext >= requiredRaw)
+                        finished = true;
+                }
+
+                if (deltaCycle > 0.f)
+                {
+                    mDmBody.stepAdvanced = true;
+                    mDmBody.stepPrevCycle = prevCycle;
+                    mDmBody.stepNextCycle = finished && target >= 0.f
+                        ? (target > prevCycle ? target : (target + 1.0f))
+                        : rawNext;
+                }
+
+                if (finished)
+                {
+                    mDmBody.moving = false;
+                    mDmBody.halfStepTail = false;
+                    mDmBody.halfStepTailAge = 0.f;
+                    const float landed = (target >= 0.999f || target < 0.f) ? 0.f : target;
+                    mDmBody.savedCycle = landed;
+                    mDmBody.cycle = landed;
+                    mDmBody.stopTargetCycle = -1.f;
+                    mDmBody.idleFoot = mDmBody.pendingIdleFoot;
+                    mDmBody.revertIdleTimer = mDmBody.pendingRevertTimer;
+                    mDmBody.pendingRevertTimer = -1.f;
+                    mDmBody.middleToLeftTime = 0.f;
+                    mDmBody.idleLoopTime = 0.f;
+                }
+                else
+                {
+                    mDmBody.cycle = std::fmod(rawNext, 1.0f);
+                }
+            }
+        }
+        else
+        {
+            // Standing idle: handle 2.0s Middle -> MiddleToLeft -> LeftFoot revert
+            // (server.dll FUN_224362c0 lines 101-118).
+            if (sneaking)
+            {
+                mDmBody.revertIdleTimer = -1.f;
+                if (mDmBody.idleFoot == DmIdleFoot::MiddleToLeft)
+                {
+                    mDmBody.idleFoot = DmIdleFoot::LeftFoot;
+                    mDmBody.savedCycle = 0.75f;
+                    mDmBody.middleToLeftTime = 0.f;
+                }
+            }
+            else if (mDmBody.idleFoot == DmIdleFoot::Middle && mDmBody.revertIdleTimer >= 0.f)
+            {
+                mDmBody.revertIdleTimer -= dt;
+                if (mDmBody.revertIdleTimer <= 0.f)
+                {
+                    mDmBody.revertIdleTimer = -1.f;
+                    mDmBody.idleFoot = DmIdleFoot::MiddleToLeft;
+                    mDmBody.middleToLeftTime = 0.f;
+                }
+            }
+            else if (mDmBody.idleFoot == DmIdleFoot::MiddleToLeft)
+            {
+                mDmBody.middleToLeftTime += dt;
+                float transDur = 0.5f;
+                if (mBodyAwarenessAnimation && mBodyAwarenessAnimation->hasAnimation("brutal_idle_middle_to_leftfoot"))
+                {
+                    const float s0 = mBodyAwarenessAnimation->getStartTime("brutal_idle_middle_to_leftfoot");
+                    const float s1 = mBodyAwarenessAnimation->getTextKeyTime("brutal_idle_middle_to_leftfoot", "stop");
+                    if (s1 > s0 + 0.05f)
+                        transDur = s1 - s0;
+                }
+                if (mDmBody.middleToLeftTime >= transDur)
+                {
+                    mDmBody.idleFoot = DmIdleFoot::LeftFoot;
+                    mDmBody.savedCycle = 0.75f;
+                    mDmBody.middleToLeftTime = 0.f;
+                    mDmBody.idleLoopTime = 0.f;
+                }
+            }
+        }
+
+        // 2. Body & camera yaw separation (Dark Messiah server.dll FUN_22436e10)
+        //    Legs stay planted while standing idle until angle threshold (90 deg normal,
+        //    45 deg when looking down > 60 deg) or movement/action begins.
+        if (!mDmBody.yawInitialized)
+        {
+            mDmBody.yawInitialized = true;
+            mDmBody.feetYaw = cameraYaw;
+            mDmBody.currentArmWorldYaw = cameraYaw;
+            mDmBody.turnDelta = 0.f;
+            mDmBody.turnProgress = 0.f;
+            mDmBody.turningInPlace = false;
+            mDmBody.turnAnimCycle = 0.f;
+            mDmBody.legsYawOffset = 0.f;
+            mDmBody.bodyYaw = 0.f;
+            mDmBody.armYawOffset = 0.f;
+        }
+
+        const bool canLockLegs = !lowerOverride && !mDmBody.moving && !sneaking && !mDmInput.mActionBlocked;
+        if (!canLockLegs)
+        {
+            // Player started moving, sneaking, attacking, kicking, or left ground:
+            // legs catch up quickly to camera yaw.
+            const float currentLegsWorld = wrapAnglePi(mDmBody.feetYaw + mDmBody.turnProgress);
+            mDmBody.turnDelta = 0.f;
+            mDmBody.turnProgress = 0.f;
+            mDmBody.turningInPlace = false;
+            mDmBody.turnAnimCycle = 0.f;
+            if (lowerOverride || dt <= 0.f)
+                mDmBody.feetYaw = cameraYaw;
+            else
+            {
+                const float diff = wrapAnglePi(cameraYaw - currentLegsWorld);
+                const float alpha = 1.f - std::exp(-18.f * dt);
+                mDmBody.feetYaw = wrapAnglePi(currentLegsWorld + diff * alpha);
+                if (std::abs(wrapAnglePi(cameraYaw - mDmBody.feetYaw)) < 0.002f)
+                    mDmBody.feetYaw = cameraYaw;
+            }
+        }
+        else
+        {
+            const float normalTurnThresh = osg::DegreesToRadians(90.f);     // mm_player_angle_for_turn
+            const float specialPitchThresh = osg::DegreesToRadians(60.f);   // mm_player_pitch_for_special_turn
+            const float specialTurnThresh = osg::DegreesToRadians(45.f);    // mm_player_angle_for_special_turn
+            const float maxAngleNoTurn = osg::DegreesToRadians(100.f);      // mm_player_max_angle_no_turn
+            constexpr float timeToTurn = 0.5f;                                  // mm_player_time_to_turn
+            constexpr float timeToTurnFast = 0.1f;                              // mm_player_time_to_turn_fast
+
+            float angleDiff = wrapAnglePi(cameraYaw - mDmBody.feetYaw);
+            const float absDiff = std::abs(angleDiff);
+            if (!mDmBody.turningInPlace)
+            {
+                const float thresh = cameraPitch > specialPitchThresh ? specialTurnThresh : normalTurnThresh;
+                if (absDiff >= thresh)
+                {
+                    mDmBody.turnDelta = angleDiff;
+                    mDmBody.turnProgress = 0.f;
+                    mDmBody.turnAnimCycle = 0.f;
+                    mDmBody.turningInPlace = true;
+                    mDmBody.turnRight = angleDiff > 0.f;
+                }
+            }
+            else
+            {
+                // Keep tracking further camera rotation in the same turn direction (FUN_22436e10 lines 129-165).
+                if (angleDiff * mDmBody.turnDelta < 0.f)
+                    mDmBody.turnDelta = mDmBody.turnDelta > 0.f ? 0.001f : -0.001f;
+                else
+                    mDmBody.turnDelta = angleDiff;
+
+                const float turnDur = absDiff < maxAngleNoTurn ? timeToTurn : timeToTurnFast;
+                mDmBody.turnProgress += (dt / turnDur) * mDmBody.turnDelta;
+
+                const float ratio = std::abs(mDmBody.turnDelta) > 1e-4f
+                    ? std::clamp(mDmBody.turnProgress / mDmBody.turnDelta, 0.f, 1.f)
+                    : 1.f;
+                if (ratio > mDmBody.turnAnimCycle)
+                    mDmBody.turnAnimCycle = ratio;
+
+                if (std::abs(mDmBody.turnProgress) >= std::abs(mDmBody.turnDelta))
+                {
+                    mDmBody.feetYaw = wrapAnglePi(mDmBody.feetYaw + mDmBody.turnDelta);
+                    mDmBody.turnDelta = 0.f;
+                    mDmBody.turnProgress = 0.f;
+                    mDmBody.turningInPlace = false;
+                    mDmBody.turnAnimCycle = 0.f;
+                }
+            }
+        }
+
+        const float currentLegsWorld = wrapAnglePi(mDmBody.feetYaw + mDmBody.turnProgress);
+        const float legsOffset = wrapAnglePi(cameraYaw - currentLegsWorld);
+        mDmBody.legsYawOffset = legsOffset;
+
+        // Upper torso traces camera up to Dark Messiah's player_basic.mdl body_yaw range (+-47.71 deg).
+        const float maxBodyYaw = osg::DegreesToRadians(47.71f);
+        mDmBody.bodyYaw = std::clamp(legsOffset, -maxBodyYaw, maxBodyYaw);
+
+        // 3. First-person arms yaw follow (Dark Messiah server.dll FUN_223dc520)
+        const float targetArmFactor = targetFirstPersonArmYawFactor();
+        mDmBody.armYawFactor = targetArmFactor;
+        const float targetArmWorldYaw = wrapAnglePi(currentLegsWorld + legsOffset * targetArmFactor);
+        const float armInterpRate = targetArmFactor >= 0.999f ? 32.f : 20.f;
+        const float armDelta = wrapAnglePi(targetArmWorldYaw - mDmBody.currentArmWorldYaw);
+        const float armAlpha = dt > 0.f ? (1.f - std::exp(-armInterpRate * dt)) : 1.f;
+        mDmBody.currentArmWorldYaw = wrapAnglePi(mDmBody.currentArmWorldYaw + armDelta * armAlpha);
+        const float rawArmOffset = wrapAnglePi(cameraYaw - mDmBody.currentArmWorldYaw);
+        const float maxArmYawOffset = osg::DegreesToRadians(45.f);
+        mDmBody.armYawOffset = std::abs(rawArmOffset) > 1e-4f
+            ? std::clamp(rawArmOffset, -maxArmYawOffset, maxArmYawOffset)
+            : 0.f;
+    }
+
     osg::Vec3f NpcAnimation::runAnimation(float timepassed)
     {
         restoreTransientPose();
@@ -3682,6 +4417,7 @@ namespace MWRender
                     osg::Vec3f(-1, 0, 0)));
             if (useFullBodyFirstPerson())
             {
+                resetDmBodyState();
                 mSwimCameraPivotBlend = 0.f;
                 mArmPitchFactor = 1.f;
                 mArmPitchFactorInitialized = false;
@@ -3733,6 +4469,8 @@ namespace MWRender
                     mFirstPersonNeckController->setPivotTarget(getNode("Camera"), w);
                 }
 
+                updateDmBodyMechanics(timepassed);
+
                 const float pitch = mPtr.getRefData().getPosition().rot[0];
                 const float target = targetFirstPersonArmPitchFactor(pitch);
                 if (!mArmPitchFactorInitialized)
@@ -3751,19 +4489,23 @@ namespace MWRender
                         mArmPitchFactor = target;
                 }
                 const float deltaPitch = -(1.f - mArmPitchFactor) * pitch;
-                const bool counterPitch = std::abs(deltaPitch) > 1e-4f;
-                const osg::Quat armUndo(deltaPitch, osg::Vec3f(-1, 0, 0));
+                const float armYaw = mDmBody.active ? mDmBody.armYawOffset : 0.f;
+                const bool rotateArms = std::abs(deltaPitch) > 1e-4f || std::abs(armYaw) > 1e-4f;
+                // First undo camera pitch in actor-local X, then lag arms around vertical Z.
+                const osg::Quat armAdjust
+                    = osg::Quat(deltaPitch, osg::Vec3f(-1, 0, 0)) * osg::Quat(armYaw, osg::Vec3f(0, 0, 1));
                 for (auto& ctrl : mFirstPersonArmPitchControllers)
                 {
                     if (!ctrl)
                         continue;
-                    ctrl->setEnabled(counterPitch);
-                    if (counterPitch)
-                        ctrl->setRotate(armUndo);
+                    ctrl->setEnabled(rotateArms);
+                    if (rotateArms)
+                        ctrl->setRotate(armAdjust);
                 }
             }
             else
             {
+                resetDmBodyState();
                 mSwimCameraPivotBlend = 0.f;
                 mArmPitchFactor = 1.f;
                 mArmPitchFactorInitialized = false;
@@ -5446,6 +6188,7 @@ namespace MWRender
         Animation::addControllers();
 
         mLevitationLegControllers = {};
+        mBodyTwistControllers = {};
         if (mBodyAwareness)
         {
             mLevitationLegControllers[0] = addRotateController("bip01 l thigh");
@@ -5453,6 +6196,15 @@ namespace MWRender
             for (auto& controller : mLevitationLegControllers)
                 if (controller)
                     controller->setEnabled(false);
+
+            static constexpr std::array<std::string_view, 3> spineBones
+                = { "bip01 spine", "bip01 spine1", "bip01 spine2" };
+            for (size_t i = 0; i < spineBones.size(); ++i)
+            {
+                mBodyTwistControllers[i] = addRotateController(spineBones[i]);
+                if (mBodyTwistControllers[i])
+                    mBodyTwistControllers[i]->setEnabled(false);
+            }
         }
 
         // The visible torso and legs keep their world-space pose.

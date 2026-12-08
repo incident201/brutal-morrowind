@@ -230,14 +230,36 @@ def main():
     imp.loop(out, 'idle1h', '@Combat_Idle', 'anm_sword_noshield_idle')
     imp.loop(out, 'idlesneak', '@Crouch_Idle')
     imp.loop(out, 'idleswim', '@Player_swim_idle')
+    # Dark Messiah idle foot-stance variants and 45-degree leg turn-in-place clips
+    # (player_animations.mdl: @idle_middle, @idle_leftfoot, @idle_rightfoot,
+    # @idle_middle_to_leftfoot, @Player_Turn_45_Left/Right).
+    imp.loop(out, 'brutal_idle_middle', '@idle_middle')
+    imp.loop(out, 'brutal_idle_leftfoot', '@idle_leftfoot')
+    imp.loop(out, 'brutal_idle_rightfoot', '@idle_rightfoot')
+    for group, clip_name in (
+        ('brutal_idle_middle_to_leftfoot', '@idle_middle_to_leftfoot'),
+        ('brutal_turnleft', '@Player_Turn_45_Left'),
+        ('brutal_turnright', '@Player_Turn_45_Right'),
+    ):
+        clip = imp.clip('player_animations', clip_name)
+        times, poses = imp.segment(clip, loop=False)
+        imp.write(out, group, [(0., times, poses)], [(0., 'start'), (float(times[-1]), 'stop')])
+    directions = [
+        ('forward', 'N'), ('forwardleft', 'NW'), ('left', 'W'), ('backleft', 'SW'),
+        ('back', 'S'), ('backright', 'SE'), ('right', 'E'), ('forwardright', 'NE'),
+    ]
     for mode, source in [('walk', 'Walk'), ('run', 'Run'), ('sneak', 'Crouch')]:
-        for direction, compass in [('forward', 'N'), ('back', 'S'), ('left', 'W'), ('right', 'E')]:
+        for direction, compass in directions:
             clip = 'a_'+source+compass
             imp.loop(out, mode+direction, clip)
             imp.loop(out, mode+direction+'1h', clip, '@run_sword' if mode == 'run' else '@walk_sword')
-    # Dark Messiah's Shift sprint; the engine plays it in place of the forward run.
-    imp.loop(out, 'brutal_sprint', 'a_sprintN')
-    imp.loop(out, 'brutal_sprint1h', 'a_sprintN', '@Megasprint_sword')
+    # Dark Messiah's Shift sprint; the engine plays it in place of the forward run,
+    # including forward-left / forward-right diagonals.
+    for direction, compass in [('brutal_sprint', 'N'), ('brutal_sprintforwardleft', 'NW'),
+                               ('brutal_sprintforwardright', 'NE')]:
+        clip = 'a_sprint'+compass
+        imp.loop(out, direction, clip)
+        imp.loop(out, direction+'1h', clip, '@Megasprint_sword')
     imp.weapon(out)
     imp.sword_kick(out)
     # Dark Messiah kicks low when the view is pitched down at least 50 degrees.

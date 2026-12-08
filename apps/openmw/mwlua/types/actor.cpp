@@ -1356,6 +1356,38 @@ namespace MWLua
                     normal = animation->getBodyGroundUp();
                 for (const auto& [key, value] : body->getFootGeometryForAudit(normal))
                     state[key] = value;
+                if (const auto pelvis = body->getBoneWorldMatrix("Bip01 Pelvis"))
+                {
+                    state["bodyPelvisX"] = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *pelvis);
+                    state["bodyPelvisY"] = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), *pelvis);
+                }
+                if (const auto spine = body->getBoneWorldMatrix("Bip01 Spine2"))
+                {
+                    state["bodySpineX"] = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *spine);
+                    state["bodySpineY"] = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), *spine);
+                }
+            }
+            {
+                const auto dm = animation->getDmBodyAudit();
+                sol::table dmTable(lua->unsafeState(), sol::create);
+                dmTable["active"] = dm.active;
+                dmTable["moving"] = dm.moving;
+                dmTable["halfStepTail"] = dm.halfStepTail;
+                dmTable["turningInPlace"] = dm.turningInPlace;
+                dmTable["turnRight"] = dm.turnRight;
+                dmTable["gait"] = dm.gait;
+                dmTable["sector"] = dm.sector;
+                dmTable["idleFoot"] = dm.idleFoot;
+                dmTable["cycle"] = dm.cycle;
+                dmTable["savedCycle"] = dm.savedCycle;
+                dmTable["stopTargetCycle"] = dm.stopTargetCycle;
+                dmTable["moveYawDeg"] = dm.moveYawDeg;
+                dmTable["legsYawDeg"] = dm.legsYawDeg;
+                dmTable["bodyYawDeg"] = dm.bodyYawDeg;
+                dmTable["armYawDeg"] = dm.armYawDeg;
+                dmTable["turnCycle"] = dm.turnCycle;
+                dmTable["chosenGroup"] = dm.chosenGroup;
+                state["dmBody"] = std::move(dmTable);
             }
             return state;
         };

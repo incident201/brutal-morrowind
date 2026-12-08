@@ -364,6 +364,8 @@ namespace MWRender
         float mLevitationLegTime = 0.f;
         double mLevitationSwayTime = 0.;
         std::array<osg::ref_ptr<RotateController>, 2> mLevitationLegControllers;
+        // Dark Messiah body_rot_y distributes upper-torso yaw 1/6, 2/6, 3/6 across the three spine bones.
+        std::array<osg::ref_ptr<RotateController>, 3> mBodyTwistControllers;
         bool mSwimBodyLegsActive = false;
         float mSwimBodyLegTime = 0.f;
         float mSwimBodyEnterBlend = 0.f;
@@ -373,6 +375,103 @@ namespace MWRender
         void alignBodyAwareness(float duration);
         std::string bodyAwarenessGroup(
             const NpcAnimation& body, const std::string& group, bool sneaking, bool sprinting) const;
+
+    public:
+        struct FirstPersonLocomotionInput
+        {
+            float mMoveX = 0.f;          // local input: +right, -left
+            float mMoveY = 0.f;          // local input: +forward, -back
+            int mGait = 0;               // 0=Walk, 1=Run, 2=Sprint, 3=Sneak
+            bool mHasMoveInput = false;
+            bool mGrounded = false;
+            bool mActionBlocked = false; // non-idle/non-locomotion action (attack, kick, slide, grab, swim, air, etc.)
+            bool mBlocking = false;      // holding guard/parry
+            float mCameraYaw = 0.f;      // actor rot[2] (radians, CW positive)
+            float mCameraPitch = 0.f;    // actor rot[0] (radians, down positive)
+            bool mValid = false;
+        };
+
+        struct DmBodyAudit
+        {
+            bool active = false;
+            bool moving = false;
+            bool halfStepTail = false;
+            bool turningInPlace = false;
+            bool turnRight = false;
+            int gait = 0;
+            int sector = 0;
+            int idleFoot = 0; // 0=LeftFoot, 1=RightFoot, 2=Middle, 3=MiddleToLeft
+            float cycle = 0.f;
+            float savedCycle = 0.75f;
+            float stopTargetCycle = -1.f;
+            float moveYawDeg = 0.f;
+            float legsYawDeg = 0.f;
+            float bodyYawDeg = 0.f;
+            float armYawDeg = 0.f;
+            float turnCycle = 0.f;
+            std::string chosenGroup;
+        };
+
+        void setFirstPersonLocomotionInput(const FirstPersonLocomotionInput& input) { mDmInput = input; }
+        bool getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle) const;
+        bool getDmBodyArmMoveState(int& gait, int& sector) const;
+        DmBodyAudit getDmBodyAudit() const;
+
+    private:
+        enum class DmIdleFoot
+        {
+            LeftFoot = 0,
+            RightFoot = 1,
+            Middle = 2,
+            MiddleToLeft = 3,
+        };
+        struct DmBodyState
+        {
+            bool active = false;
+            bool moving = false;
+            bool halfStepTail = false;
+            float halfStepTailAge = 0.f;
+            float cycle = 0.f;
+            float stopTargetCycle = -1.f;
+            float savedCycle = 0.75f; // @idle_leftfoot matches cycle 0.75
+            int lastMoveDirY = 0;
+            int lastGait = 1;
+            int lastSector = 0;
+            float moveYawDeg = 0.f;
+            DmIdleFoot idleFoot = DmIdleFoot::LeftFoot;
+            DmIdleFoot pendingIdleFoot = DmIdleFoot::LeftFoot;
+            float revertIdleTimer = -1.f;
+            float pendingRevertTimer = -1.f;
+            float middleToLeftTime = 0.f;
+            float idleLoopTime = 0.f;
+            bool stepAdvanced = false;
+            float stepPrevCycle = 0.f;
+            float stepNextCycle = 0.f;
+            float releaseGraceTimer = 0.f;
+            osg::Vec3f prevWorldPos;
+            bool hasPrevWorldPos = false;
+
+            // Body & camera yaw separation (Dark Messiah server.dll FUN_22436e10 & FUN_223dc520)
+            bool yawInitialized = false;
+            float feetYaw = 0.f;
+            float turnDelta = 0.f;
+            float turnProgress = 0.f;
+            float turnAnimCycle = 0.f;
+            bool turningInPlace = false;
+            bool turnRight = false;
+            float legsYawOffset = 0.f; // local Bip01 CCW rotation (radians)
+            float bodyYaw = 0.f;       // spine twist toward camera (radians, clamped +-47.71 deg)
+            float armYawFactor = 1.f;
+            float currentArmWorldYaw = 0.f;
+            float armYawOffset = 0.f;  // local clavicle CCW rotation (radians)
+
+            std::string chosenGroup;
+        };
+        FirstPersonLocomotionInput mDmInput;
+        DmBodyState mDmBody;
+        void resetDmBodyState();
+        void updateDmBodyMechanics(float duration);
+        float targetFirstPersonArmYawFactor() const;
 
         // The first-person eye rides on the visible torso: the body rig's neck
         // displacement from its settled standing pose, in object root space.

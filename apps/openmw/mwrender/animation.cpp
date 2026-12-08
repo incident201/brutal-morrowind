@@ -1655,12 +1655,16 @@ namespace MWRender
         // To be match vanilla behavior we probably only need to check this list, but we don't
         // want to prevent modded animations with custom group names from looping either.
         static const std::unordered_set<std::string_view> loopingAnimations = { "walkforward", "walkback", "walkleft",
-            "walkright", "swimwalkforward", "swimwalkback", "swimwalkleft", "swimwalkright", "runforward", "runback",
-            "runleft", "runright", "swimrunforward", "swimrunback", "swimrunleft", "swimrunright", "sneakforward",
-            "sneakback", "sneakleft", "sneakright", "turnleft", "turnright", "swimturnleft", "swimturnright",
-            "spellturnleft", "spellturnright", "torch", "idle", "idle2", "idle3", "idle4", "idle5", "idle6", "idle7",
-            "idle8", "idle9", "idlesneak", "idlestorm", "idleswim", "jump", "inventoryhandtohand",
-            "inventoryweapononehand", "inventoryweapontwohand", "inventoryweapontwowide" };
+            "walkright", "walkforwardleft", "walkforwardright", "walkbackleft", "walkbackright", "swimwalkforward",
+            "swimwalkback", "swimwalkleft", "swimwalkright", "runforward", "runback", "runleft", "runright",
+            "runforwardleft", "runforwardright", "runbackleft", "runbackright", "swimrunforward", "swimrunback",
+            "swimrunleft", "swimrunright", "sneakforward", "sneakback", "sneakleft", "sneakright", "sneakforwardleft",
+            "sneakforwardright", "sneakbackleft", "sneakbackright", "brutal_sprint", "brutal_sprintforwardleft",
+            "brutal_sprintforwardright", "brutal_idle_middle", "brutal_idle_leftfoot", "brutal_idle_rightfoot",
+            "turnleft", "turnright", "swimturnleft", "swimturnright", "spellturnleft", "spellturnright", "torch",
+            "idle", "idle2", "idle3", "idle4", "idle5", "idle6", "idle7", "idle8", "idle9", "idlesneak", "idlestorm",
+            "idleswim", "jump", "inventoryhandtohand", "inventoryweapononehand", "inventoryweapontwohand",
+            "inventoryweapontwowide" };
         static const std::vector<std::string_view> shortGroups = MWMechanics::getAllWeaponTypeShortGroups();
 
         if (getTextKeyTime(std::string(group) + ": loop start") >= 0)
@@ -2278,9 +2282,11 @@ namespace MWRender
             osg::ref_ptr<const SceneUtil::AnimBlendRules> crouch = primaryCrouchBlendRules(base, false);
             using Rule = SceneUtil::AnimBlendRules::BlendRule;
             std::vector<Rule> gait;
-            for (const auto* from : { "idle*", "walk*", "run*", "brutal_sprint*" })
-                for (const auto* to : { "idle*", "walk*", "run*", "brutal_sprint*" })
-                    gait.push_back({ from, "", to, "", .22f, "sineInOut", false });
+            for (const auto* from :
+                { "idle*", "brutal_idle*", "brutal_turn*", "walk*", "run*", "sneak*", "brutal_sprint*" })
+                for (const auto* to :
+                    { "idle*", "brutal_idle*", "brutal_turn*", "walk*", "run*", "sneak*", "brutal_sprint*" })
+                    gait.push_back({ from, "", to, "", .20f, "sineInOut", false });
             if (base)
             {
                 // Kicks keep real-time speed during finisher slow motion. Their
