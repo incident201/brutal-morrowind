@@ -13,6 +13,7 @@ jobs:
 
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      BRUTAL_PYTHON_RUNTIME: ${{ github.workspace }}/python-runtime
 
     steps:
     - uses: actions/checkout@v6
@@ -29,7 +30,15 @@ jobs:
         cache-from: type=gha,scope=brutal-linux
         cache-to: type=gha,scope=brutal-linux,mode=max
 
+    - name: Cache the importer's Python runtime
+      id: python-cache
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.BRUTAL_PYTHON_RUNTIME }}
+        key: python-runtime-linux-x86_64-${{ hashFiles('tools/dm-import/python.json', 'tools/dm-import/requirements.txt', 'tools/dm-import/package_python.py') }}
+
     - name: Restore the compiler cache
+      id: ccache-restore
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
@@ -37,14 +46,31 @@ jobs:
         restore-keys: ccache-linux-
 
     - name: Build the package
-      run: >
-        mkdir -p "$CCACHE_DIR" &&
-        docker run --rm --volume "${{ github.workspace }}:/src" --workdir /src
-        --env CCACHE_DIR=/src/.ccache --env CCACHE_MAXSIZE=2G --env CCACHE_BASEDIR=/src
-        brutal-linux bash CI/brutal/build-linux.sh /src/build-linux /src/dist
+      id: build-package
+      run: |
+        mkdir -p "$CCACHE_DIR"
+        set +e
+        docker run --rm --volume "${{ github.workspace }}:/src" --workdir /src \
+          --env CCACHE_DIR=/src/.ccache --env CCACHE_MAXSIZE=1G --env CCACHE_COMPRESSLEVEL=6 \
+          --env CCACHE_BASEDIR=/src --env BRUTAL_PYTHON_RUNTIME=/src/python-runtime \
+          brutal-linux bash -c '
+            ccache -z
+            bash CI/brutal/build-linux.sh /src/build-linux /src/dist
+            rc=$?
+            ccache -M "$CCACHE_MAXSIZE" -c
+            ccache -s
+            ccache --print-stats | sed -n "s/^cache_miss[[:space:]]*//p" > /src/.ccache-misses
+            exit "$rc"
+          '
+        rc=$?
+        set -e
+        misses="$(cat .ccache-misses 2>/dev/null || true)"
+        rm -f .ccache-misses
+        echo "misses=${misses:-1}" >> "$GITHUB_OUTPUT"
+        exit "$rc"
 
     - name: Save the compiler cache
-      if: always()
+      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.build-package.outputs.misses != '0')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

@@ -16,29 +16,70 @@ jobs:
 
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 2G
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESSLEVEL: 6
       CCACHE_BASEDIR: ${{ github.workspace }}
+      BRUTAL_PYTHON_RUNTIME: ${{ github.workspace }}/python-runtime
 
     steps:
     - uses: actions/checkout@v6
 
     - name: Install the dependencies
       run: |
-        bash CI/before_install.macos.sh
-        brew install ccache ninja
+        set -euo pipefail
+        source ./CI/macos/deps_versions.sh
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        export HOMEBREW_NO_INSTALL_CLEANUP=1
+        export HOMEBREW_NO_ENV_HINTS=1
+        brew install p7zip qtbase qtsvg qttools qttranslations ccache ninja
+        command -v cmake >/dev/null 2>&1 || brew install cmake
+
+        VCPKG_FILE="vcpkg-arm64-osx-dynamic"
+        curl --fail --retry 3 -L "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/${VCPKG_FILE}-${VCPKG_TAG}-manifest.txt" -o openmw-manifest.txt
+        { read -r URL && read -r HASH FILE; } < openmw-manifest.txt
+        curl --fail --retry 3 -fSL "$URL" -o "$FILE"
+        echo "${HASH:?}  ${FILE:?}" | shasum -a 512 -c
+        7z x -y -o/tmp/openmw-deps-pre "$FILE"
+        mv /tmp/openmw-deps-pre/*/ /tmp/openmw-deps/
+        rmdir /tmp/openmw-deps-pre
+        rm -f "$FILE" openmw-manifest.txt
+
+    - name: Cache the importer's Python runtime
+      id: python-cache
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.BRUTAL_PYTHON_RUNTIME }}
+        key: python-runtime-darwin-aarch64-${{ hashFiles('tools/dm-import/python.json', 'tools/dm-import/requirements.txt', 'tools/dm-import/package_python.py') }}
+
+    - name: Build the importer's Python runtime
+      if: steps.python-cache.outputs.cache-hit != 'true'
+      run: python3 tools/dm-import/package_python.py "${{ env.BRUTAL_PYTHON_RUNTIME }}" --platform darwin-aarch64 --cache "${{ github.workspace }}/python-cache"
 
     - name: Restore the compiler cache
+      id: ccache-restore
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-macos-${{ github.sha }}
         restore-keys: ccache-macos-
 
+    - name: Reset compiler cache statistics
+      run: ccache -z
+
     - name: Build the package
       run: bash CI/brutal/build-macos.sh "$PWD/build-macos" "$PWD/dist"
 
+    - name: Check compiler cache statistics
+      id: ccache-stats
+      if: always() && steps.ccache-restore.outcome == 'success'
+      run: |
+        ccache -M "$CCACHE_MAXSIZE" -c
+        ccache -s
+        misses="$(ccache --print-stats | sed -n 's/^cache_miss[[:space:]]*//p')"
+        echo "misses=${misses:-1}" >> "$GITHUB_OUTPUT"
+
     - name: Save the compiler cache
-      if: always()
+      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.ccache-stats.outputs.misses != '0')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

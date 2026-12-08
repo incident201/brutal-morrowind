@@ -18,6 +18,7 @@ jobs:
       image: "2022"
       build-type: Release
       package: true
+      release: true
 
   macOS:
     uses: ./.github/workflows/macos.yml

@@ -14,7 +14,10 @@ DEPS=/opt/deps
 mkdir -p "$WORK" "$OUT"
 
 # Importer runtime: standalone CPython with numpy and Pillow.
-python3 "$SRC/tools/dm-import/package_python.py" "$WORK/python-runtime" --cache "$WORK/cache"
+PYTHON_RUNTIME="${BRUTAL_PYTHON_RUNTIME:-$WORK/python-runtime}"
+if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" || ! -x "$PYTHON_RUNTIME/bin/python3" ]]; then
+    python3 "$SRC/tools/dm-import/package_python.py" "$PYTHON_RUNTIME" --cache "$WORK/cache"
+fi
 
 # Resources and the importer are staged afresh, so files removed from the source
 # do not linger in a reused build directory.
@@ -27,7 +30,7 @@ cmake -S "$SRC" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PRE
     -DBUILD_OPENCS=OFF -DBUILD_ESSIMPORTER=OFF -DBUILD_BSATOOL=OFF -DBUILD_ESMTOOL=OFF -DBUILD_NIFTEST=OFF \
     -DBUILD_BULLETOBJECTTOOL=OFF -DBUILD_COMPONENTS_TESTS=OFF -DBUILD_OPENMW_TESTS=OFF -DBUILD_DOCS=OFF \
     -DOPENMW_USE_SYSTEM_OSG=ON -DOPENMW_USE_SYSTEM_BULLET=ON -DOPENMW_USE_SYSTEM_MYGUI=ON \
-    -DBRUTAL_PYTHON_RUNTIME="$WORK/python-runtime"
+    -DBRUTAL_PYTHON_RUNTIME="$PYTHON_RUNTIME"
 cmake --build "$WORK/build" --parallel "$JOBS"
 
 bash "$SRC/CI/brutal/package-linux.sh" "$WORK" "$OUT"

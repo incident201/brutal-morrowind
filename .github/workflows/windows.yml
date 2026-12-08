@@ -31,7 +31,8 @@ jobs:
       archive: FAILEDTODOWNLOAD
       CCACHE_DIR: ${{ github.workspace }}/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_MAXSIZE: 3G
+      CCACHE_MAXSIZE: 1.2G
+      CCACHE_COMPRESSLEVEL: 6
 
     steps:
     - name: Install NSIS
@@ -40,7 +41,15 @@ jobs:
 
     - uses: actions/checkout@v6
 
+    - name: Cache the importer's Python runtime
+      id: python-cache
+      uses: actions/cache@v5
+      with:
+        path: ${{ github.workspace }}/python-runtime
+        key: python-runtime-windows-x86_64-${{ hashFiles('tools/dm-import/python.json', 'tools/dm-import/requirements.txt', 'tools/dm-import/package_python.py') }}
+
     - name: Build the importer's Python runtime
+      if: steps.python-cache.outputs.cache-hit != 'true'
       run: python tools/dm-import/package_python.py ${{ github.workspace }}/python-runtime --platform windows-x86_64 --cache ${{ github.workspace }}/python-cache
 
     - shell: bash
@@ -102,11 +111,15 @@ jobs:
         echo "${{ runner.temp }}/ccache-4.11.3-windows-x86_64" >> $env:GITHUB_PATH
 
     - name: Restore the compiler cache
+      id: ccache-restore
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-windows-${{ inputs.msvc }}-${{ github.sha }}
         restore-keys: ccache-windows-${{ inputs.msvc }}-
+
+    - name: Reset compiler cache statistics
+      run: ccache -z
 
     - uses: ilammy/msvc-dev-cmd@v1
 
@@ -148,8 +161,18 @@ jobs:
     - name: Build OpenMW
       run: cmake --build ${{ github.workspace }}/build
 
+    - name: Check compiler cache statistics
+      id: ccache-stats
+      if: always() && steps.ccache-restore.outcome == 'success'
+      run: |
+        ccache -M $env:CCACHE_MAXSIZE -c
+        ccache -s
+        $match = ccache --print-stats | Select-String -Pattern '^cache_miss\s+(\d+)$'
+        $misses = if ($match) { $match.Matches[0].Groups[1].Value } else { "1" }
+        echo "misses=$misses" >> $env:GITHUB_OUTPUT
+
     - name: Save the compiler cache
-      if: always()
+      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.ccache-stats.outputs.misses != '0')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}
@@ -187,7 +210,11 @@ jobs:
     - name: Package OpenMW
       if: ${{ inputs.package }}
       run: |
-        cpack --config "${{ github.workspace }}/build/CPackConfig.cmake" -B "${{ github.workspace }}/install"
+        if ("${{ inputs.release }}" -eq "true") {
+          cpack --config "${{ github.workspace }}/build/CPackConfig.cmake" -B "${{ github.workspace }}/install"
+        } else {
+          cpack -D CPACK_NSIS_COMPRESSOR=zlib --config "${{ github.workspace }}/build/CPackConfig.cmake" -B "${{ github.workspace }}/install"
+        }
         rm -r -Force "${{ github.workspace }}/install/_CPack_Packages"
 
     - name: Remove extra pdb files

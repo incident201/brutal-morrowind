@@ -14,10 +14,24 @@ OUT="$(cd -- "$OUT" && pwd)"
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu)}"
 DEPS=/tmp/openmw-deps
 TRIPLET=arm64-osx-dynamic
-QT_PATH="$(qmake -v | sed -En -e 's/Using Qt version [.0-9]+ in //p')"
+QT_PREFIXES=()
+if command -v brew >/dev/null 2>&1; then
+    for pkg in qtbase qtsvg qttools qt; do
+        prefix="$(brew --prefix "$pkg" 2>/dev/null || true)"
+        [[ -n "$prefix" && -d "$prefix" ]] && QT_PREFIXES+=("$prefix")
+    done
+fi
+if command -v qmake >/dev/null 2>&1; then
+    QT_PATH="$(qmake -v | sed -En -e 's/Using Qt version [.0-9]+ in //p')"
+    [[ -n "$QT_PATH" ]] && QT_PREFIXES+=("$QT_PATH")
+fi
+QT_PREFIX_PATH="$(IFS=';'; echo "${QT_PREFIXES[*]}")"
 
 # Importer runtime: standalone CPython with numpy and Pillow.
-python3 "$SRC/tools/dm-import/package_python.py" "$WORK/python-runtime" --platform darwin-aarch64 --cache "$WORK/cache"
+PYTHON_RUNTIME="${BRUTAL_PYTHON_RUNTIME:-$WORK/python-runtime}"
+if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" || ! -x "$PYTHON_RUNTIME/bin/python3" ]]; then
+    python3 "$SRC/tools/dm-import/package_python.py" "$PYTHON_RUNTIME" --platform darwin-aarch64 --cache "$WORK/cache"
+fi
 
 # Resources, the importer and the app bundle are staged afresh, so files removed
 # from the source do not linger in a reused build directory.
@@ -29,13 +43,13 @@ cmake -S "$SRC" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${launcher[
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_OSX_DEPLOYMENT_TARGET=14.8 \
     -DCMAKE_TOOLCHAIN_FILE="$DEPS/scripts/buildsystems/vcpkg.cmake" \
     -DVCPKG_HOST_TRIPLET="$TRIPLET" -DVCPKG_TARGET_TRIPLET="$TRIPLET" \
-    -DCMAKE_PREFIX_PATH="$DEPS/installed/$TRIPLET;$QT_PATH" \
+    -DCMAKE_PREFIX_PATH="$DEPS/installed/$TRIPLET;$QT_PREFIX_PATH" \
     -Dcollada_dom_DIR="$DEPS/installed/$TRIPLET/share/collada-dom" \
     -DOPENMW_OSX_DEPLOYMENT=ON -DOPENMW_USE_SYSTEM_YAML_CPP=OFF \
     -DBUILD_OPENMW=ON -DBUILD_LAUNCHER=ON -DBUILD_WIZARD=ON -DBUILD_MWINIIMPORTER=ON -DBUILD_NAVMESHTOOL=ON \
     -DBUILD_OPENCS=OFF -DBUILD_ESSIMPORTER=OFF -DBUILD_BSATOOL=OFF -DBUILD_ESMTOOL=OFF -DBUILD_NIFTEST=OFF \
     -DBUILD_BULLETOBJECTTOOL=OFF -DBUILD_COMPONENTS_TESTS=OFF -DBUILD_OPENMW_TESTS=OFF -DBUILD_DOCS=OFF \
-    -DBRUTAL_PYTHON_RUNTIME="$WORK/python-runtime"
+    -DBRUTAL_PYTHON_RUNTIME="$PYTHON_RUNTIME"
 cmake --build "$WORK/build" --parallel "$JOBS"
-(cd "$WORK/build" && cpack -B "$OUT")
+(cd "$WORK/build" && cpack -D CPACK_DMG_FORMAT=ULFO -B "$OUT")
 rm -rf "$OUT/_CPack_Packages"

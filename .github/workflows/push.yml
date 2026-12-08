@@ -4,7 +4,15 @@ on:
   push:
     branches:
       - '**'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'CI/brutal/release-notes.md'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'CI/brutal/release-notes.md'
 
 # A new push replaces the unfinished build of the same branch.
 concurrency:
