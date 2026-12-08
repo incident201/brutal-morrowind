@@ -2945,23 +2945,36 @@ namespace MWPhysics
         const bool launch = !result.poseRestored && cutVelocity.length2() > 0;
         const bool isCreature = static_cast<const RagdollStepAction*>(newAction)->isCreature();
         btVector3 upperCom(0, 0, 0);
+        btVector3 lowerCom(0, 0, 0);
         btVector3 upperSpin(0, 0, 0);
+        btVector3 lowerSpin(0, 0, 0);
         btVector3 extraSeparation(0, 0, 0);
         if (launch && isCreature)
         {
             btScalar upperMass = 0;
+            btScalar lowerMass = 0;
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                if (!isUpper(i) || bodies[i]->getInvMass() <= 0) continue;
+                if (bodies[i]->getInvMass() <= 0) continue;
                 const btScalar m = btScalar(1) / bodies[i]->getInvMass();
-                upperCom += bodies[i]->getCenterOfMassPosition() * m;
-                upperMass += m;
+                if (isUpper(i))
+                {
+                    upperCom += bodies[i]->getCenterOfMassPosition() * m;
+                    upperMass += m;
+                }
+                else
+                {
+                    lowerCom += bodies[i]->getCenterOfMassPosition() * m;
+                    lowerMass += m;
+                }
             }
             if (upperMass > 0)
                 upperCom /= upperMass;
-            // Set a consistent sideways-roll + backward-pitch tumble on the severed creature upper half
-            // so pre-cut forward spin can neither cancel it into an upright landing nor over-rotate it
-            // 180 deg onto its head.
+            if (lowerMass > 0)
+                lowerCom /= lowerMass;
+            // Set consistent opposite roll+pitch tumbles on both severed creature halves so
+            // the upper half neither lands upright nor flips 180 deg onto its head, and the
+            // lower half collapses off its legs instead of sliding into a standing A-frame arch.
             btVector3 dir(cutVelocity.x(), cutVelocity.y(), 0);
             if (dir.length2() > btScalar(1))
                 dir.normalize();
@@ -2972,6 +2985,10 @@ namespace MWPhysics
             const btVector3 currentOmega = upperAnchor < bodies.size()
                 ? bodies[upperAnchor]->getAngularVelocity() : btVector3(0, 0, 0);
             upperSpin = targetOmega - currentOmega;
+            const btVector3 lowerTargetOmega = pitchAxis * btScalar(0.35) + dir * btScalar(1.25);
+            const btVector3 lowerCurrentOmega = lowerAnchor < bodies.size()
+                ? bodies[lowerAnchor]->getAngularVelocity() : btVector3(0, 0, 0);
+            lowerSpin = lowerTargetOmega - lowerCurrentOmega;
             // Large creatures (e.g. minotaurs) have wide torsos/limbs that otherwise pile directly
             // onto their own sliding lower half; add a lateral clearance perpendicular to the cut.
             if (lowerAnchor < bodies.size())
@@ -2987,14 +3004,14 @@ namespace MWPhysics
             const auto before = body->getWorldTransform();
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
-                : (launch && isCreature && isUpper(i)) ? (body->getAngularVelocity() + upperSpin)
-                                                       : body->getAngularVelocity();
+                : (launch && isCreature) ? (body->getAngularVelocity() + (isUpper(i) ? upperSpin : lowerSpin))
+                                         : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
                 : launch ? cutVelocity
                         + (isUpper(i)
                             ? upperSeparation + extraSeparation
                                 + (isCreature ? upperSpin.cross(body->getCenterOfMassPosition() - upperCom) : btVector3(0, 0, 0))
-                            : btVector3(0, 0, 0))
+                            : (isCreature ? lowerSpin.cross(body->getCenterOfMassPosition() - lowerCom) : btVector3(0, 0, 0)))
                          : body->getLinearVelocity();
             if (result.poseRestored)
             {
@@ -3017,7 +3034,7 @@ namespace MWPhysics
             else if (launch)
             {
                 body->setLinearVelocity(desiredLinear);
-                if (isCreature && isUpper(i))
+                if (isCreature)
                     body->setAngularVelocity(desiredAngular);
             }
             body->activate(true);

@@ -822,7 +822,18 @@ namespace MWPhysics
             part->mBody->setRollingFriction(std::min(radius * 0.15f, 1.0f));
             part->mBody->setSpinningFriction(std::min(radius * 0.10f, 0.8f));
             if (humanoidAnatomical)
+            {
                 part->mBody->setSleepingThresholds(1.8f, 0.22f);
+                const HumanoidRole role = partRoles[partIdx];
+                if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf
+                    || role == HumanoidRole::LForearm || role == HumanoidRole::RForearm)
+                {
+                    // Prevent dead shins/feet or long hunched forearms (e.g. cave trolls) from
+                    // gripping the floor like cleats and propping a corpse upright in an arch.
+                    part->mBody->setFriction(0.42f);
+                    part->mBody->setRollingFriction(0.15f);
+                }
+            }
             else
             {
                 part->mBody->setDamping(0.08f, 0.20f);
@@ -876,6 +887,12 @@ namespace MWPhysics
                     // A tumble's pace, whatever the size of the body.
                     if (axis.length() > 1.f)
                         spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
+                    if (uprightBiped)
+                    {
+                        // Break left-right symmetry on bipedal creature hits so armored/wide-legged
+                        // bipeds (e.g. Daedroth Monarch) tip onto their side instead of kneeling upright.
+                        spin -= along * btScalar(0.35);
+                    }
                 }
             }
             else if (uprightBiped)
@@ -889,7 +906,8 @@ namespace MWPhysics
                 {
                     along /= speed;
                     const btVector3 axis = btVector3(0, 0, 1).cross(along);
-                    spin = axis * btMin(btScalar(2.4), btMax(btScalar(1.4), speed * btScalar(0.015)));
+                    spin = axis * btMin(btScalar(2.4), btMax(btScalar(1.4), speed * btScalar(0.015)))
+                        + along * btScalar(0.35);
                 }
             }
             for (std::size_t i = 0; i < mParts.size(); ++i)
@@ -942,7 +960,15 @@ namespace MWPhysics
             btRigidBody& child = *mParts[i]->mBody;
             const btTransform& parentWorld = parent.getWorldTransform();
             const btTransform& childWorld = child.getWorldTransform();
-            const btVector3 jointPos = Misc::Convert::toBullet(boneAt(def).getTrans());
+            btVector3 jointPos = Misc::Convert::toBullet(boneAt(def).getTrans());
+            if (humanoidAnatomical && partRoles[i] == HumanoidRole::Spine)
+            {
+                const btVector3 parentBonePos = Misc::Convert::toBullet(boneAt(rig.mParts[def.mParent]).getTrans());
+                // Some rigs (e.g. minotaur) place Bip01 Spine1 coincident with Bip01 Pelvis while
+                // the Spine1 capsule spans Spine2..Neck; anchor the waist joint between the two COMs.
+                if ((jointPos - parentBonePos).length() < btScalar(3.f * humanScale))
+                    jointPos = (parentWorld.getOrigin() + childWorld.getOrigin()) * btScalar(0.5);
+            }
             const btVector3 childAxis = childWorld.getBasis() * btVector3(0, 1, 0);
             const btTransform jointWorld(shortestArcQuat(btVector3(1, 0, 0), childAxis), jointPos);
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
@@ -975,10 +1001,15 @@ namespace MWPhysics
                 btScalar gradientBound = btScalar(13);
 
                 auto setAnatomical = [&](const btVector3& xLim, const btVector3& xNeut, const btVector3& zHint,
-                    float s1Deg, float s2Deg, float twDeg, btScalar gBound) {
+                    float s1Deg, float s2Deg, float twDeg, btScalar gBound, bool hinge) {
                     const btQuaternion qLim = makeJointQuat(xLim, zHint);
                     const btQuaternion qNeut = makeJointQuat(xNeut, zHint);
-                    const btQuaternion qChild = makeJointQuat(childDistal, zHint);
+                    // Ball-and-socket joints use parallel transport from qLim to childDistal so
+                    // combat/attack poses pointing near zHint never hit a gimbal singularity or
+                    // bake bogus twist into enhancedB. Hinges align directly with their bend plane.
+                    const btQuaternion qChild = hinge
+                        ? makeJointQuat(childDistal, zHint)
+                        : (shortestArcQuat(xLim.normalized(), childDistal) * qLim).normalized();
                     control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qLim, control.baselineA.getOrigin());
                     control.enhancedB = btTransform(childWorld.getRotation().inverse() * qChild, control.baselineB.getOrigin());
                     control.neutral = qLim.inverse() * qNeut;
@@ -990,61 +1021,80 @@ namespace MWPhysics
                 switch (role)
                 {
                     case HumanoidRole::Spine:
-                        setAnatomical(torsoU, torsoU, torsoR, 25.f, 25.f, 15.f, btScalar(13));
+                        setAnatomical(torsoU, torsoU, torsoR, 25.f, 25.f, 15.f, btScalar(13), false);
                         break;
                     case HumanoidRole::Head:
-                        setAnatomical(torsoU, torsoU, torsoR, 40.f, 40.f, 40.f, btScalar(12));
+                    {
+                        // Center neck limits around the creature's own anatomical head axis so
+                        // forward-jutting bull/reptile heads (minotaur, daedroth) do not start
+                        // deep outside a vertical cone and slam backward into the chest.
+                        const btVector3 headLim = childDistal.dot(torsoU) > btScalar(-0.2) ? childDistal : torsoU;
+                        setAnatomical(headLim, headLim, torsoR, 40.f, 40.f, 40.f, btScalar(12), false);
                         break;
+                    }
                     case HumanoidRole::LUpperArm:
                     case HumanoidRole::RUpperArm:
                     {
-                        // Center the shoulder cone near the natural hanging pose (~11 deg outward,
-                        // ~22 deg forward, matching ragdollneutral.hpp) with spans <= 88 deg so on
-                        // side landings the top arm drapes deeply downward (-74 deg) onto the floor
-                        // instead of being propped up by soft-stops, and back/belly arms lie flat.
+                        // Center the shoulder cone ~19 deg forward and ~13 deg outward with 88 deg
+                        // spans so upright and hunched bipeds drape flat onto the floor on back,
+                        // belly, and both side landings without blocking overhead or backward drape.
                         const btScalar side = role == HumanoidRole::LUpperArm ? btScalar(-1) : btScalar(1);
-                        const btVector3 xLim = (-btScalar(0.93) * torsoU + btScalar(0.22) * side * torsoR
-                            + btScalar(0.25) * torsoF).normalized();
-                        const btVector3 xNeut = (-btScalar(0.94) * torsoU + btScalar(0.18) * side * torsoR
-                            + btScalar(0.25) * torsoF).normalized();
-                        setAnatomical(xLim, xNeut, torsoF, 88.f, 85.f, 85.f, btScalar(13));
+                        const btVector3 xLim = (-btScalar(0.90) * torsoU + btScalar(0.22) * side * torsoR
+                            + btScalar(0.32) * torsoF).normalized();
+                        const btVector3 xNeut = (-btScalar(0.92) * torsoU + btScalar(0.18) * side * torsoR
+                            + btScalar(0.28) * torsoF).normalized();
+                        setAnatomical(xLim, xNeut, torsoF, 88.f, 88.f, 85.f, btScalar(13), false);
                         break;
                     }
                     case HumanoidRole::LForearm:
                     case HumanoidRole::RForearm:
                     {
-                        // Elbow hinges forward (+70 deg center -> [0, 140] deg flexion around +torsoR).
-                        const btQuaternion qParent = makeJointQuat(parentDistal, torsoR);
-                        const btVector3 zHinge = btMatrix3x3(qParent).getColumn(2);
+                        // Use the limb's actual bend plane when flexed forward (or raised mid-attack)
+                        // so abducted combat arms avoid gimbal flip without ever inverting a
+                        // slightly hyperextended idle elbow.
+                        const btVector3 bend = parentDistal.cross(childDistal);
+                        btVector3 zHinge;
+                        if (bend.length() > btScalar(0.25)
+                            && (bend.dot(torsoR) > btScalar(0) || parentDistal.dot(-torsoU) <= btScalar(0.35)))
+                            zHinge = bend.normalized();
+                        else
+                        {
+                            const btVector3 fallback = std::abs(parentDistal.dot(torsoR)) < btScalar(0.8) ? torsoR : torsoF;
+                            zHinge = btMatrix3x3(makeJointQuat(parentDistal, fallback)).getColumn(2);
+                        }
                         const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
                         const btVector3 xLim = (btCos(btRadians(70.f)) * parentDistal + btSin(btRadians(70.f)) * yFlex).normalized();
-                        const btVector3 xNeut = (btCos(btRadians(15.f)) * parentDistal + btSin(btRadians(15.f)) * yFlex).normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 20.f, btScalar(20));
+                        const btVector3 xNeut = (btCos(btRadians(5.f)) * parentDistal + btSin(btRadians(5.f)) * yFlex).normalized();
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 18.f, 20.f, btScalar(20), true);
                         break;
                     }
                     case HumanoidRole::LThigh:
                     case HumanoidRole::RThigh:
                     {
-                        // Match NPC hip abduction/adduction span (40 deg) biased slightly outward so
+                        // Match NPC hip abduction/adduction span biased slightly outward so
                         // legs settle flat on both back and side landings (including digitigrade bipeds).
                         const btScalar side = role == HumanoidRole::LThigh ? btScalar(-1) : btScalar(1);
                         const btVector3 xLim = (-btScalar(0.92) * torsoU + btScalar(0.22) * side * torsoR
                             + btScalar(0.32) * torsoF).normalized();
                         const btVector3 xNeut = (-btScalar(0.96) * torsoU + btScalar(0.18) * side * torsoR
                             + btScalar(0.15) * torsoF).normalized();
-                        setAnatomical(xLim, xNeut, torsoR, 75.f, 32.f, 25.f, btScalar(14));
+                        setAnatomical(xLim, xNeut, torsoR, 75.f, 32.f, 25.f, btScalar(14), false);
                         break;
                     }
                     case HumanoidRole::LCalf:
                     case HumanoidRole::RCalf:
                     {
                         // Knee hinges backward (+70 deg center -> [0, 140] deg flexion around -torsoR).
-                        const btQuaternion qParent = makeJointQuat(parentDistal, -torsoR);
-                        const btVector3 zHinge = btMatrix3x3(qParent).getColumn(2);
+                        const btVector3 bend = parentDistal.cross(childDistal);
+                        btVector3 zHinge;
+                        if (bend.length() > btScalar(0.25) && bend.dot(-torsoR) > btScalar(0))
+                            zHinge = bend.normalized();
+                        else
+                            zHinge = btMatrix3x3(makeJointQuat(parentDistal, -torsoR)).getColumn(2);
                         const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
                         const btVector3 xLim = (btCos(btRadians(70.f)) * parentDistal + btSin(btRadians(70.f)) * yFlex).normalized();
                         const btVector3 xNeut = (btCos(btRadians(10.f)) * parentDistal + btSin(btRadians(10.f)) * yFlex).normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 10.f, 10.f, btScalar(20));
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 10.f, 10.f, btScalar(20), true);
                         break;
                     }
                     case HumanoidRole::Pelvis:
@@ -1060,12 +1110,12 @@ namespace MWPhysics
                 control.soft = { btRadians(8), gravityTorque * btScalar(.45) / gradientBound, inertia * 50,
                     gravityTorque, false };
                 const btScalar frequency = btScalar(.40) * SIMD_2_PI;
-                // Keep torso/hips/shoulders completely limp under gravity, while adding a tiny
-                // (0.05 mgL) straightening bias only on distal elbow/knee hinges so a shin/forearm
-                // balanced vertically at 90 deg on a prone corpse tips down flat.
-                const bool distalLimb = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm
-                    || role == HumanoidRole::LCalf || role == HumanoidRole::RCalf;
-                const btScalar springCap = distalLimb ? btScalar(.05) : btScalar(0);
+                // Keep torso/hips/shoulders/knees completely limp under gravity so dead legs
+                // always buckle and collapse instead of locking into a standing arch, while keeping
+                // a gentle straightening bias (xNeut=5 deg, 0.06 mgL) on elbow hinges so a forearm
+                // balanced vertically on a supine corpse always relaxes flat onto the floor.
+                const bool elbowHinge = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
+                const btScalar springCap = elbowHinge ? btScalar(.06) : btScalar(0);
                 const btScalar springK = springCap > 0 ? (inertia * frequency * frequency) : btScalar(0);
                 control.tone = { springK, btScalar(1.2) * inertia * frequency,
                     gravityTorque * springCap, gravityTorque * btScalar(.14) };
