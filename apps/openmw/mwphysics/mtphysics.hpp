@@ -65,7 +65,8 @@ namespace MWPhysics
 
         void resetSimulation(const ActorMap& actors);
         void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
-            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
+            const std::vector<osg::Vec3f>& vertices = {});
         void addReleasedObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass);
         void setReleasedObjectMotion(const std::shared_ptr<Object>& object, const osg::Vec3f& linear,
             const osg::Vec3f& angular, const std::vector<btRigidBody*>& gripBodies);
@@ -192,7 +193,8 @@ namespace MWPhysics
         };
         std::vector<DynamicObjectTransform> readDynamicObjectTransforms();
         void disableDynamicObjects(bool props, bool equipment);
-        void addSleepingProp(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass);
+        void addSleepingProp(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass,
+            const std::optional<osg::Vec3f>& roomHint = std::nullopt);
         void wakeDynamicProp(const std::shared_ptr<Object>& object);
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveDynamicPropBoxes(float dt) const;
         void holdObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices,
@@ -315,6 +317,25 @@ namespace MWPhysics
             float duration = 0.f;
         };
         std::unordered_map<const btRigidBody*, MissileRest> mSettlingMissiles;
+        struct AuthoredWallAnchor
+        {
+            btVector3 planePoint;
+            btVector3 roomNormal;
+        };
+        std::unordered_map<const btRigidBody*, std::vector<AuthoredWallAnchor>> mAuthoredWallAnchors;
+        struct PropSettleState
+        {
+            btTransform anchorPose{ btTransform::getIdentity() };
+            float stillTime = 0.f;
+            float rockTime = 0.f;
+        };
+        std::unordered_map<const btRigidBody*, PropSettleState> mPropSettle;
+        std::vector<AuthoredWallAnchor> detectOverlappingWallsUnsafe(
+            const btRigidBody* body, const std::optional<btVector3>& roomHint = std::nullopt,
+            btScalar proximityMargin = btScalar(0.05)) const;
+        std::vector<btVector3> enforceWallAnchorsUnsafe(
+            btRigidBody* body, const std::vector<AuthoredWallAnchor>& anchors, bool clampOutwardSpeed);
+        void settleDynamicPropsUnsafe(btScalar dt);
         void resetDynamicObjectHistory(const Object& object);
         struct HeldState
         {

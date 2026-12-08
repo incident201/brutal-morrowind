@@ -68,9 +68,11 @@ end
 
 local kickVisualTarget = nil
 local kickVisualSeq = 0
+local bashVisualTarget = nil
+local bashVisualSeq = 0
 
-local function hasPropLos(eyePos, item, center, halfZ, radius, physMask)
-    if kickVisualTarget == item then return true end
+local function hasPropLos(eyePos, item, center, halfZ, radius, physMask, visualHint)
+    if visualHint == item then return true end
     local function clearTo(pt)
         local delta = pt - eyePos
         local len = delta:length()
@@ -120,7 +122,7 @@ local function choosePropTarget(direction)
                 local aimed = aimDot >= 0.80
                 local floorKick = not aimed and flatDist > 1 and flatDist < footDist
                     and offset.z <= 75 and (flat / flatDist):dot(direction) >= C.cone
-                if (aimed or floorKick) and hasPropLos(eyePos, item, center, halfSize.z, radius, physMask) then
+                if (aimed or floorKick) and hasPropLos(eyePos, item, center, halfSize.z, radius, physMask, kickVisualTarget) then
                     if aimed then
                         local score = aimDot - eyeDist * 0.0005
                         if score > aimScore then aimBest, aimScore = item, score end
@@ -132,6 +134,42 @@ local function choosePropTarget(direction)
         end
     end
     return aimBest or footBest
+end
+
+local function chooseBashPropTargets(direction)
+    local eyePos, aimForward = propAimVectors()
+    local physMask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
+    local bashReach = math.min(C.reach, 130)
+    local candidates = {}
+    for _, item in ipairs(nearby.items) do
+        if isKickableItem(item) then
+            local box = item:getBoundingBox()
+            local center = box and box.center or item.position
+            local halfSize = box and box.halfSize or util.vector3(0, 0, 0)
+            local radius = halfSize:length()
+            local offset = center - self.position
+            local flat = util.vector3(offset.x, offset.y, 0)
+            local flatDist = flat:length()
+            local toEye = center - eyePos
+            local eyeDist = toEye:length()
+            if flatDist <= bashReach + 12 and eyeDist > 1 and eyeDist <= bashReach + 30
+                and offset.z >= -35 and offset.z <= 155 then
+                local aimDot = (toEye / eyeDist):dot(aimForward)
+                local flatDot = flatDist > 1 and (flat / flatDist):dot(direction) or 1
+                local inShieldArc = aimDot >= 0.78 or (flatDist <= bashReach and flatDot >= 0.72 and offset.z >= 10)
+                if inShieldArc and hasPropLos(eyePos, item, center, halfSize.z, radius, physMask, bashVisualTarget) then
+                    local score = (item == bashVisualTarget and 10 or 0) + aimDot - eyeDist * 0.002
+                    table.insert(candidates, {item = item, score = score})
+                end
+            end
+        end
+    end
+    table.sort(candidates, function(a, b) return a.score > b.score end)
+    local result = {}
+    for i = 1, math.min(4, #candidates) do
+        result[i] = candidates[i].item
+    end
+    return result
 end
 
 local function chooseTarget()
@@ -311,6 +349,15 @@ local function tryBash()
         or animation.getCompletion(self, 'brutal_kick1h') ~= nil
         or animation.getCompletion(self, 'brutal_kick1h_low') ~= nil then return false end
     bash, bashWindup = 1 / kickTimeScale(), C.bashWindup
+    bashVisualTarget = nil
+    bashVisualSeq = bashVisualSeq + 1
+    local visualSeq = bashVisualSeq
+    local visualEye, visualForward = propAimVectors()
+    nearby.asyncCastRenderingRay(async:callback(function(hit)
+        if visualSeq == bashVisualSeq and bashWindup and hit and hit.hit and isKickableItem(hit.hitObject) then
+            bashVisualTarget = hit.hitObject
+        end
+    end), visualEye, visualEye + visualForward * (math.min(C.reach, 130) + 30), {ignore = self})
     I.AnimationController.playBlendedAnimation('brutal_shieldbash', {
         priority = animation.PRIORITY.Scripted, blendMask = animation.BLEND_MASK.UpperBody,
         startPoint = 0, speed = bash, autoDisable = true, loops = 0,
@@ -333,7 +380,29 @@ local function updateBash(dt, scale)
     if types.Actor.isAttackExhausted(self) then return end
     local target, direction = chooseTarget()
     bashes = bashes + 1
-    if not target then return end
+    if not target then
+        if physicsAvailable and settings.get('dynamicProps') then
+            local props = chooseBashPropTargets(direction)
+            bashVisualTarget = nil
+            if #props > 0 then
+                for i, prop in ipairs(props) do
+                    core.sendGlobalEvent('BrutalPropImpulse', {
+                        item = prop, attacker = self, direction = direction,
+                        kind = 'bash', decay = i == 1 and 1 or math.max(0.65, 1 - 0.12 * (i - 1)),
+                    })
+                end
+                if settings.get('combatSounds') then
+                    local snd = shieldSound() or 'Brutal Shield Wood'
+                    core.sound.playSound3d(snd, self)
+                end
+                lastResult = 'bash-prop'
+            end
+        else
+            bashVisualTarget = nil
+        end
+        return
+    end
+    bashVisualTarget = nil
     -- A Hit from Lua is not subject to the target's own block: the bash breaks its guard.
     target:sendEvent('Hit', {
         attacker = self, successful = true, sourceType = 'melee', strength = 1,
@@ -369,12 +438,12 @@ local function update(dt)
     end
     if not settings.get('shieldBashEnabled') then
         if bash then animation.cancel(self,'brutal_shieldbash') end
-        bash,bashWindup,guardPress=nil,nil,nil
+        bash,bashWindup,guardPress,bashVisualTarget=nil,nil,nil,nil
     end
     if clinching()then
         -- A queued local hit must not leak into the paired action after its
         -- animation was rejected by native ownership.
-        windup,bash,bashWindup,activeKick,activeKickSpeed=nil,nil,nil,nil,nil
+        windup,bash,bashWindup,activeKick,activeKickSpeed,bashVisualTarget=nil,nil,nil,nil,nil,nil
     end
     updateBlock()
     local use = not I.UI.getMode() and input.getBooleanActionValue('Use')

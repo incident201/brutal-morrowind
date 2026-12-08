@@ -776,8 +776,65 @@ namespace MWWorld
             outcome = MWMechanics::projectileHit(caster, target, bow, projectile, hitPosition, attackStrength,
                 flightPath, attackId, finisherHit, contact ? &*contact : nullptr, shieldHit);
         }
+        const auto applyDynamicPropHit = [&](const MWWorld::Ptr& struck, const osg::Vec3f& contactPos,
+                                             const osg::Vec3f& flightDir) -> bool {
+            if (!Settings::game().mBrutalDynamicProps || struck.isEmpty() || !struck.getClass().isItem(struck)
+                || !mPhysics->canHoldObject(struck))
+                return false;
+            const float itemWeight = std::max(0.f, struck.getClass().getWeight(struck));
+            const float existingMass = mPhysics->getDynamicMass(struck);
+            const float itemMass = existingMass > 0.f ? existingMass : std::clamp(itemWeight * 0.5f, 0.25f, 50.f);
+            const float projSpeed = velocity.length();
+            const float speedFactor = std::clamp(projSpeed / 1400.f, 0.45f, 1.5f);
+            const float missileWeight = std::clamp(projectile.getClass().getWeight(projectile), 0.1f, 5.f);
+            const float missileFactor = std::clamp(0.85f + std::sqrt(missileWeight) * 0.35f, 0.9f, 1.6f);
+            const float strengthFactor = 0.65f + 0.45f * std::clamp(attackStrength, 0.f, 1.f);
+            const float pushSpeed = std::clamp(
+                320.f * speedFactor * missileFactor * strengthFactor / std::sqrt(1.f + itemWeight / 6.f),
+                110.f, 560.f);
+            osg::Vec3f pushDir = flightDir;
+            if (pushDir.normalize() < 1e-3f)
+                return false;
+            const float lift = std::clamp(pushSpeed * 0.25f, 40.f, 140.f);
+            const osg::Vec3f impulse = (pushDir * pushSpeed + osg::Vec3f(0.f, 0.f, lift)) * itemMass;
+            try
+            {
+                world->applyObjectImpulse(struck, impulse, itemMass, contactPos);
+                return true;
+            }
+            catch (const std::exception&)
+            {
+                return false;
+            }
+        };
+
         if (!physical)
+        {
+            if (!actorHit && !hitWater && velocity.length2() >= 1e-4f)
+            {
+                osg::Vec3f dir = velocity;
+                if (dir.normalize() > 1e-3f)
+                {
+                    const bool targetIsItem
+                        = !target.isEmpty() && target.getClass().isItem(target) && mPhysics->canHoldObject(target);
+                    MWWorld::Ptr struck = targetIsItem ? target : MWWorld::Ptr();
+                    osg::Vec3f contactPos = hitPosition;
+                    if (struck.isEmpty())
+                    {
+                        const MWRender::RenderingManager::SurfaceResult surface
+                            = mRendering->castRayForSurface(hitPosition - dir * 24.f, hitPosition + dir * 64.f);
+                        if (!surface.mObject.isEmpty() && surface.mObject.getClass().isItem(surface.mObject))
+                        {
+                            struck = surface.mObject;
+                            if (surface.mHit)
+                                contactPos = surface.mPosition;
+                        }
+                    }
+                    applyDynamicPropHit(struck, contactPos, dir);
+                }
+            }
             return;
+        }
 
         const ESM::RefId& id = projectile.getCellRef().getRefId();
         const auto report = [&](std::string_view result, std::string_view material, const MWWorld::Ptr& item,
@@ -901,23 +958,28 @@ namespace MWWorld
         }
 
         // The physical hit is on the collision shape, which can stand off from what is seen. Look along the
-        // flight for the visible surface, a little either side of it.
+        // flight for the visible surface, a little either side of it. Never let a background wall/table surface
+        // overwrite a direct physics hit on a loose item.
         const MWRender::RenderingManager::SurfaceResult surface
             = mRendering->castRayForSurface(hitPosition - flight * 24.f, hitPosition + flight * 64.f);
-        const MWWorld::Ptr struck = !surface.mObject.isEmpty() ? surface.mObject : target;
-        if (!struck.isEmpty() && struck.getClass().isItem(struck))
+        const bool targetIsItem
+            = !target.isEmpty() && target.getClass().isItem(target) && mPhysics->canHoldObject(target);
+        const bool surfaceIsItem = !surface.mObject.isEmpty() && surface.mObject.getClass().isItem(surface.mObject)
+            && mPhysics->canHoldObject(surface.mObject);
+        const MWWorld::Ptr struck = targetIsItem ? target
+            : (surfaceIsItem ? surface.mObject : (!surface.mObject.isEmpty() ? surface.mObject : target));
+        if (targetIsItem || surfaceIsItem)
         {
-            // A loose item takes the knock and the missile drops off it.
-            const float itemMass = std::clamp(struck.getClass().getWeight(struck), 0.2f, 50.f);
-            const float missileMass = std::max(projectile.getClass().getWeight(projectile), 0.1f);
-            try
-            {
-                world->applyObjectImpulse(struck, velocity * (missileMass * 0.5f), itemMass);
-            }
-            catch (const std::exception&)
-            {
-            }
-            glance(surface.mHit ? surface.mPosition : hitPosition, -flight, 0.08f, false, {}, "item");
+            const osg::Vec3f contactPos
+                = (surface.mHit && surface.mObject == struck) ? surface.mPosition : hitPosition;
+            applyDynamicPropHit(struck, contactPos, flight);
+            const std::string itemModel = std::string(struck.getClass().getCorrectedModel(struck).value());
+            const MWWorld::SurfaceMaterial itemMat = MWWorld::classifySurface(
+                surface.mObject == struck ? surface.mTexture : std::string(), itemModel,
+                MWWorld::SurfaceMaterial::Wood);
+            const std::string_view itemSound = itemMat == MWWorld::SurfaceMaterial::Metal ? "Brutal Arrow Metal"
+                : itemMat == MWWorld::SurfaceMaterial::Stone ? "Brutal Arrow Stone" : "Brutal Arrow Wood";
+            glance(contactPos, -flight, 0.08f, false, itemSound, "item");
             return;
         }
 
@@ -994,6 +1056,30 @@ namespace MWWorld
             mPhysics->setProjectileShields(nullptr);
         moveProjectiles(dt);
         moveMagicBolts(dt);
+    }
+
+    std::vector<std::pair<osg::Vec3f, osg::Vec3f>> ProjectileManager::getActiveProjectileBoxes(float dt) const
+    {
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> boxes;
+        if (!Settings::game().mBrutalDynamicProps || mProjectiles.empty())
+            return boxes;
+        const float step = std::clamp(dt, 1.f / 60.f, 0.1f);
+        const osg::Vec3f pad(14.f, 14.f, 14.f);
+        boxes.reserve(mProjectiles.size());
+        for (const auto& state : mProjectiles)
+        {
+            if (state.mToDelete)
+                continue;
+            const auto* proj = mPhysics->getProjectile(state.mProjectileId);
+            if (!proj || !proj->isActive())
+                continue;
+            const osg::Vec3f from = proj->getSimulationPosition();
+            const osg::Vec3f to = from + state.mVelocity * step;
+            const osg::Vec3f lo(std::min(from.x(), to.x()), std::min(from.y(), to.y()), std::min(from.z(), to.z()));
+            const osg::Vec3f hi(std::max(from.x(), to.x()), std::max(from.y(), to.y()), std::max(from.z(), to.z()));
+            boxes.emplace_back(lo - pad, hi + pad);
+        }
+        return boxes;
     }
 
     void ProjectileManager::periodicCleanup(float dt)

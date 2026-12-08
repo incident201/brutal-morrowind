@@ -21,6 +21,7 @@
 #include <BulletCollision/CollisionShapes/btCompoundShape.h>
 #include <BulletCollision/CollisionShapes/btSphereShape.h>
 #include <BulletCollision/CollisionShapes/btCollisionShape.h>
+#include <BulletCollision/NarrowPhaseCollision/btRaycastCallback.h>
 #include <LinearMath/btThreads.h>
 
 #include <osg/Stats>
@@ -841,7 +842,7 @@ namespace MWPhysics
     // (https://github.com/sunspotdark/morrowind-modern-physics, commit eb50a40), GPLv3.
     void PhysicsTaskScheduler::applyObjectImpulse(
         const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
-        const std::optional<osg::Vec3f>& contactOrigin)
+        const std::optional<osg::Vec3f>& contactOrigin, const std::vector<osg::Vec3f>& vertices)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
@@ -852,7 +853,10 @@ namespace MWPhysics
         {
             mCollisionObjects.erase(old);
             world->removeCollisionObject(old);
-            object->makeDynamic(mass);
+            if (!vertices.empty())
+                object->makeGrabbableDynamic(mass, vertices);
+            else
+                object->makeDynamic(mass);
             auto* body = btRigidBody::upcast(object->getCollisionObject());
             world->addRigidBody(body, CollisionType_World | CollisionType_Dynamic,
                 CollisionType_World | CollisionType_Dynamic | CollisionType_Door | CollisionType_HeightMap
@@ -861,10 +865,55 @@ namespace MWPhysics
             mDynamicObjects.emplace_back(object);
             mDynamicTransforms.emplace(body, DynamicTransformHistory(body->getWorldTransform()));
         }
+        auto* body = btRigidBody::upcast(object->getCollisionObject());
+        std::vector<btVector3> wallNormals;
+        if (body && !body->isStaticOrKinematicObject() && body->getInvMass() > btScalar(0))
+        {
+            mPropSettle.erase(body);
+            const std::optional<btVector3> roomHint
+                = contactOrigin ? std::optional(Misc::Convert::toBullet(*contactOrigin)) : std::nullopt;
+            std::vector<AuthoredWallAnchor> anchors;
+            if (auto it = mAuthoredWallAnchors.find(body); it != mAuthoredWallAnchors.end())
+            {
+                anchors = std::move(it->second);
+                mAuthoredWallAnchors.erase(it);
+            }
+            else
+            {
+                anchors = detectOverlappingWallsUnsafe(body, roomHint, btScalar(2.5));
+            }
+            if (!anchors.empty())
+            {
+                wallNormals = enforceWallAnchorsUnsafe(body, anchors, false);
+                resetDynamicObjectHistory(*object);
+            }
+        }
         object->applyDynamicImpulse(impulse, mass, contactOrigin);
+        if (body && !body->isStaticOrKinematicObject() && body->getInvMass() > btScalar(0))
+        {
+            // If the item started flush against or overlapping a wall, deflect any velocity
+            // aimed straight into that wall back into the room so it rebounds cleanly off
+            // the shelf instead of hammering into the zero-thickness wall mesh.
+            btVector3 velocity = body->getLinearVelocity();
+            bool deflected = false;
+            for (const btVector3& normal : wallNormals)
+            {
+                const btScalar inward = velocity.dot(normal);
+                if (inward < btScalar(0))
+                {
+                    velocity -= normal * (btScalar(1.18) * inward);
+                    deflected = true;
+                }
+            }
+            if (deflected)
+            {
+                body->setLinearVelocity(velocity);
+                body->setInterpolationLinearVelocity(velocity);
+            }
+        }
         const auto& item = object->getPtr();
         if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
-            if (const auto* body = btRigidBody::upcast(object->getCollisionObject()))
+            if (body)
                 mSettlingMissiles.insert_or_assign(body, MissileRest{ body->getWorldTransform() });
     }
 
@@ -956,6 +1005,222 @@ namespace MWPhysics
         }
     }
 
+    std::vector<PhysicsTaskScheduler::AuthoredWallAnchor> PhysicsTaskScheduler::detectOverlappingWallsUnsafe(
+        const btRigidBody* body, const std::optional<btVector3>& roomHint, btScalar proximityMargin) const
+    {
+        std::vector<AuthoredWallAnchor> anchors;
+        if (!body || !body->getCollisionShape() || !mCollisionWorld)
+            return anchors;
+        const btTransform transform = body->getWorldTransform();
+        const btVector3 origin = transform.getOrigin();
+        static constexpr btScalar sInvSqrt2 = btScalar(0.70710678);
+        const btVector3 axes[4] = {
+            btVector3(1, 0, 0),
+            btVector3(0, 1, 0),
+            btVector3(sInvSqrt2, sInvSqrt2, 0),
+            btVector3(sInvSqrt2, -sInvSqrt2, 0),
+        };
+        const auto hasFloorOnSide = [&](const btVector3& planePoint, const btVector3& sideNormal) {
+            const btScalar depth = supportDepthAlong(body, transform, -sideNormal);
+            const btVector3 probe = planePoint + sideNormal * (depth + btScalar(8));
+            StaticWorldRay down(probe, probe + btVector3(0, 0, -300));
+            mCollisionWorld->rayTest(probe, probe + btVector3(0, 0, -300), down);
+            return down.hasHit();
+        };
+        const auto chooseRoomSide = [&](const btVector3& pointA, btVector3 normalA,
+                                        const btVector3& pointB, btVector3 normalB)
+            -> std::pair<btVector3, btVector3> {
+            const bool floorA = hasFloorOnSide(pointA, normalA);
+            const bool floorB = hasFloorOnSide(pointB, normalB);
+            if (floorA != floorB)
+                return floorA ? std::pair(pointA, normalA) : std::pair(pointB, normalB);
+            if (roomHint)
+            {
+                const btScalar sA = (*roomHint - pointA).dot(normalA);
+                const btScalar sB = (*roomHint - pointB).dot(normalB);
+                if (std::abs(sA - sB) > btScalar(1))
+                    return sA >= sB ? std::pair(pointA, normalA) : std::pair(pointB, normalB);
+            }
+            const btScalar oA = (origin - pointA).dot(normalA);
+            const btScalar oB = (origin - pointB).dot(normalB);
+            return oA >= oB ? std::pair(pointA, normalA) : std::pair(pointB, normalB);
+        };
+        const auto addAnchor = [&](const btVector3& planePoint, const btVector3& rawNormal) {
+            btVector3 normal = rawNormal;
+            const btScalar len2 = normal.length2();
+            if (len2 <= btScalar(1e-8))
+                return;
+            normal /= btSqrt(len2);
+            if (std::abs(normal.z()) >= btScalar(0.65))
+                return;
+            // Guard against inverted-winding wall meshes or void-facing normals: if the opposite
+            // side clearly has floor/room support while this side opens into empty void, flip it.
+            const bool floorPos = hasFloorOnSide(planePoint, normal);
+            const bool floorNeg = hasFloorOnSide(planePoint, -normal);
+            if (!floorPos && floorNeg)
+                normal = -normal;
+            else if (floorPos == floorNeg && roomHint && (*roomHint - planePoint).dot(normal) < btScalar(-1))
+                normal = -normal;
+            // Verify this body genuinely penetrates or sits within proximityMargin of this wall plane.
+            const btScalar depth = supportDepthAlong(body, transform, -normal);
+            const btScalar clearance = (origin - planePoint).dot(normal);
+            if (clearance >= depth + proximityMargin)
+                return;
+            for (auto& existing : anchors)
+            {
+                if (existing.roomNormal.dot(normal) > btScalar(0.9))
+                {
+                    const btScalar oldClear = (origin - existing.planePoint).dot(existing.roomNormal);
+                    if (clearance < oldClear)
+                        existing = { planePoint, normal };
+                    return;
+                }
+            }
+            anchors.push_back({ planePoint, normal });
+        };
+
+        for (const btVector3& axis : axes)
+        {
+            const btScalar depthPos = supportDepthAlong(body, transform, axis);
+            const btScalar depthNeg = supportDepthAlong(body, transform, -axis);
+            const btScalar probePad = std::max(btScalar(0.5), proximityMargin);
+            const btVector3 pNeg = origin - axis * (depthNeg + probePad);
+            const btVector3 pPos = origin + axis * (depthPos + probePad);
+
+            StaticWorldRay fwd(pNeg, pPos);
+            fwd.m_flags = btTriangleRaycastCallback::kF_KeepUnflippedNormal;
+            mCollisionWorld->rayTest(pNeg, pPos, fwd);
+
+            StaticWorldRay rev(pPos, pNeg);
+            rev.m_flags = btTriangleRaycastCallback::kF_KeepUnflippedNormal;
+            mCollisionWorld->rayTest(pPos, pNeg, rev);
+
+            if (!fwd.hasHit() && !rev.hasHit())
+                continue;
+
+            if (fwd.hasHit() && rev.hasHit())
+            {
+                btVector3 nFwd = fwd.m_hitNormalWorld;
+                btVector3 nRev = rev.m_hitNormalWorld;
+                const btScalar lFwd = nFwd.length2();
+                const btScalar lRev = nRev.length2();
+                if (lFwd > btScalar(1e-8)) nFwd /= btSqrt(lFwd);
+                if (lRev > btScalar(1e-8)) nRev /= btSqrt(lRev);
+                // Single-sided room wall: both rays hit the same triangle with the same unflipped room normal.
+                if (nFwd.dot(nRev) > btScalar(0.5))
+                {
+                    addAnchor(fwd.m_hitPointWorld, nFwd);
+                    continue;
+                }
+                // Two-sided solid wall/divider: pick the room side using floor support and roomHint.
+                const auto [bestPoint, bestNormal]
+                    = chooseRoomSide(fwd.m_hitPointWorld, nFwd, rev.m_hitPointWorld, nRev);
+                addAnchor(bestPoint, bestNormal);
+            }
+            else if (fwd.hasHit())
+            {
+                addAnchor(fwd.m_hitPointWorld, fwd.m_hitNormalWorld);
+            }
+            else
+            {
+                addAnchor(rev.m_hitPointWorld, rev.m_hitNormalWorld);
+            }
+        }
+        return anchors;
+    }
+
+    std::vector<btVector3> PhysicsTaskScheduler::enforceWallAnchorsUnsafe(
+        btRigidBody* body, const std::vector<AuthoredWallAnchor>& anchors, bool clampOutwardSpeed)
+    {
+        std::vector<btVector3> appliedNormals;
+        if (!body || anchors.empty() || body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0))
+            return appliedNormals;
+        auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
+        btTransform current = body->getWorldTransform();
+        bool moved = false;
+        for (const auto& anchor : anchors)
+        {
+            const btVector3& normal = anchor.roomNormal;
+            const btVector3 origin = current.getOrigin();
+            const btScalar depth = supportDepthAlong(body, current, -normal);
+            const btScalar clearance = (origin - anchor.planePoint).dot(normal);
+            const btScalar target = depth + btScalar(0.08);
+            btScalar needed = target - clearance;
+            if (needed <= btScalar(0.02))
+            {
+                if (clearance < depth + btScalar(1.5))
+                    appliedNormals.push_back(normal);
+                continue;
+            }
+            // Never shove the item through an opposing wall in a narrow alcove.
+            const btVector3 safeStart = clearance > btScalar(0.2)
+                ? origin : anchor.planePoint + normal * btScalar(0.2);
+            const btScalar probeDist = std::max(btScalar(0.5),
+                (origin + normal * (needed + depth) - safeStart).dot(normal));
+            StaticWorldRay opp(safeStart, safeStart + normal * probeDist);
+            mCollisionWorld->rayTest(safeStart, safeStart + normal * probeDist, opp);
+            if (opp.hasHit())
+            {
+                const btScalar maxOriginClearance = (opp.m_hitPointWorld - anchor.planePoint).dot(normal) - depth - btScalar(0.05);
+                needed = std::min(needed, std::max(btScalar(0), maxOriginClearance - clearance));
+            }
+            if (needed > btScalar(0.01))
+            {
+                current.setOrigin(origin + normal * needed);
+                moved = true;
+            }
+            appliedNormals.push_back(normal);
+        }
+        if (moved)
+        {
+            body->setWorldTransform(current);
+            body->setInterpolationWorldTransform(current);
+            world->updateSingleAabb(body);
+            if (auto* proxy = body->getBroadphaseHandle())
+                world->getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(proxy, world->getDispatcher());
+        }
+        if (!appliedNormals.empty())
+        {
+            btVector3 velocity = body->getLinearVelocity();
+            bool velChanged = false;
+            for (const btVector3& normal : appliedNormals)
+            {
+                const btScalar along = velocity.dot(normal);
+                if (along < btScalar(0))
+                {
+                    velocity -= normal * along;
+                    velChanged = true;
+                }
+                else if (clampOutwardSpeed && along > btScalar(160))
+                {
+                    velocity -= normal * (along - btScalar(160));
+                    velChanged = true;
+                }
+            }
+            if (clampOutwardSpeed && velocity.length2() > btScalar(450 * 450))
+            {
+                velocity = velocity.normalized() * btScalar(450);
+                velChanged = true;
+            }
+            if (velChanged)
+            {
+                body->setLinearVelocity(velocity);
+                body->setInterpolationLinearVelocity(velocity);
+            }
+            if (clampOutwardSpeed)
+            {
+                btVector3 ang = body->getAngularVelocity();
+                if (ang.length2() > btScalar(64))
+                {
+                    ang = ang.normalized() * btScalar(8);
+                    body->setAngularVelocity(ang);
+                    body->setInterpolationAngularVelocity(ang);
+                }
+            }
+        }
+        return appliedNormals;
+    }
+
     void PhysicsTaskScheduler::keepDynamicObjectsAboveFloorUnsafe(
         const std::vector<std::pair<btRigidBody*, btTransform>>& before)
     {
@@ -964,20 +1229,54 @@ namespace MWPhysics
         {
             if (body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0))
                 continue;
+            btTransform prevPose = previous;
             btTransform current = body->getWorldTransform();
-            const btVector3 from = previous.getOrigin();
+            btVector3 from = prevPose.getOrigin();
             btVector3 to = current.getOrigin();
-            const btVector3 delta = to - from;
-            const btScalar dist2 = delta.length2();
+            btVector3 delta = to - from;
+            btScalar dist2 = delta.length2();
+
+            // Pass 0: if a sleeping prop was authored overlapping a single-sided wall and just
+            // woke up (e.g. bumped by a neighbor book on a shelf), enforce its recorded room-side
+            // wall plane immediately so Bullet cannot eject it out the back side into the void.
+            // Also advance prevPose/from onto the room side of each enforced anchor plane;
+            // otherwise Pass 1 would see a void->room segment crossing the wall and slam the
+            // prop straight back out into the void.
+            if (auto wallIt = mAuthoredWallAnchors.find(body); wallIt != mAuthoredWallAnchors.end())
+            {
+                if (body->isActive() || dist2 > btScalar(1e-6))
+                {
+                    const auto anchors = std::move(wallIt->second);
+                    mAuthoredWallAnchors.erase(wallIt);
+                    enforceWallAnchorsUnsafe(body, anchors, true);
+                    current = body->getWorldTransform();
+                    to = current.getOrigin();
+                    for (const auto& anchor : anchors)
+                    {
+                        const btScalar depth = supportDepthAlong(body, prevPose, -anchor.roomNormal);
+                        const btScalar prevClear = (from - anchor.planePoint).dot(anchor.roomNormal);
+                        const btScalar targetClear = depth + btScalar(0.08);
+                        if (prevClear < targetClear)
+                            from += anchor.roomNormal * (targetClear - prevClear);
+                    }
+                    prevPose.setOrigin(from);
+                    delta = to - from;
+                    dist2 = delta.length2();
+                }
+            }
+
             if (dist2 <= btScalar(1e-8))
                 continue;
 
             const auto projectOutOfPlane = [&](const btVector3& hitPoint, const btVector3& normal,
-                                               btScalar supportDepth, bool crossedCenter) {
+                                               btScalar supportDepth, bool crossedCenter, bool& rolledBack) {
+                rolledBack = false;
                 const btScalar clearance = (to - hitPoint).dot(normal);
                 const btScalar targetClearance = supportDepth + btScalar(0.02);
                 const btScalar needed = targetClearance - clearance;
-                if (!crossedCenter && needed <= btScalar(0.22))
+                // Non-center projections must stay comfortably above normal contact margins so
+                // resting/rocking props on uneven stone meshes never get pumped upward.
+                if (!crossedCenter && needed <= btScalar(0.45))
                     return false;
                 if (needed <= btScalar(1e-4))
                     return false;
@@ -988,17 +1287,20 @@ namespace MWPhysics
                 {
                     if (!crossedCenter)
                         return false;
-                    body->setWorldTransform(previous);
-                    body->setInterpolationWorldTransform(previous);
+                    body->setWorldTransform(prevPose);
+                    body->setInterpolationWorldTransform(prevPose);
                     btVector3 velocity = body->getLinearVelocity();
                     const btScalar inward = velocity.dot(normal);
                     if (inward < btScalar(0))
                         velocity -= normal * inward;
                     body->setLinearVelocity(velocity);
                     body->setInterpolationLinearVelocity(velocity);
+                    body->setAngularVelocity(body->getAngularVelocity() * btScalar(0.72));
+                    body->setInterpolationAngularVelocity(body->getAngularVelocity());
                     world->updateSingleAabb(body);
-                    current = previous;
+                    current = prevPose;
                     to = from;
+                    rolledBack = true;
                     return true;
                 }
                 current.setOrigin(candidate);
@@ -1010,21 +1312,40 @@ namespace MWPhysics
                     velocity -= normal * inward;
                 body->setLinearVelocity(velocity);
                 body->setInterpolationLinearVelocity(velocity);
+                if (crossedCenter)
+                {
+                    body->setAngularVelocity(body->getAngularVelocity() * btScalar(0.72));
+                    body->setInterpolationAngularVelocity(body->getAngularVelocity());
+                }
                 world->updateSingleAabb(body);
                 to = candidate;
                 return true;
             };
 
             // Pass 1: catch any center crossing a zero-thickness static triangle (table, shelf, floor, wall).
-            StaticWorldRay crossRay(from, to);
-            mCollisionWorld->rayTest(from, to, crossRay);
-            if (crossRay.hasHit())
+            // Iterate up to 3 times so corner impacts against two meeting walls or wall+floor cannot slip through.
+            bool rolledBack = false;
+            for (int iter = 0; iter < 3; ++iter)
             {
-                const btVector3 normal = outwardRayNormal(crossRay.m_hitNormalWorld, delta);
+                const btVector3 seg = to - from;
+                if (seg.length2() <= btScalar(1e-8))
+                    break;
+                StaticWorldRay crossRay(from, to);
+                mCollisionWorld->rayTest(from, to, crossRay);
+                if (!crossRay.hasHit())
+                    break;
+                const btVector3 normal = outwardRayNormal(crossRay.m_hitNormalWorld, seg);
                 const btScalar depth = supportDepthAlong(body, current, -normal);
-                projectOutOfPlane(crossRay.m_hitPointWorld, normal, depth, true);
-                continue;
+                if (!projectOutOfPlane(crossRay.m_hitPointWorld, normal, depth, true, rolledBack) || rolledBack)
+                    break;
             }
+            if (rolledBack)
+                continue;
+
+            delta = to - from;
+            dist2 = delta.length2();
+            if (dist2 <= btScalar(1e-8))
+                continue;
 
             // Pass 2: catch deep leading-face penetration along travel direction before the center
             // gets close enough to flip a single-sided triangle normal on the next substep.
@@ -1036,11 +1357,13 @@ namespace MWPhysics
             {
                 const btVector3 normal = outwardRayNormal(leadRay.m_hitNormalWorld, dir);
                 const btScalar depth = supportDepthAlong(body, current, -normal);
-                projectOutOfPlane(leadRay.m_hitPointWorld, normal, depth, false);
+                bool dummy = false;
+                projectOutOfPlane(leadRay.m_hitPointWorld, normal, depth, false, dummy);
             }
 
             // Pass 3: thin items compressed vertically into a tabletop/shelf while sliding sideways.
-            if (delta.z() < btScalar(-1e-4))
+            // Require meaningful downward motion so slowly rocking props on cobblestones are untouched.
+            if (delta.z() < btScalar(-0.04) || body->getLinearVelocity().z() < btScalar(-15))
             {
                 const btVector3 down(0, 0, -1);
                 const btScalar depthDown = supportDepthAlong(body, current, down);
@@ -1052,9 +1375,142 @@ namespace MWPhysics
                     if (normal.z() > btScalar(0.5))
                     {
                         const btScalar depth = supportDepthAlong(body, current, -normal);
-                        projectOutOfPlane(floorRay.m_hitPointWorld, normal, depth, false);
+                        bool dummy = false;
+                        projectOutOfPlane(floorRay.m_hitPointWorld, normal, depth, false, dummy);
                     }
                 }
+            }
+        }
+    }
+
+    void PhysicsTaskScheduler::settleDynamicPropsUnsafe(btScalar dt)
+    {
+        if (mDynamicTransforms.empty() || dt <= btScalar(0))
+            return;
+        auto* dispatcher = mCollisionWorld ? mCollisionWorld->getDispatcher() : nullptr;
+        if (!dispatcher)
+            return;
+        btRigidBody* heldBody = nullptr;
+        {
+            std::lock_guard holdLock(mHoldStateMutex);
+            heldBody = mHeldState.body;
+        }
+        std::unordered_set<const btRigidBody*> supported;
+        const int numManifolds = dispatcher->getNumManifolds();
+        for (int i = 0; i < numManifolds; ++i)
+        {
+            const auto* manifold = dispatcher->getManifoldByIndexInternal(i);
+            if (!manifold || manifold->getNumContacts() <= 0)
+                continue;
+            const auto* b0 = manifold->getBody0();
+            const auto* b1 = manifold->getBody1();
+            const auto* r0 = btRigidBody::upcast(b0);
+            const auto* r1 = btRigidBody::upcast(b1);
+            const bool dyn0 = r0 && r0 != heldBody && mDynamicTransforms.contains(r0);
+            const bool dyn1 = r1 && r1 != heldBody && mDynamicTransforms.contains(r1);
+            if (!dyn0 && !dyn1)
+                continue;
+            for (int c = 0; c < manifold->getNumContacts(); ++c)
+            {
+                const auto& pt = manifold->getContactPoint(c);
+                if (pt.getDistance() > btScalar(0.25))
+                    continue;
+                if (dyn0 && b1 && b1->getBroadphaseHandle()
+                    && (b1->getBroadphaseHandle()->m_collisionFilterGroup & CollisionType_Actor) == 0)
+                {
+                    // m_normalWorldOnB points from B toward A (the direction supporting A).
+                    if (pt.m_normalWorldOnB.z() > btScalar(0.45))
+                        supported.insert(r0);
+                }
+                if (dyn1 && b0 && b0->getBroadphaseHandle()
+                    && (b0->getBroadphaseHandle()->m_collisionFilterGroup & CollisionType_Actor) == 0)
+                {
+                    if (-pt.m_normalWorldOnB.z() > btScalar(0.45))
+                        supported.insert(r1);
+                }
+            }
+        }
+
+        for (const auto& [constBody, history] : mDynamicTransforms)
+        {
+            auto* body = const_cast<btRigidBody*>(constBody);
+            if (!body || body == heldBody || body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0)
+                || !body->isInWorld())
+                continue;
+            if (!body->isActive())
+            {
+                mPropSettle.erase(body);
+                continue;
+            }
+            if (!supported.contains(body))
+            {
+                mPropSettle.erase(body);
+                continue;
+            }
+            btVector3 linVel = body->getLinearVelocity();
+            btVector3 angVel = body->getAngularVelocity();
+            const btScalar linSpeed = linVel.length();
+            const btScalar angSpeed = angVel.length();
+            const btTransform& pose = body->getWorldTransform();
+            auto [it, inserted] = mPropSettle.try_emplace(body, PropSettleState{ pose, 0.f, 0.f });
+            auto& st = it->second;
+            if (inserted)
+                continue;
+            if (linSpeed < btScalar(40) && angSpeed < btScalar(3.5))
+            {
+                const btScalar posErr = (pose.getOrigin() - st.anchorPose.getOrigin()).length();
+                if (posErr < btScalar(4.5))
+                {
+                    st.rockTime += float(dt);
+                    // Progressive contact-gated damping stops curved bows, books, and thin blades
+                    // from rocking or micro-sliding endlessly on stone/cobblestone floors.
+                    const float ramp = std::clamp(st.rockTime / 0.8f, 0.f, 1.f);
+                    const btScalar linRate = btScalar(2.8f + 5.2f * ramp);
+                    const btScalar angRate = btScalar(4.2f + 7.8f * ramp);
+                    linVel *= btExp(-linRate * dt);
+                    angVel *= btExp(-angRate * dt);
+                    body->setLinearVelocity(linVel);
+                    body->setAngularVelocity(angVel);
+                    body->setInterpolationLinearVelocity(linVel);
+                    body->setInterpolationAngularVelocity(angVel);
+
+                    const btScalar newLin = linVel.length();
+                    const btScalar newAng = angVel.length();
+                    if (posErr < btScalar(1.5) && newLin < btScalar(10) && newAng < btScalar(0.55))
+                        st.stillTime += float(dt);
+                    else
+                        st.stillTime = std::max(0.f, st.stillTime - float(dt) * 0.5f);
+
+                    if (st.stillTime >= 0.45f || (st.rockTime >= 1.6f && newLin < btScalar(20) && newAng < btScalar(1.2)))
+                    {
+                        body->setLinearVelocity(btVector3(0, 0, 0));
+                        body->setAngularVelocity(btVector3(0, 0, 0));
+                        body->setInterpolationLinearVelocity(btVector3(0, 0, 0));
+                        body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
+                        body->clearForces();
+                        body->setDeactivationTime(btScalar(0));
+                        body->setActivationState(ISLAND_SLEEPING);
+                        mPropSettle.erase(it);
+                    }
+                }
+                else
+                {
+                    st.anchorPose = pose;
+                    st.stillTime = 0.f;
+                    st.rockTime = 0.f;
+                    if (linSpeed < btScalar(25) && angSpeed < btScalar(2.2))
+                    {
+                        angVel *= btExp(btScalar(-2.0) * dt);
+                        body->setAngularVelocity(angVel);
+                        body->setInterpolationAngularVelocity(angVel);
+                    }
+                }
+            }
+            else
+            {
+                st.anchorPose = pose;
+                st.stillTime = 0.f;
+                st.rockTime = 0.f;
             }
         }
     }
@@ -1514,7 +1970,8 @@ namespace MWPhysics
     }
 
     void PhysicsTaskScheduler::addSleepingProp(
-        const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass)
+        const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass,
+        const std::optional<osg::Vec3f>& roomHint)
     {
         if (!object)
             return;
@@ -1546,6 +2003,10 @@ namespace MWPhysics
         body->setDeactivationTime(btScalar(0));
         body->setActivationState(ISLAND_SLEEPING);
         mCollisionObjects.insert(body);
+        const std::optional<btVector3> btHint
+            = roomHint ? std::optional(Misc::Convert::toBullet(*roomHint)) : std::nullopt;
+        if (auto anchors = detectOverlappingWallsUnsafe(body, btHint); !anchors.empty())
+            mAuthoredWallAnchors.insert_or_assign(body, std::move(anchors));
         const bool tracked = std::any_of(mDynamicObjects.begin(), mDynamicObjects.end(), [&](const auto& existing) {
             return !existing.owner_before(object) && !object.owner_before(existing);
         });
@@ -1562,6 +2023,13 @@ namespace MWPhysics
         auto* body = btRigidBody::upcast(object->getCollisionObject());
         if (!body || body->isStaticOrKinematicObject() || body->getInvMass() <= btScalar(0) || !body->isInWorld())
             return;
+        mPropSettle.erase(body);
+        if (auto it = mAuthoredWallAnchors.find(body); it != mAuthoredWallAnchors.end())
+        {
+            enforceWallAnchorsUnsafe(body, it->second, false);
+            mAuthoredWallAnchors.erase(it);
+            resetDynamicObjectHistory(*object);
+        }
         body->setDeactivationTime(btScalar(0));
         body->activate(true);
     }
@@ -1640,6 +2108,7 @@ namespace MWPhysics
                 if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
+                mPropSettle.erase(c.body);
                 c.body->setDeactivationTime(btScalar(0));
                 c.body->activate(true);
                 queue.emplace_back(c.lo, c.hi);
@@ -1786,6 +2255,8 @@ namespace MWPhysics
         std::erase_if(mFlyingObjects, [body](const FlyingObjectState& f) {
             return f.body == body || f.secondBody == body;
         });
+        mAuthoredWallAnchors.erase(body);
+        mPropSettle.erase(body);
         body->setMassProps(0, btVector3(0, 0, 0));
         body->setCollisionFlags((body->getCollisionFlags() & ~btCollisionObject::CF_STATIC_OBJECT)
             | btCollisionObject::CF_KINEMATIC_OBJECT);
@@ -1947,7 +2418,7 @@ namespace MWPhysics
             part->forceActivationState(ACTIVE_TAG);
             part->setGravity(world->getGravity());
             if (!ragdoll)
-                part->setDamping(.05f, .15f);
+                part->setDamping(.08f, .45f);
             const auto linear = Misc::Convert::toBullet(linearVelocity)
                 + angular.cross(part->getWorldTransform().getOrigin() - root);
             part->setLinearVelocity(linear);
@@ -2030,6 +2501,8 @@ namespace MWPhysics
             mActorIgnoreTimers.erase(body);
             mImpactSoundCooldowns.erase(body);
             mSettlingMissiles.erase(body);
+            mAuthoredWallAnchors.erase(body);
+            mPropSettle.erase(body);
         }
         for (auto& [rb, entry] : mActorIgnoreTimers)
             if (entry.owner == collisionObject)
@@ -3688,7 +4161,7 @@ namespace MWPhysics
                 // contact iterations for loose dynamic props so stacking thin items cannot
                 // convert overlap error into a downward velocity spike through thin surfaces.
                 info.m_splitImpulse = activeRagdoll ? 0 : 1;
-                info.m_splitImpulsePenetrationThreshold = btScalar(-0.02);
+                info.m_splitImpulsePenetrationThreshold = btScalar(-0.12);
                 if (!activeRagdoll && activeDynamicProp)
                     info.m_numIterations = std::max(info.m_numIterations, 20);
             }
@@ -3707,7 +4180,17 @@ namespace MWPhysics
                 // push it across a zero-thickness tabletop/shelf within this very substep.
                 for (const auto& [body, history] : mDynamicTransforms)
                     if (!body->isStaticOrKinematicObject() && body->getInvMass() > btScalar(0))
+                    {
+                        if (body->isActive())
+                        {
+                            if (auto wallIt = mAuthoredWallAnchors.find(body); wallIt != mAuthoredWallAnchors.end())
+                            {
+                                enforceWallAnchorsUnsafe(const_cast<btRigidBody*>(body), wallIt->second, false);
+                                mAuthoredWallAnchors.erase(wallIt);
+                            }
+                        }
                         floorGuard.emplace_back(const_cast<btRigidBody*>(body), body->getWorldTransform());
+                    }
                 // Retain nodes across substeps/frames; registration owns their lifetime.
                 // Remember sleeping parts too: a contact can wake one during this step.
                 for (auto& [body, pose] : mRagdollStepTransforms)
@@ -3722,6 +4205,7 @@ namespace MWPhysics
             }
             for (auto& [body, history] : mRagdollTransforms)
                 history.current = body->getWorldTransform();
+            settleDynamicPropsUnsafe(mPhysicsDt);
             for (auto& [body, history] : mDynamicTransforms)
                 history.advance(body->getWorldTransform());
             for (auto& [body, rest] : mSettlingMissiles)

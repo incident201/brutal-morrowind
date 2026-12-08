@@ -353,6 +353,9 @@ namespace MWBase
         virtual bool applyMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon, int attackType,
             float attackStrength, bool charged, bool weak, bool slashRight,
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) = 0;
+        virtual bool applyMeleePropHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon, int attackType,
+            float attackStrength, bool charged, bool weak, bool slashRight,
+            const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) = 0;
         virtual MWWorld::Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
             float minimumDot, const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart) = 0;
         virtual void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,

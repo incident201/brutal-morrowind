@@ -80,6 +80,8 @@ namespace MWWorld
 
         void processHits();
 
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveProjectileBoxes(float dt) const;
+
         /// Removes all current projectiles. Should be called when switching to a new worldspace.
         void clear();
 

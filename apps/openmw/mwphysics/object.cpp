@@ -66,6 +66,24 @@ namespace MWPhysics
         mDynamicTransformReady = false;
     }
 
+    namespace
+    {
+        // Bullet's rolling/spinning friction limits carry length units (torque = mu * normalImpulse),
+        // and OpenMW runs at ~70 units/m with gravity = -627.2 u/s^2. Scale rolling/spinning
+        // resistance to the prop's half-extents and use unit-scale sleeping thresholds so curved
+        // bows, thin blades, bottles and books settle cleanly instead of rocking indefinitely.
+        void configureDynamicBody(btRigidBody& body, const btVector3& halfExtent, btScalar restitution)
+        {
+            const btScalar radius = std::clamp<btScalar>(halfExtent.length() * btScalar(0.5), btScalar(1.5), btScalar(12));
+            body.setFriction(btScalar(0.75));
+            body.setRollingFriction(std::clamp<btScalar>(radius * btScalar(0.30), btScalar(0.8), btScalar(3.0)));
+            body.setSpinningFriction(std::clamp<btScalar>(radius * btScalar(0.45), btScalar(1.0), btScalar(4.5)));
+            body.setRestitution(restitution);
+            body.setDamping(btScalar(0.08), btScalar(0.45));
+            body.setSleepingThresholds(btScalar(6.0), btScalar(0.35));
+        }
+    }
+
     void Object::makeDynamic(float mass)
     {
         if (btRigidBody::upcast(mCollisionObject.get()))
@@ -88,14 +106,9 @@ namespace MWPhysics
         body->setWorldTransform(transform);
         body->setInterpolationWorldTransform(transform);
         body->setUserPointer(this);
-        body->setFriction(0.7f);
-        body->setRollingFriction(0.15f);
-        body->setSpinningFriction(0.4f);
-        body->setRestitution(0.2f);
-        body->setDamping(0.05f, 0.35f);
-        body->setSleepingThresholds(1.f, 0.1f);
-        body->setCcdMotionThreshold(1.f);
-        body->setCcdSweptSphereRadius(std::max(btScalar(0.25), extent[extent.minAxis()] * 0.5f));
+        configureDynamicBody(*body, extent, btScalar(0.08));
+        body->setCcdMotionThreshold(std::max(btScalar(0.5), extent[extent.minAxis()]));
+        body->setCcdSweptSphereRadius(std::max(btScalar(0.25), std::min(btScalar(1.5), extent[extent.minAxis()] * btScalar(0.5))));
         mCollisionObject = std::move(body);
     }
 
@@ -119,9 +132,9 @@ namespace MWPhysics
         }
         const btVector3 center = (minimum + maximum) * .5f;
         auto hull = std::make_unique<btConvexHullShape>();
-        // A blade is about two units thick. A wider contact margin keeps its contact normal facing
-        // out of the floor when it lands; it lies half a unit higher.
-        hull->setMargin(.5f);
+        // Keep a modest contact margin so thin blades keep valid floor normals without rounding
+        // into rolling cylinders on uneven stone floors.
+        hull->setMargin(.15f);
         for (const auto& vertex : vertices)
             hull->addPoint(Misc::Convert::toBullet(vertex) * mScale.x() - center, false);
         hull->recalcLocalAabb();
@@ -150,13 +163,8 @@ namespace MWPhysics
         body->setAngularVelocity(angular);
         body->setInterpolationAngularVelocity(angular);
         body->setUserPointer(this);
-        body->setFriction(.7f);
-        body->setRollingFriction(.15f);
-        body->setSpinningFriction(.4f);
-        body->setRestitution(0.f);
-        body->setDamping(.05f, .35f);
-        body->setSleepingThresholds(1.f, .1f);
         const auto halfExtent = (maximum - minimum) * .5f;
+        configureDynamicBody(*body, halfExtent, btScalar(0));
         const float inscribedRadius = std::max(.01f, float(halfExtent[halfExtent.minAxis()]));
         body->setCcdMotionThreshold(std::max(.05f, inscribedRadius));
         body->setCcdSweptSphereRadius(std::min(.5f, inscribedRadius * .5f));
@@ -255,14 +263,9 @@ namespace MWPhysics
         body->setWorldTransform(transform);
         body->setInterpolationWorldTransform(transform);
         body->setUserPointer(this);
-        body->setFriction(.7f);
-        body->setRollingFriction(.15f);
-        body->setSpinningFriction(.4f);
-        body->setRestitution(.1f);
-        body->setDamping(.05f, .35f);
-        body->setSleepingThresholds(1.f, .1f);
+        configureDynamicBody(*body, halfExtent, btScalar(0.08));
         const float inscribedRadius = std::max(.5f, float(halfExtent[halfExtent.minAxis()]));
-        body->setCcdMotionThreshold(std::max(1.f, inscribedRadius));
+        body->setCcdMotionThreshold(std::max(.5f, inscribedRadius));
         body->setCcdSweptSphereRadius(std::min(2.f, inscribedRadius * .5f));
         mDynamicCenter = center;
         mDynamicInitialScale = mScale.x();
@@ -315,8 +318,8 @@ namespace MWPhysics
         ObjectKick::apply(*body, btImpulse, contactOrigin
             ? std::optional(Misc::Convert::toBullet(*contactOrigin)) : std::nullopt);
         btVector3 velocity = body->getLinearVelocity();
-        if (velocity.length2() > 2000.f * 2000.f)
-            body->setLinearVelocity(velocity.normalized() * 2000.f);
+        if (velocity.length2() > 1400.f * 1400.f)
+            body->setLinearVelocity(velocity.normalized() * 1400.f);
     }
 
     void Object::captureDynamicTransform()

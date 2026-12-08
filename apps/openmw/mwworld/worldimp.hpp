@@ -186,6 +186,7 @@ namespace MWWorld
 
         void doPhysics(float duration, osg::Timer_t frameStart, unsigned int frameNumber, osg::Stats& stats);
         ///< Run physics simulation and modify \a world accordingly.
+        void promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes);
         void promoteNearbyUntouchedProps(float duration);
         void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
@@ -447,6 +448,9 @@ namespace MWWorld
         bool applyNpcRagdollGroundFinisherImpulse(const Ptr& ptr, const osg::Vec3f& point,
             float strength, bool pullOut) override;
         bool applyMeleeRagdollHit(const Ptr& attacker, const Ptr& weapon, int attackType,
+            float attackStrength, bool charged, bool weak, bool slashRight,
+            const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) override;
+        bool applyMeleePropHit(const Ptr& attacker, const Ptr& weapon, int attackType,
             float attackStrength, bool charged, bool weak, bool slashRight,
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) override;
         Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot,

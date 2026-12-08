@@ -940,6 +940,14 @@ namespace MWPhysics
     namespace
     {
         osg::BoundingBox computeChildLocalBounds(const osg::Node* baseNode);
+        std::vector<osg::Vec3f> collectObjectVertices(const osg::Node* baseNode);
+    }
+
+    float PhysicsSystem::getDynamicMass(const MWWorld::ConstPtr& ptr) const
+    {
+        if (const auto found = mObjects.find(ptr.mRef); found != mObjects.end() && found->second->isDynamic())
+            return found->second->getDynamicMass();
+        return 0.f;
     }
 
     void PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
@@ -949,6 +957,10 @@ namespace MWPhysics
         auto found = mObjects.find(ptr.mRef);
         const bool existed = found != mObjects.end();
         const auto* baseNode = ptr.getRefData().getBaseNode();
+        const bool holdable = baseNode && canHoldObject(ptr);
+        std::vector<osg::Vec3f> vertices;
+        if (holdable && (found == mObjects.end() || !found->second->isDynamic()))
+            vertices = collectObjectVertices(baseNode);
         if (!existed && baseNode)
         {
             // Stock inventory items are rendered without a physics object.
@@ -957,7 +969,7 @@ namespace MWPhysics
             found = mObjects.find(ptr.mRef);
         }
         if ((found == mObjects.end() || found->second->isAnimated() || !found->second->isSolid())
-            && !existed && baseNode && canHoldObject(ptr))
+            && !existed && holdable)
         {
             if (found != mObjects.end())
                 remove(ptr);
@@ -980,7 +992,7 @@ namespace MWPhysics
         }
         if (found == mObjects.end() || found->second->isAnimated() || !found->second->isSolid())
             throw std::runtime_error("Dynamic prop requires a solid, non-animated collision shape");
-        mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin);
+        mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin, vertices);
     }
 
     void PhysicsSystem::addReleasedEquipment(const MWWorld::Ptr& ptr)
@@ -3023,7 +3035,12 @@ namespace MWPhysics
         }
         const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
         const float mass = std::clamp(weight * .5f, .25f, 50.f);
-        mTaskScheduler->addSleepingProp(object, vertices, mass);
+        std::optional<osg::Vec3f> roomHint;
+        const MWWorld::Ptr player = MWMechanics::getPlayer();
+        if (!player.isEmpty() && player.isInCell() && ptr.isInCell()
+            && player.getCell()->getCell()->getWorldSpace() == ptr.getCell()->getCell()->getWorldSpace())
+            roomHint = player.getRefData().getPosition().asVec3() + osg::Vec3f(0.f, 0.f, 80.f);
+        mTaskScheduler->addSleepingProp(object, vertices, mass, roomHint);
         return true;
     }
 

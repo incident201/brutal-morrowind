@@ -47,10 +47,16 @@ return {
         if not mass or mass <= 0 then mass = math.max(0.25, math.min(50, weight * 0.5)) end
         -- Give equipment enough lift to clear floor friction. Response follows
         -- inventory weight consistently for loose and released copies of an item.
-        local speed = math.max(220, math.min(650, 500 / math.sqrt(1 + weight / 12)))
+        local isBash = data.kind == 'bash'
+        local decay = math.max(0.4, math.min(1.0, tonumber(data.decay) or 1.0))
+        local baseSpeed = isBash and 410 or 500
+        local speed = math.max(isBash and 160 or 220, math.min(isBash and 520 or 650,
+            (baseSpeed * decay) / math.sqrt(1 + weight / 12)))
+        local liftFrac = isBash and 0.30 or 0.36
         local velocity = direction:normalize() * speed
-            + util.vector3(0, 0, math.max(95, math.min(180, speed * 0.36)))
-        world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, 40))
+            + util.vector3(0, 0, math.max(isBash and 75 or 95, math.min(180, speed * liftFrac)))
+        local originZ = isBash and 72 or 40
+        world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, originZ))
     end, BrutalGrabRequest = function(data)
         if not S.get('enabled') or not S.get('objectGrabEnabled') then return end
         local item, player = data.object, data.player

@@ -666,16 +666,21 @@ namespace MWClass
         if (victim.isEmpty())
         {
             if (!groundFinisher && !followThroughWeapon && ptr == MWMechanics::getPlayer()
-                && Settings::game().mBrutalRagdoll)
+                && (Settings::game().mBrutalRagdoll || Settings::game().mBrutalDynamicProps))
             {
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 const auto [aimOrigin, aimDir] = MWMechanics::getMeleeAim(ptr);
                 const float reach = MWMechanics::getMeleeWeaponReach(ptr, weapon) + world->getHalfExtents(ptr).y();
-                world->applyMeleeRagdollHit(ptr, weapon, type, attackStrength,
-                    MWMechanics::isBrutalChargedAttack(ptr, attackStrength),
-                    MWMechanics::isBrutalWeakMeleeStrike(ptr),
-                    getCreatureStats(ptr).mBrutalSlashRight,
-                    aimOrigin, aimDir, reach);
+                const bool charged = MWMechanics::isBrutalChargedAttack(ptr, attackStrength);
+                const bool weak = MWMechanics::isBrutalWeakMeleeStrike(ptr);
+                const bool slashRight = getCreatureStats(ptr).mBrutalSlashRight;
+                bool hitRagdoll = false;
+                if (Settings::game().mBrutalRagdoll)
+                    hitRagdoll = world->applyMeleeRagdollHit(
+                        ptr, weapon, type, attackStrength, charged, weak, slashRight, aimOrigin, aimDir, reach);
+                if (!hitRagdoll && Settings::game().mBrutalDynamicProps)
+                    world->applyMeleePropHit(
+                        ptr, weapon, type, attackStrength, charged, weak, slashRight, aimOrigin, aimDir, reach);
             }
             return;
         }

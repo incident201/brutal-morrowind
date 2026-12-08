@@ -2174,6 +2174,227 @@ namespace MWWorld
             charged, weak, slashRight, origin, forward, reach);
     }
 
+    bool World::applyMeleePropHit(const Ptr& attacker, const Ptr& weapon, int attackType,
+        float attackStrength, bool charged, bool weak, bool slashRight,
+        const osg::Vec3f& origin, const osg::Vec3f& forward, float reach)
+    {
+        if (!mPhysics || !Settings::game().mBrutalDynamicProps || attacker.isEmpty() || !attacker.isInCell()
+            || !origin.valid() || !forward.valid() || reach <= 1.f)
+            return false;
+
+        osg::Vec3f dir = forward;
+        if (dir.normalize() < 1e-3f)
+            return false;
+        osg::Vec3f right = dir ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (right.normalize() < 1e-3f)
+        {
+            const float yaw = attacker.getRefData().getPosition().rot[2];
+            right.set(std::cos(yaw), -std::sin(yaw), 0.f);
+        }
+        const osg::Vec3f up = right ^ dir;
+
+        const Ptr held = mPhysics->getHeldObject();
+        const float maxReach = reach + 12.f;
+
+        // Check exact visual aim ray first so small/slender props right under the crosshair always register.
+        const MWRender::RenderingManager::SurfaceResult centerSurface
+            = mRendering->castRayForSurface(origin, origin + dir * maxReach);
+        Ptr visualTarget;
+        osg::Vec3f visualPoint;
+        if (centerSurface.mHit && !centerSurface.mObject.isEmpty() && centerSurface.mObject != held
+            && mPhysics->canHoldObject(centerSurface.mObject))
+        {
+            visualTarget = centerSurface.mObject;
+            visualPoint = centerSurface.mPosition;
+        }
+
+        // Static-world LOS test: never strike props through walls, closed doors, or solid furniture.
+        constexpr int staticMask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
+            | MWPhysics::CollisionType_HeightMap;
+        const auto hasStaticLos = [&](const Ptr& item, const osg::Vec3f& point) {
+            if (item == visualTarget)
+                return true;
+            const osg::Vec3f delta = point - origin;
+            const float dist = delta.length();
+            if (dist <= 3.f)
+                return true;
+            const float trim = std::min(dist * 0.15f, 3.5f);
+            const osg::Vec3f dest = origin + delta * ((dist - trim) / dist);
+            const auto hit = mPhysics->castRay(origin, dest, { attacker, item }, {}, staticMask);
+            if (!hit.mHit || hit.mHitObject == item)
+                return true;
+            // Allow striking through another loose dynamic prop (e.g. sweeping a row of cups/books).
+            if (!hit.mHitObject.isEmpty() && mPhysics->canHoldObject(hit.mHitObject))
+                return true;
+            return false;
+        };
+
+        struct PropCandidate
+        {
+            Ptr item;
+            osg::Vec3f contactPoint;
+            float along;
+            float sortKey;
+        };
+        std::vector<PropCandidate> candidates;
+
+        const osg::Vec3f searchCenter = origin + dir * (maxReach * 0.5f);
+        const float searchRadius = maxReach * 0.75f + 48.f;
+        const float searchRadius2 = searchRadius * searchRadius;
+        const bool isSlash = attackType == ESM::Weapon::AT_Slash;
+        const bool isChop = attackType == ESM::Weapon::AT_Chop;
+        const float sideSign = slashRight ? -1.f : 1.f;
+
+        const auto visit = [&](const Ptr& item) {
+            if (item == held || item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled()
+                || !item.getRefData().getBaseNode())
+                return true;
+            const osg::Vec3f approxPos = item.getRefData().getPosition().asVec3();
+            if ((approxPos - searchCenter).length2() > searchRadius2 + 120.f * 120.f)
+                return true;
+            if (!mPhysics->canHoldObject(item))
+                return true;
+            const auto bounds = mRendering->getCullSafeBoundingBox(item);
+            if (!bounds.valid())
+                return true;
+            const osg::Vec3f center = bounds.center();
+            const osg::Vec3f half = (bounds._max - bounds._min) * 0.5f;
+            const float radius = half.length();
+            if ((center - searchCenter).length2() > (searchRadius + radius) * (searchRadius + radius))
+                return true;
+
+            // Find the point on the item's AABB nearest the aim ray (or exact visual hit).
+            osg::Vec3f probe = center;
+            if (item == visualTarget)
+            {
+                probe = visualPoint;
+            }
+            else
+            {
+                const float proj = std::clamp((center - origin) * dir, 0.f, maxReach);
+                const osg::Vec3f rayPt = origin + dir * proj;
+                for (int axis = 0; axis < 3; ++axis)
+                    probe[axis] = std::clamp(rayPt[axis], bounds._min[axis], bounds._max[axis]);
+            }
+
+            const osg::Vec3f rel = probe - origin;
+            const float along = rel * dir;
+            if (along < 4.f || along > maxReach)
+                return true;
+            const float lat = rel * right;
+            const float vert = rel * up;
+            const float maxLat = isSlash ? std::max(24.f, along * 0.36f)
+                : (isChop ? std::max(16.f, along * 0.22f) : std::max(14.f, along * 0.18f));
+            const float maxVert = isSlash ? std::max(16.f, along * 0.24f)
+                : (isChop ? std::max(24.f, along * 0.34f) : std::max(14.f, along * 0.18f));
+            if (item != visualTarget && (std::abs(lat) > maxLat || std::abs(vert) > maxVert))
+                return true;
+
+            if (!hasStaticLos(item, probe) && !hasStaticLos(item, center))
+                return true;
+
+            // Prioritize direct aim target first, then closeness / sweep order.
+            float key = along + (std::abs(lat) + std::abs(vert)) * 0.6f;
+            if (item == visualTarget)
+                key -= 1000.f;
+            else if (isSlash)
+                key += lat * (-sideSign) * 0.25f;
+            candidates.push_back({ item, probe, along, key });
+            return true;
+        };
+
+        for (CellStore* cell : mWorldScene->getActiveCells())
+        {
+            cell->forEachType<ESM::Book>(visit);
+            cell->forEachType<ESM::Miscellaneous>(visit);
+            cell->forEachType<ESM::Potion>(visit);
+            cell->forEachType<ESM::Ingredient>(visit);
+            cell->forEachType<ESM::Apparatus>(visit);
+            cell->forEachType<ESM::Clothing>(visit);
+            cell->forEachType<ESM::Armor>(visit);
+            cell->forEachType<ESM::Weapon>(visit);
+            cell->forEachType<ESM::Lockpick>(visit);
+            cell->forEachType<ESM::Probe>(visit);
+            cell->forEachType<ESM::Repair>(visit);
+            cell->forEachType<ESM::Light>(visit);
+        }
+
+        if (candidates.empty())
+            return false;
+
+        std::sort(candidates.begin(), candidates.end(),
+            [](const PropCandidate& a, const PropCandidate& b) { return a.sortKey < b.sortKey; });
+
+        const std::size_t maxHits = isSlash ? 4u : 2u;
+        if (candidates.size() > maxHits)
+            candidates.resize(maxHits);
+
+        osg::Vec3f horizForward(dir.x(), dir.y(), 0.f);
+        if (horizForward.normalize() < 1e-3f)
+        {
+            const float yaw = attacker.getRefData().getPosition().rot[2];
+            horizForward.set(std::sin(yaw), std::cos(yaw), 0.f);
+        }
+        osg::Vec3f pushDir;
+        if (isSlash)
+            pushDir = right * (sideSign * 0.76f) + horizForward * 0.62f;
+        else if (isChop)
+            pushDir = horizForward * 0.90f + right * 0.12f;
+        else
+            pushDir = dir;
+        if (pushDir.normalize() < 1e-3f)
+            pushDir = horizForward;
+        if (!isSlash && !isChop && pushDir.z() < 0.08f)
+        {
+            pushDir.z() = 0.08f;
+            pushDir.normalize();
+        }
+
+        float weapWeight = 2.f;
+        if (!weapon.isEmpty() && weapon.getType() == ESM::REC_WEAP)
+            weapWeight = std::clamp(weapon.get<ESM::Weapon>()->mBase->mData.mWeight, 1.f, 45.f);
+        const float weightScale = std::clamp(0.75f + std::sqrt(weapWeight) * 0.16f, 0.85f, 1.85f);
+        const float chargeScale = weak ? 0.45f
+            : (charged ? 1.45f : (0.70f + 0.45f * std::clamp(attackStrength, 0.f, 1.f)));
+
+        bool anyHit = false;
+        osg::Vec3f soundPos;
+        for (std::size_t idx = 0; idx < candidates.size(); ++idx)
+        {
+            const auto& c = candidates[idx];
+            const float itemWeight = std::max(0.f, c.item.getClass().getWeight(c.item));
+            const float existingMass = mPhysics->getDynamicMass(c.item);
+            const float mass = existingMass > 0.f ? existingMass : std::clamp(itemWeight * 0.5f, 0.25f, 50.f);
+            const float multiDecay = idx == 0 ? 1.f : std::max(0.65f, 1.f - 0.12f * float(idx));
+            const float speed = std::clamp(
+                310.f * weightScale * chargeScale * multiDecay / std::sqrt(1.f + itemWeight / 10.f),
+                130.f, 660.f);
+            const float lift = std::clamp(speed * (isChop ? 0.34f : 0.28f), 50.f, 165.f);
+            const osg::Vec3f impulse = (pushDir * speed + osg::Vec3f(0.f, 0.f, lift)) * mass;
+            // Slightly pull contact origin toward attacker so ObjectKick::apply computes a clean lever arm.
+            const osg::Vec3f contactOrigin = c.contactPoint - dir * 4.f;
+            try
+            {
+                applyObjectImpulse(c.item, impulse, mass, contactOrigin);
+                if (!anyHit)
+                    soundPos = c.contactPoint;
+                anyHit = true;
+            }
+            catch (const std::exception&)
+            {
+            }
+        }
+
+        if (anyHit && Settings::game().mBrutalCombatSounds)
+        {
+            MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
+            const float pitch = charged ? 0.92f : 1.04f;
+            if (!sndMgr->playSound3D(soundPos, ESM::RefId::stringRefId("Brutal Arrow Wood"), 0.72f, pitch))
+                sndMgr->playSound3D(soundPos, ESM::RefId::stringRefId("Light Armor Hit"), 0.70f, pitch);
+        }
+        return anyHit;
+    }
+
     Ptr World::kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot,
         const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart)
     {
@@ -2375,24 +2596,9 @@ namespace MWWorld
         mPhysics->updateAnimatedCollisionShape(ptr);
     }
 
-    void World::promoteNearbyUntouchedProps(float duration)
+    void World::promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes)
     {
-        if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
-            return;
-        auto boxes = mPhysics->getDynamicPropPromotionBoxes(duration);
-        if (mPhysics->hasHeldObject())
-        {
-            const auto* camera = mRendering->getCamera();
-            const osg::Vec3f p0(camera->getViewPosition());
-            const osg::Vec3f p1 = p0 + camera->getOrient() * osg::Vec3f(0, 95.f, 0);
-            const float pad = std::max(28.f, mPhysics->getHeldGrip().half.length() + 24.f);
-            const osg::Vec3f lo(std::min(p0.x(), p1.x()) - pad, std::min(p0.y(), p1.y()) - pad,
-                std::min(p0.z(), p1.z()) - pad);
-            const osg::Vec3f hi(std::max(p0.x(), p1.x()) + pad, std::max(p0.y(), p1.y()) + pad,
-                std::max(p0.z(), p1.z()) + pad);
-            boxes.emplace_back(lo, hi);
-        }
-        if (boxes.empty())
+        if (boxes.empty() || !mPhysics || !(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return;
 
         osg::Vec3f allMin = boxes.front().first;
@@ -2455,6 +2661,31 @@ namespace MWWorld
             cell->forEachType<ESM::Repair>(visit);
             cell->forEachType<ESM::Light>(visit);
         }
+    }
+
+    void World::promoteNearbyUntouchedProps(float duration)
+    {
+        if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
+            return;
+        auto boxes = mPhysics->getDynamicPropPromotionBoxes(duration);
+        if (mProjectileManager && Settings::game().mBrutalDynamicProps)
+        {
+            auto projBoxes = mProjectileManager->getActiveProjectileBoxes(duration);
+            boxes.insert(boxes.end(), projBoxes.begin(), projBoxes.end());
+        }
+        if (mPhysics->hasHeldObject())
+        {
+            const auto* camera = mRendering->getCamera();
+            const osg::Vec3f p0(camera->getViewPosition());
+            const osg::Vec3f p1 = p0 + camera->getOrient() * osg::Vec3f(0, 95.f, 0);
+            const float pad = std::max(28.f, mPhysics->getHeldGrip().half.length() + 24.f);
+            const osg::Vec3f lo(std::min(p0.x(), p1.x()) - pad, std::min(p0.y(), p1.y()) - pad,
+                std::min(p0.z(), p1.z()) - pad);
+            const osg::Vec3f hi(std::max(p0.x(), p1.x()) + pad, std::max(p0.y(), p1.y()) + pad,
+                std::max(p0.z(), p1.z()) + pad);
+            boxes.emplace_back(lo, hi);
+        }
+        promoteUntouchedPropsInBoxes(boxes);
     }
 
     void World::wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds)
@@ -4381,6 +4612,17 @@ namespace MWWorld
         std::vector<MWWorld::Ptr> targetActors;
         if (!actor.isEmpty() && actor.getClass().isActor() && actor != MWMechanics::getPlayer())
             actor.getClass().getCreatureStats(actor).getAiSequence().getCombatTargets(targetActors);
+
+        // Promote untouched loose items along the launch segment so point-blank shots hit them.
+        if (Settings::game().mBrutalDynamicProps)
+        {
+            const osg::Vec3f pad(14.f, 14.f, 14.f);
+            const osg::Vec3f lo(std::min(sourcePos.x(), worldPos.x()), std::min(sourcePos.y(), worldPos.y()),
+                std::min(sourcePos.z(), worldPos.z()));
+            const osg::Vec3f hi(std::max(sourcePos.x(), worldPos.x()), std::max(sourcePos.y(), worldPos.y()),
+                std::max(sourcePos.z(), worldPos.z()));
+            promoteUntouchedPropsInBoxes({ { lo - pad, hi + pad } });
+        }
 
         // Check for impact, if yes, handle hit
         const int launchMask = 0xff | (MWMechanics::physicalProjectiles() ? MWPhysics::CollisionType_Dynamic : 0);
