@@ -16,6 +16,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -141,12 +142,14 @@ namespace
     QStringList detectedLanguages(const QString& folder)
     {
         QStringList languages;
-        const auto scan = [&languages](const QString& base) {
+        QSet<QString> scanned;
+        const auto scan = [&languages, &scanned](const QString& base) {
             for (const QString& candidate : { base, base + "/vpks", base + "/mm", base + "/mm/vpks" })
             {
                 const QDir dir(candidate);
-                if (!dir.exists())
+                if (!dir.exists() || scanned.contains(dir.canonicalPath()))
                     continue;
+                scanned.insert(dir.canonicalPath());
                 for (const QString& name :
                     dir.entryList({ QStringLiteral("mm_*.gcf"), QStringLiteral("mm_*_dir.vpk") }, QDir::Files))
                 {
@@ -331,7 +334,8 @@ void Launcher::DarkMessiahPage::saveSettings()
 {
     QSettings settings(Files::pathToQString(settingsFile()), QSettings::IniFormat);
     settings.setValue(QStringLiteral("folder"), mPathEdit->text().trimmed());
-    settings.setValue(QStringLiteral("language"), mLanguageBox->currentData().toString());
+    if (gameFolderValid())
+        settings.setValue(QStringLiteral("language"), mLanguageBox->currentData().toString());
     settings.setValue(QStringLiteral("play-without-asking"), mSkipMissingWarning);
 }
 
@@ -507,7 +511,9 @@ void Launcher::DarkMessiahPage::updateLanguages()
     };
 
     const QStringList detected = isGameFolder(folder) ? detectedLanguages(folder) : QStringList{};
-    QStringList languages{ QStringLiteral("english") };
+    QStringList languages = detected;
+    if (languages.isEmpty())
+        languages << QStringLiteral("english");
     QStringList localized;
     for (const QString& language : detected)
     {
@@ -526,7 +532,7 @@ void Launcher::DarkMessiahPage::updateLanguages()
     int index = localized.size() == 1 ? mLanguageBox->findData(localized.front()) : -1;
     if (index < 0)
         index = mLanguageBox->findData(QStringLiteral("english"));
-    mLanguageBox->setCurrentIndex(index);
+    mLanguageBox->setCurrentIndex(index >= 0 ? index : 0);
     mLanguageBox->blockSignals(false);
 }
 

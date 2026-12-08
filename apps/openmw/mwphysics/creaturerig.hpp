@@ -89,6 +89,6 @@ namespace MWPhysics
     // Build (and cache per model path) the geometry-driven creature ragdoll blueprint directly from
     // the creature's loaded OSG template (works for vanilla, expansions, Tamriel Rebuilt, and mods).
     // Returns null for NPCs, the player, scripted set pieces, and models with no usable skeleton/geometry.
-    const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr);
+    const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr, bool* buildBudget = nullptr);
 }
 #endif

@@ -250,17 +250,21 @@ namespace MWPhysics
                 }
                 const float cell = std::max((hi - lo).length() / 40.f, 0.25f);
                 const float invCell = 1.f / cell;
-                std::set<std::tuple<int, int, int>> seen;
-                pts.reserve(512);
-                for (const auto& p : rawPoints)
+                using Cell = std::tuple<int, int, int>;
+                std::vector<std::pair<Cell, std::size_t>> cells;
+                cells.reserve(rawPoints.size());
+                for (std::size_t i = 0; i < rawPoints.size(); ++i)
                 {
-                    const auto key = std::make_tuple(
-                        static_cast<int>(std::floor(p.x() * invCell)),
+                    const auto& p = rawPoints[i];
+                    cells.emplace_back(Cell(static_cast<int>(std::floor(p.x() * invCell)),
                         static_cast<int>(std::floor(p.y() * invCell)),
-                        static_cast<int>(std::floor(p.z() * invCell)));
-                    if (seen.insert(key).second)
-                        pts.push_back(p);
+                        static_cast<int>(std::floor(p.z() * invCell))), i);
                 }
+                std::sort(cells.begin(), cells.end());
+                pts.reserve(cells.size());
+                for (std::size_t i = 0; i < cells.size(); ++i)
+                    if (i == 0 || cells[i].first != cells[i - 1].first)
+                        pts.push_back(rawPoints[cells[i].second]);
                 // Always retain exact extremes along Fibonacci directions so silhouette never shrinks.
                 for (const auto& d : fibonacciDirections())
                 {
@@ -492,6 +496,18 @@ namespace MWPhysics
             const float p90 = std::max(sortedD[(sortedD.size() * 9) / 10], 2.f);
             const float thresh = p90 * 4.0f;
             const float neighSq = (p90 * 0.5f) * (p90 * 0.5f);
+            if (std::none_of(dists.begin(), dists.end(), [thresh](float d) { return d > thresh; }))
+                return pts;
+            using Cell = std::tuple<int, int, int>;
+            const float invCell = 1.f / std::sqrt(neighSq);
+            const auto cellOf = [invCell](const osg::Vec3f& p) {
+                return Cell(static_cast<int>(std::floor(p.x() * invCell)),
+                    static_cast<int>(std::floor(p.y() * invCell)),
+                    static_cast<int>(std::floor(p.z() * invCell)));
+            };
+            std::map<Cell, std::vector<std::size_t>> buckets;
+            for (std::size_t i = 0; i < pts.size(); ++i)
+                buckets[cellOf(pts[i])].push_back(i);
             std::vector<osg::Vec3f> clean;
             clean.reserve(pts.size());
             for (std::size_t i = 0; i < pts.size(); ++i)
@@ -502,9 +518,14 @@ namespace MWPhysics
                     continue;
                 }
                 int neighbors = 0;
-                for (std::size_t j = 0; j < pts.size() && neighbors < 2; ++j)
-                    if (i != j && (pts[i] - pts[j]).length2() <= neighSq)
-                        ++neighbors;
+                const auto [cx, cy, cz] = cellOf(pts[i]);
+                for (int x = -1; x <= 1 && neighbors < 2; ++x)
+                    for (int y = -1; y <= 1 && neighbors < 2; ++y)
+                        for (int z = -1; z <= 1 && neighbors < 2; ++z)
+                            if (const auto bucket = buckets.find(Cell(cx + x, cy + y, cz + z)); bucket != buckets.end())
+                                for (const auto j : bucket->second)
+                                    if (i != j && (pts[i] - pts[j]).length2() <= neighSq && ++neighbors >= 2)
+                                        break;
                 if (neighbors >= 2)
                     clean.push_back(pts[i]);
             }
@@ -2159,21 +2180,8 @@ namespace MWPhysics
             return caps;
         }
 
-        static std::mutex cacheMutex;
-        static std::map<std::string, bool, std::less<>> humanoidCache;
         float spineLen = 45.f;
-        bool isHumanoid = false;
-        {
-            std::lock_guard lock(cacheMutex);
-            if (const auto it = humanoidCache.find(key); it != humanoidCache.end())
-                isHumanoid = it->second;
-            else
-            {
-                isHumanoid = isUprightBip01Humanoid(ptr, *animation, spineLen);
-                if (!ptr.getClass().getCreatureStats(ptr).isDead() && !animation->isRagdollPose())
-                    humanoidCache.emplace(key, isHumanoid);
-            }
-        }
+        const bool isHumanoid = isUprightBip01Humanoid(ptr, *animation, spineLen);
         if (!isHumanoid)
             return caps;
 
@@ -2186,7 +2194,7 @@ namespace MWPhysics
         return caps;
     }
 
-    const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr)
+    const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr, bool* buildBudget)
     {
         if (ptr.isEmpty() || ptr.getType() != ESM::Creature::sRecordId)
             return nullptr;
@@ -2213,6 +2221,12 @@ namespace MWPhysics
         if (!animation)
             return nullptr;
 
+        if (buildBudget)
+        {
+            if (!*buildBudget)
+                return nullptr; // Retry next sampling frame; do not cache a deferred model as unsupported.
+            *buildBudget = false;
+        }
         std::optional<CreatureRig> built = buildRuntimeCreatureRig(ptr, *animation, key);
 
         std::lock_guard lock(rigMutex);

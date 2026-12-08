@@ -84,7 +84,7 @@ jobs:
         echo "save=$save" >> "$GITHUB_OUTPUT"
 
     - name: Save the compiler cache
-      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-stats.outputs.save == 'true')
+      if: always() && steps.ccache-restore.outcome == 'success' && steps.ccache-restore.outputs.cache-hit != 'true' && steps.ccache-stats.outputs.save == 'true'
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

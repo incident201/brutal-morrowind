@@ -213,7 +213,7 @@ namespace MWLua
             if (!attachment.empty())
             {
                 const auto ptr = actor->ptrOrEmpty();
-                if (ptr.isEmpty() || !ptr.getClass().isNpc()) return false;
+                if (ptr.isEmpty() || !ptr.getClass().isActor() || !ptr.getClass().hasInventoryStore(ptr)) return false;
             }
             intensity = std::clamp(intensity, 0.1f, 3.f);
             const auto stats = MWBase::Environment::get().getWorld()->getBrutalImpactStats();

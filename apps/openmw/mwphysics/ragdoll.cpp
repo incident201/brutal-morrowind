@@ -646,7 +646,6 @@ namespace MWPhysics
         }
         const auto boneAt = [&](const CreatureRigPart& def) -> const osg::Matrixf& { return bones.find(def.mBone)->second; };
         mActorOffset = actor.getRefData().getPosition().asVec3() - boneAt(rig.mParts.front()).getTrans();
-        std::vector<int> depth;
         float totalMass = 0.f;
         // What a dead body of this kind does in water: metal and bare bone go down,
         // a gasbag or a fish comes up, flesh hangs near the surface.
@@ -782,6 +781,9 @@ namespace MWPhysics
 
             const osg::Vec3f center = def.mCenter * bone;
             osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, bone);
+            for (int i = 0; i < 3; ++i)
+                if (!std::isfinite(center[i]) || !std::isfinite(axisWorld[i]))
+                    throw std::runtime_error("Non-finite creature bone: " + def.mBone);
             if (axisWorld.normalize() < 1e-6f)
                 axisWorld = osg::Vec3f(0, 0, 1);
 
@@ -808,6 +810,8 @@ namespace MWPhysics
                     if (std::isfinite(vBody.x()) && std::isfinite(vBody.y()) && std::isfinite(vBody.z()))
                         convex->addPoint(vBody, false);
                 }
+                if (convex->getNumPoints() < 4)
+                    throw std::runtime_error("Invalid creature collision hull: " + def.mBone);
                 convex->recalcLocalAabb();
                 minThickness = std::min(minThickness, std::max(hull.mMinThickness * size, 0.8f));
                 return convex;
@@ -1019,7 +1023,6 @@ namespace MWPhysics
             }
             part->mBody->setLinearVelocity(partVelocity);
             totalMass += mass;
-            depth.push_back(def.mParent < 0 ? 0 : depth[def.mParent] + 1);
             mParts.push_back(std::move(part));
         }
         if (totalMass > 0.f)
@@ -1522,6 +1525,7 @@ namespace MWPhysics
 
     void Ragdoll::makeBody(Part& part, const btTransform& bodyWorld, float mass, float thickness)
     {
+        mTotalMass += mass;
         // Choose the activation shape before computing any off-centre impulse.
         auto* shape = Settings::game().mRagdollEnhancement && part.mEnhancedShape
             ? part.mEnhancedShape.get() : part.mShape.get();
@@ -1802,6 +1806,8 @@ namespace MWPhysics
     bool Ragdoll::detachTorso(const osg::Vec3f& cutVelocity, const osg::Vec3f& upperSeparation,
         const std::string& savedPose)
     {
+        for (int i = 0; i < 3; ++i)
+            if (!std::isfinite(cutVelocity[i]) || !std::isfinite(upperSeparation[i])) return false;
         if (mTorsoDetached) return true;
         if (mHeadDetached || mSeveredLimbsMask || !mRegistered) return false;
         const auto pelvisIdx = findPartByCanonicalBone("Bip01 Pelvis");
@@ -1866,17 +1872,20 @@ namespace MWPhysics
     bool Ragdoll::detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose)
     {
         if (!LimbSevering::validMask(mask)) return false;
-        if (mSeveredLimbsMask) return mSeveredLimbsMask == mask;
+        if ((mask & mSeveredLimbsMask) != mSeveredLimbsMask) return false;
+        const unsigned newMask = mask & ~mSeveredLimbsMask;
+        if (!newMask) return true;
         if (mHeadDetached || mTorsoDetached || !mRegistered || mBodies.empty()
             || mBodies.size() > LimbSevering::MaxParts)
             return false;
         for (int axis = 0; axis < 3; ++axis)
             if (!std::isfinite(cutVelocity[axis])) return false;
         std::vector<btTypedConstraint*> removed;
-        std::vector<unsigned> partFragments(mParts.size(), 0u);
+        std::vector<unsigned> partFragments = mPartFragment;
+        partFragments.resize(mParts.size(), 0u);
         for (std::size_t bit = 0; bit < LimbSevering::RootBones.size(); ++bit)
         {
-            if (!(mask & (1u << bit))) continue;
+            if (!(newMask & (1u << bit))) continue;
             const auto rootIdx = findPartByCanonicalBone(LimbSevering::RootBones[bit]);
             if (!rootIdx) return false;
             const int parentIdx = mParts[*rootIdx]->mParent;
@@ -1909,7 +1918,7 @@ namespace MWPhysics
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollLimbs(removed, mJointFriction.get(), friction.get(),
             mBodies, partFragments, savedPose.empty() ? Misc::Convert::toBullet(effectiveCutVelocity) : btVector3(0, 0, 0),
-            desiredPose);
+            desiredPose, newMask);
         mLimbDetachErrors = snapshot.errors;
         mLimbPoseRestored = snapshot.poseRestored;
         mLimbPosePayloadRejected |= desiredPose.has_value() && !snapshot.poseRestored;
@@ -2152,13 +2161,15 @@ namespace MWPhysics
         return bodies;
     }
 
-    btTypedConstraint* Ragdoll::detachedJoint(unsigned fragment) const
+    std::vector<btTypedConstraint*> Ragdoll::detachedJoints(unsigned fragment) const
     {
-        for (auto* joint : mConstraints)
-            if (detachedFragment(&joint->getRigidBodyA()) == fragment
-                && detachedFragment(&joint->getRigidBodyB()) == fragment)
-                return joint;
-        return nullptr;
+        std::vector<btTypedConstraint*> result;
+        if (fragment)
+            for (auto* joint : mConstraints)
+                if (detachedFragment(&joint->getRigidBodyA()) == fragment
+                    && detachedFragment(&joint->getRigidBodyB()) == fragment)
+                    result.push_back(joint);
+        return result;
     }
 
     std::vector<std::pair<std::string, osg::Matrixf>> Ragdoll::detachedBonePoses(unsigned fragment) const
@@ -2270,11 +2281,10 @@ namespace MWPhysics
         {
             // startSuperKick overwrote per-part velocities cleanly; re-apply the bounded
             // inertial limb-lag torques so shoulders & hips snap back into the flight pose.
-            float totalMass = 0.f;
-            for (const auto& part : mParts)
-                totalMass += 1.f / part->mBody->getInvMass();
+            const float totalMass = mTotalMass;
             const std::size_t chestIdx = findPartByCanonicalBone("Bip01 Spine1").value_or(mParts.size() > 1 ? 1 : 0);
-            const osg::Vec3f point = Misc::Convert::toOsg(mParts[chestIdx]->mBody->getCenterOfMassPosition());
+            const osg::Vec3f point = Misc::Convert::toOsg(
+                mTaskScheduler->readRigidBodyTransforms({ mBodies[chestIdx] }).front().getOrigin());
             applyImpact(chestIdx, point, (velocity * mKickScale) * totalMass, 0, true);
         }
         getBonePoses(1.f);
@@ -2378,8 +2388,8 @@ namespace MWPhysics
             if (!Settings::game().mRagdollEnhancement)
             {
                 if (alreadyApplied) return false;
-                btScalar mass = 0;
-                for (const auto& each : mParts) mass += 1 / each->mBody->getInvMass();
+                const btScalar mass = mTotalMass;
+                if (!std::isfinite(mass) || mass <= 0) return false;
                 const bool applied = mTaskScheduler->applyRagdollKick(mJointFriction.get(), part,
                     Misc::Convert::toBullet(point), Misc::Convert::toBullet(impulse) / mass, id);
                 if (applied && !mImpulse.length2())
@@ -2394,8 +2404,8 @@ namespace MWPhysics
             osg::Vec3f effectiveImpulse = impulse;
             if (!alreadyApplied)
             {
-                btScalar mass = 0;
-                for (const auto& each : mParts) mass += 1 / each->mBody->getInvMass();
+                const btScalar mass = mTotalMass;
+                if (!std::isfinite(mass) || mass <= 0) return false;
                 const float lightScale = std::clamp(static_cast<float>(mass) / 64.f, 0.12f, 1.f);
                 effectiveImpulse *= lightScale;
             }

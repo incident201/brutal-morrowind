@@ -1715,7 +1715,7 @@ namespace MWRender
 
         // Separate player and NPC paths keep their last-priority overrides isolated.
         // The helper maps this virtual model path to animations/brutal_firstperson/*.kf.
-        if ((useFullBodyFirstPerson() || mBodyAwareness) && MWMechanics::brutalDmFirstPerson())
+        if (!isWerewolf && (useFullBodyFirstPerson() || mBodyAwareness) && MWMechanics::brutalDmFirstPerson())
         {
             loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_firstperson.nif"), smodel);
             if (mBodyAwareness && mBeastRace)
@@ -1782,7 +1782,8 @@ namespace MWRender
     void NpcAnimation::updateBodyAwareness()
     {
         const bool enabled = !mBodyAwareness && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
-            && Settings::game().mBrutalEnabled && Settings::game().mBrutalFirstPersonBody && mPtr == MWMechanics::getPlayer();
+            && mNpcType != Type_Werewolf && Settings::game().mBrutalEnabled
+            && Settings::game().mBrutalFirstPersonBody && mPtr == MWMechanics::getPlayer();
         if (!enabled)
         {
             resetBodyAwareness();
@@ -2577,7 +2578,7 @@ namespace MWRender
             || isPlaying("brutal_backstab_in") || isPlaying("brutal_backstab_idle")
             || isPlaying("brutal_backstab_out") || isPlaying("brutal_backstab_cancel")
             || isPlayingGroundFinisher();
-        if (mDmBody.active && !body.mBeastRace && !dmLowerOverride)
+        if (mDmBody.active && !body.mBeastRace && body.mNpcType != Type_Werewolf && !dmLowerOverride)
         {
             const bool armed = stats.getDrawState() == MWMechanics::DrawState::Weapon;
             if (mDmBody.moving)
@@ -3962,7 +3963,7 @@ namespace MWRender
         const MWBase::World* world = MWBase::Environment::get().getWorld();
         const bool eligible = !mBodyAwareness && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && !mBeastRace && mDmInput.mValid && !stats.isDead() && !stats.getKnockedDown();
+            && !mBeastRace && mNpcType != Type_Werewolf && mDmInput.mValid && !stats.isDead() && !stats.getKnockedDown();
         if (!eligible)
         {
             resetDmBodyState();
@@ -4334,13 +4335,20 @@ namespace MWRender
             else
             {
                 // Keep tracking further camera rotation in the same turn direction (FUN_22436e10 lines 129-165).
-                if (angleDiff * mDmBody.turnDelta < 0.f)
-                    mDmBody.turnDelta = mDmBody.turnDelta > 0.f ? 0.001f : -0.001f;
+                const bool reversed = angleDiff * mDmBody.turnDelta < 0.f;
+                const bool caughtUp = reversed || std::abs(angleDiff) < std::abs(mDmBody.turnProgress);
+                if (caughtUp)
+                    mDmBody.turnDelta = mDmBody.turnProgress;
                 else
                     mDmBody.turnDelta = angleDiff;
 
                 const float turnDur = absDiff < maxAngleNoTurn ? timeToTurn : timeToTurnFast;
-                mDmBody.turnProgress += (dt / turnDur) * mDmBody.turnDelta;
+                if (!caughtUp)
+                {
+                    mDmBody.turnProgress += (dt / turnDur) * mDmBody.turnDelta;
+                    if (std::abs(mDmBody.turnProgress) > std::abs(mDmBody.turnDelta))
+                        mDmBody.turnProgress = mDmBody.turnDelta;
+                }
 
                 const float ratio = std::abs(mDmBody.turnDelta) > 1e-4f
                     ? std::clamp(mDmBody.turnProgress / mDmBody.turnDelta, 0.f, 1.f)

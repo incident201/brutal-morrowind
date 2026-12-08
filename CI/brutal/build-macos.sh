@@ -27,11 +27,11 @@ if command -v brew >/dev/null 2>&1; then
         [[ -n "$prefix" && -d "$prefix" ]] && QT_PREFIXES+=("$prefix")
     done
 fi
-QT_PREFIX_PATH="$(IFS=';'; echo "${QT_PREFIXES[*]}")"
+QT_PREFIX_PATH="$(IFS=';'; echo "${QT_PREFIXES[*]-}")"
 
 # Importer runtime: standalone CPython with numpy and Pillow.
 PYTHON_RUNTIME="${BRUTAL_PYTHON_RUNTIME:-$WORK/python-runtime}"
-if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" || ! -x "$PYTHON_RUNTIME/bin/python3" ]]; then
+if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" ]] || ! "$PYTHON_RUNTIME/bin/python3" -c 'import numpy, PIL' >/dev/null 2>&1; then
     python3 "$SRC/tools/dm-import/package_python.py" "$PYTHON_RUNTIME" --platform darwin-aarch64 --cache "$WORK/cache"
 fi
 

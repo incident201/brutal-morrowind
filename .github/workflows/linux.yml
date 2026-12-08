@@ -74,7 +74,7 @@ jobs:
         exit "$rc"
 
     - name: Save the compiler cache
-      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.build-package.outputs.save == 'true')
+      if: always() && steps.ccache-restore.outcome == 'success' && steps.ccache-restore.outputs.cache-hit != 'true' && steps.build-package.outputs.save == 'true'
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

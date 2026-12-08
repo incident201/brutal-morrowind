@@ -711,7 +711,7 @@ namespace MWMechanics
 
     void CharacterController::finishPlayerKnockdownRecovery()
     {
-        if (mPtr != getPlayer() || !mAnimation)
+        if (mPtr != getPlayer() || !mAnimation || mAnimation->isRagdollPose())
             return;
         auto* playerAnim = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
         if (!playerAnim || !playerAnim->hasPlayerDeathView())
@@ -4108,7 +4108,7 @@ namespace MWMechanics
         }
 
         bool isPlayer = mPtr == MWMechanics::getPlayer();
-        const bool playerKnockdownRecovering = isPlayer && cls.isActor() && !cls.getCreatureStats(mPtr).isDead()
+        bool playerKnockdownRecovering = isPlayer && cls.isActor() && !cls.getCreatureStats(mPtr).isDead()
             && mAnimation && !mAnimation->isRagdollPose()
             && dynamic_cast<MWRender::NpcAnimation*>(mAnimation)
             && static_cast<MWRender::NpcAnimation*>(mAnimation)->hasPlayerDeathView();
@@ -4189,6 +4189,14 @@ namespace MWMechanics
         {
             if (isPlayer)
             {
+                if (playerKnockdownRecovering)
+                {
+                    // Preserve the destination's facing instead of restoring the pre-teleport yaw.
+                    if (auto* camera = world->getCamera())
+                        camera->endPlayerKnockdownView();
+                    finishPlayerKnockdownRecovery();
+                    playerKnockdownRecovering = false;
+                }
                 if (cls.getCreatureStats(mPtr).mBrutalSlideAttack)
                     cancelAttackForKick();
                 cancelBrutalSlide();
@@ -4909,7 +4917,7 @@ namespace MWMechanics
         {
             const bool playingStandUp = mAnimation->isPlaying("brutal_standup_front")
                 || mAnimation->isPlaying("brutal_standup_back");
-            if (!playingStandUp && !mAnimation->isRagdollRecovering())
+            if (!playingStandUp && !mAnimation->isRagdollRecovering() && !mAnimation->isRagdollPose())
                 finishPlayerKnockdownRecovery();
         }
         // The retained flanking pose must not rotate a stationary attack's
@@ -5472,7 +5480,7 @@ namespace MWMechanics
             && (preferred == "brutal_standup_front" || preferred == "brutal_standup_back");
         if (!mAnimation || !mPtr.getClass().isActor() || (mPtr == getPlayer() && !playerStandUp)
             || mPtr.getClass().getCreatureStats(mPtr).isDead() || isDead()
-            || mAnimation->isRagdollPose() || isKnockedDown() || isKnockedOut()
+            || mAnimation->isRagdollPose() || (!playerStandUp && (isKnockedDown() || isKnockedOut()))
             || isScriptedAnimPlaying())
             return false;
 
@@ -7639,7 +7647,7 @@ namespace MWMechanics
             && (!(Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
                 || stats.getFatigue().getCurrent() > 0.f)
             && stats.mBrutalSlidePhase == 0 && !stats.mBrutalSlideAttack
-            && !isDead() && !stats.isDead() && !stats.isParalyzed()
+            && !isDead() && !stats.isDead() && !stats.isParalyzed() && !isKnockedDown() && !isKnockedOut()
             && stats.getDrawState() == DrawState::Weapon && mWeaponType != ESM::Weapon::Spell && isReadyToBlock()
             && (mHitState == CharState_None || mHitState == CharState_Block) && !isScriptedAnimPlaying()
             && !MWBase::Environment::get().getWorld()->isSwimming(mPtr);
@@ -8015,6 +8023,15 @@ namespace MWMechanics
                 resetCurrentJumpState();
                 return Result_DeathAnimStarted;
             }
+            if (mPtr == getPlayer())
+            {
+                const auto world = MWBase::Environment::get().getWorld();
+                world->enableActorCollision(mPtr, true);
+                if (auto* camera = world->getCamera())
+                    camera->setPlayerDeathTime(std::nullopt);
+                if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                    animation->restorePlayerDeathView();
+            }
             playRandomDeath();
             resetCurrentIdleState();
             return Result_DeathAnimStarted;
@@ -8057,8 +8074,14 @@ namespace MWMechanics
             mPtr.getClass().getCreatureStats(mPtr).mBrutalDeferredDeathVoiceTicks = 0;
         mWeaponType = ESM::Weapon::None;
         if (mPtr == getPlayer())
+        {
+            const auto world = MWBase::Environment::get().getWorld();
+            world->enableActorCollision(mPtr, true);
+            if (auto* camera = world->getCamera())
+                camera->setPlayerDeathTime(std::nullopt);
             if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
                 animation->restorePlayerDeathView();
+        }
     }
 
     void CharacterController::updateContinuousVfx() const
@@ -8183,7 +8206,10 @@ namespace MWMechanics
 
     bool CharacterController::isKnockedDown() const
     {
-        return mHitState == CharState_KnockDown || mHitState == CharState_SwimKnockDown;
+        const auto* playerAnim = mPtr == getPlayer()
+            ? dynamic_cast<const MWRender::NpcAnimation*>(mAnimation) : nullptr;
+        return mHitState == CharState_KnockDown || mHitState == CharState_SwimKnockDown
+            || (playerAnim && playerAnim->hasPlayerDeathView() && !isDead());
     }
 
     bool CharacterController::isKnockedOut() const

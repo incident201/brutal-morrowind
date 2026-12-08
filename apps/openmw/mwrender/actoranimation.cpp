@@ -1,4 +1,6 @@
 #include "actoranimation.hpp"
+
+#include <components/nifosg/nifloader.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1000,11 +1002,21 @@ namespace MWRender
             std::vector<CollectedDrawable> drawables;
             std::set<const osg::Node*> excluded;
             osg::Node* rootNode = nullptr;
+            std::set<const osg::Node*> hiddenOriginals;
+
+            template <class Cut> void includeOriginals(const Cut* cut)
+            {
+                if (cut)
+                    for (const auto& [node, mask] : cut->originals)
+                        if (mask != 0 && mask != NifOsg::Loader::getHiddenNodeMask())
+                            hiddenOriginals.insert(node.get());
+            }
 
             explicit CreatureDrawableCollector(const std::vector<const osg::Node*>& skip)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                 , excluded(skip.begin(), skip.end())
             {
+                setNodeMaskOverride(~0u);
             }
 
             void collect(osg::Node* root)
@@ -1034,7 +1046,8 @@ namespace MWRender
 
             void apply(osg::Node& node) override
             {
-                if (node.getNodeMask() == 0 || excluded.contains(&node)
+                if ((node.getNodeMask() == 0 && !hiddenOriginals.contains(&node))
+                    || node.getNodeMask() == NifOsg::Loader::getHiddenNodeMask() || excluded.contains(&node)
                     || dynamic_cast<SceneUtil::LightSource*>(&node) || isHelperNodeName(node.getName()))
                     return;
                 traverse(node);
@@ -1042,7 +1055,8 @@ namespace MWRender
 
             void apply(osg::Drawable& drawable) override
             {
-                if (drawable.getNodeMask() == 0 || excluded.contains(&drawable)
+                if ((drawable.getNodeMask() == 0 && !hiddenOriginals.contains(&drawable))
+                    || drawable.getNodeMask() == NifOsg::Loader::getHiddenNodeMask() || excluded.contains(&drawable)
                     || isHelperNodeName(drawable.getName()))
                     return;
                 auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(&drawable);
@@ -1081,11 +1095,16 @@ namespace MWRender
             }
             else if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(item.drawable.get()))
             {
+                if (!morph->getSourceGeometry())
+                    return false;
                 geometry = new osg::Geometry(*morph->getSourceGeometry(), osg::CopyOp::DEEP_COPY_ALL);
                 auto* v = dynamic_cast<osg::Vec3Array*>(geometry->getVertexArray());
                 const auto& targets = morph->getMorphTargetList();
                 if (v && !targets.empty())
                 {
+                    for (const auto& target : targets)
+                        if (!target.getOffsets() || target.getOffsets()->size() != v->size())
+                            return false;
                     *v = *targets.front().getOffsets();
                     for (std::size_t t = 1; t < targets.size(); ++t)
                         for (std::size_t i = 0; i < v->size(); ++i)
@@ -1226,6 +1245,9 @@ namespace MWRender
         {
             mDecapitationFailure = 2;
             CreatureDrawableCollector collector(getDismembermentExcludedRoots());
+            collector.includeOriginals(mDecapitation.get());
+            collector.includeOriginals(mBisection.get());
+            collector.includeOriginals(mLimbSevering.get());
             collector.collect(mObjectRoot.get());
 
             std::vector<DecapitationGeometry::Snapshot> snapshots;
@@ -1447,7 +1469,8 @@ namespace MWRender
                     const unsigned nid = it->second;
                     vToNode[vi] = nid;
                     weldedMembers[nid].emplace_back(si, static_cast<unsigned>(vi));
-                    if (snapshotSeedVerts[si].count(static_cast<unsigned short>(vi)))
+                    if (vi <= std::numeric_limits<unsigned short>::max()
+                        && snapshotSeedVerts[si].count(static_cast<unsigned short>(vi)))
                         weldedSeeds.push_back(nid);
                 }
                 osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> tris;
@@ -1504,6 +1527,8 @@ namespace MWRender
                                 snapshots[si].neckVertices[vi] = true;
             };
 
+            std::unique_ptr<DecapitationGeometry> bestFallback;
+            std::size_t bestFallbackScore = std::numeric_limits<std::size_t>::max();
             const auto tryBuild = [&](const osg::Vec3f& normal, float distance, bool allowGapClosing,
                                       bool requireZeroTears) -> std::unique_ptr<DecapitationGeometry> {
                 updatePlaneMasks(normal, distance);
@@ -1511,8 +1536,22 @@ namespace MWRender
                 candidate->lower->setName("Brutal Decapitation Lower");
                 candidate->upper->setName("Brutal Decapitation Upper");
                 if (candidate->build(snapshots, *neck, head, mDecapitationCapState, distance, normal,
-                        mDecapitationHeadCapState, scale, neckBone, headBone, allowGapClosing, requireZeroTears))
+                        mDecapitationHeadCapState, scale, neckBone, headBone, allowGapClosing,
+                        requireZeroTears && !allowGapClosing))
+                {
+                    const auto score = candidate->openCutEdges + candidate->seamTearEdges
+                        + candidate->uncappedOpaqueMeshes * 10;
+                    if (requireZeroTears && score != 0)
+                    {
+                        if (score < bestFallbackScore)
+                        {
+                            bestFallbackScore = score;
+                            bestFallback = std::move(candidate);
+                        }
+                        return nullptr;
+                    }
                     return candidate;
+                }
                 mDecapitationFailure = candidate->failure ? candidate->failure : 12;
                 return nullptr;
             };
@@ -1536,7 +1575,7 @@ namespace MWRender
             constexpr float fracs[] = { .5f, .6f, .4f, .7f, .3f, .8f, .2f, .9f, .1f, .05f, .95f, 1.0f, 0.f, -.15f };
             // Pass 1: strictly closed & zero seam tears (no gap closing) across primary/tilted axes & anatomical planes.
             // Pass 2: allow gap closing, still requiring zero open edges & zero seam tears across all axes & planes.
-            // Pass 3: last-resort fallback picking the candidate with the fewest defects.
+            // Retain the best pass-2 fallback instead of building those candidates again.
             for (const auto& [allowGap, zeroTears] : std::array<std::pair<bool, bool>, 2>{
                      { { false, true }, { true, true } } })
             {
@@ -1577,32 +1616,7 @@ namespace MWRender
                     break;
             }
             if (!prepared)
-            {
-                std::size_t bestScore = std::numeric_limits<std::size_t>::max();
-                for (const auto& ax : candidateAxes)
-                {
-                    for (float frac : fracs)
-                    {
-                        const float d = neckLength * frac;
-                        if (!hasClosedCutContour(neckTriangles, neck->getTrans() + ax * d, ax, maxExtent, maxGap))
-                            continue;
-                        if (auto candidate = tryBuild(ax, d, true, false))
-                        {
-                            const std::size_t score
-                                = candidate->openCutEdges + candidate->seamTearEdges + candidate->uncappedOpaqueMeshes * 10;
-                            if (score < bestScore)
-                            {
-                                bestScore = score;
-                                prepared = std::move(candidate);
-                                if (score == 0)
-                                    break;
-                            }
-                        }
-                    }
-                    if (bestScore == 0)
-                        break;
-                }
-            }
+                prepared = std::move(bestFallback);
             if (!prepared)
             {
                 if (!mDecapitationFailure)
@@ -1749,6 +1763,9 @@ namespace MWRender
         {
             mBisectionFailure = 2;
             CreatureDrawableCollector collector(getDismembermentExcludedRoots());
+            collector.includeOriginals(mDecapitation.get());
+            collector.includeOriginals(mBisection.get());
+            collector.includeOriginals(mLimbSevering.get());
             collector.collect(mObjectRoot.get());
 
             std::vector<DecapitationGeometry::Snapshot> snapshots;
@@ -2021,6 +2038,9 @@ namespace MWRender
         {
             mLimbSeveringFailure = 2;
             CreatureDrawableCollector collector(getDismembermentExcludedRoots());
+            collector.includeOriginals(mDecapitation.get());
+            collector.includeOriginals(mBisection.get());
+            collector.includeOriginals(mLimbSevering.get());
             collector.collect(mObjectRoot.get());
 
             std::vector<DecapitationGeometry::Snapshot> snapshots;

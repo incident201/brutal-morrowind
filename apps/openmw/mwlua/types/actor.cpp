@@ -685,6 +685,8 @@ namespace MWLua
                 const auto reload = [world](const MWWorld::Ptr& ptr) {
                     if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(ptr)))
                         animation->reloadBrutalAnimations();
+                    else if (auto* creature = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
+                        creature->refreshCreatureBloodDecals();
                 };
                 if (!MWMechanics::brutalDualWield())
                 {
@@ -704,7 +706,9 @@ namespace MWLua
                 {
                     std::vector<MWWorld::Ptr> actors;
                     mechanics->getActorsInRange(player.getRefData().getPosition().asVec3(), 1e7f, actors);
-                    for (const auto& ptr : actors) if (ptr != player && ptr.getClass().isNpc()) reload(ptr);
+                    for (const auto& ptr : actors)
+                        if (ptr != player && (ptr.getClass().isNpc() || oldBlood != g.mNpcBloodDecals))
+                            reload(ptr);
                 }
             }, "SetBrutalOption");
         };
@@ -1860,7 +1864,7 @@ namespace MWLua
                             stats.mBrutalKillFromGroundFinisher = prevGround;
                         }
                     } killGuard{ stats, stats.mBrutalKillFromPowered, stats.mBrutalKillFromGroundFinisher };
-                    stats.mBrutalKillFromPowered = powered;
+                    stats.mBrutalKillFromPowered = powered || brutalSuperKick;
                     stats.mBrutalKillFromGroundFinisher = groundFinisher;
                     {
                         struct PendingKillGuard

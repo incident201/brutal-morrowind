@@ -72,15 +72,21 @@ namespace MWRender
                     // background. Derive smooth luminance alpha so pure-black corners stay fully
                     // transparent without dimming the additive incandescent core.
                     osg::ref_ptr<osg::Image> alphaImage = new osg::Image(*loadedImage, osg::CopyOp::DEEP_COPY_ALL);
-                    const int s = alphaImage->s();
-                    const int t = alphaImage->t();
-                    for (int y = 0; y < t; ++y)
-                        for (int x = 0; x < s; ++x)
-                        {
-                            unsigned char* px = alphaImage->data(x, y);
-                            const unsigned int peak = std::max({ px[0], px[1], px[2] });
-                            px[3] = static_cast<unsigned char>(std::min(255u, peak * 4u));
-                        }
+                    for (unsigned level = 0; level < alphaImage->getNumMipmapLevels(); ++level)
+                    {
+                        const int width = std::max(1, alphaImage->s() >> level);
+                        const int height = std::max(1, alphaImage->t() >> level);
+                        auto* data = alphaImage->getMipmapData(level);
+                        const auto rowBytes = osg::Image::computeRowWidthInBytes(width, GL_RGBA,
+                            GL_UNSIGNED_BYTE, alphaImage->getPacking());
+                        for (int y = 0; y < height; ++y)
+                            for (int x = 0; x < width; ++x)
+                            {
+                                unsigned char* px = data + y * rowBytes + x * 4;
+                                const unsigned int peak = std::max({ px[0], px[1], px[2] });
+                                px[3] = static_cast<unsigned char>(std::min(255u, peak * 4u));
+                            }
+                    }
                     loadedImage = std::move(alphaImage);
                 }
                 osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(loadedImage);

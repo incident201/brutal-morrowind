@@ -113,6 +113,7 @@ namespace MWRender
 
         bool isVanityOrPreviewModeEnabled() const { return mMode == Mode::Vanity || mMode == Mode::Preview; }
         Mode getMode() const { return mPlayerDeathView ? Mode::FirstPerson : mMode; }
+        bool getFirstPersonPreference() const { return mFirstPersonView; }
         std::optional<Mode> getQueuedMode() const { return mQueuedMode; }
         void setMode(Mode mode, bool force = true);
 
@@ -169,6 +170,8 @@ namespace MWRender
             osg::Quat orientationInHead;
             osg::Quat orientation;
             osg::Vec3d eyeInHead;
+            bool headAnchored = false;
+            double initialDroop = 0.;
             float pitchDrop = 0.f;
             float elapsed = 0.f;
             bool death = true;
@@ -181,6 +184,7 @@ namespace MWRender
             std::string recoveryStandUpGroup;
         };
         std::optional<PlayerDeathView> mPlayerDeathView;
+        bool mPlayerHeadViewPaused = false;
 
         float mCameraDistance, mPreferredCameraDistance;
 

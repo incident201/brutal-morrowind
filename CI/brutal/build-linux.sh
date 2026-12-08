@@ -15,7 +15,7 @@ mkdir -p "$WORK" "$OUT"
 
 # Importer runtime: standalone CPython with numpy and Pillow.
 PYTHON_RUNTIME="${BRUTAL_PYTHON_RUNTIME:-$WORK/python-runtime}"
-if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" || ! -x "$PYTHON_RUNTIME/bin/python3" ]]; then
+if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" ]] || ! "$PYTHON_RUNTIME/bin/python3" -c 'import numpy, PIL' >/dev/null 2>&1; then
     python3 "$SRC/tools/dm-import/package_python.py" "$PYTHON_RUNTIME" --cache "$WORK/cache"
 fi
 

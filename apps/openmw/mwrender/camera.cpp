@@ -192,7 +192,7 @@ namespace MWRender
 
     void Camera::updateCamera(osg::Camera* cam)
     {
-        if (mPlayerDeathView)
+        if (mPlayerDeathView && !mPlayerHeadViewPaused)
             updatePlayerDeathView();
         osg::Quat orient = getOrient();
         osg::Vec3d forward = orient * osg::Vec3d(0, 1, 0);
@@ -217,6 +217,7 @@ namespace MWRender
 
     void Camera::update(float duration, bool paused)
     {
+        mPlayerHeadViewPaused = paused;
         mLockPitch = mLockYaw = false;
         MWBase::WindowManager* wm = MWBase::Environment::get().getWindowManager();
         if (mPlayerDeathView)
@@ -231,7 +232,6 @@ namespace MWRender
                     else
                         mPlayerDeathView->elapsed += duration;
                 }
-                updatePlayerDeathView();
             }
             return;
         }
@@ -252,7 +252,8 @@ namespace MWRender
     void Camera::initPlayerHeadView(bool death)
     {
         const osg::Quat orientation = getOrient();
-        osg::Vec3d eyeInHead;
+        osg::Vec3d eyeInHead = mPosition;
+        bool headAnchored = false;
         osg::Quat orientationInHead = orientation;
         if (const auto head = mAnimation ? mAnimation->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
         {
@@ -269,6 +270,7 @@ namespace MWRender
             // full-body rig before Bullet advances it. The anchor moves with the head.
             eyeInHead = eye * osg::Matrixd::inverse(*head);
             orientationInHead = orientation * boneRotation(*head).inverse();
+            headAnchored = true;
         }
         const float entryPitch = mPlayerDeathView ? 0.f : (mPitch + mExtraPitch);
         const float pitchDrop = std::clamp(entryPitch + osg::DegreesToRadians(83.f),
@@ -277,6 +279,7 @@ namespace MWRender
         view.orientationInHead = orientationInHead;
         view.orientation = orientation;
         view.eyeInHead = eyeInHead;
+        view.headAnchored = headAnchored;
         view.pitchDrop = pitchDrop;
         view.death = death;
         mPlayerDeathView.emplace(std::move(view));
@@ -297,6 +300,7 @@ namespace MWRender
         else if (!mPlayerDeathView->death)
         {
             // Seamlessly promote an active living knockdown/stand-up view into death.
+            mPlayerDeathView->initialDroop = mPlayerDeathView->lastDroop;
             mPlayerDeathView->death = true;
             mPlayerDeathView->recovering = false;
             mPlayerDeathView->recoveryStandUpGroup.clear();
@@ -367,11 +371,22 @@ namespace MWRender
         else
         {
             const float t = std::clamp(death.elapsed / .72f, 0.f, 1.f);
-            droop = death.pitchDrop * t * t * (3.f - 2.f * t);
+            droop = death.initialDroop + (death.pitchDrop - death.initialDroop) * t * t * (3.f - 2.f * t);
         }
 
         if (const auto head = mAnimation->getBoneWorldMatrix("Bip01 Head"))
         {
+            if (!death.headAnchored)
+            {
+                // The rig can arrive after view initialization. Convert once when
+                // a head transform is available; never compose world orientation twice.
+                osg::Vec3d offset = death.eyeInHead - osg::Vec3d(head->getTrans());
+                if (offset.normalize() > 24.)
+                    death.eyeInHead = osg::Vec3d(head->getTrans()) + offset * 24.;
+                death.eyeInHead = death.eyeInHead * osg::Matrixd::inverse(*head);
+                death.orientationInHead = death.orientation * boneRotation(*head).inverse();
+                death.headAnchored = true;
+            }
             mTrackedPosition = head->getTrans();
             const osg::Vec3d eye = death.eyeInHead * osg::Matrixd(*head);
             const osg::Vec3d up(0., 0., 1.);

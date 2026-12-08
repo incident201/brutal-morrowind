@@ -194,6 +194,9 @@ namespace MWRender
             }
             void apply(osg::Drawable& drawable) override
             {
+                if ((hiddenMask && drawable.getNodeMask() == hiddenMask)
+                    || std::find(excluded.begin(), excluded.end(), &drawable) != excluded.end())
+                    return;
                 Surface s;
                 s.part = part;
                 s.model = model;
@@ -252,12 +255,12 @@ namespace MWRender
                 const auto& targets = morph->getMorphTargetList();
                 if (!targets.empty())
                 {
-                    if (targets[0].getOffsets()->size() != vertices->size())
+                    if (!targets[0].getOffsets() || targets[0].getOffsets()->size() != vertices->size())
                         return {};
                     *vertices = *targets[0].getOffsets();
                     for (std::size_t i = 1; i < targets.size(); ++i)
                     {
-                        if (targets[i].getOffsets()->size() != vertices->size())
+                        if (!targets[i].getOffsets() || targets[i].getOffsets()->size() != vertices->size())
                             return {};
                         for (std::size_t j = 0; j < vertices->size(); ++j)
                             (*vertices)[j] += (*targets[i].getOffsets())[j] * targets[i].getWeight();
@@ -376,7 +379,7 @@ namespace MWRender
                     record.fingerprint = in.u32();
                     record.fingerprint |= std::uint64_t(in.u32()) << 32;
                     const auto size = in.u32();
-                    if (record.part < 0 || record.part >= ESM::PRT_Count || record.ordinal > 4096 || record.style >= 4
+                    if (record.part < -1 || record.part >= ESM::PRT_Count || record.ordinal > 4096 || record.style >= 4
                         || !size || size % 3 || size > 3072 || (total += size) > MaxActorVertices)
                         return std::nullopt;
                     record.anchors.reserve(size);
@@ -805,6 +808,27 @@ namespace MWRender
         }
     }
 
+    void ActorAnimation::refreshCreatureBloodDecals()
+    {
+        prewarmCreatureBloodDecals();
+        rebuildCreatureBloodDecals();
+        if (mDecapitation)
+        {
+            transferCreatureBloodDecalsToHead(*mDecapitation);
+            mDecapitation->prepareDrawBuffers();
+        }
+        if (mBisection)
+        {
+            transferCreatureBloodDecalsToTorso(*mBisection);
+            mBisection->prepareDrawBuffers();
+        }
+        if (mLimbSevering)
+        {
+            transferCreatureBloodDecalsToLimbs(*mLimbSevering);
+            mLimbSevering->prepareDrawBuffers();
+        }
+    }
+
     void ActorAnimation::rebuildCreatureBloodDecals()
     {
         if (!mCreatureBloodDecals || mCreatureBloodDecals->records.empty())
@@ -946,22 +970,7 @@ namespace MWRender
             for (auto& record : mCreatureBloodDecals->records)
                 record.patch.remove();
             mCreatureBloodDecals->records = std::move(*records);
-            rebuildCreatureBloodDecals();
-            if (mDecapitation)
-            {
-                transferCreatureBloodDecalsToHead(*mDecapitation);
-                mDecapitation->prepareDrawBuffers();
-            }
-            if (mBisection)
-            {
-                transferCreatureBloodDecalsToTorso(*mBisection);
-                mBisection->prepareDrawBuffers();
-            }
-            if (mLimbSevering)
-            {
-                transferCreatureBloodDecalsToLimbs(*mLimbSevering);
-                mLimbSevering->prepareDrawBuffers();
-            }
+            refreshCreatureBloodDecals();
             return true;
         }
         catch (const std::exception&)

@@ -380,6 +380,16 @@ namespace MWWorld
 
     void World::clear()
     {
+        // End the old player's transient view while its dynamic NPC record still
+        // exists. Loading replaces that record before renderPlayer creates the new rig.
+        if (mPlayer)
+        {
+            const auto player = getPlayerPtr();
+            mPhysics->stopNpcRagdoll(player);
+            if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player));
+                animation && animation->hasPlayerDeathView())
+                animation->restorePlayerDeathView();
+        }
         clearHeldVisual();
         mHeldThrow.reset();
         mRagdollDroppedItems.clear();
@@ -453,7 +463,7 @@ namespace MWWorld
         writer.endRecord(ESM::REC_ENAB);
 
         writer.startRecord(ESM::REC_CAM_);
-        writer.writeHNT("FIRS", isFirstPerson());
+        writer.writeHNT("FIRS", mRendering->getCamera()->getFirstPersonPreference());
         writer.endRecord(ESM::REC_CAM_);
     }
 
@@ -1694,8 +1704,9 @@ namespace MWWorld
         if (!caps.allowed || ((mask & 3u) && !caps.canSeverLegs) || ((mask & 12u) && !caps.canSeverArms))
             return false;
         const unsigned physicalMask = mPhysics->getNpcSeveredLimbsMask(ptr);
+        mask |= physicalMask;
         if (physicalMask == mask) return animation->setLimbsSevered(mask);
-        if (physicalMask != 0) return false;
+        const unsigned newMask = mask & ~physicalMask;
         const unsigned previousMask = animation->getSeveredLimbsMask();
         const bool fresh = savedPose.empty() && cutDirection.length2() > 1e-6f;
         const osg::Vec3f initialKick = savedPose.empty() ? kick : osg::Vec3f();
@@ -1736,7 +1747,7 @@ namespace MWWorld
                 for (const auto& [bit, prefix] : std::array<std::pair<unsigned, std::string>, 4>{{
                     {1u,"leftLeg"}, {2u,"rightLeg"}, {4u,"leftArm"}, {8u,"rightArm"}}})
                 {
-                    if (!(mask & bit)) continue;
+                    if (!(newMask & bit)) continue;
                     if (surfaces.count(prefix+"StumpCenter") && surfaces.count(prefix+"StumpNormal")
                         && surfaces.count(prefix+"FragmentCenter") && surfaces.count(prefix+"FragmentNormal"))
                         mRendering->spawnBrutalDecapitation(surfaces.at(prefix+"StumpCenter"),

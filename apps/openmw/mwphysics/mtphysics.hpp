@@ -179,7 +179,7 @@ namespace MWPhysics
             btActionInterface* oldAction, btActionInterface* newAction,
             const std::vector<btRigidBody*>& bodies, const std::vector<unsigned>& partFragments,
             const btVector3& cutVelocity,
-            const std::optional<std::vector<btTransform>>& desiredPose = {});
+            const std::optional<std::vector<btTransform>>& desiredPose, unsigned newMask);
         std::vector<btTransform> readRigidBodyTransforms(const std::vector<btRigidBody*>& bodies,
             std::vector<btVector3>* linear = nullptr, std::vector<btVector3>* angular = nullptr,
             std::vector<btTransform>* rendered = nullptr, std::optional<float> interpolation = std::nullopt) const;
@@ -199,7 +199,8 @@ namespace MWPhysics
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveDynamicPropBoxes(float dt) const;
         void holdObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices,
             float mass, const btCollisionObject* owner);
-        float holdDetachedFragment(const std::vector<btRigidBody*>& bodies, btTypedConstraint* joint,
+        float holdDetachedFragment(const std::vector<btRigidBody*>& bodies,
+            const std::vector<btTypedConstraint*>& joints,
             const btCollisionObject* owner, osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform);
         void setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object);
         float sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
@@ -348,7 +349,7 @@ namespace MWPhysics
                 float mass;
             };
             std::vector<Part> fragment;
-            btTypedConstraint* joint = nullptr;
+            std::vector<btTypedConstraint*> joints;
         };
         void makeKinematicUnsafe(btRigidBody* body);
         void beginHoldUnsafe(btRigidBody* body, const btCollisionObject* owner);

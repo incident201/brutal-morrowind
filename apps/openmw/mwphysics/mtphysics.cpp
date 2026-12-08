@@ -1387,6 +1387,10 @@ namespace MWPhysics
     {
         if (mDynamicTransforms.empty() || dt <= btScalar(0))
             return;
+        if (mPropSettle.empty() && std::none_of(mDynamicTransforms.begin(), mDynamicTransforms.end(),
+                [](const auto& entry) { return entry.first && entry.first->isActive()
+                    && !entry.first->isStaticOrKinematicObject(); }))
+            return;
         auto* dispatcher = mCollisionWorld ? mCollisionWorld->getDispatcher() : nullptr;
         if (!dispatcher)
             return;
@@ -1646,7 +1650,6 @@ namespace MWPhysics
         // penetrating the floor while their bone centers sit above it. Without split impulse,
         // even a few units of initial floor penetration converts into a violent ERP rebound.
         btScalar floorPenetration = 0;
-        btVector3 bestFloorPoint(0, 0, 0);
         btVector3 bestFloorNormal(0, 0, 1);
         for (const auto* body : bodies)
         {
@@ -1688,12 +1691,31 @@ namespace MWPhysics
             if (minProj < btScalar(-0.5) && -minProj > floorPenetration)
             {
                 floorPenetration = -minProj;
-                bestFloorPoint = downRay.m_hitPointWorld;
                 bestFloorNormal = n;
             }
         }
         if (floorPenetration > btScalar(0.5))
-            clearPlane(bestFloorPoint, bestFloorNormal, btScalar(0.5));
+        {
+            // Correct only the measured local penetration. A foot on a lower
+            // stair must not be lifted to another limb's infinite floor plane.
+            btScalar lift = std::min(floorPenetration + btScalar(.5), btScalar(12));
+            for (const auto* body : bodies)
+            {
+                const auto from = body->getWorldTransform().getOrigin();
+                StaticWorldRay ceiling(from, from + bestFloorNormal * (lift + btScalar(2)));
+                mCollisionWorld->rayTest(ceiling.m_rayFromWorld, ceiling.m_rayToWorld, ceiling);
+                if (ceiling.hasHit())
+                    lift = std::min(lift, std::max(btScalar(0),
+                        (ceiling.m_hitPointWorld - from).dot(bestFloorNormal) - btScalar(2)));
+            }
+            for (auto* body : bodies)
+            {
+                auto transform = body->getWorldTransform();
+                transform.getOrigin() += bestFloorNormal * lift;
+                body->setWorldTransform(transform);
+                body->setInterpolationWorldTransform(transform);
+            }
+        }
     }
 
     void PhysicsTaskScheduler::keepRagdollsOutOfStaticWorldUnsafe(
@@ -2255,7 +2277,8 @@ namespace MWPhysics
         resetDynamicObjectHistory(*object);
     }
 
-    float PhysicsTaskScheduler::holdDetachedFragment(const std::vector<btRigidBody*>& bodies, btTypedConstraint* joint,
+    float PhysicsTaskScheduler::holdDetachedFragment(const std::vector<btRigidBody*>& bodies,
+        const std::vector<btTypedConstraint*>& joints,
         const btCollisionObject* owner, osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
@@ -2287,12 +2310,12 @@ namespace MWPhysics
         maximum = Misc::Convert::toOsg(upper);
 
         // The elbow's current bend is kept as part of the grip until release.
-        if (joint)
+        for (auto* joint : joints)
             static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->removeConstraint(joint);
         for (auto* body : bodies)
             makeKinematicUnsafe(body);
         std::lock_guard holdLock(mHoldStateMutex);
-        mHeldState = { bodies.front(), owner, std::move(fragment), joint };
+        mHeldState = { bodies.front(), owner, std::move(fragment), joints };
         return mass;
     }
 
@@ -2327,7 +2350,7 @@ namespace MWPhysics
         if (owner)
             body->setIgnoreCollisionCheck(owner, true);
         std::lock_guard holdLock(mHoldStateMutex);
-        mHeldState = { body, owner, {}, nullptr };
+        mHeldState = { body, owner, {}, {} };
     }
 
     void PhysicsTaskScheduler::setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object)
@@ -2484,8 +2507,8 @@ namespace MWPhysics
             launch(body, mass, false);
         for (const auto& part : held.fragment)
             launch(part.body, part.mass, true);
-        if (held.joint)
-            world->addConstraint(held.joint, false);
+        for (auto* joint : held.joints)
+            world->addConstraint(joint, false);
 
         if (thrown)
         {
@@ -3304,7 +3327,7 @@ namespace MWPhysics
                 mRagdollConstraints.erase(
                     std::remove(mRagdollConstraints.begin(), mRagdollConstraints.end(), constraint),
                     mRagdollConstraints.end());
-                if (constraint != mHeldState.joint)
+                if (std::find(mHeldState.joints.begin(), mHeldState.joints.end(), constraint) == mHeldState.joints.end())
                     world->removeConstraint(constraint);
             }
         }
@@ -3747,13 +3770,15 @@ namespace MWPhysics
         const std::vector<btTypedConstraint*>& constraints, btActionInterface* oldAction,
         btActionInterface* newAction, const std::vector<btRigidBody*>& bodies,
         const std::vector<unsigned>& partFragments,
-        const btVector3& cutVelocity, const std::optional<std::vector<btTransform>>& desiredPose)
+        const btVector3& cutVelocity, const std::optional<std::vector<btTransform>>& desiredPose,
+        unsigned newMask)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
         RagdollLimbDetachSnapshot result;
         const auto isDetachedLimb = [&](std::size_t i) {
-            return i < partFragments.size() && partFragments[i] != 0;
+            const auto fragment = i < partFragments.size() ? partFragments[i] : 0u;
+            return fragment >= 1 && fragment <= 4 && (newMask & (1u << (fragment - 1)));
         };
         result.poseRestored = desiredPose.has_value() && !bodies.empty() && desiredPose->size() == bodies.size();
         if (result.poseRestored)
@@ -3779,7 +3804,10 @@ namespace MWPhysics
             : LimbSevering::separationVelocity(cutVelocity);
         const bool isCreature = static_cast<const RagdollStepAction*>(newAction)->isCreature();
         const bool freshLimbCut = isCreature && !result.poseRestored && cutVelocity.length2() > 0;
-        std::array<btVector3, 5> fragCom{};
+        // Bullet's default btVector3 constructor leaves its scalars uninitialized.
+        std::array<btVector3, 5> fragCom;
+        for (auto& center : fragCom)
+            center.setZero();
         std::array<btScalar, 5> fragMass{};
         btVector3 bodySpin(0, 0, 0), limbSpin(0, 0, 0);
         if (freshLimbCut)
@@ -3820,6 +3848,11 @@ namespace MWPhysics
         {
             auto* body = bodies[i];
             const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
+            // A later cut cannot kick, wake or move an already detached fragment.
+            if (!result.poseRestored && frag != 0 && !isDetachedLimb(i))
+                continue;
+            if (body->isStaticOrKinematicObject())
+                continue;
             const btVector3 spin = !freshLimbCut ? btVector3(0, 0, 0)
                 : isDetachedLimb(i) ? limbSpin : bodySpin;
             const btVector3 lever = (freshLimbCut && frag < fragCom.size())

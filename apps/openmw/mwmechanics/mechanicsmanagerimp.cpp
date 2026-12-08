@@ -879,6 +879,14 @@ namespace MWMechanics
 
     void MechanicsManager::playerLoaded()
     {
+        // A living physical knockdown is transient: its Bullet bodies and camera
+        // recovery are not serialized. Do not restart one from a saved stance.
+        auto& stats = getPlayer().getClass().getCreatureStats(getPlayer());
+        if (!stats.isDead() && stats.getFatigue().getCurrent() >= 0.f && stats.getFatigue().getBase() > 0.f)
+        {
+            stats.setKnockedDown(false);
+            stats.setHitRecovery(false);
+        }
         mUpdatePlayer = true;
         mClassSelected = true;
         mRaceSelected = true;

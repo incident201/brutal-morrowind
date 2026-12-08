@@ -93,7 +93,7 @@ namespace MWPhysics
         static constexpr unsigned HeadFragment = 16;
         unsigned detachedFragment(const btCollisionObject* body) const;
         std::vector<btRigidBody*> detachedBodies(unsigned fragment) const;
-        btTypedConstraint* detachedJoint(unsigned fragment) const;
+        std::vector<btTypedConstraint*> detachedJoints(unsigned fragment) const;
         std::vector<std::pair<std::string, osg::Matrixf>> detachedBonePoses(unsigned fragment) const;
         const osg::Matrixf& getHeadBoneFromBody() const;
         bool isCreature() const { return mCreature; }
@@ -122,7 +122,7 @@ namespace MWPhysics
         struct Part;
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
         bool isDescendantOf(std::size_t part, std::size_t root) const;
-        static void makeBody(Part& part, const btTransform& bodyWorld, float mass, float thickness);
+        void makeBody(Part& part, const btTransform& bodyWorld, float mass, float thickness);
         void addToWorld(bool skipSanitize = false);
         void addJointFriction();
         void recordInitialPose(const BoneMatrices& bones);
@@ -171,6 +171,7 @@ namespace MWPhysics
         UnsupportedExtremityBones mUnsupportedExtremityBones;
         bool mRegistered = false;
         bool mCreature = false;
+        float mTotalMass = 0.f; // Immutable dynamic mass; held fragments temporarily have zero inverse mass.
         bool mHumanoidEnhancement = false;
         float mKickScale = 1.f;
         bool mWaterEnabled = false;

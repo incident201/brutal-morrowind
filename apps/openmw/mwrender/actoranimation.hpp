@@ -82,6 +82,7 @@ namespace MWRender
         virtual bool addBloodDecal(const osg::Vec3f& position, const osg::Vec3f& outward,
             std::string_view kind, bool power, int hitPart = -1);
         virtual std::string getBloodDecalData() const;
+        void refreshCreatureBloodDecals();
         virtual bool restoreBloodDecals(std::string_view data, bool merge = false);
         virtual std::map<std::string, double> getBloodDecalStats() const;
         virtual std::shared_ptr<const ESM::ReleasedEquipmentState> captureReleasedEquipment(

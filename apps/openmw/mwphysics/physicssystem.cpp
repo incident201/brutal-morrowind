@@ -1173,21 +1173,20 @@ namespace MWPhysics
             actor->setRagdoll(false);
             actor->updatePosition();
         }
-        if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
-        {
+        const auto world = MWBase::Environment::get().getWorld();
+        auto* animation = world->getAnimation(ptr);
+        if (animation)
             animation->endRagdollPose();
-            if (ptr == MWMechanics::getPlayer() && ptr.getClass().isActor()
-                && !ptr.getClass().getCreatureStats(ptr).isDead())
-            {
-                ptr.getClass().getCreatureStats(ptr).setKnockedDown(false);
-                const auto world = MWBase::Environment::get().getWorld();
-                if (auto* camera = world->getCamera())
-                    camera->endPlayerKnockdownView();
-                if (auto* playerAnim = dynamic_cast<MWRender::NpcAnimation*>(animation))
-                    playerAnim->restorePlayerDeathView();
-                if (auto* camera = world->getCamera())
-                    camera->processViewChange();
-            }
+        if (ptr == MWMechanics::getPlayer() && ptr.getClass().isActor()
+            && !ptr.getClass().getCreatureStats(ptr).isDead())
+        {
+            ptr.getClass().getCreatureStats(ptr).setKnockedDown(false);
+            if (auto* camera = world->getCamera())
+                camera->endPlayerKnockdownView();
+            if (auto* playerAnim = dynamic_cast<MWRender::NpcAnimation*>(animation))
+                playerAnim->restorePlayerDeathView();
+            if (auto* camera = world->getCamera(); camera && animation)
+                camera->processViewChange();
         }
     }
 
@@ -1272,7 +1271,12 @@ namespace MWPhysics
             if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
                 || ptr.getClass().getNpcStats(ptr).isWerewolf()
                 || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+            {
+                if (!continuing && !superKick && !ledgeOnly && !stats.mBrutalClinchActive
+                    && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+                    actor->addExternalVelocity(osg::Vec3f(kick.x(), kick.y(), 0.f));
                 return false;
+            }
         }
         const auto* rig = findCreatureRig(ptr);
         // A heavy creature answers more slowly; one with no legs, wings or fins cannot be moved at all.
@@ -2070,6 +2074,7 @@ namespace MWPhysics
         if (!std::isfinite(duration) || duration <= 0.f)
         { mRagdollAnimation.clear(); return; }
         auto world = MWBase::Environment::get().getWorld();
+        bool rigBuildBudget = true; // Spread first-encounter rig work across sampling frames.
         for (const auto& [ref, actor] : mActors)
         {
             const auto ptr = actor->getPtr();
@@ -2092,7 +2097,7 @@ namespace MWPhysics
             }
             auto* animation = world->getAnimation(ptr);
             if (!animation) { mRagdollAnimation.erase(ref); continue; }
-            const CreatureRig* rig = isCreature ? findCreatureRig(ptr) : nullptr;
+            const CreatureRig* rig = isCreature ? findCreatureRig(ptr, &rigBuildBudget) : nullptr;
             if (isCreature && !rig) { mRagdollAnimation.erase(ref); continue; }
             auto& sample = mRagdollAnimation[ref];
             auto& bones = sample.scratchBones;
@@ -2276,7 +2281,11 @@ namespace MWPhysics
                 const bool creatureSettled = ragdoll->isCreature()
                     && supported && dynamics[1].length() < 30.f
                     && (ragdoll->angularSpeed() < 3.0f || push.age >= 3.0f);
-                if (creatureSettled
+                // A sleeping body can bridge railings or rest on a steep slope
+                // without support beneath its pelvis. Safe recovery searches for a floor.
+                const bool restingWithoutSupport = push.age >= 4.f && ragdoll->speed() < 15.f
+                    && ragdoll->angularSpeed() < .8f;
+                if (creatureSettled || restingWithoutSupport
                     || (!ragdoll->isCreature() && supported && ragdoll->speed() < 35.f
                         && (ragdoll->angularSpeed() < 1.5f || push.age >= 4.0f)))
                     push.settled += duration;
@@ -2320,7 +2329,10 @@ namespace MWPhysics
         }
         for (const auto& recoverPtr : recover)
         {
-            MWWorld::Ptr ptr = recoverPtr;
+            const auto found = mRagdolls.find(recoverPtr.mRef);
+            if (found == mRagdolls.end())
+                continue;
+            MWWorld::Ptr ptr = found->second->getPtr();
             const bool isPlayer = ptr == MWMechanics::getPlayer();
             auto* animation = world->getAnimation(ptr);
             std::vector<std::pair<std::string, osg::Matrixf>> poses;
@@ -2328,7 +2340,6 @@ namespace MWPhysics
             bool recoveredOnGround = false;
             std::string_view standUp;
             std::optional<float> standUpYaw;
-            if (const auto found = mRagdolls.find(ptr.mRef); found != mRagdolls.end())
             {
                 // Copy poses before relocating/rotating the actor, which can resample the ragdoll's pose list.
                 poses = found->second->getLastBonePoses();
@@ -3331,7 +3342,7 @@ namespace MWPhysics
                 std::swap(bodies[0], bodies[1]);
             osg::Vec3f lo, hi;
             const float mass = mTaskScheduler->holdDetachedFragment(
-                bodies, ragdoll.detachedJoint(fragment), owner, lo, hi, mHeldPickupTransform);
+                bodies, ragdoll.detachedJoints(fragment), owner, lo, hi, mHeldPickupTransform);
             if (mass <= 0.f)
                 return false;
             mHeldObject = ptr;
@@ -3873,6 +3884,13 @@ namespace MWPhysics
             const osg::Vec3f push = horiz * pushSpeed + osg::Vec3f(0, 0, pushSpeed * .24f);
             result.knockedDown = applyNpcKickImpl(
                 hit.victim, push, hit.attacker, false, true, false, false, {}, &hit.hitPos);
+            const bool previousPowered = std::exchange(stats.mBrutalKillFromPowered, true);
+            struct RestorePowered
+            {
+                bool& value;
+                bool previous;
+                ~RestorePowered() { value = previous; }
+            } restore{ stats.mBrutalKillFromPowered, previousPowered };
             hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
                 objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
         }
