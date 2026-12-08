@@ -168,11 +168,13 @@ jobs:
         ccache -M $env:CCACHE_MAXSIZE -c
         ccache -s
         $match = ccache --print-stats | Select-String -Pattern '^cache_miss\s+(\d+)$'
-        $misses = if ($match) { $match.Matches[0].Groups[1].Value } else { "1" }
+        $misses = if ($match) { [int]$match.Matches[0].Groups[1].Value } else { 2 }
+        $save = if ($misses -gt 1) { "true" } else { "false" }
         echo "misses=$misses" >> $env:GITHUB_OUTPUT
+        echo "save=$save" >> $env:GITHUB_OUTPUT
 
     - name: Save the compiler cache
-      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.ccache-stats.outputs.misses != '0')
+      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.ccache-stats.outputs.save == 'true')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

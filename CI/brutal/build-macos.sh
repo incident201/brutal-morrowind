@@ -15,15 +15,17 @@ JOBS="${JOBS:-$(sysctl -n hw.logicalcpu)}"
 DEPS=/tmp/openmw-deps
 TRIPLET=arm64-osx-dynamic
 QT_PREFIXES=()
+if command -v qmake >/dev/null 2>&1; then
+    QT_PATH="$(qmake -v | sed -En -e 's/Using Qt version [.0-9]+ in //p')"
+    [[ -n "$QT_PATH" ]] && QT_PREFIXES+=("$QT_PATH")
+fi
 if command -v brew >/dev/null 2>&1; then
+    BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
+    [[ -n "$BREW_PREFIX" && -d "$BREW_PREFIX" ]] && QT_PREFIXES+=("$BREW_PREFIX")
     for pkg in qtbase qtsvg qttools qt; do
         prefix="$(brew --prefix "$pkg" 2>/dev/null || true)"
         [[ -n "$prefix" && -d "$prefix" ]] && QT_PREFIXES+=("$prefix")
     done
-fi
-if command -v qmake >/dev/null 2>&1; then
-    QT_PATH="$(qmake -v | sed -En -e 's/Using Qt version [.0-9]+ in //p')"
-    [[ -n "$QT_PATH" ]] && QT_PREFIXES+=("$QT_PATH")
 fi
 QT_PREFIX_PATH="$(IFS=';'; echo "${QT_PREFIXES[*]}")"
 
@@ -44,6 +46,8 @@ cmake -S "$SRC" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${launcher[
     -DCMAKE_TOOLCHAIN_FILE="$DEPS/scripts/buildsystems/vcpkg.cmake" \
     -DVCPKG_HOST_TRIPLET="$TRIPLET" -DVCPKG_TARGET_TRIPLET="$TRIPLET" \
     -DCMAKE_PREFIX_PATH="$DEPS/installed/$TRIPLET;$QT_PREFIX_PATH" \
+    -DQT_ADDITIONAL_PACKAGES_PREFIX_PATH="$QT_PREFIX_PATH" \
+    -DQT_ADDITIONAL_HOST_PACKAGES_PREFIX_PATH="$QT_PREFIX_PATH" \
     -Dcollada_dom_DIR="$DEPS/installed/$TRIPLET/share/collada-dom" \
     -DOPENMW_OSX_DEPLOYMENT=ON -DOPENMW_USE_SYSTEM_YAML_CPP=OFF \
     -DBUILD_OPENMW=ON -DBUILD_LAUNCHER=ON -DBUILD_WIZARD=ON -DBUILD_MWINIIMPORTER=ON -DBUILD_NAVMESHTOOL=ON \

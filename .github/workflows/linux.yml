@@ -66,11 +66,15 @@ jobs:
         set -e
         misses="$(cat .ccache-misses 2>/dev/null || true)"
         rm -f .ccache-misses
-        echo "misses=${misses:-1}" >> "$GITHUB_OUTPUT"
+        misses="${misses:-0}"
+        save=false
+        if [[ "$misses" -gt 1 ]]; then save=true; fi
+        echo "misses=$misses" >> "$GITHUB_OUTPUT"
+        echo "save=$save" >> "$GITHUB_OUTPUT"
         exit "$rc"
 
     - name: Save the compiler cache
-      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.build-package.outputs.misses != '0')
+      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.build-package.outputs.save == 'true')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}

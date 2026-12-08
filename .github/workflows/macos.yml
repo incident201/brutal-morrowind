@@ -76,10 +76,14 @@ jobs:
         ccache -M "$CCACHE_MAXSIZE" -c
         ccache -s
         misses="$(ccache --print-stats | sed -n 's/^cache_miss[[:space:]]*//p')"
-        echo "misses=${misses:-1}" >> "$GITHUB_OUTPUT"
+        misses="${misses:-0}"
+        save=false
+        if [[ "$misses" -gt 1 ]]; then save=true; fi
+        echo "misses=$misses" >> "$GITHUB_OUTPUT"
+        echo "save=$save" >> "$GITHUB_OUTPUT"
 
     - name: Save the compiler cache
-      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-restore.outputs.cache-matched-key == '' || steps.ccache-stats.outputs.misses != '0')
+      if: always() && steps.ccache-restore.outcome == 'success' && (steps.ccache-stats.outputs.save == 'true')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}
