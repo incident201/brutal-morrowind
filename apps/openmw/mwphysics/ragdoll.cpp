@@ -955,7 +955,7 @@ namespace MWPhysics
             depth.push_back(def.mParent < 0 ? 0 : depth[def.mParent] + 1);
             mParts.push_back(std::move(part));
         }
-        mKickScale = std::clamp(std::sqrt(64.f / std::max(totalMass, 1.f)), .25f, 1.f);
+        mKickScale = std::clamp(std::pow(64.f / std::max(totalMass, 1.f), 0.85f), .16f, 1.f);
         const auto kickShare = [&](std::size_t i) {
             if (kickProfile == KickProfile::LowTrip) return 1.f;
             return depth[i] <= 1 ? 1.f : depth[i] == 2 ? .75f : .55f;

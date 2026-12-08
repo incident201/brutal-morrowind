@@ -2012,7 +2012,7 @@ namespace MWPhysics
     float CreatureRig::kickScale(float actorScale) const
     {
         const float mass = mTotalMass * std::pow(std::max(actorScale, .01f), 2.25f);
-        return std::clamp(std::sqrt(sHumanMass / std::max(mass, 1.f)), .25f, 1.f);
+        return std::clamp(std::pow(sHumanMass / std::max(mass, 1.f), 0.85f), .16f, 1.f);
     }
 
     std::vector<std::string> humanoidBoneCandidates(std::string_view canonical)
