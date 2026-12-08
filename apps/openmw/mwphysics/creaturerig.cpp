@@ -632,18 +632,18 @@ namespace MWPhysics
                     maxD = std::max(maxD, d);
                 }
                 std::vector<float> sortedD = dists;
-                std::nth_element(sortedD.begin(), sortedD.begin() + (sortedD.size() * 65) / 100, sortedD.end());
-                const float r65 = std::max(sortedD[(sortedD.size() * 65) / 100], 2.f);
-                if (maxD > 1.80f * r65)
+                std::nth_element(sortedD.begin(), sortedD.begin() + (sortedD.size() * 60) / 100, sortedD.end());
+                const float r60 = std::max(sortedD[(sortedD.size() * 60) / 100], 2.f);
+                if (maxD > 1.48f * r60)
                 {
                     std::vector<osg::Vec3f> corePts, extPts;
                     corePts.reserve(allPts.size());
                     extPts.reserve(allPts.size() / 2);
                     for (std::size_t i = 0; i < allPts.size(); ++i)
                     {
-                        if (dists[i] <= 1.15f * r65)
+                        if (dists[i] <= 1.12f * r60)
                             corePts.push_back(allPts[i]);
-                        if (dists[i] > 1.02f * r65)
+                        if (dists[i] > 1.00f * r60)
                             extPts.push_back(allPts[i]);
                     }
                     if (corePts.size() >= 8 && extPts.size() >= 8)
@@ -655,31 +655,31 @@ namespace MWPhysics
                         {
                             CreatureHull hA = computeConvexHull(lobeA, minThickness);
                             CreatureHull hB = computeConvexHull(lobeB, minThickness);
-                            if (hA.mVolume + hB.mVolume < 0.80f * extHull.mVolume)
+                            if (hA.mVolume + hB.mVolume < 0.85f * extHull.mVolume)
                             {
                                 std::vector<CreatureHull> hulls;
                                 hulls.push_back(coreHull);
                                 hulls.push_back(std::move(hA));
                                 hulls.push_back(std::move(hB));
-                                consider(std::move(hulls), 0.74f);
+                                consider(std::move(hulls), 0.82f);
                             }
                         }
                         std::vector<CreatureHull> twoHulls;
                         twoHulls.push_back(std::move(coreHull));
                         twoHulls.push_back(std::move(extHull));
-                        consider(std::move(twoHulls), 0.74f);
+                        consider(std::move(twoHulls), 0.80f);
                     }
                 }
             }
 
-            // Candidate C: Recursive 2-means spatial bisection (L-shapes, V-shapes, bent wings, spider chairs).
+            // Candidate C: Recursive 2-means spatial bisection (L-shapes, V-shapes, horns, snouts, bent wings).
             {
                 std::vector<osg::Vec3f> aPts, bPts;
                 if (splitTwoMeans(allPts, aPts, bPts))
                 {
                     CreatureHull hA = computeConvexHull(aPts, minThickness);
                     CreatureHull hB = computeConvexHull(bPts, minThickness);
-                    if (hA.mVolume + hB.mVolume < 0.72f * single.mVolume)
+                    if (hA.mVolume + hB.mVolume < 0.80f * single.mVolume)
                     {
                         std::vector<CreatureHull> hulls;
                         std::vector<osg::Vec3f> aa, ab, ba, bb;
@@ -687,7 +687,7 @@ namespace MWPhysics
                         {
                             CreatureHull hAA = computeConvexHull(aa, minThickness);
                             CreatureHull hAB = computeConvexHull(ab, minThickness);
-                            if (hAA.mVolume + hAB.mVolume < 0.72f * hA.mVolume)
+                            if (hAA.mVolume + hAB.mVolume < 0.76f * hA.mVolume)
                             {
                                 hulls.push_back(std::move(hAA));
                                 hulls.push_back(std::move(hAB));
@@ -702,7 +702,7 @@ namespace MWPhysics
                         {
                             CreatureHull hBA = computeConvexHull(ba, minThickness);
                             CreatureHull hBB = computeConvexHull(bb, minThickness);
-                            if (hBA.mVolume + hBB.mVolume < 0.72f * hB.mVolume)
+                            if (hBA.mVolume + hBB.mVolume < 0.76f * hB.mVolume)
                             {
                                 hulls.push_back(std::move(hBA));
                                 hulls.push_back(std::move(hBB));
@@ -713,7 +713,7 @@ namespace MWPhysics
                         else
                             hulls.push_back(std::move(hB));
 
-                        consider(std::move(hulls), 0.72f);
+                        consider(std::move(hulls), 0.78f);
                     }
                 }
             }
@@ -876,6 +876,13 @@ namespace MWPhysics
                     if (!modelPts.empty())
                     {
                         std::string src = drawable.getName().empty() ? mCurBone : Misc::StringUtils::lowerCase(drawable.getName());
+                        // Skip rigid held weapon/club/spear/log props baked into creature hand bones
+                        // (e.g. Cave Troll's flora_bc_log_01 club or giant hammers) so they never turn
+                        // forearms into giant floor-propping boxes.
+                        const bool inHandOrWeapon = containsAny(mCurBone, { "hand", "weapon", "finger", "wrist", "forearm", "shield" });
+                        const bool isWeaponMesh = containsAny(src, { "weapon", "club", "hammer", "spear", "sword", "axe", "mace", "staff", "bow", "shield", "halberd", "dagger", "flora_", "_log_" });
+                        if (inHandOrWeapon && isWeaponMesh)
+                            return;
                         mData.mBones[mCurBone].mModelGroups.push_back({ std::move(src), false, std::move(modelPts) });
                     }
                 }
@@ -1267,6 +1274,7 @@ namespace MWPhysics
             }
             else if (archetype == CreatureArchetype::Quadruped)
             {
+                int pinnedTail = 0;
                 for (const auto& lower : td.mOrder)
                 {
                     if (!parts.contains(lower))
@@ -1276,6 +1284,14 @@ namespace MWPhysics
                     if (containsAny(lower, { "head", "upperarm", "forearm", "thigh", "calf" })
                         && !containsAny(lower, { "finger", "toe", "nub", "dummy" }))
                         parts[lower].mPinned = true;
+                    // Keep long multi-segment quadruped tails (e.g. Guar) articulated instead of
+                    // collapsing them into a 140-unit rigid plank that props the rear off the floor.
+                    else if (pinnedTail < 2 && containsAny(lower, { "tail" })
+                        && !containsAny(lower, { "nub", "dummy" }))
+                    {
+                        parts[lower].mPinned = true;
+                        ++pinnedTail;
+                    }
                 }
             }
 
@@ -1362,7 +1378,7 @@ namespace MWPhysics
                     if (containsAny(lower, { "tail", "wing", "ponytail", "tent" }))
                         return false;
                     return !lower.starts_with("bip01")
-                        || containsAny(lower, { "spine", "neck", "clavicle", "foot", "hand", "toe", "finger", "nub", "head" });
+                        || containsAny(lower, { "spine", "spjne", "neck", "clavicle", "foot", "hand", "toe", "finger", "nub", "head" });
                 }
                 // On non-bipeds, merge tiny terminal digits/toes/fingers/eyes/nubs into their limb parent.
                 return containsAny(lower, { "toe", "finger", "nub", "eye", "brow", "ear" });
@@ -1425,6 +1441,32 @@ namespace MWPhysics
                 auto& src = parts[smallest].mModelGroups;
                 dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
                 parts.erase(smallest);
+            }
+
+            // On aquatic tentacled creatures (e.g. Bull Netch), if a non-root underside hub bone
+            // absorbed multiple tentacle bases into a huge rigid cage (>35% bodyDiag with >=3 child
+            // branches), re-parent its tentacle children straight to the dome and discard the
+            // merged hub tentacle-base geometry so the dome does not grow downward by 300 units.
+            if (archetype == CreatureArchetype::Aquatic && parts.size() >= 4)
+            {
+                std::map<std::string, int, std::less<>> childBranches;
+                for (const auto& [lower, _] : parts)
+                    if (lower != rootBone)
+                        ++childBranches[nearestPart(lower)];
+                for (const auto& [hub, count] : childBranches)
+                {
+                    if (hub == rootBone || count < 3 || !parts.contains(hub) || parts[hub].mPinned)
+                        continue;
+                    if (partDiag(parts[hub]) > 0.35f * bodyDiag)
+                    {
+                        // Keep only the compact hub bone's own vertices (not merged tentacle segments).
+                        auto& dst = parts[rootBone].mModelGroups;
+                        for (auto& g : parts[hub].mModelGroups)
+                            if (g.mSource == hub)
+                                dst.push_back(std::move(g));
+                        parts.erase(hub);
+                    }
+                }
             }
 
             // Order parts root-first, parents before children.
@@ -1684,32 +1726,81 @@ namespace MWPhysics
                 totalWorldVolume += partWorldVolumes[i];
             }
 
-            // Sublinear total mass from real polyhedron volume, smoothed along parent-child chains.
-            // Floating gas-filled aquatic creatures (netches) stay buoyant rather than hammering
-            // their own thin tentacles through single-sided floors with 350+ kg domes.
+            // Sublinear total mass from real polyhedron volume, smoothed along parent-child chains
+            // with healthy anatomical hierarchy (core heavier than distal extremities) so Bullet's
+            // PGS solver stays rock-solid and heavy boots/horns/wings never prop corpses upright.
             float totalMass = std::clamp(
-                sHumanMass * std::pow(std::max(totalWorldVolume, 100.f) / sHumanVolume, 0.75f), 4.f, 450.f);
+                sHumanMass * std::pow(std::max(totalWorldVolume, 100.f) / sHumanVolume, 0.75f), 4.f, 400.f);
             if (archetype == CreatureArchetype::Aquatic && (flags & ESM::Creature::Flies))
+                totalMass = std::min(totalMass, 75.f);
+            else if (archetype == CreatureArchetype::Flyer)
+                totalMass = std::min(totalMass, 45.f);
+            else if (archetype == CreatureArchetype::Arthropod)
                 totalMass = std::min(totalMass, 85.f);
+
+            std::vector<float> worldMasses(rig.mParts.size(), 1.f);
+            for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+                worldMasses[i] = std::clamp(totalMass * partWorldVolumes[i] / std::max(totalWorldVolume, 1.f), 0.6f, 160.f);
+
+            if (isUprightBiped)
+            {
+                // Enforce core-dominant anatomical ratios on bipeds (prevents 42 kg Minotaur horn-blocks
+                // or Draugr boots outweighing Pelvis/Spine1 and pinning legs upright).
+                const float minPelvis = totalMass * 0.18f;
+                const float minSpine = totalMass * 0.24f;
+                const float maxHead = totalMass * 0.14f;
+                worldMasses[0] = std::max(worldMasses[0], minPelvis);
+                for (std::size_t i = 1; i < rig.mParts.size(); ++i)
+                {
+                    const std::string& lb = ordered[i];
+                    if (lb == resolvedBiped["Bip01 Spine1"])
+                        worldMasses[i] = std::max(worldMasses[i], minSpine);
+                    else if (lb == resolvedBiped["Bip01 Head"])
+                        worldMasses[i] = std::clamp(worldMasses[i], totalMass * 0.05f, maxHead);
+                }
+                for (std::size_t i = 1; i < rig.mParts.size(); ++i)
+                {
+                    const std::string& lb = ordered[i];
+                    const float pMass = worldMasses[rig.mParts[i].mParent];
+                    if (lb == resolvedBiped["Bip01 L Thigh"] || lb == resolvedBiped["Bip01 R Thigh"])
+                        worldMasses[i] = std::clamp(worldMasses[i], pMass * 0.30f, pMass * 0.85f);
+                    else if (lb == resolvedBiped["Bip01 L Calf"] || lb == resolvedBiped["Bip01 R Calf"])
+                        worldMasses[i] = std::clamp(worldMasses[i], pMass * 0.30f, pMass * 0.65f);
+                    else if (lb == resolvedBiped["Bip01 L UpperArm"] || lb == resolvedBiped["Bip01 R UpperArm"])
+                        worldMasses[i] = std::clamp(worldMasses[i], pMass * 0.12f, pMass * 0.45f);
+                    else if (lb == resolvedBiped["Bip01 L Forearm"] || lb == resolvedBiped["Bip01 R Forearm"])
+                        worldMasses[i] = std::clamp(worldMasses[i], pMass * 0.25f, pMass * 0.70f);
+                    else if (rig.mParts[i].mIsWing || rig.mParts[i].mIsAppendage)
+                        worldMasses[i] = std::min(worldMasses[i], worldMasses[0] * 0.25f);
+                }
+            }
+            else
+            {
+                const float minRootShare = (archetype == CreatureArchetype::Flyer || archetype == CreatureArchetype::Aquatic)
+                    ? 0.45f : 0.28f;
+                worldMasses[0] = std::max(worldMasses[0], totalMass * minRootShare);
+                for (std::size_t i = 1; i < rig.mParts.size(); ++i)
+                {
+                    const auto& part = rig.mParts[i];
+                    const float pMass = worldMasses[part.mParent];
+                    const float rootMass = worldMasses[0];
+                    if (part.mIsWing || part.mIsAppendage || archetype == CreatureArchetype::Arthropod
+                        || archetype == CreatureArchetype::Flyer || archetype == CreatureArchetype::Aquatic)
+                        worldMasses[i] = std::min(worldMasses[i], rootMass * 0.18f);
+                    worldMasses[i] = std::clamp(worldMasses[i], std::max(0.5f, pMass / 6.f), pMass * 0.85f);
+                }
+            }
+
+            // Renormalize to target totalMass while preserving the clean anatomical ratios.
+            float massSum = 0.f;
+            for (float wm : worldMasses)
+                massSum += wm;
+            const float normScale = massSum > 1e-3f ? (totalMass / massSum) : 1.f;
             rig.mTotalMass = 0.f;
             for (std::size_t i = 0; i < rig.mParts.size(); ++i)
             {
-                auto& part = rig.mParts[i];
-                float worldMass = std::clamp(totalMass * partWorldVolumes[i] / std::max(totalWorldVolume, 1.f), 0.8f, 160.f);
-                if (part.mParent >= 0)
-                {
-                    const float pScale = partBoneScales[part.mParent];
-                    const float pWorldMass = rig.mParts[part.mParent].mMass * std::pow(pScale, 2.25f);
-                    // Keep thin arthropod legs & wings light relative to the heavy root carapace/body
-                    // (cap against root mass rather than compounding exponentially down multi-link legs).
-                    const float rootWorldMass = rig.mParts[0].mMass * std::pow(partBoneScales[0], 2.25f);
-                    if (archetype == CreatureArchetype::Arthropod && part.mIsAppendage)
-                        worldMass = std::min(worldMass, rootWorldMass * 0.22f);
-                    else if (part.mIsWing)
-                        worldMass = std::min(worldMass, rootWorldMass * 0.35f);
-                    worldMass = std::clamp(worldMass, pWorldMass / 6.f, pWorldMass * 3.f);
-                }
-                part.mMass = std::max(0.25f, worldMass / std::pow(partBoneScales[i], 2.25f));
+                const float worldMass = std::max(0.4f, worldMasses[i] * normScale);
+                rig.mParts[i].mMass = std::max(0.25f, worldMass / std::pow(partBoneScales[i], 2.25f));
                 rig.mTotalMass += worldMass;
             }
 

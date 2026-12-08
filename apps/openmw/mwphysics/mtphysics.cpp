@@ -2858,10 +2858,62 @@ namespace MWPhysics
         result.headAngularExpected = result.angularBefore;
         if (result.launched)
         {
-            for (btRigidBody* body : bodies)
+            const bool isCreature = newAction
+                && static_cast<const RagdollStepAction*>(newAction)->isCreature();
+            if (isCreature)
             {
-                body->setLinearVelocity(cutVelocity);
-                body->activate(true);
+                // On creatures with real flat-soled convex boots (e.g. Hircine, Giants, Draugr),
+                // assigning identical horizontal velocity to every body with zero spin slides the
+                // corpse upright on its feet like skis. Grade linear velocity by height (feet lag
+                // behind ground friction) and add a natural tip-over tumble about the retained COM.
+                btVector3 retCom(0, 0, 0);
+                btScalar retMass = 0;
+                btScalar zMin = BT_LARGE_FLOAT, zMax = -BT_LARGE_FLOAT;
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    btRigidBody* b = bodies[i];
+                    if (isDetached(i, b) || b->getInvMass() <= 0)
+                        continue;
+                    const btScalar m = btScalar(1) / b->getInvMass();
+                    const btVector3 p = b->getCenterOfMassPosition();
+                    retCom += p * m;
+                    retMass += m;
+                    zMin = btMin(zMin, p.z());
+                    zMax = btMax(zMax, p.z());
+                }
+                if (retMass > 0)
+                    retCom /= retMass;
+                btVector3 dir(cutVelocity.x(), cutVelocity.y(), 0);
+                if (dir.length2() > btScalar(1))
+                    dir.normalize();
+                else
+                    dir.setValue(1, 0, 0);
+                const btVector3 pitchAxis = btVector3(0, 0, 1).cross(dir);
+                const btVector3 tipSpin = pitchAxis * btScalar(1.05) + dir * btScalar(1.55);
+                const btScalar zSpan = btMax(zMax - zMin, btScalar(20));
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    btRigidBody* body = bodies[i];
+                    if (isDetached(i, body))
+                        body->setLinearVelocity(cutVelocity);
+                    else
+                    {
+                        const btVector3 p = body->getCenterOfMassPosition();
+                        const btScalar hFrac = btClamped((p.z() - zMin) / zSpan, btScalar(0), btScalar(1));
+                        const btScalar velShare = btScalar(0.30) + btScalar(0.70) * hFrac;
+                        body->setLinearVelocity(cutVelocity * velShare + tipSpin.cross(p - retCom));
+                        body->setAngularVelocity(tipSpin);
+                    }
+                    body->activate(true);
+                }
+            }
+            else
+            {
+                for (btRigidBody* body : bodies)
+                {
+                    body->setLinearVelocity(cutVelocity);
+                    body->activate(true);
+                }
             }
             // User-requested separation: central impulse changes head velocity only,
             // without another torque, transform write, or intermediate physics step.
@@ -3032,48 +3084,73 @@ namespace MWPhysics
             else
                 dir.setValue(1, 0, 0);
             const btVector3 pitchAxis = btVector3(0, 0, 1).cross(dir);
-            const btVector3 targetOmega = -pitchAxis * btScalar(1.0) + dir * btScalar(1.1);
+            const btVector3 targetOmega = -pitchAxis * btScalar(1.9) + dir * btScalar(1.7);
             const btVector3 currentOmega = upperAnchor < bodies.size()
                 ? bodies[upperAnchor]->getAngularVelocity() : btVector3(0, 0, 0);
             upperSpin = targetOmega - currentOmega;
-            const btVector3 lowerTargetOmega = pitchAxis * btScalar(0.35) + dir * btScalar(1.25);
+            const btVector3 lowerTargetOmega = pitchAxis * btScalar(0.85) + dir * btScalar(1.85);
             const btVector3 lowerCurrentOmega = lowerAnchor < bodies.size()
                 ? bodies[lowerAnchor]->getAngularVelocity() : btVector3(0, 0, 0);
             lowerSpin = lowerTargetOmega - lowerCurrentOmega;
             // Large creatures (e.g. minotaurs) have wide torsos/limbs that otherwise pile directly
-            // onto their own sliding lower half; add a lateral clearance perpendicular to the cut.
+            // onto their own sliding lower half; add a modest lateral clearance perpendicular to the cut.
             if (lowerAnchor < bodies.size())
             {
                 const btScalar torsoHeight = upperCom.z() - bodies[lowerAnchor]->getCenterOfMassPosition().z();
                 if (torsoHeight > btScalar(28))
-                    extraSeparation = pitchAxis * btMin(btScalar(110), (torsoHeight - btScalar(28)) * btScalar(3.2));
+                    extraSeparation = pitchAxis * btMin(btScalar(38), (torsoHeight - btScalar(28)) * btScalar(1.2));
             }
         }
+        btScalar lowerZMin = BT_LARGE_FLOAT, lowerZMax = -BT_LARGE_FLOAT;
+        btScalar upperMaxDist = btScalar(20);
+        if (launch && isCreature)
+        {
+            const btVector3 upperOrigin = upperAnchor < bodies.size()
+                ? bodies[upperAnchor]->getCenterOfMassPosition() : upperCom;
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const btVector3 p = bodies[i]->getCenterOfMassPosition();
+                if (isUpper(i))
+                    upperMaxDist = btMax(upperMaxDist, (p - upperOrigin).length());
+                else
+                {
+                    lowerZMin = btMin(lowerZMin, p.z());
+                    lowerZMax = btMax(lowerZMax, p.z());
+                }
+            }
+        }
+        const btVector3 upperOrigin = upperAnchor < bodies.size()
+            ? bodies[upperAnchor]->getCenterOfMassPosition() : upperCom;
+        const btScalar lowerZSpan = btMax(lowerZMax - lowerZMin, btScalar(15));
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
             auto* body = bodies[i];
             const auto before = body->getWorldTransform();
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
-            // Let the torso/pelvis core lead while distal limbs (arms/head/legs) lag by inertia
-            // so bisected creature halves articulate and flail naturally instead of tumbling as
-            // rigid mannequin blocks.
-            const btScalar upperSpinShare = (i == upperAnchor) ? btScalar(1.0) : btScalar(0.20);
-            const btScalar upperSepShare = (i == upperAnchor) ? btScalar(1.0) : btScalar(0.65);
-            const btScalar lowerSpinShare = (i == lowerAnchor) ? btScalar(1.0) : btScalar(0.75);
+            // Let the sliced torso/pelvis core lead while distal arms/forearms/head and lower
+            // boots lag behind by real inertia: arms immediately whip/flail in mid-air instead of
+            // flying as a rigid statue, and lower halves sweep out from over flat boots.
+            const btScalar distFrac = isUpper(i)
+                ? btClamped((body->getCenterOfMassPosition() - upperOrigin).length() / upperMaxDist, btScalar(0), btScalar(1))
+                : btClamped((body->getCenterOfMassPosition().z() - lowerZMin) / lowerZSpan, btScalar(0), btScalar(1));
+            const btScalar upperCutShare = (i == upperAnchor) ? btScalar(1.0) : (btScalar(0.66) - btScalar(0.32) * distFrac);
+            const btScalar upperSpinShare = (i == upperAnchor) ? btScalar(1.0) : btMax(btScalar(0), btScalar(0.20) - btScalar(0.20) * distFrac);
+            const btScalar upperSepShare = (i == upperAnchor) ? btScalar(1.0) : (btScalar(0.40) - btScalar(0.25) * distFrac);
+            const btScalar lowerCutShare = (i == lowerAnchor) ? btScalar(0.85) : (btScalar(0.22) + btScalar(0.55) * distFrac);
+            const btScalar lowerSpinShare = (i == lowerAnchor) ? btScalar(1.0) : btScalar(0.65);
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
                 : (launch && isCreature)
                     ? (body->getAngularVelocity() + (isUpper(i) ? upperSpin * upperSpinShare : lowerSpin * lowerSpinShare))
                     : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
-                : launch ? cutVelocity
-                        + (isUpper(i)
-                            ? (isCreature
-                                ? (upperSeparation + extraSeparation) * upperSepShare
-                                    + (upperSpin * upperSepShare).cross(body->getCenterOfMassPosition() - upperCom)
-                                : upperSeparation + extraSeparation)
-                            : (isCreature
-                                ? (lowerSpin * lowerSpinShare).cross(body->getCenterOfMassPosition() - lowerCom)
-                                : btVector3(0, 0, 0)))
+                : launch ? (isCreature
+                        ? (isUpper(i)
+                            ? cutVelocity * upperCutShare
+                                + (upperSeparation + extraSeparation) * upperSepShare
+                                + (upperSpin * upperSepShare).cross(body->getCenterOfMassPosition() - upperCom)
+                            : cutVelocity * lowerCutShare
+                                + (lowerSpin * lowerSpinShare).cross(body->getCenterOfMassPosition() - lowerCom))
+                        : (cutVelocity + (isUpper(i) ? (upperSeparation + extraSeparation) : btVector3(0, 0, 0))))
                          : body->getLinearVelocity();
             if (result.poseRestored)
             {

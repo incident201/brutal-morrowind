@@ -1366,19 +1366,24 @@ namespace MWPhysics
             if (mCreature)
             {
                 // Graph-based self-collision for arbitrary creature topologies: exclude directly
-                // linked parent-child pairs and siblings sharing the same joint parent.
-                std::size_t parentA = static_cast<std::size_t>(-1);
-                std::size_t parentB = static_cast<std::size_t>(-1);
-                for (const auto& link : mLinks)
-                {
-                    if ((link.parent == a && link.child == b) || (link.parent == b && link.child == a))
-                        return false;
-                    if (link.child == a)
-                        parentA = link.parent;
-                    if (link.child == b)
-                        parentB = link.parent;
-                }
-                if (parentA != static_cast<std::size_t>(-1) && parentA == parentB)
+                // linked parent-child pairs, grandparent-grandchild pairs (e.g. Pelvis<->Calf,
+                // Pelvis<->UpperArm, Spine1<->Forearm), and siblings sharing the same joint parent
+                // so bulky compound hulls (armor, claws, horns) never wedge limbs against the torso.
+                auto parentOf = [&](std::size_t idx) -> std::size_t {
+                    for (const auto& link : mLinks)
+                        if (link.child == idx)
+                            return link.parent;
+                    return static_cast<std::size_t>(-1);
+                };
+                const std::size_t pA = parentOf(a);
+                const std::size_t pB = parentOf(b);
+                if (pA == b || pB == a)
+                    return false;
+                if (pA != static_cast<std::size_t>(-1) && pA == pB)
+                    return false;
+                const std::size_t gpA = pA != static_cast<std::size_t>(-1) ? parentOf(pA) : static_cast<std::size_t>(-1);
+                const std::size_t gpB = pB != static_cast<std::size_t>(-1) ? parentOf(pB) : static_cast<std::size_t>(-1);
+                if (gpA == b || gpB == a)
                     return false;
                 return true;
             }

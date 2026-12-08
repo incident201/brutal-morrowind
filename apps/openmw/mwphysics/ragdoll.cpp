@@ -824,83 +824,90 @@ namespace MWPhysics
             const float ccdThickness = def.mIsThin ? std::max(minThickness, 4.f) : std::max(minThickness, 1.f);
             makeBody(*part, bodyWorld, mass, ccdThickness);
 
-            // Convex hulls have real flat contact faces (unlike rolling cylinders/spheres),
-            // so keep rolling/spinning friction low so skulls, shells, and horns settle naturally.
+            // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
+            // so keep angular damping and rolling/spinning friction low so boots, skulls,
+            // shells, and horns collapse naturally, while matching NPC linear damping (0.15)
+            // and grounded surface friction so heavy creatures stop where they fall instead
+            // of skating across the floor.
             part->mBody->setRestitution(0.02f);
-            part->mBody->setRollingFriction(std::min(minThickness * 0.08f, 0.22f));
-            part->mBody->setSpinningFriction(std::min(minThickness * 0.06f, 0.18f));
+            part->mBody->setDamping(0.15f, 0.14f);
+            part->mBody->setFriction(0.78f);
+            part->mBody->setRollingFriction(0.04f);
+            part->mBody->setSpinningFriction(0.02f);
+            part->mBody->setSleepingThresholds(1.0f, 0.10f);
 
             if (humanoidAnatomical)
             {
-                part->mBody->setSleepingThresholds(1.8f, 0.22f);
                 const HumanoidRole role = partRoles[partIdx];
                 if (role == HumanoidRole::Head)
                 {
-                    part->mBody->setFriction(0.55f);
-                    part->mBody->setRollingFriction(0.06f);
-                    part->mBody->setSpinningFriction(0.06f);
+                    part->mBody->setDamping(0.10f, 0.08f);
+                    part->mBody->setFriction(0.58f);
+                    part->mBody->setRollingFriction(0.02f);
+                    part->mBody->setSpinningFriction(0.02f);
+                    part->mBody->setSleepingThresholds(0.8f, 0.08f);
                 }
                 else if (role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm)
                 {
-                    part->mBody->setDamping(0.10f, 0.25f);
+                    part->mBody->setDamping(0.12f, 0.06f);
+                    part->mBody->setFriction(0.58f);
+                    part->mBody->setRollingFriction(0.02f);
                 }
                 else if (role == HumanoidRole::LForearm || role == HumanoidRole::RForearm)
                 {
-                    part->mBody->setDamping(0.10f, 0.25f);
-                    part->mBody->setFriction(0.42f);
-                    part->mBody->setRollingFriction(0.10f);
+                    part->mBody->setDamping(0.12f, 0.06f);
+                    part->mBody->setFriction(0.50f);
+                    part->mBody->setRollingFriction(0.02f);
                 }
                 else if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf)
                 {
-                    part->mBody->setDamping(0.10f, 0.35f);
-                    part->mBody->setFriction(0.32f);
-                    part->mBody->setRollingFriction(0.06f);
+                    // Moderate boot friction lets legs buckle cleanly without ice-skating.
+                    part->mBody->setDamping(0.14f, 0.08f);
+                    part->mBody->setFriction(0.42f);
+                    part->mBody->setRollingFriction(0.02f);
                 }
                 else if (def.mIsWing || def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.08f, 0.18f);
-                    part->mBody->setFriction(0.20f);
-                    part->mBody->setRollingFriction(0.04f);
+                    part->mBody->setDamping(0.10f, 0.06f);
+                    part->mBody->setFriction(0.32f);
+                    part->mBody->setRollingFriction(0.01f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Arthropod)
             {
-                part->mBody->setSleepingThresholds(1.5f, 0.14f);
                 if (partIdx == 0 || !def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.08f, 0.22f);
-                    part->mBody->setFriction(0.70f);
-                    part->mBody->setRollingFriction(0.08f);
+                    part->mBody->setDamping(0.06f, 0.12f);
+                    part->mBody->setFriction(0.55f);
+                    part->mBody->setRollingFriction(0.03f);
                 }
                 else
                 {
                     // Multi-legged arthropods: low-friction, loose legs fold under the carapace
                     // instead of locking the corpse upright on rigid stilts.
-                    part->mBody->setDamping(0.06f, 0.14f);
-                    part->mBody->setFriction(0.12f);
-                    part->mBody->setRollingFriction(0.02f);
-                    part->mBody->setSpinningFriction(0.02f);
+                    part->mBody->setDamping(0.04f, 0.05f);
+                    part->mBody->setFriction(0.10f);
+                    part->mBody->setRollingFriction(0.01f);
+                    part->mBody->setSpinningFriction(0.01f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Flyer)
             {
-                part->mBody->setSleepingThresholds(1.5f, 0.14f);
                 if (def.mIsWing || def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.06f, 0.14f);
-                    part->mBody->setFriction(0.18f);
-                    part->mBody->setRollingFriction(0.03f);
+                    part->mBody->setDamping(0.04f, 0.05f);
+                    part->mBody->setFriction(0.14f);
+                    part->mBody->setRollingFriction(0.01f);
                 }
                 else
                 {
-                    part->mBody->setDamping(0.08f, 0.22f);
-                    part->mBody->setFriction(0.65f);
-                    part->mBody->setRollingFriction(0.08f);
+                    part->mBody->setDamping(0.05f, 0.10f);
+                    part->mBody->setFriction(0.48f);
+                    part->mBody->setRollingFriction(0.02f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Quadruped)
             {
-                part->mBody->setSleepingThresholds(1.6f, 0.16f);
                 const std::string lb = Misc::StringUtils::lowerCase(def.mBone);
                 const bool limbOrTail = def.mIsAppendage
                     || lb.find("thigh") != std::string::npos || lb.find("calf") != std::string::npos
@@ -908,32 +915,31 @@ namespace MWPhysics
                     || lb.find("leg") != std::string::npos || lb.find("foot") != std::string::npos;
                 if (limbOrTail)
                 {
-                    part->mBody->setDamping(0.08f, 0.18f);
-                    part->mBody->setFriction(0.30f);
-                    part->mBody->setRollingFriction(0.05f);
+                    part->mBody->setDamping(0.04f, 0.06f);
+                    part->mBody->setFriction(0.18f);
+                    part->mBody->setRollingFriction(0.01f);
                 }
                 else
                 {
-                    part->mBody->setDamping(0.08f, 0.22f);
-                    part->mBody->setFriction(0.65f);
-                    part->mBody->setRollingFriction(0.08f);
+                    part->mBody->setDamping(0.06f, 0.12f);
+                    part->mBody->setFriction(0.52f);
+                    part->mBody->setRollingFriction(0.03f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Aquatic)
             {
                 const bool floatingGasbag = (flags & ESM::Creature::Flies) != 0;
-                part->mBody->setSleepingThresholds(1.5f, 0.12f);
-                // Buoyant floating gas-bags (netches) drift down with light air drag so they
-                // slump gracefully onto their side instead of slamming tentacles through thin floors.
-                part->mBody->setDamping(floatingGasbag ? 0.28f : 0.06f, 0.16f);
-                part->mBody->setFriction(partIdx == 0 ? 0.55f : 0.12f);
-                part->mBody->setRollingFriction(0.04f);
+                // Buoyant floating gas-bags (netches) drift down cleanly onto their side
+                // while loose tentacles fold completely flat beneath the dome.
+                part->mBody->setDamping(floatingGasbag ? 0.16f : 0.05f, partIdx == 0 ? 0.10f : 0.05f);
+                part->mBody->setFriction(partIdx == 0 ? 0.45f : 0.08f);
+                part->mBody->setRollingFriction(0.01f);
             }
             else
             {
-                part->mBody->setDamping(0.08f, 0.20f);
-                part->mBody->setSleepingThresholds(1.5f, 0.12f);
-                part->mBody->setFriction(0.50f);
+                part->mBody->setDamping(0.06f, 0.12f);
+                part->mBody->setFriction(0.45f);
+                part->mBody->setRollingFriction(0.02f);
             }
 
             if (def.mIsThin)
@@ -968,6 +974,7 @@ namespace MWPhysics
             btVector3 lead = Misc::Convert::toBullet(kick) * totalMass / weighted;
             btVector3 spin(0, 0, 0);
             const bool needsTipOver = uprightBiped || isQuadrupedRig
+                || rig.mArchetype == CreatureArchetype::Flyer
                 || (rig.mArchetype == CreatureArchetype::Aquatic && (flags & ESM::Creature::Flies));
             if (contact)
             {
@@ -1145,7 +1152,7 @@ namespace MWPhysics
                             zHinge = btMatrix3x3(makeJointQuat(parentDistal, fallback)).getColumn(2);
                         }
                         const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
-                        const btVector3 xLim = (btCos(btRadians(70.f)) * parentDistal + btSin(btRadians(70.f)) * yFlex).normalized();
+                        const btVector3 xLim = (btCos(btRadians(65.f)) * parentDistal + btSin(btRadians(65.f)) * yFlex).normalized();
                         const btVector3 xNeut = (btCos(btRadians(5.f)) * parentDistal + btSin(btRadians(5.f)) * yFlex).normalized();
                         setAnatomical(xLim, xNeut, zHinge, 70.f, 22.f, 22.f, btScalar(20), true);
                         break;
@@ -1154,11 +1161,13 @@ namespace MWPhysics
                     case HumanoidRole::RThigh:
                     {
                         const btScalar side = role == HumanoidRole::LThigh ? btScalar(-1) : btScalar(1);
-                        const btVector3 xLim = (-btScalar(0.92) * torsoU + btScalar(0.22) * side * torsoR
-                            + btScalar(0.32) * torsoF).normalized();
-                        const btVector3 xNeut = (-btScalar(0.96) * torsoU + btScalar(0.18) * side * torsoR
-                            + btScalar(0.15) * torsoF).normalized();
-                        setAnatomical(xLim, xNeut, torsoR, 75.f, 32.f, 25.f, btScalar(14), false);
+                        // Keep maximum forward hip flexion below 80 deg (< 90 deg) so legs on a
+                        // supine corpse can never cross vertical and pin against the hip hard stop.
+                        const btVector3 xLim = (-btScalar(0.97) * torsoU + btScalar(0.18) * side * torsoR
+                            + btScalar(0.14) * torsoF).normalized();
+                        const btVector3 xNeut = (-btScalar(0.97) * torsoU + btScalar(0.16) * side * torsoR
+                            + btScalar(0.10) * torsoF).normalized();
+                        setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, btScalar(14), false);
                         break;
                     }
                     case HumanoidRole::LCalf:
@@ -1171,9 +1180,11 @@ namespace MWPhysics
                         else
                             zHinge = btMatrix3x3(makeJointQuat(parentDistal, -torsoR)).getColumn(2);
                         const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
-                        const btVector3 xLim = (btCos(btRadians(70.f)) * parentDistal + btSin(btRadians(70.f)) * yFlex).normalized();
+                        // Give straight standing knees 5 deg of free clearance so they never start
+                        // pinned inside the soft-stop braking band when a creature dies upright.
+                        const btVector3 xLim = (btCos(btRadians(65.f)) * parentDistal + btSin(btRadians(65.f)) * yFlex).normalized();
                         const btVector3 xNeut = (btCos(btRadians(10.f)) * parentDistal + btSin(btRadians(10.f)) * yFlex).normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 10.f, 10.f, btScalar(20), true);
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 12.f, btScalar(20), true);
                         break;
                     }
                     case HumanoidRole::Pelvis:
@@ -1216,16 +1227,18 @@ namespace MWPhysics
             const btScalar mass = btScalar(1) / child.getInvMass();
             const btScalar lever = btMax(btScalar(8), (child.getCenterOfMassPosition() - jointPos).length());
             const btScalar gravityTorque = mass * btScalar(627.2) * lever;
-            control.soft = { btRadians(8), gravityTorque * btScalar(.45) / gradientBound, inertia * 50,
-                gravityTorque, false };
-            const btScalar frequency = btScalar(.40) * SIMD_2_PI;
+            // Proportional soft-stop & light natural joint viscosity so joints cushion real stops
+            // without ever welding standing knees, wings, or severed arms against gravity.
+            control.soft = { btRadians(5), gravityTorque * btScalar(.25) / gradientBound, inertia * 8,
+                gravityTorque * btScalar(.22), false };
+            const btScalar frequency = btScalar(.35) * SIMD_2_PI;
             const bool armJoint = role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm
                 || role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
             const bool elbowHinge = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
-            const btScalar springCap = elbowHinge ? btScalar(.07) : btScalar(0);
+            const btScalar springCap = elbowHinge ? btScalar(.03) : btScalar(0);
             const btScalar springK = springCap > 0 ? (inertia * frequency * frequency) : btScalar(0);
-            const btScalar dampGain = (armJoint || role == HumanoidRole::None) ? btScalar(0.45) : btScalar(1.2);
-            const btScalar dampCap = (armJoint || role == HumanoidRole::None) ? btScalar(.08) : btScalar(.14);
+            const btScalar dampGain = (armJoint || role == HumanoidRole::None) ? btScalar(0.12) : btScalar(0.22);
+            const btScalar dampCap = (armJoint || role == HumanoidRole::None) ? btScalar(.02) : btScalar(.035);
             control.tone = { springK, dampGain * inertia * frequency,
                 gravityTorque * springCap, gravityTorque * dampCap };
             creatureControl->mLinks.push_back(control);
@@ -1439,9 +1452,13 @@ namespace MWPhysics
                         friction->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
 
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
+        // Scale creature cut launch velocity by mass-based momentum (mKickScale) so heavy
+        // creatures (Minotaur, Daedroth, Giant) crash down with realistic weight instead of
+        // flying across the room at light-human NPC velocity.
+        const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollConstraint(
             removed, mJointFriction.get(), friction.get(), head, mBodies, headMask,
-            Misc::Convert::toBullet(cutVelocity), Misc::Convert::toBullet(headAngularImpulse));
+            Misc::Convert::toBullet(effectiveCutVelocity), Misc::Convert::toBullet(headAngularImpulse));
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
         mJointFriction = std::move(friction);
@@ -1558,10 +1575,12 @@ namespace MWPhysics
         // A nonempty payload denotes restoration, including a rejected payload
         // from an older/corrupt save. It must never replay a fresh cut launch.
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
+        const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
+        const osg::Vec3f effectiveSeparation = mCreature ? upperSeparation * (mKickScale * 0.70f) : upperSeparation;
         const auto snapshot = mTaskScheduler->detachRagdollTorso(removed, mJointFriction.get(),
             friction.get(), mBodies, *pelvisIdx, *torsoIdx, upperMask,
-            savedPose.empty() ? Misc::Convert::toBullet(cutVelocity) : btVector3(0, 0, 0),
-            savedPose.empty() ? Misc::Convert::toBullet(upperSeparation) : btVector3(0, 0, 0), desiredAnchors);
+            savedPose.empty() ? Misc::Convert::toBullet(effectiveCutVelocity) : btVector3(0, 0, 0),
+            savedPose.empty() ? Misc::Convert::toBullet(effectiveSeparation) : btVector3(0, 0, 0), desiredAnchors);
         mTorsoDetachErrors = snapshot.errors;
         mTorsoPoseRestored = snapshot.poseRestored;
         mTorsoPosePayloadRejected |= desiredAnchors.has_value() && !snapshot.poseRestored;
@@ -1623,8 +1642,9 @@ namespace MWPhysics
                 desiredPose = LimbSevering::decodePose(savedPose, mask, mBodies.size(), *frame);
         mLimbPosePayloadRejected = !savedPose.empty() && !desiredPose;
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
+        const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollLimbs(removed, mJointFriction.get(), friction.get(),
-            mBodies, partFragments, savedPose.empty() ? Misc::Convert::toBullet(cutVelocity) : btVector3(0, 0, 0),
+            mBodies, partFragments, savedPose.empty() ? Misc::Convert::toBullet(effectiveCutVelocity) : btVector3(0, 0, 0),
             desiredPose);
         mLimbDetachErrors = snapshot.errors;
         mLimbPoseRestored = snapshot.poseRestored;
