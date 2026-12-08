@@ -8,7 +8,7 @@ on:
 
 jobs:
   Package:
-    runs-on: macos-15
+    runs-on: macos-26
     # macOS support is experimental and untested by the maintainer: a failed or
     # stalled macOS build must not fail CI or hold up a release.
     continue-on-error: true
@@ -60,8 +60,8 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ccache-macos-${{ github.sha }}
-        restore-keys: ccache-macos-
+        key: ccache-macos-26-${{ github.sha }}
+        restore-keys: ccache-macos-26-
 
     - name: Reset compiler cache statistics
       run: ccache -z
@@ -83,7 +83,7 @@ jobs:
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ccache-macos-${{ github.sha }}
+        key: ccache-macos-26-${{ github.sha }}
 
     - name: Check the package
       run: bash CI/check_package.osx.sh dist/*.dmg
