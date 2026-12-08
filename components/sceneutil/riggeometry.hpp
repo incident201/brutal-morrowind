@@ -77,6 +77,18 @@ namespace SceneUtil
         // Distal extent in the named bone's bind coordinates, for matching a garment cuff.
         std::optional<float> getBoneLocalMaxX(std::string_view bone) const;
 
+        struct DominantVertex
+        {
+            std::string mBoneName;
+            osg::Vec3f mPosition;
+            float mWeight = 0.f;
+        };
+
+        // Evaluate skinned vertex positions at the supplied bone pose (typically template bind pose)
+        // and assign each vertex to its highest-weight influencing bone.
+        std::vector<DominantVertex> collectDominantBoneVertices(const osg::NodePath& path,
+            const std::function<std::optional<osg::Matrixf>(std::string_view)>& boneWorld) const;
+
         // Per-instance sleeve fitting, for a loose garment worn by the first-person arms: pull
         // vertices toward the length of each named bone (its local X axis) by that bone's factor.
         void slimAroundBones(const std::map<std::string, float, std::less<>>& factors);

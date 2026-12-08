@@ -14,6 +14,7 @@
 #include <BulletCollision/BroadphaseCollision/btBroadphaseInterface.h>
 #include <BulletCollision/BroadphaseCollision/btOverlappingPairCache.h>
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
+#include <BulletCollision/CollisionShapes/btCompoundShape.h>
 #include <BulletCollision/CollisionShapes/btConvexShape.h>
 #include <BulletCollision/CollisionShapes/btCylinderShape.h>
 #include <BulletCollision/NarrowPhaseCollision/btGjkPairDetector.h>
@@ -137,18 +138,47 @@ namespace MWPhysics
             mCollisionFiltersDirty = false;
         }
 
-        static btScalar separation(btRigidBody* a, btRigidBody* b)
+        static btScalar convexPairSeparation(const btConvexShape* shapeA, const btTransform& trA,
+            const btConvexShape* shapeB, const btTransform& trB)
         {
             btVoronoiSimplexSolver simplex;
             btGjkEpaPenetrationDepthSolver penetration;
-            btGjkPairDetector detector(static_cast<btConvexShape*>(a->getCollisionShape()),
-                static_cast<btConvexShape*>(b->getCollisionShape()), &simplex, &penetration);
+            btGjkPairDetector detector(shapeA, shapeB, &simplex, &penetration);
             btDiscreteCollisionDetectorInterface::ClosestPointInput input;
-            input.m_transformA = a->getWorldTransform();
-            input.m_transformB = b->getWorldTransform();
+            input.m_transformA = trA;
+            input.m_transformB = trB;
             btPointCollector result;
             detector.getClosestPoints(input, result, nullptr);
             return result.m_hasResult ? result.m_distance : BT_LARGE_FLOAT;
+        }
+
+        static btScalar separation(btRigidBody* a, btRigidBody* b)
+        {
+            const btCollisionShape* shapeA = a->getCollisionShape();
+            const btCollisionShape* shapeB = b->getCollisionShape();
+            const btTransform& trA = a->getWorldTransform();
+            const btTransform& trB = b->getWorldTransform();
+            if (shapeA->isConvex() && shapeB->isConvex())
+                return convexPairSeparation(static_cast<const btConvexShape*>(shapeA), trA,
+                    static_cast<const btConvexShape*>(shapeB), trB);
+            btScalar best = BT_LARGE_FLOAT;
+            const auto forEachConvex = [](const btCollisionShape* s, const btTransform& tr, auto&& fn) {
+                if (s->isConvex())
+                    fn(static_cast<const btConvexShape*>(s), tr);
+                else if (s->isCompound())
+                {
+                    const auto* comp = static_cast<const btCompoundShape*>(s);
+                    for (int i = 0; i < comp->getNumChildShapes(); ++i)
+                        if (const auto* child = comp->getChildShape(i); child && child->isConvex())
+                            fn(static_cast<const btConvexShape*>(child), tr * comp->getChildTransform(i));
+                }
+            };
+            forEachConvex(shapeA, trA, [&](const btConvexShape* cA, const btTransform& tA) {
+                forEachConvex(shapeB, trB, [&](const btConvexShape* cB, const btTransform& tB) {
+                    best = btMin(best, convexPairSeparation(cA, tA, cB, tB));
+                });
+            });
+            return best;
         }
 
         void configure(const RagdollControlConfig& config, btCollisionWorld* world) override
@@ -486,7 +516,7 @@ namespace MWPhysics
                 const btCollisionShape* shape = body->getCollisionShape();
                 if (!shape)
                     continue;
-                if (shape->isConvex())
+                if (shape->isConvex() || shape->isCompound())
                 {
                     // AABB overlap alone overestimates tilted long limbs (empty AABB corners).
                     // Verify actual surface contact against the actor's vertical foot cylinder.
@@ -494,22 +524,44 @@ namespace MWPhysics
                     const btScalar maxMargin = btMin(contact.radius, footHalfHeight) * btScalar(0.25);
                     if (footShape.getMargin() > maxMargin)
                         footShape.setMargin(maxMargin);
-                    btVoronoiSimplexSolver simplex;
-                    btGjkEpaPenetrationDepthSolver penetration;
-                    btGjkPairDetector detector(static_cast<const btConvexShape*>(shape),
-                        &footShape, &simplex, &penetration);
-                    btDiscreteCollisionDetectorInterface::ClosestPointInput input;
-                    input.m_transformA = body->getWorldTransform();
-                    input.m_transformB = footTransform;
-                    btPointCollector result;
-                    detector.getClosestPoints(input, result, nullptr);
-                    if (!result.m_hasResult || !std::isfinite(result.m_distance)
-                        || result.m_distance > btScalar(0))
+                    bool hitAny = false;
+                    btScalar bestDist = BT_LARGE_FLOAT;
+                    btVector3 bestPoint = hitPoint;
+                    const auto probeConvex = [&](const btConvexShape* convex, const btTransform& tr) {
+                        btVoronoiSimplexSolver simplex;
+                        btGjkEpaPenetrationDepthSolver penetration;
+                        btGjkPairDetector detector(convex, &footShape, &simplex, &penetration);
+                        btDiscreteCollisionDetectorInterface::ClosestPointInput input;
+                        input.m_transformA = tr;
+                        input.m_transformB = footTransform;
+                        btPointCollector result;
+                        detector.getClosestPoints(input, result, nullptr);
+                        if (!result.m_hasResult || !std::isfinite(result.m_distance)
+                            || result.m_distance > btScalar(0))
+                            return;
+                        if (result.m_distance < bestDist)
+                        {
+                            const btVector3 contactOnBody
+                                = result.m_pointInWorld + result.m_normalOnBInWorld * result.m_distance;
+                            bestDist = result.m_distance;
+                            hitAny = true;
+                            if (RagdollEnhancement::finite(contactOnBody))
+                                bestPoint = contactOnBody;
+                        }
+                    };
+                    if (shape->isConvex())
+                        probeConvex(static_cast<const btConvexShape*>(shape), body->getWorldTransform());
+                    else
+                    {
+                        const auto* comp = static_cast<const btCompoundShape*>(shape);
+                        for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
+                            if (const auto* child = comp->getChildShape(ci); child && child->isConvex())
+                                probeConvex(static_cast<const btConvexShape*>(child),
+                                    body->getWorldTransform() * comp->getChildTransform(ci));
+                    }
+                    if (!hitAny)
                         continue;
-                    const btVector3 contactOnBody
-                        = result.m_pointInWorld + result.m_normalOnBInWorld * result.m_distance;
-                    if (RagdollEnhancement::finite(contactOnBody))
-                        hitPoint = contactOnBody;
+                    hitPoint = bestPoint;
                 }
 
                 const btScalar distSq = (hitPoint - footRef).length2();
@@ -796,7 +848,7 @@ namespace MWPhysics
             const auto signedUnit = [&]() -> btScalar { return nextUnit() * btScalar(2) - btScalar(1); };
 
             const btVector3 anchor = mBodies[bestPart]->getCenterOfMassPosition();
-            const bool humanoid = mBodies.size() == 11;
+            const bool humanoid = !mCreature && mBodies.size() == 11;
 
             const auto applyBodyJolt = [&](btRigidBody* b, const btVector3& deltaV, const btVector3& deltaW) {
                 if (deltaV.length2() > btScalar(1e-6))
@@ -1309,8 +1361,27 @@ namespace MWPhysics
             }
         }
 
-        static bool collisionCandidate(std::size_t a, std::size_t b)
+        bool collisionCandidate(std::size_t a, std::size_t b) const
         {
+            if (mCreature)
+            {
+                // Graph-based self-collision for arbitrary creature topologies: exclude directly
+                // linked parent-child pairs and siblings sharing the same joint parent.
+                std::size_t parentA = static_cast<std::size_t>(-1);
+                std::size_t parentB = static_cast<std::size_t>(-1);
+                for (const auto& link : mLinks)
+                {
+                    if ((link.parent == a && link.child == b) || (link.parent == b && link.child == a))
+                        return false;
+                    if (link.child == a)
+                        parentA = link.parent;
+                    if (link.child == b)
+                        parentB = link.parent;
+                }
+                if (parentA != static_cast<std::size_t>(-1) && parentA == parentB)
+                    return false;
+                return true;
+            }
             if (a >= 11 || b >= 11) return false;
             // Keep overlapping proximal shoulder/hip proxies excluded. Explicit
             // head/chest contact is necessary even though they share a joint.

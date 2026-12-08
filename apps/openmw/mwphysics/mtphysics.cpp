@@ -18,6 +18,7 @@
 
 #include <BulletCollision/BroadphaseCollision/btDbvtBroadphase.h>
 #include <BulletCollision/CollisionShapes/btBoxShape.h>
+#include <BulletCollision/CollisionShapes/btCompoundShape.h>
 #include <BulletCollision/CollisionShapes/btSphereShape.h>
 #include <BulletCollision/CollisionShapes/btCollisionShape.h>
 #include <LinearMath/btThreads.h>
@@ -930,6 +931,23 @@ namespace MWPhysics
                     = transform * static_cast<const btConvexShape*>(shape)->localGetSupportingVertex(localDir);
                 return std::max(btScalar(0.1), (support - transform.getOrigin()).dot(unitDir));
             }
+            if (shape->isCompound())
+            {
+                const auto* comp = static_cast<const btCompoundShape*>(shape);
+                btScalar best = btScalar(0.1);
+                for (int i = 0; i < comp->getNumChildShapes(); ++i)
+                {
+                    const auto* child = comp->getChildShape(i);
+                    if (!child || !child->isConvex())
+                        continue;
+                    const btTransform childTr = transform * comp->getChildTransform(i);
+                    const btVector3 localDir = childTr.getBasis().transpose() * unitDir;
+                    const btVector3 support
+                        = childTr * static_cast<const btConvexShape*>(child)->localGetSupportingVertex(localDir);
+                    best = std::max(best, (support - transform.getOrigin()).dot(unitDir));
+                }
+                return best;
+            }
             btVector3 lo, hi;
             shape->getAabb(transform, lo, hi);
             const btVector3 corner(unitDir.x() >= 0 ? hi.x() : lo.x(),
@@ -1058,6 +1076,28 @@ namespace MWPhysics
                 {
                     const btVector3 localNormal = transform.getBasis().transpose() * normal;
                     support = transform * static_cast<const btConvexShape*>(shape)->localGetSupportingVertex(-localNormal);
+                }
+                else if (shape->isCompound())
+                {
+                    const auto* comp = static_cast<const btCompoundShape*>(shape);
+                    btScalar bestProj = BT_LARGE_FLOAT;
+                    support = transform.getOrigin();
+                    for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
+                    {
+                        const auto* child = comp->getChildShape(ci);
+                        if (!child || !child->isConvex())
+                            continue;
+                        const btTransform childTr = transform * comp->getChildTransform(ci);
+                        const btVector3 localNormal = childTr.getBasis().transpose() * normal;
+                        const btVector3 cand
+                            = childTr * static_cast<const btConvexShape*>(child)->localGetSupportingVertex(-localNormal);
+                        const btScalar proj = (cand - planePoint).dot(normal);
+                        if (proj < bestProj)
+                        {
+                            bestProj = proj;
+                            support = cand;
+                        }
+                    }
                 }
                 else
                 {
@@ -1823,6 +1863,17 @@ namespace MWPhysics
             if (shape->isConvex())
                 mCollisionWorld->convexSweepTest(static_cast<const btConvexShape*>(shape),
                     btTransform(orientation, start) * relative, btTransform(orientation, end) * relative, hit);
+            else if (shape->isCompound())
+            {
+                const auto* comp = static_cast<const btCompoundShape*>(shape);
+                for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
+                    if (const auto* child = comp->getChildShape(ci); child && child->isConvex())
+                    {
+                        const btTransform relChild = relative * comp->getChildTransform(ci);
+                        mCollisionWorld->convexSweepTest(static_cast<const btConvexShape*>(child),
+                            btTransform(orientation, start) * relChild, btTransform(orientation, end) * relChild, hit);
+                    }
+            }
         };
         if (mHeldState.fragment.empty())
             sweep(mHeldState.body, btTransform::getIdentity());
@@ -3003,15 +3054,26 @@ namespace MWPhysics
             auto* body = bodies[i];
             const auto before = body->getWorldTransform();
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
+            // Let the torso/pelvis core lead while distal limbs (arms/head/legs) lag by inertia
+            // so bisected creature halves articulate and flail naturally instead of tumbling as
+            // rigid mannequin blocks.
+            const btScalar upperSpinShare = (i == upperAnchor) ? btScalar(1.0) : btScalar(0.20);
+            const btScalar upperSepShare = (i == upperAnchor) ? btScalar(1.0) : btScalar(0.65);
+            const btScalar lowerSpinShare = (i == lowerAnchor) ? btScalar(1.0) : btScalar(0.75);
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
-                : (launch && isCreature) ? (body->getAngularVelocity() + (isUpper(i) ? upperSpin : lowerSpin))
-                                         : body->getAngularVelocity();
+                : (launch && isCreature)
+                    ? (body->getAngularVelocity() + (isUpper(i) ? upperSpin * upperSpinShare : lowerSpin * lowerSpinShare))
+                    : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
                 : launch ? cutVelocity
                         + (isUpper(i)
-                            ? upperSeparation + extraSeparation
-                                + (isCreature ? upperSpin.cross(body->getCenterOfMassPosition() - upperCom) : btVector3(0, 0, 0))
-                            : (isCreature ? lowerSpin.cross(body->getCenterOfMassPosition() - lowerCom) : btVector3(0, 0, 0)))
+                            ? (isCreature
+                                ? (upperSeparation + extraSeparation) * upperSepShare
+                                    + (upperSpin * upperSepShare).cross(body->getCenterOfMassPosition() - upperCom)
+                                : upperSeparation + extraSeparation)
+                            : (isCreature
+                                ? (lowerSpin * lowerSpinShare).cross(body->getCenterOfMassPosition() - lowerCom)
+                                : btVector3(0, 0, 0)))
                          : body->getLinearVelocity();
             if (result.poseRestored)
             {

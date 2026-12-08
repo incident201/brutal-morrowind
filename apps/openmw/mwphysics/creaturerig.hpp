@@ -3,6 +3,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <osg/Matrixf>
 #include <osg/Vec3f>
 namespace MWWorld
 {
@@ -14,21 +15,50 @@ namespace MWRender
 }
 namespace MWPhysics
 {
-    // One rigid part of a creature ragdoll. Its capsule is stored in the bone's own
-    // space, so it fits whatever pose the creature is in when it falls.
+    enum class CreatureArchetype
+    {
+        Biped,     // Upright humanoid or hunched bipedal creature
+        Quadruped, // Horizontal spine + limbs (wolf, bear, guar, kagouti, clannfear, rat, nix-hound)
+        Arthropod, // Shelled / multi-legged (mudcrab, shalk, scrib, kwama, spider, mechanical chair)
+        Flyer,     // Winged flyer (cliff racer, raven)
+        Aquatic,   // Swimmer or floating tentacled body (slaughterfish, netch, dreugh)
+        Generic    // Everything else (sphere centurion, bonelord, atronachs, custom mods)
+    };
+
+    // One convex piece of a creature body part in the part's bone-local bind-pose space.
+    struct CreatureHull
+    {
+        std::vector<osg::Vec3f> mVertices;
+        osg::Vec3f mCenter;
+        float mVolume = 0.f;
+        float mMinThickness = 1.f;
+    };
+
+    // One rigid body of a creature ragdoll, derived directly from the model's visible geometry
+    // and bind-pose skeleton in runtime (cached per model path).
     struct CreatureRigPart
     {
         std::string mBone;
         int mParent = -1; // earlier index in the rig; the first part is the root
-        osg::Vec3f mCenter, mAxis;
-        float mHalfLength = 0.f, mRadius = 0.f, mMass = 0.f;
-        float mSwing1 = 0.f, mSwing2 = 0.f, mTwist = 0.f;
+        osg::Matrixf mBindWorld; // bind-pose bone matrix in model space
+        std::vector<CreatureHull> mHulls; // 1 convex hull, or 2..4 sub-hulls for concave shapes
+        osg::Vec3f mCenter; // volume-weighted COM in bone-local bind space
+        osg::Vec3f mAxis;   // primary distal axis in bone-local bind space
+        float mHalfLength = 0.f, mRadius = 0.f, mVolume = 0.f, mMass = 0.f;
+        float mSwing1 = 45.f, mSwing2 = 35.f, mTwist = 20.f;
+        osg::Vec3f mBindBendAxisParent; // natural hinge axis in parent bone-local space when mHasBendAxis
+        bool mHasBendAxis = false;
+        bool mIsWing = false;
+        bool mIsAppendage = false; // tail, tentacle, antenna, long thin limb tip
+        bool mIsThin = false;      // very high aspect ratio (e.g. netch tentacle, whip tail)
     };
 
     struct CreatureRig
     {
         std::vector<CreatureRigPart> mParts;
+        CreatureArchetype mArchetype = CreatureArchetype::Generic;
         float mTotalMass = 0.f;
+        float mBodyExtent = 100.f;
         // A heavy body answers a kick more slowly than a light one.
         // The actor's own scale makes it heavier too.
         float kickScale(float actorScale = 1.f) const;
@@ -56,9 +86,9 @@ namespace MWPhysics
     DismemberCapabilities classifyHumanoidDismemberment(
         const MWWorld::Ptr& ptr, const MWRender::Animation* animation);
 
-    // The rig planned for this creature's model by scripts/creatures/build_rigs.py, or a
-    // runtime-synthesized humanoid rig for unknown upright Bip01 models (Tamriel Rebuilt / mods),
-    // or null for NPCs, the player, set pieces and non-humanoid models with no rig.
+    // Build (and cache per model path) the geometry-driven creature ragdoll blueprint directly from
+    // the creature's loaded OSG template (works for vanilla, expansions, Tamriel Rebuilt, and mods).
+    // Returns null for NPCs, the player, scripted set pieces, and models with no usable skeleton/geometry.
     const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr);
 }
 #endif

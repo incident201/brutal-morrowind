@@ -311,6 +311,96 @@ namespace SceneUtil
         return result;
     }
 
+    std::vector<RigGeometry::DominantVertex> RigGeometry::collectDominantBoneVertices(const osg::NodePath& path,
+        const std::function<std::optional<osg::Matrixf>(std::string_view)>& boneWorld) const
+    {
+        std::vector<DominantVertex> result;
+        if (!mData || !mSourceGeometry || path.size() < 2)
+            return result;
+        const auto* sourcePositions = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!sourcePositions || sourcePositions->empty())
+            return result;
+        auto skel = std::find_if(path.begin(), path.end(), [](osg::Node* n) {
+            return dynamic_cast<Skeleton*>(n) != nullptr;
+        });
+        if (skel == path.end())
+            return result;
+        auto skinRoot = path.end();
+        if (!mData->mRootBone.empty())
+            skinRoot = std::find_if(skel + 1, path.end(), [&](osg::Node* n) {
+                return Misc::StringUtils::ciEqual(n->getName(), mData->mRootBone);
+            });
+        if (skinRoot == path.end())
+        {
+            skinRoot = path.end() - 2;
+            if ((*skinRoot)->getName() != getName())
+                ++skinRoot;
+        }
+        else
+            ++skinRoot;
+        if (skinRoot <= skel)
+            skinRoot = skel + 1;
+        osg::Matrix compensation;
+        for (auto it = skel + 1; it != skinRoot; ++it)
+            if (const auto* transform = (*it)->asTransform())
+                transform->computeWorldToLocalMatrix(compensation, nullptr);
+        const osg::Matrixf skeletonInverse
+            = osg::Matrixf::inverse(computeLocalToWorldUnmasked(osg::NodePath(path.begin(), skel + 1)));
+        const osg::Matrixf drawableWorld = computeLocalToWorldUnmasked(path);
+        const osg::Matrixf suffix = osg::Matrixf(compensation) * mData->mTransform * drawableWorld;
+        std::vector<std::optional<osg::Matrixf>> matrices;
+        matrices.reserve(mData->mBones.size());
+        for (const auto& info : mData->mBones)
+        {
+            if (auto world = boneWorld(info.mName))
+                matrices.emplace_back(info.mInvBindMatrix * *world * skeletonInverse);
+            else
+                matrices.emplace_back(std::nullopt);
+        }
+        result.reserve(sourcePositions->size());
+        for (const auto& [influences, vertices] : mData->mInfluences)
+        {
+            std::size_t bestBone = mData->mBones.size();
+            float bestWeight = 0.f;
+            float totalWeight = 0.f;
+            osg::Matrixf matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+            for (const auto& [index, weight] : influences)
+            {
+                if (index >= matrices.size() || !matrices[index] || weight <= 0.f)
+                    continue;
+                totalWeight += weight;
+                if (weight > bestWeight)
+                {
+                    bestWeight = weight;
+                    bestBone = index;
+                }
+                for (int i = 0; i < 16; ++i)
+                    if (i % 4 != 3)
+                        matrix.ptr()[i] += matrices[index]->ptr()[i] * weight;
+            }
+            if (bestBone >= mData->mBones.size() || totalWeight <= 1e-4f)
+                continue;
+            if (std::abs(totalWeight - 1.f) > 1e-3f)
+            {
+                const float invTotal = 1.f / totalWeight;
+                for (int i = 0; i < 16; ++i)
+                    if (i % 4 != 3)
+                        matrix.ptr()[i] *= invTotal;
+            }
+            matrix *= suffix;
+            const std::string& ownerName = mData->mBones[bestBone].mName;
+            for (unsigned short vertex : vertices)
+            {
+                if (vertex >= sourcePositions->size())
+                    continue;
+                const osg::Vec3f pos = (*sourcePositions)[vertex] * matrix;
+                if (std::isfinite(pos.x()) && std::isfinite(pos.y()) && std::isfinite(pos.z()))
+                    result.push_back({ ownerName, pos, bestWeight / totalWeight });
+            }
+        }
+        return result;
+    }
+
     void RigGeometry::slimAroundBones(const std::map<std::string, float, std::less<>>& factors)
     {
         if (!mData || !mSourceGeometry)
