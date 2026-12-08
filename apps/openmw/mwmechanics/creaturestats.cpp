@@ -596,6 +596,7 @@ namespace MWMechanics
         mBrutalDeferredOnStrikeTicks = 0;
         mBrutalDeferredOnStrikeHealth = 0.f;
         mBrutalDeferredOnStrikeAttacker = {};
+        mBrutalKillFromPowered = mBrutalKillFromGroundFinisher = false;
         mBrutalWoundedFall = {};
         mBrutalWoundedFallAttacker = {};
         mBrutalFleeUntil = 0.0;

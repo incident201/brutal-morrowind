@@ -599,6 +599,7 @@ namespace MWRender
         void beginRagdollPose();
         void endRagdollPose(float recoveryDuration=0.f);
         bool isRagdollPose() const { return mRagdollPose; }
+        bool isRagdollRecovering() const { return mRagdollRecoveryProgress != nullptr; }
         // Current world-space hand/foot surfaces, including equipped gloves/boots.
         // Called once after beginRagdollPose freezes their descendant transforms.
         using RagdollExtremityVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;

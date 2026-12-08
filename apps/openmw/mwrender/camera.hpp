@@ -89,6 +89,16 @@ namespace MWRender
 
         void update(float duration, bool paused = false);
         void setPlayerDeathTime(std::optional<float> elapsed);
+        void startPlayerKnockdownView();
+        void beginPlayerKnockdownRecovery(float targetYaw, float duration, std::string_view standUpGroup);
+        void endPlayerKnockdownView();
+        bool isPlayerKnockdownView() const { return mPlayerDeathView && !mPlayerDeathView->death; }
+        std::optional<float> getPlayerKnockdownTargetYaw() const
+        {
+            if (mPlayerDeathView && !mPlayerDeathView->death && mPlayerDeathView->recovering)
+                return mPlayerDeathView->recoveryTargetYaw;
+            return std::nullopt;
+        }
 
         float getCameraDistance() const { return mCameraDistance; }
         void setPreferredCameraDistance(float v) { mPreferredCameraDistance = v; }
@@ -161,6 +171,14 @@ namespace MWRender
             osg::Vec3d eyeInHead;
             float pitchDrop = 0.f;
             float elapsed = 0.f;
+            bool death = true;
+            bool recovering = false;
+            float recoveryElapsed = 0.f;
+            float recoveryDuration = 0.6f;
+            float recoveryTargetYaw = 0.f;
+            double recoveryStartDroop = 0.;
+            double lastDroop = 0.;
+            std::string recoveryStandUpGroup;
         };
         std::optional<PlayerDeathView> mPlayerDeathView;
 
@@ -186,6 +204,7 @@ namespace MWRender
         osg::Vec3d getFocalPointOffset() const;
         void updateFocalPointOffset(float duration);
         void updatePosition();
+        void initPlayerHeadView(bool death);
         void updatePlayerDeathView();
 
         osg::ref_ptr<osg::Callback> mUpdateCallback;

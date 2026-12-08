@@ -682,12 +682,12 @@ namespace MWMechanics
         mDeathState = CharState_None;
     }
 
-    // An exhausted NPC (fatigue below zero) slumps into a living ragdoll instead of
+    // An exhausted actor (fatigue below zero) slumps into a living ragdoll instead of
     // Morrowind's knockout clip, and stays down until its fatigue recovers
     // (PhysicsSystem holds the recovery). True while the ragdoll owns the body.
     bool CharacterController::collapseIntoRagdoll(bool swimming)
     {
-        if (mPtr == getPlayer() || !mPtr.getClass().isNpc() || swimming || !Settings::game().mBrutalEnabled
+        if (!mPtr.getClass().isNpc() || swimming || !Settings::game().mBrutalEnabled
             || !Settings::game().mBrutalRagdoll)
             return false;
         if (mAnimation->isRagdollPose())
@@ -695,10 +695,53 @@ namespace MWMechanics
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (stats.isDead() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return false;
+        if (mPtr == getPlayer())
+        {
+            if (MWBase::Environment::get().getWorld()->isFlying(mPtr)
+                || mPtr.getClass().getNpcStats(mPtr).isWerewolf())
+                return false;
+            cancelAttackForKick();
+            cancelBrutalSlide();
+        }
         // A slight forward slump: the legs give way under the actor's own weight.
         const float yaw = mPtr.getRefData().getPosition().rot[2];
         const osg::Vec3f slump(std::sin(yaw), std::cos(yaw), 0.f);
         return MWBase::Environment::get().getWorld()->applyNpcKick(mPtr, slump * 60.f, MWWorld::Ptr(), true);
+    }
+
+    void CharacterController::finishPlayerKnockdownRecovery()
+    {
+        if (mPtr != getPlayer() || !mAnimation)
+            return;
+        auto* playerAnim = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
+        if (!playerAnim || !playerAnim->hasPlayerDeathView())
+            return;
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.isDead())
+            return;
+        const auto world = MWBase::Environment::get().getWorld();
+        auto* camera = world->getCamera();
+        const float targetYaw = (camera && camera->getPlayerKnockdownTargetYaw())
+            ? *camera->getPlayerKnockdownTargetYaw()
+            : mPtr.getRefData().getPosition().rot[2];
+        stats.setKnockedDown(false);
+        stats.setHitRecovery(false);
+        if (mHitState != CharState_None)
+        {
+            clearStateAnimation(mCurrentHit);
+            mHitState = CharState_None;
+            mCurrentHit.clear();
+        }
+        world->rotateObject(mPtr, osg::Vec3f(0.f, 0.f, targetYaw));
+        if (camera)
+            camera->endPlayerKnockdownView();
+        playerAnim->restorePlayerDeathView();
+        if (camera)
+            camera->processViewChange();
+        auto& movementSettings = mPtr.getClass().getMovementSettings(mPtr);
+        movementSettings.mPosition[0] = movementSettings.mPosition[1] = movementSettings.mPosition[2] = 0.f;
+        movementSettings.mRotation[0] = movementSettings.mRotation[1] = movementSettings.mRotation[2] = 0.f;
+        forceStateUpdate();
     }
 
     void CharacterController::refreshHitRecoilAnims()
@@ -753,7 +796,14 @@ namespace MWMechanics
         if (!knockout && !knockdown && !recovery && !block)
             return;
 
-        if (knockout && collapseIntoRagdoll(isSwimming))
+        if (mPtr == getPlayer() && !knockout)
+        {
+            const auto* playerAnim = dynamic_cast<const MWRender::NpcAnimation*>(mAnimation);
+            if (mAnimation->isRagdollPose() || (playerAnim && playerAnim->hasPlayerDeathView()))
+                return;
+        }
+
+        if ((knockout || (mPtr == getPlayer() && knockdown)) && collapseIntoRagdoll(isSwimming))
             return;
 
         MWRender::Animation::AnimPriority priority(Priority_Knockdown);
@@ -4033,6 +4083,12 @@ namespace MWMechanics
             || (mAnimation->isRagdollPose() && !cls.getCreatureStats(mPtr).isDead()))
         {
             mBrutalSprinting = false;
+            if (mPtr == getPlayer() && cls.isActor())
+            {
+                auto& movementSettings = cls.getMovementSettings(mPtr);
+                movementSettings.mPosition[0] = movementSettings.mPosition[1] = movementSettings.mPosition[2] = 0.f;
+                movementSettings.mRotation[0] = movementSettings.mRotation[1] = movementSettings.mRotation[2] = 0.f;
+            }
             return;
         }
         if (cls.isActor() && (cls.getCreatureStats(mPtr).mBrutalParried
@@ -4052,6 +4108,17 @@ namespace MWMechanics
         }
 
         bool isPlayer = mPtr == MWMechanics::getPlayer();
+        const bool playerKnockdownRecovering = isPlayer && cls.isActor() && !cls.getCreatureStats(mPtr).isDead()
+            && mAnimation && !mAnimation->isRagdollPose()
+            && dynamic_cast<MWRender::NpcAnimation*>(mAnimation)
+            && static_cast<MWRender::NpcAnimation*>(mAnimation)->hasPlayerDeathView();
+        if (playerKnockdownRecovering)
+        {
+            mBrutalSprinting = false;
+            auto& movementSettings = cls.getMovementSettings(mPtr);
+            movementSettings.mPosition[0] = movementSettings.mPosition[1] = movementSettings.mPosition[2] = 0.f;
+            movementSettings.mRotation[0] = movementSettings.mRotation[1] = movementSettings.mRotation[2] = 0.f;
+        }
         if (isPlayer && cls.isActor())
         {
             auto& stats = cls.getCreatureStats(mPtr);
@@ -4781,7 +4848,8 @@ namespace MWMechanics
 
             if (!mSkipAnim)
             {
-                if (isPlayer && (mGroundFinisher || mBackstab.mPhase == BrutalBackstabPhase::Executing))
+                if (isPlayer && (mGroundFinisher || mBackstab.mPhase == BrutalBackstabPhase::Executing
+                        || playerKnockdownRecovering))
                     rot = {};
                 if (!isKnockedDown() && !isKnockedOut())
                 {
@@ -4837,6 +4905,13 @@ namespace MWMechanics
             ? mAnimation->getCurrentTime(mBrutalNpcActionGroup) : -1.f;
         osg::Vec3f movementFromAnimation
             = mAnimation->runAnimation(mSkipAnim && !isScriptedAnimPlaying() ? 0.f : duration);
+        if (playerKnockdownRecovering)
+        {
+            const bool playingStandUp = mAnimation->isPlaying("brutal_standup_front")
+                || mAnimation->isPlaying("brutal_standup_back");
+            if (!playingStandUp && !mAnimation->isRagdollRecovering())
+                finishPlayerKnockdownRecovery();
+        }
         // The retained flanking pose must not rotate a stationary attack's
         // authored root travel away from the actor's actual facing.
         if (stationaryDmPoseYaw != 0.f)
@@ -5393,7 +5468,9 @@ namespace MWMechanics
         if (mPtr.getClass().isActor() && (mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchActive
                 || !mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty()))
             return false; // The paired animation owns recovery until it releases this actor.
-        if (!mAnimation || !mPtr.getClass().isActor() || mPtr == getPlayer()
+        const bool playerStandUp = mPtr == getPlayer()
+            && (preferred == "brutal_standup_front" || preferred == "brutal_standup_back");
+        if (!mAnimation || !mPtr.getClass().isActor() || (mPtr == getPlayer() && !playerStandUp)
             || mPtr.getClass().getCreatureStats(mPtr).isDead() || isDead()
             || mAnimation->isRagdollPose() || isKnockedDown() || isKnockedOut()
             || isScriptedAnimPlaying())
@@ -5627,7 +5704,11 @@ namespace MWMechanics
         auto& env = MWBase::Environment::get();
         if (target == getPlayer() && env.getWorld()->getGodModeState())
             return;
-        env.getWorld()->addActorExternalVelocity(target, *away * 250.f);
+        if (target == getPlayer())
+            env.getWorld()->applyNpcKick(
+                target, *away * 250.f + osg::Vec3f(0.f, 0.f, 250.f * .35f), mPtr, false);
+        else
+            env.getWorld()->addActorExternalVelocity(target, *away * 250.f);
         if (Settings::game().mBrutalCombatSounds)
             env.getSoundManager()->playSound3D(target, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
         env.getLuaManager()->onHit(mPtr, target, {}, {}, -1, 1.f, 5.f, true,

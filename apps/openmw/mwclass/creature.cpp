@@ -383,6 +383,7 @@ namespace MWClass
         const MWWorld::Ptr& attacker, bool successful, MWMechanics::DamageSourceType sourceType, bool, bool weak, bool) const
     {
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
+        const bool wasDead = stats.isDead();
 
         // Self defense
         bool setOnPcHitMe = true;
@@ -485,6 +486,9 @@ namespace MWClass
                     stats.setHitRecovery(true); // Is this supposed to always occur?
             }
         }
+
+        if (!wasDead && stats.isDead())
+            MWBase::Environment::get().getMechanicsManager()->actorKilled(ptr, attacker);
     }
 
     std::unique_ptr<MWWorld::Action> Creature::activate(const MWWorld::Ptr& ptr, const MWWorld::Ptr& actor) const

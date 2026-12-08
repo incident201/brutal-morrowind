@@ -1032,6 +1032,18 @@ namespace MWLua
         });
     }
 
+    void LuaManager::playerAdrenalineKill(const MWWorld::Ptr& target, bool groundFinisher)
+    {
+        if (mPlayer.isEmpty() || target.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["target"] = LObject(target);
+            data["groundFinisher"] = groundFinisher;
+            sendLocalEvent(mPlayer, "BrutalAdrenalineKill", data);
+        });
+    }
+
     void LuaManager::thrownObjectHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& item,
         const MWWorld::Ptr& victim, const osg::Vec3f& hitPos, const osg::Vec3f& normal,
         const osg::Vec3f& velocity, float mass, bool adrenaline, bool headHit, bool knockedDown,

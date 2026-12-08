@@ -1728,6 +1728,13 @@ namespace MWRender
             // Dark Messiah's wounded guard: used only while the NPC is wounded.
             loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_npc_wounded.nif"), smodel);
         }
+        else if (!isWerewolf && mPtr == MWMechanics::getPlayer() && mViewMode == VM_Normal
+            && Settings::game().mUseAdditionalAnimSources && !Settings::game().mBrutalClassicNpcAnimations)
+        {
+            // Load Dark Messiah stand-up clips for the player's full-body living ragdoll recovery.
+            addSingleAnimSource("animations/brutal_npc/brutal_standup_front.kf", smodel, true);
+            addSingleAnimSource("animations/brutal_npc/brutal_standup_back.kf", smodel, true);
+        }
 
         mWeaponAnimationTime->updateStartTime();
         updateBodyAwareness();

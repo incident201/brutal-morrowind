@@ -1331,7 +1331,11 @@ namespace MWMechanics
             openBrutalGuard(target);
             if (!godmode)
             {
-                world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
+                if (!isBash && isPlayer)
+                    world->applyNpcKick(target,
+                        pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
+                else
+                    world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
                 env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, isBash ? 7.f : 6.f, true,
                     getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
@@ -1353,7 +1357,11 @@ namespace MWMechanics
         if (godmode)
             return;
         spendTargetFatigue(20.f);
-        world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
+        if (!isBash && isPlayer)
+            world->applyNpcKick(target,
+                pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
+        else
+            world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
         if (!isPlayer)
             env.getMechanicsManager()->staggerActor(target, isBash ? "brutal_hit" : "brutal_push_front");
         env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, isBash ? 7.f : 6.f, true,

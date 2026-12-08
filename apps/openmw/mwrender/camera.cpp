@@ -192,6 +192,8 @@ namespace MWRender
 
     void Camera::updateCamera(osg::Camera* cam)
     {
+        if (mPlayerDeathView)
+            updatePlayerDeathView();
         osg::Quat orient = getOrient();
         osg::Vec3d forward = orient * osg::Vec3d(0, 1, 0);
         osg::Vec3d up = orient * osg::Vec3d(0, 0, 1);
@@ -221,7 +223,16 @@ namespace MWRender
         {
             wm->showCrosshair(false);
             if (!paused)
+            {
+                if (!mPlayerDeathView->death)
+                {
+                    if (mPlayerDeathView->recovering)
+                        mPlayerDeathView->recoveryElapsed += duration;
+                    else
+                        mPlayerDeathView->elapsed += duration;
+                }
                 updatePlayerDeathView();
+            }
             return;
         }
 
@@ -238,6 +249,41 @@ namespace MWRender
         updatePosition();
     }
 
+    void Camera::initPlayerHeadView(bool death)
+    {
+        const osg::Quat orientation = getOrient();
+        osg::Vec3d eyeInHead;
+        osg::Quat orientationInHead = orientation;
+        if (const auto head = mAnimation ? mAnimation->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
+        {
+            osg::Vec3d eye = mPosition;
+            const osg::Vec3d fromHead = eye - osg::Vec3d(head->getTrans());
+            if (!mPlayerDeathView && mMode != Mode::FirstPerson)
+            {
+                const osg::Quat heading(mYaw + mExtraYaw, osg::Vec3d(0, 0, 1));
+                eye = osg::Vec3d(head->getTrans()) + heading * osg::Vec3d(0, 5, 8);
+            }
+            else if (fromHead.length2() > 24. * 24.)
+                eye = osg::Vec3d(head->getTrans()) + fromHead * (24. / fromHead.length());
+            // Convert the existing eye, including its gameplay offsets, to the
+            // full-body rig before Bullet advances it. The anchor moves with the head.
+            eyeInHead = eye * osg::Matrixd::inverse(*head);
+            orientationInHead = orientation * boneRotation(*head).inverse();
+        }
+        const float entryPitch = mPlayerDeathView ? 0.f : (mPitch + mExtraPitch);
+        const float pitchDrop = std::clamp(entryPitch + osg::DegreesToRadians(83.f),
+            0.f, osg::DegreesToRadians(42.f));
+        PlayerDeathView view;
+        view.orientationInHead = orientationInHead;
+        view.orientation = orientation;
+        view.eyeInHead = eyeInHead;
+        view.pitchDrop = pitchDrop;
+        view.death = death;
+        mPlayerDeathView.emplace(std::move(view));
+        mCameraDistance = 0.f;
+        mQueuedMode.reset();
+    }
+
     void Camera::setPlayerDeathTime(std::optional<float> elapsed)
     {
         if (!elapsed)
@@ -247,54 +293,93 @@ namespace MWRender
             return;
         }
         if (!mPlayerDeathView)
+            initPlayerHeadView(true);
+        else if (!mPlayerDeathView->death)
         {
-            const osg::Quat orientation = getOrient();
-            osg::Vec3d eyeInHead;
-            osg::Quat orientationInHead = orientation;
-            if (const auto head = mAnimation ? mAnimation->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
-            {
-                osg::Vec3d eye = mPosition;
-                const osg::Vec3d fromHead = eye - osg::Vec3d(head->getTrans());
-                if (mMode != Mode::FirstPerson)
-                {
-                    const osg::Quat heading(mYaw + mExtraYaw, osg::Vec3d(0, 0, 1));
-                    eye = osg::Vec3d(head->getTrans()) + heading * osg::Vec3d(0, 5, 8);
-                }
-                else if (fromHead.length2() > 24. * 24.)
-                    eye = osg::Vec3d(head->getTrans()) + fromHead * (24. / fromHead.length());
-                // Convert the existing eye, including its gameplay offsets, to the
-                // death rig before Bullet advances it. The anchor moves with the head.
-                eyeInHead = eye * osg::Matrixd::inverse(*head);
-                orientationInHead = orientation * boneRotation(*head).inverse();
-            }
-            const float entryPitch = mPitch + mExtraPitch;
-            const float pitchDrop = std::clamp(entryPitch + osg::DegreesToRadians(83.f),
-                0.f, osg::DegreesToRadians(42.f));
-            mPlayerDeathView.emplace(PlayerDeathView{ orientationInHead, orientation, eyeInHead, pitchDrop });
-            mCameraDistance = 0.f;
-            mQueuedMode.reset();
+            // Seamlessly promote an active living knockdown/stand-up view into death.
+            mPlayerDeathView->death = true;
+            mPlayerDeathView->recovering = false;
+            mPlayerDeathView->recoveryStandUpGroup.clear();
         }
         mPlayerDeathView->elapsed = *elapsed;
     }
 
+    void Camera::startPlayerKnockdownView()
+    {
+        if (mPlayerDeathView && mPlayerDeathView->death)
+            return;
+        initPlayerHeadView(false);
+        updatePlayerDeathView();
+    }
+
+    void Camera::beginPlayerKnockdownRecovery(float targetYaw, float duration, std::string_view standUpGroup)
+    {
+        if (mPlayerDeathView && mPlayerDeathView->death)
+            return;
+        if (!mPlayerDeathView)
+            initPlayerHeadView(false);
+        auto& view = *mPlayerDeathView;
+        view.recovering = true;
+        view.recoveryElapsed = 0.f;
+        view.recoveryDuration = std::max(duration, 0.25f);
+        view.recoveryTargetYaw = targetYaw;
+        view.recoveryStandUpGroup = std::string(standUpGroup);
+        view.recoveryStartDroop = view.lastDroop;
+    }
+
+    void Camera::endPlayerKnockdownView()
+    {
+        if (!mPlayerDeathView || mPlayerDeathView->death)
+            return;
+        mPlayerDeathView.reset();
+        mRoll = 0.f;
+        instantTransition();
+        mProcessViewChange = true;
+    }
+
     void Camera::updatePlayerDeathView()
     {
-        if (mTrackingPtr.isEmpty() || !mAnimation)
+        if (mTrackingPtr.isEmpty() || !mAnimation || !mPlayerDeathView)
             return;
 
         auto& death = *mPlayerDeathView;
-        const float t = std::clamp(death.elapsed / .72f, 0.f, 1.f);
-        double droop = death.pitchDrop * t * t * (3.f - 2.f * t);
+        float recoveryProgress = 0.f;
+        double droop = 0.;
+        if (death.recovering)
+        {
+            bool fromAnim = false;
+            if (!death.recoveryStandUpGroup.empty() && mAnimation->isPlaying(death.recoveryStandUpGroup))
+            {
+                const float start = mAnimation->getTextKeyTime(death.recoveryStandUpGroup + ": start");
+                const float stop = mAnimation->getTextKeyTime(death.recoveryStandUpGroup + ": stop");
+                if (stop > start)
+                {
+                    const float cur = mAnimation->getCurrentTime(death.recoveryStandUpGroup);
+                    recoveryProgress = std::clamp((cur - start) / (stop - start), 0.f, 1.f);
+                    fromAnim = true;
+                }
+            }
+            if (!fromAnim)
+                recoveryProgress = std::clamp(death.recoveryElapsed / std::max(death.recoveryDuration, 1e-3f), 0.f, 1.f);
+            const float droopT = std::clamp(recoveryProgress / .5f, 0.f, 1.f);
+            droop = death.recoveryStartDroop * (1. - static_cast<double>(droopT * droopT * (3.f - 2.f * droopT)));
+        }
+        else
+        {
+            const float t = std::clamp(death.elapsed / .72f, 0.f, 1.f);
+            droop = death.pitchDrop * t * t * (3.f - 2.f * t);
+        }
+
         if (const auto head = mAnimation->getBoneWorldMatrix("Bip01 Head"))
         {
             mTrackedPosition = head->getTrans();
             const osg::Vec3d eye = death.eyeInHead * osg::Matrixd(*head);
             const osg::Vec3d up(0., 0., 1.);
-            mPosition = clearDeathBody(*mAnimation, eye, up, mHeightScale);
-            osg::Vec3d correction = mPosition - eye;
+            osg::Vec3d headPos = clearDeathBody(*mAnimation, eye, up, mHeightScale);
+            osg::Vec3d correction = headPos - eye;
             constexpr double maxBodyCorrection = 10.;
             if (correction.normalize() > maxBodyCorrection)
-                mPosition = eye + correction * maxBodyCorrection;
+                headPos = eye + correction * maxBodyCorrection;
 
             const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
             constexpr float radius = 3.f;
@@ -303,10 +388,10 @@ namespace MWRender
             const auto findFloor = [&](const osg::Vec3d& point) {
                 return rays->castRay(point + up * 12., point - up * 36., worldGeometry);
             };
-            const auto floor = findFloor(mPosition);
+            const auto floor = findFloor(headPos);
             const bool hasFloor = floor.mHit && floor.mHitNormal.z() > .5f;
             if (hasFloor)
-                mPosition.z() = std::max(mPosition.z(), static_cast<double>(floor.mHitPos.z()) + 6.);
+                headPos.z() = std::max(headPos.z(), static_cast<double>(floor.mHitPos.z()) + 6.);
 
             // Begin above the surface if the head bone itself has settled
             // into the floor. Sweep the final eye placement against walls.
@@ -314,29 +399,59 @@ namespace MWRender
             const auto anchorFloor = findFloor(anchor);
             if (anchorFloor.mHit && anchorFloor.mHitNormal.z() > .5f)
                 anchor.z() = std::max(anchor.z(), static_cast<double>(anchorFloor.mHitPos.z()) + 6.);
-            const osg::Vec3d offset = mPosition - anchor;
+            const osg::Vec3d offset = headPos - anchor;
             if (offset.length2() > .001)
             {
-                const auto hit = rays->castSphere(anchor, mPosition, radius, worldGeometry);
+                const auto hit = rays->castSphere(anchor, headPos, radius, worldGeometry);
                 if (hit.mHit)
                 {
                     const osg::Vec3d safe = osg::Vec3d(hit.mHitPos + hit.mHitNormal * radius) - anchor;
-                    mPosition = anchor + offset * std::clamp((safe * offset) / offset.length2(), 0., 1.);
+                    headPos = anchor + offset * std::clamp((safe * offset) / offset.length2(), 0., 1.);
                 }
             }
 
             const osg::Quat eyes = death.orientationInHead * boneRotation(*head);
             if (hasFloor)
             {
-                const double height = mPosition.z() - floor.mHitPos.z();
+                const double height = headPos.z() - floor.mHitPos.z();
                 const double room = std::clamp((height - 6.) / 30., 0., 1.);
                 const double limit = osg::DegreesToRadians(14. + 28. * room * room * (3. - 2. * room));
                 droop = std::min(droop, limit);
             }
             if (const auto neck = mAnimation->getBoneWorldMatrix("Bip01 Neck"))
-                droop = limitDeathNeckPitch(eyes, osg::Vec3d(neck->getTrans()) - mPosition, droop);
+                droop = limitDeathNeckPitch(eyes, osg::Vec3d(neck->getTrans()) - headPos, droop);
 
-            death.orientation = osg::Quat(-droop, osg::Vec3d(1., 0., 0.)) * eyes;
+            const osg::Quat headOrient = osg::Quat(-droop, osg::Vec3d(1., 0., 0.)) * eyes;
+            if (death.recovering)
+            {
+                const float blendStart = death.recoveryStandUpGroup.empty() ? 0.f : .45f;
+                const float rawBlend = std::clamp((recoveryProgress - blendStart) / std::max(1.f - blendStart, 1e-3f), 0.f, 1.f);
+                const double blendW = static_cast<double>(rawBlend * rawBlend * (3.f - 2.f * rawBlend));
+                const auto actorPos = mTrackingPtr.getRefData().getPosition().asVec3();
+                const auto* baseNode = mTrackingPtr.getRefData().getBaseNode();
+                const double scale = baseNode ? static_cast<double>(baseNode->getScale().z()) : 1.;
+                osg::Vec3d targetPos(actorPos.x(), actorPos.y(), actorPos.z() + mHeight * scale);
+                const osg::Vec3d targetDelta = targetPos - anchor;
+                if (targetDelta.length2() > .001)
+                {
+                    const auto hit = rays->castSphere(anchor, targetPos, radius, worldGeometry);
+                    if (hit.mHit)
+                    {
+                        const osg::Vec3d safe = osg::Vec3d(hit.mHitPos + hit.mHitNormal * radius) - anchor;
+                        targetPos = anchor + targetDelta * std::clamp((safe * targetDelta) / targetDelta.length2(), 0., 1.);
+                    }
+                }
+                mPosition = headPos * (1. - blendW) + targetPos * blendW;
+                const osg::Quat targetOrient(-static_cast<double>(death.recoveryTargetYaw), osg::Vec3d(0., 0., 1.));
+                death.orientation.slerp(blendW, headOrient, targetOrient);
+                death.lastDroop = droop * (1. - blendW);
+            }
+            else
+            {
+                mPosition = headPos;
+                death.orientation = headOrient;
+                death.lastDroop = droop;
+            }
         }
     }
 

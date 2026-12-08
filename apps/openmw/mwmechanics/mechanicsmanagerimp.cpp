@@ -24,6 +24,7 @@
 
 #include "../mwbase/dialoguemanager.hpp"
 #include "../mwbase/environment.hpp"
+#include "../mwbase/luamanager.hpp"
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/statemanager.hpp"
 #include "../mwbase/windowmanager.hpp"
@@ -1637,11 +1638,19 @@ namespace MWMechanics
         if (victim == attacker)
             return; // known to happen
 
+        const MWWorld::Ptr& player = getPlayer();
+        if (attacker == player && victim.getClass().isActor())
+        {
+            const auto& victimStats = victim.getClass().getCreatureStats(victim);
+            if (!victimStats.mBrutalKillFromPowered)
+                MWBase::Environment::get().getLuaManager()->playerAdrenalineKill(
+                    victim, victimStats.mBrutalKillFromGroundFinisher);
+        }
+
         if (!victim.getClass().isNpc())
             return; // TODO: implement animal rights
 
         const MWMechanics::NpcStats& victimStats = victim.getClass().getNpcStats(victim);
-        const MWWorld::Ptr& player = getPlayer();
         bool canCommit = attacker == player && canCommitCrimeAgainst(victim, attacker);
 
         // For now we report only about crimes of player and player's followers

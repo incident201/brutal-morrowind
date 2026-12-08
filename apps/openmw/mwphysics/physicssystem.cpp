@@ -60,6 +60,7 @@
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/brutalstamina.hpp"
 #include "../mwmechanics/creaturestats.hpp"
+#include "../mwmechanics/npcstats.hpp"
 #include "../mwmechanics/character.hpp"
 #include "../mwmechanics/damagesourcetype.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
@@ -72,6 +73,7 @@
 #include "../mwworld/player.hpp"
 
 #include "../mwrender/bulletdebugdraw.hpp"
+#include "../mwrender/camera.hpp"
 #include "../mwrender/npcanimation.hpp"
 
 #include "../mwworld/class.hpp"
@@ -1172,7 +1174,21 @@ namespace MWPhysics
             actor->updatePosition();
         }
         if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+        {
             animation->endRagdollPose();
+            if (ptr == MWMechanics::getPlayer() && ptr.getClass().isActor()
+                && !ptr.getClass().getCreatureStats(ptr).isDead())
+            {
+                ptr.getClass().getCreatureStats(ptr).setKnockedDown(false);
+                const auto world = MWBase::Environment::get().getWorld();
+                if (auto* camera = world->getCamera())
+                    camera->endPlayerKnockdownView();
+                if (auto* playerAnim = dynamic_cast<MWRender::NpcAnimation*>(animation))
+                    playerAnim->restorePlayerDeathView();
+                if (auto* camera = world->getCamera())
+                    camera->processViewChange();
+            }
+        }
     }
 
     namespace
@@ -1247,8 +1263,17 @@ namespace MWPhysics
         auto* actor=getActor(ptr);
         auto* animation=world->getAnimation(ptr);
         const bool isCreature = ptr.getType()==ESM::REC_CREA;
-        if ((ptr.getType()!=ESM::REC_NPC_ && !isCreature) || ptr==MWMechanics::getPlayer() || !actor || !animation
+        const bool isPlayer = ptr==MWMechanics::getPlayer();
+        if ((ptr.getType()!=ESM::REC_NPC_ && !isCreature) || !actor || !animation
             || ptr.getClass().getCreatureStats(ptr).isDead() || animation->isRagdollPose()) return false;
+        if (isPlayer)
+        {
+            const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
+                || ptr.getClass().getNpcStats(ptr).isWerewolf()
+                || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+                return false;
+        }
         const auto* rig = findCreatureRig(ptr);
         // A heavy creature answers more slowly; one with no legs, wings or fins cannot be moved at all.
         const auto* record = isCreature ? ptr.get<ESM::Creature>()->mBase : nullptr;
@@ -1279,7 +1304,10 @@ namespace MWPhysics
         // A kick needs the void behind the target, or something below the shoulders
         // to trip over: a table, crate, bed, chair, waist-high rock or a stair flight.
         // Anything reaching the shoulders is a wall and keeps the ordinary push.
+        // For the player, kicks only trigger ragdoll on a real cliff/drop-off behind
+        // them (not furniture trips or ordinary staircases).
         bool trip=false;
+        const bool checkLedgeOnly = ledgeOnly || (isPlayer && !knockDown);
         if (ledge && !knockDown)
         {
             const osg::Vec3f shoulders=position+osg::Vec3f(0,0,1.6f*half.z());
@@ -1287,7 +1315,7 @@ namespace MWPhysics
             else
             {
                 const bool blocked = castSphere(chest,chest+direction*(60.f*units),half.x()*.8f,mask).mHit;
-                if (ledgeOnly)
+                if (checkLedgeOnly)
                     ledge = !blocked;
                 else
                     trip = blocked || tripObstacleBehind(position,direction,half,units);
@@ -1302,7 +1330,7 @@ namespace MWPhysics
                 const auto support=castRay(p+osg::Vec3f(0,0,8),p-osg::Vec3f(0,0,40.f*units),mask);
                 if (support.mHit && support.mHitNormal.z()>.5f) { ledge=false; break; }
             }
-        if (ledge && ledgeOnly)
+        if (ledge && checkLedgeOnly)
             for (float lateral : {-0.7f, 0.f, 0.7f})
             {
                 // A lower distant endpoint can be a staircase or a ramp. Follow
@@ -1324,6 +1352,24 @@ namespace MWPhysics
                 }
                 if (followsFloor) { ledge = false; break; }
             }
+        auto* playerAnimation = isPlayer ? dynamic_cast<MWRender::NpcAnimation*>(animation) : nullptr;
+        const bool hadPlayerView = playerAnimation && playerAnimation->hasPlayerDeathView();
+        if (ledge && isPlayer)
+        {
+            if (!playerAnimation)
+                ledge = false;
+            else
+            {
+                MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
+                if (!mHeldObject.isEmpty())
+                {
+                    if (auto* camera = world->getCamera())
+                        releaseHeldObject(ptr, camera->getPosition(),
+                            camera->getOrient() * osg::Vec3f(0.f, 1.f, 0.f), 0.f, false);
+                }
+                playerAnimation->preparePlayerDeathPose();
+            }
+        }
         Ragdoll::BoneMatrices bones;
         if (ledge && rig)
         {
@@ -1332,6 +1378,8 @@ namespace MWPhysics
         }
         else if (ledge) for (const auto& name:Ragdoll::getRequiredBones())
         { auto bone=animation->getBoneWorldMatrix(name); if (!bone) {ledge=false;break;} bones.emplace(name,*bone); }
+        if (!ledge && isPlayer && playerAnimation && !hadPlayerView && playerAnimation->hasPlayerDeathView())
+            playerAnimation->restorePlayerDeathView();
         if (!ledge)
         {
             // A charged melee ledge probe must not introduce the kick's ordinary
@@ -1340,12 +1388,15 @@ namespace MWPhysics
             if (!continuing)
             {
                 if (!immobile) actor->addExternalVelocity(push);
-                // Creatures keep their own hit animations: no group is imposed on them.
-                const std::string reaction = isCreature
-                    ? std::string()
-                    : (!reactionOverride.empty() ? std::string(reactionOverride)
-                                                 : chooseKickReaction(ptr, attacker, direction, 2.f * half.z()));
-                MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr, reaction);
+                // Creatures keep their own hit animations; blows never stagger the player on level ground.
+                if (!isPlayer)
+                {
+                    const std::string reaction = isCreature
+                        ? std::string()
+                        : (!reactionOverride.empty() ? std::string(reactionOverride)
+                                                     : chooseKickReaction(ptr, attacker, direction, 2.f * half.z()));
+                    MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr, reaction);
+                }
                 // Source rechecks support throughout a push, not only at contact.
                 if (!isCreature || (rig && !immobile))
                     mKickWatches[ptr.mRef]={ptr,attacker,direction,0.f,kick.z()*weight/push.length()};
@@ -1430,11 +1481,12 @@ namespace MWPhysics
         const osg::Vec3f contact = impactPointOverride
             ? *impactPointOverride
             : (rig ? creatureContact : humanContact);
-        MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr);
+        if (!isPlayer)
+            MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr);
         animation->beginRagdollPose();
         try {
             const auto sample = mRagdollAnimation.find(ptr.mRef);
-            const auto motion = Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+            const auto motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
                 ? sample->second.motion : Ragdoll::BoneMotion{};
             Ragdoll::UnsupportedExtremityBones unsupportedBones;
             const auto surfaceVertices = animation->getRagdollExtremityVertices(&unsupportedBones);
@@ -1451,10 +1503,35 @@ namespace MWPhysics
             auto& state=mPushRagdolls[ptr.mRef]; state.peakZ=state.previousZ=position.z(); state.attacker=attacker;
             state.knockDown=knockDown;
             state.safeOrigin=position; state.hasSafeOrigin=true;
-            // Each surviving fall gets one equipment drop roll per held item.
-            world->releaseNpcRagdollEquipment(ptr);
-        } catch (...) {animation->endRagdollPose();throw;}
-        if (!attacker.isEmpty() && !knockDown)
+            if (isPlayer)
+            {
+                auto& playerStats = ptr.getClass().getCreatureStats(ptr);
+                playerStats.setKnockedDown(true);
+                playerStats.mBrutalBlockRequested = playerStats.mBrutalBlockRaised = playerStats.mBrutalParry = false;
+                playerStats.mBrutalSlidePhase = 0;
+                playerStats.mBrutalSliding = playerStats.mBrutalSlideLow = false;
+                if (auto* camera = world->getCamera())
+                    camera->startPlayerKnockdownView();
+            }
+            else
+            {
+                // Each surviving NPC fall gets one equipment drop roll per held item;
+                // a living player retains held weapons and shield.
+                world->releaseNpcRagdollEquipment(ptr);
+            }
+        } catch (...) {
+            animation->endRagdollPose();
+            if (isPlayer)
+            {
+                ptr.getClass().getCreatureStats(ptr).setKnockedDown(false);
+                if (auto* camera = world->getCamera())
+                    camera->endPlayerKnockdownView();
+                if (playerAnimation && !hadPlayerView)
+                    playerAnimation->restorePlayerDeathView();
+            }
+            throw;
+        }
+        if (!attacker.isEmpty() && !knockDown && !isPlayer)
             MWBase::Environment::get().getLuaManager()->npcKickRagdoll(attacker, ptr);
         return true;
     }
@@ -2199,7 +2276,9 @@ namespace MWPhysics
                 const bool creatureSettled = ragdoll->isCreature()
                     && supported && dynamics[1].length() < 30.f
                     && (ragdoll->angularSpeed() < 3.0f || push.age >= 3.0f);
-                if (creatureSettled || (!ragdoll->isCreature() && supported && ragdoll->speed() < 35.f && ragdoll->angularSpeed() < 1.5f))
+                if (creatureSettled
+                    || (!ragdoll->isCreature() && supported && ragdoll->speed() < 35.f
+                        && (ragdoll->angularSpeed() < 1.5f || push.age >= 4.0f)))
                     push.settled += duration;
                 else
                     push.settled = 0.f;
@@ -2242,6 +2321,7 @@ namespace MWPhysics
         for (const auto& recoverPtr : recover)
         {
             MWWorld::Ptr ptr = recoverPtr;
+            const bool isPlayer = ptr == MWMechanics::getPlayer();
             auto* animation = world->getAnimation(ptr);
             std::vector<std::pair<std::string, osg::Matrixf>> poses;
             std::optional<osg::Vec3f> safePos;
@@ -2253,11 +2333,13 @@ namespace MWPhysics
                 // Copy poses before relocating/rotating the actor, which can resample the ragdoll's pose list.
                 poses = found->second->getLastBonePoses();
                 const auto dynamics = found->second->getDynamics();
+                const bool inWater = mWaterEnabled && !dynamics.empty() && dynamics[0].z() < mWaterHeight;
                 std::optional<osg::Vec3f> fallbackOrigin;
                 if (const auto pushIt = mPushRagdolls.find(ptr.mRef);
                     pushIt != mPushRagdolls.end() && pushIt->second.hasSafeOrigin)
                     fallbackOrigin = pushIt->second.safeOrigin;
-                if (animation && Settings::game().mDarkMessiahStandUp && !Settings::game().mBrutalClassicNpcAnimations)
+                if (animation && Settings::game().mDarkMessiahStandUp && !Settings::game().mBrutalClassicNpcAnimations
+                    && (!isPlayer || !inWater))
                 {
                     // SCHED_MM_STAND_UP_FRONT/BACK. Both clips start lying with the head behind the
                     // actor's final facing, face down (front) or face up (back). Turn the actor to
@@ -2284,11 +2366,12 @@ namespace MWPhysics
                         }
                     }
                 }
-                if (animation && ptr.getType() == ESM::REC_CREA && standUp.empty() && poses.size() >= 2)
+                if (animation && (ptr.getType() == ESM::REC_CREA || isPlayer) && standUp.empty() && poses.size() >= 2)
                 {
-                    // Creatures have no DM stand-up clip and recover via animation blend.
-                    // Align yaw to the lying spine (pelvis->head if prone, head->pelvis if
-                    // supine) so the blend pitches cleanly upright without a 180-deg twist.
+                    // Creatures (and player fallback/water recovery) have no DM stand-up clip and
+                    // recover via animation blend. Align yaw to the lying spine (pelvis->head if
+                    // prone, head->pelvis if supine) so the blend pitches cleanly upright without
+                    // a 180-deg twist.
                     const auto at = [&](std::string_view name) -> std::optional<osg::Vec3f> {
                         for (const auto& [bone, matrix] : poses)
                             if (bone == name)
@@ -2333,11 +2416,12 @@ namespace MWPhysics
             if (animation && (relocated || standUpYaw) && !poses.empty())
                 for (const auto& [bone, matrix] : poses)
                     animation->setBoneWorldMatrix(bone, matrix);
+            float blendDuration = 0.6f;
             if (animation)
             {
                 const float baseBlend = !standUp.empty() ? .25f
-                    : (ptr.getType() == ESM::REC_CREA ? .85f : .6f);
-                const float blendDuration = baseBlend + std::min(.2f, relocateDist / 200.f);
+                    : (ptr.getType() == ESM::REC_CREA ? .85f : .65f);
+                blendDuration = baseBlend + std::min(.2f, relocateDist / 200.f);
                 animation->endRagdollPose(blendDuration);
             }
             stopNpcRagdoll(ptr);
@@ -2356,6 +2440,21 @@ namespace MWPhysics
                 MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr, standUp);
             else if (ptr.getType() == ESM::REC_CREA)
                 MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr);
+            if (isPlayer)
+            {
+                ptr.getClass().getCreatureStats(ptr).setKnockedDown(true);
+                float recoveryTotal = blendDuration;
+                if (!standUp.empty() && animation)
+                {
+                    const float start = animation->getTextKeyTime(std::string(standUp) + ": start");
+                    const float stop = animation->getTextKeyTime(std::string(standUp) + ": stop");
+                    if (stop > start)
+                        recoveryTotal = stop - start;
+                }
+                if (auto* camera = world->getCamera())
+                    camera->beginPlayerKnockdownRecovery(
+                        standUpYaw.value_or(ptr.getRefData().getPosition().rot[2]), recoveryTotal, standUp);
+            }
         }
     }
 

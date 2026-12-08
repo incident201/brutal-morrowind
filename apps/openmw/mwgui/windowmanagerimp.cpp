@@ -52,6 +52,7 @@
 
 #include <components/l10n/manager.hpp>
 
+#include <components/lua_ui/element.hpp>
 #include <components/lua_ui/util.hpp>
 #include <components/lua_ui/widget.hpp>
 
@@ -1377,6 +1378,12 @@ namespace MWGui
 
         for (const auto& window : mWindows)
             window->onResChange(x, y);
+
+        for (const bool menu : { false, true })
+            LuaUi::Element::forEach(menu, [](LuaUi::Element* e) {
+                if ((e->mState == LuaUi::Element::Created || e->mState == LuaUi::Element::Update) && e->mRoot)
+                    e->mRoot->updateCoord();
+            });
 
         // Re-apply any controller-specific window changes.
         reapplyActiveControllerWindow();

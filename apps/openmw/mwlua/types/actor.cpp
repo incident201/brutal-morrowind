@@ -1849,6 +1849,19 @@ namespace MWLua
                     // This gate authenticates physical ledge pushes, not repeat-stagger poise.
                     const bool allowReaction = !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
                         MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()));
+                    struct KillAttributionGuard
+                    {
+                        MWMechanics::CreatureStats& stats;
+                        bool prevPowered;
+                        bool prevGround;
+                        ~KillAttributionGuard()
+                        {
+                            stats.mBrutalKillFromPowered = prevPowered;
+                            stats.mBrutalKillFromGroundFinisher = prevGround;
+                        }
+                    } killGuard{ stats, stats.mBrutalKillFromPowered, stats.mBrutalKillFromGroundFinisher };
+                    stats.mBrutalKillFromPowered = powered;
+                    stats.mBrutalKillFromGroundFinisher = groundFinisher;
                     {
                         struct PendingKillGuard
                         {

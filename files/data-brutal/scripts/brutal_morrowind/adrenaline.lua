@@ -15,6 +15,8 @@ local C={
     PERFECT_BLOCK_CLASSIC_GAIN=100*2/15,
     -- Environmental kick-over-ledge ragdoll bonus (a third of the gauge).
     BONUS_SHARE=1/3,
+    -- Additional kill bonuses (percent of gauge): any kill +10%, ground finisher +15%.
+    KILL_BONUS=10,GROUND_FINISHER_KILL_BONUS=15,
     -- Calibrated M2 Risk & Aggression profile (validated via Monte Carlo against real ESM encounters).
     AGGR_MIN_DAMAGE=120,AGGR_HEALTH_FRACTION=.85,
     CLASSIC_MIN_DAMAGE=60,CLASSIC_HEALTH_FRACTION=2/3,
@@ -69,6 +71,7 @@ local pendingThrow, loadingThrow
 local superKicks,rejectedKicks,lastKickId=0,0,nil
 local seen,seenOrder={},{}
 local seenFinishers,finisherOrder={},{}
+local seenKills,killOrder={},{}
 local arm,cancel,query
 local arrestEffectState
 local setEffectActive=types.Actor.setAdrenalineEffectActive
@@ -202,6 +205,19 @@ local function reservationSpent()
 end
 local function visible()
     return settings.get('adrenalineEnabled') and not types.Actor.isDead(self) and not I.UI.getMode() and I.UI.isHudVisible()
+        and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Controls)
+        and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+end
+local HIDE_HUD_MODES={
+    Loading=true,LoadingWallpaper=true,
+    ChargenName=true,ChargenRace=true,ChargenClass=true,ChargenClassGenerate=true,
+    ChargenClassPick=true,ChargenClassCreate=true,ChargenClassReview=true,ChargenBirth=true,
+}
+local function hudVisible()
+    local mode=I.UI.getMode()
+    return settings.get('adrenalineEnabled') and settings.get('adrenalineHudEnabled')
+        and not types.Actor.isDead(self) and I.UI.isHudVisible()
+        and not (mode and HIDE_HUD_MODES[mode])
         and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Controls)
         and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
 end
@@ -678,6 +694,21 @@ return {
                 add(C.CAPACITY*C.BONUS_SHARE*weakTargetFactor(e and e.target)*gainRate())
             end
         end,
+        BrutalAdrenalineKill=function(e)
+            if not settings.get('adrenalineEnabled') or types.Actor.isDead(self) then return end
+            local target=e and e.target
+            if not target or not target:isValid() or not types.Actor.objectIsInstance(target) then return end
+            local id=target.id
+            if id and seenKills[id] then return end
+            if id then
+                seenKills[id]=true;killOrder[#killOrder+1]=id
+                if #killOrder>64 then seenKills[table.remove(killOrder,1)]=nil end
+            end
+            local bonus=e.groundFinisher==true and C.GROUND_FINISHER_KILL_BONUS or C.KILL_BONUS
+            add(bonus*weakTargetFactor(target)*gainRate())
+            S.lastHitLandedAt=core.getSimulationTime()
+            S.actionPauseElapsed=0
+        end,
         BrutalPerfectShieldBlock=perfectBlock,
         BrutalFinisherConfirmed=confirmedFinisher,
         BrutalAdrenalineSlowMotionStarted=function(e)
@@ -710,7 +741,7 @@ return {
             -- Menus may pause simulation updates, so cancel and hide here too.
             local show=visible()
             if not show then clearReservation();cancelSlowMotion('hidden') end
-            hud.draw(meter,C.CAPACITY,show and settings.get('adrenalineHudEnabled'),core.getRealTime())
+            hud.draw(meter,C.CAPACITY,hudVisible(),core.getRealTime())
             if settings.get('adrenalineFxEnabled') then fx.draw(meter>=C.CAPACITY,show,core.getSimulationTime(),dt)
             else fx.destroy() end
             syncArrestEffect(show)
@@ -742,6 +773,7 @@ return {
             seen,seenOrder={},{}
             seenBlocks,blockOrder,perfectBlocks={},{},0
             seenFinishers,finisherOrder={},{}
+            seenKills,killOrder={},{}
             hud.destroy()
             fx.destroy()
             arrestEffectState=nil

@@ -208,6 +208,10 @@ namespace MWMechanics
         int mBrutalDeferredOnStrikeTicks = 0;
         float mBrutalDeferredOnStrikeHealth = 0.f;
         MWWorld::SafePtr mBrutalDeferredOnStrikeAttacker;
+        // Transient kill attribution flags scoped around HitAction::onHit so
+        // MechanicsManager::actorKilled knows whether a lethal hit was powered or a ground finisher.
+        bool mBrutalKillFromPowered = false;
+        bool mBrutalKillFromGroundFinisher = false;
         // Transient adaptive defence: pressure is observed from actual fast contacts,
         // not the player's input; none of these decisions survives a saved game.
         int mBrutalFastPressure = 0;
