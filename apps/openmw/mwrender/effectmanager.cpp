@@ -64,16 +64,49 @@ namespace MWRender
                 continue;
             try
             {
-                osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(mResourceSystem->getImageManager()->getImage(path));
+                osg::ref_ptr<osg::Image> loadedImage = mResourceSystem->getImageManager()->getImage(path);
+                if (spark && loadedImage && loadedImage->getPixelFormat() == GL_RGBA
+                    && loadedImage->getDataType() == GL_UNSIGNED_BYTE)
+                {
+                    // Dark Messiah's effects/spark.vtf has an opaque alpha channel (255) over a black
+                    // background. Derive smooth luminance alpha so pure-black corners stay fully
+                    // transparent without dimming the additive incandescent core.
+                    osg::ref_ptr<osg::Image> alphaImage = new osg::Image(*loadedImage, osg::CopyOp::DEEP_COPY_ALL);
+                    const int s = alphaImage->s();
+                    const int t = alphaImage->t();
+                    for (int y = 0; y < t; ++y)
+                        for (int x = 0; x < s; ++x)
+                        {
+                            unsigned char* px = alphaImage->data(x, y);
+                            const unsigned int peak = std::max({ px[0], px[1], px[2] });
+                            px[3] = static_cast<unsigned char>(std::min(255u, peak * 4u));
+                        }
+                    loadedImage = std::move(alphaImage);
+                }
+                osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(loadedImage);
                 texture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
                 texture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
                 mResourceSystem->getSceneManager()->applyFilterSettings(texture);
                 osg::ref_ptr<osg::Billboard> billboard = new osg::Billboard;
                 billboard->setMode(osg::Billboard::POINT_ROT_EYE);
                 billboard->setNormal(osg::Vec3f(0,-1,0));
-                const float height=spark?2.f:index==2?.5f:1.f;
+                const float height = spark ? 0.45f : index == 2 ? .5f : 1.f;
                 osg::ref_ptr<osg::Geometry> geometry = osg::createTexturedQuadGeometry(
                     osg::Vec3f(-0.5f,0,-height*.5f), osg::Vec3f(1,0,0), osg::Vec3f(0,0,height));
+                if (spark)
+                {
+                    // spark.png is vertical (32x64); rotate UVs 90 deg so the long streak aligns
+                    // with BrutalParticleBatch's velocity axis (+X).
+                    auto* uvs = static_cast<osg::Vec2Array*>(geometry->getTexCoordArray(0));
+                    if (uvs && uvs->size() == 4)
+                    {
+                        (*uvs)[0].set(1.f, 0.f);
+                        (*uvs)[1].set(0.f, 0.f);
+                        (*uvs)[2].set(0.f, 1.f);
+                        (*uvs)[3].set(1.f, 1.f);
+                    }
+                }
+                geometry->setNodeMask(Mask_ParticleSystem);
                 geometry->setUseDisplayList(false);
                 geometry->setUseVertexBufferObjects(true);
                 osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array;
@@ -86,7 +119,9 @@ namespace MWRender
                 state->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
                 state->setTextureAttributeAndModes(0, texture, osg::StateAttribute::ON);
                 state->setTextureAttribute(0, new SceneUtil::TextureType("diffuseMap"));
-                state->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, spark ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA));
+                state->setAttributeAndModes(spark
+                        ? new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE)
+                        : new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
                 state->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL,0,1,false));
                 state->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
                 mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(state, false);
@@ -387,13 +422,19 @@ namespace MWRender
             }
             else if (spark)
             {
-                particle.life = 0.25f + 0.35f * random();
-                particle.size = (2.f + random() * 3.f) * (power ? 1.25f : 1.f);
-                particle.gravity = 280.f;
-                // Scatter across the contact surface; keep outward speed low at first-person melee distance.
-                particle.velocity = normal * (wallSpark ? 8.f + 12.f * random() : 30.f + 45.f * random())
-                    + tangent * ((random() * 2.f - 1.f) * 150.f)
-                    + bitangent * (wallSpark ? 140.f + 140.f * random() : 20.f + 100.f * random());
+                particle.life = 0.20f + 0.28f * random();
+                particle.size = (1.1f + random() * 1.1f) * (power ? 1.15f : 1.f);
+                particle.aspect = 1.6f + random() * 1.2f;
+                particle.alignVelocity = true;
+                particle.gravity = 420.f;
+                particle.drag = 2.2f;
+                particle.position = position + tangent * ((random() * 2.f - 1.f) * 1.8f)
+                    + bitangent * ((random() * 2.f - 1.f) * 1.8f);
+                // Scatter naturally across a 3D cone with varied speeds so fast streaks lead and embers trail.
+                const float speedMul = 0.55f + 0.95f * random();
+                particle.velocity = (normal * (wallSpark ? 14.f + 22.f * random() : 35.f + 65.f * random())
+                    + tangent * ((random() * 2.f - 1.f) * 185.f)
+                    + bitangent * (wallSpark ? 90.f + 150.f * random() : -45.f + 165.f * random())) * speedMul;
             }
             else
             {
@@ -638,8 +679,13 @@ namespace MWRender
                 alpha = fade * fade * particle.opacity;
             }
             osg::Vec3f axis;
+            float aspect = particle.aspect;
             if (particle.alignVelocity && particle.velocity.length2() > 1e-4f)
+            {
                 axis = particle.velocity;
+                if (particle.spark)
+                    aspect *= std::clamp(particle.velocity.length() / 130.f, 0.55f, 1.35f);
+            }
             else if (particle.alignDirection && particle.direction.length2() > 1e-4f)
                 axis = particle.direction;
             if (particle.variant == 4 && !mCutSprayFrames.empty())
@@ -652,20 +698,20 @@ namespace MWRender
                 if (blendFrames && frame1 != frame0 && frac > 0.01f && frac < 0.99f)
                 {
                     particles[{particle.variant, frame0}].push_back(
-                        {particle.position, size, alpha * (1.f - frac), axis, particle.aspect, particle.roll});
+                        {particle.position, size, alpha * (1.f - frac), axis, aspect, particle.roll});
                     particles[{particle.variant, frame1}].push_back(
-                        {particle.position, size, alpha * frac, axis, particle.aspect, particle.roll});
+                        {particle.position, size, alpha * frac, axis, aspect, particle.roll});
                 }
                 else
                 {
                     particles[{particle.variant, frame0}].push_back(
-                        {particle.position, size, alpha, axis, particle.aspect, particle.roll});
+                        {particle.position, size, alpha, axis, aspect, particle.roll});
                 }
             }
             else
             {
                 particles[{particle.variant, -1}].push_back(
-                    {particle.position, size, alpha, axis, particle.aspect, particle.roll});
+                    {particle.position, size, alpha, axis, aspect, particle.roll});
             }
         }
         for (auto it = mBrutalParticleBatches.begin(); it != mBrutalParticleBatches.end();)
@@ -695,7 +741,7 @@ namespace MWRender
                 auto* source = mBrutalImpactTemplates[key.first].get();
                 batch.node = new BrutalParticleBatch(source,
                     key.second >= 0 ? mCutSprayFrames[key.second].get() : source->getStateSet());
-                batch.node->setNodeMask(Mask_Effect);
+                batch.node->setNodeMask(Mask_ParticleSystem);
                 ++mBrutalBatchBuilds;
             }
             if (!batch.attached)

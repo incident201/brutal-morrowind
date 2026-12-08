@@ -13,6 +13,8 @@
 #include <osg/observer_ptr>
 #include <osgUtil/CullVisitor>
 
+#include "vismask.hpp"
+
 namespace MWRender
 {
     // One draw per material/animation frame, with the original POINT_ROT_EYE
@@ -53,6 +55,10 @@ namespace MWRender
             if (!buffer.geometry)
             {
                 buffer.geometry = new osg::Geometry;
+                // Exclude batched particles from the transparent depth post-pass
+                // (TransparentDepthBinCallback checks drawable node mask == Mask_ParticleSystem),
+                // preventing rectangular quads from polluting post-processing depth.
+                buffer.geometry->setNodeMask(Mask_ParticleSystem);
                 buffer.geometry->setUseDisplayList(false);
                 buffer.geometry->setUseVertexBufferObjects(true);
                 buffer.geometry->setStateSet(mState);

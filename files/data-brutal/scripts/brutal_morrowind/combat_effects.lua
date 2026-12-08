@@ -92,9 +92,16 @@ local function burst(kind, position, attack)
     local projectileNormal = attack and attack.brutalContactNormal
     local outward = direction(attack)
     if kind == 'sparks' then
-        -- Reflect metal fragments toward the incoming blade, clear of the shield.
+        -- Reflect metal fragments toward the incoming blade, clear of the shield
+        -- (and clear of the first-person camera when an unblocked blow hits player armor).
         outward = -outward
-        if not (attack and attack.brutalContactExact) then position = position + outward * 8 end
+        if not (attack and attack.brutalContactExact) then
+            if types.Player.objectIsInstance(self) and not (attack and attack.brutalBlocked) then
+                position = position + outward * 18 - util.vector3(0, 0, 14)
+            else
+                position = position + outward * 8
+            end
+        end
     else
         -- Spray back out of the wound toward the attacker, where the view can see
         -- it; drops thrown away from the camera are hidden behind the body.
