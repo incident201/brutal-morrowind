@@ -167,8 +167,16 @@ def main():
         if chosen: waves = [waves[index] for index in chosen[0]]
         records = []
         for i, reference in enumerate(waves, 1):
-            relative = re.sub(r'^[*#@~!><^)+?]+', '', reference).replace('%language%', args.language)
-            original = 'mm/sound/' + relative.replace('\\','/').lower()
+            cleaned = re.sub(r'^[*#@~!><^)+?]+', '', reference).replace('\\', '/')
+            relative = re.sub(r'%language%', args.language, cleaned, flags=re.IGNORECASE)
+            original = 'mm/sound/' + relative.lower()
+            if original not in index and args.language != 'english' and re.search(r'%language%', cleaned, re.IGNORECASE):
+                fallback = 'mm/sound/' + re.sub(r'%language%', 'english', cleaned, flags=re.IGNORECASE).lower()
+                if fallback in index:
+                    print(f'{category}: {original} missing, falling back to {fallback}')
+                    original = fallback
+            if original not in index:
+                raise ValueError(f'{category}: missing {original}')
             data = read(original)
             with wave.open(io.BytesIO(data)) as wav:
                 if wav.getcomptype() != 'NONE': raise ValueError(f'Unsupported compressed WAV {original}')

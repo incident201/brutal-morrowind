@@ -120,8 +120,15 @@ def main():
         pitch = pair(values.get('pitch', '100'), 1., 100.)
         files = []
         for reference in leaves(tree, 'wave'):
-            relative = re.sub(r'^[*#@~!><^)+?]+', '', reference).replace('\\', '/').replace('%language%', args.language)
+            cleaned = re.sub(r'^[*#@~!><^)+?]+', '', reference).replace('\\', '/')
+            relative = re.sub(r'%language%', args.language, cleaned, flags=re.IGNORECASE)
             source = 'mm/sound/' + relative
+            if source.lower() not in index and args.language != 'english' and re.search(r'%language%', cleaned, re.IGNORECASE):
+                fallback_rel = re.sub(r'%language%', 'english', cleaned, flags=re.IGNORECASE)
+                fallback = 'mm/sound/' + fallback_rel
+                if fallback.lower() in index:
+                    print(f'{name}: {source} missing, falling back to {fallback}')
+                    relative, source = fallback_rel, fallback
             if source.lower() not in index:
                 raise ValueError(f'{name}: missing {source}')
             target = 'sound/brutal_dm/steps/' + Path(relative).name.lower()

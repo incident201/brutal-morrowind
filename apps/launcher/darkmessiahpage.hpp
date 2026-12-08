@@ -95,6 +95,7 @@ namespace Launcher
         QPushButton* mCancelButton;
         QPlainTextEdit* mLog;
         QProcess* mProcess;
+        QString mDetectedFolder;
         QString mPendingLine;
         // Counts started imports, so a kill timer of a cancelled import spares the next one.
         unsigned mImportRun = 0;
