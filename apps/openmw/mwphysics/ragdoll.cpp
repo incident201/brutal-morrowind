@@ -360,6 +360,29 @@ namespace MWPhysics
         return result;
     }
 
+    Ragdoll::BoneMotion Ragdoll::sampleCreatureAnimationMotion(const CreatureRig& rig, const BoneMatrices& previous,
+        const BoneMatrices& current, const osg::Vec3f& actorTranslation, float duration, BoneMotion result)
+    {
+        for (const auto& def : rig.mParts)
+        {
+            const auto prevIt = previous.find(def.mBone);
+            const auto curIt = current.find(def.mBone);
+            if (prevIt == previous.end() || curIt == current.end())
+                continue;
+            const osg::Vec3f prevCenter = def.mCenter * prevIt->second;
+            const osg::Vec3f curCenter = def.mCenter * curIt->second;
+            osg::Vec3f p, scale;
+            osg::Quat oldRotation, rotation, stretch;
+            prevIt->second.decompose(p, oldRotation, scale, stretch);
+            curIt->second.decompose(p, rotation, scale, stretch);
+            const auto motion = RagdollEnhancement::animationMotion(Misc::Convert::toBullet(prevCenter),
+                Misc::Convert::toBullet(curCenter), Misc::Convert::toBullet(oldRotation),
+                Misc::Convert::toBullet(rotation), Misc::Convert::toBullet(actorTranslation), duration);
+            result[def.mBone] = std::pair(Misc::Convert::toOsg(motion.linear), Misc::Convert::toOsg(motion.angular));
+        }
+        return result;
+    }
+
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
         const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler, const std::optional<osg::Vec3f>& contact,
         const BoneMotion& motion, const ExtremityVertices& surfaceVertices,
@@ -608,7 +631,7 @@ namespace MWPhysics
 
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
         const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
-        const std::optional<osg::Vec3f>& contact, KickProfile kickProfile, bool skipSanitize)
+        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, bool skipSanitize)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(true)
     {
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
@@ -747,6 +770,7 @@ namespace MWPhysics
             return q;
         };
 
+        osg::Vec3f animatedMomentum;
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
         {
             const auto& def = rig.mParts[partIdx];
@@ -821,8 +845,43 @@ namespace MWPhysics
 
             const float mass = std::max(0.25f, def.mMass * std::pow(size, 2.25f));
             part->mRelativeDensity = density;
-            const float ccdThickness = def.mIsThin ? std::max(minThickness, 4.f) : std::max(minThickness, 1.f);
-            makeBody(*part, bodyWorld, mass, ccdThickness);
+            auto inscribedRadiusOfConvex = [](const btConvexShape* cvx) -> float {
+                float minSupport = 1e30f;
+                for (int dx = -1; dx <= 1; ++dx)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dz = -1; dz <= 1; ++dz)
+                        {
+                            if (dx == 0 && dy == 0 && dz == 0)
+                                continue;
+                            btVector3 dir{ static_cast<btScalar>(dx), static_cast<btScalar>(dy), static_cast<btScalar>(dz) };
+                            dir.normalize();
+                            const float s = static_cast<float>(cvx->localGetSupportingVertex(dir).dot(dir));
+                            minSupport = std::min(minSupport, s);
+                        }
+                return minSupport > 0.f ? minSupport : 0.f;
+            };
+            float inscribedRadius = 0.f;
+            if (part->mShape->isConvex())
+                inscribedRadius = inscribedRadiusOfConvex(static_cast<const btConvexShape*>(part->mShape.get()));
+            else if (part->mShape->isCompound())
+            {
+                const auto* comp = static_cast<const btCompoundShape*>(part->mShape.get());
+                for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
+                    if (const auto* ch = comp->getChildShape(ci); ch && ch->isConvex())
+                        inscribedRadius = std::max(inscribedRadius,
+                            inscribedRadiusOfConvex(static_cast<const btConvexShape*>(ch)));
+            }
+            // Bullet's CCD swept sphere MUST lie strictly inside the collision shape.
+            // A protruding sphere on flat flippers/paws or curved compound hulls overlaps
+            // the floor on contact and clamps Bullet CCD motion to fraction=0, pinning the
+            // limb to the ground and clotheslining the whole creature backward.
+            const float safeCcdRadius = std::min(inscribedRadius * 0.65f, minThickness * 0.65f);
+            makeBody(*part, bodyWorld, mass, 0.f);
+            if (safeCcdRadius >= 0.8f)
+            {
+                part->mBody->setCcdSweptSphereRadius(safeCcdRadius);
+                part->mBody->setCcdMotionThreshold(std::max(safeCcdRadius * 1.25f, 1.5f));
+            }
 
             // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
             // so keep angular damping and rolling/spinning friction low so boots, skulls,
@@ -912,7 +971,8 @@ namespace MWPhysics
                 const bool limbOrTail = def.mIsAppendage
                     || lb.find("thigh") != std::string::npos || lb.find("calf") != std::string::npos
                     || lb.find("forearm") != std::string::npos || lb.find("upperarm") != std::string::npos
-                    || lb.find("leg") != std::string::npos || lb.find("foot") != std::string::npos;
+                    || lb.find("leg") != std::string::npos || lb.find("foot") != std::string::npos
+                    || lb.find("hand") != std::string::npos;
                 if (limbOrTail)
                 {
                     part->mBody->setDamping(0.04f, 0.06f);
@@ -950,15 +1010,109 @@ namespace MWPhysics
                 part->mBody->setSpinningFriction(0.f);
             }
 
-            part->mBody->setLinearVelocity(Misc::Convert::toBullet(velocity));
+            btVector3 partVelocity = Misc::Convert::toBullet(velocity);
+            if (const auto it = motion.find(part->mBone); it != motion.end())
+            {
+                partVelocity += Misc::Convert::toBullet(it->second.first);
+                part->mBody->setAngularVelocity(Misc::Convert::toBullet(it->second.second));
+                animatedMomentum += it->second.first * mass;
+            }
+            part->mBody->setLinearVelocity(partVelocity);
             totalMass += mass;
             depth.push_back(def.mParent < 0 ? 0 : depth[def.mParent] + 1);
             mParts.push_back(std::move(part));
         }
+        if (totalMass > 0.f)
+            mInheritedVelocity += animatedMomentum / totalMass;
         mKickScale = std::clamp(std::pow(64.f / std::max(totalMass, 1.f), 0.85f), .16f, 1.f);
-        const auto kickShare = [&](std::size_t i) {
+
+        // Find the struck body part (chest/spine for humanoid chest kicks, or closest part to contact)
+        // and compute undirected graph hop distance from it so the struck torso leads while limbs lag.
+        std::size_t hitPart = (humanoidAnatomical && idxSpine) ? *idxSpine : 0;
+        if (contact && (!humanoidAnatomical || kickProfile == KickProfile::LowTrip))
+        {
+            const btVector3 contactBt = Misc::Convert::toBullet(*contact);
+            btScalar bestDist2 = BT_LARGE_FLOAT;
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                if (rig.mParts[i].mIsThin)
+                    continue;
+                const btScalar d2 = (mParts[i]->mBody->getCenterOfMassPosition() - contactBt).length2();
+                if (d2 < bestDist2)
+                {
+                    bestDist2 = d2;
+                    hitPart = i;
+                }
+            }
+        }
+        else if (!humanoidAnatomical && !contact)
+        {
+            for (std::size_t i = 1; i < rig.mParts.size(); ++i)
+            {
+                const std::string lb = Misc::StringUtils::lowerCase(rig.mParts[i].mBone);
+                if (lb.find("spine") != std::string::npos || lb.find("chest") != std::string::npos
+                    || lb.find("thorax") != std::string::npos)
+                {
+                    hitPart = i;
+                    break;
+                }
+            }
+        }
+        std::vector<int> hopDist(mParts.size(), 99);
+        {
+            std::vector<std::vector<std::size_t>> adj(mParts.size());
+            for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+            {
+                const int p = rig.mParts[i].mParent;
+                if (p >= 0 && static_cast<std::size_t>(p) < mParts.size())
+                {
+                    adj[i].push_back(static_cast<std::size_t>(p));
+                    adj[static_cast<std::size_t>(p)].push_back(i);
+                }
+            }
+            std::vector<std::size_t> queue;
+            queue.reserve(mParts.size());
+            hopDist[hitPart] = 0;
+            queue.push_back(hitPart);
+            for (std::size_t head = 0; head < queue.size(); ++head)
+            {
+                const std::size_t cur = queue[head];
+                for (std::size_t nxt : adj[cur])
+                {
+                    if (hopDist[nxt] > hopDist[cur] + 1)
+                    {
+                        hopDist[nxt] = hopDist[cur] + 1;
+                        queue.push_back(nxt);
+                    }
+                }
+            }
+        }
+        const auto kickShare = [&](std::size_t i) -> float {
             if (kickProfile == KickProfile::LowTrip) return 1.f;
-            return depth[i] <= 1 ? 1.f : depth[i] == 2 ? .75f : .55f;
+            if (humanoidAnatomical)
+            {
+                switch (partRoles[i])
+                {
+                    case HumanoidRole::Spine: return 1.00f;
+                    case HumanoidRole::Pelvis:
+                    case HumanoidRole::Head:
+                    case HumanoidRole::LUpperArm:
+                    case HumanoidRole::RUpperArm: return 0.75f;
+                    case HumanoidRole::LForearm:
+                    case HumanoidRole::RForearm:
+                    case HumanoidRole::LThigh:
+                    case HumanoidRole::RThigh: return 0.55f;
+                    case HumanoidRole::LCalf:
+                    case HumanoidRole::RCalf: return 0.45f;
+                    case HumanoidRole::None:
+                        return hopDist[i] <= 1 ? 0.65f : (hopDist[i] == 2 ? 0.50f : 0.40f);
+                }
+            }
+            const bool peripheral = rig.mParts[i].mIsAppendage || rig.mParts[i].mIsWing || rig.mParts[i].mIsThin;
+            if (hopDist[i] == 0) return 1.00f;
+            if (hopDist[i] == 1) return peripheral ? 0.55f : 0.72f;
+            if (hopDist[i] == 2) return peripheral ? 0.42f : 0.52f;
+            return 0.42f;
         };
         if (kick.length2() > 0.f)
         {
@@ -971,7 +1125,7 @@ namespace MWPhysics
                 com += mParts[i]->mBody->getCenterOfMassPosition() * mass;
             }
             com /= totalMass;
-            btVector3 lead = Misc::Convert::toBullet(kick) * totalMass / weighted;
+            btVector3 trip = Misc::Convert::toBullet(kick) * totalMass / weighted;
             btVector3 spin(0, 0, 0);
             const bool needsTipOver = uprightBiped || isQuadrupedRig
                 || rig.mArchetype == CreatureArchetype::Flyer
@@ -980,24 +1134,83 @@ namespace MWPhysics
             {
                 mImpulse = kick * totalMass;
                 mContact = *contact;
-                btVector3 along(kick.x(), kick.y(), 0);
-                const btScalar speed = along.length();
-                const btVector3 lever = Misc::Convert::toBullet(*contact) - com;
-                if (speed > 1.f)
+                const btVector3 contactBt = Misc::Convert::toBullet(*contact);
+                const btVector3 lever = contactBt - com;
+                if (kickProfile == KickProfile::LowTrip)
                 {
-                    along /= speed;
-                    if (kickProfile == KickProfile::LowTrip)
-                        lead = along * (speed * btScalar(1.3)) + btVector3(0, 0, kick.z());
-                    const btVector3 axis = lever.cross(along);
-                    if (axis.length() > 1.f)
-                        spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
-                    if (needsTipOver)
+                    constexpr btScalar comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f;
+                    const btVector3 kickVelocity = Misc::Convert::toBullet(kick);
+                    btVector3 along(kickVelocity.x(), kickVelocity.y(), 0);
+                    const btScalar speed = along.length();
+                    if (speed > 1.f)
                     {
-                        // Break left-right symmetry so standing bipeds, four-legged beasts, and
-                        // tall floating netches tip onto their side instead of balancing upright.
-                        spin -= along * btScalar(0.35);
+                        along /= speed;
+                        const btVector3 axis = lever.cross(along);
+                        const btScalar arm = axis.length();
+                        if (arm > 5.f)
+                        {
+                            const btScalar pitch = std::min(maxTripSpin, speed * sweep / arm);
+                            const btVector3 side = btVector3(0, 0, 1).cross(along);
+                            btScalar offset = lever.dot(side);
+                            static std::atomic<unsigned> alternate{ 0 };
+                            if (std::abs(offset) < 1.f)
+                                offset = (alternate++ & 1) ? 1.f : -1.f;
+                            spin = axis / arm * pitch + along * (offset > 0 ? .4f : -.4f) * pitch;
+                        }
+                        trip = along * (speed * comGain) + btVector3(0, 0, kickVelocity.z());
+                    }
+                    mImpulse = Misc::Convert::toOsg(trip) * totalMass;
+                }
+                else
+                {
+                    // Match NPC composite inertia tensor spin so an off-centre chest hit tips the
+                    // torso backward with physically scaled tumble instead of zero-lever translation.
+                    btMatrix3x3 inertia(0, 0, 0, 0, 0, 0, 0, 0, 0);
+                    for (const auto& part : mParts)
+                    {
+                        const btRigidBody* body = part->mBody;
+                        const btVector3 local = body->getInvInertiaDiagLocal();
+                        if (local.x() <= btScalar(1e-8) || local.y() <= btScalar(1e-8) || local.z() <= btScalar(1e-8))
+                            continue;
+                        const btMatrix3x3 diag(1 / local.x(), 0, 0, 0, 1 / local.y(), 0, 0, 0, 1 / local.z());
+                        const btMatrix3x3& basis = body->getWorldTransform().getBasis();
+                        const btVector3 d = body->getCenterOfMassPosition() - com;
+                        const btScalar m = 1 / body->getInvMass(), dd = d.dot(d);
+                        inertia = inertia + basis * diag * basis.transpose()
+                            + btMatrix3x3(dd - d.x() * d.x(), -d.x() * d.y(), -d.x() * d.z(),
+                                          -d.y() * d.x(), dd - d.y() * d.y(), -d.y() * d.z(),
+                                          -d.z() * d.x(), -d.z() * d.y(), dd - d.z() * d.z()) * m;
+                    }
+                    const btScalar det = inertia.determinant();
+                    if (std::isfinite(det) && det > btScalar(1e-6))
+                    {
+                        // On low horizontal non-bipeds (e.g. horkers, quadrupeds, arthropods), crossing a
+                        // long horizontal lever with the synthetic upward kick loft slams the hind end
+                        // straight down into the floor and bounces the body backward. Use only the
+                        // horizontal kick impulse for torque on non-bipeds.
+                        const btVector3 impBt = Misc::Convert::toBullet(mImpulse);
+                        const btVector3 torqueImpulse = uprightBiped ? impBt : btVector3(impBt.x(), impBt.y(), 0);
+                        spin = inertia.inverse() * lever.cross(torqueImpulse);
+                    }
+                    btVector3 along(kick.x(), kick.y(), 0);
+                    const btScalar speed = along.length();
+                    if (speed > 1.f)
+                    {
+                        along /= speed;
+                        if (spin.length2() < btScalar(1e-4))
+                        {
+                            const btVector3 axis = lever.cross(along);
+                            if (axis.length() > 1.f)
+                                spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
+                        }
+                        if (needsTipOver)
+                            spin -= along * btScalar(0.25);
                     }
                 }
+                const btScalar maxSpin = (isQuadrupedRig || rig.mArchetype == CreatureArchetype::Arthropod)
+                    ? btScalar(2.0) : btScalar(4.0);
+                if (spin.length() > maxSpin)
+                    spin *= maxSpin / spin.length();
             }
             else if (needsTipOver)
             {
@@ -1014,7 +1227,7 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
                 btRigidBody* body = mParts[i]->mBody;
-                body->setLinearVelocity(body->getLinearVelocity() + lead * kickShare(i)
+                body->setLinearVelocity(body->getLinearVelocity() + trip * kickShare(i)
                     + spin.cross(body->getCenterOfMassPosition() - com));
                 body->setAngularVelocity(body->getAngularVelocity() + spin);
             }
@@ -1099,13 +1312,19 @@ namespace MWPhysics
             const btVector3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
             btScalar gradientBound = btScalar(13);
 
-            auto setAnatomical = [&](const btVector3& xLim, const btVector3& xNeut, const btVector3& zHint,
+            auto setAnatomical = [&](btVector3 xLim, btVector3 xNeut, const btVector3& zHint,
                 float s1Deg, float s2Deg, float twDeg, btScalar gBound, bool hinge) {
+                xLim.normalize();
+                xNeut.normalize();
                 const btQuaternion qLim = makeJointQuat(xLim, zHint);
-                const btQuaternion qNeut = makeJointQuat(xNeut, zHint);
+                // Build qNeut using qLim's already-orthonormalized Z axis so an extreme
+                // bind/live axis (e.g. wide Minotaur horns) can never trigger a different
+                // fallback Z branch and inject a spurious ~90 deg twist violation.
+                const btVector3 zLim = btMatrix3x3(qLim).getColumn(2);
+                const btQuaternion qNeut = makeJointQuat(xNeut, zLim);
                 const btQuaternion qChild = hinge
-                    ? makeJointQuat(childDistal, zHint)
-                    : (shortestArcQuat(xLim.normalized(), childDistal) * qLim).normalized();
+                    ? makeJointQuat(childDistal, zLim)
+                    : (shortestArcQuat(xLim, childDistal) * qLim).normalized();
                 control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qLim, control.baselineA.getOrigin());
                 control.enhancedB = btTransform(childWorld.getRotation().inverse() * qChild, control.baselineB.getOrigin());
                 control.neutral = qLim.inverse() * qNeut;
@@ -1119,12 +1338,24 @@ namespace MWPhysics
                 switch (role)
                 {
                     case HumanoidRole::Spine:
-                        setAnatomical(torsoU, torsoU, torsoR, 25.f, 25.f, 15.f, btScalar(13), false);
+                    {
+                        const btVector3 xNeut = (torsoU + btScalar(0.09) * torsoF).normalized();
+                        setAnatomical(torsoU, xNeut, torsoR, 25.f, 25.f, 15.f, btScalar(13), false);
                         break;
+                    }
                     case HumanoidRole::Head:
                     {
-                        const btVector3 headLim = childDistal.dot(torsoU) > btScalar(-0.2) ? childDistal : torsoU;
-                        setAnatomical(headLim, headLim, torsoR, 40.f, 40.f, 40.f, btScalar(12), false);
+                        // Ignore sideways PCA axes on horned/antlered skulls (e.g. Minotaur);
+                        // only follow childDistal when it points genuinely upward/forward.
+                        const btVector3 headLim = childDistal.dot(torsoU) > btScalar(0.35)
+                            ? (btScalar(0.5) * torsoU + btScalar(0.5) * childDistal).normalized()
+                            : torsoU;
+                        const btMatrix3x3 limBasis(makeJointQuat(headLim, torsoR));
+                        const btVector3 yLim = limBasis.getColumn(1);
+                        const btScalar fwdSign = yLim.dot(torsoF) >= btScalar(0) ? btScalar(1) : btScalar(-1);
+                        const btVector3 headNeut = (btCos(btRadians(12.f)) * headLim
+                            + btSin(btRadians(12.f)) * fwdSign * yLim).normalized();
+                        setAnatomical(headLim, headNeut, torsoR, 40.f, 40.f, 40.f, btScalar(12), false);
                         break;
                     }
                     case HumanoidRole::LUpperArm:
@@ -1136,6 +1367,7 @@ namespace MWPhysics
                         const btVector3 xNeut = (-btScalar(0.92) * torsoU + btScalar(0.18) * side * torsoR
                             + btScalar(0.28) * torsoF).normalized();
                         setAnatomical(xLim, xNeut, torsoF, 88.f, 88.f, 85.f, btScalar(13), false);
+                        control.limbRoot = true;
                         break;
                     }
                     case HumanoidRole::LForearm:
@@ -1168,6 +1400,7 @@ namespace MWPhysics
                         const btVector3 xNeut = (-btScalar(0.97) * torsoU + btScalar(0.16) * side * torsoR
                             + btScalar(0.10) * torsoF).normalized();
                         setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, btScalar(14), false);
+                        control.limbRoot = true;
                         break;
                     }
                     case HumanoidRole::LCalf:
@@ -1180,10 +1413,10 @@ namespace MWPhysics
                         else
                             zHinge = btMatrix3x3(makeJointQuat(parentDistal, -torsoR)).getColumn(2);
                         const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
-                        // Give straight standing knees 5 deg of free clearance so they never start
-                        // pinned inside the soft-stop braking band when a creature dies upright.
+                        // Relaxed bent knee neutral (~35 deg): bends naturally in flight and
+                        // buckles standing legs instead of propping them straight.
                         const btVector3 xLim = (btCos(btRadians(65.f)) * parentDistal + btSin(btRadians(65.f)) * yFlex).normalized();
-                        const btVector3 xNeut = (btCos(btRadians(10.f)) * parentDistal + btSin(btRadians(10.f)) * yFlex).normalized();
+                        const btVector3 xNeut = (btCos(btRadians(35.f)) * parentDistal + btSin(btRadians(35.f)) * yFlex).normalized();
                         setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 12.f, btScalar(20), true);
                         break;
                     }
@@ -1215,11 +1448,31 @@ namespace MWPhysics
                 const btQuaternion qAWorld = (parentLiveQ * qJointInParentBone).normalized();
                 const btQuaternion qBWorld = (childLiveQ * qJointInChildBone).normalized();
 
+                // If a creature's animated pose sits far outside its static NIF bind pose
+                // (e.g. unrolled Dwarven Sphere Centurion), widen spans minimally instead of
+                // shifting the bind center so limbs start snap-free and still collapse flat.
+                const btQuaternion qDiff = RagdollEnhancement::canonicalRotation(qAWorld.inverse() * qBWorld);
+                const float diffDeg = std::isfinite(qDiff.getAngle()) ? static_cast<float>(btDegrees(qDiff.getAngle())) : 0.f;
+                const float effS1 = diffDeg > def.mSwing1 ? std::min(135.f, diffDeg + 4.f) : def.mSwing1;
+                const float effS2 = diffDeg > def.mSwing2 ? std::min(135.f, diffDeg + 4.f) : def.mSwing2;
+                const float effTw = diffDeg > def.mTwist ? std::min(120.f, diffDeg + 4.f) : def.mTwist;
+
                 control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qAWorld, control.baselineA.getOrigin());
                 control.enhancedB = btTransform(childWorld.getRotation().inverse() * qBWorld, control.baselineB.getOrigin());
                 control.neutral = btQuaternion(0, 0, 0, 1);
-                control.enhancedSpans = btVector3(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist));
+                control.enhancedSpans = btVector3(btRadians(effS1), btRadians(effS2), btRadians(effTw));
                 gradientBound = def.mHasBendAxis ? btScalar(18) : btScalar(13);
+                const bool parentIsPeripheral = parentDef.mIsWing || parentDef.mIsAppendage || parentDef.mIsThin;
+                if ((def.mIsWing || def.mIsAppendage) && !parentIsPeripheral)
+                    control.limbRoot = true;
+                else if (!humanoidAnatomical)
+                {
+                    const std::string lb = Misc::StringUtils::lowerCase(def.mBone);
+                    if (lb.find("upperarm") != std::string::npos || lb.find("thigh") != std::string::npos
+                        || lb.find("shoulder") != std::string::npos || lb.find("hip") != std::string::npos
+                        || (def.mParent == 0 && (lb.find("leg") != std::string::npos || lb.find("arm") != std::string::npos)))
+                        control.limbRoot = true;
+                }
             }
 
             const btVector3 inertiaAxis = childWorld.getBasis().getColumn(2);
@@ -1228,7 +1481,7 @@ namespace MWPhysics
             const btScalar lever = btMax(btScalar(8), (child.getCenterOfMassPosition() - jointPos).length());
             const btScalar gravityTorque = mass * btScalar(627.2) * lever;
             // Proportional soft-stop & light natural joint viscosity so joints cushion real stops
-            // without ever welding standing knees, wings, or severed arms against gravity.
+            // without ever holding bulky convex-hull arms, legs, wings, or severed halves off the floor.
             control.soft = { btRadians(5), gravityTorque * btScalar(.25) / gradientBound, inertia * 8,
                 gravityTorque * btScalar(.22), false };
             const btScalar frequency = btScalar(.35) * SIMD_2_PI;
@@ -1248,6 +1501,16 @@ namespace MWPhysics
         addToWorld(skipSanitize);
         try { configureEnhancement(); }
         catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mJointFriction.get()); mRegistered = false; throw; }
+        if (Settings::game().mRagdollEnhancement && kick.length2() > 0.f)
+        {
+            const std::size_t chestIdx = (humanoidAnatomical && idxSpine) ? *idxSpine : hitPart;
+            const osg::Vec3f point = contact.value_or(
+                Misc::Convert::toOsg(mParts[chestIdx]->mBody->getCenterOfMassPosition()));
+            const std::size_t part = kickProfile == KickProfile::LowTrip
+                ? std::numeric_limits<std::size_t>::max() : chestIdx;
+            const osg::Vec3f impactImpulse = contact ? mImpulse : (kick * (totalMass * 0.45f));
+            applyImpact(part, point, impactImpulse, 0, true);
+        }
         mPartFragment.assign(mParts.size(), 0u);
         if (const auto head = findPartByCanonicalBone("Bip01 Head"))
         {
@@ -1342,6 +1605,7 @@ namespace MWPhysics
         }
         RagdollJointControl control;
         control.joint = joint.get(); control.parent = parentIndex; control.child = childIndex;
+        control.limbRoot = (childIndex == 3 || childIndex == 5 || childIndex == 7 || childIndex == 9);
         control.baselineA = joint->getAFrame(); control.baselineB = joint->getBFrame();
         control.baselineSpans = btVector3(btRadians(swing1), btRadians(swing2), btRadians(twist));
         control.enhancedSpans = control.baselineSpans;
@@ -2002,6 +2266,17 @@ namespace MWPhysics
             || (!mCreature && mBodies.size() != 11)) return false;
         mTaskScheduler->startSuperKick(token, kickId, mBodies, velocity * mKickScale, attacker);
         mSuperKickToken = token;
+        if (Settings::game().mRagdollEnhancement && velocity.length2() > 0.f && !mParts.empty())
+        {
+            // startSuperKick overwrote per-part velocities cleanly; re-apply the bounded
+            // inertial limb-lag torques so shoulders & hips snap back into the flight pose.
+            float totalMass = 0.f;
+            for (const auto& part : mParts)
+                totalMass += 1.f / part->mBody->getInvMass();
+            const std::size_t chestIdx = findPartByCanonicalBone("Bip01 Spine1").value_or(mParts.size() > 1 ? 1 : 0);
+            const osg::Vec3f point = Misc::Convert::toOsg(mParts[chestIdx]->mBody->getCenterOfMassPosition());
+            applyImpact(chestIdx, point, (velocity * mKickScale) * totalMass, 0, true);
+        }
         getBonePoses(1.f);
         mInitialCOMVelocity = getDynamics()[1];
         return true;
@@ -2099,15 +2374,38 @@ namespace MWPhysics
             id = (std::uint64_t(1) << 62) | ++static_cast<JointFriction*>(mJointFriction.get())->mSerial;
         if (mCreature)
         {
-            // No anatomical controller: share the momentum across the connected body.
-            if (alreadyApplied || part >= mParts.size()) return false;
-            btScalar mass = 0;
-            for (const auto& each : mParts) mass += 1 / each->mBody->getInvMass();
-            const bool applied = mTaskScheduler->applyRagdollKick(mJointFriction.get(), part,
-                Misc::Convert::toBullet(point), Misc::Convert::toBullet(impulse) / mass, id);
-            if (applied && !mImpulse.length2())
+            if (part >= mParts.size()) return false;
+            if (!Settings::game().mRagdollEnhancement)
             {
-                mImpulse = impulse;
+                if (alreadyApplied) return false;
+                btScalar mass = 0;
+                for (const auto& each : mParts) mass += 1 / each->mBody->getInvMass();
+                const bool applied = mTaskScheduler->applyRagdollKick(mJointFriction.get(), part,
+                    Misc::Convert::toBullet(point), Misc::Convert::toBullet(impulse) / mass, id);
+                if (applied && !mImpulse.length2())
+                {
+                    mImpulse = impulse;
+                    mContact = point;
+                }
+                return applied;
+            }
+            // Scale incoming human-calibrated impulses down only for small light creatures so
+            // rats/scribs stay bounded while human-sized & heavy creatures respond with true weight.
+            osg::Vec3f effectiveImpulse = impulse;
+            if (!alreadyApplied)
+            {
+                btScalar mass = 0;
+                for (const auto& each : mParts) mass += 1 / each->mBody->getInvMass();
+                const float lightScale = std::clamp(static_cast<float>(mass) / 64.f, 0.12f, 1.f);
+                effectiveImpulse *= lightScale;
+            }
+            const bool applied = mTaskScheduler->applyRagdollImpact(mJointFriction.get(),
+                { id, part, Misc::Convert::toBullet(point), Misc::Convert::toBullet(effectiveImpulse), alreadyApplied });
+            if (applied && !alreadyApplied && getEnhancementState().at("simulatedAge") == 0)
+            {
+                mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies, &mLinearVelocities, &mAngularVelocities);
+                mInitialCOMVelocity = getDynamics()[1];
+                mImpulse = effectiveImpulse;
                 mContact = point;
             }
             return applied;

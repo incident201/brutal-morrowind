@@ -2116,6 +2116,11 @@ namespace MWMechanics
         mActors.cleanupSummonedCreature(creature);
     }
 
+    bool MechanicsManager::isSummonedCreature(const MWWorld::Ptr& ptr) const
+    {
+        return mActors.isSummonedCreature(ptr);
+    }
+
     void MechanicsManager::reportStats(unsigned int frameNumber, osg::Stats& stats) const
     {
         stats.setAttribute(frameNumber, "Mechanics Actors", static_cast<double>(mActors.size()));

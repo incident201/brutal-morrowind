@@ -199,6 +199,7 @@ namespace MWMechanics
         bool mMovementAnimationHasMovement{ false };
 
         CharacterState mDeathState{ CharState_None };
+        float mBrutalSummonDeathElapsed = 0.f;
         std::string mCurrentDeath;
         bool mFloatToSurface{ true };
 

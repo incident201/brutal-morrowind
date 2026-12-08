@@ -35,6 +35,8 @@ namespace MWPhysics
         static const std::vector<std::string>& getRequiredBones();
         static BoneMotion sampleAnimationMotion(const BoneMatrices& previous, const BoneMatrices& current,
             const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
+        static BoneMotion sampleCreatureAnimationMotion(const CreatureRig& rig, const BoneMatrices& previous,
+            const BoneMatrices& current, const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
         static std::string encodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
             const BoneMatrices& bones);
         static bool decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
@@ -44,11 +46,11 @@ namespace MWPhysics
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
             const ExtremityVertices& surfaceVertices = {}, const UnsupportedExtremityBones& unsupportedBones = {},
             KickProfile kickProfile = KickProfile::Chest, bool skipSanitize = false);
-        // A creature's body from its planned rig: no anatomical drives, cuts or equipment release.
+        // A creature's body from its planned rig.
         Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
             const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
-            const std::optional<osg::Vec3f>& contact = std::nullopt, KickProfile kickProfile = KickProfile::Chest,
-            bool skipSanitize = false);
+            const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
+            KickProfile kickProfile = KickProfile::Chest, bool skipSanitize = false);
         ~Ragdoll();
         // Render-only interpolation; omitted alpha uses the scheduler's coherent residual clock.
         // Physical transforms and velocities remain the exact latest completed Bullet step.

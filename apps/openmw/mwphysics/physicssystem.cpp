@@ -1114,7 +1114,7 @@ namespace MWPhysics
             ? effectiveKick * rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f) : effectiveKick;
         auto ragdoll = rig
             ? std::make_unique<Ragdoll>(ptr, *rig, bones, inherited, physicalKick, mTaskScheduler.get(),
-                effectiveContact, Ragdoll::KickProfile::Chest, skipSanitize)
+                effectiveContact, motion, Ragdoll::KickProfile::Chest, skipSanitize)
             : std::make_unique<Ragdoll>(ptr, bones, inherited, effectiveKick, mTaskScheduler.get(),
                 effectiveContact, motion, surfaceVertices, unsupportedBones,
                 Ragdoll::KickProfile::Chest, skipSanitize);
@@ -1368,11 +1368,68 @@ namespace MWPhysics
                   + bones.at("Bip01 R Calf").getTrans() + bones.at("Bip01 R Foot").getTrans()) * .25f
                 - direction * 5.f // physical calf capsule radius
             : bones.at("Bip01 Spine1").getTrans() - direction * half.x());
+        osg::Vec3f creatureContact;
+        if (rig)
+        {
+            if (lowTrip)
+            {
+                osg::Vec3f calfSum;
+                int calfCount = 0;
+                if (rig->mArchetype == CreatureArchetype::Biped)
+                {
+                    for (const auto& part : rig->mParts)
+                    {
+                        const std::string lb = Misc::StringUtils::lowerCase(part.mBone);
+                        if (lb.find("calf") != std::string::npos)
+                        {
+                            calfSum += bones.at(part.mBone).getTrans();
+                            ++calfCount;
+                        }
+                    }
+                }
+                creatureContact = calfCount > 0
+                    ? (calfSum / static_cast<float>(calfCount) - direction * 5.f)
+                    : (position + osg::Vec3f(0.f, 0.f, half.z() * .3f) - direction * half.x());
+            }
+            else
+            {
+                // Hit the upper torso/chest above COM so kicks pitch the torso backward
+                // with limbs trailing, instead of pushing Pelvis straight through the COM.
+                osg::Vec3f chestPos = rootBone + osg::Vec3f(0.f, 0.f, half.z() * .30f);
+                std::optional<osg::Vec3f> spinePos, headPos;
+                for (const auto& part : rig->mParts)
+                {
+                    const std::string lb = Misc::StringUtils::lowerCase(part.mBone);
+                    if (!spinePos && (lb.find("spine") != std::string::npos || lb.find("spjne") != std::string::npos
+                            || lb.find("chest") != std::string::npos || lb.find("thorax") != std::string::npos))
+                        spinePos = bones.at(part.mBone).getTrans();
+                    if (!headPos && lb.find("head") != std::string::npos)
+                        headPos = bones.at(part.mBone).getTrans();
+                }
+                if (spinePos)
+                {
+                    if (rig->mArchetype == CreatureArchetype::Biped && spinePos->z() - rootBone.z() < half.z() * .20f)
+                        chestPos = headPos ? ((*spinePos + *headPos) * .5f)
+                                           : (*spinePos + osg::Vec3f(0.f, 0.f, half.z() * .30f));
+                    else
+                        chestPos = *spinePos;
+                }
+                if (rig->mArchetype != CreatureArchetype::Biped)
+                {
+                    // On long horizontal quadrupeds (e.g. horkers), Spine is already forward of COM
+                    // and half.x() spans the full body length. Keep the boot contact on the upper
+                    // front chest instead of projecting 60+ units ahead of the nose below COM.
+                    chestPos.z() = std::max(chestPos.z(), rootBone.z() + half.z() * .25f);
+                    const float contactOffset = std::min(half.x() * .35f, std::min(half.z() * .75f, 18.f));
+                    creatureContact = chestPos - direction * contactOffset;
+                }
+                else
+                    creatureContact = chestPos - direction * half.x();
+            }
+        }
         const osg::Vec3f contact = impactPointOverride
             ? *impactPointOverride
-            : (rig
-                ? osg::Vec3f((lowTrip ? osg::Vec3f(position + osg::Vec3f(0.f, 0.f, half.z() * .3f)) : rootBone) - direction * half.x())
-                : humanContact);
+            : (rig ? creatureContact : humanContact);
         MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr);
         animation->beginRagdollPose();
         try {
@@ -1383,7 +1440,7 @@ namespace MWPhysics
             const auto surfaceVertices = animation->getRagdollExtremityVertices(&unsupportedBones);
             const auto profile = lowTrip ? Ragdoll::KickProfile::LowTrip : Ragdoll::KickProfile::Chest;
             auto body = rig
-                ? std::make_unique<Ragdoll>(ptr,*rig,bones,inherited,kick*weight,mTaskScheduler.get(),contact,profile)
+                ? std::make_unique<Ragdoll>(ptr,*rig,bones,inherited,kick*weight,mTaskScheduler.get(),contact,motion,profile)
                 : std::make_unique<Ragdoll>(ptr,bones,inherited,kick,mTaskScheduler.get(),contact,motion,
                     surfaceVertices,unsupportedBones,profile);
             if (fullKnockdown) body->guardSuperKickSpawn();
@@ -1939,7 +1996,9 @@ namespace MWPhysics
         for (const auto& [ref, actor] : mActors)
         {
             const auto ptr = actor->getPtr();
-            if (ptr.getType() != ESM::REC_NPC_ || ptr == MWMechanics::getPlayer()
+            const bool isNpc = ptr.getType() == ESM::REC_NPC_;
+            const bool isCreature = ptr.getType() == ESM::REC_CREA;
+            if ((!isNpc && !isCreature) || ptr == MWMechanics::getPlayer()
                 || actor->isRagdoll() || !actor->isActive())
             { mRagdollAnimation.erase(ref); continue; }
             if (ptr.getClass().getCreatureStats(ptr).isDead())
@@ -1956,14 +2015,29 @@ namespace MWPhysics
             }
             auto* animation = world->getAnimation(ptr);
             if (!animation) { mRagdollAnimation.erase(ref); continue; }
+            const CreatureRig* rig = isCreature ? findCreatureRig(ptr) : nullptr;
+            if (isCreature && !rig) { mRagdollAnimation.erase(ref); continue; }
             auto& sample = mRagdollAnimation[ref];
             auto& bones = sample.scratchBones;
+            bones.clear();
             bool missingBone = false;
-            for (const auto& name : Ragdoll::getRequiredBones())
+            if (rig)
             {
-                const auto bone = animation->getBoneWorldMatrix(name);
-                if (!bone) { missingBone = true; break; }
-                bones[name] = *bone;
+                for (const auto& part : rig->mParts)
+                {
+                    const auto bone = animation->getBoneWorldMatrix(part.mBone);
+                    if (!bone) { missingBone = true; break; }
+                    bones[part.mBone] = *bone;
+                }
+            }
+            else
+            {
+                for (const auto& name : Ragdoll::getRequiredBones())
+                {
+                    const auto bone = animation->getBoneWorldMatrix(name);
+                    if (!bone) { missingBone = true; break; }
+                    bones[name] = *bone;
+                }
             }
             if (missingBone) { mRagdollAnimation.erase(ref); continue; }
             // Read the scene root through the same live world-path convention
@@ -1982,8 +2056,11 @@ namespace MWPhysics
             if (sample.deadAge > 0.f) sample.bones.clear(); // resurrection starts a fresh sample pair
             sample.deadAge = 0.f;
             sample.motion = sample.bones.empty() ? Ragdoll::BoneMotion{}
-                : Ragdoll::sampleAnimationMotion(sample.bones, bones,
-                    renderedRootPosition - sample.renderedRootPosition, duration, std::move(sample.motion));
+                : (rig
+                    ? Ragdoll::sampleCreatureAnimationMotion(*rig, sample.bones, bones,
+                        renderedRootPosition - sample.renderedRootPosition, duration, std::move(sample.motion))
+                    : Ragdoll::sampleAnimationMotion(sample.bones, bones,
+                        renderedRootPosition - sample.renderedRootPosition, duration, std::move(sample.motion)));
             sample.bones.swap(bones);
             sample.renderedRootPosition = renderedRootPosition;
         }

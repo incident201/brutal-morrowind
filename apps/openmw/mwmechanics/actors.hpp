@@ -136,6 +136,8 @@ namespace MWMechanics
 
         void cleanupSummonedCreature(ESM::RefNum creature) const;
 
+        bool isSummonedCreature(const MWWorld::Ptr& ptr) const;
+
         /// Returns the list of actors which are siding with the given actor in fights
         /**ie AiFollow or AiEscort is active and the target is the actor **/
         std::vector<MWWorld::Ptr> getActorsSidingWith(const MWWorld::Ptr& actor, bool excludeInfighting = false) const;

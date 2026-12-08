@@ -1826,6 +1826,12 @@ namespace MWWorld
             return false;
         const bool player = ptr == getPlayerPtr();
         const bool dead = ptr.getClass().getCreatureStats(ptr).isDead();
+        const bool isCreature = !ptr.getClass().isNpc();
+        // Creatures (e.g. Golden Saint, Dremora) only drop held gear on death, never on living
+        // knockdown/disarm; summoned creatures never drop permanent world gear at all.
+        if (isCreature
+            && (!dead || MWBase::Environment::get().getMechanicsManager()->isSummonedCreature(ptr)))
+            return false;
         if (disarmVelocity ? (player || dead) : (player && !dead))
             return false;
         const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(ptr));

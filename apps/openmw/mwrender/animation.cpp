@@ -2032,6 +2032,20 @@ namespace MWRender
         return SceneUtil::computeLocalToWorldUnmasked(paths.front());
     }
 
+    bool Animation::hasBoneController(std::string_view bone) const
+    {
+        const std::string lower = Misc::StringUtils::lowerCase(bone);
+        for (const auto& src : mAnimSources)
+        {
+            if (!src)
+                continue;
+            for (const auto& arm : src->mControllerMap)
+                if (arm.contains(lower))
+                    return true;
+        }
+        return false;
+    }
+
     std::optional<osg::Matrixf> Animation::sampleBoneInModelSpace(
         std::string_view group, std::string_view bone, float time) const
     {

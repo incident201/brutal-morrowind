@@ -4811,6 +4811,9 @@ namespace MWMechanics
         }
         else if (cls.getCreatureStats(mPtr).isDead())
         {
+            if (mDeathState != CharState_None && mAnimation && mAnimation->isRagdollPose()
+                && !cls.getCreatureStats(mPtr).isDeathAnimationFinished())
+                mBrutalSummonDeathElapsed += duration;
             // initial start of death animation for actors that started the game as dead
             // not done in constructor since we need to give scripts a chance to set the mSkipAnim flag
             if (!mSkipAnim && mDeathState != CharState_None && mCurrentDeath.empty())
@@ -7921,6 +7924,7 @@ namespace MWMechanics
                 // Retain native Started -> JustFinished -> Finished reporting
                 // for dying words, death counts, scripts and spell cleanup.
                 mDeathState = CharState_Death1;
+                mBrutalSummonDeathElapsed = 0.f;
                 mCurrentDeath = deathStateToAnimGroup(mDeathState);
                 stats.setDeathAnimation(0);
                 resetCurrentMovementState();
@@ -7940,6 +7944,12 @@ namespace MWMechanics
         // Started, then JustFinished exactly once for death counts, Died, spell
         // cleanup and corpse inventory. Never fast-forward the rendered pose.
         if (isAnimPlaying(mCurrentDeath) && !(mAnimation && mAnimation->isRagdollPose()))
+            return Result_DeathAnimPlaying;
+        // Let a slain summoned creature fall physically in ragdoll before finishing death
+        // (which triggers VFX_Summon_End despawn and prevents looting during the fall).
+        if (mAnimation && mAnimation->isRagdollPose() && !cStats.isDeathAnimationFinished()
+            && MWBase::Environment::get().getMechanicsManager()->isSummonedCreature(mPtr)
+            && mBrutalSummonDeathElapsed < 1.5f)
             return Result_DeathAnimPlaying;
         if (!cStats.isDeathAnimationFinished())
         {
@@ -7961,6 +7971,7 @@ namespace MWMechanics
             mAnimation->endRagdollPose();
         cancelBrutalNpcAction();
         resetCurrentDeathState();
+        mBrutalSummonDeathElapsed = 0.f;
         if (mPtr.getClass().isActor())
             mPtr.getClass().getCreatureStats(mPtr).mBrutalDeferredDeathVoiceTicks = 0;
         mWeaponType = ESM::Weapon::None;

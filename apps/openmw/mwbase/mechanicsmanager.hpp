@@ -306,6 +306,8 @@ namespace MWBase
 
         virtual void cleanupSummonedCreature(ESM::RefNum creature) = 0;
 
+        virtual bool isSummonedCreature(const MWWorld::Ptr& ptr) const { return false; }
+
         virtual void confiscateStolenItemToOwner(
             const MWWorld::Ptr& player, const MWWorld::Ptr& item, const MWWorld::Ptr& victim, int count)
             = 0;

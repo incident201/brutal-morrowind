@@ -34,6 +34,7 @@ namespace MWPhysics
         btVector3 baselineSpans{ 0, 0, 0 }, enhancedSpans{ 0, 0, 0 };
         RagdollEnhancement::SoftStopSettings soft;
         RagdollEnhancement::ToneSettings tone;
+        bool limbRoot = false;
     };
 
     struct RagdollShapeControl
@@ -379,11 +380,11 @@ namespace MWPhysics
             ++mImpactCount;
             if (!mConfig.limbResponse || fragmentIndex(event.part) == 6) return true;
             std::vector<AngularImpulse> impulses;
-            impulses.reserve(5);
+            impulses.reserve(mLinks.size() + 1);
             std::uint64_t random = mGeneration * 0x9e3779b97f4a7c15ULL ^ event.id;
             for (const auto& link : mLinks)
             {
-                if (link.child != 3 && link.child != 5 && link.child != 7 && link.child != 9) continue;
+                if (!link.limbRoot) continue;
                 if (!sameFragment(event.part, link.child)) continue;
                 auto* child = mBodies[link.child];
                 auto* parent = mBodies[link.parent];
@@ -398,8 +399,10 @@ namespace MWPhysics
                 if (!finite(candidate)) { ++mInvalidCount; continue; }
                 const btVector3 raw = link.joint->allowedTorqueWorld(candidate);
                 if (!finite(raw.length2())) { ++mInvalidCount; continue; }
-                if (raw.length2() > btScalar(1800) * 1800) ++mImpactCapHits;
-                const btVector3 h = clampMagnitude(raw, btScalar(1800));
+                const btScalar childMass = child->getInvMass() > 0 ? btScalar(1) / child->getInvMass() : btScalar(0);
+                const btScalar rawCap = mCreature ? btMax(btScalar(1800), childMass * btScalar(300)) : btScalar(1800);
+                if (raw.length2() > rawCap * rawCap) ++mImpactCapHits;
+                const btVector3 h = clampMagnitude(raw, rawCap);
                 mLastProceduralH += h.length();
                 accumulateAngularImpulse(impulses, child, h, btScalar(.8));
                 accumulateAngularImpulse(impulses, parent, -h, btScalar(.5));

@@ -2097,14 +2097,17 @@ namespace MWMechanics
         const MWWorld::Ptr ptr = MWBase::Environment::get().getWorldModel()->getPtr(creature);
         if (!ptr.isEmpty())
         {
+            osg::Vec3f fxPos = ptr.getRefData().getPosition().asVec3();
+            const auto dynamics = MWBase::Environment::get().getWorld()->getNpcRagdollDynamics(ptr);
+            if (!dynamics.empty())
+                fxPos = dynamics[0];
             MWBase::Environment::get().getWorld()->deleteObject(ptr);
 
             const ESM::Static* fx = MWBase::Environment::get().getESMStore()->get<ESM::Static>().search(
                 ESM::RefId::stringRefId("VFX_Summon_End"));
             if (fx)
                 MWBase::Environment::get().getWorld()->spawnEffect(
-                    Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(fx->mModel)), "",
-                    ptr.getRefData().getPosition().asVec3());
+                    Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(fx->mModel)), "", fxPos);
 
             // Remove the summoned creature's summoned creatures as well
             auto& creatureMap = ptr.getClass().getCreatureStats(ptr).getSummonedCreatureMap();
@@ -2114,6 +2117,25 @@ namespace MWMechanics
         }
 
         purgeSpellEffects(creature);
+    }
+
+    bool Actors::isSummonedCreature(const MWWorld::Ptr& ptr) const
+    {
+        if (ptr.isEmpty() || ptr.getType() != ESM::Creature::sRecordId)
+            return false;
+        const ESM::RefNum refNum = ptr.getCellRef().getRefNum();
+        if (!refNum.isSet())
+            return false;
+        for (const Actor& actor : mActors)
+        {
+            if (actor.isInvalid())
+                continue;
+            const auto& summons = actor.getPtr().getClass().getCreatureStats(actor.getPtr()).getSummonedCreatureMap();
+            for (const auto& [_, summonedRef] : summons)
+                if (summonedRef == refNum)
+                    return true;
+        }
+        return false;
     }
 
     void Actors::purgeSpellEffects(ESM::RefNum creature) const

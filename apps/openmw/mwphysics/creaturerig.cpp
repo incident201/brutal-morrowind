@@ -732,6 +732,9 @@ namespace MWPhysics
                 std::string mParentLower;
                 osg::Matrixf mBindWorld;
                 std::vector<LocalGroup> mModelGroups; // vertices in model space!
+                bool mHasChildTransform = false;
+                bool mHasDirectDrawable = false;
+                bool mHasInlineController = false;
             };
             std::map<std::string, BoneNode, std::less<>> mBones;
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
@@ -819,12 +822,16 @@ namespace MWPhysics
 
                 if (!transform.getName().empty())
                 {
+                    if (!prevBone.empty())
+                        mData.mBones[prevBone].mHasChildTransform = true;
                     const std::string lower = Misc::StringUtils::lowerCase(transform.getName());
                     if (!mData.mBones.contains(lower))
                     {
                         mData.mBones.emplace(lower, TemplateData::BoneNode{ transform.getName(), prevBone, mCurModel, {} });
                         mData.mOrder.push_back(lower);
                     }
+                    if (transform.getUpdateCallback() != nullptr)
+                        mData.mBones[lower].mHasInlineController = true;
                     mCurBone = lower;
                 }
 
@@ -883,6 +890,7 @@ namespace MWPhysics
                         const bool isWeaponMesh = containsAny(src, { "weapon", "club", "hammer", "spear", "sword", "axe", "mace", "staff", "bow", "shield", "halberd", "dagger", "flora_", "_log_" });
                         if (inHandOrWeapon && isWeaponMesh)
                             return;
+                        mData.mBones[mCurBone].mHasDirectDrawable = true;
                         mData.mBones[mCurBone].mModelGroups.push_back({ std::move(src), false, std::move(modelPts) });
                     }
                 }
@@ -1132,6 +1140,41 @@ namespace MWPhysics
                 return {};
             };
 
+            // Static leaf geometry transforms (unanimated NiTriShape containers under a real
+            // animated NiNode bone) sometimes carry huge baked local offsets that cancel their
+            // vertex coordinates (e.g. kitbashed spider legs at +/-540u). When the leaf's own
+            // origin sits far outside its geometry while its parent NiNode sits at the real
+            // joint pivot, bubble its geometry up to the owning NiNode bone.
+            auto isStaticLeafGeometryWrapper = [&](const std::string& lower) -> bool {
+                const auto it = td.mBones.find(lower);
+                if (it == td.mBones.end() || !it->second.mHasDirectDrawable || it->second.mHasChildTransform)
+                    return false;
+                if (it->second.mHasInlineController || animation.hasBoneController(it->second.mOriginalName))
+                    return false;
+                if (it->second.mParentLower.empty())
+                    return false;
+                const auto pit = td.mBones.find(it->second.mParentLower);
+                if (pit == td.mBones.end() || !liveBones.contains(it->second.mParentLower)
+                    || pit->second.mParentLower.empty())
+                    return false;
+                const osg::Vec3f nodeOrigin = it->second.mBindWorld.getTrans();
+                const osg::Vec3f parentOrigin = pit->second.mBindWorld.getTrans();
+                if ((nodeOrigin - parentOrigin).length() <= std::max(16.f, bodyDiag * 0.12f))
+                    return false;
+                osg::Vec3f centroid(0, 0, 0);
+                std::size_t count = 0;
+                for (const auto& g : it->second.mModelGroups)
+                    for (const auto& p : g.mPoints)
+                    {
+                        centroid += p;
+                        ++count;
+                    }
+                if (count == 0)
+                    return false;
+                centroid /= static_cast<float>(count);
+                return (centroid - nodeOrigin).length() > (centroid - parentOrigin).length() * 1.5f + 12.f;
+            };
+
             struct WorkingPart
             {
                 std::string mLower;
@@ -1145,7 +1188,9 @@ namespace MWPhysics
                 const auto& node = td.mBones.at(lower);
                 if (node.mModelGroups.empty())
                     continue;
-                const std::string target = nearestLiveAncestor(lower);
+                const std::string target = isStaticLeafGeometryWrapper(lower)
+                    ? nearestLiveAncestor(node.mParentLower)
+                    : nearestLiveAncestor(lower);
                 if (target.empty())
                     continue;
                 auto& wp = parts[target];

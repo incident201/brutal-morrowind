@@ -1521,7 +1521,8 @@ namespace MWPhysics
         if (bodies.empty())
             return;
         btVector3 anchor = safeAnchor;
-        const auto clearPlane = [&](const btVector3& planePoint, const btVector3& normal) {
+        const auto clearPlane = [&](const btVector3& planePoint, const btVector3& normal,
+            btScalar clearance = btScalar(2)) {
             btScalar minimum = BT_LARGE_FLOAT;
             for (const auto* body : bodies)
             {
@@ -1567,7 +1568,7 @@ namespace MWPhysics
             // CCD spheres only protect the center's trajectory: an extended
             // calf/forearm capsule can still penetrate a wall by its full length.
             // Clear the real shapes together, keeping all joint/skin offsets.
-            const btScalar distance = std::max(btScalar(0), btScalar(2) - minimum);
+            const btScalar distance = std::max(btScalar(0), clearance - minimum);
             if (distance <= btScalar(1e-4))
                 return;
             // Do not shove already-clear parts through an opposing wall in a
@@ -1641,6 +1642,58 @@ namespace MWPhysics
                 continue;
             clearPlane(ray.m_hitPointWorld, normal);
         }
+        // 3. Lift ragdolls whose lower hulls (e.g. low quadruped bellies/flippers) spawn
+        // penetrating the floor while their bone centers sit above it. Without split impulse,
+        // even a few units of initial floor penetration converts into a violent ERP rebound.
+        btScalar floorPenetration = 0;
+        btVector3 bestFloorPoint(0, 0, 0);
+        btVector3 bestFloorNormal(0, 0, 1);
+        for (const auto* body : bodies)
+        {
+            const btTransform& tr = body->getWorldTransform();
+            const btVector3 origin = tr.getOrigin();
+            const auto* shape = body->getCollisionShape();
+            btVector3 lo, hi;
+            shape->getAabb(tr, lo, hi);
+            if (lo.z() >= origin.z() - btScalar(0.5))
+                continue;
+            StaticWorldRay downRay(origin, btVector3(origin.x(), origin.y(), lo.z() - btScalar(2)));
+            mCollisionWorld->rayTest(downRay.m_rayFromWorld, downRay.m_rayToWorld, downRay);
+            if (!downRay.hasHit() || downRay.m_hitNormalWorld.z() <= btScalar(0.5))
+                continue;
+            const btVector3 n = downRay.m_hitNormalWorld.normalized();
+            btScalar minProj = BT_LARGE_FLOAT;
+            if (shape->isConvex())
+            {
+                const btVector3 sup = tr * static_cast<const btConvexShape*>(shape)->localGetSupportingVertex(
+                    tr.getBasis().transpose() * (-n));
+                minProj = (sup - downRay.m_hitPointWorld).dot(n);
+            }
+            else if (shape->isCompound())
+            {
+                const auto* comp = static_cast<const btCompoundShape*>(shape);
+                for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
+                {
+                    const auto* ch = comp->getChildShape(ci);
+                    if (!ch || !ch->isConvex())
+                        continue;
+                    const btTransform ctr = tr * comp->getChildTransform(ci);
+                    const btVector3 sup = ctr * static_cast<const btConvexShape*>(ch)->localGetSupportingVertex(
+                        ctr.getBasis().transpose() * (-n));
+                    minProj = std::min(minProj, (sup - downRay.m_hitPointWorld).dot(n));
+                }
+            }
+            else
+                minProj = lo.z() - downRay.m_hitPointWorld.z();
+            if (minProj < btScalar(-0.5) && -minProj > floorPenetration)
+            {
+                floorPenetration = -minProj;
+                bestFloorPoint = downRay.m_hitPointWorld;
+                bestFloorNormal = n;
+            }
+        }
+        if (floorPenetration > btScalar(0.5))
+            clearPlane(bestFloorPoint, bestFloorNormal, btScalar(0.5));
     }
 
     void PhysicsTaskScheduler::keepRagdollsOutOfStaticWorldUnsafe(
@@ -2974,13 +3027,28 @@ namespace MWPhysics
         projectile.direction = btVector3(velocity.x(), velocity.y(), 0).normalized();
         projectile.velocity = Misc::Convert::toBullet(velocity);
         if (attacker) projectile.hitActors.insert(attacker);
-        // Launch the whole connected body coherently. A 900 u/s chest-only
-        // impulse would leave neighbouring limbs several times slower, forcing
-        // the constraints to absorb the launch in their first solver iteration.
-        const btVector3 spin = btVector3(0, 0, 1).cross(projectile.direction) * btScalar(2);
-        for (auto* body : bodies)
+        // Launch the connected body with exact total COM momentum, while letting the
+        // upper torso lead over distal limbs so arms & legs trail naturally
+        // instead of flying as a rigid statue.
+        const btVector3 spin = btVector3(0, 0, 1).cross(projectile.direction) * btScalar(3.6);
+        const btVector3 chestCenter = projectile.initialCenter + btVector3(0, 0, 16);
+        btScalar totalMass = 0, weightedMass = 0;
+        std::vector<btScalar> shares(bodies.size(), btScalar(1));
+        for (std::size_t i = 0; i < bodies.size(); ++i)
         {
-            const auto linear = projectile.velocity
+            const btScalar invM = bodies[i]->getInvMass();
+            const btScalar m = invM > btScalar(0) ? btScalar(1) / invM : btScalar(0);
+            const btScalar dist = (bodies[i]->getCenterOfMassPosition() - chestCenter).length();
+            shares[i] = btClamped(btScalar(1) - btScalar(0.009) * dist, btScalar(0.50), btScalar(1));
+            totalMass += m;
+            weightedMass += m * shares[i];
+        }
+        const btScalar norm = (totalMass > btScalar(0) && weightedMass > btScalar(0))
+            ? (totalMass / weightedMass) : btScalar(1);
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            auto* body = bodies[i];
+            const auto linear = projectile.velocity * (shares[i] * norm)
                 + spin.cross(body->getCenterOfMassPosition() - projectile.initialCenter);
             body->setLinearVelocity(linear);
             body->setInterpolationLinearVelocity(linear);
