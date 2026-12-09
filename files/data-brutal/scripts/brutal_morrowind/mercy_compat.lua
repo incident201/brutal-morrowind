@@ -1,0 +1,218 @@
+-- Compatibility bridge for Mercy: CAO (and similar OpenMW Lua combat AI overhauls).
+-- Runs with zero per-frame overhead when Mercy: CAO is not installed.
+-- Coordinates Mercy's non-fighting states (STAND_GROUND, MERCY, RETREAT, HIDE, custom casts)
+-- and pick-only Magic Windows with Brutal Morrowind's C++ tactical combat overlay without
+-- modifying Mercy itself.
+local I = require('openmw.interfaces')
+local omwself = require('openmw.self')
+local types = require('openmw.types')
+
+local SOURCE = 'BrutalMorrowind'
+local POST_ACTION_COMBAT_PAUSE = 0.35
+
+local mercy = nil
+local checked = false
+local extensionsRegistered = false
+local hasPartSwitches = false
+
+local lastSuppress = nil
+local lastManaged = nil
+local lastBlockNative = nil
+local lastPauseCombat = false
+local lastPauseLocomotion = false
+local wantPauseCombat = false
+local wantPauseLocomotion = false
+local prevLock = 0
+local postActionTimer = 0
+
+local function setSuppress(v)
+    if lastSuppress == v then
+        return
+    end
+    lastSuppress = v
+    if omwself._setBrutalExternalAiSuppress then
+        omwself:_setBrutalExternalAiSuppress(v)
+    end
+end
+
+local function setManaged(v)
+    if lastManaged == v then
+        return
+    end
+    lastManaged = v
+    if omwself._setBrutalExternalAiManaged then
+        omwself:_setBrutalExternalAiManaged(v)
+    end
+end
+
+local function setBlockNative(v)
+    if lastBlockNative == v then
+        return
+    end
+    lastBlockNative = v
+    if omwself._setBrutalExternalAiBlockNative then
+        omwself:_setBrutalExternalAiBlockNative(v)
+    end
+end
+
+local function applyPause(pauseCombat, pauseLocomotion)
+    wantPauseCombat = pauseCombat
+    wantPauseLocomotion = pauseLocomotion
+    if not mercy or not hasPartSwitches then
+        return
+    end
+    if lastPauseCombat ~= pauseCombat then
+        lastPauseCombat = pauseCombat
+        mercy.combatEnabled(SOURCE, not pauseCombat)
+    end
+    if lastPauseLocomotion ~= pauseLocomotion then
+        lastPauseLocomotion = pauseLocomotion
+        mercy.locomotionEnabled(SOURCE, not pauseLocomotion)
+    end
+end
+
+local function attachMercy()
+    if checked then
+        return mercy ~= nil
+    end
+    checked = true
+    local iface = I.MercyCAO
+    if not iface then
+        return false
+    end
+    mercy = iface
+    hasPartSwitches = type(mercy.combatEnabled) == 'function'
+        and type(mercy.locomotionEnabled) == 'function'
+
+    -- Fallback for older Mercy: CAO releases that lack combatEnabled/locomotionEnabled.
+    -- Registered on first activation, before Mercy finishes building its behaviour trees.
+    if not hasPartSwitches and not extensionsRegistered and type(mercy.addExtension) == 'function' then
+        extensionsRegistered = true
+        mercy.addExtension('Combat', 'FIGHT', 'Any', {
+            name = 'BrutalMorrowind_CombatPause',
+            run = function(task)
+                if wantPauseCombat then
+                    return task:running()
+                end
+                return task:fail()
+            end,
+        })
+        mercy.addExtension('Locomotion', 'FIGHT', 'Any', {
+            name = 'BrutalMorrowind_LocomotionPause',
+            run = function(task)
+                if wantPauseLocomotion then
+                    return task:running()
+                end
+                return task:fail()
+            end,
+        })
+    end
+    return true
+end
+
+local function releaseAll()
+    prevLock = 0
+    postActionTimer = 0
+    applyPause(false, false)
+    setSuppress(false)
+    setManaged(false)
+    setBlockNative(false)
+end
+
+local function onUpdate(dt)
+    if dt <= 0 then
+        return
+    end
+    if not attachMercy() then
+        return
+    end
+    if types.Actor.isDead(omwself) then
+        releaseAll()
+        return
+    end
+
+    local mercyEnabled = mercy.enabled ~= false
+    setManaged(mercyEnabled)
+
+    local st = mercy.state
+    local fightState = (st and st.COMBAT_STATE and st.COMBAT_STATE.FIGHT) or 'FIGHT'
+    local inFight = mercyEnabled
+        and st ~= nil
+        and st.combatState == fightState
+        and not st.castingCustom
+        and not st.repositioning
+
+    local blockNative = mercyEnabled
+        and st ~= nil
+        and (st.blockEngineAttack == true or (st.magicBusy == true and st.vanillaBehavior == true))
+
+    setSuppress(not inFight)
+    setBlockNative(blockNative)
+
+    if not omwself._getBrutalExternalAiState then
+        return
+    end
+    local lock, fullStagger, hitRecovery = omwself:_getBrutalExternalAiState()
+
+    -- After a full-body Brutal action finishes (e.g. AttackFast/AttackRight/Bash/Kick), give a
+    -- brief combat-only breather while immediately releasing Locomotion so Mercy's paused
+    -- StartAttack node does not glue an instant 0ms follow-up swing onto the action's last frame.
+    if prevLock >= 3 and lock < 3 and inFight then
+        postActionTimer = POST_ACTION_COMBAT_PAUSE
+    elseif postActionTimer > 0 then
+        postActionTimer = math.max(0, postActionTimer - dt)
+    end
+    if not inFight then
+        postActionTimer = 0
+    end
+    prevLock = lock
+
+    local pauseCombat = false
+    local pauseLocomotion = false
+    if lock >= 3 then
+        -- Full-body engine ownership (weapon/shield pickup, BrutalNpcAction, bow kick,
+        -- sword clinch, backstab, ground finisher).
+        pauseCombat = true
+        pauseLocomotion = true
+    elseif inFight then
+        if lock == 2 or fullStagger then
+            -- Braced melee guard or full-body Brutal stagger/knockdown/standup.
+            pauseCombat = true
+            pauseLocomotion = true
+        elseif lock == 1 or hitRecovery or postActionTimer > 0 then
+            -- Advancing under missile shield guard, minor upper-body flinch, or brief
+            -- post-action breather: keep Mercy's locomotion running while holding back attacks.
+            pauseCombat = true
+        end
+    end
+
+    applyPause(pauseCombat, pauseLocomotion)
+end
+
+return {
+    engineHandlers = {
+        onActive = function()
+            if not mercy then
+                checked = false
+            end
+            attachMercy()
+        end,
+        onInactive = function()
+            releaseAll()
+        end,
+        onLoad = function()
+            checked = false
+            mercy = nil
+            lastSuppress = nil
+            lastManaged = nil
+            lastBlockNative = nil
+            lastPauseCombat = false
+            lastPauseLocomotion = false
+            wantPauseCombat = false
+            wantPauseLocomotion = false
+            prevLock = 0
+            postActionTimer = 0
+        end,
+        onUpdate = onUpdate,
+    },
+}

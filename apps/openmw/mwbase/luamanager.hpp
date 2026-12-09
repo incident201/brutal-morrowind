@@ -165,6 +165,16 @@ namespace MWBase
         {
             bool mDisableAI = false;
             bool mChanged = false;
+            // Set by external-AI compatibility bridges (e.g. Mercy: CAO) during non-fighting
+            // routines (warning, surrender, retreat, hiding, custom spellcasting) so Brutal's
+            // tactical overlay stays dormant and does not interrupt them.
+            bool mBrutalExternalAiSuppress = false;
+            // Set while an external Lua AI (e.g. Mercy: CAO) owns retreat/surrender decisions,
+            // preventing native mBrutalNpcFlee from firing during brief vanilla fallback windows.
+            bool mBrutalExternalAiManaged = false;
+            // Set during external AI pick-only windows (e.g. Mercy's 0.4s Magic Window) so native
+            // AiCombat does not launch dodges, pickups or special attacks while picking a spell.
+            bool mBrutalExternalAiBlockNative = false;
 
             bool mJump = false;
             bool mRun = false;

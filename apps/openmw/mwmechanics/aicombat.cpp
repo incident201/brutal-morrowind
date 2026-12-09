@@ -604,8 +604,11 @@ namespace MWMechanics
             return false;
         }
 
+        const auto* luaControls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
+        const bool blockNativeActions = luaControls && luaControls->mBrutalExternalAiBlockNative;
+
         if (characterController.isBrutalBowKicking()
-            || (!storage.isFleeing() && characterController.startBrutalBowKick(target)))
+            || (!blockNativeActions && !storage.isFleeing() && characterController.startBrutalBowKick(target)))
         {
             clearDefence();
             storage.stopAttack();
@@ -654,7 +657,7 @@ namespace MWMechanics
             return false;
         }
 
-        if (updateBrutalPickup(actor, target, characterController, storage, duration))
+        if (!blockNativeActions && updateBrutalPickup(actor, target, characterController, storage, duration))
         {
             clearDefence();
             storage.mDmTargetGuardTime = 0.f;
@@ -713,7 +716,10 @@ namespace MWMechanics
             }
 
             storage.updateCombatMove(duration);
-            storage.updateDarkMessiah(duration, actor, target, characterController);
+            if (!blockNativeActions)
+                storage.updateDarkMessiah(duration, actor, target, characterController);
+            else
+                clearDefence();
             // A missile guard covers the advance; it must not replace the navigator with a stationary wait.
             const bool tacticalMove = (actorStats.mBrutalNpcGuardRequested && !storage.mDmMissileGuard)
                 || (brutalMelee && storage.mCombatMove);
@@ -759,6 +765,372 @@ namespace MWMechanics
         storage.mDmImmediateAttack = false;
 
         return attack(actor, target, storage, characterController);
+    }
+
+    int AiCombat::executeBrutalExternalAI(const MWWorld::Ptr& actor, CharacterController& characterController,
+        AiState& state, float duration, const MWBase::LuaManager::ActorControls& luaControls)
+    {
+        AiCombatStorage& storage = state.get<AiCombatStorage>();
+        auto& actorStats = actor.getClass().getCreatureStats(actor);
+        const auto clearDefence = [&] {
+            actorStats.mBrutalNpcGuardRequested = false;
+            actorStats.mBrutalGuardBreakingAttack = false;
+            actorStats.mBrutalFastPressure = 0;
+            storage.mDmCounter = {};
+            storage.mDmCounterTarget = {};
+            storage.mDmMissile = {};
+            storage.mDmMissileGuard = storage.mDmMissileAimed = false;
+            storage.mDmImmediateAttack = false;
+            storage.publishCounterState(actor);
+        };
+
+        if (actorStats.isDead())
+        {
+            clearDefence();
+            cancelBrutalPickup(actor, storage);
+            return 0;
+        }
+
+        const MWWorld::Ptr target = getTarget();
+        if (target.isEmpty() || !target.getCellRef().getCount() || !target.getRefData().isEnabled()
+            || target.getClass().getCreatureStats(target).isDead() || !target.getRefData().getBaseNode()
+            || actor == target || !actor.getClass().isMobile(actor))
+        {
+            clearDefence();
+            cancelBrutalPickup(actor, storage);
+            return 0;
+        }
+
+        storage.mDmCounter.observeTarget(isBrutalMeleeExhausted(target));
+        storage.mDmExternalSpecialCooldown = std::max(0.f, storage.mDmExternalSpecialCooldown - duration);
+
+        // Paired animations always own movement, facing and attacks regardless of external AI state.
+        if (actorStats.mBrutalClinchActive || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim)
+        {
+            clearDefence();
+            cancelBrutalPickup(actor, storage);
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            return 3;
+        }
+
+        // Let already-running Brutal full-body actions finish cleanly under full lock.
+        if (characterController.isBrutalBowKicking())
+        {
+            clearDefence();
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            return 3;
+        }
+
+        if (characterController.isBrutalNpcActionActive())
+        {
+            actorStats.mBrutalNpcCombat.mFreeIdle = 0.f;
+            if (storage.mDmCounter.ready() && characterController.isBrutalNpcActionOffensive())
+            {
+                storage.mDmCounter.commit();
+                actorStats.mBrutalFastPressure = 0;
+                storage.publishCounterState(actor);
+            }
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            if (!characterController.isBrutalNpcDodgeEscapePhase())
+            {
+                const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
+                    - actor.getRefData().getPosition().asVec3();
+                zTurn(actor, getZAngleToDir(dir));
+            }
+            if (isTargetKicking(target) && getDistanceToBounds(actor, target) <= 165.f
+                && actorStats.mBrutalNpcCombat.observeKick(target.getClass().getCreatureStats(target).mBrutalKickAttempt))
+            {
+                const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                actorStats.mBrutalKicksTaken = now - actorStats.mBrutalLastKickTakenAt <= 20.
+                    ? std::min(8, actorStats.mBrutalKicksTaken + 1) : 1;
+                actorStats.mBrutalLastKickTakenAt = now;
+            }
+            storage.mDmDodgeCooldown = std::max(0.f, storage.mDmDodgeCooldown - duration);
+            storage.mDmPreventiveTimer = std::max(0.f, storage.mDmPreventiveTimer - duration);
+            storage.mDmBlockAttackCooldown = std::max(0.f, storage.mDmBlockAttackCooldown - duration);
+            storage.mDmGuardBreakerCooldown = std::max(0.f, storage.mDmGuardBreakerCooldown - duration);
+            storage.mDmMeleeKickCooldown = std::max(0.f, storage.mDmMeleeKickCooldown - duration);
+            storage.mDmKickDodgeCooldown = std::max(0.f, storage.mDmKickDodgeCooldown - duration);
+            storage.mDmChargeInterruptCooldown = std::max(0.f, storage.mDmChargeInterruptCooldown - duration);
+            return 3;
+        }
+
+        if (characterController.isBrutalPickingUp())
+        {
+            if (luaControls.mBrutalExternalAiSuppress)
+            {
+                clearDefence();
+                cancelBrutalPickup(actor, storage);
+                return 0;
+            }
+            if (storage.mBrutalPickupItem.isSet())
+            {
+                const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
+            }
+            clearDefence();
+            stopMovementForBrutalAction(actor);
+            actorStats.setAttackingOrSpell(false);
+            return 3;
+        }
+
+        // Stay dormant when the external AI is in a non-fighting routine (warning, surrender,
+        // retreat, hiding, custom spellcast) or when the actor cannot act.
+        if (luaControls.mBrutalExternalAiSuppress || !actor.getClass().isNpc() || actor == getPlayer()
+            || actorStats.getMovementFlag(CreatureStats::Flag_Sneak) || characterController.isScriptedAnimPlaying()
+            || actorStats.isParalyzed() || actorStats.getKnockedDown()
+            || characterController.isKnockedDown() || characterController.isKnockedOut())
+        {
+            clearDefence();
+            cancelBrutalPickup(actor, storage);
+            return 0;
+        }
+
+        // The external Lua AI owns retreat/surrender decisions. Clear any stale native flee
+        // state left over from a brief vanilla fallback frame so pickup and active defense
+        // never get stuck disabled for the rest of the fight.
+        if (storage.isFleeing() || storage.mBrutalFleeing)
+        {
+            storage.stopFleeing();
+            storage.mBrutalFleeing = false;
+        }
+
+        if (characterController.startBrutalBowKick(target))
+        {
+            clearDefence();
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            return 3;
+        }
+
+        if (actorStats.getDrawState() != DrawState::Spell
+            && updateBrutalPickup(actor, target, characterController, storage, duration, /*externalAI*/ true))
+        {
+            clearDefence();
+            storage.mDmTargetGuardTime = 0.f;
+            return 3;
+        }
+
+        if (!Settings::game().mDarkMessiahNpcCombat || actorStats.getDrawState() != DrawState::Weapon
+            || !actor.getClass().hasInventoryStore(actor))
+        {
+            clearDefence();
+            return 0;
+        }
+
+        int weapType = ESM::Weapon::None;
+        const auto weaponSlot = getActiveWeapon(actor, &weapType);
+        const auto& inv = actor.getClass().getInventoryStore(actor);
+        if (weaponSlot == inv.end() || weapType <= ESM::Weapon::None || weapType == ESM::Weapon::PickProbe
+            || getWeaponType(weapType)->mWeaponClass != ESM::WeaponType::Melee
+            || weaponSlot->getType() != ESM::Weapon::sRecordId)
+        {
+            clearDefence();
+            return 0;
+        }
+
+        const MWWorld::Ptr weaponPtr = *weaponSlot;
+        const ESM::Weapon* weapon = weaponPtr.get<ESM::Weapon>()->mBase;
+        bool ranged = false;
+        storage.mAttackRange = ActionWeapon(weaponPtr).getCombatRange(ranged);
+        if (ranged)
+        {
+            clearDefence();
+            return 0;
+        }
+
+        updateLOS(actor, target, duration, storage);
+        storage.updateDarkMessiah(duration, actor, target, characterController, /*externalMelee*/ true);
+
+        if (characterController.isBrutalNpcActionActive())
+        {
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            return 3;
+        }
+
+        if (actorStats.mBrutalNpcGuardRequested)
+        {
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            if (storage.mDmMissileGuard)
+                return 1;
+            stopMovementForBrutalAction(actor);
+            const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
+                - actor.getRefData().getPosition().asVec3();
+            zTurn(actor, getZAngleToDir(dir));
+            return 2;
+        }
+
+        // Intercept external Lua AI melee swing requests inside true melee reach to inject
+        // Dark Messiah guard breakers (ShieldBash/MeleeKick), BlockAttack punishes, and
+        // 1H AttackRight/AttackFast variants without triggering on mid-range approach windups.
+        const bool luaAttackRequested = luaControls.mChanged && luaControls.mUse != AttackType::NoAttack;
+        if (luaAttackRequested && storage.mLOS && characterController.readyToStartAttack() && !isBrutalWoundedNpc(actor))
+        {
+            const float distToBounds = getDistanceToBounds(actor, target);
+            if (distToBounds <= storage.mAttackRange)
+            {
+                auto& prng = MWBase::Environment::get().getWorld()->getPrng();
+                const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                const float cadenceScale = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
+                const bool oneHanded = isOneHandedMeleeWeapon(weapon);
+                const bool hasShield = oneHanded && carriesShield(actor);
+                const bool canBash = hasShield && distToBounds <= 88.f
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash);
+                const bool canKick = distToBounds <= 82.f && storage.mDmMeleeKickCooldown <= 0.f
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
+                const bool canUseGuardBreaker = canBash || canKick;
+                const int recentBlocked = (now - actorStats.mBrutalLastBlockedByTargetAt <= 10.0)
+                    ? actorStats.mBrutalBlockedByTarget : 0;
+                const bool guardBreakNeeded = storage.mDmGuardBreakerCooldown <= 0.f
+                    && (storage.mDmTargetGuardTime >= 2.0f || recentBlocked >= 3);
+                const bool wantGuardBreak = guardBreakNeeded && canUseGuardBreaker;
+                const bool canMixupKick = canKick && storage.mDmLastMove != 7;
+                const bool wantSpamPunish = !wantGuardBreak && storage.mDmGuardBreakerCooldown <= 0.f
+                    && (canBash || canMixupKick) && distToBounds <= 62.f && actorStats.mBrutalFastPressure >= 2
+                    && (now - actorStats.mBrutalLastFastPressureAt <= 1.8)
+                    && Misc::Rng::rollClosedProbability(prng) < (oneHanded ? 0.35f : 0.20f);
+                const bool wantRedZoneMixup = !wantGuardBreak && !wantSpamPunish
+                    && storage.mDmGuardBreakerCooldown <= 0.f && (canBash || canMixupKick)
+                    && storage.mDmBerserk && distToBounds < DmRedZone * 0.72f
+                    && Misc::Rng::rollClosedProbability(prng) < (oneHanded ? 0.15f : 0.10f);
+
+                if (wantGuardBreak || wantSpamPunish || wantRedZoneMixup)
+                {
+                    const bool kickAllowed = wantGuardBreak ? canKick : canMixupKick;
+                    BrutalNpcAction gb = BrutalNpcAction::None;
+                    int moveId = 0;
+                    if (canBash && kickAllowed)
+                    {
+                        float wBash = (storage.mDmLastMove == 6) ? 0.18f : 1.8f;
+                        float wKick = (storage.mDmLastMove == 7) ? 0.10f
+                                                                 : (storage.mDmTargetGuardTime >= 2.0f ? 1.2f : 1.0f);
+                        if (Misc::Rng::rollClosedProbability(prng) * (wBash + wKick) < wBash)
+                        {
+                            gb = BrutalNpcAction::ShieldBash;
+                            moveId = 6;
+                        }
+                        else
+                        {
+                            gb = BrutalNpcAction::MeleeKick;
+                            moveId = 7;
+                        }
+                    }
+                    else if (canBash)
+                    {
+                        gb = BrutalNpcAction::ShieldBash;
+                        moveId = 6;
+                    }
+                    else if (kickAllowed)
+                    {
+                        gb = BrutalNpcAction::MeleeKick;
+                        moveId = 7;
+                    }
+                    if (gb != BrutalNpcAction::None && characterController.startBrutalNpcAction(gb, target))
+                    {
+                        storage.mDmLastMove = moveId;
+                        storage.mDmTargetGuardTime = 0.f;
+                        storage.mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadenceScale;
+                        if (gb == BrutalNpcAction::MeleeKick)
+                            storage.mDmMeleeKickCooldown = 3.2f * cadenceScale;
+                        storage.stopAttack();
+                        actorStats.setAttackingOrSpell(false);
+                        stopMovementForBrutalAction(actor);
+                        return 3;
+                    }
+                }
+
+                if (oneHanded && storage.mDmCounter.ready() && hasShield && distToBounds <= 105.f
+                    && storage.mDmBlockAttackCooldown <= 0.f
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::BlockAttack)
+                    && Misc::Rng::rollClosedProbability(prng) < (storage.mDmLastMove == 8 ? 0.10f : 0.45f)
+                    && characterController.startBrutalNpcAction(BrutalNpcAction::BlockAttack, target))
+                {
+                    storage.mDmLastMove = 8;
+                    storage.mDmBlockAttackCooldown = 4.5f * cadenceScale;
+                    storage.stopAttack();
+                    actorStats.setAttackingOrSpell(false);
+                    stopMovementForBrutalAction(actor);
+                    return 3;
+                }
+
+                const bool hasRight = oneHanded && storage.mDmExternalSpecialCooldown <= 0.f
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackRight);
+                const bool hasFast = oneHanded && storage.mDmExternalSpecialCooldown <= 0.f
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackFast)
+                    && distToBounds <= 95.f
+                    && (!(Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
+                        || actorStats.getFatigue().getCurrent()
+                            >= std::max(1.f, actorStats.getFatigue().getBase() * 0.20f));
+                if (hasRight || hasFast)
+                {
+                    struct MoveOpt { int id; float weight; };
+                    std::vector<MoveOpt> opts = {
+                        { 1, 1.0f },
+                        { 2, 1.0f },
+                        { 3, 1.0f },
+                    };
+                    if (hasRight)
+                        opts.push_back({ 4, 1.0f });
+                    if (hasFast)
+                        opts.push_back({ 5, (storage.mDmBerserk || storage.mDmCounter.ready()) ? 1.45f : 0.45f });
+                    float total = 0.f;
+                    for (auto& o : opts)
+                    {
+                        if (o.id == storage.mDmLastMove)
+                            o.weight *= 0.1f;
+                        total += o.weight;
+                    }
+                    float roll = Misc::Rng::rollClosedProbability(prng) * total;
+                    int picked = opts.back().id;
+                    for (const auto& o : opts)
+                    {
+                        roll -= o.weight;
+                        if (roll <= 0.f)
+                        {
+                            picked = o.id;
+                            break;
+                        }
+                    }
+                    if (picked == 4 || picked == 5)
+                    {
+                        const BrutalNpcAction act = (picked == 4)
+                            ? BrutalNpcAction::AttackRight : BrutalNpcAction::AttackFast;
+                        if (characterController.startBrutalNpcAction(act, target))
+                        {
+                            storage.mDmLastMove = picked;
+                            storage.mDmExternalSpecialCooldown = (act == BrutalNpcAction::AttackFast ? 2.2f : 1.0f)
+                                * cadenceScale;
+                            storage.stopAttack();
+                            actorStats.setAttackingOrSpell(false);
+                            stopMovementForBrutalAction(actor);
+                            return 3;
+                        }
+                    }
+                    else
+                    {
+                        storage.mDmLastMove = luaControls.mUse == AttackType::Chop ? 1
+                            : (luaControls.mUse == AttackType::Slash ? 2
+                                : (luaControls.mUse == AttackType::Thrust ? 3 : picked));
+                    }
+                }
+
+                actorStats.mBrutalGuardBreakingAttack
+                    = !canUseGuardBreaker && storage.mDmTargetGuardTime >= DmGuardChargeDelay;
+            }
+        }
+
+        return 0;
     }
 
     void AiCombat::updateBrutalPursuit(
@@ -948,8 +1320,24 @@ namespace MWMechanics
         }
     }
 
+    void AiCombat::cancelBrutalPickup(const MWWorld::Ptr& actor, AiCombatStorage& storage)
+    {
+        auto& stats = actor.getClass().getCreatureStats(actor);
+        const auto self = actor.getCellRef().getRefNum();
+        if (storage.mBrutalPickupItem.isSet())
+        {
+            const auto claim = sBrutalPickupClaims.find(storage.mBrutalPickupItem);
+            if (claim != sBrutalPickupClaims.end() && claim->second.first == self)
+                sBrutalPickupClaims.erase(claim);
+        }
+        storage.mBrutalPickupItem = ESM::RefNum();
+        storage.mBrutalPickupCrouching = false;
+        stats.mBrutalPickupPhase = 0;
+        stats.mBrutalPickupTarget = ESM::RefId();
+    }
+
     bool AiCombat::updateBrutalPickup(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-        CharacterController& characterController, AiCombatStorage& storage, float duration)
+        CharacterController& characterController, AiCombatStorage& storage, float duration, bool externalAI)
     {
         auto& stats = actor.getClass().getCreatureStats(actor);
         const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
@@ -992,13 +1380,15 @@ namespace MWMechanics
 
         // A knockdown, a paired clinch, paralysis, or an active flight ends pickup;
         // once a timed flight finishes and the fighter turns back, weapon pickup works again.
-        if (Settings::game().mBrutalNpcFlee && storage.mBrutalLastHealth >= 0.f)
+        // Under an external Lua AI (e.g. Mercy: CAO), the Lua AI owns flee/retreat states via
+        // mBrutalExternalAiSuppress, so native mBrutalFleeUntil must not block scavenging while fighting.
+        if (!externalAI && Settings::game().mBrutalNpcFlee && storage.mBrutalLastHealth >= 0.f)
         {
             recordBrutalNpcHealthLoss(actor, storage.mBrutalLastHealth);
             storage.mBrutalLastHealth = stats.getHealth().getCurrent();
         }
-        const bool shouldFlee = Settings::game().mBrutalNpcFlee && now < stats.mBrutalFleeUntil;
-        if (storage.isFleeing() || shouldFlee || stats.getKnockedDown() || stats.isParalyzed()
+        const bool shouldFlee = !externalAI && Settings::game().mBrutalNpcFlee && now < stats.mBrutalFleeUntil;
+        if ((!externalAI && (storage.isFleeing() || shouldFlee)) || stats.getKnockedDown() || stats.isParalyzed()
             || characterController.isKnockedDown() || characterController.isKnockedOut() || stats.mBrutalClinchActive
             || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return finish(false);
@@ -1196,8 +1586,12 @@ namespace MWMechanics
 
         // Dark Messiah's flee: a blow that leaves an NPC below the flee fraction of its health makes
         // it run for TimeFleeStop seconds. Afterwards it fights on; a later blow below the
-        // fraction makes it run again.
-        if (Settings::game().mBrutalNpcFlee && actorClass.isNpc() && actor != getPlayer())
+        // fraction makes it run again. Disabled when an external Lua AI (e.g. Mercy: CAO) manages
+        // retreat/surrender so brief vanilla fallback windows never override Mercy's decision.
+        const auto* luaControls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
+        const bool externalAiManaged = luaControls && luaControls->mBrutalExternalAiManaged;
+        const bool blockNativeActions = luaControls && luaControls->mBrutalExternalAiBlockNative;
+        if (Settings::game().mBrutalNpcFlee && !externalAiManaged && actorClass.isNpc() && actor != getPlayer())
         {
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             const float health = stats.getHealth().getCurrent();
@@ -1310,7 +1704,7 @@ namespace MWMechanics
                 if (Settings::game().mBrutalEnabled && actorClass.isNpc() && actor != getPlayer())
                     canStart = rateSpell(spell, actor, target) > 0.f;
             }
-            if (canStart)
+            if (canStart && !blockNativeActions)
                 storage.startAttackIfReady(actor, target, characterController, weapon, isRangedCombat, canShout);
         }
 
@@ -1754,23 +2148,24 @@ namespace MWMechanics
     }
 
     void AiCombatStorage::updateDarkMessiah(float duration, const MWWorld::Ptr& actor,
-        const MWWorld::Ptr& target, CharacterController& characterController)
+        const MWWorld::Ptr& target, CharacterController& characterController, bool externalMelee)
     {
         auto& stats = actor.getClass().getCreatureStats(actor);
         bool ranged = false;
-        if (mCurrentAction)
+        if (!externalMelee && mCurrentAction)
             mCurrentAction->getCombatRange(ranged);
         const auto& targetStats = target.getClass().getCreatureStats(target);
         const float reactivityScale = target == getPlayer() ? BrutalDifficulty::aiReactivityScale() : 1.f;
         const float guardCooldownScale = target == getPlayer() ? BrutalDifficulty::aiGuardCooldownScale() : 1.f;
         const float attackCadenceScale = target == getPlayer() ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
         const float chargeThresholdScale = target == getPlayer() ? BrutalDifficulty::aiChargeThresholdScale() : 1.f;
+        const bool hasMeleeAction = externalMelee
+            || (mCurrentAction && mCurrentAction->getWeapon() && mCurrentAction->isAttackingOrSpell());
         if (mDmBackstep
-            && (!mCurrentAction || !darkMessiahMelee(actor, ranged) || stats.getDrawState() != DrawState::Weapon
-                || isFleeing()))
+            && (!hasMeleeAction || !darkMessiahMelee(actor, ranged) || stats.getDrawState() != DrawState::Weapon
+                || (!externalMelee && isFleeing())))
             stopCombatMove();
-        if (!darkMessiahMelee(actor, ranged) || !mCurrentAction || !mCurrentAction->getWeapon()
-            || !mCurrentAction->isAttackingOrSpell() || isFleeing())
+        if (!darkMessiahMelee(actor, ranged) || !hasMeleeAction || (!externalMelee && isFleeing()))
         {
             stats.mBrutalNpcGuardRequested = false;
             stats.mBrutalGuardBreakingAttack = false;

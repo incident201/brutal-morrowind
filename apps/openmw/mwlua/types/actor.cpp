@@ -1490,6 +1490,13 @@ namespace MWLua
             result["woundedClips"] = animation && animation->isBrutalWounded();
             result["fleeing"] = stats.getAiSequence().isFleeing();
             result["brutalFleeing"] = stats.getAiSequence().isBrutalFleeing();
+            result["externalControlLock"] = stats.mBrutalExternalControlLock;
+            result["fullBodyRecovery"] = stats.mBrutalFullBodyRecovery;
+            if (const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(ptr))
+            {
+                result["aiDisabled"] = controls->mDisableAI;
+                result["externalAiSuppressed"] = controls->mBrutalExternalAiSuppress;
+            }
             return result;
         };
         actor["_getNpcGuardGeometryForAudit"] = [lua = context.mLua](const Object& object) {

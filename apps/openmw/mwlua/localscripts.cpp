@@ -77,6 +77,20 @@ namespace MWLua
         selfAPI["controls"] = sol::readonly_property([](SelfObject& self) { return &self.mControls; });
         selfAPI["isActive"] = [](SelfObject& self) -> bool { return self.mIsActive; };
         selfAPI["enableAI"] = [](SelfObject& self, bool v) { self.mControls.mDisableAI = !v; };
+        selfAPI["_setBrutalExternalAiSuppress"]
+            = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiSuppress = v; };
+        selfAPI["_setBrutalExternalAiManaged"]
+            = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiManaged = v; };
+        selfAPI["_setBrutalExternalAiBlockNative"]
+            = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiBlockNative = v; };
+        selfAPI["_getBrutalExternalAiState"] = [](SelfObject& self) -> std::tuple<int, bool, bool> {
+            const MWWorld::Ptr& ptr = self.ptr();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return { 0, false, false };
+            const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            return { stats.mBrutalExternalControlLock, stats.getKnockedDown() || stats.mBrutalFullBodyRecovery,
+                stats.getHitRecovery() };
+        };
         selfAPI["ATTACK_TYPE"]
             = LuaUtil::makeStrictReadOnly(LuaUtil::tableFromPairs<std::string_view, MWMechanics::AttackType>(lua,
                 { { "NoAttack", MWMechanics::AttackType::NoAttack }, { "Any", MWMechanics::AttackType::Any },

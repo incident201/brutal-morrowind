@@ -364,7 +364,8 @@ namespace MWMechanics
             ctrl.setHeadTrackTarget(headTrackTarget);
         }
 
-        void updateLuaControls(const MWWorld::Ptr& ptr, bool isPlayer, MWBase::LuaManager::ActorControls& controls)
+        void updateLuaControls(const MWWorld::Ptr& ptr, bool isPlayer, MWBase::LuaManager::ActorControls& controls,
+            int externalControlLock = 0)
         {
             Movement& mov = ptr.getClass().getMovementSettings(ptr);
             CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
@@ -378,19 +379,29 @@ namespace MWMechanics
             const bool attackingOrSpell = stats.getAttackingOrSpell();
             if (controls.mChanged)
             {
-                mov.mPosition[0] = controls.mSideMovement;
-                mov.mPosition[1] = controls.mMovement;
-                if (controls.mJump)
-                    mov.mPosition[2] = 1;
-                mov.mRotation[0] = controls.mPitchChange;
-                mov.mRotation[1] = 0;
-                mov.mRotation[2] = controls.mYawChange;
-                mov.mSpeedFactor = osg::Vec2(controls.mMovement, controls.mSideMovement).length();
-                stats.setMovementFlag(MWMechanics::CreatureStats::Flag_Run, controls.mRun);
-                stats.setMovementFlag(MWMechanics::CreatureStats::Flag_Sneak, controls.mSneak);
+                if (externalControlLock < 2)
+                {
+                    mov.mPosition[0] = controls.mSideMovement;
+                    mov.mPosition[1] = controls.mMovement;
+                    if (controls.mJump)
+                        mov.mPosition[2] = 1;
+                    mov.mRotation[0] = controls.mPitchChange;
+                    mov.mRotation[1] = 0;
+                    mov.mRotation[2] = controls.mYawChange;
+                    mov.mSpeedFactor = osg::Vec2(controls.mMovement, controls.mSideMovement).length();
+                    stats.setMovementFlag(MWMechanics::CreatureStats::Flag_Run, controls.mRun);
+                    stats.setMovementFlag(MWMechanics::CreatureStats::Flag_Sneak, controls.mSneak);
+                }
 
-                stats.setAttackingOrSpell(controls.mUse != AttackType::NoAttack);
-                stats.setAttackType(attackTypeName(controls.mUse));
+                if (externalControlLock == 0)
+                {
+                    stats.setAttackingOrSpell(controls.mUse != AttackType::NoAttack);
+                    stats.setAttackType(attackTypeName(controls.mUse));
+                }
+                else
+                {
+                    stats.setAttackingOrSpell(false);
+                }
 
                 controls.mChanged = false;
             }
@@ -1805,6 +1816,15 @@ namespace MWMechanics
                         return; // for now abort update of the old cell when cell changes by teleportation magic effect
                                 // a better solution might be to apply cell changes at the end of the frame
                     }
+                    int externalControlLock = 0;
+                    if (!isPlayer)
+                    {
+                        CreatureStats& npcStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
+                        npcStats.mBrutalFullBodyRecovery = ctrl.isFullBodyRecovery();
+                        if (npcStats.mBrutalClinchActive || !npcStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+                            || npcStats.mBrutalBackstabVictim || npcStats.mBrutalGroundFinisherVictim)
+                            externalControlLock = 3;
+                    }
                     if (aiActive && inProcessingRange)
                     {
                         if (engageCombatTimerStatus == Misc::TimerStatus::Elapsed)
@@ -1831,13 +1851,21 @@ namespace MWMechanics
                         if (!isPlayer)
                         {
                             CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
-                            if (isConscious(actor.getPtr()) && !stats.mBrutalClinchActive && !stats.mBrutalGroundFinisherVictim
-                                && !(luaControls && luaControls->mDisableAI))
+                            if (isConscious(actor.getPtr()) && !stats.mBrutalClinchActive && !stats.mBrutalGroundFinisherVictim)
                             {
-                                stats.getAiSequence().execute(actor.getPtr(), ctrl, duration);
-                                updateGreetingState(actor.getPtr(), actor, mTimerUpdateHello > 0);
-                                playIdleDialogue(actor.getPtr());
-                                updateMovementSpeed(actor.getPtr());
+                                if (!(luaControls && luaControls->mDisableAI))
+                                {
+                                    stats.getAiSequence().execute(actor.getPtr(), ctrl, duration);
+                                    updateGreetingState(actor.getPtr(), actor, mTimerUpdateHello > 0);
+                                    playIdleDialogue(actor.getPtr());
+                                    updateMovementSpeed(actor.getPtr());
+                                }
+                                else if (stats.getAiSequence().isInCombat())
+                                {
+                                    externalControlLock = std::max(externalControlLock,
+                                        stats.getAiSequence().executeBrutalExternalAI(
+                                            actor.getPtr(), ctrl, duration, *luaControls));
+                                }
                             }
                         }
                     }
@@ -1850,6 +1878,10 @@ namespace MWMechanics
                         stats.getAiSequence().execute(actor.getPtr(), ctrl, duration, /*outOfRange*/ true);
                     }
 
+                    if (!isPlayer)
+                        actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalExternalControlLock
+                            = externalControlLock;
+
                     if (inProcessingRange && actor.getPtr().getClass().isNpc())
                     {
                         // We can not update drowning state for actors outside of AI distance - they can not resurface
@@ -1860,7 +1892,7 @@ namespace MWMechanics
                         updateEquippedLight(actor.getPtr(), updateEquippedLightInterval, showTorches);
 
                     if (luaControls != nullptr && isConscious(actor.getPtr()))
-                        updateLuaControls(actor.getPtr(), isPlayer, *luaControls);
+                        updateLuaControls(actor.getPtr(), isPlayer, *luaControls, externalControlLock);
                 }
             }
 

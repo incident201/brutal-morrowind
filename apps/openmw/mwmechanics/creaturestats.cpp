@@ -660,6 +660,8 @@ namespace MWMechanics
         mBrutalBackstabLastDamage = 0.f;
         mBrutalBackstabKills = 0;
         mBrutalAttackKind = 1;
+        mBrutalExternalControlLock = 0;
+        mBrutalFullBodyRecovery = false;
     }
 
     void CreatureStats::readState(const ESM::CreatureStats& state)

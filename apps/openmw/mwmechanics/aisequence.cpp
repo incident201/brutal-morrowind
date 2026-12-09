@@ -374,6 +374,34 @@ namespace MWMechanics
         }
     }
 
+    int AiSequence::executeBrutalExternalAI(const MWWorld::Ptr& actor, CharacterController& characterController,
+        float duration, const MWBase::LuaManager::ActorControls& luaControls)
+    {
+        if (actor == getPlayer() || mPackages.empty())
+            return 0;
+
+        for (const auto& entry : mPackages)
+        {
+            if (entry->getTypeId() == AiPackageTypeId::Combat)
+            {
+                if (auto* combat = dynamic_cast<AiCombat*>(entry.get()))
+                {
+                    try
+                    {
+                        return combat->executeBrutalExternalAI(
+                            actor, characterController, mAiState, duration, luaControls);
+                    }
+                    catch (std::exception& e)
+                    {
+                        Log(Debug::Error) << "Error during AiSequence::executeBrutalExternalAI: " << e.what();
+                    }
+                }
+                break;
+            }
+        }
+        return 0;
+    }
+
     void AiSequence::clear()
     {
         mPackages.clear();

@@ -6,6 +6,7 @@ PLAYER: scripts/brutal_morrowind/player.lua
 PLAYER: scripts/brutal_morrowind/stamina.lua
 PLAYER: scripts/brutal_morrowind/slide.lua
 NPC, CREATURE: scripts/brutal_morrowind/actor.lua
+NPC: scripts/brutal_morrowind/mercy_compat.lua
 NPC, CREATURE: scripts/brutal_morrowind/ragdoll_local.lua
 GLOBAL: scripts/brutal_morrowind/effects_global.lua
 GLOBAL: scripts/brutal_morrowind/adrenaline_time.lua

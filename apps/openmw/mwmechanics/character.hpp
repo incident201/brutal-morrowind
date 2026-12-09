@@ -587,6 +587,7 @@ namespace MWMechanics
         bool isKnockedDown() const;
         bool isKnockedOut() const;
         bool isRecovery() const;
+        bool isFullBodyRecovery() const { return isRecovery() && !isUpperBodyRecovery(); }
         bool isSneaking() const;
         bool isRunning() const;
         bool isTurning() const;

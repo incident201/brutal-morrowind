@@ -10,6 +10,7 @@
 #include "movement.hpp"
 #include "typedaipackage.hpp"
 
+#include "../mwbase/luamanager.hpp"
 #include "../mwworld/cellstore.hpp" // for Doors
 
 #include <components/esm3/loadpgrd.hpp>
@@ -101,6 +102,7 @@ namespace MWMechanics
         float mDmMeleeKickCooldown = 0.f;
         float mDmKickDodgeCooldown = 0.f;
         float mDmChargeInterruptCooldown = 0.f;
+        float mDmExternalSpecialCooldown = 0.f;
         bool mDmClosingForGuardBreak = false;
         bool mDmImmediateAttack = false;
         float mDmTargetAttackHoldTime = 0.f;
@@ -143,7 +145,7 @@ namespace MWMechanics
         float mBrutalSpreadTimer = 0.f;
         bool mBrutalSpreading = false;
         void updateDarkMessiah(float duration, const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-            CharacterController& characterController);
+            CharacterController& characterController, bool externalMelee = false);
 
         AiCombatStorage();
 
@@ -177,6 +179,14 @@ namespace MWMechanics
         bool execute(const MWWorld::Ptr& actor, CharacterController& characterController, AiState& state,
             float duration) override;
 
+        /// Run Brutal Morrowind's tactical combat overlay (pickup, bow kick, active guard,
+        /// reactive dodges/counters, and 1H special attack interception) when an external Lua AI
+        /// (e.g. Mercy: CAO) owns locomotion and attack pacing via enableAI(false).
+        /// Returns the control lock level: 0 none, 1 block attack (missile guard),
+        /// 2 guard melee lock (block attack + move), 3 full lock (pickup/action/bow kick/paired anim).
+        int executeBrutalExternalAI(const MWWorld::Ptr& actor, CharacterController& characterController,
+            AiState& state, float duration, const MWBase::LuaManager::ActorControls& luaControls);
+
         static constexpr AiPackageTypeId getTypeId() { return AiPackageTypeId::Combat; }
 
         static constexpr Options makeDefaultOptions()
@@ -205,7 +215,9 @@ namespace MWMechanics
         void updateBrutalSpread(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage,
             float duration);
         bool updateBrutalPickup(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-            CharacterController& characterController, AiCombatStorage& storage, float duration);
+            CharacterController& characterController, AiCombatStorage& storage, float duration,
+            bool externalAI = false);
+        void cancelBrutalPickup(const MWWorld::Ptr& actor, AiCombatStorage& storage);
 
         void updateFleeing(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration,
             MWWorld::MovementDirectionFlags supportedMovementDirections, AiCombatStorage& storage);
