@@ -721,6 +721,7 @@ namespace MWRender
         bool isSwimBodyLegsActive() const { return mSwimBodyLegsActive; }
         float getSwimBodyTrailBlend() const { return mSwimBodyTrailBlend; }
         bool isPlayingSwimArms() const;
+        bool isFirstPersonIdleHandsHidden() const;
         bool hasPlayerShadowBody() const { return mPlayerShadowAnimation.valid(); }
         /// True when the eye follows the visible torso instead of a fixed sneak height.
         bool hasBodyEyeFollow() const;

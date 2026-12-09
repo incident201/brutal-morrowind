@@ -6,7 +6,7 @@ local types=require('openmw.types')
 local async=require('openmw.async')
 local S=require('scripts.brutal_morrowind.settings')
 local native={
-    firstPersonBody='firstPersonBody',guaranteedHits='guaranteedHits',
+    firstPersonBody='firstPersonBody',firstPersonIdleHands='firstPersonIdleHands',guaranteedHits='guaranteedHits',
     dualWieldEnabled='dualWield',meleeGeometry='meleeGeometry',equipmentPhysics='equipmentPhysics',
     npcStandupEnabled='npcStandup',ragdollSoftStops='ragdollSoftStops',ragdollNeutralPose='ragdollNeutralPose',
     ragdollLimbResponse='ragdollLimbResponse',ragdollSelfCollision='ragdollSelfCollision',

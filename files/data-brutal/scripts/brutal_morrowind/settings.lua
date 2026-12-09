@@ -35,6 +35,7 @@ local DEFAULTS={
     sprintBinding='BrutalMorrowindSprint',
     wipeBinding='BrutalMorrowindWipe',
     firstPersonBody=true,
+    firstPersonIdleHands=true,
     cameraMotionMovement=true,
     dualWieldEnabled=true,
     firstPersonAnimations='darkMessiah',
@@ -103,7 +104,7 @@ local DEFAULTS={
 -- Components that play Dark Messiah animations or use its sounds and textures.
 -- Without the imported data they are off and both animation sets are Morrowind's;
 -- the stored preferences stay as they are and apply again once the data exists.
-local DARK_MESSIAH_KEYS={'firstPersonBody','cameraMotionMovement','dualWieldEnabled','meleeGeometry','dismemberment',
+local DARK_MESSIAH_KEYS={'firstPersonBody','firstPersonIdleHands','cameraMotionMovement','dualWieldEnabled','meleeGeometry','dismemberment',
     'kickEnabled','kickAlwaysRagdoll','superKickEnabled','slideEnabled','slideFxEnabled','activeBlockEnabled',
     'shieldBashEnabled','parryEnabled','clinchEnabled','clinchFxEnabled','attackCombosEnabled',
     'fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','adrenalineEnabled','finisherEnabled','groundFinisherEnabled','backstabEnabled','bloodEffects',
@@ -216,7 +217,7 @@ local function refresh()
     -- Permanent preferences are untouched and return when this mode is disabled.
     if values.allowThirdPerson then
         mode.firstPersonAnimations='morrowind'
-        for _,key in ipairs({'firstPersonBody','dualWieldEnabled',
+        for _,key in ipairs({'firstPersonBody','firstPersonIdleHands','dualWieldEnabled',
             'meleeGeometry','dismemberment','kickEnabled','kickAlwaysRagdoll','superKickEnabled',
             'slideEnabled','slideFxEnabled','shieldBashEnabled','clinchEnabled',
             'clinchFxEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','groundFinisherEnabled'}) do
@@ -235,6 +236,7 @@ local function refresh()
         effective[key]=value
     end
     deriveRagdoll(mode);deriveRagdoll(effective)
+    if not effective.firstPersonBody then effective.firstPersonIdleHands=false end
     if not effective.ragdollEnabled then effective.dismemberment=false end
     if not effective.dismemberment then effective.fastAttackDismemberment=false end
     if not effective.ragdollEnabled or not effective.kickEnabled then effective.kickAlwaysRagdoll=false end

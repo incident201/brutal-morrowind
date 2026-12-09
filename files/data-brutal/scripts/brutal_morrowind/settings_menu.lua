@@ -49,7 +49,7 @@ local options={setting('enabled','checkbox'),setting('allowThirdPerson','checkbo
     {key='wipeBinding',renderer='inputBinding',argument={key=bindings.WIPE,type='trigger'},name='Blank',default=D.wipeBinding},
 }
 for _,key in ipairs({
-    'firstPersonBody','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry',
+    'firstPersonBody','firstPersonIdleHands','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry',
     'ragdollEnabled','ragdollWeaponDrop','deathSceneEnabled','dynamicProps','objectGrabEnabled','movementEnabled',
     'kickEnabled','kickAlwaysRagdoll','slideEnabled','activeBlockEnabled','shieldBashEnabled','parryEnabled',
     'clinchEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','npcAiTweaks','npcStagger','woundedNpcs','npcFlee','npcWeaponPickup','hitRecovery',
@@ -65,6 +65,16 @@ for _,key in ipairs({
     end
 end
 I.Settings.registerGroup{key=S.GROUP,page='BrutalMorrowind',l10n=L,name='GroupName',permanentStorage=true,order=0,settings=options}
+
+local lastIdleHandsDisabled=nil
+local function updateIdleHandsDisabled()
+    local disabled=not (S.section():get('enabled')~=false and S.section():get('firstPersonBody')~=false)
+    if disabled==lastIdleHandsDisabled then return end
+    lastIdleHandsDisabled=disabled
+    I.Settings.updateRendererArgument(S.GROUP,'firstPersonIdleHands',settingArg('firstPersonIdleHands','checkbox',nil,disabled))
+end
+updateIdleHandsDisabled()
+S.section():subscribe(async:callback(updateIdleHandsDisabled))
 
 local jumpSelectOptions={l10n=L,items={'darkMessiah','vanilla','off'}}
 local staminaChildren={

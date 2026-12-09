@@ -22,7 +22,9 @@ enabledDescription: "Master switch. Individual component choices are preserved."
 allowThirdPerson: Allow third person view
 allowThirdPersonDescription: "Click the mouse wheel to switch views. Temporarily disables first-person components."
 firstPersonBody: Visible first-person body (FPV)
-firstPersonBodyDescription: "Show your own body when looking down."
+firstPersonBodyDescription: "Show your own body and unarmed idle hands when looking down."
+firstPersonIdleHands: Visible unarmed idle hands
+firstPersonIdleHandsDescription: "Show relaxed empty hands while unarmed (requires visible first-person body). Turn off to show only legs when looking down."
 firstPersonAnimations: First-person animations
 firstPersonAnimationsDescription: "Choose the arm and weapon animation set."
 npcAnimations: NPC animations

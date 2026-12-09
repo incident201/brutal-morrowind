@@ -1426,6 +1426,8 @@ namespace MWRender
                 return;
             osg::ref_ptr<NpcAnimation> actor;
             const bool hasActor = mActor.lock(actor);
+            if (!mHeldState && hasActor && actor->isFirstPersonIdleHandsHidden())
+                return;
             const bool swimArms = hasActor && actor->isPlayingSwimArms();
             if (const osg::Camera* cam = cv->getCurrentCamera(); cam && cam->getName() == "RefractionCamera")
             {
@@ -1504,6 +1506,72 @@ namespace MWRender
             return false;
         const std::string_view lower = getActiveGroup(BoneGroup_LowerBody);
         return lower == "idleswim" || lower.starts_with("swimwalk") || lower.starts_with("swimrun");
+    }
+
+    bool NpcAnimation::isFirstPersonIdleHandsHidden() const
+    {
+        if (mBodyAwareness || mShadowOnly || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
+            || mNpcType == Type_Werewolf || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson())
+            return false;
+
+        const auto& game = Settings::game();
+        if (game.mBrutalFirstPersonBody && game.mBrutalFirstPersonIdleHands)
+            return false;
+
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.isDead() || stats.getKnockedDown() || stats.mBrutalClinchActive
+            || stats.mBrutalClinchBlendOut > 0.f || stats.mBrutalCarryingObject
+            || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked || stats.mBrutalSlideBlend > 0.f
+            || mGroundFinisherPitch.has_value() || isPlayingGroundFinisher())
+            return false;
+
+        if (stats.getDrawState() != MWMechanics::DrawState::Nothing)
+            return false;
+
+        if (mShowWeapons || isPlayingSwimArms())
+            return false;
+
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        if (world && world->isSwimming(mPtr) && !world->isFlying(mPtr))
+            return false;
+
+        if (mShowCarriedLeft && mPtr.getClass().hasInventoryStore(mPtr))
+        {
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            if (left != inv.end() && left->getType() == ESM::Light::sRecordId)
+                return false;
+        }
+
+        const auto isIdleUnarmedArmGroup = [](std::string_view group) {
+            if (group.empty())
+                return true;
+            if (group == "idle" || group == "idlesneak" || group == "jump"
+                || group == "turnleft" || group == "turnright")
+                return true;
+            for (std::string_view base : { "walk", "run", "sneak" })
+            {
+                if (!group.starts_with(base))
+                    continue;
+                const std::string_view dir = group.substr(base.size());
+                if (dir == "forward" || dir == "back" || dir == "left" || dir == "right"
+                    || dir == "forwardleft" || dir == "forwardright"
+                    || dir == "backleft" || dir == "backright")
+                    return true;
+            }
+            return false;
+        };
+
+        const std::string_view right = getActiveGroup(BoneGroup_RightArm);
+        const std::string_view left = getActiveGroup(BoneGroup_LeftArm);
+        const std::string_view torso = getActiveGroup(BoneGroup_Torso);
+
+        if (!isIdleUnarmedArmGroup(right) || !isIdleUnarmedArmGroup(left))
+            return false;
+        if (!isIdleUnarmedArmGroup(torso) && !torso.starts_with("brutal_kick"))
+            return false;
+
+        return true;
     }
 
     void NpcAnimation::setRenderBin()

@@ -5,8 +5,11 @@ Uses the anatomical bare-hand solver (`ObjectGrabImporter`) so both hands keep
 Dark Messiah's open/relaxed finger poses instead of clenched sword grips:
 - `idle` / `idlesneak` from `player_animations/@idle_leftfoot` (Dark Messiah's
   actual local-player unarmed idle with open relaxed hands beside the thighs,
-  retargeted using `player_basic`'s bind frame and body-camera contract:
-  `base_eye + body_scale * BASIS @ (point - source_base_eye)`)
+  retargeted using `player_basic`'s bind frame, native arm scale `vm.scale`
+  anchored to `base_eye` so hands stay at hip/pelvis height instead of being
+  stretched by `body_scale`, and a gentle shoulder-pitch relaxation so forearms
+  hang naturally beside the hips/thighs instead of jutting forward past the
+  knees when looking down)
 - `brutal_sprint` from `first_animations_basic/@Megasprint`
 - `walk*`, `run*`, `sneak*` by transferring eye-relative wrist deltas from
   `player_animations/a_Walk*` and `a_Run*` onto the calibrated `@idle_leftfoot`
@@ -29,6 +32,10 @@ FIRST_MODEL = 'first_animations_basic'
 BODY_MODEL = 'player_animations'
 BODY_IDLE_CLIP = '@idle_leftfoot'
 BODY_REF_CLIP = '@idle_leftfoot'
+# Gentle backward shoulder pitch (degrees, rotating +X forward toward -Z down in
+# DM model space) so unarmed forearms rest beside the thighs instead of jutting
+# far forward past the knees when looking down.
+UNARMED_IDLE_RELAX_DEG = 10.0
 
 # (output_group, player_animations_clip, max_gain)
 LOCOMOTION_SPECS = (
@@ -114,28 +121,77 @@ def body_arm_calibration(vm):
     )
 
 
-def sample_body_loop(vm, clip, body_cal):
-    """Sample one complete looping clip from player_animations in body-camera space.
+def arm_subtrees(vm, model):
+    """Collect the shoulder-rooted bone subtrees for left and right arms."""
+    bones = vm.dm_bones(model)
+    children = {}
+    for bone in bones:
+        if bone.parent_id >= 0:
+            children.setdefault(bones[bone.parent_id].name, []).append(bone.name)
+    subtrees = {}
+    for side in ('L', 'R'):
+        root = f'SK_{side}_Shoulder'
+        stack = [root]
+        names = set()
+        while stack:
+            cur = stack.pop()
+            if cur in names:
+                continue
+            names.add(cur)
+            stack.extend(children.get(cur, ()))
+        subtrees[side] = (root, names)
+    return subtrees
 
-    Because unarmed idle uses FirstturnPitchIdle = 0 (arms stay fixed while the
-    camera orbits Brutal Camera Pivot by body_scale * CameraAdd), the arms must
-    use the same body_scale and source_base_eye origin as the body-camera
-    contract; otherwise looking down drops the camera into too-close arms and
-    spreads them toward the screen edges.
+
+def relax_arm_pitch_dm(dm, subtrees, relax_deg):
+    """Rotate each arm subtree rigidly backward around its DM shoulder pivot."""
+    if abs(relax_deg) < 1e-6:
+        return dm
+    rad = np.radians(relax_deg)
+    c, s = float(np.cos(rad)), float(np.sin(rad))
+    # DM model space: +X forward, +Y left, +Z up. Rotating around +Y by +rad
+    # moves +X (forward) toward -Z (down), pulling the forearm back beside the thigh.
+    R = np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]], float)
+    out = dict(dm)
+    for root, names in subtrees.values():
+        if root not in out:
+            continue
+        pivot = out[root][:3, 3].copy()
+        for name in names:
+            if name not in out:
+                continue
+            mat = out[name].copy()
+            mat[:3, :3] = R @ mat[:3, :3]
+            mat[:3, 3] = pivot + R @ (mat[:3, 3] - pivot)
+            out[name] = mat
+    return out
+
+
+def sample_body_loop(vm, clip, body_cal):
+    """Sample one complete looping clip from player_animations in arm-scaled body space.
+
+    Uses Morrowind's native arm scale (`vm.scale` rather than `vm.body_scale`)
+    anchored to `base_eye` so `to_mw(pt + shift) == base_eye + vm.scale * BASIS @
+    (pt - source_base_eye)`. This keeps the hands at hip/pelvis height and the
+    shoulders aligned with the torso instead of over-stretching the eye-to-hand
+    vector by `body_scale / arm_scale` (+15.1%) and dragging shoulders downward.
+    A gentle rigid shoulder relaxation (`UNARMED_IDLE_RELAX_DEG`) keeps forearms
+    hanging naturally beside the thighs rather than sticking forward past the knees.
     """
     natural = vm.duration(BODY_MODEL, clip)
     frames = max(2, round(natural * FPS) + 1)
     times = np.linspace(0., natural, frames)
     roll_state = {}
     poses = []
+    subtrees = arm_subtrees(vm, BODY_MODEL)
     saved_cal = vm.reference_arm_calibration
-    saved_scale = vm.scale
     vm.reference_arm_calibration = body_cal
-    vm.scale = vm.body_scale
     try:
-        shift = -vm.source_base_eye
+        # Cancel `(body_scale - vm.scale) * reference_camera` inside `to_mw()`
+        # so the arm anchor maps exactly to `base_eye + vm.scale * BASIS @ (pt - source_base_eye)`.
+        shift = -vm.source_base_eye + (1. - vm.body_scale / vm.scale) * vm.reference_camera
         for t in times:
-            dm_raw = vm.dm_world(BODY_MODEL, clip, float(t))
+            dm_raw = relax_arm_pitch_dm(vm.dm_world(BODY_MODEL, clip, float(t)), subtrees, UNARMED_IDLE_RELAX_DEG)
             dm = {}
             for name, mat in dm_raw.items():
                 shifted = mat.copy()
@@ -144,7 +200,6 @@ def sample_body_loop(vm, clip, body_cal):
             poses.append(vm.pose_from_dm(dm, roll_state))
     finally:
         vm.reference_arm_calibration = saved_cal
-        vm.scale = saved_scale
     poses[-1] = {n: (R.copy(), t.copy()) for n, (R, t) in poses[0].items()}
     fade = vm.sequence_fade(BODY_MODEL, clip)
     if fade <= 0.:

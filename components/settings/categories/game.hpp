@@ -30,6 +30,7 @@ namespace Settings
         SettingValue<bool> mBrutalDamageFlash{ mIndex, "Game", "brutal damage flash" };
         SettingValue<bool> mBrutalLowHealthVignette{ mIndex, "Game", "brutal low health vignette" };
         SettingValue<bool> mBrutalFirstPersonBody{ mIndex, "Game", "brutal first person body" };
+        SettingValue<bool> mBrutalFirstPersonIdleHands{ mIndex, "Game", "brutal first person idle hands" };
         SettingValue<bool> mBrutalRagdoll{ mIndex, "Game", "brutal ragdoll" };
         SettingValue<bool> mBrutalGroundFinisher{ mIndex, "Game", "brutal ground finisher" };
         SettingValue<bool> mBrutalBackstab{ mIndex, "Game", "brutal backstab" };

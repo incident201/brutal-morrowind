@@ -22,7 +22,9 @@ enabledDescription: "Общий выключатель. Выбор отдель�
 allowThirdPerson: Разрешить вид от третьего лица
 allowThirdPersonDescription: "Смена вида — нажатие колёсика мыши. Временно отключает компоненты первого лица."
 firstPersonBody: Видимое тело от первого лица (FPV)
-firstPersonBodyDescription: "Показывает собственное тело при взгляде вниз."
+firstPersonBodyDescription: "Показывает собственное тело и безоружные руки в покое при взгляде вниз."
+firstPersonIdleHands: Видимые безоружные руки
+firstPersonIdleHandsDescription: "Показывает расслабленные пустые руки без оружия (требует включённое видимое тело). Выключите, чтобы при взгляде вниз были видны только ноги."
 firstPersonAnimations: Анимации от первого лица
 firstPersonAnimationsDescription: "Набор анимаций рук и оружия."
 npcAnimations: Анимации NPC

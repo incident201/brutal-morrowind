@@ -515,6 +515,7 @@ namespace MWLua
             brutalOptions = {
                 {"enabled", g.mBrutalEnabled}, {"dualWield", MWMechanics::sBrutalDualWield}, {"adrenalineHud", g.mBrutalAdrenalineHud}, {"classicFirstPerson", g.mBrutalClassicFirstPerson},
                 {"classicNpcAnimations", g.mBrutalClassicNpcAnimations}, {"firstPersonBody", g.mBrutalFirstPersonBody},
+                {"firstPersonIdleHands", g.mBrutalFirstPersonIdleHands},
                 {"dismemberment", g.mBrutalDismemberment}, {"npcCombatTweaks", g.mDarkMessiahNpcCombat},
                 {"guaranteedHits", g.mMeleeContactAlwaysHits}, {"ragdoll", g.mBrutalRagdoll},
                 {"playerDeathScene", g.mBrutalPlayerDeathScene}, {"damageFlash", g.mBrutalDamageFlash},
@@ -573,6 +574,8 @@ namespace MWLua
             if (name == "enabled") return brutalOptions.at(name);
             if (!brutalOptions.at("enabled"))
                 return name == "classicFirstPerson" || name == "classicNpcAnimations" || name == "staminaVanillaMovement";
+            if (name == "firstPersonIdleHands")
+                return brutalOptions.at("firstPersonBody") && brutalOptions.at(name);
             if (name == "kickAlwaysRagdoll" || name == "dismemberment")
                 return brutalOptions.at("ragdoll") && brutalOptions.at(name);
             if (name == "staminaRegen" || name == "staminaCombat" || name == "staminaSprint")
@@ -610,6 +613,7 @@ namespace MWLua
                 g.mBrutalClassicFirstPerson.set(!enabled || brutalOptions.at("classicFirstPerson"));
                 g.mBrutalClassicNpcAnimations.set(!enabled || brutalOptions.at("classicNpcAnimations"));
                 g.mBrutalFirstPersonBody.set(on("firstPersonBody"));
+                g.mBrutalFirstPersonIdleHands.set(on("firstPersonBody") && on("firstPersonIdleHands"));
                 g.mFirstPersonFullBody.set(false); // Body awareness and arms have independent owners.
                 g.mBrutalDismemberment.set(on("dismemberment"));
                 g.mDarkMessiahNpcCombat.set(on("npcCombatTweaks"));
@@ -1199,6 +1203,7 @@ namespace MWLua
             if (!animation)
                 return state;
             state["armsMask"] = animation->getObjectRoot()->getNodeMask();
+            state["idleHandsHidden"] = animation->isFirstPersonIdleHandsHidden();
             state["heldGripHidden"] = animation->isHeldGripHidden();
             state["heldGripOpacity"] = animation->getHeldGripOpacity();
             {
