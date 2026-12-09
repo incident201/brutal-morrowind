@@ -3527,6 +3527,226 @@ namespace MWRender
                 }
             }
         }
+        else if ((bonename == "Weapon Bone" || bonename == sBrutalLeftWeaponBone) && !isLight
+            && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && !mBodyAwareness && !mShadowOnly
+            && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
+            && (mViewmodelSet == BrutalViewmodel_Default || mViewmodelSet == BrutalViewmodel_Shield
+                || mViewmodelSet == BrutalViewmodel_Dagger || mViewmodelSet == BrutalViewmodel_Paired
+                || mViewmodelSet == BrutalViewmodel_PairedBlunt)
+            && mPtr.getClass().hasInventoryStore(mPtr)
+            && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("meshes/brutal_fp/xbase_anim.1st.nif")))
+        {
+            // Seat any first-person melee weapon (vanilla or modded) into the closed fist by
+            // slicing its actual handle cross-section along the blade/haft axis (+Y), mirroring
+            // the runtime shield-strap fit above. Centers off-axis hilts, balances handle thickness
+            // against the palm, and clears low crossguards from the thumb and index finger.
+            const MWWorld::InventoryStore& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto slot = bonename == sBrutalLeftWeaponBone ? MWWorld::InventoryStore::Slot_CarriedLeft
+                                                                : MWWorld::InventoryStore::Slot_CarriedRight;
+            const auto item = inv.getSlot(slot);
+            const int weaponType = item != inv.end() && item->getType() == ESM::Weapon::sRecordId
+                ? item->get<ESM::Weapon>()->mBase->mData.mType
+                : ESM::Weapon::None;
+            const bool meleeHilt = weaponType == ESM::Weapon::ShortBladeOneHand
+                || weaponType == ESM::Weapon::LongBladeOneHand || weaponType == ESM::Weapon::LongBladeTwoHand
+                || weaponType == ESM::Weapon::BluntOneHand || weaponType == ESM::Weapon::BluntTwoClose
+                || weaponType == ESM::Weapon::AxeOneHand || weaponType == ESM::Weapon::AxeTwoHand;
+            if (meleeHilt)
+            {
+                struct WeaponTriangleCollector : osg::NodeVisitor
+                {
+                    struct Tri
+                    {
+                        osg::Vec3f a, b, c;
+                    };
+                    std::vector<Tri> tris;
+                    osg::Matrixf matrix;
+                    float yMin = std::numeric_limits<float>::max();
+                    float yMax = std::numeric_limits<float>::lowest();
+                    WeaponTriangleCollector()
+                        : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                    {
+                    }
+                    void apply(osg::Transform& node) override
+                    {
+                        const osg::Matrixf prev = matrix;
+                        osg::Matrixd local;
+                        node.computeLocalToWorldMatrix(local, this);
+                        matrix = osg::Matrixf(local) * matrix;
+                        traverse(node);
+                        matrix = prev;
+                    }
+                    void apply(osg::Geometry& geom) override
+                    {
+                        const auto* verts = dynamic_cast<const osg::Vec3Array*>(geom.getVertexArray());
+                        if (!verts || verts->empty())
+                            return;
+                        osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> faces;
+                        geom.accept(faces);
+                        tris.reserve(tris.size() + faces.triangles.size());
+                        for (const auto& f : faces.triangles)
+                        {
+                            if (f[0] >= verts->size() || f[1] >= verts->size() || f[2] >= verts->size())
+                                continue;
+                            const osg::Vec3f a = (*verts)[f[0]] * matrix;
+                            const osg::Vec3f b = (*verts)[f[1]] * matrix;
+                            const osg::Vec3f c = (*verts)[f[2]] * matrix;
+                            yMin = std::min({ yMin, a.y(), b.y(), c.y() });
+                            yMax = std::max({ yMax, a.y(), b.y(), c.y() });
+                            tris.push_back({ a, b, c });
+                        }
+                    }
+                };
+
+                WeaponTriangleCollector collector;
+                attached->accept(collector);
+                if (collector.tris.size() >= 4 && (collector.yMax - collector.yMin) >= 8.f)
+                {
+                    struct SliceStats
+                    {
+                        float y = 0.f;
+                        float cx = 0.f, cz = 0.f;
+                        float rx = 0.f, rz = 0.f;
+                        float rMax = 0.f;
+                        unsigned count = 0;
+                    };
+                    const auto measureSlice = [&](float y0) -> SliceStats {
+                        float minX = std::numeric_limits<float>::max();
+                        float maxX = std::numeric_limits<float>::lowest();
+                        float minZ = std::numeric_limits<float>::max();
+                        float maxZ = std::numeric_limits<float>::lowest();
+                        unsigned hits = 0;
+                        const auto testEdge = [&](const osg::Vec3f& p0, const osg::Vec3f& p1) {
+                            if ((p0.y() <= y0 && p1.y() >= y0) || (p1.y() <= y0 && p0.y() >= y0))
+                            {
+                                const float dy = p1.y() - p0.y();
+                                const float t = std::abs(dy) > 1e-6f ? std::clamp((y0 - p0.y()) / dy, 0.f, 1.f) : 0.5f;
+                                const float x = p0.x() + t * (p1.x() - p0.x());
+                                const float z = p0.z() + t * (p1.z() - p0.z());
+                                minX = std::min(minX, x);
+                                maxX = std::max(maxX, x);
+                                minZ = std::min(minZ, z);
+                                maxZ = std::max(maxZ, z);
+                                ++hits;
+                            }
+                        };
+                        for (const auto& tri : collector.tris)
+                        {
+                            if (std::max({ tri.a.y(), tri.b.y(), tri.c.y() }) < y0
+                                || std::min({ tri.a.y(), tri.b.y(), tri.c.y() }) > y0)
+                                continue;
+                            testEdge(tri.a, tri.b);
+                            testEdge(tri.b, tri.c);
+                            testEdge(tri.c, tri.a);
+                        }
+                        SliceStats s;
+                        s.y = y0;
+                        s.count = hits;
+                        if (hits >= 3)
+                        {
+                            s.cx = 0.5f * (minX + maxX);
+                            s.cz = 0.5f * (minZ + maxZ);
+                            s.rx = 0.5f * (maxX - minX);
+                            s.rz = 0.5f * (maxZ - minZ);
+                            s.rMax = std::max(s.rx, s.rz);
+                        }
+                        return s;
+                    };
+
+                    const bool isDaggerSet = mViewmodelSet == BrutalViewmodel_Dagger;
+                    const bool isPairedSet
+                        = mViewmodelSet == BrutalViewmodel_Paired || mViewmodelSet == BrutalViewmodel_PairedBlunt;
+                    const float winLo = isDaggerSet ? -5.5f : -3.0f;
+                    const float winHi = isDaggerSet ? -1.0f : 1.0f;
+
+                    std::vector<SliceStats> slices;
+                    float minR = std::numeric_limits<float>::max();
+                    for (float y0 = winLo; y0 <= winHi + 0.01f; y0 += 0.5f)
+                    {
+                        const SliceStats s = measureSlice(y0);
+                        if (s.count >= 3)
+                        {
+                            minR = std::min(minR, s.rMax);
+                            slices.push_back(s);
+                        }
+                    }
+                    if (!slices.empty())
+                    {
+                        const float keepMax = std::max(minR * 1.4f, minR + 0.35f);
+                        float cx = 0.f, cz = 0.f, rx = 0.f, rz = 0.f;
+                        unsigned n = 0;
+                        for (const auto& s : slices)
+                        {
+                            if (s.rMax <= keepMax)
+                            {
+                                cx += s.cx;
+                                cz += s.cz;
+                                rx += s.rx;
+                                rz += s.rz;
+                                ++n;
+                            }
+                        }
+                        if (n > 0)
+                        {
+                            cx /= static_cast<float>(n);
+                            cz /= static_cast<float>(n);
+                            rx /= static_cast<float>(n);
+                            rz /= static_cast<float>(n);
+
+                            float dy = 0.f;
+                            if (!isDaggerSet && !isPairedSet)
+                            {
+                                const float guardThresh = std::max(2.1f, 1.75f * std::max(rx, rz));
+                                std::optional<float> yGuard;
+                                const float scanHi = std::min(10.f, collector.yMax);
+                                for (float y0 = 0.f; y0 <= scanHi; y0 += 0.5f)
+                                {
+                                    const SliceStats s = measureSlice(y0);
+                                    if (s.count >= 3 && s.rMax > guardThresh)
+                                    {
+                                        yGuard = y0;
+                                        break;
+                                    }
+                                }
+                                constexpr float kTargetGuard = 2.75f;
+                                if (yGuard && *yGuard < kTargetGuard)
+                                {
+                                    const float maxLift = std::clamp(-4.5f - collector.yMin, 0.f, 2.0f);
+                                    dy = std::min(kTargetGuard - *yGuard, maxLift);
+                                }
+                                else if (yGuard && *yGuard > 4.5f)
+                                {
+                                    dy = -std::min(1.5f, *yGuard - 4.5f);
+                                }
+                            }
+
+                            const float dx = std::clamp(-cx, -1.5f, 1.5f);
+                            const float dzCenter = std::clamp(-cz, -1.5f, 1.5f);
+                            // In Weapon Bone local space (+Z = dorsal / back-of-hand, -Z = palm/fingers):
+                            // shift slightly toward the fingers (-Z) for unusually thick shafts and
+                            // slightly toward the palm (+Z) for slim blades so every hilt sits flush.
+                            const float dzThick = -std::clamp((rz - 0.85f) * 0.35f, -0.25f, 0.45f);
+                            const osg::Vec3f shift(dx, dy, dzCenter + dzThick);
+                            if (shift.length2() > 1e-4f)
+                            {
+                                if (osg::Group* parent = attached->getNumParents() > 0 ? attached->getParent(0) : nullptr)
+                                {
+                                    osg::ref_ptr<osg::MatrixTransform> wrapper
+                                        = new osg::MatrixTransform(osg::Matrixf::translate(shift));
+                                    wrapper->addChild(attached);
+                                    parent->replaceChild(attached, wrapper);
+                                    attached = wrapper;
+                                    Log(Debug::Verbose)
+                                        << "First-person weapon handle seat (" << bonename << "): c=(" << cx << "," << cz
+                                        << ") r=(" << rx << "," << rz << ") shift=(" << shift.x() << "," << shift.y()
+                                        << "," << shift.z() << ")";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (enchantedGlow)
             mGlowUpdater = SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor);
 
