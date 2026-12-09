@@ -24,7 +24,7 @@ permissions:
 jobs:
   Smoke:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@v6
       with:
@@ -38,6 +38,8 @@ jobs:
         test "$(uname -m)" = arm64
         revision="$(git rev-parse HEAD)"
         echo "BRUTAL_EXPECTED_REVISION=$revision" >> "$GITHUB_ENV"
+        # A check may be requested while its package is still building.
+        gh run watch "$ARTIFACT_RUN" --exit-status --interval 45
         gh run download "$ARTIFACT_RUN" --name "brutalmorrowind-macos-$revision" --dir dist
     - name: Check bundle and execute the arm64 engine and importer
       run: |
