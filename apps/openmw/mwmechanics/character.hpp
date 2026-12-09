@@ -242,6 +242,7 @@ namespace MWMechanics
             float mStrikePitch, mEyeHeight, mAuthoredDrop, mLowering;
             float mInitialYaw, mInitialPitch;
             float mFocusYaw, mFocusPitch;
+            int mAttackType;
         };
         std::optional<GroundFinisher> mGroundFinisher;
         enum class BrutalBackstabPhase
@@ -432,7 +433,8 @@ namespace MWMechanics
         void resolveMeleeHit(std::vector<MeleeFollowThrough>* followThrough = nullptr);
         void applyMeleeImpact(int attackType);
         bool canPlayGroundFinisher() const;
-        std::optional<osg::Vec3f> groundFinisherContact(const MWWorld::Ptr& target, bool lockedTarget) const;
+        std::optional<osg::Vec3f> groundFinisherContact(
+            const MWWorld::Ptr& target, bool lockedTarget, int attackType) const;
         bool startGroundFinisher();
         bool updateGroundFinisher();
         bool updateGroundFinisherVictim();

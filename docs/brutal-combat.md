@@ -359,6 +359,11 @@ Implementation: [AI movement](../apps/openmw/mwmechanics/aicombat.cpp),
 
 ## Ground-finisher victim recovery
 
+Starting a ground finisher requires a prone hostile NPC either strictly below
+the configured ground-finisher health threshold or guaranteed to die from the
+released charged melee strike (including physical damage after armor, difficulty
+and weapon-skill scaling plus conservative on-strike weapon enchantment and
+active health effects within the 3-second lethal-magic compression window).
 Starting a ground finisher reserves the selected prone NPC until death or the
 animation ends or is cancelled. During that interval, the victim cannot enter
 ragdoll recovery, advance an animated knockdown toward getting up, or move and

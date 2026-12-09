@@ -36,6 +36,8 @@ namespace MWMechanics
         const MWWorld::Ptr& victim, const MWWorld::Ptr& fallbackAttacker, bool exactAttacker = false);
     BrutalLethalMagicResult compressLethalMagicDamage(const MWWorld::Ptr& target,
         float windowSeconds = sBrutalLethalMagicWindow, const MWWorld::Ptr& fallbackAttacker = MWWorld::Ptr());
+    bool isChargedMeleeAttackLethal(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
+        const MWWorld::Ptr& weapon, int attackType, float magicWindowSeconds = sBrutalLethalMagicWindow);
     void startMagicLethalRagdoll(const MWWorld::Ptr& target, const osg::Vec3f& velocity, const osg::Vec3f& hitPoint);
 
     std::uint64_t nextCombatAttackId();

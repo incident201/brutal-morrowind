@@ -53,6 +53,7 @@
 #include "pathfinding.hpp"
 #include "spellcasting.hpp"
 #include "spellresistance.hpp"
+#include "spellutil.hpp"
 
 namespace
 {
@@ -396,6 +397,373 @@ namespace MWMechanics
         result.mExplosiveElement = hasExplosiveElement;
         result.mPoisonOnly = !hasNonPoisonDamage;
         return result;
+    }
+
+    bool isChargedMeleeAttackLethal(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
+        const MWWorld::Ptr& weapon, int attackType, float magicWindowSeconds)
+    {
+        if (attacker.isEmpty() || victim.isEmpty() || weapon.isEmpty() || !victim.getClass().isActor()
+            || weapon.getType() != ESM::Weapon::sRecordId)
+            return false;
+
+        const auto& victimStats = victim.getClass().getCreatureStats(victim);
+        const float currentHealth = victimStats.getHealth().getCurrent();
+        if (victimStats.isDead() || currentHealth <= 0.f)
+            return false;
+
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        if (victim == getPlayer() && world->getGodModeState())
+            return false;
+
+        const float maxHealth = std::max(currentHealth, victimStats.getHealth().getModified());
+        const auto& settings = Settings::game();
+        const auto& gmst = world->getStore().get<ESM::GameSetting>();
+
+        // 1. Predict physical damage of the full-strength charged melee attack.
+        const auto& weaponData = weapon.get<ESM::Weapon>()->mBase->mData;
+        const unsigned char* attackRange = nullptr;
+        if (attackType == ESM::Weapon::AT_Chop)
+            attackRange = weaponData.mChop.data();
+        else if (attackType == ESM::Weapon::AT_Slash)
+            attackRange = weaponData.mSlash.data();
+        else if (attackType == ESM::Weapon::AT_Thrust)
+            attackRange = weaponData.mThrust.data();
+
+        float physicalDamage = attackRange ? static_cast<float>(attackRange[1]) : 0.f;
+        adjustWeaponDamage(physicalDamage, weapon, attacker);
+        if (isNormalWeapon(weapon))
+        {
+            const MagicEffects& effects = victimStats.getMagicEffects();
+            const float resistance = effects.getOrDefault(ESM::MagicEffect::ResistNormalWeapons).getMagnitude() / 100.f;
+            const float weakness = effects.getOrDefault(ESM::MagicEffect::WeaknessToNormalWeapons).getMagnitude() / 100.f;
+            physicalDamage *= 1.f - std::min(1.f, resistance - weakness);
+        }
+        applyWerewolfDamageMult(victim, weapon, physicalDamage);
+        if (isBrutalMeleeExhausted(attacker))
+            physicalDamage *= BrutalStamina::ExhaustedDamageMultiplier;
+        if (victimStats.getKnockedDown())
+            physicalDamage *= gmst.find("fCombatKODamageMult")->mValue.getFloat();
+        physicalDamage = std::max(0.f, physicalDamage);
+
+        // Mirror Lua omw/combat/local.lua armor and difficulty adjustments plus Brutal skill scaling.
+        if (physicalDamage > 0.f)
+        {
+            const float armor = std::max(0.f, victim.getClass().getArmorRating(victim, false));
+            const float minMult = gmst.find("fCombatArmorMinMult")->mValue.getFloat();
+            const float armorMult = std::max(physicalDamage / (physicalDamage + armor), minMult);
+            physicalDamage = std::max(physicalDamage * armorMult, 1.f);
+            physicalDamage = scaleDamage(physicalDamage, attacker, victim);
+
+            if (settings.mBrutalEnabled && settings.mMeleeContactAlwaysHits && attacker == getPlayer())
+            {
+                const ESM::RefId skillId = weapon.getClass().getEquipmentSkill(weapon);
+                if (!skillId.empty())
+                {
+                    const float skill = std::clamp(attacker.getClass().getSkill(attacker, skillId), 0.f, 100.f);
+                    float skillMult = 1.f;
+                    if (skill <= 50.f)
+                    {
+                        const float t = skill / 50.f;
+                        skillMult = 0.30f + 0.30f * t + 0.40f * t * t;
+                    }
+                    else
+                    {
+                        const float t = (skill - 50.f) / 50.f;
+                        skillMult = 1.f + 0.20f * (2.f * t - t * t);
+                    }
+                    physicalDamage *= skillMult;
+                }
+            }
+        }
+
+        // OpenMW kills actors as soon as current health drops below 1.0.
+        float hpAtZero = currentHealth - physicalDamage;
+        if (hpAtZero < 1.f)
+            return true;
+
+        if (magicWindowSeconds <= 0.f)
+            return false;
+
+        // 2. Include on-strike weapon enchantment damage (instant + conservative DoT within magicWindowSeconds)
+        //    alongside active health effects on the victim, mirroring compressLethalMagicDamage.
+        const bool inExterior = victim.isInCell()
+            && (victim.getCell()->isExterior() || victim.getCell()->isQuasiExterior());
+        float sunDamageScale = 0.f;
+        if (inExterior)
+        {
+            const float sunRisen = world->getSunPercentage();
+            static const float fMagicSunBlockedMult
+                = world->getStore().get<ESM::GameSetting>().find("fMagicSunBlockedMult")->mValue.getFloat();
+            sunDamageScale = std::clamp(
+                std::max(world->getSunVisibility() * sunRisen, fMagicSunBlockedMult * sunRisen), 0.f, 1.f);
+        }
+
+        const ESM::Enchantment* enchantment = nullptr;
+        const ESM::RefId enchantmentId = weapon.getClass().getEnchantment(weapon);
+        if (!enchantmentId.empty())
+        {
+            if (const ESM::Enchantment* candidate
+                = world->getStore().get<ESM::Enchantment>().search(enchantmentId))
+            {
+                if (candidate->mData.mType == ESM::Enchantment::WhenStrikes)
+                {
+                    const bool godmode = attacker == getPlayer() && world->getGodModeState();
+                    float charge = weapon.getCellRef().getEnchantmentCharge();
+                    if (charge == -1.f)
+                        charge = static_cast<float>(getEnchantmentCharge(*candidate));
+                    const int castCost = getEffectiveEnchantmentCastCost(*candidate, attacker);
+                    if (godmode || charge >= static_cast<float>(castCost))
+                        enchantment = candidate;
+                }
+            }
+        }
+
+        struct RateEntry
+        {
+            float mRate = 0.f; // HP/s (negative = damage, positive = restore)
+            float mEnd = 0.f; // seconds remaining clamped to magicWindowSeconds
+        };
+        struct StepEntry
+        {
+            float mTime = 0.f;
+            float mDelta = 0.f; // discrete HP restore on DrainHealth expiry
+        };
+
+        std::vector<RateEntry> rates;
+        std::vector<StepEntry> steps;
+        std::vector<float> times{ 0.f, magicWindowSeconds };
+        bool hasDamage = false;
+
+        if (enchantment)
+        {
+            const auto& mgefStore = world->getStore().get<ESM::MagicEffect>();
+            const MagicEffects& victimEffects = victimStats.getMagicEffects();
+            const bool victimHasReflect = victimEffects.getOrDefault(ESM::MagicEffect::Reflect).getMagnitude() > 0.f;
+            const bool victimHasAbsorb
+                = victimEffects.getOrDefault(ESM::MagicEffect::SpellAbsorption).getMagnitude() > 0.f;
+            const float willpower = victimStats.getAttribute(ESM::Attribute::Willpower).getModified();
+            const float luck = victimStats.getAttribute(ESM::Attribute::Luck).getModified();
+            const float resistRollCap = (willpower + 0.1f * luck) * victimStats.getFatigueTerm() * 0.5f;
+
+            auto conservativeMultiplier = [&](ESM::RefId effectId, const ESM::MagicEffect* magicEffect) -> float {
+                if (!magicEffect)
+                    return 0.f;
+                if (victimHasAbsorb)
+                    return 0.f;
+                if (victimHasReflect && !(magicEffect->mData.mFlags & ESM::MagicEffect::Unreflectable))
+                    return 0.f;
+                if (ESM::MagicEffect::getResistanceEffect(effectId).empty())
+                    return 1.f;
+                const float baseResist = getEffectResistanceAttribute(effectId, &victimEffects);
+                const float worstExtraResist = resistRollCap > 0.f ? 1.f : 0.f;
+                const float maxResist = std::min(baseResist + worstExtraResist, 100.f);
+                return std::max(0.f, 1.f - maxResist / 100.f);
+            };
+
+            for (const ESM::IndexedENAMstruct& enam : enchantment->mEffects.mList)
+            {
+                if (enam.mData.mRange != ESM::RT_Touch && enam.mData.mRange != ESM::RT_Target)
+                    continue;
+                const ESM::MagicEffect* magicEffect = mgefStore.search(enam.mData.mEffectID);
+                if (!magicEffect)
+                    continue;
+
+                const ESM::RefId effectId = enam.mData.mEffectID;
+                const bool hasDuration = !(magicEffect->mData.mFlags & ESM::MagicEffect::NoDuration);
+                const float duration = hasDuration ? static_cast<float>(enam.mData.mDuration) : 1.f;
+
+                if (effectId == ESM::MagicEffect::FortifyHealth)
+                    return false;
+
+                if (effectId == ESM::MagicEffect::RestoreHealth)
+                {
+                    const float healMax = static_cast<float>(enam.mData.mMagnMax);
+                    if (healMax <= 0.f)
+                        continue;
+                    if (duration == 0.f)
+                        hpAtZero = std::min(maxHealth, hpAtZero + healMax);
+                    else
+                    {
+                        const float end = std::min(duration, magicWindowSeconds);
+                        rates.push_back({ healMax, end });
+                        if (end < magicWindowSeconds)
+                            times.push_back(end);
+                    }
+                    continue;
+                }
+
+                if (!isHealthDamageMagicEffect(effectId))
+                    continue;
+
+                const float resistMult = conservativeMultiplier(effectId, magicEffect);
+                if (resistMult <= 0.f)
+                    continue;
+
+                if (effectId == ESM::MagicEffect::DrainHealth)
+                {
+                    const float drainMin = static_cast<float>(enam.mData.mMagnMin) * resistMult;
+                    if (drainMin <= 0.f)
+                        continue;
+                    hpAtZero -= drainMin;
+                    if (duration < magicWindowSeconds)
+                    {
+                        steps.push_back({ duration, drainMin });
+                        if (duration > 0.f)
+                            times.push_back(duration);
+                    }
+                    continue;
+                }
+
+                float dmg = static_cast<float>(enam.mData.mMagnMin) * resistMult;
+                if (effectId == ESM::MagicEffect::SunDamage)
+                    dmg *= sunDamageScale;
+                else if (settings.mBrutalEnabled && attacker != victim)
+                    dmg = scaleDamage(dmg, attacker, victim);
+                if (dmg <= 0.f)
+                    continue;
+
+                if (duration == 0.f)
+                {
+                    hpAtZero -= dmg;
+                }
+                else
+                {
+                    const float end = std::min(duration, magicWindowSeconds);
+                    hasDamage = true;
+                    rates.push_back({ -dmg, end });
+                    if (end < magicWindowSeconds)
+                        times.push_back(end);
+                }
+            }
+        }
+
+        // Physical damage plus instant on-strike effects (including Drain Health) kill at t = 0.
+        if (hpAtZero < 1.f)
+            return true;
+
+        // Avoid compressing future DoT ticks on actors whose script guards health thresholds.
+        const ESM::RefId& script = victim.getClass().getScript(victim);
+        if (!script.empty()
+            && MWBase::Environment::get().getScriptManager()->protectsHealthThresholds(
+                script, victim.getCellRef().getRefId()))
+            return false;
+
+        const ESM::RefId weaponRefId = weapon.getCellRef().getRefId();
+        const ESM::RefNum attackerRefNum = attacker.getCellRef().getRefNum();
+        const ESM::RefNum weaponRefNum = weapon.getCellRef().getRefNum();
+
+        for (const ActiveSpells::ActiveSpellParams& spell : victimStats.getActiveSpells())
+        {
+            // A fresh non-stackable strike from the same weapon refreshes its own active enchantment.
+            if (enchantment && !spell.hasFlag(ESM::ActiveSpells::Flag_Stackable)
+                && spell.getSourceSpellId() == weaponRefId && spell.getCaster() == attackerRefNum
+                && spell.getItem() == weaponRefNum)
+                continue;
+
+            const bool isTemporary = spell.hasFlag(ESM::ActiveSpells::Flag_Temporary);
+            const MWWorld::Ptr spellCaster = spell.getCaster().isSet()
+                ? MWBase::Environment::get().getWorldModel()->getPtr(spell.getCaster())
+                : MWWorld::Ptr();
+
+            for (const ESM::ActiveEffect& effect : spell.getEffects())
+            {
+                if (effect.mFlags & ESM::ActiveEffect::Flag_Invalid)
+                    continue;
+                if (effect.mEffectId == ESM::MagicEffect::FortifyHealth && isTemporary
+                    && (effect.mFlags & ESM::ActiveEffect::Flag_Applied) && effect.mMagnitude > 0.f
+                    && effect.mTimeLeft > 0.f && effect.mTimeLeft < magicWindowSeconds)
+                    return false;
+                if (effect.mEffectId == ESM::MagicEffect::DrainHealth)
+                {
+                    if (isTemporary && (effect.mFlags & ESM::ActiveEffect::Flag_Applied)
+                        && effect.mTimeLeft > 0.f && effect.mTimeLeft < magicWindowSeconds && effect.mMagnitude > 0.f)
+                    {
+                        steps.push_back({ effect.mTimeLeft, effect.mMagnitude });
+                        times.push_back(effect.mTimeLeft);
+                    }
+                    continue;
+                }
+                if (isTemporary && (effect.mDuration == 0.f || effect.mTimeLeft <= 0.f))
+                    continue;
+
+                const float end = isTemporary ? std::min(effect.mTimeLeft, magicWindowSeconds) : magicWindowSeconds;
+                if (end <= 0.f)
+                    continue;
+
+                const float magnitude = effect.mEffectId == ESM::MagicEffect::RestoreHealth
+                    ? effect.mMaxMagnitude : effect.mMinMagnitude;
+                if (magnitude <= 0.f)
+                    continue;
+
+                if (effect.mEffectId == ESM::MagicEffect::RestoreHealth)
+                {
+                    rates.push_back({ magnitude, end });
+                    if (end < magicWindowSeconds)
+                        times.push_back(end);
+                    continue;
+                }
+
+                float dmgRate = 0.f;
+                if (effect.mEffectId == ESM::MagicEffect::FireDamage
+                    || effect.mEffectId == ESM::MagicEffect::ShockDamage
+                    || effect.mEffectId == ESM::MagicEffect::FrostDamage
+                    || effect.mEffectId == ESM::MagicEffect::DamageHealth
+                    || effect.mEffectId == ESM::MagicEffect::Poison
+                    || effect.mEffectId == ESM::MagicEffect::AbsorbHealth)
+                {
+                    dmgRate = magnitude;
+                    if (settings.mBrutalEnabled && !spellCaster.isEmpty() && spellCaster != victim
+                        && spellCaster.getClass().isActor())
+                        dmgRate = scaleDamage(dmgRate, spellCaster, victim);
+                }
+                else if (effect.mEffectId == ESM::MagicEffect::SunDamage)
+                {
+                    dmgRate = magnitude * sunDamageScale;
+                }
+                if (dmgRate <= 0.f)
+                    continue;
+
+                hasDamage = true;
+                rates.push_back({ -dmgRate, end });
+                if (end < magicWindowSeconds)
+                    times.push_back(end);
+            }
+        }
+
+        if (!hasDamage)
+            return false;
+
+        std::sort(times.begin(), times.end());
+        times.erase(std::unique(times.begin(), times.end(), [](float a, float b) { return std::abs(a - b) < 1e-4f; }),
+            times.end());
+
+        float hp = hpAtZero;
+        for (std::size_t i = 0; i + 1 < times.size(); ++i)
+        {
+            const float t0 = times[i];
+            const float t1 = times[i + 1];
+            const float dt = t1 - t0;
+            if (dt <= 0.f)
+                continue;
+
+            for (const StepEntry& step : steps)
+            {
+                if (std::abs(step.mTime - t0) < 1e-4f)
+                    hp = std::min(maxHealth, hp + step.mDelta);
+            }
+
+            const float mid = 0.5f * (t0 + t1);
+            float netRate = 0.f;
+            for (const RateEntry& entry : rates)
+            {
+                if (mid < entry.mEnd)
+                    netRate += entry.mRate;
+            }
+            if (netRate < 0.f && hp + netRate * dt < 1.f)
+                return true;
+            hp = std::min(maxHealth, hp + netRate * dt);
+        }
+        return false;
     }
 
     void startMagicLethalRagdoll(const MWWorld::Ptr& target, const osg::Vec3f& velocity, const osg::Vec3f& hitPoint)

@@ -2068,7 +2068,7 @@ namespace MWMechanics
     }
 
     std::optional<osg::Vec3f> CharacterController::groundFinisherContact(
-        const MWWorld::Ptr& target, bool lockedTarget) const
+        const MWWorld::Ptr& target, bool lockedTarget, int attackType) const
     {
         const auto world = MWBase::Environment::get().getWorld();
         if (target.isEmpty() || !target.isInCell() || !target.getRefData().isEnabled()
@@ -2076,13 +2076,16 @@ namespace MWMechanics
             return std::nullopt;
         const auto& stats = target.getClass().getCreatureStats(target);
         const auto& health = stats.getHealth();
-        if (stats.isDead() || health.getCurrent() <= 0.f
-            || health.getCurrent() * 100.f >= health.getModified() * Settings::game().mBrutalGroundFinisherHealth.get()
-            || !stats.getAiSequence().isInCombat(mPtr))
+        if (stats.isDead() || health.getCurrent() <= 0.f || !stats.getAiSequence().isInCombat(mPtr))
             return std::nullopt;
 
         const bool groundedRagdoll = world->isNpcGroundedRagdoll(target);
         if (!groundedRagdoll && (!stats.getKnockedDown() || !world->isOnGround(target) || world->isSwimming(target)))
+            return std::nullopt;
+
+        const bool belowThreshold
+            = health.getCurrent() * 100.f < health.getModified() * Settings::game().mBrutalGroundFinisherHealth.get();
+        if (!belowThreshold && !isChargedMeleeAttackLethal(mPtr, target, mWeapon, attackType))
             return std::nullopt;
 
         const osg::Vec3f torso = getMeleeTorsoPosition(target);
@@ -2133,12 +2136,15 @@ namespace MWMechanics
             + MWBase::Environment::get().getWorld()->getHalfExtents(mPtr, true).z() * 2.f;
         std::vector<MWWorld::Ptr> actors;
         MWBase::Environment::get().getMechanicsManager()->getActorsInRange(origin, searchRadius, actors);
+        const int attackType = mAttackType == "slash" ? ESM::Weapon::AT_Slash
+            : mAttackType == "thrust"                 ? ESM::Weapon::AT_Thrust
+                                                      : ESM::Weapon::AT_Chop;
         MWWorld::Ptr victim;
         osg::Vec3f entry;
         float closest = std::numeric_limits<float>::max();
         for (const auto& actor : actors)
         {
-            const auto contact = groundFinisherContact(actor, false);
+            const auto contact = groundFinisherContact(actor, false, attackType);
             if (!contact)
                 continue;
             const float distance = osg::Vec2f(contact->x() - origin.x(), contact->y() - origin.y()).length2();
@@ -2158,7 +2164,7 @@ namespace MWMechanics
         const float eyeHeight = getMeleeAim(mPtr).first.z() - origin.z();
         mGroundFinisher.emplace(GroundFinisher{ MWWorld::SafePtr(victim), MWWorld::SafePtr(victim),
             MWWorld::SafePtr(mWeapon), entry, entry - getMeleeTorsoPosition(victim), std::nullopt,
-            strikePitch, eyeHeight, 0.f, 0.f, yaw, pitch, yaw, pitch });
+            strikePitch, eyeHeight, 0.f, 0.f, yaw, pitch, yaw, pitch, attackType });
         victim.getClass().getCreatureStats(victim).mBrutalGroundFinisherVictim = true;
         world->queueMovement(victim, {});
         mReadyToHit = false;
@@ -2298,7 +2304,7 @@ namespace MWMechanics
         if (victim.isEmpty())
             return;
         const auto contact = canPlayGroundFinisher() && mGroundFinisher->mWeapon.ptrOrEmpty() == mWeapon
-            ? groundFinisherContact(victim, true) : std::nullopt;
+            ? groundFinisherContact(victim, true, mGroundFinisher->mAttackType) : std::nullopt;
         if (contact)
         {
             mGroundFinisher->mContact = *contact;
