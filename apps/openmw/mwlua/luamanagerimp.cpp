@@ -1032,6 +1032,29 @@ namespace MWLua
         });
     }
 
+    void LuaManager::corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
+        const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
+        std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction)
+    {
+        if (corpse.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            if (!attacker.isEmpty())
+                data["attacker"] = LObject(attacker);
+            if (!weapon.isEmpty())
+                data["weapon"] = LObject(weapon);
+            data["attackType"] = std::string(attackType);
+            data["charged"] = charged;
+            data["weak"] = weak;
+            data["zone"] = std::string(zone);
+            data["legsAllowed"] = legsAllowed;
+            data["hitPos"] = hitPos;
+            data["direction"] = direction;
+            sendLocalEvent(corpse, "BrutalCorpseMeleeHit", data);
+        });
+    }
+
     void LuaManager::playerAdrenalineKill(const MWWorld::Ptr& target, bool groundFinisher)
     {
         if (mPlayer.isEmpty() || target.isEmpty())

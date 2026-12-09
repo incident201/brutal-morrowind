@@ -457,7 +457,8 @@ namespace MWRender
     }
 
     bool EffectManager::spawnBrutalDecapitation(const osg::Vec3f& lowerCenter, const osg::Vec3f& lowerNormal,
-        const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity)
+        const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity,
+        float intensityScale)
     {
         constexpr std::size_t maxParticles = 1536;
         if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
@@ -466,6 +467,16 @@ namespace MWRender
         prewarmBrutalImpacts();
         if (!mBrutalImpactTemplates[2])
             return false;
+        const float scale = std::clamp(intensityScale, 0.1f, 1.f);
+        const float speedScale = 0.35f + 0.65f * scale;
+        const float sizeScale = 0.55f + 0.45f * scale;
+        const float opacityScale = 0.55f + 0.45f * scale;
+        const int plumeCount = std::max(1, int(std::lround(28.f * scale)));
+        const int arcStart = std::max(1, int(std::lround(16.f * scale)));
+        const int tightEnd = std::max(1, int(std::lround(10.f * scale)));
+        const int trailCount = std::max(1, int(std::lround(14.f * scale)));
+        const int jetCount = scale < 0.6f ? 1 : 2;
+        const int spatterCount = std::max(1, int(std::lround(3.f * scale)));
         if (mBrutalParticles.size() + 48 > maxParticles)
             return false;
         const auto random = [this]() {
@@ -490,14 +501,14 @@ namespace MWRender
 
         // Initial stump fountain plume + sweeping airborne blood spray arc (Dark Messiah
         // server decapitation burst + initial CutBlood_Start), replacing the old blood.png cloud.
-        for (int i = 0; i < 28 && mBrutalParticles.size() < maxParticles; ++i)
+        for (int i = 0; i < plumeCount && mBrutalParticles.size() < maxParticles; ++i)
         {
             BrutalParticle p;
             p.variant = 2;
             p.alignVelocity = true;
             p.gravity = 760.f;
-            p.opacity = 0.95f;
-            const bool arcFan = i >= 16;
+            p.opacity = 0.95f * opacityScale;
+            const bool arcFan = i >= arcStart;
             if (arcFan)
             {
                 osg::Vec3f dir = swN * (0.65f + 0.35f * random())
@@ -507,16 +518,16 @@ namespace MWRender
                 if (dir.normalize() < 1e-4f) dir = lowN;
                 p.position = lowerCenter + swT * ((random() * 2.f - 1.f) * 5.f)
                     + osg::Vec3f(0.f, 0.f, (random() * 2.f - 1.f) * 3.f);
-                p.velocity = dir * (190.f + 240.f * random());
+                p.velocity = dir * ((190.f + 240.f * random()) * speedScale);
                 p.drag = 0.65f;
-                p.size = 7.5f + 6.f * random();
+                p.size = (7.5f + 6.f * random()) * sizeScale;
                 p.endSize = p.size * 1.25f;
                 p.aspect = 1.25f + 0.45f * random();
-                p.life = 0.60f + 0.55f * random();
+                p.life = (0.60f + 0.55f * random()) * (0.65f + 0.35f * scale);
             }
             else
             {
-                const float cone = i < 10 ? 0.24f : 0.58f;
+                const float cone = i < tightEnd ? 0.24f : 0.58f;
                 osg::Vec3f dir = lowN + lowT * ((random() * 2.f - 1.f) * cone)
                     + lowB * ((random() * 2.f - 1.f) * cone);
                 if (lowN.z() < 0.5f)
@@ -524,42 +535,42 @@ namespace MWRender
                 if (dir.normalize() < 1e-4f) dir = lowN;
                 p.position = lowerCenter + lowT * ((random() * 2.f - 1.f) * 3.f)
                     + lowB * ((random() * 2.f - 1.f) * 3.f);
-                p.velocity = dir * (175.f + 215.f * random());
+                p.velocity = dir * ((175.f + 215.f * random()) * speedScale);
                 p.drag = 0.70f;
-                p.size = 7.f + 5.5f * random();
+                p.size = (7.f + 5.5f * random()) * sizeScale;
                 p.endSize = p.size * 1.25f;
                 p.aspect = 1.2f + 0.45f * random();
-                p.life = 0.55f + 0.50f * random();
+                p.life = (0.55f + 0.50f * random()) * (0.65f + 0.35f * scale);
             }
             mBrutalParticles.push_back(std::move(p));
             ++mBrutalBloodCount;
         }
         // Detached head / upper torso / limb fragment leaves a brief falling blood trail in flight.
-        for (int i = 0; i < 14 && mBrutalParticles.size() < maxParticles; ++i)
+        for (int i = 0; i < trailCount && mBrutalParticles.size() < maxParticles; ++i)
         {
             BrutalParticle p;
             p.variant = 2;
             p.alignVelocity = true;
             p.gravity = 760.f;
             p.drag = 0.70f;
-            p.opacity = 0.90f;
+            p.opacity = 0.90f * opacityScale;
             osg::Vec3f dir = upN + upT * ((random() * 2.f - 1.f) * 0.55f)
                 + upB * ((random() * 2.f - 1.f) * 0.55f);
             if (dir.normalize() < 1e-4f) dir = upN;
             p.position = upperCenter + upT * ((random() * 2.f - 1.f) * 3.f)
                 + upB * ((random() * 2.f - 1.f) * 3.f);
-            p.velocity = inheritedVelocity * (0.45f + 0.35f * random()) + dir * (95.f + 135.f * random());
-            p.velocity.z() += Misc::BrutalHeadSeparationSpeed * 0.6f;
-            p.size = 6.f + 5.f * random();
+            p.velocity = inheritedVelocity * (0.45f + 0.35f * random()) + dir * ((95.f + 135.f * random()) * speedScale);
+            p.velocity.z() += Misc::BrutalHeadSeparationSpeed * 0.6f * speedScale;
+            p.size = (6.f + 5.f * random()) * sizeScale;
             p.endSize = p.size * 1.2f;
             p.aspect = 1.15f + 0.4f * random();
-            p.life = 0.50f + 0.45f * random();
+            p.life = (0.50f + 0.45f * random()) * (0.65f + 0.35f * scale);
             mBrutalParticles.push_back(std::move(p));
             ++mBrutalBloodCount;
         }
         if (mBrutalImpactTemplates[4])
         {
-            for (int j = 0; j < 2 && mBrutalParticles.size() < maxParticles; ++j)
+            for (int j = 0; j < jetCount && mBrutalParticles.size() < maxParticles; ++j)
             {
                 osg::Vec3f jetDir = j == 0 ? lowN : (lowN * 0.7f + swN * 0.5f + osg::Vec3f(0.f, 0.f, 0.35f));
                 if (jetDir.normalize() < 1e-4f) jetDir = lowN;
@@ -567,39 +578,39 @@ namespace MWRender
                 p.variant = 4;
                 p.alignDirection = true;
                 p.direction = jetDir;
-                p.size = 24.f + 10.f * random();
+                p.size = (24.f + 10.f * random()) * sizeScale;
                 p.endSize = p.size * 1.35f;
                 p.position = lowerCenter + jetDir * (p.size * 0.3f);
-                p.velocity = jetDir * (40.f + 45.f * random());
+                p.velocity = jetDir * ((40.f + 45.f * random()) * speedScale);
                 p.gravity = 220.f;
                 p.drag = 1.1f;
-                p.life = 0.70f + 0.25f * random();
-                p.opacity = 0.92f;
+                p.life = (0.70f + 0.25f * random()) * (0.65f + 0.35f * scale);
+                p.opacity = 0.92f * opacityScale;
                 mBrutalParticles.push_back(std::move(p));
                 ++mBrutalBloodCount;
             }
-            if (mBrutalParticles.size() < maxParticles)
+            if (scale >= 0.6f && mBrutalParticles.size() < maxParticles)
             {
                 BrutalParticle p;
                 p.variant = 4;
                 p.alignDirection = true;
                 p.direction = upN;
-                p.size = 18.f + 8.f * random();
+                p.size = (18.f + 8.f * random()) * sizeScale;
                 p.endSize = p.size * 1.3f;
                 p.position = upperCenter + upN * (p.size * 0.25f);
-                p.velocity = inheritedVelocity * 0.4f + upN * (30.f + 30.f * random());
-                p.velocity.z() += Misc::BrutalHeadSeparationSpeed * 0.5f;
+                p.velocity = inheritedVelocity * 0.4f + upN * ((30.f + 30.f * random()) * speedScale);
+                p.velocity.z() += Misc::BrutalHeadSeparationSpeed * 0.5f * speedScale;
                 p.gravity = 240.f;
                 p.drag = 1.2f;
-                p.life = 0.55f + 0.2f * random();
-                p.opacity = 0.85f;
+                p.life = (0.55f + 0.2f * random()) * (0.65f + 0.35f * scale);
+                p.opacity = 0.85f * opacityScale;
                 mBrutalParticles.push_back(std::move(p));
                 ++mBrutalBloodCount;
             }
         }
         if (mBrutalImpactTemplates[5])
         {
-            for (int j = 0; j < 3 && mBrutalParticles.size() < maxParticles; ++j)
+            for (int j = 0; j < spatterCount && mBrutalParticles.size() < maxParticles; ++j)
             {
                 const bool onUpper = j == 2;
                 const osg::Vec3f& center = onUpper ? upperCenter : lowerCenter;
@@ -607,18 +618,18 @@ namespace MWRender
                 BrutalParticle p;
                 p.variant = 5;
                 p.position = center;
-                p.velocity = n * (35.f + 55.f * random())
-                    + osg::Vec3f(random() * 2.f - 1.f, random() * 2.f - 1.f, random() * 2.f - 0.3f) * 30.f;
+                p.velocity = n * ((35.f + 55.f * random()) * speedScale)
+                    + osg::Vec3f(random() * 2.f - 1.f, random() * 2.f - 1.f, random() * 2.f - 0.3f) * (30.f * speedScale);
                 if (onUpper)
                     p.velocity += inheritedVelocity * 0.4f;
                 p.gravity = 420.f;
                 p.drag = 1.4f;
-                p.size = 10.f + 7.f * random();
+                p.size = (10.f + 7.f * random()) * sizeScale;
                 p.endSize = p.size * 1.3f;
                 p.roll = random() * 6.2831853f;
                 p.rollRate = (random() < 0.5f ? -1.f : 1.f) * (3.f + 4.f * random());
-                p.life = 0.30f + 0.22f * random();
-                p.opacity = 0.90f;
+                p.life = (0.30f + 0.22f * random()) * (0.65f + 0.35f * scale);
+                p.opacity = 0.90f * opacityScale;
                 mBrutalParticles.push_back(std::move(p));
                 ++mBrutalBloodCount;
             }

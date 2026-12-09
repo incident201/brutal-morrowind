@@ -97,10 +97,12 @@ slowMotionEnabled: Finisher slow motion
 slowMotionEnabledDescription: "Brief slow motion after a lethal adrenaline strike."
 dismemberment: Dismemberment
 dismembermentDescription: "Sever body parts on adrenaline finishers and, with a chance, on ordinary lethal melee hits. Requires ragdoll."
-normalDismembermentChance: Normal kill dismemberment chance, %
-normalDismembermentChanceDescription: "Base chance to sever a body part on an ordinary non-adrenaline lethal melee hit (1.5x higher for a slash to the neck). Applies to charged attacks by default; set to 0 for adrenaline finishers only."
-fastAttackDismemberment: Dismemberment on fast attacks
-fastAttackDismembermentDescription: "Also allow quick/light melee killing blows (not only charged swings) to trigger normal non-adrenaline dismemberment using the chance above."
+normalDismembermentChance: Charged attack dismemberment chance, %
+normalDismembermentChanceDescription: "Base chance to sever a body part on an ordinary non-adrenaline charged melee hit (1.5x higher for a strike to the neck). Set to 0 for adrenaline finishers only."
+fastAttackDismembermentChance: Light/fast attack dismemberment chance, %
+fastAttackDismembermentChanceDescription: "Base chance to sever a body part on an ordinary light or fast melee hit (1.5x higher for a strike to the neck). Set to 0 to disable dismemberment on light attacks."
+corpseDismemberment: Corpse dismemberment
+corpseDismembermentDescription: "Allow ordinary melee strikes to sever heads, torsos, and limbs on dead ragdoll bodies using the charged and light attack chances above."
 damageFlash: Damage flash
 damageFlashDescription: "Briefly reddens the edges of the screen when the player takes damage."
 lowHealthVignette: Low health vignette

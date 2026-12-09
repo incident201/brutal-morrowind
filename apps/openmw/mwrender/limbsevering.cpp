@@ -84,6 +84,7 @@ namespace MWRender
         std::vector<osg::observer_ptr<osg::Node>> sourcePath;
         BoneWorld bones;
         std::map<std::string, BonePose, Misc::StringUtils::CiComp> bonePoses;
+        std::map<std::string, FrozenBone, Misc::StringUtils::CiComp> frozenBones;
         std::vector<CutPose> cuts;
         std::vector<std::string> anchors;
         std::vector<osg::Matrixf> initialInverse, toLocal;
@@ -108,6 +109,15 @@ namespace MWRender
                 if (const auto parent = bones(cut.parent))
                     return bone.world * cut.inverseParent * *parent;
                 return {};
+            }
+            if (region == 0 && bone.region == 0)
+            {
+                if (const auto frozen = frozenBones.find(std::string(name)); frozen != frozenBones.end())
+                {
+                    if (const auto parent = bones(frozen->second.parent))
+                        return frozen->second.relToParent * *parent;
+                    return {};
+                }
             }
             if (region != 0 && bone.region != region)
             {
@@ -185,7 +195,7 @@ namespace MWRender
             {
                 const auto& cut = cuts[ci];
                 if (!(affected & cut.bit) || !(clippableCuts & cut.bit)) continue;
-                if ((cut.bit & 12u) && !(triangleOwners & (1u << (ci + 1)))) continue;
+                if (((cut.bit & 12u) || rig) && !(triangleOwners & (1u << (ci + 1)))) continue;
                 // A deeply bent knee can put the upper thigh in front of the
                 // calf plane. Only its joint neighbourhood may be clipped.
                 if (entirelyBody && std::all_of(body.begin(), body.end(), [&](const auto& vertex) {
@@ -1044,6 +1054,22 @@ namespace MWRender
                 while (surface->getNumParents()) surface->getParent(0)->removeChild(surface);
         surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [](const auto& surface) { return surface->decal; }), surfaces.end());
         decalTriangles = 0;
+    }
+
+    void LimbSeveringGeometry::setFrozenBones(
+        const std::map<std::string, FrozenBone, Misc::StringUtils::CiComp>& bones)
+    {
+        for (const auto& source : sources)
+        {
+            std::lock_guard lock(source->mutex);
+            source->frozenBones = bones;
+            std::fill(source->traversal.begin(), source->traversal.end(), ~0u);
+        }
+        for (const auto& surface : surfaces)
+        {
+            std::lock_guard lock(surface->mutex);
+            surface->lastTraversal = ~0u;
+        }
     }
 
     void LimbSeveringGeometry::prepareDrawBuffers()

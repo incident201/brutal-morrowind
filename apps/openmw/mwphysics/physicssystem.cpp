@@ -1679,22 +1679,22 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::detachNpcRagdollHead(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
-        const osg::Vec3f& headAngularImpulse)
+        const osg::Vec3f& headAngularImpulse, bool corpseCut)
     {
         if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead())
             return false;
         const auto found = mRagdolls.find(ptr.mRef);
-        return found != mRagdolls.end() && found->second->detachHead(cutVelocity, headAngularImpulse);
+        return found != mRagdolls.end() && found->second->detachHead(cutVelocity, headAngularImpulse, corpseCut);
     }
 
     bool PhysicsSystem::detachNpcRagdollTorso(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
-        const osg::Vec3f& upperSeparation, const std::string& savedPose)
+        const osg::Vec3f& upperSeparation, const std::string& savedPose, bool corpseCut)
     {
         if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         const auto found = mRagdolls.find(ptr.mRef);
-        if (found == mRagdolls.end() || !found->second->detachTorso(cutVelocity, upperSeparation, savedPose)) return false;
+        if (found == mRagdolls.end() || !found->second->detachTorso(cutVelocity, upperSeparation, savedPose, corpseCut)) return false;
         if (!savedPose.empty())
             if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
                 for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
@@ -1972,6 +1972,26 @@ namespace MWPhysics
         const osg::Vec3f carryDeltaV = pushDir * carrySpeed + osg::Vec3f(0.f, 0.f, carryLift);
         if (!bestRagdoll->applyCorpseImpulse(bestPart, bestPoint, localDeltaV, carryDeltaV, true))
             return false;
+
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
+            && !weapon.isEmpty() && weapon.getType() == ESM::REC_WEAP
+            && (attackType == ESM::Weapon::AT_Slash || attackType == ESM::Weapon::AT_Chop))
+        {
+            const std::string_view zone = bestRagdoll->classifyCorpseHitZone(bestPart, bestPoint);
+            if (!zone.empty())
+            {
+                const auto world = MWBase::Environment::get().getWorld();
+                const auto* animation = world ? world->getAnimation(bestPtr) : nullptr;
+                const auto caps = animation ? MWPhysics::classifyHumanoidDismemberment(bestPtr, animation)
+                                            : MWPhysics::DismemberCapabilities{};
+                if (caps.allowed)
+                {
+                    const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash" : "chop";
+                    MWBase::Environment::get().getLuaManager()->corpseMeleeHit(
+                        attacker, bestPtr, weapon, kind, charged, weak, zone, caps.canSeverLegs, bestPoint, pushDir);
+                }
+            }
+        }
 
         // Play at the actual hit point rather than bestPtr: detached heads and severed limbs
         // can lie far from the corpse reference, where attaching to bestPtr attenuates the hit.

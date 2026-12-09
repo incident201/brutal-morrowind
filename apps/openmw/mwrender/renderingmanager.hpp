@@ -228,7 +228,8 @@ namespace MWRender
         void spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
             const osg::Vec3f& direction, float intensity, bool power);
         bool spawnBrutalDecapitation(const osg::Vec3f& lowerCenter, const osg::Vec3f& lowerNormal,
-            const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity);
+            const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity,
+            float intensityScale = 1.f);
         std::map<std::string, double> getBrutalImpactStats() const;
         BrutalBlood* getBrutalBlood() { return mBrutalBlood.get(); }
 

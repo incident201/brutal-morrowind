@@ -79,8 +79,9 @@ local DEFAULTS={
     superKickEnabled=true,
     slowMotionEnabled=true,
     dismemberment=true,
-    normalDismembermentChance=30,
-    fastAttackDismemberment=false,
+    normalDismembermentChance=50,
+    fastAttackDismembermentChance=30,
+    corpseDismemberment=true,
     bloodEffects=true,
     sparkEffects=true,
     damageFlash=true,
@@ -104,7 +105,7 @@ local DEFAULTS={
 -- Components that play Dark Messiah animations or use its sounds and textures.
 -- Without the imported data they are off and both animation sets are Morrowind's;
 -- the stored preferences stay as they are and apply again once the data exists.
-local DARK_MESSIAH_KEYS={'firstPersonBody','firstPersonIdleHands','cameraMotionMovement','dualWieldEnabled','meleeGeometry','dismemberment',
+local DARK_MESSIAH_KEYS={'firstPersonBody','firstPersonIdleHands','cameraMotionMovement','dualWieldEnabled','meleeGeometry','dismemberment','corpseDismemberment',
     'kickEnabled','kickAlwaysRagdoll','superKickEnabled','slideEnabled','slideFxEnabled','activeBlockEnabled',
     'shieldBashEnabled','parryEnabled','clinchEnabled','clinchFxEnabled','attackCombosEnabled',
     'fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','adrenalineEnabled','finisherEnabled','groundFinisherEnabled','backstabEnabled','bloodEffects',
@@ -154,6 +155,7 @@ local function migrateLegacySettings()
     end
     if section:get('adrenalineMinDamage')~=nil then section:set('adrenalineMinDamage',nil) end
     if section:get('adrenalineHealthFraction')~=nil then section:set('adrenalineHealthFraction',nil) end
+    if section:get('fastAttackDismemberment')~=nil then section:set('fastAttackDismemberment',nil) end
 end
 local function validate(key,value)
     local default=DEFAULTS[key]
@@ -173,7 +175,8 @@ local function validate(key,value)
         if value=='standard' or value=='damageOnly' or value=='off' then return value end
         return default
     end
-    if key=='ragdollWeaponDrop' or key=='groundFinisherHealth' or key=='normalDismembermentChance' then
+    if key=='ragdollWeaponDrop' or key=='groundFinisherHealth'
+        or key=='normalDismembermentChance' or key=='fastAttackDismembermentChance' then
         return math.max(0,math.min(100,math.floor(value)))
     end
     if key=='superKickSpeed' then return math.max(460,math.min(1000,value)) end
@@ -218,7 +221,7 @@ local function refresh()
     if values.allowThirdPerson then
         mode.firstPersonAnimations='morrowind'
         for _,key in ipairs({'firstPersonBody','firstPersonIdleHands','dualWieldEnabled',
-            'meleeGeometry','dismemberment','kickEnabled','kickAlwaysRagdoll','superKickEnabled',
+            'meleeGeometry','dismemberment','corpseDismemberment','kickEnabled','kickAlwaysRagdoll','superKickEnabled',
             'slideEnabled','slideFxEnabled','shieldBashEnabled','clinchEnabled',
             'clinchFxEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','groundFinisherEnabled'}) do
             mode[key]=false
@@ -238,7 +241,7 @@ local function refresh()
     deriveRagdoll(mode);deriveRagdoll(effective)
     if not effective.firstPersonBody then effective.firstPersonIdleHands=false end
     if not effective.ragdollEnabled then effective.dismemberment=false end
-    if not effective.dismemberment then effective.fastAttackDismemberment=false end
+    if not effective.dismemberment then effective.corpseDismemberment=false end
     if not effective.ragdollEnabled or not effective.kickEnabled then effective.kickAlwaysRagdoll=false end
     -- The hero's voice is part of the Dark Messiah sounds and has its own switch.
     if not effective.combatSounds then effective.heroVoice=false end

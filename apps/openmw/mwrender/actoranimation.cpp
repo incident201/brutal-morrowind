@@ -774,12 +774,13 @@ namespace MWRender
     {
         if (!severed)
         {
-            if (mDecapitation)
+            if (mDecapitation && !mLimbSevering)
                 clearCutBloodFlow();
             mDecapitation.reset();
+            syncDismembermentBoneOverrides();
             return true;
         }
-        if (mBisection || mLimbSevering)
+        if (mBisection)
             return false;
         if (mDecapitation)
             return true;
@@ -787,6 +788,8 @@ namespace MWRender
         const bool result = rebuildSeveredHead();
         if (!result && previous != mDecapitationFailure)
             Log(Debug::Warning) << "Procedural head separation unavailable, stage " << mDecapitationFailure;
+        if (result)
+            syncDismembermentBoneOverrides();
         return result;
     }
 
@@ -799,6 +802,8 @@ namespace MWRender
             mBisection.reset();
             return true;
         }
+        if (mDecapitation || mLimbSevering)
+            return false;
         if (mBisection)
             return true;
         return rebuildSeveredTorso();
@@ -815,15 +820,112 @@ namespace MWRender
             return false;
         if (mask == 0)
         {
-            if (mLimbSevering)
+            if (mLimbSevering && !mDecapitation)
                 clearCutBloodFlow();
             mLimbSevering.reset();
             mLimbSeveringFailure = 0;
+            syncDismembermentBoneOverrides();
             return true;
         }
+        if (mBisection)
+            return false;
         if (mask == getSeveredLimbsMask())
             return true;
-        return rebuildSeveredLimbs(mask);
+        const bool result = rebuildSeveredLimbs(mask);
+        if (result)
+            syncDismembermentBoneOverrides();
+        return result;
+    }
+
+    void ActorAnimation::syncDismembermentBoneOverrides()
+    {
+        if (!mDecapitation && !mLimbSevering)
+            return;
+        const auto& nodes = getNodeMap();
+        const auto descendant = [&](std::string_view name, std::string_view ancestor) {
+            const auto found = nodes.find(std::string(name));
+            if (found == nodes.end())
+                return false;
+            const auto paths = found->second->getParentalNodePaths();
+            if (paths.empty())
+                return false;
+            return std::any_of(paths.front().begin(), paths.front().end(),
+                [&](const osg::Node* node) { return Misc::StringUtils::ciEqual(node->getName(), ancestor); });
+        };
+
+        if (mDecapitation)
+        {
+            std::map<std::string, DecapitationGeometry::ArticulatedSource::ParentBoneOverride, Misc::StringUtils::CiComp>
+                limbOverrides;
+            if (mLimbSevering)
+            {
+                for (const auto& cut : mLimbSevering->cuts)
+                {
+                    const auto actualChild = getBoneWorldMatrix(cut.child);
+                    if (!actualChild)
+                        continue;
+                    const osg::Matrixf invActualChild = osg::Matrixf::inverse(*actualChild);
+                    for (const auto& [boneName, _] : nodes)
+                    {
+                        if (!descendant(boneName, cut.child))
+                            continue;
+                        if (Misc::StringUtils::ciEqual(boneName, cut.child))
+                        {
+                            limbOverrides.emplace(boneName,
+                                DecapitationGeometry::ArticulatedSource::ParentBoneOverride{
+                                    cut.parent, cut.childInParent });
+                        }
+                        else if (const auto actualBone = getBoneWorldMatrix(boneName))
+                        {
+                            limbOverrides.emplace(boneName,
+                                DecapitationGeometry::ArticulatedSource::ParentBoneOverride{
+                                    cut.parent, (*actualBone * invActualChild) * cut.childInParent });
+                        }
+                    }
+                }
+            }
+            for (const auto& source : mDecapitation->articulatedSources)
+            {
+                std::lock_guard lock(source->mutex);
+                source->limbOverrides = limbOverrides;
+                source->traversal = ~0u;
+            }
+            for (const auto& surface : mDecapitation->articulatedSurfaces)
+            {
+                std::lock_guard lock(surface->mutex);
+                surface->lastTraversal = ~0u;
+            }
+        }
+
+        if (mLimbSevering)
+        {
+            std::map<std::string, LimbSeveringGeometry::FrozenBone, Misc::StringUtils::CiComp> frozenBones;
+            if (mDecapitation)
+            {
+                if (const auto actualHead = getBoneWorldMatrix(mDecapitation->headBone))
+                {
+                    const osg::Matrixf invActualHead = osg::Matrixf::inverse(*actualHead);
+                    for (const auto& [boneName, _] : nodes)
+                    {
+                        if (!descendant(boneName, mDecapitation->headBone))
+                            continue;
+                        if (Misc::StringUtils::ciEqual(boneName, mDecapitation->headBone))
+                        {
+                            frozenBones.emplace(boneName,
+                                LimbSeveringGeometry::FrozenBone{
+                                    mDecapitation->neckBone, mDecapitation->headInNeck });
+                        }
+                        else if (const auto actualBone = getBoneWorldMatrix(boneName))
+                        {
+                            frozenBones.emplace(boneName,
+                                LimbSeveringGeometry::FrozenBone{
+                                    mDecapitation->neckBone, (*actualBone * invActualHead) * mDecapitation->headInNeck });
+                        }
+                    }
+                }
+            }
+            mLimbSevering->setFrozenBones(frozenBones);
+        }
     }
 
     std::map<std::string, double> ActorAnimation::getDecapitationStats() const
@@ -1155,7 +1257,7 @@ namespace MWRender
         const auto preparationStart = std::chrono::steady_clock::now();
         mDecapitationFailure = 1;
         const auto caps = MWPhysics::classifyHumanoidDismemberment(mPtr, this);
-        if (!caps.allowed || !caps.canDecapitate || !mObjectRoot)
+        if (!caps.allowed || !caps.canDecapitate || mBisection || mLimbSevering || !mObjectRoot)
             return false;
         const std::string neckBone = MWPhysics::resolveHumanoidBoneName(*this, "Bip01 Neck");
         const std::string headBone = MWPhysics::resolveHumanoidBoneName(*this, "Bip01 Head");

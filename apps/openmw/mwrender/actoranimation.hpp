@@ -75,9 +75,9 @@ namespace MWRender
         std::map<std::string, double> getLimbSeveringStats() const;
         std::map<std::string, osg::Vec3f> getLimbSeveringSurfacesForAudit() const;
         std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
-        void startCutBloodFlow();
-        void startBisectionBloodFlow();
-        void startLimbSeveringBloodFlow();
+        void startCutBloodFlow(float intensityScale = 1.f);
+        void startBisectionBloodFlow(float intensityScale = 1.f);
+        void startLimbSeveringBloodFlow(float intensityScale = 1.f);
         std::optional<CutPoolPoint> getCutPoolPoint(BloodPoolOutlet outlet) const;
         virtual bool addBloodDecal(const osg::Vec3f& position, const osg::Vec3f& outward,
             std::string_view kind, bool power, int hitPart = -1);
@@ -127,6 +127,7 @@ namespace MWRender
         virtual bool rebuildSeveredHead(bool prewarmOnly = false);
         virtual bool rebuildSeveredTorso();
         virtual bool rebuildSeveredLimbs(unsigned mask);
+        void syncDismembermentBoneOverrides();
 
         osg::Group* getBoneByName(std::string_view boneName) const;
         void updateHolsteredWeapon(bool showHolsteredWeapons);

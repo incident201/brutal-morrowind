@@ -15,7 +15,8 @@ local function isPoweredFinisher(attack)
 end
 local function cutChance(attack, headBonus)
     if isPoweredFinisher(attack) then return CHANCE end
-    local pct = settings.get('normalDismembermentChance')
+    local key = attack.brutalCharged == true and 'normalDismembermentChance' or 'fastAttackDismembermentChance'
+    local pct = settings.get(key)
     if type(pct) ~= 'number' or pct <= 0 then return 0 end
     local chance = pct / 100
     if headBonus then chance = chance * HEAD_CHANCE_MULT end
@@ -31,8 +32,7 @@ local function eligible(attack, aliveBefore, deadAfter, victimCanDismember, vict
         or attack.brutalGroundFinisher == true
         or attack.brutalKick == true
         or attack.brutalBash
-        or (not powered and (attack.brutalWeak == true
-            or (attack.brutalCharged ~= true and settings.get('fastAttackDismemberment') ~= true)))
+        or (not powered and attack.brutalWeak == true)
         or attack.brutalAttackType ~= (kind or 'slash') or not hit
         or attack.sourceType ~= 'melee' or ((attack.damage or {}).health or 0) <= 0
         or not attack.attacker or not attack.attacker:isValid()
@@ -43,6 +43,44 @@ local function eligible(attack, aliveBefore, deadAfter, victimCanDismember, vict
     local chance = cutChance(attack, headBonus)
     if chance <= 0 then return false, 0 end
     return true, chance
+end
+local CORPSE_LIMB_BITS = { leftLeg = 1, rightLeg = 2, leftArm = 4, rightArm = 8 }
+local function hasBit(mask, bit)
+    return math.floor((mask or 0) / bit) % 2 == 1
+end
+function M.considerCorpse(hit, victimCanDismember, victimIsPlayer, state)
+    if not settings.get('dismemberment') or not settings.get('corpseDismemberment')
+        or not types.Actor.getBrutalOption('dismemberment') then return false, false end
+    if not hit or not victimCanDismember or victimIsPlayer
+        or hit.weak == true
+        or (hit.attackType ~= 'slash' and hit.attackType ~= 'chop')
+        or not hit.attacker or not hit.attacker:isValid()
+        or not types.Player.objectIsInstance(hit.attacker)
+        or not hit.weapon or not hit.weapon:isValid()
+        or not types.Weapon.objectIsInstance(hit.weapon) then return false, false end
+    if MELEE[types.Weapon.record(hit.weapon).type] ~= true then return false, false end
+    state = state or {}
+    if state.torsoSevered then return false, false end
+    local zone = hit.zone
+    local cutKind, limbBit = nil, 0
+    if zone == 'head' then
+        if state.headSevered then return false, false end
+        cutKind = 'head'
+    elseif zone == 'waist' then
+        if state.headSevered or (state.limbsMask or 0) ~= 0 then return false, false end
+        cutKind = 'waist'
+    elseif CORPSE_LIMB_BITS[zone] then
+        limbBit = CORPSE_LIMB_BITS[zone]
+        if (limbBit == 1 or limbBit == 2) and hit.legsAllowed ~= true then return false, false end
+        if hasBit(state.limbsMask or 0, limbBit) then return false, false end
+        cutKind = 'limb'
+    else
+        return false, false
+    end
+    local chance = cutChance({ brutalCharged = hit.charged == true }, cutKind == 'head')
+    if chance <= 0 then return false, false end
+    local value = roll()
+    return true, value < chance, cutKind, limbBit, value
 end
 function M.consider(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
     local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,

@@ -1330,10 +1330,11 @@ namespace MWRender
     }
 
     bool RenderingManager::spawnBrutalDecapitation(const osg::Vec3f& lowerCenter, const osg::Vec3f& lowerNormal,
-        const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity)
+        const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity,
+        float intensityScale)
     {
         return mEffectManager->spawnBrutalDecapitation(lowerCenter, lowerNormal, upperCenter, upperNormal,
-            inheritedVelocity);
+            inheritedVelocity, intensityScale);
     }
 
     std::map<std::string, double> RenderingManager::getBrutalImpactStats() const

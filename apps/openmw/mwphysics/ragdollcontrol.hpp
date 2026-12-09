@@ -1023,7 +1023,8 @@ namespace MWPhysics
                 if (link.joint != removed && std::find(mRemovedConstraints.begin(), mRemovedConstraints.end(),
                         link.joint) == mRemovedConstraints.end()) mLinks.push_back(link);
             mRemovedConstraints.clear();
-            if (mDetachedHead)
+            const bool hadHead = old.mDetachedHead != nullptr;
+            if (mDetachedHead && !mTorsoDetached && !mSeveredLimbsMask)
                 for (std::size_t a = 0; a < mBodies.size(); ++a)
                     if (fragmentIndex(a) == 6)
                         for (std::size_t b = 0; b < mBodies.size(); ++b)
@@ -1040,9 +1041,15 @@ namespace MWPhysics
                     if (sameFragment(pair.first, pair.second)) mCollisionPairs.push_back(pair);
                 for (const auto& pair : old.mPendingCollisionPairs)
                     if (sameFragment(pair.first, pair.second)) mPendingCollisionPairs.push_back(pair);
+                for (const auto& pair : old.mFragmentCollisionPending)
+                    if (!sameFragment(pair.first, pair.second)) mFragmentCollisionPending.push_back(pair);
+                if (hadHead && mDetachedHead)
+                    mHeadCollisionPending = old.mHeadCollisionPending;
+                else if (mDetachedHead)
+                    mHeadCollisionPending.clear();
                 for (std::size_t a = 0; a < mBodies.size(); ++a)
                     for (std::size_t b = a + 1; b < mBodies.size(); ++b)
-                        if (!sameFragment(a, b))
+                        if (!sameFragment(a, b) && old.sameFragment(a, b))
                         {
                             allowCollision(mBodies[a], mBodies[b], false);
                             mFragmentCollisionPending.emplace_back(a, b);

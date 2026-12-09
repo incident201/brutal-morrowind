@@ -49,8 +49,11 @@ return {
             and not types.Player.objectIsInstance(data.actor) then
             local entry = pending[data.actor] or newEntry(data.actor,data)
             entry.decapitate = true
+            entry.corpseCut = data.corpseCut == true
             entry.fromSave = data.fromSave == true
             entry.age, entry.retry = 0, 0
+            entry.equipment = equipmentKey(data.actor)
+            entry.decapDirection = data.cutDirection
             entry.cutDirection = data.cutDirection
             pending[data.actor] = entry
         end
@@ -61,8 +64,10 @@ return {
             and not types.Player.objectIsInstance(data.actor) then
             local entry = pending[data.actor] or newEntry(data.actor,data)
             entry.bisect = true
+            entry.corpseCut = data.corpseCut == true
             entry.fromSave = data.fromSave == true
             entry.age, entry.retry = 0, 0
+            entry.equipment = equipmentKey(data.actor)
             entry.cutDirection = data.cutDirection
             entry.savedPose = data.savedPose
             pending[data.actor] = entry
@@ -74,9 +79,13 @@ return {
             and not types.Player.objectIsInstance(data.actor) and type(data.mask)=='number'
             and data.mask>=1 and data.mask<=15 and data.mask==math.floor(data.mask) then
             local entry = pending[data.actor] or newEntry(data.actor,data)
-            entry.limbs, entry.savedPose = data.mask, data.savedPose
+            entry.limbs, entry.limbSavedPose = data.mask, data.savedPose
+            entry.limbCorpseCut = data.corpseCut == true
             entry.fromSave = data.fromSave == true
-            entry.age, entry.retry, entry.cutDirection = 0, 0, data.cutDirection
+            entry.age, entry.retry = 0, 0
+            entry.equipment = equipmentKey(data.actor)
+            entry.limbDirection = data.cutDirection
+            entry.cutDirection = data.cutDirection
             pending[data.actor] = entry
         end
     end},
@@ -105,19 +114,27 @@ return {
                     -- clearance. Recheck early without changing any geometry guard.
                     entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2
                     local state = world.getNpcRagdollState(actor)
-                    if entry.limbs and severLimbs then
-                        if state and state.limbsMask==entry.limbs then pending[actor]=nil
-                        else severLimbs(actor,entry.limbs,entry.velocity,entry.cutDirection,entry.savedPose) end
-                    elseif entry.bisect and bisect then
+                    if entry.bisect and bisect then
                         if state and state.torsoDetached then pending[actor]=nil
-                        else bisect(actor,entry.velocity,entry.cutDirection,entry.savedPose) end
-                    elseif entry.decapitate and decapitate then
-                        if state and state.headDetached then
+                        else bisect(actor,entry.velocity,entry.cutDirection,entry.savedPose,entry.corpseCut==true) end
+                    elseif (entry.limbs and severLimbs) or (entry.decapitate and decapitate) then
+                        local limbsPending = entry.limbs and severLimbs and not (state and state.limbsMask==entry.limbs)
+                        local decapPending = entry.decapitate and decapitate and not (state and state.headDetached)
+                        if not limbsPending and not decapPending then
                             pending[actor]=nil
+                        elseif entry.fromSave and decapPending and limbsPending then
+                            -- On combined save restores, establish the neck cut first while head
+                            -- and neck are still joined; only then snap all bodies (including
+                            -- the detached head) to the saved limb pose on the next fast tick.
+                            entry.retry = 0.025
+                            decapitate(actor,entry.velocity,entry.decapDirection or entry.cutDirection,false)
                         else
-                            -- Queueing is not proof of success: only the next native state
-                            -- confirms both prepared render geometry and physical detachment.
-                            decapitate(actor,entry.velocity,entry.cutDirection)
+                            if decapPending then
+                                decapitate(actor,entry.velocity,entry.decapDirection or entry.cutDirection,entry.corpseCut==true)
+                            end
+                            if limbsPending then
+                                severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection or entry.cutDirection,entry.limbSavedPose,entry.limbCorpseCut==true)
+                            end
                         end
                     elseif state or world.startNpcRagdoll(actor,entry.velocity,entry.savedPose,entry.fromSave) then
                         pending[actor]=nil

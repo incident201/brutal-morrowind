@@ -56,6 +56,12 @@ namespace MWRender
         void addDecal(int part, unsigned ordinal, const std::string& model, std::uint64_t fingerprint,
             const SceneUtil::SurfaceDecals::PatchData& patch);
         void clearDecals();
+        struct FrozenBone
+        {
+            std::string parent;
+            osg::Matrixf relToParent;
+        };
+        void setFrozenBones(const std::map<std::string, FrozenBone, Misc::StringUtils::CiComp>& bones);
         void prepareDrawBuffers();
     };
 }

@@ -313,12 +313,12 @@ namespace MWBase
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
             bool fromSave = false) = 0;
         virtual bool startNpcDecapitation(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection) = 0;
+            const osg::Vec3f& cutDirection, bool corpseCut = false) = 0;
         virtual bool startNpcBisection(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}) = 0;
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false) = 0;
         virtual std::string getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual bool startNpcLimbSevering(const MWWorld::Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}) = 0;
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false) = 0;
         virtual std::string getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual std::string getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const = 0;

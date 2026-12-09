@@ -1677,9 +1677,9 @@ namespace MWPhysics
             mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mJointFriction.get());
     }
 
-    bool Ragdoll::detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse)
+    bool Ragdoll::detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut)
     {
-        if (mTorsoDetached || mSeveredLimbsMask) return false;
+        if (mTorsoDetached) return false;
         if (mHeadDetached)
             return true;
         for (int axis = 0; axis < 3; ++axis)
@@ -1700,7 +1700,8 @@ namespace MWPhysics
             return false;
         btTypedConstraint* removed = found->get();
         std::vector<bool> headMask(mParts.size(), false);
-        std::vector<unsigned> partFragments(mParts.size(), 0u);
+        std::vector<unsigned> partFragments = mPartFragment;
+        partFragments.resize(mParts.size(), 0u);
         for (std::size_t i = 0; i < mParts.size(); ++i)
             if (isDescendantOf(i, mHeadPart))
             {
@@ -1712,12 +1713,14 @@ namespace MWPhysics
             if (joint.get() != removed)
                 friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
         friction->mDetachedHead = head;
+        friction->mSeveredLimbsMask = mSeveredLimbsMask;
         friction->mPartFragment = partFragments;
-        for (std::size_t a = 0; a < mBodies.size(); ++a)
-            if (headMask[a])
-                for (std::size_t b = 0; b < mBodies.size(); ++b)
-                    if (!headMask[b])
-                        friction->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
+        if (!mSeveredLimbsMask)
+            for (std::size_t a = 0; a < mBodies.size(); ++a)
+                if (headMask[a])
+                    for (std::size_t b = 0; b < mBodies.size(); ++b)
+                        if (!headMask[b])
+                            friction->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
 
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         // Scale creature cut launch velocity by mass-based momentum (mKickScale) so heavy
@@ -1725,8 +1728,8 @@ namespace MWPhysics
         // flying across the room at light-human NPC velocity.
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollConstraint(
-            removed, mJointFriction.get(), friction.get(), head, mBodies, headMask,
-            Misc::Convert::toBullet(effectiveCutVelocity), Misc::Convert::toBullet(headAngularImpulse));
+            removed, mJointFriction.get(), friction.get(), head, mBodies, headMask, partFragments,
+            Misc::Convert::toBullet(effectiveCutVelocity), Misc::Convert::toBullet(headAngularImpulse), corpseCut);
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
         mJointFriction = std::move(friction);
@@ -1804,7 +1807,7 @@ namespace MWPhysics
     }
 
     bool Ragdoll::detachTorso(const osg::Vec3f& cutVelocity, const osg::Vec3f& upperSeparation,
-        const std::string& savedPose)
+        const std::string& savedPose, bool corpseCut)
     {
         for (int i = 0; i < 3; ++i)
             if (!std::isfinite(cutVelocity[i]) || !std::isfinite(upperSeparation[i])) return false;
@@ -1850,7 +1853,8 @@ namespace MWPhysics
         const auto snapshot = mTaskScheduler->detachRagdollTorso(removed, mJointFriction.get(),
             friction.get(), mBodies, *pelvisIdx, *torsoIdx, upperMask,
             savedPose.empty() ? Misc::Convert::toBullet(effectiveCutVelocity) : btVector3(0, 0, 0),
-            savedPose.empty() ? Misc::Convert::toBullet(effectiveSeparation) : btVector3(0, 0, 0), desiredAnchors);
+            savedPose.empty() ? Misc::Convert::toBullet(effectiveSeparation) : btVector3(0, 0, 0),
+            desiredAnchors, corpseCut);
         mTorsoDetachErrors = snapshot.errors;
         mTorsoPoseRestored = snapshot.poseRestored;
         mTorsoPosePayloadRejected |= desiredAnchors.has_value() && !snapshot.poseRestored;
@@ -1875,7 +1879,7 @@ namespace MWPhysics
         if ((mask & mSeveredLimbsMask) != mSeveredLimbsMask) return false;
         const unsigned newMask = mask & ~mSeveredLimbsMask;
         if (!newMask) return true;
-        if (mHeadDetached || mTorsoDetached || !mRegistered || mBodies.empty()
+        if (mTorsoDetached || !mRegistered || mBodies.empty()
             || mBodies.size() > LimbSevering::MaxParts)
             return false;
         for (int axis = 0; axis < 3; ++axis)
@@ -1903,6 +1907,8 @@ namespace MWPhysics
                     partFragments[i] = static_cast<unsigned>(bit + 1);
         }
         auto friction = std::make_unique<JointFriction>();
+        if (mHeadDetached && mHasHeadPart && mHeadPart < mBodies.size())
+            friction->mDetachedHead = mBodies[mHeadPart];
         friction->mSeveredLimbsMask = mask;
         friction->mPartFragment = partFragments;
         friction->mRemovedConstraints = removed;
@@ -1947,6 +1953,42 @@ namespace MWPhysics
         // stable actor frame avoids turning a saved floor gap vertical on reload.
         const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
         return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame);
+    }
+
+    std::string_view Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const
+    {
+        if (part >= mParts.size() || fragmentIndex(part) != 0u)
+            return {};
+        if (mHasHeadPart && isDescendantOf(part, mHeadPart))
+            return "head";
+        if (const auto lArm = findPartByCanonicalBone("Bip01 L UpperArm"); lArm && isDescendantOf(part, *lArm))
+            return "leftArm";
+        if (const auto rArm = findPartByCanonicalBone("Bip01 R UpperArm"); rArm && isDescendantOf(part, *rArm))
+            return "rightArm";
+        if (const auto lLeg = findPartByCanonicalBone("Bip01 L Thigh"); lLeg && isDescendantOf(part, *lLeg))
+            return "leftLeg";
+        if (const auto lCalf = findPartByCanonicalBone("Bip01 L Calf"); lCalf && isDescendantOf(part, *lCalf))
+            return "leftLeg";
+        if (const auto rLeg = findPartByCanonicalBone("Bip01 R Thigh"); rLeg && isDescendantOf(part, *rLeg))
+            return "rightLeg";
+        if (const auto rCalf = findPartByCanonicalBone("Bip01 R Calf"); rCalf && isDescendantOf(part, *rCalf))
+            return "rightLeg";
+        const auto pelvis = findPartByCanonicalBone("Bip01 Pelvis");
+        const auto spine = findPartByCanonicalBone("Bip01 Spine1");
+        if ((pelvis && part == *pelvis) || (spine && part == *spine))
+        {
+            // A downward chop/slash aimed at the neck base can hit the top of the spine hull.
+            if (mHasHeadPart && !mHeadDetached && spine && part == *spine && mHeadPart < mLastTransforms.size()
+                && *spine < mLastTransforms.size())
+            {
+                const osg::Vec3f headPos = Misc::Convert::toOsg(mLastTransforms[mHeadPart].getOrigin());
+                const osg::Vec3f spinePos = Misc::Convert::toOsg(mLastTransforms[*spine].getOrigin());
+                if ((hitPoint - headPos).length2() < (hitPoint - spinePos).length2())
+                    return "head";
+            }
+            return "waist";
+        }
+        return {};
     }
 
     void Ragdoll::sleep()

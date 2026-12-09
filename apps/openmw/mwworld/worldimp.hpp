@@ -418,12 +418,13 @@ namespace MWWorld
         bool startNpcRagdoll(const Ptr& ptr, const osg::Vec3f& kick,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
             bool fromSave = false) override;
-        bool startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection) override;
+        bool startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
+            bool corpseCut = false) override;
         bool startNpcBisection(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
-            const std::string& savedPose = {}) override;
+            const std::string& savedPose = {}, bool corpseCut = false) override;
         std::string getNpcBisectionPoseData(const Ptr& ptr) const override;
         bool startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}) override;
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false) override;
         std::string getNpcLimbSeveringPoseData(const Ptr& ptr) const override;
         std::string getNpcRagdollPoseData(const Ptr& ptr) const override;
         unsigned getNpcSeveredLimbsMask(const Ptr& ptr) const override;

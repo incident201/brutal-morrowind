@@ -3346,8 +3346,8 @@ namespace MWPhysics
     PhysicsTaskScheduler::RagdollDetachSnapshot PhysicsTaskScheduler::detachRagdollConstraint(
         btTypedConstraint* constraint, btActionInterface* oldAction, btActionInterface* newAction,
         btRigidBody* detachedBody, const std::vector<btRigidBody*>& bodies,
-        const std::vector<bool>& detachedMask,
-        const btVector3& cutVelocity, const btVector3& headAngularImpulse)
+        const std::vector<bool>& detachedMask, const std::vector<unsigned>& partFragments,
+        const btVector3& cutVelocity, const btVector3& headAngularImpulse, bool corpseCut)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
@@ -3357,6 +3357,9 @@ namespace MWPhysics
                 *static_cast<RagdollStepAction*>(oldAction), constraint, mCollisionWorld);
         const auto isDetached = [&](std::size_t idx, btRigidBody* body) {
             return body == detachedBody || (idx < detachedMask.size() && detachedMask[idx]);
+        };
+        const auto isOtherFragment = [&](std::size_t idx, btRigidBody* body) {
+            return !isDetached(idx, body) && idx < partFragments.size() && partFragments[idx] != 0u;
         };
         result.before = detachedBody->getWorldTransform();
         result.linearBefore = detachedBody->getLinearVelocity();
@@ -3424,7 +3427,21 @@ namespace MWPhysics
         {
             const bool isCreature = newAction
                 && static_cast<const RagdollStepAction*>(newAction)->isCreature();
-            if (isCreature)
+            if (corpseCut)
+            {
+                // On an already-lying corpse, leave the resting torso and previously
+                // detached limbs alone; launch only the severed head cleanly off the neck.
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    btRigidBody* body = bodies[i];
+                    if (isOtherFragment(i, body))
+                        continue;
+                    if (body == detachedBody)
+                        body->setLinearVelocity(body->getLinearVelocity() + cutVelocity);
+                    body->activate(true);
+                }
+            }
+            else if (isCreature)
             {
                 // On creatures with real flat-soled convex boots (e.g. Hircine, Giants, Draugr),
                 // assigning identical horizontal velocity to every body with zero spin slides the
@@ -3436,7 +3453,7 @@ namespace MWPhysics
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
                     btRigidBody* b = bodies[i];
-                    if (isDetached(i, b) || b->getInvMass() <= 0)
+                    if (isDetached(i, b) || isOtherFragment(i, b) || b->getInvMass() <= 0)
                         continue;
                     const btScalar m = btScalar(1) / b->getInvMass();
                     const btVector3 p = b->getCenterOfMassPosition();
@@ -3458,6 +3475,8 @@ namespace MWPhysics
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
                     btRigidBody* body = bodies[i];
+                    if (isOtherFragment(i, body))
+                        continue;
                     if (isDetached(i, body))
                         body->setLinearVelocity(cutVelocity);
                     else
@@ -3473,15 +3492,18 @@ namespace MWPhysics
             }
             else
             {
-                for (btRigidBody* body : bodies)
+                for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
-                    body->setLinearVelocity(cutVelocity);
-                    body->activate(true);
+                    if (isOtherFragment(i, bodies[i]))
+                        continue;
+                    bodies[i]->setLinearVelocity(cutVelocity);
+                    bodies[i]->activate(true);
                 }
             }
             // User-requested separation: central impulse changes head velocity only,
             // without another torque, transform write, or intermediate physics step.
-            detachedBody->applyCentralImpulse(btVector3(0, 0, Misc::BrutalHeadSeparationSpeed)
+            const btScalar headLift = corpseCut ? btScalar(55) : btScalar(Misc::BrutalHeadSeparationSpeed);
+            detachedBody->applyCentralImpulse(btVector3(0, 0, headLift)
                 / detachedBody->getInvMass());
             result.headAngularExpected += detachedBody->getInvInertiaTensorWorld() * headAngularImpulse;
             result.unclampedHeadAngularSpeed = result.headAngularExpected.length();
@@ -3548,7 +3570,8 @@ namespace MWPhysics
         btActionInterface* oldAction, btActionInterface* newAction,
         const std::vector<btRigidBody*>& bodies, std::size_t lowerAnchor, std::size_t upperAnchor,
         const std::vector<bool>& upperMask, const btVector3& cutVelocity,
-        const btVector3& upperSeparation, const std::optional<std::array<btTransform, 2>>& desiredAnchors)
+        const btVector3& upperSeparation, const std::optional<std::array<btTransform, 2>>& desiredAnchors,
+        bool corpseCut)
     {
         MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
@@ -3703,11 +3726,14 @@ namespace MWPhysics
             const btScalar lowerCutShare = (i == lowerAnchor) ? btScalar(0.85) : (btScalar(0.22) + btScalar(0.55) * distFrac);
             const btScalar lowerSpinShare = (i == lowerAnchor) ? btScalar(1.0) : btScalar(0.65);
             const auto desiredAngular = result.poseRestored ? btVector3(0, 0, 0)
-                : (launch && isCreature)
+                : (launch && isCreature && !corpseCut)
                     ? (body->getAngularVelocity() + (isUpper(i) ? upperSpin * upperSpinShare : lowerSpin * lowerSpinShare))
                     : body->getAngularVelocity();
             const auto desiredLinear = result.poseRestored ? btVector3(0, 0, 0)
-                : launch ? (isCreature
+                : launch ? (corpseCut
+                        ? (body->getLinearVelocity()
+                            + (isUpper(i) ? (cutVelocity + upperSeparation + btVector3(0, 0, 25)) : btVector3(0, 0, 0)))
+                        : isCreature
                         ? (isUpper(i)
                             ? cutVelocity * upperCutShare
                                 + (upperSeparation + extraSeparation) * upperSepShare

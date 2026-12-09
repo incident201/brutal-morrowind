@@ -481,6 +481,7 @@ namespace MWRender
         bool active = true;
         bool torso = false;
         bool limbs = false;
+        float intensityScale = 1.f;
         osg::Vec3f lastPosition;
         int draw(int lo, int hi)
         {
@@ -502,7 +503,7 @@ namespace MWRender
         mCutBloodFlow->active = false;
     }
 
-    void ActorAnimation::startCutBloodFlow()
+    void ActorAnimation::startCutBloodFlow(float intensityScale)
     {
         if (!mDecapitation)
             return;
@@ -513,10 +514,11 @@ namespace MWRender
             return;
         clearCutBloodFlow();
         mCutBloodFlow = std::make_shared<CutBloodFlow>();
+        mCutBloodFlow->intensityScale = std::clamp(intensityScale, 0.1f, 1.f);
         updateCutBloodFlow(0);
     }
 
-    void ActorAnimation::startBisectionBloodFlow()
+    void ActorAnimation::startBisectionBloodFlow(float intensityScale)
     {
         if (!mBisection)
             return;
@@ -531,6 +533,7 @@ namespace MWRender
         clearCutBloodFlow();
         mCutBloodFlow = std::make_shared<CutBloodFlow>();
         mCutBloodFlow->torso = true;
+        mCutBloodFlow->intensityScale = std::clamp(intensityScale, 0.1f, 1.f);
         updateCutBloodFlow(0);
     }
 
@@ -545,7 +548,7 @@ namespace MWRender
         };
     }
 
-    void ActorAnimation::startLimbSeveringBloodFlow()
+    void ActorAnimation::startLimbSeveringBloodFlow(float intensityScale)
     {
         if (!mLimbSevering)
             return;
@@ -563,6 +566,7 @@ namespace MWRender
         clearCutBloodFlow();
         mCutBloodFlow = std::make_shared<CutBloodFlow>();
         mCutBloodFlow->limbs = true;
+        mCutBloodFlow->intensityScale = std::clamp(intensityScale, 0.1f, 1.f);
         updateCutBloodFlow(0);
     }
 
@@ -696,10 +700,15 @@ namespace MWRender
         }
         if (outlets.empty()) return;
         flow.lastPosition = outlets.front().center;
+        const float flowScale = std::clamp(flow.intensityScale, 0.1f, 1.f);
+        const double burstEnd = 8.45 * flowScale;
+        const double coreEnd = 14.45 * flowScale;
+        const double fountainPeakEnd = 3.45 * flowScale;
         const double wave = std::abs(std::sin(clock * .5));
-        const float envelope = flow.age <= 1 ? 1.f : std::clamp(float((8 - flow.age - wave) / 8), 0.f, 1.f);
+        const double effectiveAge = flow.age / flowScale;
+        const float envelope = effectiveAge <= 1 ? 1.f : std::clamp(float((8 - effectiveAge - wave) / 8), 0.f, 1.f);
         const float pulse = 0.72f + 0.28f * float(std::abs(std::sin(clock * 4.2)));
-        const float strength = envelope * pulse;
+        const float strength = envelope * pulse * flowScale;
         const auto world = MWBase::Environment::get().getWorld();
         const auto spawn = [&](std::string_view kind, float amount) {
             for (const auto& outlet : outlets)
@@ -707,11 +716,12 @@ namespace MWRender
         };
         // Dark Messiah's CutBlood_Start: bone-attached arterial fountain that arcs downward
         // and gradually weakens over 8.45s, followed by dying pulses up to 14.45s.
-        if (flow.age < 8.45 && flow.age >= flow.nextBurst)
+        // Corpse cuts scale flow strength and duration down (e.g. 1/3) to reflect lost arterial pressure.
+        if (flow.age < burstEnd && flow.age >= flow.nextBurst)
         {
             flow.nextBurst = flow.age + .06;
             const unsigned tick = flow.bursts++;
-            const float fountainStrength = flow.age < 3.45 ? strength : strength * 0.45f;
+            const float fountainStrength = flow.age < fountainPeakEnd ? strength : strength * 0.45f;
             spawn("cutfountain", fountainStrength);
             if (tick % 2 == 0)
             {
@@ -719,16 +729,18 @@ namespace MWRender
                 spawn("cutspray", strength);
             }
         }
-        if (flow.age < 14.45 && flow.age >= flow.nextCore)
+        if (flow.age < coreEnd && flow.age >= flow.nextCore)
         {
             flow.nextCore = flow.age + .5;
-            int count = std::min(8, int(27 - 2.5 * flow.age - 2 * wave));
+            int count = std::min(8, int(27 - 2.5 * effectiveAge - 2 * wave));
+            if (count > 0 && flowScale < 0.99f)
+                count = std::max(1, int(std::lround(count * flowScale)));
             if (count < 1)
                 count = flow.draw(-20, 0) < count ? 1 : 0;
             if (flow.draw(0, 10) > 4)
                 for (int i = 0; i < count; ++i)
                 {
-                    const float amount = float((.55 + .125 * (flow.draw(0, 1000) / 1000.)) * (envelope + .5) * wave);
+                    const float amount = float((.55 + .125 * (flow.draw(0, 1000) / 1000.)) * (envelope + .5) * wave) * flowScale;
                     spawn("cutcore", amount);
                     ++flow.cores;
                 }

@@ -19,25 +19,37 @@ local decapSelected, restoreDecapitation = false, false
 local torsoSelected, restoreBisection = false, false
 local torsoPoseData = ''
 local torsoPoseWait = 0
-local limbMask, limbPose, limbPoseWait, restoreLimbs = 0, '', 0, false
+local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, '', 0, false
+local corpseCutCooldown = 0
 -- A selected cut is only a request. Only a cut the engine actually made is saved
 -- and restored, so a corpse that stayed whole never splits later (on load, on
 -- becoming active again or after its clothes change through looting).
 local headDone, torsoDone, limbsDone = false, false, false
+local function validLimbMask(mask)
+    return type(mask)=='number' and mask>=1 and mask<=15 and mask==math.floor(mask)
+end
 local function confirmCuts()
-    if decapSelected and not headDone and type(types.Actor.isHeadSevered)=='function' then
-        headDone = types.Actor.isHeadSevered(self) == true
+    if type(types.Actor.isHeadSevered)=='function' and types.Actor.isHeadSevered(self) == true then
+        headDone = true
+        decapSelected = true
     end
-    if torsoSelected and not torsoDone and type(types.Actor.isTorsoSevered)=='function' then
-        torsoDone = types.Actor.isTorsoSevered(self) == true
+    if type(types.Actor.isTorsoSevered)=='function' and types.Actor.isTorsoSevered(self) == true then
+        torsoDone = true
+        torsoSelected = true
     end
-    if limbMask~=0 and not limbsDone and type(types.Actor.getSeveredLimbsMask)=='function' then
-        limbsDone = types.Actor.getSeveredLimbsMask(self) == limbMask
+    if type(types.Actor.getSeveredLimbsMask)=='function' then
+        local native = types.Actor.getSeveredLimbsMask(self) or 0
+        if validLimbMask(native) then
+            confirmedLimbMask = native
+            if limbMask == 0 then limbMask = native end
+            limbsDone = (native == limbMask)
+        end
     end
 end
 local limbSelections, legRoll = 0, nil
 local bisectionEligible, bisectionSelections = 0, 0
 local decapEligible, decapSelections, decapRoll, decapAttackId = 0, 0, nil, nil
+local corpseEligible, corpseSelections = 0, 0
 -- Dark Messiah life_tohurt: a blow removing this share of maximum health staggers
 -- the whole body. Every smaller damaging hit keeps the native small flinch.
 local HEAVY_HIT_FRACTION = 0.1
@@ -45,24 +57,23 @@ local rangedDamageMultiplier = { head = 2, body = 1, limb = 0.65 }
 local hasStagger, stagger = pcall(function() return types.Actor.stagger end)
 local heavyStaggers = 0
 
-local function requestDecapitation(velocity, cutDirection, fromSave)
+local function requestDecapitation(velocity, cutDirection, fromSave, corpseCut)
     if not settings.get('dismemberment') then return end
     core.sendGlobalEvent('BrutalDecapitationDeath', {actor = self, velocity = velocity,
-        cutDirection = cutDirection or util.vector3(0, 0, 0), fromSave=fromSave==true})
+        cutDirection = cutDirection or util.vector3(0, 0, 0), fromSave=fromSave==true,
+        corpseCut = corpseCut == true})
 end
-local function requestBisection(velocity, cutDirection, savedPose, fromSave)
+local function requestBisection(velocity, cutDirection, savedPose, fromSave, corpseCut)
     if not settings.get('dismemberment') then return end
     core.sendGlobalEvent('BrutalBisectionDeath', {actor=self, velocity=velocity,
-        cutDirection=cutDirection or util.vector3(0, 0, 0), savedPose=savedPose or '', fromSave=fromSave==true})
+        cutDirection=cutDirection or util.vector3(0, 0, 0), savedPose=savedPose or '', fromSave=fromSave==true,
+        corpseCut = corpseCut == true})
 end
-local function requestLimbs(mask, cutDirection, savedPose, fromSave)
+local function requestLimbs(mask, cutDirection, savedPose, fromSave, corpseCut)
     if not settings.get('dismemberment') then return end
     core.sendGlobalEvent('BrutalLimbSeveringDeath', {actor=self, mask=mask,
         velocity=util.vector3(0,0,0), cutDirection=cutDirection or util.vector3(0,0,0),
-        savedPose=savedPose or '', fromSave=fromSave==true})
-end
-local function validLimbMask(mask)
-    return type(mask)=='number' and mask>=1 and mask<=15 and mask==math.floor(mask)
+        savedPose=savedPose or '', fromSave=fromSave==true, corpseCut=corpseCut==true})
 end
 
 local function direction(attack)
@@ -289,7 +300,8 @@ interface.brutalFeedbackStats = function()
         decapEligible = decapEligible, decapSelected = decapSelections, decapRoll = decapRoll,
         decapAttackId = decapAttackId, headSevered = decapSelected, heavyStaggers = heavyStaggers,
         bisectionEligible = bisectionEligible, bisectionSelected = bisectionSelections, torsoSevered = torsoSelected,
-        limbsMask=limbMask, limbSelections=limbSelections, legRoll=legRoll}
+        limbsMask=confirmedLimbMask ~= 0 and confirmedLimbMask or limbMask, limbSelections=limbSelections, legRoll=legRoll,
+        corpseEligible = corpseEligible, corpseSelections = corpseSelections}
 end
 return {
     interfaceName = 'Combat', interface = interface,
@@ -408,6 +420,42 @@ return {
                 flushPendingLethalBlood()
             end
         end,
+        BrutalCorpseMeleeHit = function(data)
+            if not types.Actor.isDead(self) or types.Player.objectIsInstance(self) then return end
+            if corpseCutCooldown > 0 then return end
+            confirmCuts()
+            local canDismember
+            if type(types.Actor.canBrutalDismember) == 'function' then
+                canDismember = types.Actor.canBrutalDismember(self) == true
+            else
+                canDismember = types.NPC.objectIsInstance(self)
+            end
+            local ok, selected, cutKind, limbBit = decapitation.considerCorpse(data, canDismember, false, {
+                headSevered = headDone,
+                torsoSevered = torsoDone,
+                limbsMask = confirmedLimbMask,
+            })
+            if not ok then return end
+            corpseEligible = corpseEligible + 1
+            if not selected then return end
+            corpseSelections = corpseSelections + 1
+            corpseCutCooldown = 0.25
+            local forceDirection = data.direction or direction(data)
+            if cutKind == 'head' then
+                decapSelected, decapSelections = true, decapSelections + 1
+                requestDecapitation(util.vector3(0, 0, 0), forceDirection, false, true)
+            elseif cutKind == 'waist' then
+                torsoSelected, bisectionSelections = true, bisectionSelections + 1
+                requestBisection(util.vector3(0, 0, 0), forceDirection, '', false, true)
+            elseif cutKind == 'limb' and limbBit ~= 0 then
+                local newMask = confirmedLimbMask + limbBit
+                if validLimbMask(newMask) then
+                    limbMask, limbsDone = newMask, false
+                    limbSelections = limbSelections + 1
+                    requestLimbs(limbMask, forceDirection, '', false, true)
+                end
+            end
+        end,
     },
     engineHandlers = {
         onUpdate = function(dt)
@@ -415,6 +463,7 @@ return {
                 pendingLethalBlood.ticks = (pendingLethalBlood.ticks or 0) + 1
                 if pendingLethalBlood.ticks >= 2 then flushPendingLethalBlood() end
             end
+            if corpseCutCooldown > 0 then corpseCutCooldown = math.max(0, corpseCutCooldown - dt) end
             confirmCuts()
             bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
             if settings.get('bloodDecals') and restoreBloodDecals and bloodRestoreWait == 0 then
@@ -428,18 +477,18 @@ return {
                 torsoSelected, restoreBisection, torsoDone = false, false, false
                 torsoPoseData = ''
             end
-            if limbMask~=0 and not types.Actor.isDead(self) then
-                limbMask, limbPose, restoreLimbs, limbsDone = 0, '', false, false
+            if (limbMask~=0 or confirmedLimbMask~=0) and not types.Actor.isDead(self) then
+                limbMask, confirmedLimbMask, limbPose, restoreLimbs, limbsDone = 0, 0, '', false, false
             end
             limbPoseWait = math.max(0, limbPoseWait-dt)
-            if limbMask~=0 and limbPoseWait==0 and type(types.Actor.getLimbSeveringPoseData)=='function' then
+            if confirmedLimbMask~=0 and limbPoseWait==0 and type(types.Actor.getLimbSeveringPoseData)=='function' then
                 local pose=types.Actor.getLimbSeveringPoseData(self)
                 if #pose>0 and #pose<=2048 then limbPose=pose end
                 limbPoseWait=.25
             end
             if restoreLimbs then
                 restoreLimbs=false
-                if limbMask~=0 then requestLimbs(limbMask,nil,limbPose,true) end
+                if confirmedLimbMask~=0 then requestLimbs(confirmedLimbMask,nil,limbPose,true) end
             end
             torsoPoseWait = math.max(0, torsoPoseWait-dt)
             if torsoSelected and torsoPoseWait==0 and type(types.Actor.getTorsoSeveredPoseData)=='function' then
@@ -473,8 +522,8 @@ return {
             local nativeTorso = type(types.Actor.isTorsoSevered) == 'function' and types.Actor.isTorsoSevered(self)
             local nativeLimbs = type(types.Actor.getSeveredLimbsMask)=='function'
                 and types.Actor.getSeveredLimbsMask(self) or 0
-            if validLimbMask(nativeLimbs) then limbMask, limbsDone = nativeLimbs, true end
-            if limbMask~=0 and type(types.Actor.getLimbSeveringPoseData)=='function' then
+            if validLimbMask(nativeLimbs) then limbMask, confirmedLimbMask, limbsDone = nativeLimbs, nativeLimbs, true end
+            if confirmedLimbMask~=0 and type(types.Actor.getLimbSeveringPoseData)=='function' then
                 local pose=types.Actor.getLimbSeveringPoseData(self)
                 if #pose>0 and #pose<=2048 then limbPose=pose end
             end
@@ -486,7 +535,7 @@ return {
                 torsoSevered = (torsoSelected and torsoDone) or nativeTorso == true,
                 torsoPoseData = torsoPoseData, bloodDecals = bloodDecalData,
                 bloodRestoreSerial = bloodRestoreSerial,
-                limbsMask=limbsDone and limbMask or 0, limbPoseData=limbPose}
+                limbsMask = confirmedLimbMask, limbPoseData = limbPose}
         end,
         onLoad = function(data)
             bloodDecalData = data and type(data.bloodDecals) == 'string' and data.bloodDecals or ''
@@ -499,19 +548,20 @@ return {
             if #torsoPoseData ~= 60 then torsoPoseData = '' end
             torsoPoseWait = 0
             limbMask = data and validLimbMask(data.limbsMask) and data.limbsMask or 0
+            confirmedLimbMask = limbMask
             limbPose = data and type(data.limbPoseData)=='string' and data.limbPoseData or ''
             if #limbPose>2048 then limbPose='!' end
             limbPoseWait, limbSelections, legRoll = 0, 0, nil
-            if limbMask~=0 then torsoSelected, decapSelected=false,false end
-            restoreLimbs = limbMask~=0
-            if torsoSelected then decapSelected = false end
+            corpseEligible, corpseSelections, corpseCutCooldown = 0, 0, 0
+            if torsoSelected then decapSelected, limbMask, confirmedLimbMask = false, 0, 0 end
+            restoreLimbs = confirmedLimbMask~=0
             restoreDecapitation = decapSelected
             restoreBisection = torsoSelected
-            headDone, torsoDone, limbsDone = decapSelected, torsoSelected, limbMask~=0
+            headDone, torsoDone, limbsDone = decapSelected, torsoSelected, confirmedLimbMask~=0
         end,
         onActive = function()
             confirmCuts()
-            restoreLimbs = limbMask~=0 and limbsDone
+            restoreLimbs = confirmedLimbMask~=0
             restoreDecapitation = decapSelected and headDone
             restoreBisection = torsoSelected and torsoDone
             restoreBloodDecals, bloodRestoreWait = bloodDecalData ~= '', 0

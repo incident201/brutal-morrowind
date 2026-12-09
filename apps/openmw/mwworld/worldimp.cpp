@@ -1498,7 +1498,8 @@ namespace MWWorld
         return true;
     }
 
-    bool World::startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection)
+    bool World::startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
+        bool corpseCut)
     {
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         if (!ptr.getClass().isActor() || ptr == getPlayerPtr() || !ptr.isInCell()
@@ -1539,17 +1540,19 @@ namespace MWWorld
                 // DM Cut sets every remaining/fragment body's velocity to
                 // 250 Source units/s along damage force, replacing old linear motion.
                 // Use the guard-to-native NPC root-height scale from our importer.
+                // On an already-lying corpse, apply a lighter local launch to the head only.
                 constexpr float lengthScale = 1.84265547703229f;
                 constexpr float torqueScale = (lengthScale / .0254f) * (lengthScale / .0254f)
                     * .017453292519943295f;
                 cutVelocity = cutDirection;
                 cutVelocity.normalize();
-                cutVelocity *= 250.f * lengthScale;
+                cutVelocity *= corpseCut ? 110.f : (250.f * lengthScale);
+                const float spinScale = corpseCut ? 0.40f : 1.f;
                 for (int axis = 0; axis < 3; ++axis)
-                    headAngularImpulse[axis] = Misc::Rng::deviate(0.f, 100000.f, mPrng) * torqueScale;
+                    headAngularImpulse[axis] = Misc::Rng::deviate(0.f, 100000.f, mPrng) * torqueScale * spinScale;
             }
             // A zero direction restores a saved cut without launching the corpse again.
-            if (!mPhysics->detachNpcRagdollHead(ptr, cutVelocity, headAngularImpulse))
+            if (!mPhysics->detachNpcRagdollHead(ptr, cutVelocity, headAngularImpulse, corpseCut))
             {
                 animation->setHeadSevered(false);
                 return false;
@@ -1575,12 +1578,13 @@ namespace MWWorld
                 if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
                     MWBase::Environment::get().getSoundManager()->playSound3D(
                         ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);
-                animation->startCutBloodFlow();
+                const float bloodScale = corpseCut ? (1.f / 3.f) : 1.f;
+                animation->startCutBloodFlow(bloodScale);
                 const auto surfaces = animation->getDecapitationSurfacesForAudit();
                 if (surfaces.count("lowerCenter") && surfaces.count("lowerNormal")
                     && surfaces.count("upperCenter") && surfaces.count("upperNormal"))
                     mRendering->spawnBrutalDecapitation(surfaces.at("lowerCenter"), surfaces.at("lowerNormal"),
-                        surfaces.at("upperCenter"), surfaces.at("upperNormal"), cutVelocity);
+                        surfaces.at("upperCenter"), surfaces.at("upperNormal"), cutVelocity, bloodScale);
             }
             catch (const std::exception& error)
             {
@@ -1596,7 +1600,7 @@ namespace MWWorld
     { return mPhysics->getNpcBisectionPoseData(ptr); }
 
     bool World::startNpcBisection(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
-        const std::string& savedPose)
+        const std::string& savedPose, bool corpseCut)
     {
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         const bool freshCut = savedPose.empty() && cutDirection.length2() > 1e-6f;
@@ -1629,10 +1633,11 @@ namespace MWWorld
             {
                 velocity = cutDirection;
                 velocity.normalize();
-                velocity *= 250.f * 1.84265547703229f;
-                if (surfaces.count("lowerNormal")) separation = surfaces.at("lowerNormal") * 90.f;
+                velocity *= corpseCut ? 90.f : (250.f * 1.84265547703229f);
+                if (surfaces.count("lowerNormal"))
+                    separation = surfaces.at("lowerNormal") * (corpseCut ? 55.f : 90.f);
             }
-            if (!mPhysics->detachNpcRagdollTorso(ptr, velocity, separation, savedPose))
+            if (!mPhysics->detachNpcRagdollTorso(ptr, velocity, separation, savedPose, corpseCut))
             { animation->setTorsoSevered(false); return false; }
         }
         catch (...)
@@ -1647,11 +1652,12 @@ namespace MWWorld
                 if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
                     MWBase::Environment::get().getSoundManager()->playSound3D(
                         ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);
-                animation->startBisectionBloodFlow();
+                const float bloodScale = corpseCut ? (1.f / 3.f) : 1.f;
+                animation->startBisectionBloodFlow(bloodScale);
                 if (surfaces.count("lowerCenter") && surfaces.count("lowerNormal")
                     && surfaces.count("upperCenter") && surfaces.count("upperNormal"))
                     mRendering->spawnBrutalDecapitation(surfaces.at("lowerCenter"), surfaces.at("lowerNormal"),
-                        surfaces.at("upperCenter"), surfaces.at("upperNormal"), velocity);
+                        surfaces.at("upperCenter"), surfaces.at("upperNormal"), velocity, bloodScale);
             }
             catch (const std::exception& error)
             { Log(Debug::Warning) << "Could not emit bisection blood: " << error.what(); }
@@ -1692,7 +1698,7 @@ namespace MWWorld
     { return mPhysics->getNpcSeveredLimbsMask(ptr); }
 
     bool World::startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-        const osg::Vec3f& cutDirection, const std::string& savedPose)
+        const osg::Vec3f& cutDirection, const std::string& savedPose, bool corpseCut)
     {
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         if (!mask || (mask & ~15u) || !ptr.getClass().isActor() || ptr == getPlayerPtr()
@@ -1742,7 +1748,8 @@ namespace MWWorld
                 if (Settings::game().mBrutalEnabled && Settings::game().mBrutalCombatSounds)
                     MWBase::Environment::get().getSoundManager()->playSound3D(
                         ptr, ESM::RefId::stringRefId("Brutal Dismember"), 1.f, 1.f);
-                animation->startLimbSeveringBloodFlow();
+                const float bloodScale = corpseCut ? (1.f / 3.f) : 1.f;
+                animation->startLimbSeveringBloodFlow(bloodScale);
                 const auto surfaces = animation->getLimbSeveringSurfacesForAudit();
                 for (const auto& [bit, prefix] : std::array<std::pair<unsigned, std::string>, 4>{{
                     {1u,"leftLeg"}, {2u,"rightLeg"}, {4u,"leftArm"}, {8u,"rightArm"}}})
@@ -1752,7 +1759,7 @@ namespace MWWorld
                         && surfaces.count(prefix+"FragmentCenter") && surfaces.count(prefix+"FragmentNormal"))
                         mRendering->spawnBrutalDecapitation(surfaces.at(prefix+"StumpCenter"),
                             surfaces.at(prefix+"StumpNormal"), surfaces.at(prefix+"FragmentCenter"),
-                            surfaces.at(prefix+"FragmentNormal"), velocity);
+                            surfaces.at(prefix+"FragmentNormal"), velocity, bloodScale);
                 }
             }
             catch (const std::exception& error)

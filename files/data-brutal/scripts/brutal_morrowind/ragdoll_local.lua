@@ -27,7 +27,7 @@ local function scheduleRestore()
     end
     restoreRagdoll = true
     -- Give dismemberment restores and initial death-pose evaluation a brief window first.
-    restoreDelay = ragdollPose ~= '' and 0.02 or 0.08
+    restoreDelay = ragdollPose ~= '' and 0.15 or 0.18
 end
 local W = types.Weapon.TYPE
 local HEAVY_TWO_HAND = {

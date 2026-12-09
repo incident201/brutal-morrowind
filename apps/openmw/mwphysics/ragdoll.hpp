@@ -74,15 +74,17 @@ namespace MWPhysics
         float speed() const { return mMaxSpeed; }
         float angularSpeed() const { return mMaxAngularSpeed; }
         // Zero cut velocity restores a saved severed state without relaunching.
-        bool detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse);
+        bool detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut = false);
         bool detachTorso(const osg::Vec3f& cutVelocity, const osg::Vec3f& upperSeparation,
-            const std::string& savedPose = {});
+            const std::string& savedPose = {}, bool corpseCut = false);
         std::string getBisectionPoseData() const;
         bool detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose = {});
         std::string getLimbSeveringPoseData() const;
         void sleep();
         unsigned getSeveredLimbsMask() const { return mSeveredLimbsMask; }
         bool isTorsoDetached() const { return mTorsoDetached; }
+        bool isHeadDetached() const { return mHeadDetached; }
+        std::string_view classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const;
         std::vector<osg::Vec3f> getHeadState() const;
         // Nearest unobstructed collision surface in the kick cone, using the
         // current physical pose. Returns its distance, or a negative value.

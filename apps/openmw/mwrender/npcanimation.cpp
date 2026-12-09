@@ -5264,9 +5264,22 @@ namespace MWRender
         if (!severed)
         {
             mDecapitationReplacedParts.fill(false);
-            return ActorAnimation::setHeadSevered(false);
+            const bool ok = ActorAnimation::setHeadSevered(false);
+            if (mLimbSevering)
+                rebuildSeveredLimbs(mLimbSevering->mask);
+            return ok;
         }
-        return ActorAnimation::setHeadSevered(true);
+        const bool hadDecap = bool(mDecapitation);
+        if (!ActorAnimation::setHeadSevered(true))
+            return false;
+        if (!hadDecap && mLimbSevering)
+        {
+            // Reconcile shared seamless torso meshes (e.g. Better Bodies / Robert's Bodies)
+            // now owned by mDecapitation and apply head-bone freezing to limb surfaces.
+            if (!rebuildSeveredLimbs(mLimbSevering->mask))
+                syncDismembermentBoneOverrides();
+        }
+        return true;
     }
 
     bool NpcAnimation::canSeverLegs() const
@@ -5280,7 +5293,17 @@ namespace MWRender
     bool NpcAnimation::setLimbsSevered(unsigned mask)
     {
         if (mask == 0)
+        {
             mLimbReplacedParts.fill(false);
+            const bool ok = ActorAnimation::setLimbsSevered(0);
+            if (mDecapitation)
+            {
+                for (auto& [node, _] : mDecapitation->originals)
+                    node->setNodeMask(0);
+                syncDismembermentBoneOverrides();
+            }
+            return ok;
+        }
         return ActorAnimation::setLimbsSevered(mask);
     }
 
@@ -5302,7 +5325,7 @@ namespace MWRender
     {
         const auto started = std::chrono::steady_clock::now();
         mLimbSeveringFailure = 1;
-        if (!mask || (mask & ~15u) || mDecapitation || mBisection || mPtr == MWMechanics::getPlayer()
+        if (!mask || (mask & ~15u) || mBisection || mPtr == MWMechanics::getPlayer()
             || mBodyAwareness || mNpcType == Type_Werewolf || mViewMode != VM_Normal
             || ((mask & 3u) && !mLimbSevering && !canSeverLegs())) return false;
         const auto& nodes = getNodeMap();
@@ -5375,6 +5398,13 @@ namespace MWRender
                             *result *= osg::Matrixf::inverse(*actual) * previous.childInParent * *parent;
                         break;
                     }
+            if (result && mDecapitation && descendant(name, mDecapitation->headBone))
+            {
+                const auto actualHead = liveBones(mDecapitation->headBone);
+                const auto neck = liveBones(mDecapitation->neckBone);
+                if (actualHead && neck)
+                    *result *= osg::Matrixf::inverse(*actualHead) * mDecapitation->headInNeck * *neck;
+            }
             return result;
         };
         for (std::size_t i = 0; i < cuts.size(); ++i)
@@ -5388,9 +5418,23 @@ namespace MWRender
             // Place leg cuts just below the knee joint and arm cuts near mid-bicep
             // below the oblique shoulder/armpit seam so torso armholes stay intact
             // and the upper arm forms a closed cylindrical cross-section.
-            cut.distance = (cut.bit & 12u)
-                ? std::clamp(cut.length * .48f, 3.f, 16.f)
-                : std::clamp(cut.length * .075f, .75f, 2.5f);
+            // On a lying ragdoll whose knee is deeply flexed, shift the shin plane
+            // slightly distal so it clears the bent kneecap and folded thigh skin.
+            if (cut.bit & 12u)
+                cut.distance = std::clamp(cut.length * .48f, 3.f, 16.f);
+            else
+            {
+                osg::Vec3f thighDir = cut.childWorld.getTrans() - cut.parentWorld.getTrans();
+                float fraction = .075f;
+                float maxDist = 2.5f;
+                if (thighDir.normalize() > .1f)
+                {
+                    const float bend = std::clamp((.7f - (thighDir * cut.normal)) / .7f, 0.f, 1.f);
+                    fraction = .075f + .165f * bend;
+                    maxDist = 2.5f + 3.5f * bend;
+                }
+                cut.distance = std::clamp(cut.length * fraction, .75f, maxDist);
+            }
             if (mLimbSevering)
                 for (const auto& previous : mLimbSevering->cuts)
                     if (previous.bit == cut.bit) cut.distance = previous.distance;
@@ -5401,6 +5445,47 @@ namespace MWRender
             mLimbSeveringFailure = 2;
             std::vector<DecapitationGeometry::Snapshot> snapshots;
             std::array<bool, ESM::PRT_Count> replaced{};
+            const auto hasClippableLimbVertices = [&](const DecapitationGeometry::RetainedRigVisitor& retained,
+                                                      osg::Node* partNode) -> bool {
+                for (const auto& [rig, path] : retained.rigs)
+                {
+                    const auto srcGeom = rig->getSourceGeometry();
+                    const auto* verts = srcGeom ? dynamic_cast<const osg::Vec3Array*>(srcGeom->getVertexArray()) : nullptr;
+                    const std::size_t count = verts ? verts->size() : 0;
+                    if (count == 0)
+                        continue;
+                    std::vector<unsigned> owners(count, 0u);
+                    for (const auto& name : rig->getInfluencingBoneNames())
+                    {
+                        const unsigned r = boneRegion(name);
+                        for (unsigned idx : rig->getVerticesInfluencedBy(name))
+                            if (idx < count)
+                                owners[idx] |= 1u << r;
+                    }
+                    for (std::size_t ci = 0; ci < cuts.size(); ++ci)
+                    {
+                        const unsigned regionBit = 1u << (ci + 1);
+                        if (cuts[ci].bit & 12u)
+                        {
+                            for (std::size_t vi = 0; vi < count; ++vi)
+                                if ((owners[vi] & regionBit) && !(owners[vi] & 1u))
+                                    return true;
+                        }
+                        else
+                        {
+                            for (std::size_t vi = 0; vi < count; ++vi)
+                                if (owners[vi] & regionBit)
+                                    return true;
+                        }
+                    }
+                }
+                const auto paths = partNode->getParentalNodePaths();
+                if (!paths.empty())
+                    for (const auto* node : paths.front())
+                        if (boneRegion(node->getName()) != 0)
+                            return true;
+                return false;
+            };
             for (int part = 0; part < ESM::PRT_Count; ++part)
             {
                 if (!mObjectParts[part] || part == ESM::PRT_Head || part == ESM::PRT_Hair
@@ -5418,6 +5503,16 @@ namespace MWRender
                 if (!paths.empty())
                     for (const auto* node : paths.front()) if (boneTargets(node->getName())) relevant = true;
                 if (!relevant) continue;
+                if (mDecapitation && mDecapitationReplacedParts[part])
+                {
+                    // Seamless torso skin (e.g. Better Bodies / Robert's Bodies Tri Chest)
+                    // is owned by mDecapitation for the neck cut and freezes severed shoulder
+                    // weights via ArticulatedSource::limbOverrides. Only reject if the same
+                    // mesh also spans dedicated unblended limb geometry across a limb cut.
+                    if (hasClippableLimbVertices(retained, mObjectParts[part]->getNode()))
+                        return false;
+                    continue;
+                }
                 const std::size_t first = snapshots.size();
                 DecapitationGeometry::SnapshotVisitor visitor(snapshots, posedBones, osg::Matrixf::identity(), false);
                 visitor.snapshot(mObjectParts[part]->getNode());
@@ -5477,6 +5572,9 @@ namespace MWRender
                     || !nodes.at(cut.child)->addChild(cut.caps[1])) return false;
             }
             if (mLimbSevering) mLimbSevering->restore();
+            if (mDecapitation)
+                for (auto& [node, _] : mDecapitation->originals)
+                    node->setNodeMask(0);
             clearRagdollGarmentCoverage();
             for (auto& [node, oldMask] : prepared->originals)
             {
@@ -5492,6 +5590,7 @@ namespace MWRender
             mLimbReplacedParts = replaced;
             mLimbSevering = std::move(prepared);
             mLimbSeveringFailure = 0;
+            syncDismembermentBoneOverrides();
             return true;
         }
         catch (const std::exception& error)
@@ -5674,7 +5773,7 @@ namespace MWRender
         const auto& nodes=getNodeMap();
         auto neckNode=nodes.find("Bip01 Neck"), headNode=nodes.find("Bip01 Head");
         if (!neck || !actualHead || neckNode==nodes.end() || headNode==nodes.end()) return false;
-        const osg::Matrixf head=mDecapitation ? mDecapitation->headInNeck * *neck : *actualHead;
+        const auto attemptBuild = [&](const osg::Matrixf& head, bool logRejection) -> bool {
         const osg::Matrixf correction=osg::Matrixf::inverse(*actualHead)*head;
         const std::function<std::optional<osg::Matrixf>(std::string_view)> boneWorld=
             [&](std::string_view name)->std::optional<osg::Matrixf>
@@ -5684,9 +5783,24 @@ namespace MWRender
                 if(found!=nodes.end())
                 {
                     auto paths=found->second->getParentalNodePaths();
-                    if(!paths.empty())for(auto* node:paths.front())
-                        if(Misc::StringUtils::ciEqual(node->getName(),"Bip01 Head"))
-                        { *world *= correction;break; }
+                    if(!paths.empty())
+                    {
+                        for(auto* node:paths.front())
+                            if(Misc::StringUtils::ciEqual(node->getName(),"Bip01 Head"))
+                            { *world *= correction;break; }
+                        if (mLimbSevering)
+                            for (const auto& previous : mLimbSevering->cuts)
+                                if (std::any_of(paths.front().begin(), paths.front().end(), [&](const auto* n) {
+                                        return Misc::StringUtils::ciEqual(n->getName(), previous.child);
+                                    }))
+                                {
+                                    const auto actual = getBoneWorldMatrix(previous.child);
+                                    const auto parent = getBoneWorldMatrix(previous.parent);
+                                    if (actual && parent)
+                                        *world *= osg::Matrixf::inverse(*actual) * previous.childInParent * *parent;
+                                    break;
+                                }
+                    }
                 }
                 return world;
             };
@@ -5897,6 +6011,47 @@ namespace MWRender
                     // Seamless chest-to-head skin (such as Better Bodies Tri Chest) wraps all around
                     // the neck into the head so no unclipped plane exists: slice its neck cylinder
                     // across the decapitation plane while keeping torso and arms live-articulated.
+                    if (mLimbSevering)
+                    {
+                        // Do not take over a part that already has dedicated unblended limb
+                        // geometry clipped by mLimbSevering (e.g. a full-body onesie).
+                        bool conflictsWithLimbs = false;
+                        for (const auto& cand : candidates)
+                        {
+                            const auto srcGeom = cand.rig->getSourceGeometry();
+                            const auto* verts = srcGeom ? dynamic_cast<const osg::Vec3Array*>(srcGeom->getVertexArray()) : nullptr;
+                            const std::size_t count = verts ? verts->size() : 0;
+                            if (count == 0) continue;
+                            std::vector<unsigned> owners(count, 0u);
+                            for (const auto& bName : cand.rig->getInfluencingBoneNames())
+                            {
+                                unsigned region = 0;
+                                for (std::size_t ci = 0; ci < mLimbSevering->cuts.size(); ++ci)
+                                    if (followsBone(bName, mLimbSevering->cuts[ci].child))
+                                    { region = unsigned(ci + 1); break; }
+                                for (unsigned idx : cand.rig->getVerticesInfluencedBy(bName))
+                                    if (idx < count) owners[idx] |= 1u << region;
+                            }
+                            for (std::size_t ci = 0; ci < mLimbSevering->cuts.size() && !conflictsWithLimbs; ++ci)
+                            {
+                                const unsigned regionBit = 1u << (ci + 1);
+                                if (mLimbSevering->cuts[ci].bit & 12u)
+                                {
+                                    for (std::size_t vi = 0; vi < count; ++vi)
+                                        if ((owners[vi] & regionBit) && !(owners[vi] & 1u))
+                                        { conflictsWithLimbs = true; break; }
+                                }
+                                else
+                                {
+                                    for (std::size_t vi = 0; vi < count; ++vi)
+                                        if (owners[vi] & regionBit)
+                                        { conflictsWithLimbs = true; break; }
+                                }
+                            }
+                        }
+                        if (conflictsWithLimbs)
+                            return false;
+                    }
                     const std::size_t firstSnap = snapshots.size();
                     DecapitationGeometry::SnapshotVisitor partVisitor(snapshots, boneWorld, correction, false, false);
                     partVisitor.snapshot(mObjectParts[part]->getNode());
@@ -5932,8 +6087,17 @@ namespace MWRender
                                     snap.neckVertices[tri[1]] = true;
                                     snap.neckVertices[tri[2]] = true;
                                 }
+                            std::vector<bool> unclippedVerts(vertices->size(), false);
+                            for (const auto& tri : tris.triangles)
+                                if (tri[0] < vertices->size() && tri[1] < vertices->size() && tri[2] < vertices->size()
+                                    && !snap.neckVertices[tri[0]] && !snap.neckVertices[tri[1]] && !snap.neckVertices[tri[2]])
+                                {
+                                    unclippedVerts[tri[0]] = true;
+                                    unclippedVerts[tri[1]] = true;
+                                    unclippedVerts[tri[2]] = true;
+                                }
                             for (std::size_t vi = 0; vi < vertices->size(); ++vi)
-                                if (snap.neckVertices[vi] && !match->affected.count(static_cast<unsigned short>(vi)))
+                                if (unclippedVerts[vi] && ((*vertices)[vi] - neck->getTrans()).length2() <= 18.f * 18.f)
                                 {
                                     prepared->retainedVertexMaximum = std::max(prepared->retainedVertexMaximum,
                                         ((*vertices)[vi] - neck->getTrans()) * cutAxis);
@@ -6023,7 +6187,7 @@ namespace MWRender
             if (!insideNeck)
             {
                 mDecapitationFailure = 13;
-                if (!prewarmOnly && previousFailure != 13)
+                if (logRejection && !prewarmOnly && previousFailure != 13)
                 {
                     Log(Debug::Warning) << "Decapitation anatomical plane rejected: neckLength=" << neckLength
                         << " retainedMaximum=" << prepared->retainedVertexMaximum << " cutDistance=" << cutDistance
@@ -6040,10 +6204,10 @@ namespace MWRender
                         << " budgetExhausted=" << searchDiagnostics.fallbackBudgetExhausted
                         << " invalidInput=" << searchDiagnostics.invalidInput;
                 }
-                if (auditRejection)
+                if (logRejection && auditRejection)
                     dumpRejectedDecapitation(*neck, head, retainedPoints, neckPoints, headPoints, neckTriangles,
                         snapshots, snapshotParts, retainedAuditSurfaces, searchDiagnostics);
-                if (!prewarmOnly && previousFailure != 13)
+                if (logRejection && !prewarmOnly && previousFailure != 13)
                     Log(Debug::Warning) << "Decapitation retained-skin plane rejected: neckLength=" << neckLength
                         << " retainedMaximum=" << prepared->retainedVertexMaximum << " cutDistance=" << cutDistance
                         << " retainedRigs=" << prepared->retainedRigs.size() << " retainedVertices=" << prepared->retainedVertices
@@ -6098,7 +6262,16 @@ namespace MWRender
                     if (part != ESM::PRT_Head && part != ESM::PRT_Hair && part != ESM::PRT_Neck)
                         replacedBodyPart = true;
                     auto node=mObjectParts[part]->getNode();
-                    prepared->originals.emplace_back(node,node->getNodeMask());node->setNodeMask(0);
+                    osg::Node::NodeMask origMask = node->getNodeMask();
+                    if (origMask == 0 && mLimbSevering)
+                        for (const auto& [limbNode, limbMask] : mLimbSevering->originals)
+                            if (limbNode == node && limbMask != 0)
+                            {
+                                origMask = limbMask;
+                                break;
+                            }
+                    prepared->originals.emplace_back(node, origMask);
+                    node->setNodeMask(0);
                 }
             if (replacedBodyPart)
                 clearRagdollGarmentCoverage();
@@ -6112,10 +6285,45 @@ namespace MWRender
             mDecapitationReplacedParts = replaced;
             mDecapitation=std::move(prepared);
             mDecapitationFailure=0;
+            syncDismembermentBoneOverrides();
             return true;
         }
         catch(const std::exception& error)
-        { if(!prewarmOnly)Log(Debug::Warning)<<"Procedural head separation rejected: "<<error.what();return false; }
+        { if(logRejection && !prewarmOnly)Log(Debug::Warning)<<"Procedural head separation rejected: "<<error.what();return false; }
+        };
+        const osg::Matrixf posedHead = mDecapitation ? mDecapitation->headInNeck * *neck : *actualHead;
+        const bool canNeutralFallback = !prewarmOnly && !mDecapitation;
+        osg::Vec3f neckPos, neckScale, actualHeadPos, actualHeadScale;
+        osg::Quat neckRot, neckSo, actualHeadRot, actualHeadSo;
+        neck->decompose(neckPos, neckRot, neckScale, neckSo);
+        actualHead->decompose(actualHeadPos, actualHeadRot, actualHeadScale, actualHeadSo);
+        const float maxAnatomicalNeck = 9.0f * std::max(1.f, std::max({ neckScale.x(), neckScale.y(), neckScale.z() }));
+        const float rawNeckLen = (posedHead.getTrans() - neckPos).length();
+        const bool headDisplaced = canNeutralFallback && rawNeckLen > maxAnatomicalNeck;
+        if (!headDisplaced && attemptBuild(posedHead, !canNeutralFallback))
+            return true;
+        if (canNeutralFallback)
+        {
+            // A lying ragdoll corpse (or stock death pose / restored ragdoll pose on reload)
+            // can flex the chin into the chest or already have Bip01 Head separated from
+            // Bip01 Neck. Reconstruct an un-bent anatomical head relative to neck purely
+            // for snapshot clipping; upper still attaches to live Bip01 Head at its exact
+            // floor pose.
+            osg::Vec3f neckUp = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *neck);
+            if (neckUp.normalize() > 1e-4f)
+            {
+                const float scaleRef = std::max(0.85f, std::max({ neckScale.x(), neckScale.y(), neckScale.z() }));
+                const float neutralLen = headDisplaced
+                    ? (6.2f * scaleRef)
+                    : std::clamp((actualHeadPos - neckPos).length(), 5.f * scaleRef, 7.5f * scaleRef);
+                const osg::Matrixf neutralHead = osg::Matrixf::scale(actualHeadScale)
+                    * osg::Matrixf::rotate(neckRot)
+                    * osg::Matrixf::translate(neckPos + neckUp * neutralLen);
+                if (attemptBuild(neutralHead, true))
+                    return true;
+            }
+        }
+        return false;
     }
 
     void NpcAnimation::removeIndividualPart(ESM::PartReferenceType type)

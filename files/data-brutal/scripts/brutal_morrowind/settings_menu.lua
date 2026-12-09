@@ -54,10 +54,11 @@ for _,key in ipairs({
     'kickEnabled','kickAlwaysRagdoll','slideEnabled','activeBlockEnabled','shieldBashEnabled','parryEnabled',
     'clinchEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','npcAiTweaks','npcStagger','woundedNpcs','npcFlee','npcWeaponPickup','hitRecovery',
     'groundFinisherEnabled','backstabEnabled','groundFinisherHealth',
-    'dismemberment','normalDismembermentChance','fastAttackDismemberment','damageFlash','lowHealthVignette','bloodEffects','sparkEffects',
+    'dismemberment','normalDismembermentChance','fastAttackDismembermentChance','corpseDismemberment','damageFlash','lowHealthVignette','bloodEffects','sparkEffects',
     'bloodDecals','weaponBlood','worldBlood','combatSounds','heroVoice','deathVoiceInterrupt','slideFxEnabled','clinchFxEnabled',
 }) do
-    if key=='ragdollWeaponDrop' or key=='groundFinisherHealth' or key=='normalDismembermentChance' then
+    if key=='ragdollWeaponDrop' or key=='groundFinisherHealth'
+        or key=='normalDismembermentChance' or key=='fastAttackDismembermentChance' then
         options[#options+1]=setting(key,'number',{integer=true,min=0,max=100})
     else
         options[#options+1]=setting(key,type(D[key])=='string' and 'select' or 'checkbox',

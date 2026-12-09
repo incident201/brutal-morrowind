@@ -387,8 +387,14 @@ namespace MWRender
             osg::ref_ptr<SceneUtil::RigGeometry> rig;
             std::vector<osg::observer_ptr<osg::Node>> sourcePath;
             BoneWorld bones;
+            struct ParentBoneOverride
+            {
+                std::string parentBone;
+                osg::Matrixf relativeToParent;
+            };
             std::string neckBone = "Bip01 Neck";
             std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> neckOverrides;
+            std::map<std::string, ParentBoneOverride, Misc::StringUtils::CiComp> limbOverrides;
             std::vector<bool> neckVertices;
             osg::ref_ptr<osg::Geometry> sampled;
             osg::Matrixf toLocal, initialInverse;
@@ -415,9 +421,15 @@ namespace MWRender
                     keepAlive.push_back(std::move(node));
                 }
                 const BoneWorld posed = [&](std::string_view name) -> std::optional<osg::Matrixf> {
-                    const auto found = neckOverrides.find(std::string(name));
-                    return found == neckOverrides.end() ? bones(name)
-                                                        : std::optional<osg::Matrixf>(found->second * *anchor);
+                    if (const auto found = neckOverrides.find(std::string(name)); found != neckOverrides.end())
+                        return std::optional<osg::Matrixf>(found->second * *anchor);
+                    if (const auto found = limbOverrides.find(std::string(name)); found != limbOverrides.end())
+                    {
+                        if (const auto parent = bones(found->second.parentBone))
+                            return std::optional<osg::Matrixf>(found->second.relativeToParent * *parent);
+                        return {};
+                    }
+                    return bones(name);
                 };
                 sampled = rig->snapshotWorldGeometry(path, posed, false, true);
                 return sampled;
