@@ -12,7 +12,7 @@ namespace Version
 
     std::string_view getBrutalVersion()
     {
-        return "@BRUTAL_VERSION@";
+        return "@BRUTAL_VERSION_DISPLAY@";
     }
 
     std::string_view getCommitHash()

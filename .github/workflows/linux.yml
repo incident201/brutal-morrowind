@@ -53,7 +53,9 @@ jobs:
         docker run --rm --volume "${{ github.workspace }}:/src" --workdir /src \
           --env CCACHE_DIR=/src/.ccache --env CCACHE_MAXSIZE=1G --env CCACHE_COMPRESSLEVEL=6 \
           --env CCACHE_BASEDIR=/src --env BRUTAL_PYTHON_RUNTIME=/src/python-runtime \
+          --env BRUTAL_EXPECTED_REVISION=${{ github.sha }} \
           brutal-linux bash -c '
+            git config --global --add safe.directory /src
             ccache -z
             bash CI/brutal/build-linux.sh /src/build-linux /src/dist
             rc=$?

@@ -23,7 +23,7 @@ elseif (COMMIT_SUCCESS)
     set(OPENMW_VERSION_COMMITHASH "${COMMITHASH}")
     message(STATUS "OpenMW version ${OPENMW_VERSION}")
 else ()
-    message(WARNING "Failed to get valid version information from Git")
+    message(FATAL_ERROR "Failed to get valid version information from Git; refusing to build without a revision")
 endif ()
 
 include(${MACROSFILE})

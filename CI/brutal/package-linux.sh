@@ -6,7 +6,8 @@ SRC="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(realpath "$1")"
 OUT="$(realpath -m "$2")"
 DEPS=/opt/deps
-VERSION="$(sed -n 's/^set(BRUTAL_VERSION_\(MAJOR\|MINOR\|RELEASE\) \([0-9]*\))$/\2/p' "$SRC/CMakeLists.txt" | paste -sd.)"
+VERSION="$(cat "$WORK/build/brutal-version.txt")"
+[[ -n "$VERSION" ]] || { echo "Missing configured package version" >&2; exit 1; }
 NAME="BrutalMorrowind-$VERSION-Linux-64Bit"
 mkdir -p "$OUT"
 

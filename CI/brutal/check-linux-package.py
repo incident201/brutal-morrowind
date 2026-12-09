@@ -21,6 +21,18 @@ def main():
     for name in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH'):
         environment.pop(name, None)
     failures = []
+    resource_version = package / 'resources/version'
+    revision = resource_version.read_text().splitlines() if resource_version.is_file() else []
+    if len(revision) < 2 or not re.fullmatch(r'[0-9a-f]{40}', revision[1]):
+        failures.append('Missing or invalid source revision in resources/version')
+    else:
+        expected_revision = environment.get('BRUTAL_EXPECTED_REVISION')
+        if expected_revision and revision[1] != expected_revision:
+            failures.append(f'Package revision {revision[1]} does not match {expected_revision}')
+        result = subprocess.run([str(package / 'brutalmorrowind.x86_64'), '--version'],
+                                env=environment, text=True, capture_output=True)
+        if result.returncode or f'Revision: {revision[1][:10]}' not in result.stdout:
+            failures.append('Executable revision does not match resources/version')
     count = 0
     glibc = set()
     for path in sorted(package.rglob('*')):

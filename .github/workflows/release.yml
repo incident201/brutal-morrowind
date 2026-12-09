@@ -58,9 +58,18 @@ jobs:
       run: |
         shopt -s nullglob
         assets=(dist/*.tar.gz dist/*.exe dist/*.dmg)
+        title="Brutal Morrowind ${GITHUB_REF_NAME#v}"
+        prerelease=()
+        if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
+          prerelease=(--prerelease)
+        fi
+        if [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+)\.0-rc([0-9]+)$ ]]; then
+          title="Brutal Morrowind ${BASH_REMATCH[1]} RC${BASH_REMATCH[2]}"
+        fi
         gh release create "${{ github.ref_name }}" \
           "${assets[@]}" \
-          --title "Brutal Morrowind ${GITHUB_REF_NAME#v}" \
+          --title "$title" \
           --notes-file CI/brutal/release-notes.md \
           --draft \
+          "${prerelease[@]}" \
           --verify-tag

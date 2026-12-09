@@ -33,4 +33,11 @@ cmake -S "$SRC" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PRE
     -DBRUTAL_PYTHON_RUNTIME="$PYTHON_RUNTIME"
 cmake --build "$WORK/build" --parallel "$JOBS"
 
+expected_revision="${BRUTAL_EXPECTED_REVISION:-$(git -C "$SRC" rev-parse HEAD)}"
+actual_revision="$(sed -n '2p' "$WORK/build/resources/version")"
+if [[ -z "$actual_revision" || "$actual_revision" != "$expected_revision" ]]; then
+    echo "Build revision '$actual_revision' does not match expected '$expected_revision'" >&2
+    exit 1
+fi
+
 bash "$SRC/CI/brutal/package-linux.sh" "$WORK" "$OUT"
