@@ -6,13 +6,20 @@ name: macOS
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Apple Silicon runner image
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
+      source-ref:
+        description: Source tag or commit (empty uses the workflow ref)
+        type: string
+        default: ''
 
 jobs:
   Package:
-    runs-on: macos-26
-    # macOS support is experimental and untested by the maintainer: a failed or
-    # stalled macOS build must not fail CI or hold up a release.
-    continue-on-error: true
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
 
     env:
@@ -24,6 +31,12 @@ jobs:
 
     steps:
     - uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.source-ref || github.ref }}
+
+    - name: Record the source revision
+      id: source
+      run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
     - name: Install the dependencies
       run: |
@@ -91,7 +104,20 @@ jobs:
         key: ccache-macos-26-${{ github.sha }}
 
     - name: Check the package
-      run: bash CI/check_package.osx.sh dist/*.dmg
+      env:
+        BRUTAL_EXPECTED_REVISION: ${{ steps.source.outputs.revision }}
+      run: |
+        bash CI/check_package.osx.sh dist/*.dmg
+        mount="$(mktemp -d)"
+        hdiutil attach dist/*.dmg -mountpoint "$mount" -nobrowse -readonly > /dev/null
+        trap 'hdiutil detach "$mount" > /dev/null || true' EXIT
+        app="$mount/BrutalMorrowind.app/Contents"
+        revision="$(sed -n '2p' "$app/Resources/resources/version")"
+        test "$revision" = "$BRUTAL_EXPECTED_REVISION"
+        "$app/MacOS/brutalmorrowind" --version | tee package-version.txt
+        grep -F "${BRUTAL_EXPECTED_REVISION:0:10}" package-version.txt
+        /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
+        /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist"
 
     - name: Store the package
       uses: actions/upload-artifact@v6

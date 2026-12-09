@@ -25,8 +25,7 @@ jobs:
 
   Draft:
     needs: [Linux, Windows, macOS]
-    # macOS is optional: release whenever Linux and Windows succeed.
-    if: ${{ !cancelled() && needs.Linux.result == 'success' && needs.Windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.Linux.result == 'success' && needs.Windows.result == 'success' && needs.macOS.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -44,10 +43,7 @@ jobs:
         name: brutalmorrowind-windows-2022-${{ github.sha }}
         path: dist
 
-    # The macOS job continues on error, so it can report success without a .dmg.
     - uses: actions/download-artifact@v5
-      if: ${{ needs.macOS.result == 'success' }}
-      continue-on-error: true
       with:
         name: brutalmorrowind-macos-${{ github.sha }}
         path: dist
