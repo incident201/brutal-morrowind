@@ -22,6 +22,7 @@ jobs:
     env:
       BRUTAL_PYTHON_RUNTIME: ${{ github.workspace }}/python-runtime
       BRUTAL_QT_ROOT: ${{ github.workspace }}/Qt/6.8.3/macos
+      BRUTAL_COMPAT_LIBS: /tmp/brutal-macos-compat
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPRESSLEVEL: 6
@@ -59,7 +60,7 @@ jobs:
       run: |
         python -m pip install aqtinstall==3.3.0
         python -m aqt install-qt mac desktop 6.8.3 clang_64 --archives qtbase qtsvg qttools qttranslations --outputdir "$PWD/Qt"
-    - name: Reuse the validated arm64 Python runtime from PR 77
+    - name: Reuse the validated arm64 runtime dependencies from PR 77
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -69,6 +70,8 @@ jobs:
           curl --fail -L "https://raw.githubusercontent.com/incident201/brutal-morrowind/102337473f6f08c1eb632e0d7128606cb61548ce/tools/dm-import/$file" -o "reference-$file"
           cmp "tools/dm-import/$file" "reference-$file"
         done
+        curl --fail -L 'https://raw.githubusercontent.com/incident201/brutal-morrowind/102337473f6f08c1eb632e0d7128606cb61548ce/CI/macos/deps_versions.sh' -o reference-deps_versions.sh
+        cmp CI/macos/deps_versions.sh reference-deps_versions.sh
         gh api repos/incident201/brutal-morrowind/actions/artifacts/16004520004/zip > reference.zip
         echo '29f0c9a97809c03c3f8b45fd547f9382b92fba53d486e163c0a8ee48a94d592a  reference.zip' | shasum -a 256 -c
         unzip -q reference.zip -d reference
@@ -77,7 +80,49 @@ jobs:
         trap 'hdiutil detach "$mount" > /dev/null || true' EXIT
         ditto "$mount/BrutalMorrowind.app/Contents/Resources/dm-import/python" "$BRUTAL_PYTHON_RUNTIME"
         test -f "$BRUTAL_PYTHON_RUNTIME/bin/python3"
-    - uses: actions/cache@v5
+        python - "$mount/BrutalMorrowind.app/Contents/Frameworks" <<'PY'
+        import os, shutil, sys
+        from pathlib import Path
+        destination = Path(os.environ['BRUTAL_COMPAT_LIBS'])
+        destination.mkdir(parents=True, exist_ok=True)
+        for library in Path(sys.argv[1]).glob('*.dylib'):
+            target = destination / library.name
+            shutil.copy2(library.resolve(), target)
+            target.chmod(0o755)
+        PY
+    - name: Resolve arm64 Homebrew dependencies for the cross host
+      run: |
+        python - <<'PY'
+        import os, re, subprocess
+        from pathlib import Path
+        compatibility = Path(os.environ['BRUTAL_COMPAT_LIBS'])
+        dependencies = Path('/tmp/openmw-deps/installed/arm64-osx-dynamic')
+        magic = {bytes.fromhex(value) for value in ('cffaedfe', 'cefaedfe', 'cafebabe', 'bebafeca')}
+        for library in [*compatibility.iterdir(), *dependencies.rglob('*')]:
+            if not library.is_file() or library.is_symlink():
+                continue
+            with library.open('rb') as stream:
+                if stream.read(4) not in magic:
+                    continue
+            if library.parent == compatibility:
+                subprocess.run(['install_name_tool', '-id', str(library), str(library)], check=True)
+            commands = subprocess.check_output(['otool', '-arch', 'arm64', '-l', str(library)], text=True)
+            for command in re.split(r'Load command \d+', commands):
+                if not re.search(r'cmd LC_(?:LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD|LAZY_LOAD)_DYLIB\b', command):
+                    continue
+                match = re.search(r'\n\s+name (.+?) \(offset', command)
+                assert match, command
+                old = match.group(1)
+                # vcpkg's font stack refers to ARM Homebrew, which is absent
+                # on Intel. The reference DMG supplies its complete ABI set.
+                if old.startswith('/opt/homebrew/') or (library.parent == compatibility and old.startswith('@')):
+                    target = compatibility / Path(old).name
+                    assert target.is_file(), (library, old, target)
+                    subprocess.run(['install_name_tool', '-change', old, str(target), str(library)], check=True)
+                    print(library.name, old, '->', target)
+        PY
+    - uses: actions/cache/restore@v5
+      id: ccache
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-macos-cross-arm64-${{ steps.source.outputs.revision }}
@@ -103,6 +148,12 @@ jobs:
         path.write_text(source)
         PY
         bash CI/brutal/build-macos.sh "$PWD/build-macos" "$PWD/dist"
+    - name: Save compiler cache even if packaging fails
+      if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-macos-cross-arm64-${{ steps.source.outputs.revision }}
     - name: Check signed arm64 bundle and provenance
       env:
         BRUTAL_EXPECTED_REVISION: ${{ steps.source.outputs.revision }}
