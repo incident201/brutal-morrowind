@@ -57,9 +57,12 @@ cmake -S "$SRC" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${launcher[
 cmake --build "$WORK/build" --parallel "$JOBS"
 # Only SourceIO's Python readers are used by the importer. As in the Linux
 # package, omit its unused Blender native extensions and their unrelated ABI.
-rm -rf "$WORK/build/BrutalMorrowind.app/Contents/Resources/dm-import/third_party/SourceIO/library/utils/pylib"
 # io_scene_mw's Intel-only optional Blender accelerators cannot be loaded by
 # the bundled arm64 interpreter; the Python readers/writers work without them.
-rm -rf "$WORK/build/BrutalMorrowind.app/Contents/Resources/dm-import/third_party/io_scene_mw/lib/es3/utils/macos/x86_64"
+for importer in "$WORK/build/tools/dm-import/stage" \
+    "$WORK/build/BrutalMorrowind.app/Contents/Resources/dm-import"; do
+    rm -rf "$importer/third_party/SourceIO/library/utils/pylib" \
+        "$importer/third_party/io_scene_mw/lib/es3/utils/macos/x86_64"
+done
 (cd "$WORK/build" && cpack -D CPACK_DMG_FORMAT=ULFO -B "$OUT")
 rm -rf "$OUT/_CPack_Packages"
