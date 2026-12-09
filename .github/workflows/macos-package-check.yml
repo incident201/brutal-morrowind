@@ -1,0 +1,58 @@
+name: macOS package smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact-run:
+        description: Workflow run containing the arm64 DMG
+        type: string
+        required: true
+      source-ref:
+        description: Expected packaged source tag or commit
+        type: string
+        default: v0.5.0-rc1
+      runner:
+        description: Apple Silicon runtime image
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  Smoke:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.source-ref }}
+    - name: Download the exact packaged revision
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_RUN: ${{ inputs.artifact-run }}
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        revision="$(git rev-parse HEAD)"
+        echo "BRUTAL_EXPECTED_REVISION=$revision" >> "$GITHUB_ENV"
+        gh run download "$ARTIFACT_RUN" --name "brutalmorrowind-macos-$revision" --dir dist
+    - name: Check bundle and execute the arm64 engine and importer
+      run: |
+        set -euo pipefail
+        bash CI/check_package.osx.sh dist/*.dmg
+        mount="$(mktemp -d)"
+        hdiutil attach dist/*.dmg -mountpoint "$mount" -readonly -nobrowse > /dev/null
+        trap 'hdiutil detach "$mount" > /dev/null || true' EXIT
+        app="$mount/BrutalMorrowind.app"
+        python3 CI/brutal/check-macos-package.py "$app" --minimum-macos 15.0 --report native-check.json
+        "$app/Contents/MacOS/brutalmorrowind" --version | tee engine-version.txt
+        grep -F "${BRUTAL_EXPECTED_REVISION:0:10}" engine-version.txt
+    - uses: actions/upload-artifact@v6
+      with:
+        name: macos-native-smoke-${{ inputs.runner }}
+        path: |
+          native-check.json
+          engine-version.txt
