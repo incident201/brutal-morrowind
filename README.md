@@ -16,8 +16,8 @@ No game files are included. Brutal Morrowind uses the games you own.
 * Linux: Debian 13, Ubuntu 24.04 with updates, Fedora 45 or a newer distribution,
   x86-64 (glibc 2.38+, GCC 14-compatible C++ runtime and desktop OpenGL libraries).
 * Windows: Windows 10 or newer, 64-bit.
-* macOS (experimental): Apple Silicon (`arm64`), macOS 14.8 or newer. macOS builds are
-  experimental and do not go through the same testing cycle as the Windows and Linux builds.
+* macOS (experimental): Apple Silicon (`arm64`), macOS 15 (Sequoia) or newer.
+  Intel Macs are not supported. macOS builds do not go through the same testing cycle as the Windows and Linux builds.
 
 ## Installation
 

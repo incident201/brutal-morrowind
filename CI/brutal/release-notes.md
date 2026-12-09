@@ -22,6 +22,6 @@
 - **Dark Messiah sound language:** Added language selection in the launcher with detection of installed sound packs and English fallback for missing localized sounds (#100).
 
 ## Updating
-This is **0.5 RC1**, a prerelease for testing. Replace the Linux package, run the Windows installer, or drag the updated macOS app (experimental) to Applications.
+This is **0.5 RC1**, a prerelease for testing. Replace the Linux package, run the Windows installer, or drag the updated macOS app (experimental; Apple Silicon, macOS 15 or newer) to Applications.
 
 Updating from **0.4.5** or earlier requires **Import and play** in the launcher to rebuild Dark Messiah import recipe **50**. Saves and settings carry over.

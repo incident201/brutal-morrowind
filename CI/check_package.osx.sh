@@ -4,6 +4,7 @@
 # and that the app carries the importer with its Python runtime.
 
 set -euo pipefail
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 DMG="${1:-$(ls ./*.dmg | head -n 1)}"
 MOUNT="$(mktemp -d)"
@@ -29,4 +30,8 @@ for file in MacOS/brutalmorrowind MacOS/brutalmorrowind-launcher MacOS/brutalmor
 done
 
 codesign --verify --deep --strict "$APP"
+python3 "$HERE/brutal/check-macos-package.py" "$APP" --minimum-macos 15.0
 "$APP/Contents/MacOS/brutalmorrowind-import" --recipe
+PYTHONPATH="$APP/Contents/Resources/dm-import/third_party" \
+    "$APP/Contents/Resources/dm-import/python/bin/python3" -c \
+    'from SourceIO.library.models.mdl.structs.header import MdlHeaderV44; from SourceIO.library.models.vvd import Vvd; from SourceIO.library.utils import MemoryBuffer; import numpy; from PIL import Image; print("Bundled importer readers ready")'

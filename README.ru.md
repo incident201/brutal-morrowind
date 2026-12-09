@@ -16,8 +16,8 @@ Brutal Morrowind — это Morrowind с боевой системой из Dark
 * Linux: Debian 13, Ubuntu 24.04 с обновлениями, Fedora 45 или более новый дистрибутив,
   x86-64 (glibc 2.38+, C++-рантайм, совместимый с GCC 14, и библиотеки desktop OpenGL).
 * Windows: Windows 10 или новее, 64-bit.
-* macOS (экспериментально): Apple Silicon (`arm64`), macOS 14.8 или новее. Сборки для macOS
-  экспериментальные и не проходят такой же цикл тестирования, как сборки для Windows и Linux.
+* macOS (экспериментально): Apple Silicon (`arm64`), macOS 15 (Sequoia) или новее.
+  Mac с процессорами Intel не поддерживаются. Сборки для macOS не проходят такой же цикл тестирования, как сборки для Windows и Linux.
 
 ## Установка
 
