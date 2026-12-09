@@ -361,7 +361,7 @@ namespace MWGui
         /// Darken the screen to a specified percentage
         void setBlindness(const int percent) override;
 
-        void activateHitOverlay(float damage, bool interrupt = true) override;
+        void activateHitOverlay(float damage, bool interrupt = true, float intensityScale = 1.f) override;
         void setPlayerDeathFade(std::optional<float> fade);
         void setWerewolfOverlay(bool set) override;
 

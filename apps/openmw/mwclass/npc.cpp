@@ -914,6 +914,7 @@ namespace MWClass
         bool hasDamage = false;
         bool hasHealthDamage = false;
         float healthDamage = 0.f;
+        float fatigueDamage = 0.f;
         for (auto& [stat, damage] : damages)
         {
             if (damage < 0.001f)
@@ -937,6 +938,7 @@ namespace MWClass
                 // NPC unable to act by draining its last reserve.
                 if (weak)
                     continue;
+                fatigueDamage += damage;
                 fatigue.setCurrent(fatigue.getCurrent() - damage, true);
                 stats.setFatigue(fatigue);
             }
@@ -1012,10 +1014,17 @@ namespace MWClass
                 stats.mBrutalHitReaction.mHeavyReaction = true;
         }
 
-        if (hasHealthDamage && healthDamage > 0.0f)
+        if (ptr == MWMechanics::getPlayer())
         {
-            if (ptr == MWMechanics::getPlayer())
+            if (hasHealthDamage && healthDamage > 0.0f)
                 MWBase::Environment::get().getWindowManager()->activateHitOverlay(healthDamage);
+            else if (sourceType == MWMechanics::DamageSourceType::Melee && fatigueDamage > 0.0f)
+            {
+                // Unarmed melee blows against a standing player damage fatigue rather than health.
+                // Scale overlay intensity softly on light jabs while keeping heavy punches readable.
+                const float intensityScale = std::clamp(0.42f + 0.38f * (fatigueDamage / 20.f), 0.42f, 0.80f);
+                MWBase::Environment::get().getWindowManager()->activateHitOverlay(fatigueDamage, true, intensityScale);
+            }
         }
 
         if (!wasDead && getCreatureStats(ptr).isDead())

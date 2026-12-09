@@ -1920,11 +1920,23 @@ namespace MWMechanics
 
     float CharacterController::getAIMeleeTimeToHit() const
     {
-        if (!mAnimation || mCurrentWeapon.empty() || mWeapon.isEmpty() || mWeapon.getType() != ESM::Weapon::sRecordId)
+        if (!mAnimation || mCurrentWeapon.empty())
             return 0.f;
-        const auto& weapon = mWeapon.get<ESM::Weapon>()->mBase->mData;
-        if (getWeaponType(weapon.mType)->mWeaponClass != ESM::WeaponType::Melee)
-            return 0.f;
+        float speed = 1.f;
+        if (mWeaponType == ESM::Weapon::HandToHand)
+        {
+            if (!mPtr.getClass().isBipedal(mPtr))
+                return 0.f;
+        }
+        else
+        {
+            if (mWeapon.isEmpty() || mWeapon.getType() != ESM::Weapon::sRecordId)
+                return 0.f;
+            const auto& weapon = mWeapon.get<ESM::Weapon>()->mBase->mData;
+            if (getWeaponType(weapon.mType)->mWeaponClass != ESM::WeaponType::Melee)
+                return 0.f;
+            speed = weapon.mSpeed;
+        }
         float seconds = 0.f;
         // Use the controller's actual set, including fallback groups for daggers
         // and maces. The data-record group need not be the one being played.
@@ -1934,7 +1946,7 @@ namespace MWMechanics
             const float start = mAnimation->getTextKeyTime(prefix + " start");
             const float hit = mAnimation->getTextKeyTime(prefix + " hit");
             if (start >= 0.f && hit > start)
-                seconds = std::max(seconds, (hit - start) / std::max(.1f, weapon.mSpeed));
+                seconds = std::max(seconds, (hit - start) / std::max(.1f, speed));
         }
         return std::min(seconds, 1.f);
     }
@@ -5846,7 +5858,8 @@ namespace MWMechanics
         BrutalNpcCombat::Intent intent)
     {
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
-            || !mPtr.getClass().isNpc() || mPtr == getPlayer() || !mAnimation
+            || !mPtr.getClass().isNpc() || mPtr == getPlayer()
+            || mPtr.getClass().getNpcStats(mPtr).isWerewolf() || !mAnimation
             || mBrutalNpcAction != BrutalNpcAction::None)
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
@@ -5888,17 +5901,21 @@ namespace MWMechanics
             return false;
 
         const auto* wt = getWeaponType(mWeaponType);
-        if (wt->mWeaponClass != ESM::WeaponType::Melee || mWeapon.isEmpty())
+        const bool unarmed = mWeaponType == ESM::Weapon::HandToHand && mWeapon.isEmpty();
+        if (wt->mWeaponClass != ESM::WeaponType::Melee || (!unarmed && mWeapon.isEmpty()))
             return false;
-        const bool oneHanded = (wt->mFlags & ESM::WeaponType::TwoHanded) == 0 && mWeaponType != ESM::Weapon::HandToHand;
+        const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
         const bool needsOneHanded = !dodge && action != BrutalNpcAction::MeleeKick;
         if (needsOneHanded && !oneHanded)
             return false;
 
         const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
-        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-        if (right == inv.end() || *right != mWeapon)
-            return false;
+        if (!unarmed)
+        {
+            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (right == inv.end() || *right != mWeapon)
+                return false;
+        }
 
         ESM::RefNum shieldRef;
         const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
@@ -5968,7 +5985,7 @@ namespace MWMechanics
             stats.mBrutalAttackKind = 1; // Authored weapon specials use slash contacts.
         mBrutalNpcActionGroup = std::string(group);
         mBrutalNpcActionTarget = MWWorld::SafePtr(target);
-        mBrutalNpcActionWeapon = mWeapon.getCellRef().getRefNum();
+        mBrutalNpcActionWeapon = mWeapon.isEmpty() ? ESM::RefNum() : mWeapon.getCellRef().getRefNum();
         mBrutalNpcActionShield = shieldRef;
         mBrutalNpcActionHit1Done = false;
         mBrutalNpcActionHit2Done = false;

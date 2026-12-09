@@ -1287,7 +1287,7 @@ namespace MWMechanics
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
         const bool adaptiveNpc = blocker.getClass().isNpc() && blocker != getPlayer()
             && Settings::game().mDarkMessiahNpcCombat;
-        if (adaptiveNpc && !attacker.isEmpty() && !weapon.isEmpty())
+        if (adaptiveNpc && !attacker.isEmpty() && (!weapon.isEmpty() || attacker.getClass().isNpc()))
         {
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             if (!brutalGuardBreakingAttack(attacker, attackStrength))

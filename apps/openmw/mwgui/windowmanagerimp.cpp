@@ -2357,9 +2357,13 @@ namespace MWGui
         mDamageVignette->notifyAlphaChanged(std::min(.5f, mDamageVignetteTime));
     }
 
-    void WindowManager::activateHitOverlay(float damage, bool interrupt)
+    void WindowManager::activateHitOverlay(float damage, bool interrupt, float intensityScale)
     {
         if (mPlayerDeathFading || !damageFlashEnabled())
+            return;
+
+        const float scale = std::clamp(intensityScale, 0.f, 1.f);
+        if (scale <= 0.f)
             return;
 
         if (useDarkMessiahDamageVignette())
@@ -2368,7 +2372,7 @@ namespace MWGui
             {
                 // Dark Messiah's networked hit power decays by one per second.
                 // The render cap maintains peak opacity longer for stronger hits.
-                const float power = .3f + 1.7f * std::min(1.f, damage / 30.f);
+                const float power = (.3f + 1.7f * std::min(1.f, damage / 30.f)) * scale;
                 mDamageVignetteTime = std::max(mDamageVignetteTime, power);
                 mHitFader->clear();
             }
@@ -2378,9 +2382,10 @@ namespace MWGui
         if (!interrupt && !mHitFader->isEmpty())
             return;
 
+        const int targetAlpha = std::clamp(static_cast<int>(std::lround(100.f * scale)), 1, 100);
         mHitFader->clearQueue();
-        mHitFader->fadeTo(100, 0.0f);
-        mHitFader->fadeTo(0, 0.5f);
+        mHitFader->fadeTo(targetAlpha, 0.0f);
+        mHitFader->fadeTo(0, 0.5f * std::clamp(scale, 0.35f, 1.f));
     }
 
     void WindowManager::setPlayerDeathFade(std::optional<float> fade)
