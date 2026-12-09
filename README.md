@@ -1,3 +1,5 @@
+<p align="center"><a href="README.ru.md">RU</a></p>
+
 # Brutal Morrowind
 
 Brutal Morrowind is Morrowind with the combat of Dark Messiah of Might and Magic: kicks,
