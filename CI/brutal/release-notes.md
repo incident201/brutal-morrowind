@@ -12,7 +12,7 @@
 ## Creature Physics, Gore & Visuals
 - **Creature ragdolls:** Added geometry-driven ragdolls for creatures, including quadrupeds, flying creatures, and aquatic creatures. Collision shapes follow each model, and kicks scale with creature mass.
 - **Humanoid creature dismemberment:** Added head, torso, and limb cuts for supported fleshy humanoid creatures, including supported Tamriel Rebuilt models, with persistent blood decals and natural weapon and shield drops (#47).
-- **Corpse dismemberment:** Dead ragdoll bodies can now be cut with melee attacks. Head and limb cuts can be combined on the same body, including after saving, loading, and removing equipment (#93).
+- **Corpse dismemberment:** Dead ragdoll bodies can now be cut with melee attacks. Head and limb cuts can be combined on vanilla, Better Bodies, and Robert's Bodies models, with closed wound surfaces, including after saving, loading, and removing equipment (#93).
 - **Dismemberment chances:** Separated ordinary charged and light-attack chances, defaulting to 50% and 30%, with individual settings. These also apply to corpse cuts.
 - **Impact particles:** Fixed opaque particle rectangles in depth-based post-processing and aligned sparks with their flight direction (#104).
 

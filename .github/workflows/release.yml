@@ -1,6 +1,6 @@
 name: Release
 
-# For a version tag: builds all packages and creates a draft GitHub release
+# For a version tag: builds all packages and creates or updates a draft release
 # for review, with CI/brutal/release-notes.md as its description.
 
 on:
@@ -48,7 +48,7 @@ jobs:
         name: brutalmorrowind-macos-${{ github.sha }}
         path: dist
 
-    - name: Create the draft release
+    - name: Create or update the draft release
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -62,10 +62,20 @@ jobs:
         if [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+)\.0-rc([0-9]+)$ ]]; then
           title="Brutal Morrowind ${BASH_REMATCH[1]} RC${BASH_REMATCH[2]}"
         fi
-        gh release create "${{ github.ref_name }}" \
-          "${assets[@]}" \
-          --title "$title" \
-          --notes-file CI/brutal/release-notes.md \
-          --draft \
-          "${prerelease[@]}" \
-          --verify-tag
+        if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+          # A rebuilt candidate may update its existing draft. Published
+          # releases must never have their assets replaced by this workflow.
+          test "$draft" = true
+          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          gh release edit "$GITHUB_REF_NAME" \
+            --title "$title" --notes-file CI/brutal/release-notes.md \
+            --draft "${prerelease[@]}"
+        else
+          gh release create "$GITHUB_REF_NAME" \
+            "${assets[@]}" \
+            --title "$title" \
+            --notes-file CI/brutal/release-notes.md \
+            --draft \
+            "${prerelease[@]}" \
+            --verify-tag
+        fi

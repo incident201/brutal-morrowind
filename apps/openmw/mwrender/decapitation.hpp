@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWRENDER_DECAPITATION_H
 #define OPENMW_MWRENDER_DECAPITATION_H
 
+#include "decapitationcap.hpp"
 #include "decapitationcontour.hpp"
 #include <components/misc/strings/algorithm.hpp>
 
@@ -15,7 +16,6 @@
 #include <osg/observer_ptr>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/IntersectionVisitor>
-#include <osgUtil/Tessellator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -1116,71 +1116,33 @@ namespace MWRender
             if (loops.empty()) { failure = 4; return false; }
             osg::Vec3f u=normal^osg::Vec3f(0,0,1);if(u.length2()<.01f)u=normal^osg::Vec3f(0,1,0);u.normalize();
             osg::Vec3f v=normal^u;
-            auto xy=[&](int i){auto p=points[i]-center;return osg::Vec2f(p*u,p*v);};
-            auto contains=[&](const std::vector<int>& loop,const osg::Vec2f& p){bool inside=false;
-                for(std::size_t i=0,j=loop.size()-1;i<loop.size();j=i++) {auto a=xy(loop[i]),b=xy(loop[j]);
-                    if((a.y()>p.y())!=(b.y()>p.y())&&p.x()<(b.x()-a.x())*(p.y()-a.y())/(b.y()-a.y())+a.x())inside=!inside;}
-                return inside;};
-            std::vector<float> absAreas(loops.size(), 0.f);
-            std::vector<osg::Vec2f> centroids(loops.size());
-            for (std::size_t li = 0; li < loops.size(); ++li)
-            {
-                float aSum = 0.f;
-                osg::Vec2f cSum;
-                for (std::size_t i = 0; i < loops[li].size(); ++i)
-                {
-                    const auto a = xy(loops[li][i]), b = xy(loops[li][(i + 1) % loops[li].size()]);
-                    aSum += a.x() * b.y() - b.x() * a.y();
-                    cSum += a;
-                }
-                absAreas[li] = std::abs(aSum);
-                if (!loops[li].empty())
-                    centroids[li] = cSum / float(loops[li].size());
-            }
+            const auto caps = buildCutCapMesh(points, loops, center, normal, maxExtent);
+            if (caps.failure) { failure = caps.failure; return false; }
+            bloodExtent = caps.extent;
+            capLoops = caps.contours;
+            capFootprint = caps.triangles;
             std::vector<std::vector<osg::Vec3f>> capRingsForAudit;
-            for(std::size_t li=0;li<loops.size();++li)
+            for (const auto& triangle : caps.triangles)
+                capRingsForAudit.emplace_back(triangle.begin(), triangle.end());
+            for (int side = 0; side < 2; ++side)
             {
-                // Nested armor/skin contours share one outer blood surface, avoiding coincident cap layers.
-                bool nested=false;
-                for(std::size_t j=0;j<loops.size();++j)
-                    if(j!=li && (absAreas[li] < absAreas[j] || (absAreas[li] == absAreas[j] && li > j))
-                        && (contains(loops[j],xy(loops[li][0])) || contains(loops[j], centroids[li])))
-                        nested=true;
-                if(nested)continue;
-                auto loop=loops[li];float area=0,extent=0;
-                for(std::size_t i=0;i<loop.size();++i){auto a=xy(loop[i]),b=xy(loop[(i+1)%loop.size()]);area+=a.x()*b.y()-b.x()*a.y();extent=std::max(extent,a.length());}
-                if(std::abs(area)<.01f||extent>maxExtent){failure=8;return false;}
-                if(area<0)std::reverse(loop.begin(),loop.end());
-                std::vector<osg::Vec3f> ring3d;
-                ring3d.reserve(loop.size());
-                for (int i : loop) ring3d.push_back(points[i]);
-                capRingsForAudit.push_back(std::move(ring3d));
-                osg::ref_ptr<osg::Geometry> polygon=new osg::Geometry;
-                osg::ref_ptr<osg::Vec3Array> vertices=new osg::Vec3Array;
-                for(int i:loop)vertices->push_back(points[i]);
-                polygon->setVertexArray(vertices);polygon->addPrimitiveSet(new osg::DrawArrays(GL_POLYGON,0,vertices->size()));
-                osgUtil::Tessellator tess;tess.setTessellationType(osgUtil::Tessellator::TESS_TYPE_GEOMETRY);tess.setTessellationNormal(normal);tess.retessellatePolygons(*polygon);
-                osg::TriangleIndexFunctor<TriangleList> triangles;polygon->accept(triangles);
-                if(triangles.triangles.empty()){failure=9;return false;}
-                bloodExtent=std::max(bloodExtent,extent);
-                const auto* footprintCoordinates=static_cast<osg::Vec3Array*>(polygon->getVertexArray());
-                for(const auto& tri:triangles.triangles)
+                std::vector<Vertex> cap;
+                for (auto triangle : caps.triangles)
                 {
-                    std::array<osg::Vec3f,3> footprint{(*footprintCoordinates)[tri[0]],(*footprintCoordinates)[tri[1]],(*footprintCoordinates)[tri[2]]};
-                    if(((footprint[1]-footprint[0])^(footprint[2]-footprint[0]))*normal<0.f)
-                        std::swap(footprint[1],footprint[2]);
-                    capFootprint.push_back(footprint);
+                    if (side) std::swap(triangle[1], triangle[2]);
+                    for (const auto& point : triangle)
+                    {
+                        const auto delta = point - center;
+                        cap.push_back({ point, side ? -normal : normal,
+                            osg::Vec2f(.5f + delta * u / (bloodExtent * 2), .5f + delta * v / (bloodExtent * 2)),
+                            osg::Vec4f(1, 1, 1, 1) });
+                    }
                 }
-                for(int side=0;side<2;++side)
-                {
-                    std::vector<Vertex> cap;const auto* coords=static_cast<osg::Vec3Array*>(polygon->getVertexArray());
-                    for(auto tri:triangles.triangles){if(side)std::swap(tri[1],tri[2]);for(unsigned i:tri){auto p=(*coords)[i];auto d=p-center;
-                        cap.push_back({p,side?-normal:normal,osg::Vec2f(.5f+d*u/(extent*2),.5f+d*v/(extent*2)),osg::Vec4f(1,1,1,1)});}}
-                    (side?upper:lower)->addChild(makeGeometry(cap,side&&headCapState?headCapState:capState,side?headInv:neckInv));capTriangles+=cap.size()/3;
-                }
-                ++capLoops;
+                (side ? upper : lower)->addChild(makeGeometry(cap,
+                    side && headCapState ? headCapState : capState, side ? headInv : neckInv));
+                capTriangles += cap.size() / 3;
             }
-            openCutEdges = countUncoveredCutSegments(allOpaqueCutSegments, capRingsForAudit, center, u, v, 0.75f * safeScale);
+            openCutEdges = countUncoveredCutSegments(allOpaqueCutSegments, capRingsForAudit, center, u, v, .75f * safeScale);
             if ((!allowGapClosing || requireZeroTears)
                 && (openCutEdges > 0 || seamTearEdges > 0 || uncappedOpaqueMeshes > 0))
             {
