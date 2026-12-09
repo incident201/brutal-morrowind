@@ -1,0 +1,134 @@
+name: macOS ARM64 (Intel builder)
+
+# Capacity fallback: the product still targets Apple Silicon/macOS 15.
+# Universal Qt tools run on the Intel host; all product binaries target arm64.
+on:
+  workflow_dispatch:
+    inputs:
+      source-ref:
+        description: Source tag or commit to package
+        type: string
+        required: true
+        default: v0.5.0-rc1
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  Package:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      BRUTAL_PYTHON_RUNTIME: ${{ github.workspace }}/python-runtime
+      BRUTAL_QT_ROOT: ${{ github.workspace }}/Qt/6.8.3/macos
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESSLEVEL: 6
+      JOBS: '3'
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.source-ref }}
+    - name: Record source revision
+      id: source
+      run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+    - name: Install build tools and arm64 dependencies
+      run: |
+        set -euo pipefail
+        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
+        brew install p7zip ccache ninja
+        source CI/macos/deps_versions.sh
+        curl --fail --retry 3 -L "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/vcpkg-arm64-osx-dynamic-${VCPKG_TAG}-manifest.txt" -o manifest.txt
+        { read -r URL && read -r HASH FILE; } < manifest.txt
+        curl --fail --retry 3 -L "$URL" -o "$FILE"
+        echo "$HASH  $FILE" | shasum -a 512 -c
+        7z x -y -o/tmp/openmw-deps-pre "$FILE"
+        mv /tmp/openmw-deps-pre/*/ /tmp/openmw-deps/
+        rm -f "$FILE" manifest.txt
+    - uses: actions/cache@v5
+      id: qt
+      with:
+        path: ${{ github.workspace }}/Qt
+        key: qt-6.8.3-macos-universal-minimal
+    - name: Install universal Qt
+      if: steps.qt.outputs.cache-hit != 'true'
+      run: |
+        python -m pip install aqtinstall==3.3.0
+        python -m aqt install-qt mac desktop 6.8.3 clang_64 --archives qtbase qtsvg qttools qttranslations --outputdir "$PWD/Qt"
+    - name: Reuse the validated arm64 Python runtime from PR 77
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        # Refuse reuse if any runtime input differs from that exact build.
+        for file in python.json requirements.txt package_python.py; do
+          curl --fail -L "https://raw.githubusercontent.com/incident201/brutal-morrowind/102337473f6f08c1eb632e0d7128606cb61548ce/tools/dm-import/$file" -o "reference-$file"
+          cmp "tools/dm-import/$file" "reference-$file"
+        done
+        gh api repos/incident201/brutal-morrowind/actions/artifacts/16004520004/zip > reference.zip
+        echo '29f0c9a97809c03c3f8b45fd547f9382b92fba53d486e163c0a8ee48a94d592a  reference.zip' | shasum -a 256 -c
+        unzip -q reference.zip -d reference
+        mount="$(mktemp -d)"
+        hdiutil attach reference/*.dmg -mountpoint "$mount" -readonly -nobrowse > /dev/null
+        trap 'hdiutil detach "$mount" > /dev/null || true' EXIT
+        ditto "$mount/BrutalMorrowind.app/Contents/Resources/dm-import/python" "$BRUTAL_PYTHON_RUNTIME"
+        test -f "$BRUTAL_PYTHON_RUNTIME/bin/python3"
+    - uses: actions/cache@v5
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-macos-cross-arm64-${{ steps.source.outputs.revision }}
+        restore-keys: ccache-macos-cross-arm64-
+    - name: Configure cross host and build arm64 package
+      run: |
+        set -euo pipefail
+        export PATH="$BRUTAL_QT_ROOT/bin:$PATH"
+        export BRUTAL_HOST_PYTHON="$(command -v python)"
+        python - <<'PY'
+        from pathlib import Path
+        path = Path('CI/brutal/build-macos.sh')
+        source = path.read_text()
+        # The supplied interpreter is arm64; its inputs were verified above.
+        old = 'if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" ]] || ! "$PYTHON_RUNTIME/bin/python3" -c \'import numpy, PIL\' >/dev/null 2>&1; then'
+        assert old in source
+        source = source.replace(old, 'if [[ -z "${BRUTAL_PYTHON_RUNTIME:-}" ]]; then')
+        source = '\n'.join('QT_PREFIX_PATH="$BRUTAL_QT_ROOT"' if line.startswith('QT_PREFIX_PATH=') else line for line in source.splitlines()) + '\n'
+        source = source.replace('-DVCPKG_HOST_TRIPLET="$TRIPLET"', '-DVCPKG_HOST_TRIPLET=x64-osx-dynamic')
+        # The only try_run prints a Lua diagnostic; it sets no feature flags.
+        # Conservatively mark the unavailable target runtime probe unsupported.
+        source = source.replace('-DCMAKE_C_COMPILER=clang', '-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DQT_HOST_PATH="$BRUTAL_QT_ROOT" -DPython3_EXECUTABLE="$BRUTAL_HOST_PYTHON" -DRUN_RESULT_VAR=1 -DRUN_RESULT_VAR__TRYRUN_OUTPUT:STRING= -DCMAKE_C_COMPILER=clang')
+        path.write_text(source)
+        PY
+        bash CI/brutal/build-macos.sh "$PWD/build-macos" "$PWD/dist"
+    - name: Check signed arm64 bundle and provenance
+      env:
+        BRUTAL_EXPECTED_REVISION: ${{ steps.source.outputs.revision }}
+      run: |
+        set -euo pipefail
+        mount="$(mktemp -d)"
+        hdiutil attach dist/*.dmg -mountpoint "$mount" -readonly -nobrowse > /dev/null
+        trap 'hdiutil detach "$mount" > /dev/null || true' EXIT
+        app="$mount/BrutalMorrowind.app"
+        codesign --verify --deep --strict "$app"
+        python CI/brutal/check-macos-package.py "$app" --minimum-macos 15.0 --report package-check.json
+        python - "$app" <<'PY'
+        import os, sys
+        from pathlib import Path
+        app = Path(sys.argv[1])
+        revision = os.environ['BRUTAL_EXPECTED_REVISION'].encode()
+        binary = (app / 'Contents/MacOS/brutalmorrowind').read_bytes()
+        assert revision in binary or revision[:10] in binary
+        print('arm64 executable contains the expected source revision')
+        PY
+        echo 'Cross build: ARM binaries were inspected, not executed on this Intel host.'
+    - uses: actions/upload-artifact@v6
+      with:
+        name: brutalmorrowind-macos-${{ steps.source.outputs.revision }}
+        path: dist/*.dmg
+    - uses: actions/upload-artifact@v6
+      with:
+        name: macos-cross-check-${{ steps.source.outputs.revision }}
+        path: package-check.json
