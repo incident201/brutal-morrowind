@@ -1,6 +1,7 @@
 #include "object.hpp"
 #include "objectkick.hpp"
 #include "mtphysics.hpp"
+#include "../mwmechanics/combat.hpp"
 
 #include <components/bullethelpers/collisionobject.hpp>
 #include <components/debug/debuglog.hpp>
@@ -14,7 +15,6 @@
 #include <BulletCollision/CollisionShapes/btConvexHullShape.h>
 #include <BulletDynamics/Dynamics/btRigidBody.h>
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -73,11 +73,13 @@ namespace MWPhysics
         // in Bullet, which amplifies oblique contact impulses into perpetual end-over-end
         // cartwheeling ("walking" across stone). Bound the minimum principal inertia to 12%
         // of the maximum so slender items tumble and settle naturally.
-        void stabilizeInertia(btVector3& inertia, float mass)
+        void stabilizeInertia(btVector3& inertia, float mass, bool missile = false)
         {
             for (int axis = 0; axis < 3; ++axis)
                 if (!std::isfinite(inertia[axis]) || inertia[axis] <= btScalar(0))
                     inertia[axis] = mass;
+            if (!missile)
+                return;
             const btScalar maxI = std::max({ inertia[0], inertia[1], inertia[2] });
             const btScalar floorI = maxI * btScalar(0.12);
             for (int axis = 0; axis < 3; ++axis)
@@ -87,25 +89,22 @@ namespace MWPhysics
 
         // Bullet's rolling/spinning friction limits carry length units (torque = mu * normalImpulse),
         // and OpenMW runs at ~70 units/m with gravity = -627.2 u/s^2. Scale rolling/spinning
-        // resistance to the prop's half-extents and use unit-scale sleeping thresholds so curved
-        // bows, thin blades, bottles and books settle cleanly instead of rocking indefinitely.
-        void configureDynamicBody(btRigidBody& body, const btVector3& halfExtent, btScalar restitution)
+        // resistance to the contact radius. Ordinary props retain their geometric inertia
+        // and can roll on their convex hull; projectile stabilization is kept separate.
+        void configureDynamicBody(btRigidBody& body, const btVector3& halfExtent, btScalar restitution,
+            bool missile = false)
         {
-            std::array<btScalar, 3> sorted{ halfExtent.x(), halfExtent.y(), halfExtent.z() };
-            std::sort(sorted.begin(), sorted.end());
-            const bool slenderRod = sorted[2] > btScalar(6.0)
-                && sorted[2] > std::max(sorted[1], btScalar(0.5)) * btScalar(3.5);
-            const btScalar radius = std::clamp<btScalar>(halfExtent.length() * btScalar(0.5), btScalar(1.5), btScalar(12));
-            body.setFriction(slenderRod ? btScalar(0.85) : btScalar(0.75));
-            body.setRollingFriction(std::clamp<btScalar>(radius * (slenderRod ? btScalar(0.45) : btScalar(0.30)),
-                slenderRod ? btScalar(1.4) : btScalar(0.8), btScalar(4.0)));
-            body.setSpinningFriction(std::clamp<btScalar>(radius * (slenderRod ? btScalar(0.65) : btScalar(0.45)),
-                slenderRod ? btScalar(1.8) : btScalar(1.0), btScalar(5.5)));
-            body.setRestitution(slenderRod ? btScalar(0) : restitution);
-            body.setDamping(slenderRod ? btScalar(0.14) : btScalar(0.08),
-                slenderRod ? btScalar(0.72) : btScalar(0.45));
-            body.setSleepingThresholds(slenderRod ? btScalar(8.0) : btScalar(6.0),
-                slenderRod ? btScalar(0.65) : btScalar(0.35));
+            const btScalar radius = std::clamp<btScalar>(halfExtent[halfExtent.minAxis()], btScalar(.5), btScalar(12));
+            body.setFriction(missile ? btScalar(.85) : btScalar(.75));
+            body.setRollingFriction(missile
+                ? std::clamp<btScalar>(radius * btScalar(.45), btScalar(1.4), btScalar(4))
+                : std::clamp<btScalar>(radius * btScalar(.03), btScalar(.015), btScalar(.24)));
+            body.setSpinningFriction(missile
+                ? std::clamp<btScalar>(radius * btScalar(.65), btScalar(1.8), btScalar(5.5))
+                : std::clamp<btScalar>(radius * btScalar(.015), btScalar(.01), btScalar(.12)));
+            body.setRestitution(missile ? btScalar(0) : restitution);
+            body.setDamping(missile ? btScalar(.14) : btScalar(.08), missile ? btScalar(.72) : btScalar(.08));
+            body.setSleepingThresholds(missile ? btScalar(8) : btScalar(6), missile ? btScalar(.65) : btScalar(.35));
         }
     }
 
@@ -125,14 +124,14 @@ namespace MWPhysics
         mDynamicShape->setMargin(0.05f);
         btVector3 inertia;
         mDynamicShape->calculateLocalInertia(mass, inertia);
-        stabilizeInertia(inertia, mass);
+        stabilizeInertia(inertia, mass, MWMechanics::isMissileItem(getPtr()));
         auto body = std::make_unique<btRigidBody>(mass, nullptr, mDynamicShape.get(), inertia);
         btTransform transform = mCollisionObject->getWorldTransform();
         transform.setOrigin(transform * mDynamicCenter);
         body->setWorldTransform(transform);
         body->setInterpolationWorldTransform(transform);
         body->setUserPointer(this);
-        configureDynamicBody(*body, extent, btScalar(0.08));
+        configureDynamicBody(*body, extent, btScalar(0.08), MWMechanics::isMissileItem(getPtr()));
         body->setCcdMotionThreshold(std::max(btScalar(0.5), extent[extent.minAxis()]));
         body->setCcdSweptSphereRadius(std::max(btScalar(0.25), std::min(btScalar(1.5), extent[extent.minAxis()] * btScalar(0.5))));
         mCollisionObject = std::move(body);
@@ -171,7 +170,7 @@ namespace MWPhysics
         if (!std::isfinite(inertia[0]) || !std::isfinite(inertia[1]) || !std::isfinite(inertia[2])
             || inertia[0] <= 0.f || inertia[1] <= 0.f || inertia[2] <= 0.f)
             throw std::runtime_error("Invalid released equipment motion or inertia");
-        stabilizeInertia(inertia, mass);
+        stabilizeInertia(inertia, mass, MWMechanics::isMissileItem(getPtr()));
         btTransform transform = mCollisionObject->getWorldTransform();
         const auto offset = transform.getBasis() * center;
         const auto angular = Misc::Convert::toBullet(angularVelocity);
@@ -191,7 +190,7 @@ namespace MWPhysics
         body->setInterpolationAngularVelocity(angular);
         body->setUserPointer(this);
         const auto halfExtent = (maximum - minimum) * .5f;
-        configureDynamicBody(*body, halfExtent, btScalar(0));
+        configureDynamicBody(*body, halfExtent, btScalar(0), MWMechanics::isMissileItem(getPtr()));
         const float inscribedRadius = std::max(.01f, float(halfExtent[halfExtent.minAxis()]));
         body->setCcdMotionThreshold(std::max(.05f, inscribedRadius));
         body->setCcdSweptSphereRadius(std::min(.5f, inscribedRadius * .5f));
@@ -213,7 +212,7 @@ namespace MWPhysics
             {
                 btVector3 inertia;
                 mDynamicShape->calculateLocalInertia(mass, inertia);
-                stabilizeInertia(inertia, mass);
+                stabilizeInertia(inertia, mass, MWMechanics::isMissileItem(getPtr()));
                 existing->setMassProps(mass, inertia);
                 existing->updateInertiaTensor();
                 mDynamicMass = mass;
@@ -279,14 +278,14 @@ namespace MWPhysics
         }
         btVector3 inertia(0, 0, 0);
         shape->calculateLocalInertia(mass, inertia);
-        stabilizeInertia(inertia, mass);
+        stabilizeInertia(inertia, mass, MWMechanics::isMissileItem(getPtr()));
         btTransform transform = mCollisionObject->getWorldTransform();
         transform.setOrigin(transform.getOrigin() + transform.getBasis() * center);
         auto body = std::make_unique<btRigidBody>(mass, nullptr, shape.get(), inertia);
         body->setWorldTransform(transform);
         body->setInterpolationWorldTransform(transform);
         body->setUserPointer(this);
-        configureDynamicBody(*body, halfExtent, btScalar(0.08));
+        configureDynamicBody(*body, halfExtent, btScalar(0.08), MWMechanics::isMissileItem(getPtr()));
         const float inscribedRadius = std::max(.5f, float(halfExtent[halfExtent.minAxis()]));
         body->setCcdMotionThreshold(std::max(.5f, inscribedRadius));
         body->setCcdSweptSphereRadius(std::min(2.f, inscribedRadius * .5f));
@@ -332,7 +331,7 @@ namespace MWPhysics
         {
             btVector3 inertia;
             mDynamicShape->calculateLocalInertia(mass, inertia);
-            stabilizeInertia(inertia, mass);
+            stabilizeInertia(inertia, mass, MWMechanics::isMissileItem(getPtr()));
             body->setMassProps(mass, inertia);
             body->updateInertiaTensor();
             mDynamicMass = mass;

@@ -530,6 +530,7 @@ namespace MWPhysics
             std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>> motion;
             osg::Vec3f renderedRootPosition;
             float deadAge = 0.f;
+            float elapsed = 0.f;
         };
         std::unordered_map<const MWWorld::LiveCellRefBase*, RagdollAnimationSample> mRagdollAnimation;
 

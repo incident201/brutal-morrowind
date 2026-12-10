@@ -187,7 +187,7 @@ return {eventHandlers = {
             -- Merge the saved pose with cut restores before their first native action,
             -- including when only a detached part is near the player.
             core.sendGlobalEvent('BrutalRagdollDeath', { actor = self, velocity = util.vector3(0, 0, 0),
-                savedPose = ragdollPose, fromSave = true })
+                savedPose = ragdollPose, fromSave = true, poseOnly = true })
         end
         hitAge = hitAge + dt
         local alive = not types.Actor.isDead(self)

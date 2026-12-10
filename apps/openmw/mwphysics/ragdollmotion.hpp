@@ -19,7 +19,9 @@ namespace MWPhysics::RagdollEnhancement
     {
         if (!finite(previousCenter) || !finite(center) || !finite(actorTranslation)
             || !validRotation(previousRotation) || !validRotation(rotation)
-            || !std::isfinite(dt) || dt < btScalar(1e-4) || dt > btScalar(.1)
+            // Passive actors sample at 10 Hz, including a render frame's overshoot.
+            // Keep the stale-history guard above that cadence, not on its boundary.
+            || !std::isfinite(dt) || dt < btScalar(1e-4) || dt > btScalar(.25)
             || actorTranslation.length2() > btScalar(128 * 128))
             return {};
         const btVector3 displacement = center - previousCenter - actorTranslation;

@@ -2120,22 +2120,26 @@ namespace MWPhysics
                 }
                 continue;
             }
-            // Distant peaceful NPCs/creatures in overland towns do not need per-frame
-            // 11..18-bone OSG world-path queries or eager CreatureRig construction.
+            auto& sample = mRagdollAnimation[ref];
+            if (sample.deadAge > 0.f)
+            {
+                sample.bones.clear(); // resurrection starts a fresh sample pair
+                sample.elapsed = 0.f;
+                sample.deadAge = 0.f;
+            }
+            sample.elapsed += duration;
+            // Distant peaceful actors still need limb momentum if killed from range.
+            // Sample them at 10 Hz instead of discarding their history entirely.
             if (hasPlayer && !stats.getAiSequence().isInCombat())
             {
                 const osg::Vec3f delta = actor->getPosition() - playerPos;
-                if (delta.length2() > maxPassiveSampleDistSq)
-                {
-                    mRagdollAnimation.erase(ref);
+                if (delta.length2() > maxPassiveSampleDistSq && !sample.bones.empty() && sample.elapsed < .1f)
                     continue;
-                }
             }
             auto* animation = world->getAnimation(ptr);
             if (!animation) { mRagdollAnimation.erase(ref); continue; }
             const CreatureRig* rig = isCreature ? findCreatureRig(ptr, &rigBuildBudget) : nullptr;
             if (isCreature && !rig) { mRagdollAnimation.erase(ref); continue; }
-            auto& sample = mRagdollAnimation[ref];
             auto& bones = sample.scratchBones;
             bones.clear();
             bool missingBone = false;
@@ -2171,16 +2175,15 @@ namespace MWPhysics
                 finiteRoot = finiteRoot && std::isfinite(rootWorld.ptr()[i]);
             if (!finiteRoot) { mRagdollAnimation.erase(ref); continue; }
             const auto renderedRootPosition = rootWorld.getTrans();
-            if (sample.deadAge > 0.f) sample.bones.clear(); // resurrection starts a fresh sample pair
-            sample.deadAge = 0.f;
             sample.motion = sample.bones.empty() ? Ragdoll::BoneMotion{}
                 : (rig
                     ? Ragdoll::sampleCreatureAnimationMotion(*rig, sample.bones, bones,
-                        renderedRootPosition - sample.renderedRootPosition, duration, std::move(sample.motion))
+                        renderedRootPosition - sample.renderedRootPosition, sample.elapsed, std::move(sample.motion))
                     : Ragdoll::sampleAnimationMotion(sample.bones, bones,
-                        renderedRootPosition - sample.renderedRootPosition, duration, std::move(sample.motion)));
+                        renderedRootPosition - sample.renderedRootPosition, sample.elapsed, std::move(sample.motion)));
             sample.bones.swap(bones);
             sample.renderedRootPosition = renderedRootPosition;
+            sample.elapsed = 0.f;
         }
     }
 

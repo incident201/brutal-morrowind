@@ -1416,6 +1416,7 @@ namespace MWPhysics
             heldBody = mHeldState.body;
         }
         std::unordered_set<const btRigidBody*> supported;
+        std::unordered_set<const btRigidBody*> levelSupport;
         const int numManifolds = dispatcher->getNumManifolds();
         for (int i = 0; i < numManifolds; ++i)
         {
@@ -1441,12 +1442,16 @@ namespace MWPhysics
                     // m_normalWorldOnB points from B toward A (the direction supporting A).
                     if (pt.m_normalWorldOnB.z() > btScalar(0.45))
                         supported.insert(r0);
+                    if (pt.m_normalWorldOnB.z() > btScalar(.999))
+                        levelSupport.insert(r0);
                 }
                 if (dyn1 && b0 && b0->getBroadphaseHandle()
                     && (b0->getBroadphaseHandle()->m_collisionFilterGroup & CollisionType_Actor) == 0)
                 {
                     if (-pt.m_normalWorldOnB.z() > btScalar(0.45))
                         supported.insert(r1);
+                    if (-pt.m_normalWorldOnB.z() > btScalar(.999))
+                        levelSupport.insert(r1);
                 }
             }
         }
@@ -1473,12 +1478,17 @@ namespace MWPhysics
                 }
                 continue;
             }
+            // A slope can sustain rolling/sliding indefinitely. Let the actual
+            // hull and contact friction decide that motion, without a rest timer.
+            if (!levelSupport.contains(body))
+            {
+                mPropSettle.erase(body);
+                continue;
+            }
             btVector3 linVel = body->getLinearVelocity();
             btVector3 angVel = body->getAngularVelocity();
             const bool isMissile = mSettlingMissiles.contains(body);
-            // Any prop scraping along a floor with fast spin (e.g. a ricocheted arrow
-            // cartwheeling or rolling on stone) loses spin and sliding velocity on contact
-            // instead of "walking" or rolling endlessly across the floor.
+            // Projectile anti-cartwheel damping is not applied to ordinary props.
             if (isMissile && std::abs(linVel.z()) < btScalar(55))
             {
                 const btScalar spinRate = angVel.length2() > btScalar(2.5 * 2.5) ? btScalar(8.5) : btScalar(4.0);
@@ -1487,12 +1497,6 @@ namespace MWPhysics
                 linVel.setY(linVel.y() * btExp(btScalar(-3.5) * dt));
                 body->setLinearVelocity(linVel);
                 body->setInterpolationLinearVelocity(linVel);
-                body->setAngularVelocity(angVel);
-                body->setInterpolationAngularVelocity(angVel);
-            }
-            else if (std::abs(linVel.z()) < btScalar(50) && angVel.length2() > btScalar(2.5 * 2.5))
-            {
-                angVel *= btExp(btScalar(-5.0) * dt);
                 body->setAngularVelocity(angVel);
                 body->setInterpolationAngularVelocity(angVel);
             }
@@ -1510,9 +1514,15 @@ namespace MWPhysics
             if (linSpeed < maxLinGate && angSpeed < maxAngGate && std::abs(linVel.z()) < btScalar(35))
             {
                 const btScalar posErr = (pose.getOrigin() - st.anchorPose.getOrigin()).length();
-                if (posErr < maxPosErr)
+                const bool boundedRotation = isMissile
+                    || std::abs(pose.getRotation().dot(st.anchorPose.getRotation())) > btScalar(.9992);
+                if (posErr < maxPosErr && boundedRotation)
                 {
                     st.rockTime += float(dt);
+                    // Observe a bounded pose before damping: smooth rolling must
+                    // not be mistaken for rocking just because its speed is low.
+                    if (!isMissile && st.rockTime < .35f)
+                        continue;
                     // Progressive contact-gated damping stops curved bows, books, thin blades,
                     // and ricocheted arrows from rocking or spinning endlessly on stone floors.
                     const float ramp = std::clamp(st.rockTime / (isMissile ? 0.5f : 0.8f), 0.f, 1.f);
@@ -1556,9 +1566,9 @@ namespace MWPhysics
                         st.rockTime = 0.f;
                     else
                         st.rockTime = std::max(0.f, st.rockTime - float(dt) * 0.5f);
-                    if (linSpeed < btScalar(35) && angSpeed < (isMissile ? btScalar(8.0) : btScalar(2.2)))
+                    if (isMissile && linSpeed < btScalar(35) && angSpeed < btScalar(8.0))
                     {
-                        angVel *= btExp(btScalar(isMissile ? -4.5 : -2.0) * dt);
+                        angVel *= btExp(btScalar(-4.5) * dt);
                         body->setAngularVelocity(angVel);
                         body->setInterpolationAngularVelocity(angVel);
                     }
@@ -4377,14 +4387,12 @@ namespace MWPhysics
                     }
                 // Retain nodes across substeps/frames; registration owns their lifetime.
                 // Remember sleeping parts too: a contact can wake one during this step.
-                if (activeRagdoll)
-                    for (auto& [body, pose] : mRagdollStepTransforms)
-                        pose = body->getWorldTransform();
+                for (auto& [body, pose] : mRagdollStepTransforms)
+                    pose = body->getWorldTransform();
                 static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->stepSimulation(subDt, 0);
                 keepDynamicObjectsAboveFloorUnsafe(floorGuard);
                 wakeSleepingPropsAboveUnsafe(floorGuard);
-                if (activeRagdoll)
-                    keepRagdollsOutOfStaticWorldUnsafe(mRagdollStepTransforms);
+                keepRagdollsOutOfStaticWorldUnsafe(mRagdollStepTransforms);
                 afterSuperKickStep(subDt);
                 updateFlyingObjectsUnsafe(subDt);
                 collectDynamicImpactsUnsafe(subDt);

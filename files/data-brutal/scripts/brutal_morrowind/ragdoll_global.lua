@@ -30,6 +30,7 @@ local function equipmentKey(actor)
 end
 local function newEntry(actor,data)
     return {actor=actor,velocity=data.velocity,age=0,retry=0,equipment=equipmentKey(actor),fromSave=data.fromSave==true,
+        poseOnly=data.poseOnly==true,
         savedPose=type(data.savedPose)=='string' and #data.savedPose>0 and data.savedPose or nil,
         ragdollPose=type(data.savedPose)=='string' and data.savedPose:sub(1,4)=='RGB1' and data.savedPose or nil}
 end
@@ -47,6 +48,7 @@ return {
                 and data.savedPose:sub(1,4)=='RGB1' then
                 pending[data.actor.id].ragdollPose = data.savedPose
             end
+            if data.poseOnly ~= true then pending[data.actor.id].poseOnly = false end
         end
     end,
     BrutalDecapitationDeath = function(data)
@@ -118,7 +120,9 @@ return {
                     entry.decapitate,entry.bisect,entry.limbs=nil,nil,nil
                     entry.velocity=util.vector3(0,0,0)
                 end
-                if entry.retry<=0 then
+                -- Early pose announcements only supply anatomy to simultaneous cut
+                -- restores. Whole corpses wait for their local processing-range gate.
+                if entry.retry<=0 and (not entry.poseOnly or entry.decapitate or entry.bisect or entry.limbs) then
                     -- A moving lethal pose can briefly fail anatomical cut
                     -- clearance. Recheck early without changing any geometry guard.
                     entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2

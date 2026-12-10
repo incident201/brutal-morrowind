@@ -1585,24 +1585,19 @@ namespace MWPhysics
                     mFootWakeTime[frag] += dt;
 
                 // Progressive settling for BOTH initial death falls and later passive wakeups:
-                // once a corpse's COM has stopped translating on the floor (or after a bounded
-                // floor-roll duration for round floating creatures like netches), cut joint springs
+                // once a corpse's COM has stopped translating on the floor, cut joint springs
                 // and smoothly damp micro-jitter so multi-hull creature corpses never tremble
                 // forever or lock the solver in 240 Hz.
-                const bool groundedLongRoll = mCreature && std::abs(comVel.z()) < btScalar(18)
-                    && mFragActiveAge[frag] >= btScalar(4.0);
                 const bool footSettle = mFootWakeTime[frag] > btScalar(0.5) && allSlow;
-                const bool inPlaceSettle = groundedLongRoll || (!fallingOrFlying
+                const bool inPlaceSettle = !fallingOrFlying
                     && ((allSlow && mFragInPlaceTime[frag] >= btScalar(0.45))
                         || (mCreature && mFragInPlaceTime[frag] >= btScalar(0.95))
-                        || (!mCreature && mFragInPlaceTime[frag] >= btScalar(1.6))));
+                        || (!mCreature && mFragInPlaceTime[frag] >= btScalar(1.6)));
 
                 if (footSettle || inPlaceSettle)
                 {
                     mFragResting[frag] = true;
-                    const btScalar settleAge = groundedLongRoll
-                        ? (mFragActiveAge[frag] - btScalar(3.4))
-                        : btMax(mFragInPlaceTime[frag], mFootWakeTime[frag]);
+                    const btScalar settleAge = btMax(mFragInPlaceTime[frag], mFootWakeTime[frag]);
                     const btScalar ramp = btClamped((settleAge - btScalar(0.45)) / btScalar(0.9), btScalar(0), btScalar(1));
                     const btScalar rate = btScalar(4.0) + btScalar(11.0) * ramp;
                     const btScalar damp = btExp(-rate * dt);
@@ -1627,8 +1622,7 @@ namespace MWPhysics
                     ? btScalar(0.45) : btScalar(0.8);
                 const btScalar forceThreshold = mCreature ? btScalar(1.85) : btScalar(3.0);
                 const bool forceSleepInPlace = (!fallingOrFlying
-                    && mFragInPlaceTime[frag] >= forceThreshold)
-                    || (groundedLongRoll && mFragActiveAge[frag] >= btScalar(5.5));
+                    && mFragInPlaceTime[frag] >= forceThreshold);
                 if (mFootQuietTime[frag] >= quietThreshold || forceSleepInPlace)
                 {
                     for (std::size_t i = 0; i < mBodies.size(); ++i)
