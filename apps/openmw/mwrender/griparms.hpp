@@ -80,13 +80,17 @@ namespace MWRender
     inline bool solveGripArms(const Animation::NodeMap& nodes, const osg::Matrixf& total,
         const std::function<osg::Matrixf(osg::MatrixTransform*)>& sourceLocal, std::array<GripArm, 2>& arms,
         float& maxClamp, const GripArmLimits& limits = {},
-        const std::array<osg::Matrixf, 2>* separate = nullptr, unsigned count = 2, bool* degenerateGoal = nullptr)
+        const std::array<osg::Matrixf, 2>* separate = nullptr, unsigned count = 2, bool* degenerateGoal = nullptr,
+        bool leftOnly = false)
     {
         if (degenerateGoal)
             *degenerateGoal = false;
         unsigned side = 0;
         // The shaft follows the right hand; any safety clamp moves both goals.
-        for (const char* prefix : { "Bip01 R ", "Bip01 L " })
+        const std::array<const char*, 2> prefixes = leftOnly
+            ? std::array<const char*, 2>{ "Bip01 L ", "Bip01 R " }
+            : std::array<const char*, 2>{ "Bip01 R ", "Bip01 L " };
+        for (const char* prefix : prefixes)
         {
             if (side == count)
                 break;
@@ -212,12 +216,13 @@ namespace MWRender
     // hands do not receive different reach clamps at the end of their chains.
     inline bool solveSharedGripArms(const Animation::NodeMap& nodes, const osg::Matrixf& correction,
         const osg::Vec3f& pivot, const std::function<osg::Matrixf(osg::MatrixTransform*)>& sourceLocal,
-        std::array<GripArm, 2>& arms, osg::Matrixf& applied, const GripArmLimits& limits = {})
+        std::array<GripArm, 2>& arms, osg::Matrixf& applied, const GripArmLimits& limits = {},
+        unsigned count = 2, bool leftOnly = false)
     {
         constexpr float tolerance = .005f;
         float clamp = 0.f;
         applied = correction;
-        if (!solveGripArms(nodes, correction, sourceLocal, arms, clamp, limits))
+        if (!solveGripArms(nodes, correction, sourceLocal, arms, clamp, limits, nullptr, count, nullptr, leftOnly))
             return false;
         if (clamp <= tolerance)
             return true;
@@ -233,13 +238,16 @@ namespace MWRender
         for (int i = 0; i < 8; ++i)
         {
             const float weight = (lower + upper) * .5f;
-            if (solveGripArms(nodes, scaled(weight), sourceLocal, trial, clamp, limits) && clamp <= tolerance)
+            if (solveGripArms(
+                    nodes, scaled(weight), sourceLocal, trial, clamp, limits, nullptr, count, nullptr, leftOnly)
+                && clamp <= tolerance)
                 lower = weight;
             else
                 upper = weight;
         }
         applied = scaled(lower);
-        return solveGripArms(nodes, applied, sourceLocal, arms, clamp, limits) && clamp <= tolerance;
+        return solveGripArms(nodes, applied, sourceLocal, arms, clamp, limits, nullptr, count, nullptr, leftOnly)
+            && clamp <= tolerance;
     }
 }
 

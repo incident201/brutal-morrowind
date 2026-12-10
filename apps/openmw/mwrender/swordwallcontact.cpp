@@ -202,8 +202,11 @@ namespace MWRender
         osg::Matrixf sourceGrip;
         float checkedClamp = 0.f;
         const bool paired = hasPairedViewmodel();
-        const bool solveArms = paired || hasPolearmViewmodel();
-        const bool auditArms = solveArms && std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS");
+        const bool polearm = hasPolearmViewmodel();
+        const bool twoHanded = paired || polearm;
+        const bool leftOnly = !twoHanded && mWallStruckMount == 1u;
+        const unsigned armCount = twoHanded ? 2u : 1u;
+        const bool auditArms = std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS") != nullptr;
         // Keep the authored pose for restoring, also when the clinch fit moved this bone first.
         const auto authored = [&](osg::MatrixTransform* bone) {
             const auto clinch = std::find_if(mClinchSourcePose.begin(), mClinchSourcePose.end(),
@@ -217,80 +220,61 @@ namespace MWRender
         };
         if (applied)
             *applied = correction;
-        if (solveArms)
+        // Always solve anchored two-bone arm IK rather than detaching clavicles from the spine.
+        // One-handed weapons and dual daggers only solve the arm holding the struck blade; the
+        // opposite arm keeps its authored bounce animation untouched.
+        const char* primaryHandName = leftOnly ? "Bip01 L Hand" : "Bip01 R Hand";
+        const auto primaryHandIt = getNodeMap().find(primaryHandName);
+        if (primaryHandIt == getNodeMap().end() || primaryHandIt->second->getParentalNodePaths().empty())
+            return false;
+        const bool composeWithTail = std::any_of(mSwordWallSourcePose.begin(), mSwordWallSourcePose.end(),
+            [bone = primaryHandIt->second.get()](const auto& entry) { return entry.first.get() == bone; });
+        const osg::Matrixf total = composeWithTail ? mSwordWallAppliedTail * correction : correction;
+        const auto sourceLocal = [&](osg::MatrixTransform* bone) {
+            const auto found = std::find_if(mSwordWallSourcePose.begin(), mSwordWallSourcePose.end(),
+                [bone](const auto& entry) { return entry.first.get() == bone; });
+            return found == mSwordWallSourcePose.end() ? osg::Matrixf(bone->getMatrix()) : found->second;
+        };
+        osg::Vec3f pivot = osg::computeLocalToWorld(primaryHandIt->second->getParentalNodePaths().front()).getTrans();
+        if (twoHanded)
         {
-            // Solve both grips around the evaluated shoulders. A second response
-            // during a tail composes once from the remembered authored pose.
-            const osg::Matrixf total = mSwordWallSourcePose.empty()
-                ? correction : mSwordWallAppliedTail * correction;
-            const auto sourceLocal = [&](osg::MatrixTransform* bone) {
-                const auto found = std::find_if(mSwordWallSourcePose.begin(), mSwordWallSourcePose.end(),
-                    [bone](const auto& entry) { return entry.first.get() == bone; });
-                return found == mSwordWallSourcePose.end() ? osg::Matrixf(bone->getMatrix()) : found->second;
-            };
-            std::array<GripArm, 2> arms;
-            float maxClamp = 0.f;
-            if (paired)
-            {
-                osg::Matrixf fitted;
-                const osg::Vec3f pivot = mPtr.getRefData().getPosition().asVec3();
-                if (!solveSharedGripArms(getNodeMap(), total, pivot, sourceLocal, arms, fitted))
-                    return false;
-                if (applied)
-                    *applied = fitted;
-            }
-            else if (!solveGripArms(getNodeMap(), total, sourceLocal, arms, maxClamp))
-                return false;
-            if (auditArms)
+            const auto leftHandIt = getNodeMap().find("Bip01 L Hand");
+            if (leftHandIt != getNodeMap().end() && !leftHandIt->second->getParentalNodePaths().empty())
+                pivot = (pivot
+                            + osg::computeLocalToWorld(leftHandIt->second->getParentalNodePaths().front()).getTrans())
+                    * .5f;
+        }
+        std::array<GripArm, 2> arms;
+        osg::Matrixf fitted;
+        if (!solveSharedGripArms(getNodeMap(), total, pivot, sourceLocal, arms, fitted, {}, armCount, leftOnly))
+            return false;
+        if (applied)
+            *applied = fitted;
+        if (auditArms)
+        {
+            if (twoHanded)
             {
                 const auto* weaponNode = getWeaponNode();
                 if (weaponNode && !weaponNode->getParentalNodePaths().empty())
                 {
                     const osg::Matrixf item = osg::computeLocalToWorld(weaponNode->getParentalNodePaths().front());
-                    const osg::Matrixf currentHand = osg::computeLocalToWorld(arms[0].bones[2]->getParentalNodePaths().front());
+                    const osg::Matrixf currentHand
+                        = osg::computeLocalToWorld(arms[0].bones[2]->getParentalNodePaths().front());
                     const osg::Matrixf sourceItem = item * osg::Matrixf::inverse(currentHand) * arms[0].world[2];
                     sourceGrip = arms[1].world[2] * osg::Matrixf::inverse(sourceItem);
                 }
-                for (const auto& arm : arms)
-                    for (unsigned joint = 0; joint < arm.bones.size(); ++joint)
-                        checked.push_back({ arm.bones[joint], arm.world[joint], arm.result[joint] });
-                checkedClamp = maxClamp;
             }
-            // All validation and both solves finish before any bone is modified.
-            for (auto& arm : arms)
-                for (unsigned joint = 0; joint < arm.bones.size(); ++joint)
-                {
-                    remember(arm.bones[joint]);
-                    arm.bones[joint]->setMatrix(arm.result[joint]);
-                }
-            if (std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS") && maxClamp > .01f)
-                Log(Debug::Info) << "Polearm recoil reach clamp: " << maxClamp;
+            for (unsigned side = 0; side < armCount; ++side)
+                for (unsigned joint = 0; joint < arms[side].bones.size(); ++joint)
+                    checked.push_back({ arms[side].bones[joint], arms[side].world[joint], arms[side].result[joint] });
         }
-        else
-        {
-            std::array<osg::MatrixTransform*, 2> arms{};
-            unsigned index = 0;
-            for (const char* name : { "Bip01 L Clavicle", "Bip01 R Clavicle" })
+        // All validation and IK solves finish before any bone is modified.
+        for (unsigned side = 0; side < armCount; ++side)
+            for (unsigned joint = 0; joint < arms[side].bones.size(); ++joint)
             {
-                const auto found = getNodeMap().find(name);
-                if (found == getNodeMap().end() || found->second->getParentalNodePaths().empty())
-                    return false;
-                arms[index++] = found->second.get();
+                remember(arms[side].bones[joint]);
+                arms[side].bones[joint]->setMatrix(arms[side].result[joint]);
             }
-            for (auto* arm : arms)
-            {
-                auto path = arm->getParentalNodePaths().front();
-                path.pop_back();
-                const osg::Matrixf parentWorld = osg::computeLocalToWorld(path);
-                const auto source = arm->getMatrix();
-                // A new contact can be fitted on top of an outgoing recovery. Restore
-                // the true authored pose only once before the next UPDATE.
-                if (std::none_of(mSwordWallSourcePose.begin(), mSwordWallSourcePose.end(),
-                        [arm](const auto& entry) { return entry.first.get() == arm; }))
-                    mSwordWallSourcePose.emplace_back(arm, authored(arm));
-                arm->setMatrix(source * parentWorld * correction * osg::Matrixf::inverse(parentWorld));
-            }
-        }
         if (mSkeleton)
             mSkeleton->markDirty();
         osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
@@ -318,11 +302,19 @@ namespace MWRender
                     callbackError = std::max(callbackError,
                         std::abs(local.ptr()[element] - checked[i].published.ptr()[element]));
             }
-            const auto* item = getWeaponNode();
-            const osg::Matrixf itemWorld = osg::computeLocalToWorld(item->getParentalNodePaths().front());
-            const osg::Matrixf actualGrip = actual[5] * osg::Matrixf::inverse(itemWorld);
-            const float gripError = (actualGrip.getTrans() - sourceGrip.getTrans()).length();
-            Log(Debug::Info) << (paired ? "Paired recoil audit: anchorError=" : "Polearm recoil audit: anchorError=")
+            float gripError = 0.f;
+            if (twoHanded && checked.size() == 6)
+            {
+                if (const auto* item = getWeaponNode(); item && !item->getParentalNodePaths().empty())
+                {
+                    const osg::Matrixf itemWorld = osg::computeLocalToWorld(item->getParentalNodePaths().front());
+                    const osg::Matrixf actualGrip = actual[5] * osg::Matrixf::inverse(itemWorld);
+                    gripError = (actualGrip.getTrans() - sourceGrip.getTrans()).length();
+                }
+            }
+            Log(Debug::Info) << (paired ? "Paired recoil audit: anchorError="
+                                        : polearm ? "Polearm recoil audit: anchorError="
+                                                  : "Single-arm recoil audit: anchorError=")
                              << anchorError << " lengthError=" << lengthError << " gripError=" << gripError
                              << " reachClamp=" << checkedClamp << " callbackError=" << callbackError;
         }
@@ -574,7 +566,52 @@ namespace MWRender
             const float retreat = age < .1f ? 8.f * smooth(age / .1f)
                 : age < .25f ? 8.f : 8.f * (1.f - smooth((age - .25f) / .2f));
             const osg::Matrixf inverseProjection = view * osg::Matrixf::scale(1.f / fovRatio, 1.f / fovRatio, 1.f) * cameraWorld;
-            const osg::Vec3f pivot = contact.position * inverseProjection;
+            struct Reach
+            {
+                osg::Vec3f shoulder, wrist;
+                float minimum, maximum;
+            };
+            std::vector<Reach> reaches;
+            const auto addReach = [&](const char* prefix) {
+                std::array<osg::Vec3f, 3> joints;
+                unsigned index = 0;
+                for (const char* suffix : { "UpperArm", "Forearm", "Hand" })
+                {
+                    const auto found = getNodeMap().find(std::string(prefix) + suffix);
+                    if (found == getNodeMap().end() || found->second->getParentalNodePaths().empty())
+                        break;
+                    joints[index++] = osg::computeLocalToWorld(found->second->getParentalNodePaths().front()).getTrans();
+                }
+                if (index == 3)
+                {
+                    const float upperLength = (joints[1] - joints[0]).length();
+                    const float foreLength = (joints[2] - joints[1]).length();
+                    const float currentDist = (joints[2] - joints[0]).length();
+                    const float naturalMin = std::sqrt(std::max(0.f,
+                        upperLength * upperLength + foreLength * foreLength
+                            + 2.f * upperLength * foreLength * std::cos(osg::DegreesToRadians(150.f))));
+                    const float minimum = std::min(std::max(std::abs(upperLength - foreLength) + .05f, naturalMin),
+                        std::max(std::abs(upperLength - foreLength) + .01f, currentDist - .01f));
+                    reaches.push_back({ joints[0], joints[2], minimum, upperLength + foreLength - .05f });
+                }
+            };
+            if (pairedGrasp)
+            {
+                addReach("Bip01 R ");
+                addReach("Bip01 L ");
+            }
+            else
+                addReach(mount == 0 ? "Bip01 R " : "Bip01 L ");
+
+            // Rotate about the gripping wrist(s) instead of the distant blade contact point:
+            // pivoting 60 units out at the tip swings the wrist out of arm reach in tight corners,
+            // whereas folding at the wrist clears the blade while keeping the arm anchored.
+            osg::Vec3f pivot = contact.position * inverseProjection;
+            if (reaches.size() == 2)
+                pivot = (reaches[0].wrist + reaches[1].wrist) * .5f;
+            else if (reaches.size() == 1)
+                pivot = reaches[0].wrist;
+
             osg::Vec3f bladeDirection = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), raw);
             bladeDirection.normalize();
             osg::Vec3f up = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), cameraWorld);
@@ -583,61 +620,37 @@ namespace MWRender
                 up = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), cameraWorld);
             osg::Vec3f axis = bladeDirection ^ up;
             float axisLength = axis.normalize();
-            if (shortBlade && axisLength < .01f)
+            if (axisLength < .01f)
             {
                 axis = bladeDirection ^ contact.normal;
                 axisLength = axis.normalize();
             }
             if (!fresh && weapon.recoilFoldValid)
             {
-                // A stable plane and nearest feasible angle avoid sign/plane
-                // changes while the authored blade crosses the camera-up axis.
+                // A stable plane and bounded per-frame angular step avoid sign/plane
+                // flips when tight corner geometry leaves only compromise solutions.
                 axis = weapon.recoilFoldAxis;
                 axisLength = axis.length();
             }
             osg::Matrixf correction;
             float bestPenalty = std::numeric_limits<float>::infinity();
-            // In tight space pulling a long sword backwards can put it through the
-            // near plane. Fold the whole arm pose upward about the struck point instead;
-            // the wrist, fingers and weapon remain one rigid attached chain.
             int selectedDegrees = 0;
             osg::Vec3f selectedAxis = axis;
             float selectedRequired = 0.f, selectedDepth = 0.f;
-            // The source pose can approach either side of the contact tangent.
-            // Try both folds at each angle; a one-sided search can choose a
-            // penetrating compromise while the opposite fold is fully clear.
-            // A short blade may be carried much nearer the eye than a long
-            // sword. Its own source set still has to clear the actual near plane,
-            // but the sword's 22-unit comfort margin must not force it into a wall.
-            const float maximumWithdrawal = shortBlade || pairedGrasp ? 32.f : 16.f;
-            const float minimumDepth = std::max(float(near) + 2.f, shortBlade || pairedGrasp ? 10.f : 22.f);
+            constexpr int maxDegrees = 65;
+            const float maximumWithdrawal = shortBlade || pairedGrasp ? 32.f : 24.f;
+            const float fallbackWithdrawal = shortBlade || pairedGrasp ? 44.f : 32.f;
+            const float minimumDepth = std::max(float(near) + 2.f, 10.f);
+            float minAuthoredHandDepth = std::numeric_limits<float>::infinity();
+            for (const auto& reach : reaches)
+                minAuthoredHandDepth = std::min(minAuthoredHandDepth, -(reach.wrist * view).z());
+            const float minimumHandDepth = std::max(
+                float(near) + 4.f,
+                std::isfinite(minAuthoredHandDepth) ? std::min(17.f, minAuthoredHandDepth - 2.f) : 12.f);
+            const osg::Vec3f normalRaw = osg::Matrixf::transform3x3(contact.normal, inverseProjection);
+            const float normalTowardEye = osg::Matrixf::transform3x3(normalRaw, view).z();
             float bestMovement = std::numeric_limits<float>::infinity();
             const auto fitStarted = std::chrono::steady_clock::now();
-            struct Reach
-            {
-                osg::Vec3f shoulder, wrist;
-                float minimum, maximum;
-            };
-            std::vector<Reach> reaches;
-            if (pairedGrasp)
-                for (const char* prefix : { "Bip01 L ", "Bip01 R " })
-                {
-                    std::array<osg::Vec3f, 3> joints;
-                    unsigned index = 0;
-                    for (const char* suffix : { "UpperArm", "Forearm", "Hand" })
-                    {
-                        const auto found = getNodeMap().find(std::string(prefix) + suffix);
-                        if (found == getNodeMap().end() || found->second->getParentalNodePaths().empty())
-                            break;
-                        joints[index++] = osg::computeLocalToWorld(found->second->getParentalNodePaths().front()).getTrans();
-                    }
-                    if (index == 3)
-                    {
-                        const float upperLength = (joints[1] - joints[0]).length();
-                        const float foreLength = (joints[2] - joints[1]).length();
-                        reaches.push_back({ joints[0], joints[2], std::abs(upperLength - foreLength) + .05f, upperLength + foreLength - .05f });
-                    }
-                }
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Matrixf turn = osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(osg::DegreesToRadians(float(degrees)), foldAxis)
@@ -647,7 +660,18 @@ namespace MWRender
                 for (const auto& vertex : weapon.vertices)
                     clearance = std::min(clearance, (vertex * candidate - contact.position) * contact.normal);
                 const float required = std::max(.25f + retreat - clearance, 0.f);
-                const osg::Vec3f delta = osg::Matrixf::transform3x3(contact.normal * std::min(required, budget), inverseProjection);
+                // Never pull the wrist into the camera face even in a tight corner:
+                // cap normal withdrawal so the hand stays clear of the near plane and let
+                // the wrist fold clear the remaining blade span.
+                float safeBudget = budget;
+                if (normalTowardEye > .05f)
+                    for (const auto& reach : reaches)
+                    {
+                        const float turnedDepth = -((reach.wrist * turn) * view).z();
+                        safeBudget = std::min(
+                            safeBudget, std::max(turnedDepth - minimumHandDepth, 0.f) / normalTowardEye);
+                    }
+                const osg::Vec3f delta = normalRaw * std::min(required, safeBudget);
                 const osg::Matrixf adjusted = turn * osg::Matrixf::translate(delta);
                 const osg::Matrixf visible = projected(raw * adjusted, cameraWorld, fovRatio);
                 float nearest = std::numeric_limits<float>::infinity(), movement = 0.f;
@@ -655,22 +679,25 @@ namespace MWRender
                 {
                     const auto point = vertex * visible;
                     nearest = std::min(nearest, -(point * view).z());
-                    if (shortBlade || pairedGrasp)
-                        movement += (point - vertex * matrix).length2();
+                    movement += (point - vertex * matrix).length2();
                 }
                 float reachPenalty = 0.f;
+                float handDepthPenalty = 0.f;
                 for (const auto& reach : reaches)
                 {
-                    const float distance = (reach.wrist * adjusted - reach.shoulder).length();
+                    const osg::Vec3f wristTarget = reach.wrist * adjusted;
+                    const float distance = (wristTarget - reach.shoulder).length();
                     reachPenalty += std::max(distance - reach.maximum, 0.f)
                         + std::max(reach.minimum - distance, 0.f);
+                    const float wristDepth = -(wristTarget * view).z();
+                    handDepthPenalty += std::max(minimumHandDepth - wristDepth, 0.f);
                 }
-                const float penalty = std::max(required - budget, 0.f) * 10.f
-                    + std::max(minimumDepth - nearest, 0.f) * 20.f + reachPenalty * 40.f;
+                const float penalty = std::max(required - safeBudget, 0.f) * 10.f
+                    + std::max(minimumDepth - nearest, 0.f) * 20.f
+                    + handDepthPenalty * 30.f
+                    + reachPenalty * 40.f;
                 if (penalty < bestPenalty
-                    || (penalty < .001f && bestPenalty < .001f
-                        && ((shortBlade || pairedGrasp) ? movement < bestMovement
-                            : std::abs(degrees) < std::abs(selectedDegrees))))
+                    || (penalty < .001f && bestPenalty < .001f && movement < bestMovement))
                 {
                     bestPenalty = penalty;
                     bestMovement = movement;
@@ -680,61 +707,78 @@ namespace MWRender
                     selectedRequired = required;
                     selectedDepth = nearest;
                 }
-                return std::pair(penalty, shortBlade || pairedGrasp ? movement : float(std::abs(degrees)));
+                return std::pair(penalty, movement);
             };
-            const auto search = [&](const osg::Vec3f& foldAxis, float budget, int center) {
-                std::array<int, 2> coarseBest{ -91, 91 };
+            const auto search = [&](const osg::Vec3f& foldAxis, float budget, int center, int minDeg, int maxDeg) {
+                if (maxDeg - minDeg <= 24)
+                {
+                    for (int degrees = minDeg; degrees <= maxDeg; ++degrees)
+                        consider(foldAxis, degrees, budget);
+                    return;
+                }
+                std::array<int, 2> coarseBest{ minDeg - 1, maxDeg + 1 };
                 const std::pair<float, float> worst{ std::numeric_limits<float>::infinity(),
                     std::numeric_limits<float>::infinity() };
                 std::array<std::pair<float, float>, 2> score{ worst, worst };
                 // Coarse sweep followed by one-degree local refinement. The
                 // previous fold is an exact candidate, keeping recoil stable.
-                for (int option = 0; option <= 36; ++option)
+                for (int option = 0; option <= 28; ++option)
                 {
                     const int magnitude = ((option + 1) / 2) * 10;
                     const int degrees = center + (option % 2 ? magnitude : -magnitude);
-                    if (std::abs(degrees) > 90) continue;
+                    if (degrees < minDeg || degrees > maxDeg) continue;
                     const auto candidate = consider(foldAxis, degrees, budget);
-                    const unsigned side = degrees < 0 ? 0 : 1;
+                    const unsigned side = degrees < center ? 0 : 1;
                     if (candidate < score[side]) { score[side] = candidate; coarseBest[side] = degrees; }
                 }
-                // Equal coarse fits on opposite sides can hide different
-                // one-degree minima. Refine both signs rather than whichever
-                // happened to be visited first.
                 for (const int coarse : coarseBest)
-                    if (std::abs(coarse) <= 90)
+                    if (coarse >= minDeg && coarse <= maxDeg)
                         for (int delta = -9; delta <= 9; ++delta)
-                            if (delta && std::abs(coarse + delta) <= 90)
+                            if (delta && coarse + delta >= minDeg && coarse + delta <= maxDeg)
                                 consider(foldAxis, coarse + delta, budget);
             };
+            const bool lockFold = !fresh && weapon.recoilFoldValid;
+            const int prevDegrees = lockFold ? weapon.recoilFoldDegrees : 0;
+            const float maxRate = age <= .05f ? 600.f : 420.f;
+            const int minStep = age <= .05f ? 10 : 6;
+            const int maxStep = std::max(minStep, int(std::ceil(std::max(duration, 1.f / 120.f) * maxRate)));
+            const int minDeg = lockFold ? std::max(-maxDegrees, prevDegrees - maxStep) : -maxDegrees;
+            const int maxDeg = lockFold ? std::min(maxDegrees, prevDegrees + maxStep) : maxDegrees;
             if (axisLength >= .01f)
-                search(axis, maximumWithdrawal, !fresh && weapon.recoilFoldValid ? weapon.recoilFoldDegrees : 0);
+                search(axis, maximumWithdrawal, prevDegrees, minDeg, maxDeg);
             else
                 consider(axis, 0, maximumWithdrawal);
             if (bestPenalty > .001f && axisLength >= .01f)
             {
-                // The primary fold can be blocked by the eye plane, including
-                // an ordinary longsword alongside a sloping wall. Search other
-                // planes, accepting only full mesh clearance AND actual near depth.
-                // Prefer the feasible correction with least material displacement.
-                osg::Vec3f crossAxis = bladeDirection ^ axis;
-                crossAxis.normalize();
-                osg::Vec3f diagonalA = axis + crossAxis, diagonalB = axis - crossAxis;
-                diagonalA.normalize();
-                diagonalB.normalize();
-                const std::array<osg::Vec3f, 4> axes{ axis, crossAxis, diagonalA, diagonalB };
-                // The recorded overhead return required 45.98 units along the
-                // first fold, while the old 32-unit budget left visible penetration.
-                // Try all additional planes within 32 first, expanding to 48 only
-                // if none clears both the real wall and the real eye plane.
-                const std::array<float, 2> budgets{
-                    maximumWithdrawal, shortBlade || pairedGrasp ? 48.f : 24.f };
-                for (const float budget : budgets)
+                if (lockFold)
                 {
-                    for (unsigned plane = budget == maximumWithdrawal ? 1u : 0u; plane < axes.size(); ++plane)
-                        search(axes[plane], budget, 0);
-                    if (bestPenalty < .001f)
-                        break;
+                    // Stay on the established fold plane and slew window during ongoing recoil;
+                    // only allow the wider withdrawal budget so corners never snap 180 degrees.
+                    search(axis, fallbackWithdrawal, prevDegrees, minDeg, maxDeg);
+                }
+                else
+                {
+                    // On impact (or initial bounce entry), search alternate fold planes if the
+                    // primary plane is blocked by the wall, near plane, or shoulder reach.
+                    osg::Vec3f crossAxis = bladeDirection ^ axis;
+                    if (crossAxis.normalize() < .01f)
+                    {
+                        crossAxis = contact.normal ^ axis;
+                        crossAxis.normalize();
+                    }
+                    osg::Vec3f diagonalA = axis + crossAxis, diagonalB = axis - crossAxis;
+                    diagonalA.normalize();
+                    diagonalB.normalize();
+                    const std::array<osg::Vec3f, 4> axes{ axis, crossAxis, diagonalA, diagonalB };
+                    const std::array<float, 2> budgets{ maximumWithdrawal, fallbackWithdrawal };
+                    for (const float budget : budgets)
+                    {
+                        for (unsigned plane = budget == maximumWithdrawal ? 1u : 0u; plane < axes.size(); ++plane)
+                            if (axes[plane].length2() > .01f)
+                                search(axes[plane], budget, 0, -maxDegrees, maxDegrees);
+                        if (bestPenalty < .001f)
+                            break;
+                    }
                 }
             }
             if (bestPenalty > .001f && std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS"))
@@ -752,9 +796,8 @@ namespace MWRender
             osg::Matrixf applied;
             if (!applySwordWallCorrection(correction, frameStamp, &applied))
                 return;
-            const osg::Matrixf total = hasPairedViewmodel() ? applied : mSwordWallAppliedTail * correction;
-            mSwordWallCorrectionOrigin = mPtr.getRefData().getPosition().asVec3();
-            mSwordWallLastCorrection = osg::Matrixf::translate(mSwordWallCorrectionOrigin) * total
+            mSwordWallCorrectionOrigin = pivot;
+            mSwordWallLastCorrection = osg::Matrixf::translate(mSwordWallCorrectionOrigin) * applied
                 * osg::Matrixf::translate(-mSwordWallCorrectionOrigin);
             mSwordWallCorrectionValid = true;
             mSwordWallTailAge = -1.f;
