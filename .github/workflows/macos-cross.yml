@@ -9,7 +9,7 @@ on:
         description: Source tag or commit to package
         type: string
         required: true
-        default: v0.5.0-rc1
+        default: v0.5.0-rc2
 
 permissions:
   contents: read
@@ -60,23 +60,24 @@ jobs:
       run: |
         python -m pip install aqtinstall==3.3.0
         python -m aqt install-qt mac desktop 6.8.3 clang_64 --archives qtbase qtsvg qttools qttranslations --outputdir "$PWD/Qt"
-    - name: Reuse the validated arm64 runtime dependencies from PR 77
+    - name: Reuse the checksummed arm64 runtime from the published RC1 release
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         # Refuse reuse if any runtime input differs from that exact build.
         for file in python.json requirements.txt package_python.py; do
-          curl --fail -L "https://raw.githubusercontent.com/incident201/brutal-morrowind/102337473f6f08c1eb632e0d7128606cb61548ce/tools/dm-import/$file" -o "reference-$file"
+          curl --fail -L "https://raw.githubusercontent.com/incident201/brutal-morrowind/cf549f9e2ec9b21cee4eb4a546367821a340ae83/tools/dm-import/$file" -o "reference-$file"
           cmp "tools/dm-import/$file" "reference-$file"
         done
-        curl --fail -L 'https://raw.githubusercontent.com/incident201/brutal-morrowind/102337473f6f08c1eb632e0d7128606cb61548ce/CI/macos/deps_versions.sh' -o reference-deps_versions.sh
+        curl --fail -L 'https://raw.githubusercontent.com/incident201/brutal-morrowind/cf549f9e2ec9b21cee4eb4a546367821a340ae83/CI/macos/deps_versions.sh' -o reference-deps_versions.sh
         cmp CI/macos/deps_versions.sh reference-deps_versions.sh
-        gh api repos/incident201/brutal-morrowind/actions/artifacts/16004520004/zip > reference.zip
-        echo '29f0c9a97809c03c3f8b45fd547f9382b92fba53d486e163c0a8ee48a94d592a  reference.zip' | shasum -a 256 -c
-        unzip -q reference.zip -d reference
+        # Release assets survive Actions retention. Pin both the source inputs
+        # and the bytes so a replacement or incompatible runtime fails closed.
+        curl --fail --retry 3 -L 'https://github.com/incident201/brutal-morrowind/releases/download/v0.5.0-rc1/BrutalMorrowind-0.5.0-rc1-macOS-arm64.dmg' -o reference.dmg
+        echo '7a21579b3d67701d6532504537df2305f0207f936bfc476868aea746fb8b0016  reference.dmg' | shasum -a 256 -c
         mount="$(mktemp -d)"
-        hdiutil attach reference/*.dmg -mountpoint "$mount" -readonly -nobrowse > /dev/null
+        hdiutil attach reference.dmg -mountpoint "$mount" -readonly -nobrowse > /dev/null
         trap 'hdiutil detach "$mount" > /dev/null || true' EXIT
         ditto "$mount/BrutalMorrowind.app/Contents/Resources/dm-import/python" "$BRUTAL_PYTHON_RUNTIME"
         test -f "$BRUTAL_PYTHON_RUNTIME/bin/python3"

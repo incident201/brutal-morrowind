@@ -847,7 +847,7 @@ namespace MWRender
             mFragmentAlphas.clear();
         }
 
-        void update(float torsoAlpha, const std::vector<std::pair<unsigned, float>>& fragmentAlphas,
+        void update(float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas,
             const ActorAnimation& owner)
         {
             mTorsoAlpha = torsoAlpha;
@@ -974,13 +974,13 @@ namespace MWRender
     }
 
     void ActorAnimation::setDetachedVisibility(
-        float torsoAlpha, const std::vector<std::pair<unsigned, float>>& fragmentAlphas)
+        float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas)
     {
         if (!mObjectRoot)
             return;
         const bool needsSplit = torsoAlpha <= 0.f
             || std::any_of(fragmentAlphas.begin(), fragmentAlphas.end(),
-                [torsoAlpha](const auto& entry) { return std::abs(entry.second - torsoAlpha) > 1e-4f; });
+                [torsoAlpha](const auto& entry) { return std::abs(entry.value - torsoAlpha) > 1e-4f; });
         if (!needsSplit)
         {
             clearDetachedVisibility();
@@ -1036,8 +1036,10 @@ namespace MWRender
             clearDetachedVisibility();
             return;
         }
-        std::vector<std::pair<unsigned, float>> alphas(
-            mDismemberedVisibility->mFragmentAlphas.begin(), mDismemberedVisibility->mFragmentAlphas.end());
+        MWWorld::DetachedFragmentValues alphas;
+        alphas.reserve(mDismemberedVisibility->mFragmentAlphas.size());
+        for (const auto& [fragment, alpha] : mDismemberedVisibility->mFragmentAlphas)
+            alphas.push_back({ fragment, alpha });
         mDismemberedVisibility->update(mDismemberedVisibility->mTorsoAlpha, alphas, *this);
     }
 

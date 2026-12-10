@@ -1,6 +1,7 @@
 #ifndef GAME_MWMECHANICS_CHARACTER_HPP
 #define GAME_MWMECHANICS_CHARACTER_HPP
 
+#include "../mwworld/detachedfragment.hpp"
 #include <deque>
 #include <optional>
 
@@ -598,7 +599,7 @@ namespace MWMechanics
 
         void setVisibility(float visibility) const;
         void setDetachedVisibility(
-            float torsoVisibility, const std::vector<std::pair<unsigned, float>>& fragmentVisibilities) const;
+            float torsoVisibility, const MWWorld::DetachedFragmentValues& fragmentVisibilities) const;
         void castSpell(const ESM::RefId& spellId, bool scriptedSpell = false);
         void setAIAttackType(std::string_view attackType);
         static std::string_view getRandomAttackType();

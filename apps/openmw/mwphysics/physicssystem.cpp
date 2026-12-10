@@ -3737,7 +3737,7 @@ namespace MWPhysics
         return found->second->minDetachedFragmentDistance(from);
     }
 
-    std::vector<std::pair<unsigned, float>> PhysicsSystem::getDetachedFragmentDistances(
+    MWWorld::DetachedFragmentValues PhysicsSystem::getDetachedFragmentDistances(
         const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
     {
         if (mRagdolls.empty())
@@ -3759,7 +3759,7 @@ namespace MWPhysics
                 }
             }
             if (!updated)
-                distances.emplace_back(mHeldFragment, 0.f);
+                distances.push_back({ mHeldFragment, 0.f });
         }
         return distances;
     }

@@ -1,6 +1,8 @@
 #ifndef GAME_RENDER_NPCANIMATION_H
 #define GAME_RENDER_NPCANIMATION_H
 
+#include <tuple>
+
 #include "actoranimation.hpp"
 #include "animation.hpp"
 #include "npcblood.hpp"
@@ -541,6 +543,14 @@ namespace MWRender
         };
         osg::observer_ptr<osg::Node> mBowstringWeaponNode;
         std::vector<BowstringMorph> mBowstringMorphs;
+        struct WeaponHandleSeat
+        {
+            osg::observer_ptr<const osg::Node> source;
+            osg::Vec3f shift;
+            float cx = 0.f, cz = 0.f, rx = 0.f, rz = 0.f;
+        };
+        // Bounded per-player cache, invalidated when SceneManager replaces a template.
+        std::map<std::tuple<std::string, int, int, bool>, WeaponHandleSeat> mWeaponHandleSeats;
         osg::Matrixf mBowMountAdjust;
         osg::Vec3f mLastBowArrowNock;
         osg::Vec3f mLastBowArrowForward{ 0.f, 1.f, 0.f };

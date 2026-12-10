@@ -777,7 +777,7 @@ namespace MWWorld
 
         float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const override;
 
-        std::vector<std::pair<unsigned, float>> getDetachedFragmentDistances(
+        MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const override;
     };
 }

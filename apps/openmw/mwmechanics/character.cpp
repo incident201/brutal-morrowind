@@ -8241,7 +8241,7 @@ namespace MWMechanics
     }
 
     void CharacterController::setDetachedVisibility(
-        float torsoVisibility, const std::vector<std::pair<unsigned, float>>& fragmentVisibilities) const
+        float torsoVisibility, const MWWorld::DetachedFragmentValues& fragmentVisibilities) const
     {
         if (!mAnimation)
             return;
@@ -8268,10 +8268,10 @@ namespace MWMechanics
             if (chameleon)
                 magicAlpha *= std::clamp(1.f - chameleon / 100.f, 0.25f, 0.75f);
         }
-        std::vector<std::pair<unsigned, float>> clamped;
+        MWWorld::DetachedFragmentValues clamped;
         clamped.reserve(fragmentVisibilities.size());
         for (const auto& [frag, vis] : fragmentVisibilities)
-            clamped.emplace_back(frag, std::min(vis, magicAlpha));
+            clamped.push_back({ frag, std::min(vis, magicAlpha) });
         actorAnim->setDetachedVisibility(std::min(torsoVisibility, magicAlpha), clamped);
     }
 

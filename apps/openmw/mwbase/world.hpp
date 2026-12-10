@@ -15,6 +15,7 @@
 #include <components/misc/rng.hpp>
 #include <components/vfs/pathutil.hpp>
 
+#include "../mwworld/detachedfragment.hpp"
 #include "../mwworld/doorstate.hpp"
 #include "../mwworld/globalvariablename.hpp"
 #include "../mwworld/ptr.hpp"
@@ -682,7 +683,7 @@ namespace MWBase
 
         virtual float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const = 0;
 
-        virtual std::vector<std::pair<unsigned, float>> getDetachedFragmentDistances(
+        virtual MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const = 0;
     };
 }

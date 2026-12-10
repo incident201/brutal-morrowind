@@ -1,6 +1,7 @@
 #ifndef GAME_RENDER_ACTORANIMATION_H
 #define GAME_RENDER_ACTORANIMATION_H
 
+#include "../mwworld/detachedfragment.hpp"
 #include <map>
 #include <memory>
 #include <optional>
@@ -75,7 +76,7 @@ namespace MWRender
         std::map<std::string, double> getLimbSeveringStats() const;
         std::map<std::string, osg::Vec3f> getLimbSeveringSurfacesForAudit() const;
         std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
-        void setDetachedVisibility(float torsoAlpha, const std::vector<std::pair<unsigned, float>>& fragmentAlphas);
+        void setDetachedVisibility(float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas);
         void clearDetachedVisibility();
         float getTorsoVisibilityAlpha() const;
         std::map<unsigned, float> getDetachedVisibilityAlphas() const;
