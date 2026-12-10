@@ -75,6 +75,7 @@
 #include "../mwworld/inventorystore.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
+#include "../mwmechanics/character.hpp"
 #include "../mwmechanics/npcstats.hpp"
 #include "../mwmechanics/weapontype.hpp"
 #include "../mwphysics/playerkinetics.hpp"
@@ -2705,8 +2706,8 @@ namespace MWRender
         {
             if (!dmGroup.empty() && isBaseLocomotionOrIdleGroup(group))
                 continue; // Driven directly by Dark Messiah locomotion/turn/foot-stance state machine.
-            if (!body.mShadowOnly && mViewmodelSet == BrutalViewmodel_Crossbow && group == "crossbow")
-                continue; // Keep visible legs/crouch stance instead of overlaying vanilla 3rd-person crossbow pose.
+            if (!body.mShadowOnly && (group == "crossbow" || group == "bowandarrow" || group == "throwweapon"))
+                continue; // Keep visible legs/crouch/locomotion stance instead of overlaying vanilla 3rd-person ranged poses.
             if (mViewmodelSet == BrutalViewmodel_Spear && group == "weapononehand"
                 && source.mStartKey.starts_with("faststrafe"))
                 continue; // Keep the lateral step instead of overlaying forward thrust footwork.
@@ -2801,7 +2802,11 @@ namespace MWRender
             }
             if (!dmGroup.empty() && body.hasAnimation(dmGroup))
             {
-                const AnimPriority priority(mDmBody.moving || mDmBody.turningInPlace ? 1 : 0);
+                AnimPriority priority(mDmBody.moving || mDmBody.turningInPlace
+                    ? static_cast<int>(MWMechanics::Priority_Movement)
+                    : static_cast<int>(MWMechanics::Priority_Default));
+                if (!mDmBody.moving && !mDmBody.turningInPlace && sneaking)
+                    priority[BoneGroup_LowerBody] = MWMechanics::Priority_SneakIdleLowerBody;
                 auto found = body.mStates.find(dmGroup);
                 if (found == body.mStates.end() || found->second.mStartKey != "start"
                     || found->second.mStopKey != "stop")

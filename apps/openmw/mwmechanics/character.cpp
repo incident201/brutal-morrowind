@@ -1017,6 +1017,20 @@ namespace MWMechanics
         // Special case for crossbows - we should apply 1h animations a fallback only for lower body
         if (mWeaponType == ESM::Weapon::MarksmanCrossbow && blendMask != nullptr)
             *blendMask = MWRender::BlendMask_LowerBody;
+        // Dark Messiah first-person bows have no dedicated jump1h/fallback arm clips:
+        // keep the bow mounted in the left hand (idlebow) instead of snapping both
+        // arms into the 1h sword jump pose.
+        else if (mWeaponType == ESM::Weapon::MarksmanBow && blendMask != nullptr && mPtr == getPlayer()
+            && brutalDmFirstPerson() && MWBase::Environment::get().getWorld()->isFirstPerson()
+            && mAnimation->hasAnimation("idlebow"))
+            *blendMask = MWRender::BlendMask_LowerBody;
+        // Dark Messiah first-person thrown weapons keep their right-arm ready stance
+        // (idle1t) instead of snapping the throwing hand into a 1h sword grip while moving.
+        else if (mWeaponType == ESM::Weapon::MarksmanThrown && blendMask != nullptr && mPtr == getPlayer()
+            && brutalDmFirstPerson() && MWBase::Environment::get().getWorld()->isFirstPerson()
+            && mAnimation->hasAnimation("idle1t"))
+            *blendMask = static_cast<MWRender::Animation::BlendMask>(
+                MWRender::BlendMask_LowerBody | MWRender::BlendMask_LeftArm);
 
         if (!mAnimation->hasAnimation(groupName))
         {
@@ -3065,10 +3079,13 @@ namespace MWMechanics
                 mBrutalAttackCancelled = false;
             const bool freshBlock = inputStats.mBrutalBlockRequested && !mBrutalCancelBlockHeld;
             mBrutalCancelBlockHeld = inputStats.mBrutalBlockRequested;
-            if (freshBlock && brutalDmFirstPerson() && mWeaponType == ESM::Weapon::MarksmanBow
+            const bool canCancelRanged = (mWeaponType == ESM::Weapon::MarksmanBow
+                    && mUpperBodyState <= UpperBodyState::AttackEnd)
+                || ((mWeaponType == ESM::Weapon::MarksmanCrossbow || mWeaponType == ESM::Weapon::MarksmanThrown)
+                    && mUpperBodyState <= UpperBodyState::AttackWindUp);
+            if (freshBlock && Settings::game().mBrutalEnabled && canCancelRanged
                 && inputStats.getDrawState() == DrawState::Weapon && !inputStats.isDead() && !inputStats.isParalyzed()
-                && mUpperBodyState >= UpperBodyState::WeaponEquipped
-                && mUpperBodyState <= UpperBodyState::AttackEnd && !mCastingScriptedSpell
+                && mUpperBodyState >= UpperBodyState::WeaponEquipped && !mCastingScriptedSpell
                 && (mUpperBodyState > UpperBodyState::WeaponEquipped || inputStats.getAttackingOrSpell())
                 && !mGroundFinisher && mBackstab.mPhase == BrutalBackstabPhase::None
                 && mBrutalCombo == BrutalCombo::None && !isScriptedAnimPlaying())
@@ -6293,8 +6310,22 @@ namespace MWMechanics
         mBrutalStrokeInterrupted = false;
         if (!mCurrentWeapon.empty())
             mAnimation->disable(mCurrentWeapon);
+        if (mWeaponType == ESM::Weapon::MarksmanBow)
+            mAnimation->detachArrow();
+        else if (mWeaponType == ESM::Weapon::MarksmanCrossbow && mUpperBodyState == UpperBodyState::AttackEnd
+            && mPtr.getClass().hasInventoryStore(mPtr))
+        {
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
+            const int ammoType = getWeaponType(ESM::Weapon::MarksmanCrossbow)->mAmmoType;
+            if (ammo != inv.end() && ammo->getType() == ESM::Weapon::sRecordId
+                && ammo->get<ESM::Weapon>()->mBase->mData.mType == ammoType)
+                mAnimation->attachArrow();
+        }
         mReadyToHit = false;
         mBrutalOffhandType = -1;
+        mBrutalBowRepeatUntil = -1.;
+        mBrutalBowRepeatQueued = mBrutalBowFastDraw = false;
         mPtr.getClass().getCreatureStats(mPtr).mBrutalSlashRight = false;
         mPtr.getClass().getCreatureStats(mPtr).mBrutalSlideAttack = false;
         mAttackVictim = MWWorld::Ptr();
@@ -6407,7 +6438,12 @@ namespace MWMechanics
             mBrutalSlideExitBlend = 1.f;
             mBrutalSlideStopped = false;
             mBrutalSlideTravelStart = position;
-            playBlendedAnimation(group, brutalSlidePriority(), MWRender::BlendMask_All, false, 1.f,
+            const bool rangedSlide = brutalDmFirstPerson()
+                && (mWeaponType == ESM::Weapon::MarksmanBow || mWeaponType == ESM::Weapon::MarksmanCrossbow
+                    || mWeaponType == ESM::Weapon::MarksmanThrown);
+            const int slideMask = rangedSlide
+                ? (MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso) : MWRender::BlendMask_All;
+            playBlendedAnimation(group, brutalSlidePriority(), slideMask, false, 1.f,
                 "start", "loop stop", 0.f, std::numeric_limits<uint32_t>::max());
         }
         const float dt = std::max(duration, 0.f);
@@ -6460,7 +6496,12 @@ namespace MWMechanics
                 mBrutalSlideExitAge = 0.f;
                 mBrutalSlideExitBlend = stats.mBrutalSlideBlend;
                 mAnimation->disable(group);
-                playBlendedAnimation(group, brutalSlidePriority(), MWRender::BlendMask_All, true, 1.f,
+                const bool rangedSlide = brutalDmFirstPerson()
+                    && (mWeaponType == ESM::Weapon::MarksmanBow || mWeaponType == ESM::Weapon::MarksmanCrossbow
+                        || mWeaponType == ESM::Weapon::MarksmanThrown);
+                const int slideMask = rangedSlide
+                    ? (MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso) : MWRender::BlendMask_All;
+                playBlendedAnimation(group, brutalSlidePriority(), slideMask, true, 1.f,
                     "out start", "stop", 0.f, 0);
             }
         }

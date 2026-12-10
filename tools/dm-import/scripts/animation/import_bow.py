@@ -200,7 +200,7 @@ def main():
     mark('unequip detach', offset + undraw_span * .6)
     times, poses = clip_poses(vm, 'anm_bow_undraw', undraw_start, unequip_length, model=BASIC)
     poses = ease_in(ready, times, poses, .10)
-    add(times, poses, source('anm_bow_undraw', undraw_span, model=BASIC))
+    add(times, poses, source('anm_bow_undraw', undraw_span, runtime_fade_in=.12, model=BASIC))
     mark('unequip stop')
 
     fast_clip = 'anm_bowattack_fastreload'

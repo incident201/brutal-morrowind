@@ -1529,6 +1529,7 @@ namespace MWRender
                 || polearm
                 || paired
                 || kfname.starts_with("animations/brutal_fp_bow/")
+                || kfname.starts_with("animations/brutal_fp_thrown/")
                 || kfname.starts_with("animations/brutal_fp_dagger/"));
         animsrc->mImportedFamilyArms = importedFamily;
         animsrc->mImportedFarArms = importedFamily
@@ -2271,9 +2272,25 @@ namespace MWRender
             else
             {
                 overrides.push_back({"brutal_ground_finisher*", "", "*", "", .20f, "sineOut", false});
-                // A cancelled bow has no release/follow-through to return the
-                // arms to ready. Fade that return locally in either smooth mode.
-                overrides.push_back({"bowandarrow", "", "idlebow", "", .15f, "sineOut", false});
+                // Imported bow locomotion clips were exported without individual YAML
+                // fade rules, and vanilla crossbows / thrown idle have none when global
+                // smoothing is off. Keep ranged locomotion, cancel, and equip/unequip
+                // transitions smooth in both smooth modes without delaying shot release.
+                for (const auto* group : { "idlebow", "walkforwardbow", "walkbackbow", "walkleftbow", "walkrightbow",
+                         "runforwardbow", "runbackbow", "runleftbow", "runrightbow", "sneakforwardbow",
+                         "sneakbackbow", "sneakleftbow", "sneakrightbow" })
+                {
+                    overrides.push_back({"*", "", group, "", .20f, "sineInOut", false});
+                    overrides.push_back({"bowandarrow", "", group, "", .15f, "sineOut", false});
+                }
+                overrides.push_back({"*", "", "bowandarrow", "unequip start", .12f, "linear", false});
+                overrides.push_back({"*", "", "idle1t", "", .18f, "sineInOut", false});
+                overrides.push_back({"throwweapon", "", "idle1t", "", .15f, "sineOut", false});
+                overrides.push_back({"*", "", "throwweapon", "unequip start", .12f, "linear", false});
+                overrides.push_back({"*", "", "idlecrossbow", "", .15f, "sineOut", false});
+                overrides.push_back({"*", "", "crossbow", "equip start", .12f, "sineOut", false});
+                overrides.push_back({"*", "", "crossbow", "unequip start", .12f, "sineOut", false});
+                overrides.push_back({"*", "", "crossbow", "shoot start", .10f, "sineOut", false});
             }
             if (pairedSprintArms)
             {

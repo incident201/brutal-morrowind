@@ -110,7 +110,7 @@ def main():
     undraw = 'anm_daggers_undraw'
     times, poses = clip(BASIC, undraw)
     mark('unequip detach', offset + float(times[-1]) * .6)
-    add(times, ease_in(ready, times, poses, .1), undraw, BASIC)
+    add(times, ease_in(ready, times, poses, .1), undraw, BASIC, .12)
     mark('unequip stop')
     mark('stop')
     Viewmodel.write(vm, folder, 'throwweapon', segments, marks)

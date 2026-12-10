@@ -703,8 +703,9 @@ class Viewmodel:
         # Which DM clip and time each part of the group comes from, for reference renders.
         assert len(self.pending) == len(segments)
         self.record_camera_segments(out, group, segments, textkeys)
-        gait = (out.name in ('brutal_fp', 'brutal_fp_shield', 'brutal_fp_staff', 'brutal_fp_dagger')
-                and (group in ('idle', 'idle1h', 'brutal_sprint', 'brutal_sprint1h')
+        gait = (out.name in ('brutal_fp', 'brutal_fp_shield', 'brutal_fp_staff', 'brutal_fp_dagger',
+                             'brutal_fp_bow', 'brutal_fp_thrown')
+                and (group in ('idle', 'idle1h', 'idlebow', 'idle1t', 'brutal_sprint', 'brutal_sprint1h')
                      or group.startswith(('walk', 'run', 'sneak'))))
         fade = self.sequence_fade(self.pending[0]['model'], self.pending[0]['clip']) if gait else 0.
         entry_fades, extra_rules = [], []
