@@ -9,6 +9,7 @@
 #include "decapitationplane.hpp"
 #include "renderprewarm.hpp"
 #include <components/resource/imagemanager.hpp>
+#include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/statesetupdater.hpp>
 #include <osg/BlendFunc>
@@ -3391,10 +3392,212 @@ namespace MWRender
         }
     }
 
+    static osg::Matrixf computeFirstPersonBowMountAdjust(osg::Node& bowRoot)
+    {
+        // Model-independent bow grip fitter (mirrors the runtime shield-strap and melee-hilt
+        // fitters below): slice the actual bow mesh across its handle region (excluding morphed
+        // string vertices) to locate the true grip center and resting brace height, seat the
+        // grip squarely inside the closed left fist (+0.5, +3.6, -0.10), and cant the bow plane
+        // outward around that seated grip pivot just enough for the resting and drawing bowstring
+        // to clear Morrowind's longer left wrist and forearm.
+        struct BowMeshCollector final : osg::NodeVisitor
+        {
+            struct Tri
+            {
+                osg::Vec3f a, b, c;
+            };
+            std::vector<Tri> tris;
+            osg::Matrixf matrix;
+            float restStringXSum = 0.f;
+            std::size_t restStringCount = 0;
+
+            BowMeshCollector()
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+            {
+                setNodeMaskOverride(~0u);
+            }
+            void apply(osg::Transform& node) override
+            {
+                const osg::Matrixf prev = matrix;
+                osg::Matrixd local;
+                node.computeLocalToWorldMatrix(local, this);
+                matrix = osg::Matrixf(local) * matrix;
+                traverse(node);
+                matrix = prev;
+            }
+            void collectGeometry(const osg::Geometry& geom, const osg::Vec3Array* verts,
+                const std::vector<bool>* isStringVert)
+            {
+                if (!verts || verts->empty())
+                    return;
+                osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> faces;
+                const_cast<osg::Geometry&>(geom).accept(faces);
+                tris.reserve(tris.size() + faces.triangles.size());
+                for (const auto& f : faces.triangles)
+                {
+                    if (f[0] >= verts->size() || f[1] >= verts->size() || f[2] >= verts->size())
+                        continue;
+                    if (isStringVert && ((*isStringVert)[f[0]] || (*isStringVert)[f[1]] || (*isStringVert)[f[2]]))
+                        continue;
+                    tris.push_back({ (*verts)[f[0]] * matrix, (*verts)[f[1]] * matrix, (*verts)[f[2]] * matrix });
+                }
+            }
+            void apply(osg::Drawable& drawable) override
+            {
+                if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable))
+                {
+                    osg::ref_ptr<osg::Geometry> src = morph->getSourceGeometry();
+                    if (!src)
+                        return;
+                    const osg::Vec3Array* baseVerts = morph->getMorphTargetList().size() >= 1
+                        ? morph->getMorphTarget(0).getOffsets()
+                        : dynamic_cast<const osg::Vec3Array*>(src->getVertexArray());
+                    if (!baseVerts || baseVerts->empty())
+                        return;
+                    std::vector<bool> isStringVert(baseVerts->size(), false);
+                    if (morph->getMorphTargetList().size() >= 2)
+                    {
+                        if (const osg::Vec3Array* offsets = morph->getMorphTarget(1).getOffsets();
+                            offsets && offsets->size() == baseVerts->size())
+                        {
+                            float maxDelta = 0.f;
+                            for (const osg::Vec3f& d : *offsets)
+                                maxDelta = std::max(maxDelta, d.length());
+                            if (maxDelta >= 15.f)
+                            {
+                                const float thr = maxDelta * 0.50f;
+                                for (std::size_t i = 0; i < offsets->size(); ++i)
+                                {
+                                    if ((*offsets)[i].length() > thr)
+                                    {
+                                        isStringVert[i] = true;
+                                        restStringXSum += ((*baseVerts)[i] * matrix).x();
+                                        ++restStringCount;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    collectGeometry(*src, baseVerts, &isStringVert);
+                }
+                else if (auto* geom = drawable.asGeometry())
+                {
+                    const auto* verts = dynamic_cast<const osg::Vec3Array*>(geom->getVertexArray());
+                    collectGeometry(*geom, verts, nullptr);
+                }
+            }
+        };
+
+        BowMeshCollector collector;
+        bowRoot.accept(collector);
+
+        float gripCx = 0.f;
+        float gripCz = 0.f;
+        if (collector.tris.size() >= 4)
+        {
+            struct Slice
+            {
+                float backCx = 0.f;
+                float cz = 0.f;
+                float spanX = 0.f;
+            };
+            std::vector<Slice> slices;
+            float minSpanX = std::numeric_limits<float>::max();
+            for (float y0 = 0.f; y0 <= 5.51f; y0 += 0.5f)
+            {
+                float minX = std::numeric_limits<float>::max();
+                float maxX = std::numeric_limits<float>::lowest();
+                float minZ = std::numeric_limits<float>::max();
+                float maxZ = std::numeric_limits<float>::lowest();
+                unsigned hits = 0;
+                const auto testEdge = [&](const osg::Vec3f& p0, const osg::Vec3f& p1) {
+                    if ((p0.y() <= y0 && p1.y() >= y0) || (p1.y() <= y0 && p0.y() >= y0))
+                    {
+                        const float dy = p1.y() - p0.y();
+                        const float u = std::abs(dy) > 1e-6f ? std::clamp((y0 - p0.y()) / dy, 0.f, 1.f) : 0.5f;
+                        const float x = p0.x() + u * (p1.x() - p0.x());
+                        const float z = p0.z() + u * (p1.z() - p0.z());
+                        minX = std::min(minX, x);
+                        maxX = std::max(maxX, x);
+                        minZ = std::min(minZ, z);
+                        maxZ = std::max(maxZ, z);
+                        ++hits;
+                    }
+                };
+                for (const auto& tri : collector.tris)
+                {
+                    if (std::max({ tri.a.y(), tri.b.y(), tri.c.y() }) < y0
+                        || std::min({ tri.a.y(), tri.b.y(), tri.c.y() }) > y0)
+                        continue;
+                    testEdge(tri.a, tri.b);
+                    testEdge(tri.b, tri.c);
+                    testEdge(tri.c, tri.a);
+                }
+                if (hits >= 3 && maxX > minX)
+                {
+                    const float spanX = maxX - minX;
+                    const float backCx = minX + std::min(0.5f * spanX, 1.4f);
+                    slices.push_back({ backCx, 0.5f * (minZ + maxZ), spanX });
+                    minSpanX = std::min(minSpanX, spanX);
+                }
+            }
+            if (!slices.empty())
+            {
+                // Average the narrowest handle slices so ornate forward spikes or arrow-rest
+                // protrusions (such as on the Daedric Long Bow) do not pull the grip off-center.
+                float sumX = 0.f, sumZ = 0.f;
+                unsigned count = 0;
+                const float spanLimit = minSpanX + 0.75f;
+                for (const Slice& s : slices)
+                {
+                    if (s.spanX <= spanLimit)
+                    {
+                        sumX += s.backCx;
+                        sumZ += s.cz;
+                        ++count;
+                    }
+                }
+                if (count > 0)
+                {
+                    gripCx = std::clamp(sumX / static_cast<float>(count), -3.5f, 3.5f);
+                    gripCz = std::clamp(sumZ / static_cast<float>(count), -3.5f, 3.5f);
+                }
+            }
+        }
+
+        const float restStringX
+            = collector.restStringCount > 0 ? collector.restStringXSum / static_cast<float>(collector.restStringCount) : -8.5f;
+        const float brace = std::max(gripCx - restStringX, 4.f);
+        // Cant around the seated grip pivot just enough to keep the resting/drawing bowstring
+        // outside the left wrist and forearm without detaching the grip from the closed fist.
+        const float roll = std::asin(std::clamp(3.3f / brace, 0.26f, 0.40f));
+
+        return osg::Matrixf::translate(-gripCx, -3.6f, -gripCz)
+            * osg::Matrixf::rotate(roll, osg::Y_AXIS)
+            * osg::Matrixf::translate(0.5f, 3.6f, -0.10f);
+    }
+
     PartHolderPtr NpcAnimation::insertBoundedPart(VFS::Path::NormalizedView model, std::string_view bonename,
         std::string_view bonefilter, bool enchantedGlow, osg::Vec4f* glowColor, bool isLight)
     {
-        osg::ref_ptr<osg::Node> attached = attach(model, bonename, bonefilter, isLight);
+        // Dark Messiah's bow mount ("Brutal Left Weapon") already orients the bow in its true
+        // forward (+X) / string (-X) frame; SceneUtil's "Left" X-mirror would flip the bow
+        // backwards so it bends away from the player and pulls the string forward out of view.
+        const bool isFirstPersonBow = bonename == sBrutalLeftWeaponBone && mViewmodelSet == BrutalViewmodel_Bow;
+        const bool allowLeftMirror = !isFirstPersonBow;
+        osg::ref_ptr<osg::Node> attached = attach(model, bonename, bonefilter, isLight, allowLeftMirror);
+        if (isFirstPersonBow && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
+            && !mBodyAwareness && !mShadowOnly && mPtr == MWMechanics::getPlayer())
+        {
+            mBowMountAdjust = computeFirstPersonBowMountAdjust(*attached);
+            if (osg::Group* parent = attached->getNumParents() > 0 ? attached->getParent(0) : nullptr)
+            {
+                osg::ref_ptr<osg::MatrixTransform> wrapper = new osg::MatrixTransform(mBowMountAdjust);
+                wrapper->addChild(attached);
+                parent->replaceChild(attached, wrapper);
+                attached = wrapper;
+            }
+        }
         if (bonename == "Shield Bone" && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
             && !mBodyAwareness && !mShadowOnly && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
             && mViewmodelSet == BrutalViewmodel_Shield
@@ -4943,14 +5146,31 @@ namespace MWRender
         {
             const auto arrow = mAmmunition->getNode();
             const auto paths = arrow->getParentalNodePaths();
-            const auto right = getBoneWorldMatrix("Bip01 R Hand");
+            const auto nock = getBowNockWorld();
             const auto left = getBoneWorldMatrix("Bip01 L Hand");
-            if (!paths.empty() && right && left)
+            if (!paths.empty() && nock && left)
             {
                 const osg::Matrixf arrowWorld = osg::computeLocalToWorld(paths.front());
                 result.roots["arrowNock"] = osg::Matrixf::translate(0.f, mNockedArrowBack, 0.f) * arrowWorld;
-                result.roots["bowNock"] = osg::Matrixf::translate(mArrowMount->mNock * *right);
+                result.roots["bowNock"] = osg::Matrixf::translate(*nock);
                 result.roots["bowRest"] = osg::Matrixf::translate(mArrowMount->mRest * *left);
+            }
+        }
+        if (mViewmodelSet == BrutalViewmodel_Bow && !mBowstringMorphs.empty())
+        {
+            const auto& bm = mBowstringMorphs.front();
+            osg::ref_ptr<SceneUtil::MorphGeometry> geom;
+            if (bm.mGeometry.lock(geom) && bm.mLiveOffsets && !bm.mVertices.empty()
+                && geom->getMorphTargetList().size() >= 2)
+            {
+                const auto mpaths = geom->getParentalNodePaths();
+                if (!mpaths.empty())
+                {
+                    const float w = geom->getMorphTarget(1).getWeight();
+                    const osg::Vec3f localNock = bm.mRestNock + bm.mLastAppliedPull * w;
+                    const osg::Matrixf morphWorld = osg::computeLocalToWorld(mpaths.front());
+                    result.roots["bowstringNock"] = osg::Matrixf::translate(localNock * morphWorld);
+                }
             }
         }
         const std::function<std::optional<osg::Matrixf>(std::string_view)> boneWorld
@@ -6951,45 +7171,454 @@ namespace MWRender
         }
     }
 
-    void NpcAnimation::fitNockedArrow()
+    std::optional<osg::Vec3f> NpcAnimation::getBowNockWorld() const
     {
-        if (!mArrowMount || !mNockedArrow || !mAmmunition || mViewMode != VM_FirstPerson
-            || mViewmodelSet != BrutalViewmodel_Bow || mNockedArrow->getNumParents() == 0)
+        if (!mArrowMount)
+            return std::nullopt;
+        // Anchor the nock and bowstring in the first-joint hook crease of the curled index and
+        // middle fingers (Mediterranean draw) rather than Dark Messiah's wrist-adjacent offset
+        // or the curled-in fingertips (which cross too far left at full draw).
+        const auto f11 = getBoneWorldMatrix("Bip01 R Finger11");
+        const auto f21 = getBoneWorldMatrix("Bip01 R Finger21");
+        if (f11 && f21)
+            return (f11->getTrans() + f21->getTrans()) * 0.5f;
+        if (const auto right = getBoneWorldMatrix("Bip01 R Hand"))
+            return mArrowMount->mNock * *right;
+        return std::nullopt;
+    }
+
+    std::optional<osg::Vec3f> NpcAnimation::getBowstringNockWorld() const
+    {
+        if (mBowstringMorphs.empty())
+            return std::nullopt;
+        const auto& bm = mBowstringMorphs.front();
+        osg::ref_ptr<SceneUtil::MorphGeometry> geom;
+        if (!bm.mGeometry.lock(geom) || !bm.mLiveOffsets || bm.mVertices.empty()
+            || geom->getMorphTargetList().size() < 2)
+            return std::nullopt;
+        const auto mpaths = geom->getParentalNodePaths();
+        if (mpaths.empty())
+            return std::nullopt;
+        const float w = geom->getMorphTarget(1).getWeight();
+        const osg::Vec3f localNock = bm.mRestNock + bm.mLastAppliedPull * w;
+        return localNock * osg::computeLocalToWorld(mpaths.front());
+    }
+
+    void NpcAnimation::collectBowstringMorphs(osg::Node& root)
+    {
+        struct BowstringMorphVisitor final : osg::NodeVisitor
+        {
+            std::vector<BowstringMorph>& mOut;
+            explicit BowstringMorphVisitor(std::vector<BowstringMorph>& out)
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                , mOut(out)
+            {
+                setNodeMaskOverride(~0u);
+            }
+            void apply(osg::Drawable& drawable) override
+            {
+                auto* geom = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable);
+                if (!geom || geom->getMorphTargetList().size() < 2)
+                    return;
+                const osg::Vec3Array* baseVerts = geom->getMorphTarget(0).getOffsets();
+                const osg::Vec3Array* origOffsets = geom->getMorphTarget(1).getOffsets();
+                if (!baseVerts || !origOffsets || baseVerts->size() != origOffsets->size() || baseVerts->empty())
+                    return;
+
+                float maxDelta = 0.f;
+                for (const osg::Vec3f& d : *origOffsets)
+                    maxDelta = std::max(maxDelta, d.length());
+                if (maxDelta < 15.f)
+                    return;
+
+                osg::Vec3f restNockSum;
+                osg::Vec3f origDeltaSum;
+                std::size_t peakCount = 0;
+                const float peakThreshold = maxDelta * 0.90f;
+                for (std::size_t i = 0; i < origOffsets->size(); ++i)
+                {
+                    if ((*origOffsets)[i].length() >= peakThreshold)
+                    {
+                        restNockSum += (*baseVerts)[i];
+                        origDeltaSum += (*origOffsets)[i];
+                        ++peakCount;
+                    }
+                }
+                if (peakCount == 0)
+                    return;
+
+                const osg::Vec3f restNock = restNockSum / static_cast<float>(peakCount);
+                const osg::Vec3f origNockDelta = origDeltaSum / static_cast<float>(peakCount);
+                const float origDeltaLen2 = origNockDelta.length2();
+                if (origDeltaLen2 < 1e-4f)
+                    return;
+
+                BowstringMorph morph;
+                morph.mGeometry = geom;
+                morph.mRestNock = restNock;
+                morph.mOrigNockDelta = origNockDelta;
+                morph.mLastDrawPull = osg::Vec3f(origNockDelta.x(), 0.f, 0.f);
+                morph.mLastAppliedPull = origNockDelta;
+                morph.mMaxBoundPullLen2 = origDeltaLen2;
+
+                const float stringThreshold = maxDelta * 0.50f;
+                for (std::size_t i = 0; i < origOffsets->size(); ++i)
+                {
+                    const osg::Vec3f& d = (*origOffsets)[i];
+                    if (d.length() > stringThreshold)
+                    {
+                        const float alpha = std::clamp((d * origNockDelta) / origDeltaLen2, 0.f, 1.f);
+                        morph.mVertices.push_back({ i, d, alpha });
+                    }
+                }
+                if (morph.mVertices.empty())
+                    return;
+
+                // Deep-clone target [1] offsets so we never mutate the shared VFS template.
+                morph.mLiveOffsets = new osg::Vec3Array(*origOffsets);
+                geom->getMorphTarget(1).setOffsets(morph.mLiveOffsets.get());
+                mOut.push_back(std::move(morph));
+            }
+        };
+
+        BowstringMorphVisitor visitor(mBowstringMorphs);
+        root.accept(visitor);
+    }
+
+    void NpcAnimation::fitBowstring()
+    {
+        osg::Node* weaponNode = mObjectParts[ESM::PRT_Weapon] ? mObjectParts[ESM::PRT_Weapon]->getNode() : nullptr;
+        if (!mArrowMount || mViewMode != VM_FirstPerson || mViewmodelSet != BrutalViewmodel_Bow || !weaponNode)
+        {
+            mBowstringMorphs.clear();
+            mBowstringWeaponNode = nullptr;
             return;
-        const auto right = getBoneWorldMatrix("Bip01 R Hand");
-        const auto left = getBoneWorldMatrix("Bip01 L Hand");
-        const osg::NodePathList paths = mNockedArrow->getParent(0)->getParentalNodePaths();
-        if (!right || !left || paths.empty())
+        }
+        if (weaponNode != mBowstringWeaponNode.get())
+        {
+            mBowstringMorphs.clear();
+            mBowstringWeaponNode = weaponNode;
+            collectBowstringMorphs(*weaponNode);
+        }
+        if (mBowstringMorphs.empty())
             return;
-        const osg::Vec3f nock = mArrowMount->mNock * *right;
-        const osg::Vec3f rest = mArrowMount->mRest * *left;
-        osg::Vec3f forward = rest - nock;
-        if (forward.normalize() < 1e-3f)
+
+        const auto nockOpt = getBowNockWorld();
+        if (!nockOpt)
             return;
-        // Turn the arrow onto the rest as the source animation starts pulling the string.
-        osg::Vec3f held = osg::Matrixf::transform3x3(mArrowMount->mHold, *right);
+
+        const osg::Vec3f nockWorld = *nockOpt;
         const float time = getCurrentTime("bowandarrow");
         const float fastStart = getTextKeyTime("bowandarrow: shoot fast start");
-        const float pull = getTextKeyTime(fastStart >= 0.f && time >= fastStart
-                ? "bowandarrow: shoot fast nock" : "bowandarrow: shoot min attack");
-        if (pull >= 0.f && time >= 0.f && time < pull && held.normalize() > 1e-3f)
+        const bool fast = fastStart >= 0.f && time >= fastStart;
+        const float pullStart = getTextKeyTime(fast ? "bowandarrow: shoot fast min attack" : "bowandarrow: shoot min attack");
+        const float maxAttack = getTextKeyTime(fast ? "bowandarrow: shoot fast max attack" : "bowandarrow: shoot max attack");
+        const bool drawingOrHolding
+            = mAmmunition && time >= 0.f && pullStart >= 0.f && maxAttack >= 0.f && time <= maxAttack + 0.01f;
+
+        float engage = 0.f;
+        if (drawingOrHolding)
         {
-            constexpr float nockTime = .15f;
-            const float u = std::clamp(1.f + (time - pull) / nockTime, 0.f, 1.f);
-            const float onBow = u * u * (3.f - 2.f * u);
-            forward = held * (1.f - onBow) + forward * onBow;
-            if (forward.normalize() < 1e-3f)
-                return;
+            constexpr float halfBlend = 0.04f;
+            const float u = std::clamp((time - (pullStart - halfBlend)) / (2.f * halfBlend), 0.f, 1.f);
+            engage = u * u * (3.f - 2.f * u);
         }
-        // Same orientation as in flight: +Y forward, no roll.
-        osg::Vec3f side = forward ^ osg::Z_AXIS;
-        if (side.normalize() < 1e-4f)
-            side = osg::X_AXIS;
-        const osg::Vec3f up = side ^ forward;
-        const osg::Matrixf world = osg::Matrixf(side.x(), side.y(), side.z(), 0.f, forward.x(), forward.y(),
-                                       forward.z(), 0.f, up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f)
-            * osg::Matrixf::translate(nock - forward * mNockedArrowBack);
-        mNockedArrow->setMatrix(world * osg::Matrixf::inverse(osg::computeLocalToWorld(paths.front())));
+
+        for (BowstringMorph& morph : mBowstringMorphs)
+        {
+            osg::ref_ptr<SceneUtil::MorphGeometry> geom;
+            if (!morph.mGeometry.lock(geom) || !morph.mLiveOffsets || geom->getMorphTargetList().size() < 2)
+                continue;
+
+            const float w = geom->getMorphTarget(1).getWeight();
+            osg::Vec3f desiredPull = morph.mLastDrawPull;
+
+            if (drawingOrHolding)
+            {
+                const osg::NodePathList paths = geom->getParentalNodePaths();
+                if (!paths.empty())
+                {
+                    const osg::Matrixf morphToWorld = osg::computeLocalToWorld(paths.front());
+                    const osg::Vec3f nockLocal = nockWorld * osg::Matrixf::inverse(morphToWorld);
+                    osg::Vec3f rawPull = nockLocal - morph.mRestNock;
+                    // Bowstrings only pull backward toward the archer (-X in Morrowind bow space).
+                    if (rawPull.x() > 0.f)
+                        rawPull.set(0.f, 0.f, 0.f);
+                    const osg::Vec3f actualPull = rawPull * engage;
+                    morph.mLastDrawPull = actualPull;
+                    desiredPull = w > 0.05f ? actualPull / w : actualPull;
+                }
+            }
+
+            if ((desiredPull - morph.mLastAppliedPull).length2() <= 1e-6f)
+                continue;
+
+            const osg::Vec3f deltaCorrection = desiredPull - morph.mOrigNockDelta;
+            for (const BowstringMorphVertex& v : morph.mVertices)
+                (*morph.mLiveOffsets)[v.mIndex] = v.mOrigOffset + deltaCorrection * v.mAlpha;
+
+            morph.mLastAppliedPull = desiredPull;
+            const float len2 = desiredPull.length2();
+            if (len2 > morph.mMaxBoundPullLen2)
+            {
+                morph.mMaxBoundPullLen2 = len2;
+                geom->dirtyBound();
+            }
+            geom->dirty();
+        }
+    }
+
+    void NpcAnimation::fitBowArm()
+    {
+        if (!mArrowMount || mViewMode != VM_FirstPerson || useFullBodyFirstPerson() || mBodyAwareness
+            || mViewmodelSet != BrutalViewmodel_Bow)
+            return;
+
+        const float time = getCurrentTime("bowandarrow");
+        if (time < 0.f)
+            return;
+
+        const float fastStart = getTextKeyTime("bowandarrow: shoot fast start");
+        const bool fast = fastStart >= 0.f && time >= fastStart;
+        const float pullStart = getTextKeyTime(fast ? "bowandarrow: shoot fast min attack" : "bowandarrow: shoot min attack");
+        const float maxAttack = getTextKeyTime(fast ? "bowandarrow: shoot fast max attack" : "bowandarrow: shoot max attack");
+        const float followStart
+            = getTextKeyTime(fast ? "bowandarrow: shoot fast follow start" : "bowandarrow: shoot follow start");
+        const float followStop
+            = getTextKeyTime(fast ? "bowandarrow: shoot fast follow stop" : "bowandarrow: shoot follow stop");
+        if (pullStart < 0.f || maxAttack <= pullStart || time < pullStart)
+            return;
+
+        float w = 0.f;
+        if (time <= maxAttack)
+        {
+            const float u = std::clamp((time - pullStart) / (maxAttack - pullStart), 0.f, 1.f);
+            w = u * u * (3.f - 2.f * u);
+        }
+        else if (followStart < 0.f || time <= followStart)
+        {
+            w = 1.f;
+        }
+        else if (followStop > followStart && time < followStop)
+        {
+            const float u = std::clamp((followStop - time) / (followStop - followStart), 0.f, 1.f);
+            w = u * u * (3.f - 2.f * u);
+        }
+        if (w <= 1e-4f)
+            return;
+
+        const NodeMap& nodeMap = getNodeMap();
+        const auto findBone = [&](std::string_view name) -> osg::MatrixTransform* {
+            const auto it = nodeMap.find(Misc::StringUtils::lowerCase(name));
+            return it != nodeMap.end() ? it->second.get() : nullptr;
+        };
+
+        osg::MatrixTransform* upperBone = findBone("Bip01 L UpperArm");
+        osg::MatrixTransform* forearmBone = findBone("Bip01 L Forearm");
+        osg::MatrixTransform* handBone = findBone("Bip01 L Hand");
+        osg::MatrixTransform* bowBone = findBone(sBrutalLeftWeaponBone);
+        if (!upperBone || !forearmBone || !handBone || !bowBone || upperBone->getNumParents() == 0)
+            return;
+
+        const auto upperParentPaths = upperBone->getParent(0)->getParentalNodePaths();
+        const auto wUpperOpt = getBoneWorldMatrix("Bip01 L UpperArm");
+        const auto wForearmOpt = getBoneWorldMatrix("Bip01 L Forearm");
+        const auto wHandOpt = getBoneWorldMatrix("Bip01 L Hand");
+        const auto wBowOpt = getBoneWorldMatrix(sBrutalLeftWeaponBone);
+        const auto wFinger1Opt = getBoneWorldMatrix("Bip01 L Finger1");
+        if (upperParentPaths.empty() || !wUpperOpt || !wForearmOpt || !wHandOpt || !wBowOpt)
+            return;
+
+        const osg::Matrixf wUpperParent = osg::computeLocalToWorld(upperParentPaths.front());
+        const osg::Matrixf wUpper = *wUpperOpt;
+        const osg::Matrixf wForearm = *wForearmOpt;
+        const osg::Matrixf wHand = *wHandOpt;
+        const osg::Matrixf wBow = *wBowOpt;
+
+        const osg::Vec3f pShOrig = wUpper.getTrans();
+        const osg::Vec3f pEl = wForearm.getTrans();
+        const osg::Vec3f pHa = wHand.getTrans();
+
+        // Shift the left shoulder slightly outward (closer to true shoulder width) at full draw
+        // so the straightened left sleeve clears the arrow fletching and bowstring cleanly.
+        const float actorYaw = mPtr.getRefData().getPosition().rot[2];
+        const osg::Vec3f leftDir(-std::cos(actorYaw), std::sin(actorYaw), 0.f);
+        const osg::Vec3f pSh = pShOrig + leftDir * (2.6f * w);
+
+        osg::Vec3f dShEl = pEl - pShOrig;
+        osg::Vec3f dStraight = pHa - pSh;
+        if (dShEl.normalize() < 1e-3f || dStraight.normalize() < 1e-3f)
+            return;
+
+        const auto rotateWorldInPlace = [](const osg::Matrixf& mat, const osg::Quat& q) {
+            osg::Matrixf out = mat;
+            out.setTrans(0.f, 0.f, 0.f);
+            out = out * osg::Matrixf::rotate(q);
+            out.setTrans(mat.getTrans());
+            return out;
+        };
+
+        // 1. Straighten upper arm onto shoulder -> hand line at full draw and release.
+        osg::Quat qUpperFull, qUpper;
+        qUpperFull.makeRotate(dShEl, dStraight);
+        qUpper.slerp(w, osg::Quat(), qUpperFull);
+        osg::Matrixf wUpperNew = rotateWorldInPlace(wUpper, qUpper);
+        wUpperNew.setTrans(pSh);
+        const osg::Matrixf mUpperNew = wUpperNew * osg::Matrixf::inverse(wUpperParent);
+
+        // 2. Extend forearm straight along the new upper-arm axis (0 deg elbow bend at w = 1).
+        const osg::Matrixf mForearmOrig = forearmBone->getMatrix();
+        const osg::Matrixf mHandOrig = handBone->getMatrix();
+        const osg::Matrixf wForearmAfterU = mForearmOrig * wUpperNew;
+        const osg::Vec3f pElNew = wForearmAfterU.getTrans();
+        osg::Vec3f dElHaCurr = (mHandOrig * wForearmAfterU).getTrans() - pElNew;
+        osg::Vec3f dUpperNew = pElNew - pSh;
+        if (dElHaCurr.normalize() < 1e-3f || dUpperNew.normalize() < 1e-3f)
+            return;
+
+        osg::Quat qForearmFull, qForearm;
+        qForearmFull.makeRotate(dElHaCurr, dUpperNew);
+        qForearm.slerp(w, osg::Quat(), qForearmFull);
+        const osg::Matrixf wForearmNew = rotateWorldInPlace(wForearmAfterU, qForearm);
+        const osg::Matrixf mForearmNew = wForearmNew * osg::Matrixf::inverse(wUpperNew);
+
+        const osg::Vec3f pHaNew = (mHandOrig * wForearmNew).getTrans();
+
+        // 3. Remove the sideways wrist kink introduced by hand_map["L"] so forearm -> wrist ->
+        // fist forms one strong straight line pushing into the bow grip, while counter-rotating
+        // Brutal Left Weapon around the seated grip center so bow aim stays unchanged.
+        osg::Quat qWrist;
+        if (wFinger1Opt)
+        {
+            osg::Vec3f dHandOrig = wFinger1Opt->getTrans() - pHa;
+            if (dHandOrig.normalize() >= 1e-3f)
+            {
+                osg::Quat qWristFull;
+                qWristFull.makeRotate(dHandOrig, dUpperNew);
+                qWrist.slerp(0.75f * w, osg::Quat(), qWristFull);
+            }
+        }
+        osg::Matrixf wHandNew = rotateWorldInPlace(wHand, qWrist);
+        wHandNew.setTrans(pHaNew);
+        const osg::Matrixf mHandNew = wHandNew * osg::Matrixf::inverse(wForearmNew);
+
+        const osg::Matrixf mBowOrig = bowBone->getMatrix();
+        const osg::Vec3f gripLocal(0.5f, 3.6f, -0.10f);
+        const osg::Vec3f pGripNew = (gripLocal * mBowOrig) * wHandNew;
+        osg::Matrixf wBowNew = wBow;
+        wBowNew.setTrans(0.f, 0.f, 0.f);
+        wBowNew.setTrans(pGripNew - osg::Matrixf::transform3x3(gripLocal, wBowNew));
+        const osg::Matrixf mBowNew = wBowNew * osg::Matrixf::inverse(wHandNew);
+
+        mBowArmSourcePose.emplace_back(upperBone, upperBone->getMatrix());
+        mBowArmSourcePose.emplace_back(forearmBone, mForearmOrig);
+        mBowArmSourcePose.emplace_back(handBone, mHandOrig);
+        mBowArmSourcePose.emplace_back(bowBone, mBowOrig);
+
+        upperBone->setMatrix(mUpperNew);
+        forearmBone->setMatrix(mForearmNew);
+        handBone->setMatrix(mHandNew);
+        bowBone->setMatrix(mBowNew);
+
+        if (mSkeleton)
+            mSkeleton->markDirty();
+    }
+
+    void NpcAnimation::fitNockedArrow()
+    {
+        fitBowArm();
+        fitBowstring();
+
+        if (!mAmmunition)
+            mHasLastBowArrowAim = false;
+
+        if (mArrowMount && mNockedArrow && mAmmunition && mViewMode == VM_FirstPerson
+            && mViewmodelSet == BrutalViewmodel_Bow && mNockedArrow->getNumParents() > 0)
+        {
+            const auto right = getBoneWorldMatrix("Bip01 R Hand");
+            const auto left = getBoneWorldMatrix("Bip01 L Hand");
+            const auto nockOpt = getBowNockWorld();
+            const osg::NodePathList paths = mNockedArrow->getParent(0)->getParentalNodePaths();
+            if (right && left && nockOpt && !paths.empty())
+            {
+                const float time = getCurrentTime("bowandarrow");
+                const float fastStart = getTextKeyTime("bowandarrow: shoot fast start");
+                const bool fast = fastStart >= 0.f && time >= fastStart;
+                const float fastNock = fast ? getTextKeyTime("bowandarrow: shoot fast nock") : -1.f;
+                const float maxAttack
+                    = getTextKeyTime(fast ? "bowandarrow: shoot fast max attack" : "bowandarrow: shoot max attack");
+                // In Dark Messiah's fast-reload clip the right hand grabs the next arrow behind/above
+                // the camera before sweeping into view from the top-right; keep the long shaft hidden
+                // until the hand actually enters the frame so it doesn't poke in from the top-left sky.
+                const bool hideEarlyFast = fast && fastNock >= 0.f && time < fastNock - 0.04f;
+                mNockedArrow->setNodeMask(hideEarlyFast ? 0u : ~0u);
+
+                const bool launching = maxAttack >= 0.f && time > maxAttack + 0.005f;
+                osg::Vec3f nock = *nockOpt;
+                osg::Vec3f rest = mArrowMount->mRest * *left;
+                if (const auto bowMount = getBoneWorldMatrix(sBrutalLeftWeaponBone))
+                {
+                    const osg::Vec3f restLocal = rest * osg::Matrixf::inverse(*bowMount);
+                    rest = (restLocal * mBowMountAdjust) * *bowMount;
+                }
+                osg::Vec3f forward = rest - nock;
+                bool validForward = false;
+                if (launching && mHasLastBowArrowAim)
+                {
+                    // During the release power stroke (maxAttack -> shoot release), slide the arrow
+                    // straight forward along its full-draw aim ray driven by the snapping bowstring
+                    // so the string propels the arrow instead of overtaking it.
+                    forward = mLastBowArrowForward;
+                    validForward = true;
+                    if (const auto strNock = getBowstringNockWorld())
+                    {
+                        const float advance = std::max(0.f, (*strNock - mLastBowArrowNock) * forward);
+                        nock = mLastBowArrowNock + forward * advance;
+                    }
+                    else
+                        nock = mLastBowArrowNock;
+                }
+                else if (forward.normalize() >= 1e-3f)
+                {
+                    validForward = true;
+                    // Turn the arrow onto the rest as the source animation starts pulling the string.
+                    osg::Vec3f held = osg::Matrixf::transform3x3(mArrowMount->mHold, *right);
+                    const float pull = fast
+                        ? (getTextKeyTime("bowandarrow: shoot fast min attack") >= 0.f
+                                ? getTextKeyTime("bowandarrow: shoot fast min attack") + 0.06f
+                                : fastNock)
+                        : getTextKeyTime("bowandarrow: shoot min attack");
+                    if (pull >= 0.f && time >= 0.f && time < pull && held.normalize() > 1e-3f)
+                    {
+                        const float nockTime = fast ? 0.14f : 0.15f;
+                        const float u = std::clamp(1.f + (time - pull) / nockTime, 0.f, 1.f);
+                        const float onBow = u * u * (3.f - 2.f * u);
+                        forward = held * (1.f - onBow) + forward * onBow;
+                        if (forward.normalize() < 1e-3f)
+                            validForward = false;
+                    }
+                    if (validForward)
+                    {
+                        mLastBowArrowNock = nock;
+                        mLastBowArrowForward = forward;
+                        mHasLastBowArrowAim = true;
+                    }
+                }
+                if (validForward)
+                {
+                    // Same orientation as in flight: +Y forward, no roll.
+                    osg::Vec3f side = forward ^ osg::Z_AXIS;
+                    if (side.normalize() < 1e-4f)
+                        side = osg::X_AXIS;
+                    const osg::Vec3f up = side ^ forward;
+                    const osg::Matrixf world = osg::Matrixf(side.x(), side.y(), side.z(), 0.f, forward.x(),
+                                                   forward.y(), forward.z(), 0.f, up.x(), up.y(), up.z(), 0.f, 0.f,
+                                                   0.f, 0.f, 1.f)
+                        * osg::Matrixf::translate(nock - forward * mNockedArrowBack);
+                    mNockedArrow->setMatrix(world * osg::Matrixf::inverse(osg::computeLocalToWorld(paths.front())));
+                }
+            }
+        }
     }
 
     void NpcAnimation::attachArrow()

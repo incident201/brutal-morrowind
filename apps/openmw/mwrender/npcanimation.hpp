@@ -35,6 +35,11 @@ namespace MWPhysics
     struct HeldObjectGrip;
 }
 
+namespace SceneUtil
+{
+    class MorphGeometry;
+}
+
 namespace MWRender
 {
 
@@ -517,7 +522,36 @@ namespace MWRender
         std::optional<ArrowMount> mArrowMount;
         osg::ref_ptr<osg::MatrixTransform> mNockedArrow;
         float mNockedArrowBack = 0.f;
+        struct BowstringMorphVertex
+        {
+            std::size_t mIndex = 0;
+            osg::Vec3f mOrigOffset;
+            float mAlpha = 1.f;
+        };
+        struct BowstringMorph
+        {
+            osg::observer_ptr<SceneUtil::MorphGeometry> mGeometry;
+            osg::ref_ptr<osg::Vec3Array> mLiveOffsets;
+            osg::Vec3f mRestNock;
+            osg::Vec3f mOrigNockDelta;
+            osg::Vec3f mLastDrawPull;
+            osg::Vec3f mLastAppliedPull;
+            float mMaxBoundPullLen2 = 0.f;
+            std::vector<BowstringMorphVertex> mVertices;
+        };
+        osg::observer_ptr<osg::Node> mBowstringWeaponNode;
+        std::vector<BowstringMorph> mBowstringMorphs;
+        osg::Matrixf mBowMountAdjust;
+        osg::Vec3f mLastBowArrowNock;
+        osg::Vec3f mLastBowArrowForward{ 0.f, 1.f, 0.f };
+        bool mHasLastBowArrowAim = false;
+        std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBowArmSourcePose;
         void loadArrowMount();
+        std::optional<osg::Vec3f> getBowNockWorld() const;
+        std::optional<osg::Vec3f> getBowstringNockWorld() const;
+        void fitBowArm();
+        void collectBowstringMorphs(osg::Node& root);
+        void fitBowstring();
         bool hasPolearmViewmodel() const
         {
             return mViewmodelSet == BrutalViewmodel_Staff || mViewmodelSet == BrutalViewmodel_Spear;

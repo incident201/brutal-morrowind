@@ -14,6 +14,7 @@
 #include <BulletCollision/CollisionShapes/btConvexHullShape.h>
 #include <BulletDynamics/Dynamics/btRigidBody.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -68,19 +69,43 @@ namespace MWPhysics
 
     namespace
     {
+        // Slender projectiles (arrows, bolts, darts) have 100:1+ principal inertia anisotropy
+        // in Bullet, which amplifies oblique contact impulses into perpetual end-over-end
+        // cartwheeling ("walking" across stone). Bound the minimum principal inertia to 12%
+        // of the maximum so slender items tumble and settle naturally.
+        void stabilizeInertia(btVector3& inertia, float mass)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+                if (!std::isfinite(inertia[axis]) || inertia[axis] <= btScalar(0))
+                    inertia[axis] = mass;
+            const btScalar maxI = std::max({ inertia[0], inertia[1], inertia[2] });
+            const btScalar floorI = maxI * btScalar(0.12);
+            for (int axis = 0; axis < 3; ++axis)
+                if (inertia[axis] < floorI)
+                    inertia[axis] = floorI;
+        }
+
         // Bullet's rolling/spinning friction limits carry length units (torque = mu * normalImpulse),
         // and OpenMW runs at ~70 units/m with gravity = -627.2 u/s^2. Scale rolling/spinning
         // resistance to the prop's half-extents and use unit-scale sleeping thresholds so curved
         // bows, thin blades, bottles and books settle cleanly instead of rocking indefinitely.
         void configureDynamicBody(btRigidBody& body, const btVector3& halfExtent, btScalar restitution)
         {
+            std::array<btScalar, 3> sorted{ halfExtent.x(), halfExtent.y(), halfExtent.z() };
+            std::sort(sorted.begin(), sorted.end());
+            const bool slenderRod = sorted[2] > btScalar(6.0)
+                && sorted[2] > std::max(sorted[1], btScalar(0.5)) * btScalar(3.5);
             const btScalar radius = std::clamp<btScalar>(halfExtent.length() * btScalar(0.5), btScalar(1.5), btScalar(12));
-            body.setFriction(btScalar(0.75));
-            body.setRollingFriction(std::clamp<btScalar>(radius * btScalar(0.30), btScalar(0.8), btScalar(3.0)));
-            body.setSpinningFriction(std::clamp<btScalar>(radius * btScalar(0.45), btScalar(1.0), btScalar(4.5)));
-            body.setRestitution(restitution);
-            body.setDamping(btScalar(0.08), btScalar(0.45));
-            body.setSleepingThresholds(btScalar(6.0), btScalar(0.35));
+            body.setFriction(slenderRod ? btScalar(0.85) : btScalar(0.75));
+            body.setRollingFriction(std::clamp<btScalar>(radius * (slenderRod ? btScalar(0.45) : btScalar(0.30)),
+                slenderRod ? btScalar(1.4) : btScalar(0.8), btScalar(4.0)));
+            body.setSpinningFriction(std::clamp<btScalar>(radius * (slenderRod ? btScalar(0.65) : btScalar(0.45)),
+                slenderRod ? btScalar(1.8) : btScalar(1.0), btScalar(5.5)));
+            body.setRestitution(slenderRod ? btScalar(0) : restitution);
+            body.setDamping(slenderRod ? btScalar(0.14) : btScalar(0.08),
+                slenderRod ? btScalar(0.72) : btScalar(0.45));
+            body.setSleepingThresholds(slenderRod ? btScalar(8.0) : btScalar(6.0),
+                slenderRod ? btScalar(0.65) : btScalar(0.35));
         }
     }
 
@@ -100,6 +125,7 @@ namespace MWPhysics
         mDynamicShape->setMargin(0.05f);
         btVector3 inertia;
         mDynamicShape->calculateLocalInertia(mass, inertia);
+        stabilizeInertia(inertia, mass);
         auto body = std::make_unique<btRigidBody>(mass, nullptr, mDynamicShape.get(), inertia);
         btTransform transform = mCollisionObject->getWorldTransform();
         transform.setOrigin(transform * mDynamicCenter);
@@ -145,6 +171,7 @@ namespace MWPhysics
         if (!std::isfinite(inertia[0]) || !std::isfinite(inertia[1]) || !std::isfinite(inertia[2])
             || inertia[0] <= 0.f || inertia[1] <= 0.f || inertia[2] <= 0.f)
             throw std::runtime_error("Invalid released equipment motion or inertia");
+        stabilizeInertia(inertia, mass);
         btTransform transform = mCollisionObject->getWorldTransform();
         const auto offset = transform.getBasis() * center;
         const auto angular = Misc::Convert::toBullet(angularVelocity);
@@ -186,9 +213,7 @@ namespace MWPhysics
             {
                 btVector3 inertia;
                 mDynamicShape->calculateLocalInertia(mass, inertia);
-                for (int axis = 0; axis < 3; ++axis)
-                    if (!std::isfinite(inertia[axis]) || inertia[axis] <= 0.f)
-                        inertia[axis] = mass;
+                stabilizeInertia(inertia, mass);
                 existing->setMassProps(mass, inertia);
                 existing->updateInertiaTensor();
                 mDynamicMass = mass;
@@ -254,9 +279,7 @@ namespace MWPhysics
         }
         btVector3 inertia(0, 0, 0);
         shape->calculateLocalInertia(mass, inertia);
-        for (int axis = 0; axis < 3; ++axis)
-            if (!std::isfinite(inertia[axis]) || inertia[axis] <= 0.f)
-                inertia[axis] = mass;
+        stabilizeInertia(inertia, mass);
         btTransform transform = mCollisionObject->getWorldTransform();
         transform.setOrigin(transform.getOrigin() + transform.getBasis() * center);
         auto body = std::make_unique<btRigidBody>(mass, nullptr, shape.get(), inertia);
@@ -309,6 +332,7 @@ namespace MWPhysics
         {
             btVector3 inertia;
             mDynamicShape->calculateLocalInertia(mass, inertia);
+            stabilizeInertia(inertia, mass);
             body->setMassProps(mass, inertia);
             body->updateInertiaTensor();
             mDynamicMass = mass;

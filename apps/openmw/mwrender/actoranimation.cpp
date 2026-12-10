@@ -116,8 +116,8 @@ namespace MWRender
         return std::make_unique<PartHolder>(instance);
     }
 
-    osg::ref_ptr<osg::Node> ActorAnimation::attach(
-        VFS::Path::NormalizedView model, std::string_view bonename, std::string_view bonefilter, bool isLight)
+    osg::ref_ptr<osg::Node> ActorAnimation::attach(VFS::Path::NormalizedView model, std::string_view bonename,
+        std::string_view bonefilter, bool isLight, bool allowLeftMirror)
     {
         osg::ref_ptr<const osg::Node> templateNode = mResourceSystem->getSceneManager()->getTemplate(model);
 
@@ -128,11 +128,11 @@ namespace MWRender
         if (isLight)
         {
             osg::Quat rotation(osg::DegreesToRadians(-90.f), osg::Vec3f(1, 0, 0));
-            return SceneUtil::attach(
-                templateNode, mObjectRoot, bonefilter, found->second, mResourceSystem->getSceneManager(), &rotation);
+            return SceneUtil::attach(templateNode, mObjectRoot, bonefilter, found->second,
+                mResourceSystem->getSceneManager(), &rotation, allowLeftMirror);
         }
-        return SceneUtil::attach(
-            std::move(templateNode), mObjectRoot, bonefilter, found->second, mResourceSystem->getSceneManager());
+        return SceneUtil::attach(std::move(templateNode), mObjectRoot, bonefilter, found->second,
+            mResourceSystem->getSceneManager(), nullptr, allowLeftMirror);
     }
 
     std::string ActorAnimation::getShieldMesh(const MWWorld::ConstPtr& shield, bool female) const

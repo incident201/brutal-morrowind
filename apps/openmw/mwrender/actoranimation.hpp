@@ -140,8 +140,8 @@ namespace MWRender
         PartHolderPtr attachMesh(
             VFS::Path::NormalizedView model, std::string_view bonename, const osg::Vec4f* glowColor = nullptr);
 
-        osg::ref_ptr<osg::Node> attach(
-            VFS::Path::NormalizedView model, std::string_view bonename, std::string_view bonefilter, bool isLight);
+        osg::ref_ptr<osg::Node> attach(VFS::Path::NormalizedView model, std::string_view bonename,
+            std::string_view bonefilter, bool isLight, bool allowLeftMirror = true);
 
         PartHolderPtr mScabbard;
         PartHolderPtr mHolsteredShield;

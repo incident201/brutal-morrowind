@@ -1464,29 +1464,60 @@ namespace MWPhysics
             }
             if (!supported.contains(body))
             {
-                mPropSettle.erase(body);
+                if (auto it = mPropSettle.find(body); it != mPropSettle.end())
+                {
+                    it->second.airTime += float(dt);
+                    const btScalar vz = std::abs(body->getLinearVelocity().z());
+                    if (it->second.airTime > 0.22f || vz > btScalar(65))
+                        mPropSettle.erase(it);
+                }
                 continue;
             }
             btVector3 linVel = body->getLinearVelocity();
             btVector3 angVel = body->getAngularVelocity();
+            const bool isMissile = mSettlingMissiles.contains(body);
+            // Any prop scraping along a floor with fast spin (e.g. a ricocheted arrow
+            // cartwheeling or rolling on stone) loses spin and sliding velocity on contact
+            // instead of "walking" or rolling endlessly across the floor.
+            if (isMissile && std::abs(linVel.z()) < btScalar(55))
+            {
+                const btScalar spinRate = angVel.length2() > btScalar(2.5 * 2.5) ? btScalar(8.5) : btScalar(4.0);
+                angVel *= btExp(-spinRate * dt);
+                linVel.setX(linVel.x() * btExp(btScalar(-3.5) * dt));
+                linVel.setY(linVel.y() * btExp(btScalar(-3.5) * dt));
+                body->setLinearVelocity(linVel);
+                body->setInterpolationLinearVelocity(linVel);
+                body->setAngularVelocity(angVel);
+                body->setInterpolationAngularVelocity(angVel);
+            }
+            else if (std::abs(linVel.z()) < btScalar(50) && angVel.length2() > btScalar(2.5 * 2.5))
+            {
+                angVel *= btExp(btScalar(-5.0) * dt);
+                body->setAngularVelocity(angVel);
+                body->setInterpolationAngularVelocity(angVel);
+            }
             const btScalar linSpeed = linVel.length();
             const btScalar angSpeed = angVel.length();
             const btTransform& pose = body->getWorldTransform();
-            auto [it, inserted] = mPropSettle.try_emplace(body, PropSettleState{ pose, 0.f, 0.f });
+            auto [it, inserted] = mPropSettle.try_emplace(body, PropSettleState{ pose, 0.f, 0.f, 0.f });
             auto& st = it->second;
+            st.airTime = 0.f;
             if (inserted)
                 continue;
-            if (linSpeed < btScalar(40) && angSpeed < btScalar(3.5))
+            const btScalar maxLinGate = isMissile ? btScalar(85) : btScalar(40);
+            const btScalar maxAngGate = isMissile ? btScalar(14.0) : btScalar(3.5);
+            const btScalar maxPosErr = isMissile ? btScalar(8.0) : btScalar(4.5);
+            if (linSpeed < maxLinGate && angSpeed < maxAngGate && std::abs(linVel.z()) < btScalar(35))
             {
                 const btScalar posErr = (pose.getOrigin() - st.anchorPose.getOrigin()).length();
-                if (posErr < btScalar(4.5))
+                if (posErr < maxPosErr)
                 {
                     st.rockTime += float(dt);
-                    // Progressive contact-gated damping stops curved bows, books, and thin blades
-                    // from rocking or micro-sliding endlessly on stone/cobblestone floors.
-                    const float ramp = std::clamp(st.rockTime / 0.8f, 0.f, 1.f);
-                    const btScalar linRate = btScalar(2.8f + 5.2f * ramp);
-                    const btScalar angRate = btScalar(4.2f + 7.8f * ramp);
+                    // Progressive contact-gated damping stops curved bows, books, thin blades,
+                    // and ricocheted arrows from rocking or spinning endlessly on stone floors.
+                    const float ramp = std::clamp(st.rockTime / (isMissile ? 0.5f : 0.8f), 0.f, 1.f);
+                    const btScalar linRate = btScalar((isMissile ? 4.5f : 2.8f) + 6.5f * ramp);
+                    const btScalar angRate = btScalar((isMissile ? 6.5f : 4.2f) + 9.5f * ramp);
                     linVel *= btExp(-linRate * dt);
                     angVel *= btExp(-angRate * dt);
                     body->setLinearVelocity(linVel);
@@ -1496,12 +1527,16 @@ namespace MWPhysics
 
                     const btScalar newLin = linVel.length();
                     const btScalar newAng = angVel.length();
-                    if (posErr < btScalar(1.5) && newLin < btScalar(10) && newAng < btScalar(0.55))
+                    if (posErr < (isMissile ? btScalar(2.5) : btScalar(1.5))
+                        && newLin < (isMissile ? btScalar(14) : btScalar(10))
+                        && newAng < (isMissile ? btScalar(0.85) : btScalar(0.55)))
                         st.stillTime += float(dt);
                     else
                         st.stillTime = std::max(0.f, st.stillTime - float(dt) * 0.5f);
 
-                    if (st.stillTime >= 0.45f || (st.rockTime >= 1.6f && newLin < btScalar(20) && newAng < btScalar(1.2)))
+                    const float forceRock = isMissile ? 1.1f : 1.6f;
+                    if (st.stillTime >= (isMissile ? 0.30f : 0.45f)
+                        || (st.rockTime >= forceRock && newLin < btScalar(24) && newAng < btScalar(1.5)))
                     {
                         body->setLinearVelocity(btVector3(0, 0, 0));
                         body->setAngularVelocity(btVector3(0, 0, 0));
@@ -1517,10 +1552,13 @@ namespace MWPhysics
                 {
                     st.anchorPose = pose;
                     st.stillTime = 0.f;
-                    st.rockTime = 0.f;
-                    if (linSpeed < btScalar(25) && angSpeed < btScalar(2.2))
+                    if (!isMissile)
+                        st.rockTime = 0.f;
+                    else
+                        st.rockTime = std::max(0.f, st.rockTime - float(dt) * 0.5f);
+                    if (linSpeed < btScalar(35) && angSpeed < (isMissile ? btScalar(8.0) : btScalar(2.2)))
                     {
-                        angVel *= btExp(btScalar(-2.0) * dt);
+                        angVel *= btExp(btScalar(isMissile ? -4.5 : -2.0) * dt);
                         body->setAngularVelocity(angVel);
                         body->setInterpolationAngularVelocity(angVel);
                     }

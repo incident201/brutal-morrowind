@@ -329,6 +329,7 @@ namespace MWPhysics
             btTransform anchorPose{ btTransform::getIdentity() };
             float stillTime = 0.f;
             float rockTime = 0.f;
+            float airTime = 0.f;
         };
         std::unordered_map<const btRigidBody*, PropSettleState> mPropSettle;
         std::vector<AuthoredWallAnchor> detectOverlappingWallsUnsafe(

@@ -162,8 +162,13 @@ namespace MWRender
             if (node.valid())
                 node->setMatrix(source);
         mSwordWipeSourcePose.clear();
-        if (!wipeFitted && mClinchSourcePose.empty() && mSwordWallSourcePose.empty() && mHeldGripSourcePose.empty()
-            && mBackstabSourcePose.empty())
+        const bool bowArmFitted = !mBowArmSourcePose.empty();
+        for (const auto& [node, source] : mBowArmSourcePose | std::views::reverse)
+            if (node.valid())
+                node->setMatrix(source);
+        mBowArmSourcePose.clear();
+        if (!wipeFitted && !bowArmFitted && mClinchSourcePose.empty() && mSwordWallSourcePose.empty()
+            && mHeldGripSourcePose.empty() && mBackstabSourcePose.empty())
         {
             if (restoreArmPitch() && mSkeleton)
                 mSkeleton->markDirty();
