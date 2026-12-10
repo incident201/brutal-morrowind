@@ -3878,6 +3878,22 @@ namespace MWRender
                 attached->accept(collector);
                 if (collector.tris.size() >= 4 && (collector.yMax - collector.yMin) >= 8.f)
                 {
+                    struct Seg2D
+                    {
+                        float x0, z0, x1, z1;
+                        float minX, maxX, minZ, maxZ;
+                    };
+                    struct SliceCluster
+                    {
+                        float minX = 0.f, maxX = 0.f;
+                        float minZ = 0.f, maxZ = 0.f;
+                        float cx = 0.f, cz = 0.f;
+                        float rx = 0.f, rz = 0.f;
+                        float rMax = 0.f;
+                        float dist0 = 0.f;
+                        float distCenter = 0.f;
+                        unsigned count = 0;
+                    };
                     struct SliceStats
                     {
                         float y = 0.f;
@@ -3886,46 +3902,192 @@ namespace MWRender
                         float rMax = 0.f;
                         unsigned count = 0;
                     };
-                    const auto measureSlice = [&](float y0) -> SliceStats {
-                        float minX = std::numeric_limits<float>::max();
-                        float maxX = std::numeric_limits<float>::lowest();
-                        float minZ = std::numeric_limits<float>::max();
-                        float maxZ = std::numeric_limits<float>::lowest();
-                        unsigned hits = 0;
-                        const auto testEdge = [&](const osg::Vec3f& p0, const osg::Vec3f& p1) {
-                            if ((p0.y() <= y0 && p1.y() >= y0) || (p1.y() <= y0 && p0.y() >= y0))
-                            {
-                                const float dy = p1.y() - p0.y();
-                                const float t = std::abs(dy) > 1e-6f ? std::clamp((y0 - p0.y()) / dy, 0.f, 1.f) : 0.5f;
-                                const float x = p0.x() + t * (p1.x() - p0.x());
-                                const float z = p0.z() + t * (p1.z() - p0.z());
-                                minX = std::min(minX, x);
-                                maxX = std::max(maxX, x);
-                                minZ = std::min(minZ, z);
-                                maxZ = std::max(maxZ, z);
-                                ++hits;
-                            }
+
+                    const auto ptSegDist2 = [](float px, float pz, const Seg2D& s) -> float {
+                        const float vx = s.x1 - s.x0;
+                        const float vz = s.z1 - s.z0;
+                        const float wx = px - s.x0;
+                        const float wz = pz - s.z0;
+                        const float vv = vx * vx + vz * vz;
+                        const float t = vv > 1e-12f ? std::clamp((wx * vx + wz * vz) / vv, 0.f, 1.f) : 0.f;
+                        const float dx = px - (s.x0 + t * vx);
+                        const float dz = pz - (s.z0 + t * vz);
+                        return dx * dx + dz * dz;
+                    };
+                    const auto segmentsIntersect = [](const Seg2D& a, const Seg2D& b) -> bool {
+                        if (a.maxX < b.minX || b.maxX < a.minX || a.maxZ < b.minZ || b.maxZ < a.minZ)
+                            return false;
+                        const auto orient = [](float ax, float az, float bx, float bz, float cx, float cz) {
+                            return (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
                         };
+                        const float o1 = orient(a.x0, a.z0, a.x1, a.z1, b.x0, b.z0);
+                        const float o2 = orient(a.x0, a.z0, a.x1, a.z1, b.x1, b.z1);
+                        const float o3 = orient(b.x0, b.z0, b.x1, b.z1, a.x0, a.z0);
+                        const float o4 = orient(b.x0, b.z0, b.x1, b.z1, a.x1, a.z1);
+                        return ((o1 > 0.f && o2 < 0.f) || (o1 < 0.f && o2 > 0.f))
+                            && ((o3 > 0.f && o4 < 0.f) || (o3 < 0.f && o4 > 0.f));
+                    };
+
+                    // Partition each Y-plane cross-section into 2D connected components so
+                    // detached knuckle-bows, basket hilts, swept prongs, or downturned
+                    // crossguard tips never merge with the actual grip shaft.
+                    constexpr float kClusterGap = 0.6f;
+                    constexpr float kClusterGap2 = kClusterGap * kClusterGap;
+                    const auto segWithinGap = [&](const Seg2D& a, const Seg2D& b) -> bool {
+                        if (segmentsIntersect(a, b))
+                            return true;
+                        return std::min({ ptSegDist2(a.x0, a.z0, b), ptSegDist2(a.x1, a.z1, b),
+                                   ptSegDist2(b.x0, b.z0, a), ptSegDist2(b.x1, b.z1, a) })
+                            <= kClusterGap2;
+                    };
+                    const auto sliceClusters = [&](float y0) -> std::vector<SliceCluster> {
+                        std::vector<Seg2D> segs;
                         for (const auto& tri : collector.tris)
                         {
                             if (std::max({ tri.a.y(), tri.b.y(), tri.c.y() }) < y0
                                 || std::min({ tri.a.y(), tri.b.y(), tri.c.y() }) > y0)
                                 continue;
+                            float px[3], pz[3];
+                            unsigned np = 0;
+                            const auto testEdge = [&](const osg::Vec3f& p0, const osg::Vec3f& p1) {
+                                if ((p0.y() <= y0 && p1.y() >= y0) || (p1.y() <= y0 && p0.y() >= y0))
+                                {
+                                    const float dy = p1.y() - p0.y();
+                                    const float t
+                                        = std::abs(dy) > 1e-6f ? std::clamp((y0 - p0.y()) / dy, 0.f, 1.f) : 0.5f;
+                                    px[np] = p0.x() + t * (p1.x() - p0.x());
+                                    pz[np] = p0.z() + t * (p1.z() - p0.z());
+                                    ++np;
+                                }
+                            };
                             testEdge(tri.a, tri.b);
                             testEdge(tri.b, tri.c);
                             testEdge(tri.c, tri.a);
+                            if (np < 2)
+                                continue;
+                            unsigned i0 = 0, i1 = 1;
+                            if (np == 3)
+                            {
+                                const auto d2 = [&](unsigned a, unsigned b) {
+                                    const float dx = px[a] - px[b];
+                                    const float dz = pz[a] - pz[b];
+                                    return dx * dx + dz * dz;
+                                };
+                                float best = d2(0, 1);
+                                if (const float cand = d2(0, 2); cand > best)
+                                {
+                                    best = cand;
+                                    i0 = 0;
+                                    i1 = 2;
+                                }
+                                if (const float cand = d2(1, 2); cand > best)
+                                {
+                                    i0 = 1;
+                                    i1 = 2;
+                                }
+                            }
+                            segs.push_back({ px[i0], pz[i0], px[i1], pz[i1], std::min(px[i0], px[i1]),
+                                std::max(px[i0], px[i1]), std::min(pz[i0], pz[i1]), std::max(pz[i0], pz[i1]) });
                         }
+                        const size_t nSeg = segs.size();
+                        if (nSeg < 3)
+                            return {};
+
+                        std::sort(segs.begin(), segs.end(),
+                            [](const Seg2D& a, const Seg2D& b) { return a.minX < b.minX; });
+
+                        std::vector<size_t> uf(nSeg);
+                        for (size_t i = 0; i < nSeg; ++i)
+                            uf[i] = i;
+                        const auto findRoot = [&](size_t i) {
+                            while (uf[i] != i)
+                            {
+                                uf[i] = uf[uf[i]];
+                                i = uf[i];
+                            }
+                            return i;
+                        };
+
+                        for (size_t i = 0; i < nSeg; ++i)
+                        {
+                            const Seg2D& a = segs[i];
+                            for (size_t j = i + 1; j < nSeg; ++j)
+                            {
+                                const Seg2D& b = segs[j];
+                                if (b.minX > a.maxX + kClusterGap)
+                                    break;
+                                if (b.minZ > a.maxZ + kClusterGap || a.minZ > b.maxZ + kClusterGap)
+                                    continue;
+                                const size_t ra = findRoot(i);
+                                const size_t rb = findRoot(j);
+                                if (ra != rb && segWithinGap(a, b))
+                                    uf[ra] = rb;
+                            }
+                        }
+
+                        std::vector<SliceCluster> accum(nSeg);
+                        for (size_t i = 0; i < nSeg; ++i)
+                        {
+                            const size_t r = findRoot(i);
+                            SliceCluster& c = accum[r];
+                            if (c.count == 0)
+                            {
+                                c.minX = segs[i].minX;
+                                c.maxX = segs[i].maxX;
+                                c.minZ = segs[i].minZ;
+                                c.maxZ = segs[i].maxZ;
+                            }
+                            else
+                            {
+                                c.minX = std::min(c.minX, segs[i].minX);
+                                c.maxX = std::max(c.maxX, segs[i].maxX);
+                                c.minZ = std::min(c.minZ, segs[i].minZ);
+                                c.maxZ = std::max(c.maxZ, segs[i].maxZ);
+                            }
+                            ++c.count;
+                        }
+
+                        std::vector<SliceCluster> clusters;
+                        for (auto& c : accum)
+                        {
+                            if (c.count < 3)
+                                continue;
+                            c.cx = 0.5f * (c.minX + c.maxX);
+                            c.cz = 0.5f * (c.minZ + c.maxZ);
+                            c.rx = 0.5f * (c.maxX - c.minX);
+                            c.rz = 0.5f * (c.maxZ - c.minZ);
+                            c.rMax = std::max(c.rx, c.rz);
+                            const float ox = c.minX > 0.f ? c.minX : (c.maxX < 0.f ? -c.maxX : 0.f);
+                            const float oz = c.minZ > 0.f ? c.minZ : (c.maxZ < 0.f ? -c.maxZ : 0.f);
+                            c.dist0 = std::hypot(ox, oz);
+                            c.distCenter = std::hypot(c.cx, c.cz);
+                            clusters.push_back(c);
+                        }
+                        return clusters;
+                    };
+
+                    const auto measureSlice = [&](float y0) -> SliceStats {
+                        const auto clusters = sliceClusters(y0);
                         SliceStats s;
                         s.y = y0;
-                        s.count = hits;
-                        if (hits >= 3)
-                        {
-                            s.cx = 0.5f * (minX + maxX);
-                            s.cz = 0.5f * (minZ + maxZ);
-                            s.rx = 0.5f * (maxX - minX);
-                            s.rz = 0.5f * (maxZ - minZ);
-                            s.rMax = std::max(s.rx, s.rz);
-                        }
+                        if (clusters.empty())
+                            return s;
+                        // Pick the handle shaft: closest component to the authored NIF grip origin (0,0);
+                        // if concentric components enclose (0,0), prefer the inner shaft (smaller rMax).
+                        const auto best = std::min_element(clusters.begin(), clusters.end(),
+                            [](const SliceCluster& a, const SliceCluster& b) {
+                                if (std::abs(a.dist0 - b.dist0) > 1e-4f)
+                                    return a.dist0 < b.dist0;
+                                if (a.dist0 <= 1e-4f && std::abs(a.rMax - b.rMax) > 1e-4f)
+                                    return a.rMax < b.rMax;
+                                return a.distCenter < b.distCenter;
+                            });
+                        s.cx = best->cx;
+                        s.cz = best->cz;
+                        s.rx = best->rx;
+                        s.rz = best->rz;
+                        s.rMax = best->rMax;
+                        s.count = best->count;
                         return s;
                     };
 
@@ -3946,7 +4108,8 @@ namespace MWRender
                             slices.push_back(s);
                         }
                     }
-                    if (!slices.empty())
+                    constexpr float kMaxHandleRadius = 3.0f;
+                    if (!slices.empty() && minR <= kMaxHandleRadius)
                     {
                         const float keepMax = std::max(minR * 1.4f, minR + 0.35f);
                         float cx = 0.f, cz = 0.f, rx = 0.f, rz = 0.f;
@@ -3977,8 +4140,13 @@ namespace MWRender
                                 const float scanHi = std::min(10.f, collector.yMax);
                                 for (float y0 = 0.f; y0 <= scanHi; y0 += 0.5f)
                                 {
-                                    const SliceStats s = measureSlice(y0);
-                                    if (s.count >= 3 && s.rMax > guardThresh)
+                                    const auto clusters = sliceClusters(y0);
+                                    const bool hasGuard = std::any_of(clusters.begin(), clusters.end(),
+                                        [&](const SliceCluster& c) {
+                                            return c.minX <= cx && cx <= c.maxX && c.minZ <= cz && cz <= c.maxZ
+                                                && c.rMax > guardThresh;
+                                        });
+                                    if (hasGuard)
                                     {
                                         yGuard = y0;
                                         break;
