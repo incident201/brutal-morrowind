@@ -37,6 +37,9 @@ jobs:
     - uses: actions/setup-python@v6
       with:
         python-version: '3.12'
+    - name: Load the cache helper from this workflow revision
+      run: |
+        curl --fail --retry 3 -L 'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.workflow_sha }}/CI/brutal/macos-compiler-cache.py' -o "$RUNNER_TEMP/macos-compiler-cache.py"
     - name: Install build tools and arm64 dependencies
       run: |
         set -euo pipefail
@@ -59,7 +62,7 @@ jobs:
         7z x -y -o/tmp/openmw-deps-pre "$FILE"
         mv /tmp/openmw-deps-pre/*/ /tmp/openmw-deps/
         rm -f "$FILE" manifest.txt
-    - uses: actions/cache@v5
+    - uses: actions/cache/restore@v5
       id: qt
       with:
         path: ${{ github.workspace }}/Qt
@@ -75,6 +78,12 @@ jobs:
           fi
         done
         exit 1
+    - name: Save Qt before the long compiler stage
+      if: steps.qt.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ github.workspace }}/Qt
+        key: qt-6.8.3-macos-universal-minimal
     - name: Reuse the checksummed arm64 runtime from the published RC1 release
       env:
         GH_TOKEN: ${{ github.token }}
@@ -143,7 +152,16 @@ jobs:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-macos-cross-arm64-${{ steps.source.outputs.revision }}
         restore-keys: ccache-macos-cross-arm64-
+    - name: Restore a compiler checkpoint if the Actions cache was evicted
+      if: steps.ccache.outputs.cache-matched-key == ''
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python "$RUNNER_TEMP/macos-compiler-cache.py" restore --artifact compiler-cache-macos-cross-arm64 --directory "$CCACHE_DIR"
+    - name: Reset compiler cache statistics
+      run: python "$RUNNER_TEMP/macos-compiler-cache.py" start
     - name: Configure cross host and build arm64 package
+      id: build-package
       run: |
         set -euo pipefail
         export PATH="$BRUTAL_QT_ROOT/bin:$PATH"
@@ -164,12 +182,30 @@ jobs:
         path.write_text(source)
         PY
         bash CI/brutal/build-macos.sh "$PWD/build-macos" "$PWD/dist"
+    - name: Report compiler hits and misses
+      if: always() && steps.build-package.outcome != 'skipped'
+      run: python "$RUNNER_TEMP/macos-compiler-cache.py" report --output compiler-cache-stats.json --restored-key '${{ steps.ccache.outputs.cache-matched-key }}'
     - name: Save compiler cache even if packaging fails
       if: always() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v5
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-macos-cross-arm64-${{ steps.source.outputs.revision }}
+    - name: Preserve a compiler checkpoint outside the shared cache quota
+      if: always() && steps.build-package.outcome != 'skipped' && github.ref_name == github.event.repository.default_branch
+      uses: actions/upload-artifact@v6
+      with:
+        name: compiler-cache-macos-cross-arm64
+        path: ${{ env.CCACHE_DIR }}
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 7
+    - name: Store compiler cache statistics
+      if: always() && steps.build-package.outcome != 'skipped'
+      uses: actions/upload-artifact@v6
+      with:
+        name: macos-cross-cache-statistics
+        path: compiler-cache-stats.json
     - name: Check signed arm64 bundle and provenance
       env:
         BRUTAL_EXPECTED_REVISION: ${{ steps.source.outputs.revision }}

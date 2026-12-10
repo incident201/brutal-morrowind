@@ -17,6 +17,10 @@ on:
         type: string
         default: ''
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   Package:
     runs-on: ${{ inputs.runner || 'macos-15' }}
@@ -38,6 +42,10 @@ jobs:
       id: source
       run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+    - name: Load the cache helper from this workflow revision
+      run: |
+        curl --fail --retry 3 -L 'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.workflow_sha }}/CI/brutal/macos-compiler-cache.py' -o "$RUNNER_TEMP/macos-compiler-cache.py"
+
     - name: Install the dependencies
       run: |
         set -euo pipefail
@@ -45,8 +53,14 @@ jobs:
         export HOMEBREW_NO_AUTO_UPDATE=1
         export HOMEBREW_NO_INSTALL_CLEANUP=1
         export HOMEBREW_NO_ENV_HINTS=1
-        brew install p7zip qtbase qtsvg qttools qttranslations ccache ninja
+        brew install p7zip qtbase qtsvg qttools qttranslations ninja
         command -v cmake >/dev/null 2>&1 || brew install cmake
+        curl --fail --retry 3 -L 'https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz' -o ccache.tar.gz
+        echo 'de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  ccache.tar.gz' | shasum -a 256 -c
+        mkdir -p "$RUNNER_TEMP/ccache"
+        tar -xzf ccache.tar.gz --strip-components=1 -C "$RUNNER_TEMP/ccache"
+        "$RUNNER_TEMP/ccache/ccache" --version
+        echo "$RUNNER_TEMP/ccache" >> "$GITHUB_PATH"
 
         VCPKG_FILE="vcpkg-arm64-osx-dynamic"
         curl --fail --retry 3 -L "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/${VCPKG_FILE}-${VCPKG_TAG}-manifest.txt" -o openmw-manifest.txt
@@ -60,7 +74,7 @@ jobs:
 
     - name: Cache the importer's Python runtime
       id: python-cache
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: ${{ env.BRUTAL_PYTHON_RUNTIME }}
         key: python-runtime-darwin-aarch64-${{ hashFiles('tools/dm-import/python.json', 'tools/dm-import/requirements.txt', 'tools/dm-import/package_python.py') }}
@@ -68,6 +82,13 @@ jobs:
     - name: Build the importer's Python runtime
       if: steps.python-cache.outputs.cache-hit != 'true'
       run: python3 tools/dm-import/package_python.py "${{ env.BRUTAL_PYTHON_RUNTIME }}" --platform darwin-aarch64 --cache "${{ github.workspace }}/python-cache"
+
+    - name: Save Python before the long compiler stage
+      if: steps.python-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.BRUTAL_PYTHON_RUNTIME }}
+        key: python-runtime-darwin-aarch64-${{ hashFiles('tools/dm-import/python.json', 'tools/dm-import/requirements.txt', 'tools/dm-import/package_python.py') }}
 
     - name: Restore the compiler cache
       id: ccache-restore
@@ -80,11 +101,23 @@ jobs:
           ccache-macos-26-
           ccache-macos-
 
+    - name: Restore a compiler checkpoint if the Actions cache was evicted
+      if: steps.ccache-restore.outputs.cache-matched-key == ''
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 "$RUNNER_TEMP/macos-compiler-cache.py" restore --artifact compiler-cache-macos-arm64 --directory "$CCACHE_DIR"
+
     - name: Reset compiler cache statistics
-      run: ccache -z
+      run: python3 "$RUNNER_TEMP/macos-compiler-cache.py" start
 
     - name: Build the package
+      id: build-package
       run: bash CI/brutal/build-macos.sh "$PWD/build-macos" "$PWD/dist"
+
+    - name: Report compiler hits and misses
+      if: always() && steps.build-package.outcome != 'skipped'
+      run: python3 "$RUNNER_TEMP/macos-compiler-cache.py" report --output compiler-cache-stats.json --restored-key '${{ steps.ccache-restore.outputs.cache-matched-key }}'
 
     - name: Check compiler cache statistics
       id: ccache-stats
@@ -105,6 +138,23 @@ jobs:
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-${{ inputs.runner || 'macos-15' }}-${{ github.sha }}
+
+    - name: Preserve a compiler checkpoint outside the shared cache quota
+      if: always() && steps.build-package.outcome != 'skipped'
+      uses: actions/upload-artifact@v6
+      with:
+        name: compiler-cache-macos-arm64
+        path: ${{ env.CCACHE_DIR }}
+        include-hidden-files: true
+        compression-level: 0
+        retention-days: 7
+
+    - name: Store compiler cache statistics
+      if: always() && steps.build-package.outcome != 'skipped'
+      uses: actions/upload-artifact@v6
+      with:
+        name: macos-cache-statistics
+        path: compiler-cache-stats.json
 
     - name: Check the package
       env:
