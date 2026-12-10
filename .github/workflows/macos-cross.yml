@@ -199,7 +199,7 @@ jobs:
         path: ${{ env.CCACHE_DIR }}
         include-hidden-files: true
         compression-level: 0
-        retention-days: 7
+        retention-days: 90
     - name: Store compiler cache statistics
       if: always() && steps.build-package.outcome != 'skipped'
       uses: actions/upload-artifact@v6

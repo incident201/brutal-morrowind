@@ -64,6 +64,13 @@ class CachePolicyTest(unittest.TestCase):
         run['path'] = '.github/workflows/unrelated.yml'
         self.assertFalse(checkpoint.trusted_checkpoint(run, 'owner/repo', 'main'))
 
+    def test_checkpoints_keep_two_per_platform_and_ignore_untrusted(self):
+        artifacts = [{'id': i, 'name': 'compiler-cache-macos-cross-arm64', 'created_at': str(i)}
+                     for i in range(1, 5)]
+        artifacts.append({'id': 5, 'name': 'compiler-cache-macos-arm64', 'created_at': '5'})
+        deleted = policy.checkpoint_deletion_plan(artifacts, {1, 2, 3, 5})
+        self.assertEqual({a['id'] for a in deleted}, {1})
+
 
 if __name__ == '__main__':
     unittest.main()

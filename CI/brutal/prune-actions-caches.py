@@ -2,8 +2,10 @@
 """Keep useful compiler caches without evicting other platforms from Actions storage."""
 import argparse
 from collections import defaultdict
+import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 
@@ -49,6 +51,18 @@ def deletion_plan(caches, default_ref, closed_prs, budget):
     return list(deleted.values()), remaining
 
 
+def checkpoint_deletion_plan(artifacts, trusted_ids):
+    groups = defaultdict(list)
+    for artifact in artifacts:
+        if artifact['id'] in trusted_ids:
+            groups[artifact['name']].append(artifact)
+    deleted = []
+    for entries in groups.values():
+        entries.sort(key=lambda a: (a['created_at'], a['id']), reverse=True)
+        deleted.extend(entries[2:])
+    return deleted
+
+
 def api(path, method='GET'):
     result = subprocess.run(['gh', 'api', '--method', method, path],
                             capture_output=True, text=True)
@@ -86,6 +100,28 @@ def main():
             api(f'repos/{repository}/actions/caches/{cache["id"]}', 'DELETE')
     print(f'{len(plan)} compiler caches selected; {remaining} bytes retained across all cache types')
     print('Newest main compiler caches and all Python/Qt/build-image caches are protected.')
+    spec = importlib.util.spec_from_file_location('checkpoint', Path(__file__).with_name('macos-compiler-cache.py'))
+    checkpoint_policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checkpoint_policy)
+    artifacts, trusted = [], set()
+    for name in ('compiler-cache-macos-cross-arm64', 'compiler-cache-macos-arm64'):
+        for page in range(1, 101):
+            batch = api(f'repos/{repository}/actions/artifacts?name={name}&per_page=100&page={page}')['artifacts']
+            for artifact in batch:
+                if artifact['name'] != name or artifact['expired']:
+                    continue
+                run = api(f'repos/{repository}/actions/runs/{artifact["workflow_run"]["id"]}')
+                if checkpoint_policy.trusted_checkpoint(run, repository, default_branch):
+                    artifacts.append(artifact)
+                    trusted.add(artifact['id'])
+            if len(batch) < 100:
+                break
+    for artifact in checkpoint_deletion_plan(artifacts, trusted):
+        print(('Delete' if args.apply else 'Would delete'), 'superseded compiler checkpoint',
+              artifact['id'], artifact['name'])
+        if args.apply:
+            api(f'repos/{repository}/actions/artifacts/{artifact["id"]}', 'DELETE')
+    print('The newest two trusted compiler checkpoints per platform are retained; package artifacts are untouched.')
 
 
 if __name__ == '__main__':

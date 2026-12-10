@@ -11,7 +11,8 @@ cache for each platform and never deletes Python, Qt or build-image caches. The
 policy can be previewed with `GITHUB_REPOSITORY=owner/repo python3
 CI/brutal/prune-actions-caches.py`; `--apply` performs the deletions.
 
-macOS also retains a seven-day `compiler-cache-macos-*` workflow artifact. If
+macOS also retains the latest two trusted `compiler-cache-macos-*` workflow
+artifacts for up to 90 days. If
 the shared Actions cache was evicted, the build restores this checkpoint from a
 trusted default-branch or release run. Pull-request artifacts are excluded.
 Python/Qt caches are saved before compilation so cancelling a long build does
