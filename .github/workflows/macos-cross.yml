@@ -41,7 +41,16 @@ jobs:
       run: |
         set -euo pipefail
         export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
-        brew install p7zip ccache ninja
+        command -v 7z >/dev/null 2>&1 || brew install p7zip
+        command -v ninja >/dev/null 2>&1 || brew install ninja
+        # Current Homebrew ccache builds its compiler/documentation dependency
+        # tree from source on Intel. Use the checksummed universal release.
+        curl --fail --retry 3 -L 'https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz' -o ccache.tar.gz
+        echo 'de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  ccache.tar.gz' | shasum -a 256 -c
+        mkdir -p "$RUNNER_TEMP/ccache"
+        tar -xzf ccache.tar.gz --strip-components=1 -C "$RUNNER_TEMP/ccache"
+        "$RUNNER_TEMP/ccache/ccache" --version
+        echo "$RUNNER_TEMP/ccache" >> "$GITHUB_PATH"
         source CI/macos/deps_versions.sh
         curl --fail --retry 3 -L "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/vcpkg-arm64-osx-dynamic-${VCPKG_TAG}-manifest.txt" -o manifest.txt
         { read -r URL && read -r HASH FILE; } < manifest.txt
