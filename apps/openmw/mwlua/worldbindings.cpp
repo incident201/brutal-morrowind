@@ -594,7 +594,8 @@ namespace MWLua
                               };
                               for (unsigned bit = 0; bit < chains.size(); ++bit)
                                   if (reconnect & (1u << bit))
-                                      for (unsigned joint = 1; joint < chains[bit].size(); ++joint)
+                                      // Knee cuts leave the thigh in the retained body.
+                                      for (unsigned joint = bit < 2 ? 2u : 1u; joint < chains[bit].size(); ++joint)
                                       {
                                           const auto child = animation->getBoneWorldMatrix(chains[bit][joint]);
                                           const auto parent = animation->getBoneWorldMatrix(chains[bit][joint - 1]);
