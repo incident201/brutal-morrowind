@@ -555,25 +555,64 @@ namespace MWLua
             for (const auto& [key,value]:values) state[key]=value;
             return state;
         };
-        api["startNpcRagdoll"] = [context](const GObject& object, Misc::FiniteVec3f value,
-                                     sol::optional<std::string> savedPose, sol::optional<bool> fromSave) {
-            const osg::Vec3f kick = value;
-            if (kick.length2() > 1000.f * 1000.f)
-                throw std::runtime_error("Ragdoll velocity change must be <= 1000 units/s");
-            std::string pose = savedPose.value_or("");
-            if (pose.size() > 2048)
-                throw std::runtime_error("Ragdoll pose exceeds bounded save size");
-            const bool restore = fromSave.value_or(false) || !pose.empty();
-            const auto initial = object.ptrOrEmpty();
-            if (initial.isEmpty() || !MWBase::Environment::get().getWorld()->canStartNpcRagdoll(initial))
-                return false;
-            context.mLuaManager->addAction([object, kick, pose = std::move(pose), restore] {
-                const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty())
-                    MWBase::Environment::get().getWorld()->startNpcRagdoll(ptr, kick, std::nullopt, pose, restore);
-            }, "StartNpcRagdoll");
-            return true; // accepted for queueing; object/state is checked again by the action
-        };
+        api["startNpcRagdoll"]
+            = [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<std::string> savedPose,
+                  sol::optional<bool> fromSave, sol::optional<unsigned> reconnectLimbs) {
+                  const osg::Vec3f kick = value;
+                  if (kick.length2() > 1000.f * 1000.f)
+                      throw std::runtime_error("Ragdoll velocity change must be <= 1000 units/s");
+                  std::string pose = savedPose.value_or("");
+                  if (pose.size() > 2048)
+                      throw std::runtime_error("Ragdoll pose exceeds bounded save size");
+                  const bool restore = fromSave.value_or(false) || !pose.empty();
+                  const auto initial = object.ptrOrEmpty();
+                  if (initial.isEmpty() || !MWBase::Environment::get().getWorld()->canStartNpcRagdoll(initial))
+                      return false;
+                  const unsigned reconnect = restore ? reconnectLimbs.value_or(0) : 0;
+                  if (reconnect > 15)
+                      throw std::runtime_error("Invalid limb reconnect mask");
+                  context.mLuaManager->addAction(
+                      [object, kick, pose = std::move(pose), restore, reconnect] {
+                          const auto ptr = object.ptrOrEmpty();
+                          if (ptr.isEmpty())
+                              return;
+                          auto world = MWBase::Environment::get().getWorld();
+                          auto* animation = world->getAnimation(ptr);
+                          struct ConnectedBone
+                          {
+                              std::string bone, parent;
+                              osg::Matrixf local;
+                          };
+                          std::vector<ConnectedBone> connected;
+                          if (animation && reconnect && ptr.getType() == ESM::REC_NPC_)
+                          {
+                              const std::array<std::array<const char*, 4>, 4> chains{
+                                  { { "Bip01 Pelvis", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 L Foot" },
+                                      { "Bip01 Pelvis", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 R Foot" },
+                                      { "Bip01 Spine1", "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand" },
+                                      { "Bip01 Spine1", "Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand" } }
+                              };
+                              for (unsigned bit = 0; bit < chains.size(); ++bit)
+                                  if (reconnect & (1u << bit))
+                                      for (unsigned joint = 1; joint < chains[bit].size(); ++joint)
+                                      {
+                                          const auto child = animation->getBoneWorldMatrix(chains[bit][joint]);
+                                          const auto parent = animation->getBoneWorldMatrix(chains[bit][joint - 1]);
+                                          if (child && parent)
+                                              connected.push_back({ chains[bit][joint], chains[bit][joint - 1],
+                                                  *child * osg::Matrixf::inverse(*parent) });
+                                      }
+                          }
+                          if (world->startNpcRagdoll(ptr, kick, std::nullopt, pose, restore) && animation)
+                              // Clip limb meshes while their bone chains are still connected.
+                              // The queued limb restore then publishes the saved detached transforms.
+                              for (const auto& bone : connected)
+                                  if (const auto parent = animation->getBoneWorldMatrix(bone.parent))
+                                      animation->setBoneWorldMatrix(bone.bone, bone.local * *parent);
+                      },
+                      "StartNpcRagdoll");
+                  return true; // accepted for queueing; object/state is checked again by the action
+              };
         api["startNpcDecapitation"] =
             [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<Misc::FiniteVec3f> direction,
                 sol::optional<bool> corpseCutValue, sol::optional<std::string> headCutPoseValue) {

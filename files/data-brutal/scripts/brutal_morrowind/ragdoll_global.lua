@@ -55,7 +55,8 @@ return {
             and not types.Player.objectIsInstance(data.actor) then
             local entry = pending[data.actor.id] or newEntry(data.actor,data)
             entry.decapitate = true
-            entry.headCutPoseData = data.headCutPoseData
+            entry.headCutPoseData = type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
+                and data.headCutPoseData:sub(1,4)=='HCP1' and data.headCutPoseData or nil
             entry.corpseCut = data.corpseCut == true
             entry.fromSave = data.fromSave == true
             entry.age, entry.retry = 0, 0
@@ -122,9 +123,10 @@ return {
                     -- clearance. Recheck early without changing any geometry guard.
                     entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2
                     local state = world.getNpcRagdollState(actor)
-                    if not state and entry.fromSave and entry.decapitate and entry.ragdollPose then
+                    if not state and entry.fromSave and entry.decapitate and entry.ragdollPose
+                        and (entry.headCutPoseData or not entry.limbs) then
                         -- Queue pose publication before clipping or detaching restored cuts.
-                        world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true)
+                        world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true,entry.limbs)
                     end
                     if entry.bisect and bisect then
                         if state and state.torsoDetached then pending[key]=nil
@@ -134,7 +136,7 @@ return {
                         local decapPending = entry.decapitate and decapitate and not (state and state.headDetached)
                         if not limbsPending and not decapPending then
                             pending[key]=nil
-                        elseif entry.fromSave and decapPending and limbsPending then
+                        elseif entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData then
                             -- On combined save restores, establish the neck cut first while head
                             -- and neck are still joined; only then snap all bodies (including
                             -- the detached head) to the saved limb pose on the next fast tick.

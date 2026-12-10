@@ -3,7 +3,7 @@
 - Improved unarmed NPC combat decisions and restored the screen blood effect from incoming melee hits (#109).
 - Fixed ranged movement and attack cancellation (#113), recoil arms (#114), first-person camera and throw controls around menus (#112), bow string and arrow settling (#117), and slides with Morrowind animations (#118).
 - Reduced creature ragdoll and distant actor overhead (#115, #116). Coordinated contact and joint solving, and prevented forced settling of unsupported bodies in water or air.
-- Kept detached heads and limbs visible independently of the torso, including after equipment changes and save/load (#111).
+- Kept detached heads and limbs visible independently of the torso, including after equipment changes and save/load (#111). Saved cut poses now preserve distant heads and closed limb wounds when restoring separated fragments.
 - Improved melee handle fitting (#110), with cached results and bounded work for complex replacement meshes.
 - Fixed Windows linking and removed the macOS cross-build's dependency on an expiring Actions artifact.
 
