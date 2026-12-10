@@ -232,12 +232,28 @@ namespace
                         && !frameData.mFlying && !isUnderWater(frameData))
                     {
                         auto& moving = frameData.mLocomotionVelocity;
-                        const float speed = std::hypot(moving.x(), moving.y());
+                        float speed = std::hypot(moving.x(), moving.y());
+                        if (speed <= 0.f)
+                        {
+                            // In Morrowind movement mode (kinetic player movement off),
+                            // mLocomotionVelocity is cleared while running. Seed the slide
+                            // from the horizontal world velocity of the run-up step.
+                            const osg::Vec3f& simVel = actor->getSimulationVelocity();
+                            const float simSpeed = std::hypot(simVel.x(), simVel.y());
+                            if (simSpeed > 0.f)
+                            {
+                                moving.x() = simVel.x();
+                                moving.y() = simVel.y();
+                                speed = simSpeed;
+                            }
+                        }
                         const float mult = frameData.mIsPlayer
                             ? actor->getPtr().getClass().getCreatureStats(actor->getPtr()).mBrutalSlideEntryMultiplier
                             : MWPhysics::PlayerKinetics::SlideEntrySpeedMultiplier;
-                        const float target = std::min(speed * mult,
-                            MWPhysics::PlayerKinetics::SprintSpeed * mult);
+                        const float maxEntrySpeed = Settings::game().mKineticPlayerMovement
+                            ? MWPhysics::PlayerKinetics::SprintSpeed * mult
+                            : std::min(std::max(MWPhysics::PlayerKinetics::SprintSpeed, speed) * mult, 1200.f);
+                        const float target = std::min(speed * mult, maxEntrySpeed);
                         if (speed > 0.f && (mult < 1.f || target > speed))
                         {
                             moving.x() *= target / speed;

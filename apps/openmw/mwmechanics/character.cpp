@@ -4262,7 +4262,7 @@ namespace MWMechanics
                 = cls.getCreatureStats(mPtr).getStance(MWMechanics::CreatureStats::Stance_Sneak) && !flying && !inwater;
             if (isPlayer && isBrutalPlayerKicking())
                 sneak = false;
-            if (kineticPlayer && cls.getCreatureStats(mPtr).mBrutalSlideBlocked)
+            if (isPlayer && cls.getCreatureStats(mPtr).mBrutalSlideBlocked)
                 sneak = true;
             bool isrunning = cls.getCreatureStats(mPtr).getStance(MWMechanics::CreatureStats::Stance_Run) && !flying;
             CreatureStats& stats = cls.getCreatureStats(mPtr);
@@ -6468,9 +6468,14 @@ namespace MWMechanics
             {
                 osg::Vec3f travel = position - mBrutalSlideTravelStart;
                 travel.z() = 0.f;
+                const float stopSpeed = continueDownhill
+                    ? 5.f
+                    : (Settings::game().mKineticPlayerMovement
+                        ? 100.f
+                        : std::clamp(mPtr.getClass().getRunSpeed(mPtr) * 0.40f, 55.f, 100.f));
                 mBrutalSlideStopped = mBrutalSlideStopped
                     || (mBrutalSlideAge > .34f
-                        && travel.length() < (continueDownhill ? 5.f : 100.f) * mBrutalSlideTravelTime);
+                        && travel.length() < stopSpeed * mBrutalSlideTravelTime);
                 mBrutalSlideTravelStart = position;
                 mBrutalSlideTravelTime = 0.f;
             }
