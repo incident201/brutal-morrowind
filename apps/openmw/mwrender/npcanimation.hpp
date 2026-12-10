@@ -538,7 +538,6 @@ namespace MWRender
             osg::Vec3f mOrigNockDelta;
             osg::Vec3f mLastDrawPull;
             osg::Vec3f mLastAppliedPull;
-            float mMaxBoundPullLen2 = 0.f;
             std::vector<BowstringMorphVertex> mVertices;
         };
         osg::observer_ptr<osg::Node> mBowstringWeaponNode;

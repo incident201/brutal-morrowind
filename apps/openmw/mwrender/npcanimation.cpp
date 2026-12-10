@@ -3589,9 +3589,9 @@ namespace MWRender
         if (isFirstPersonBow && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
             && !mBodyAwareness && !mShadowOnly && mPtr == MWMechanics::getPlayer())
         {
-            mBowMountAdjust = computeFirstPersonBowMountAdjust(*attached);
             if (osg::Group* parent = attached->getNumParents() > 0 ? attached->getParent(0) : nullptr)
             {
+                mBowMountAdjust = computeFirstPersonBowMountAdjust(*attached);
                 osg::ref_ptr<osg::MatrixTransform> wrapper = new osg::MatrixTransform(mBowMountAdjust);
                 wrapper->addChild(attached);
                 parent->replaceChild(attached, wrapper);
@@ -6785,6 +6785,8 @@ namespace MWRender
 
     void NpcAnimation::removeIndividualPart(ESM::PartReferenceType type)
     {
+        if (type == ESM::PRT_Weapon)
+            mBowMountAdjust.makeIdentity();
         if (type == ESM::PRT_Skirt || type == ESM::PRT_LKnee || type == ESM::PRT_RKnee)
             clearRagdollGarmentCoverage();
         mPartPriorities[type] = 0;
@@ -7491,7 +7493,6 @@ namespace MWRender
                 morph.mOrigNockDelta = origNockDelta;
                 morph.mLastDrawPull = osg::Vec3f(origNockDelta.x(), 0.f, 0.f);
                 morph.mLastAppliedPull = origNockDelta;
-                morph.mMaxBoundPullLen2 = origDeltaLen2;
 
                 const float stringThreshold = maxDelta * 0.50f;
                 for (std::size_t i = 0; i < origOffsets->size(); ++i)
@@ -7590,12 +7591,9 @@ namespace MWRender
                 (*morph.mLiveOffsets)[v.mIndex] = v.mOrigOffset + deltaCorrection * v.mAlpha;
 
             morph.mLastAppliedPull = desiredPull;
-            const float len2 = desiredPull.length2();
-            if (len2 > morph.mMaxBoundPullLen2)
-            {
-                morph.mMaxBoundPullLen2 = len2;
-                geom->dirtyBound();
-            }
+            // Offsets can rotate as well as grow. MorphGeometry::dirty() retains
+            // its cached all-target bound, so explicitly invalidate changed shapes.
+            geom->dirtyBound();
             geom->dirty();
         }
     }

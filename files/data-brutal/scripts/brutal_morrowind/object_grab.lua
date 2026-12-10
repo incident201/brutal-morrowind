@@ -306,7 +306,7 @@ local function onUseChanged(down)
     useDown = down
     -- Track the input edge without treating menu clicks as throw controls.
     if not canAct() then
-        if not down and throwFromUse then
+        if not down and throwFromUse and not throwQueued then
             menuInterruptedThrow = true
         end
         return
@@ -329,7 +329,7 @@ local function onUpdate(dt)
     -- grip and its animation clock intact, including for unpaused UI modes,
     -- while remembering if Use was released in the menu.
     if I.UI.getMode() then
-        if throwFromUse and not input.getBooleanActionValue('Use') then
+        if throwFromUse and not throwQueued and not input.getBooleanActionValue('Use') then
             menuInterruptedThrow = true
         end
         return
