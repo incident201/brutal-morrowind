@@ -84,6 +84,9 @@ namespace MWPhysics
         unsigned getSeveredLimbsMask() const { return mSeveredLimbsMask; }
         bool isTorsoDetached() const { return mTorsoDetached; }
         bool isHeadDetached() const { return mHeadDetached; }
+        bool hasDetachedFragments() const { return mHeadDetached || mTorsoDetached || mSeveredLimbsMask != 0; }
+        float minDetachedFragmentDistance(const osg::Vec3f& from) const;
+        void syncDetachedFragmentTransforms(unsigned fragment) const;
         std::string_view classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const;
         std::vector<osg::Vec3f> getHeadState() const;
         // Nearest unobstructed collision surface in the kick cone, using the
@@ -93,6 +96,8 @@ namespace MWPhysics
         bool isDetachedHeadPart(std::size_t part) const;
         unsigned fragmentIndex(std::size_t part) const;
         static constexpr unsigned HeadFragment = 16;
+        static constexpr unsigned BisectionFragment = 32;
+        std::vector<std::pair<unsigned, float>> detachedFragmentDistances(const osg::Vec3f& from) const;
         unsigned detachedFragment(const btCollisionObject* body) const;
         std::vector<btRigidBody*> detachedBodies(unsigned fragment) const;
         std::vector<btTypedConstraint*> detachedJoints(unsigned fragment) const;

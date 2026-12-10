@@ -5978,6 +5978,7 @@ namespace MWRender
                 std::chrono::steady_clock::now() - started).count();
             mBisection = std::move(prepared);
             mBisectionFailure = 0;
+            refreshDetachedVisibilityNodes();
             return true;
         }
         catch (const std::exception& error)

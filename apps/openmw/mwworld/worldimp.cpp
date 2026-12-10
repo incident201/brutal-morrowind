@@ -3047,14 +3047,14 @@ namespace MWWorld
 
     void World::clearHeldVisual()
     {
-        for (const auto& [node, mask] : mHeldVisuals)
-            if (node.valid())
+        for (const auto& entry : mHeldVisuals)
+            if (entry.node.valid())
             {
-                node->setNodeMask(mask);
-                node->removeCullCallback(mHeldVisualCull);
+                entry.node->setNodeMask(entry.mask);
+                if (entry.cull)
+                    entry.node->removeCullCallback(entry.cull);
             }
         mHeldVisuals.clear();
-        mHeldVisualCull = nullptr;
     }
 
     void World::resolveHeldThrow(bool released)
@@ -3131,15 +3131,15 @@ namespace MWWorld
             if (lifted && result != MWRender::NpcAnimation::HeldGripResult::Waiting
                 && (mHeldVisuals.size() != nodes.size()
                 || !std::equal(nodes.begin(), nodes.end(), mHeldVisuals.begin(),
-                    [](auto* current, const auto& tracked) { return current == tracked.first.get(); })))
+                    [](auto* current, const auto& tracked) { return current == tracked.node.get(); })))
             {
                 clearHeldVisual();
-                mHeldVisualCull = animation->makeHeldObjectCullCallback();
                 for (auto* visual : nodes)
                 {
-                    mHeldVisuals.emplace_back(visual, visual->getNodeMask());
+                    osg::ref_ptr<osg::Callback> cull = animation->makeHeldObjectCullCallback();
+                    mHeldVisuals.push_back({ visual, visual->getNodeMask(), cull });
                     visual->setNodeMask(MWRender::Mask_Player);
-                    visual->addCullCallback(mHeldVisualCull);
+                    visual->addCullCallback(cull);
                 }
             }
         }
@@ -5479,5 +5479,16 @@ namespace MWWorld
     {
         if (MWPhysics::Actor* const actor = mPhysics->getActor(ptr))
             actor->setActive(value);
+    }
+
+    float World::getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
+    {
+        return mPhysics ? mPhysics->getMinDetachedFragmentDistance(ptr, from) : std::numeric_limits<float>::infinity();
+    }
+
+    std::vector<std::pair<unsigned, float>> World::getDetachedFragmentDistances(
+        const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
+    {
+        return mPhysics ? mPhysics->getDetachedFragmentDistances(ptr, from) : std::vector<std::pair<unsigned, float>>{};
     }
 }

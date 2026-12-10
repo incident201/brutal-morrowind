@@ -116,8 +116,13 @@ namespace MWWorld
             float wait = 0.f;
         };
         std::optional<HeldThrow> mHeldThrow;
-        std::vector<std::pair<osg::observer_ptr<osg::Node>, unsigned>> mHeldVisuals;
-        osg::ref_ptr<osg::Callback> mHeldVisualCull;
+        struct HeldVisual
+        {
+            osg::observer_ptr<osg::Node> node;
+            unsigned mask = 0;
+            osg::ref_ptr<osg::Callback> cull;
+        };
+        std::vector<HeldVisual> mHeldVisuals;
         void clearHeldVisual();
         void resolveHeldThrow(bool released);
         std::unique_ptr<DetourNavigator::Navigator> mNavigator;
@@ -769,6 +774,11 @@ namespace MWWorld
         DateTimeManager* getTimeManager() override { return mTimeManager.get(); }
 
         void setActorActive(const MWWorld::Ptr& ptr, bool value) override;
+
+        float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const override;
+
+        std::vector<std::pair<unsigned, float>> getDetachedFragmentDistances(
+            const MWWorld::Ptr& ptr, const osg::Vec3f& from) const override;
     };
 }
 

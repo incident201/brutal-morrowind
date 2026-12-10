@@ -336,6 +336,9 @@ namespace MWPhysics
             const osg::Vec3f& cutVelocity, const std::string& savedPose = {});
         std::string getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const;
         unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const;
+        float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
+        std::vector<std::pair<unsigned, float>> getDetachedFragmentDistances(
+            const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
         void moveNpcRagdolls(float duration);
         // Called after OSG has evaluated this frame's animation controllers.
         void sampleNpcRagdollAnimation(float duration);

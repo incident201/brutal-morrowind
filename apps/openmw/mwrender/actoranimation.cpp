@@ -12,12 +12,15 @@
 #include <unordered_map>
 #include <utility>
 
+#include <osg/BlendFunc>
 #include <osg/Group>
 #include <osg/Material>
 #include <osg/MatrixTransform>
 #include <osg/Node>
 #include <osg/Texture2D>
+#include <osg/Uniform>
 #include <osg/Vec4f>
+#include <osgUtil/CullVisitor>
 #include <osgUtil/IncrementalCompileOperation>
 
 #include <components/debug/debuglog.hpp>
@@ -627,6 +630,7 @@ namespace MWRender
 
     void ActorAnimation::removeFromSceneImpl()
     {
+        clearDetachedVisibility();
         clearCutBloodFlow();
         mDecapitation.reset();
         mBisection.reset();
@@ -759,15 +763,282 @@ namespace MWRender
         return roots;
     }
 
+    namespace
+    {
+        thread_local const osgUtil::CullVisitor* sActiveDetachedCullVisitor = nullptr;
+
+        struct ScopedDetachedCullVisitor
+        {
+            const osgUtil::CullVisitor* prev;
+            explicit ScopedDetachedCullVisitor(const osgUtil::CullVisitor* cv)
+                : prev(sActiveDetachedCullVisitor)
+            {
+                sActiveDetachedCullVisitor = cv;
+            }
+            ~ScopedDetachedCullVisitor() { sActiveDetachedCullVisitor = prev; }
+        };
+
+        class DetachedFragmentCullGuard final : public osg::NodeCallback
+        {
+        public:
+            void operator()(osg::Node* node, osg::NodeVisitor* nv) override
+            {
+                if (nv->getVisitorType() != osg::NodeVisitor::CULL_VISITOR)
+                {
+                    traverse(node, nv);
+                    return;
+                }
+                if (sActiveDetachedCullVisitor != static_cast<osgUtil::CullVisitor*>(nv))
+                    return;
+                traverse(node, nv);
+            }
+        };
+
+        osg::StateSet* getOrUpdateFadeStateSet(std::mutex& mutex,
+            std::map<osgUtil::CullVisitor*, osg::ref_ptr<osg::StateSet>>& cache, osgUtil::CullVisitor* cv, float alpha)
+        {
+            std::lock_guard lock(mutex);
+            auto& ss = cache[cv];
+            if (!ss)
+            {
+                ss = new osg::StateSet;
+                osg::BlendFunc* blendfunc = new osg::BlendFunc;
+                ss->setAttributeAndModes(blendfunc, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+                ss->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
+                ss->setRenderBinMode(osg::StateSet::OVERRIDE_RENDERBIN_DETAILS);
+                osg::Material* material = new osg::Material;
+                material->setColorMode(osg::Material::OFF);
+                material->setDiffuse(osg::Material::FRONT_AND_BACK, osg::Vec4f(1, 1, 1, alpha));
+                material->setAmbient(osg::Material::FRONT_AND_BACK, osg::Vec4f(1, 1, 1, 1));
+                ss->setAttributeAndModes(material, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+                ss->addUniform(
+                    new osg::Uniform("colorMode", 0), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+            }
+            else if (auto* material = static_cast<osg::Material*>(ss->getAttribute(osg::StateAttribute::MATERIAL)))
+                material->setAlpha(osg::Material::FRONT_AND_BACK, alpha);
+            return ss.get();
+        }
+    }
+
+    class ActorAnimation::DismemberedVisibilityCallback final : public osg::NodeCallback
+    {
+    public:
+        struct Entry
+        {
+            unsigned fragment = 0;
+            float alpha = 1.f;
+            osg::observer_ptr<osg::Node> node;
+            osg::ref_ptr<DetachedFragmentCullGuard> guard;
+            std::map<osgUtil::CullVisitor*, osg::ref_ptr<osg::StateSet>> fadeStates;
+        };
+
+        float mTorsoAlpha = 1.f;
+        std::map<unsigned, float> mFragmentAlphas;
+        std::vector<Entry> mEntries;
+        std::map<osgUtil::CullVisitor*, osg::ref_ptr<osg::StateSet>> mTorsoFadeStates;
+        std::mutex mFadeMutex;
+
+        void clearGuards()
+        {
+            for (auto& entry : mEntries)
+                if (osg::ref_ptr<osg::Node> node = entry.node.get(); node && entry.guard)
+                    node->removeCullCallback(entry.guard);
+            mEntries.clear();
+            mFragmentAlphas.clear();
+        }
+
+        void update(float torsoAlpha, const std::vector<std::pair<unsigned, float>>& fragmentAlphas,
+            const ActorAnimation& owner)
+        {
+            mTorsoAlpha = torsoAlpha;
+            mFragmentAlphas.clear();
+            std::vector<std::tuple<unsigned, float, osg::Node*>> desired;
+            for (const auto& [frag, alpha] : fragmentAlphas)
+            {
+                mFragmentAlphas[frag] = alpha;
+                if (std::abs(alpha - torsoAlpha) <= 1e-4f)
+                    continue;
+                for (osg::Node* node : owner.getDetachedFragmentNodes(frag))
+                    if (node)
+                        desired.emplace_back(frag, alpha, node);
+            }
+
+            for (auto it = mEntries.begin(); it != mEntries.end();)
+            {
+                osg::ref_ptr<osg::Node> existing = it->node.get();
+                const bool keep = existing
+                    && std::any_of(desired.begin(), desired.end(),
+                        [&](const auto& d) { return std::get<2>(d) == existing.get(); });
+                if (!keep)
+                {
+                    if (existing && it->guard)
+                        existing->removeCullCallback(it->guard);
+                    it = mEntries.erase(it);
+                }
+                else
+                    ++it;
+            }
+
+            for (const auto& [frag, alpha, rawNode] : desired)
+            {
+                auto it = std::find_if(mEntries.begin(), mEntries.end(),
+                    [rawNode](const Entry& e) { return e.node.get() == rawNode; });
+                if (it != mEntries.end())
+                {
+                    it->fragment = frag;
+                    it->alpha = alpha;
+                }
+                else
+                {
+                    osg::ref_ptr<DetachedFragmentCullGuard> guard = new DetachedFragmentCullGuard;
+                    rawNode->addCullCallback(guard);
+                    Entry e;
+                    e.fragment = frag;
+                    e.alpha = alpha;
+                    e.node = rawNode;
+                    e.guard = std::move(guard);
+                    mEntries.push_back(std::move(e));
+                }
+            }
+        }
+
+        void operator()(osg::Node* root, osg::NodeVisitor* nv) override
+        {
+            if (nv->getVisitorType() != osg::NodeVisitor::CULL_VISITOR)
+            {
+                traverse(root, nv);
+                return;
+            }
+            auto* cv = static_cast<osgUtil::CullVisitor*>(nv);
+
+            if (mTorsoAlpha > 0.f)
+            {
+                const bool fadeTorso = mTorsoAlpha < 1.f;
+                if (fadeTorso)
+                    cv->pushStateSet(getOrUpdateFadeStateSet(mFadeMutex, mTorsoFadeStates, cv, mTorsoAlpha));
+                traverse(root, cv);
+                if (fadeTorso)
+                    cv->popStateSet();
+            }
+
+            for (auto& entry : mEntries)
+            {
+                if (entry.alpha <= 0.f)
+                    continue;
+                osg::ref_ptr<osg::Node> node = entry.node.get();
+                if (!node || !cv->validNodeMask(*node))
+                    continue;
+                const osg::NodePathList paths = node->getParentalNodePaths(root);
+                const osg::NodePath* chosen = nullptr;
+                for (const auto& path : paths)
+                {
+                    if (path.size() >= 2 && path.front() == root)
+                    {
+                        chosen = &path;
+                        break;
+                    }
+                }
+                if (!chosen)
+                    continue;
+                osg::Matrix localToRoot;
+                for (std::size_t i = 1; i + 1 < chosen->size(); ++i)
+                    if (const auto* transform = (*chosen)[i]->asTransform())
+                        transform->computeLocalToWorldMatrix(localToRoot, cv);
+                osg::ref_ptr<osg::RefMatrix> childMV = new osg::RefMatrix(localToRoot * (*cv->getModelViewMatrix()));
+                cv->pushModelViewMatrix(childMV, osg::Transform::RELATIVE_RF);
+                const bool fadeFrag = entry.alpha < 1.f;
+                if (fadeFrag)
+                    cv->pushStateSet(getOrUpdateFadeStateSet(mFadeMutex, entry.fadeStates, cv, entry.alpha));
+                {
+                    ScopedDetachedCullVisitor scope(cv);
+                    node->accept(*cv);
+                }
+                if (fadeFrag)
+                    cv->popStateSet();
+                cv->popModelViewMatrix();
+            }
+        }
+    };
+
     std::vector<osg::Node*> ActorAnimation::getDetachedFragmentNodes(unsigned fragment) const
     {
         if (fragment == MWPhysics::Ragdoll::HeadFragment && mDecapitation)
             return { mDecapitation->upper.get() };
+        if (fragment == MWPhysics::Ragdoll::BisectionFragment && mBisection)
+            return { mBisection->upper.get() };
         if (mLimbSevering)
             for (std::size_t i = 0; i < mLimbSevering->cuts.size(); ++i)
                 if (mLimbSevering->cuts[i].bit == fragment)
                     return { mLimbSevering->regions[i + 1].get(), mLimbSevering->cuts[i].caps[1].get() };
         return {};
+    }
+
+    void ActorAnimation::setDetachedVisibility(
+        float torsoAlpha, const std::vector<std::pair<unsigned, float>>& fragmentAlphas)
+    {
+        if (!mObjectRoot)
+            return;
+        const bool needsSplit = torsoAlpha <= 0.f
+            || std::any_of(fragmentAlphas.begin(), fragmentAlphas.end(),
+                [torsoAlpha](const auto& entry) { return std::abs(entry.second - torsoAlpha) > 1e-4f; });
+        if (!needsSplit)
+        {
+            clearDetachedVisibility();
+            setAlpha(torsoAlpha);
+            return;
+        }
+        setAlpha(1.f);
+        if (!mDismemberedVisibility)
+        {
+            mDismemberedVisibility = new DismemberedVisibilityCallback;
+            mObjectRoot->addCullCallback(mDismemberedVisibility);
+        }
+        mDismemberedVisibility->update(torsoAlpha, fragmentAlphas, *this);
+    }
+
+    void ActorAnimation::clearDetachedVisibility()
+    {
+        if (!mDismemberedVisibility)
+            return;
+        mDismemberedVisibility->clearGuards();
+        if (mObjectRoot)
+            mObjectRoot->removeCullCallback(mDismemberedVisibility);
+        mDismemberedVisibility = nullptr;
+    }
+
+    float ActorAnimation::getTorsoVisibilityAlpha() const
+    {
+        return mDismemberedVisibility ? mDismemberedVisibility->mTorsoAlpha : getAlpha();
+    }
+
+    std::map<unsigned, float> ActorAnimation::getDetachedVisibilityAlphas() const
+    {
+        return mDismemberedVisibility ? mDismemberedVisibility->mFragmentAlphas : std::map<unsigned, float>{};
+    }
+
+    std::size_t ActorAnimation::getDetachedVisibilityValidNodes() const
+    {
+        if (!mDismemberedVisibility)
+            return 0;
+        std::size_t count = 0;
+        for (const auto& entry : mDismemberedVisibility->mEntries)
+            if (entry.node.valid())
+                ++count;
+        return count;
+    }
+
+    void ActorAnimation::refreshDetachedVisibilityNodes()
+    {
+        if (!mDismemberedVisibility)
+            return;
+        if (!mDecapitation && !mBisection && !mLimbSevering)
+        {
+            clearDetachedVisibility();
+            return;
+        }
+        std::vector<std::pair<unsigned, float>> alphas(
+            mDismemberedVisibility->mFragmentAlphas.begin(), mDismemberedVisibility->mFragmentAlphas.end());
+        mDismemberedVisibility->update(mDismemberedVisibility->mTorsoAlpha, alphas, *this);
     }
 
     bool ActorAnimation::setHeadSevered(bool severed)
@@ -800,6 +1071,7 @@ namespace MWRender
             if (mBisection)
                 clearCutBloodFlow();
             mBisection.reset();
+            refreshDetachedVisibilityNodes();
             return true;
         }
         if (mDecapitation || mLimbSevering)
@@ -839,6 +1111,7 @@ namespace MWRender
 
     void ActorAnimation::syncDismembermentBoneOverrides()
     {
+        refreshDetachedVisibilityNodes();
         if (!mDecapitation && !mLimbSevering)
             return;
         const auto& nodes = getNodeMap();
@@ -2007,6 +2280,7 @@ namespace MWRender
                 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             mBisection = std::move(prepared);
             mBisectionFailure = 0;
+            refreshDetachedVisibilityNodes();
             return true;
         }
         catch (const std::exception& error)

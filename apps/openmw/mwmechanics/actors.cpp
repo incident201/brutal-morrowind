@@ -1435,28 +1435,54 @@ namespace MWMechanics
         if (ptr == player)
             return;
 
-        const float dist
-            = (player.getRefData().getPosition().asVec3() - ptr.getRefData().getPosition().asVec3()).length();
+        const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
+        const float torsoDist = (playerPos - ptr.getRefData().getPosition().asVec3()).length();
         const int actorsProcessingRange = Settings::game().mActorsProcessingRange;
-        if (dist > actorsProcessingRange)
+        const auto computeFadeRatio = [actorsProcessingRange](float d) -> float {
+            if (d > actorsProcessingRange)
+                return 0.f;
+            const float fadeStartDistance = actorsProcessingRange * 0.9f;
+            const float fadeEndDistance = static_cast<float>(actorsProcessingRange);
+            const float fadeRatio = (d - fadeStartDistance) / (fadeEndDistance - fadeStartDistance);
+            if (fadeRatio > 0.f)
+                return std::clamp(1.f - fadeRatio, 0.f, 1.f);
+            return 1.f;
+        };
+
+        const auto fragmentDistances
+            = MWBase::Environment::get().getWorld()->getDetachedFragmentDistances(ptr, playerPos);
+        if (fragmentDistances.empty())
         {
+            if (torsoDist > actorsProcessingRange)
+            {
+                ptr.getRefData().getBaseNode()->setNodeMask(0);
+                return;
+            }
+            ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+            ctrl.setVisibility(computeFadeRatio(torsoDist));
+            return;
+        }
+
+        const float torsoVisibility = computeFadeRatio(torsoDist);
+        float maxVisibility = torsoVisibility;
+        std::vector<std::pair<unsigned, float>> fragmentVisibilities;
+        fragmentVisibilities.reserve(fragmentDistances.size());
+        for (const auto& [frag, fdist] : fragmentDistances)
+        {
+            const float fvis = computeFadeRatio(fdist);
+            maxVisibility = std::max(maxVisibility, fvis);
+            fragmentVisibilities.emplace_back(frag, fvis);
+        }
+
+        if (maxVisibility <= 0.f)
+        {
+            ctrl.setVisibility(1.f);
             ptr.getRefData().getBaseNode()->setNodeMask(0);
             return;
         }
-        else
-            ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
 
-        // Fade away actors on large distance (>90% of actor's processing distance)
-        float visibilityRatio = 1.0;
-        const float fadeStartDistance = actorsProcessingRange * 0.9f;
-        const float fadeEndDistance = static_cast<float>(actorsProcessingRange);
-        const float fadeRatio = (dist - fadeStartDistance) / (fadeEndDistance - fadeStartDistance);
-        if (fadeRatio > 0)
-            visibilityRatio -= std::max(0.f, fadeRatio);
-
-        visibilityRatio = std::min(1.f, visibilityRatio);
-
-        ctrl.setVisibility(visibilityRatio);
+        ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+        ctrl.setDetachedVisibility(torsoVisibility, fragmentVisibilities);
     }
 
     void Actors::removeActor(const MWWorld::Ptr& ptr, bool keepActive)
@@ -1910,8 +1936,10 @@ namespace MWMechanics
             {
                 if (actor.isInvalid())
                     continue;
-                const float dist = (playerPos - actor.getPtr().getRefData().getPosition().asVec3()).length();
                 const bool isPlayer = actor.getPtr() == player;
+                float dist = (playerPos - actor.getPtr().getRefData().getPosition().asVec3()).length();
+                if (!isPlayer)
+                    dist = std::min(dist, world->getMinDetachedFragmentDistance(actor.getPtr(), playerPos));
                 CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
                 // Actors with active AI should be able to move.
                 bool alwaysActive = false;

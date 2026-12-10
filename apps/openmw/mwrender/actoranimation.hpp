@@ -75,6 +75,11 @@ namespace MWRender
         std::map<std::string, double> getLimbSeveringStats() const;
         std::map<std::string, osg::Vec3f> getLimbSeveringSurfacesForAudit() const;
         std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
+        void setDetachedVisibility(float torsoAlpha, const std::vector<std::pair<unsigned, float>>& fragmentAlphas);
+        void clearDetachedVisibility();
+        float getTorsoVisibilityAlpha() const;
+        std::map<unsigned, float> getDetachedVisibilityAlphas() const;
+        std::size_t getDetachedVisibilityValidNodes() const;
         void startCutBloodFlow(float intensityScale = 1.f);
         void startBisectionBloodFlow(float intensityScale = 1.f);
         void startLimbSeveringBloodFlow(float intensityScale = 1.f);
@@ -96,6 +101,8 @@ namespace MWRender
     protected:
         struct CutBloodFlow;
         std::shared_ptr<CutBloodFlow> mCutBloodFlow;
+        class DismemberedVisibilityCallback;
+        osg::ref_ptr<DismemberedVisibilityCallback> mDismemberedVisibility;
         struct CreatureBloodDecals;
         std::shared_ptr<CreatureBloodDecals> mCreatureBloodDecals;
         void prewarmCreatureBloodDecals();
@@ -128,6 +135,7 @@ namespace MWRender
         virtual bool rebuildSeveredTorso();
         virtual bool rebuildSeveredLimbs(unsigned mask);
         void syncDismembermentBoneOverrides();
+        void refreshDetachedVisibilityNodes();
 
         osg::Group* getBoneByName(std::string_view boneName) const;
         void updateHolsteredWeapon(bool showHolsteredWeapons);

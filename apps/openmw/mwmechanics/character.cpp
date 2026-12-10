@@ -8206,6 +8206,8 @@ namespace MWMechanics
     {
         if (!mAnimation)
             return;
+        if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(mAnimation))
+            actorAnim->clearDetachedVisibility();
         // We should take actor's invisibility in account
         if (mPtr.getClass().isActor())
         {
@@ -8236,6 +8238,41 @@ namespace MWMechanics
 
         // TODO: implement a dithering shader rather than just change object transparency.
         mAnimation->setAlpha(visibility);
+    }
+
+    void CharacterController::setDetachedVisibility(
+        float torsoVisibility, const std::vector<std::pair<unsigned, float>>& fragmentVisibilities) const
+    {
+        if (!mAnimation)
+            return;
+        auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(mAnimation);
+        if (!actorAnim)
+        {
+            setVisibility(torsoVisibility);
+            return;
+        }
+        float magicAlpha = 1.f;
+        if (mPtr.getClass().isActor())
+        {
+            if (mPtr.getClass()
+                    .getCreatureStats(mPtr)
+                    .getMagicEffects()
+                    .getOrDefault(ESM::MagicEffect::Invisibility)
+                    .getModifier())
+                magicAlpha = (mPtr == getPlayer()) ? 0.25f : 0.05f;
+            const float chameleon = mPtr.getClass()
+                                        .getCreatureStats(mPtr)
+                                        .getMagicEffects()
+                                        .getOrDefault(ESM::MagicEffect::Chameleon)
+                                        .getMagnitude();
+            if (chameleon)
+                magicAlpha *= std::clamp(1.f - chameleon / 100.f, 0.25f, 0.75f);
+        }
+        std::vector<std::pair<unsigned, float>> clamped;
+        clamped.reserve(fragmentVisibilities.size());
+        for (const auto& [frag, vis] : fragmentVisibilities)
+            clamped.emplace_back(frag, std::min(vis, magicAlpha));
+        actorAnim->setDetachedVisibility(std::min(torsoVisibility, magicAlpha), clamped);
     }
 
     std::string_view CharacterController::getMovementBasedAttackType() const

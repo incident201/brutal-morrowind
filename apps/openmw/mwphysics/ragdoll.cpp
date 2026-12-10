@@ -1873,6 +1873,8 @@ namespace MWPhysics
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
+        if (!savedPose.empty())
+            mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
         return true;
     }
 
@@ -1944,6 +1946,8 @@ namespace MWPhysics
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
+        if (!savedPose.empty())
+            mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
         return true;
     }
 
@@ -2226,11 +2230,80 @@ namespace MWPhysics
         {
             const auto part = std::distance(mBodies.begin(), std::find(mBodies.begin(), mBodies.end(), bodies[i]));
             const auto& pose = transforms[i];
+            if (static_cast<std::size_t>(part) < mLastTransforms.size())
+                mLastTransforms[part] = pose;
             poses.emplace_back(mParts[part]->mBone, mParts[part]->mRenderFromBody
                 * osg::Matrixf::rotate(Misc::Convert::toOsg(pose.getRotation()))
                 * osg::Matrixf::translate(Misc::Convert::toOsg(pose.getOrigin())));
         }
         return poses;
+    }
+
+    void Ragdoll::syncDetachedFragmentTransforms(unsigned fragment) const
+    {
+        const auto bodies = detachedBodies(fragment);
+        if (bodies.empty())
+            return;
+        const auto transforms = mTaskScheduler->readRigidBodyTransforms(bodies);
+        for (std::size_t i = 0; i < bodies.size() && i < transforms.size(); ++i)
+        {
+            const auto found = std::find(mBodies.begin(), mBodies.end(), bodies[i]);
+            if (found == mBodies.end())
+                continue;
+            const auto part = static_cast<std::size_t>(std::distance(mBodies.begin(), found));
+            if (part < mLastTransforms.size())
+                mLastTransforms[part] = transforms[i];
+        }
+    }
+
+    float Ragdoll::minDetachedFragmentDistance(const osg::Vec3f& from) const
+    {
+        if (!hasDetachedFragments())
+            return std::numeric_limits<float>::infinity();
+        float bestSq = std::numeric_limits<float>::infinity();
+        const std::size_t count = std::min(mPartFragment.size(), mLastTransforms.size());
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            if (mPartFragment[i] == 0u)
+                continue;
+            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].getOrigin()) - from).length2();
+            if (distSq < bestSq)
+                bestSq = distSq;
+        }
+        return std::isfinite(bestSq) ? std::sqrt(bestSq) : std::numeric_limits<float>::infinity();
+    }
+
+    std::vector<std::pair<unsigned, float>> Ragdoll::detachedFragmentDistances(const osg::Vec3f& from) const
+    {
+        std::vector<std::pair<unsigned, float>> result;
+        if (!hasDetachedFragments())
+            return result;
+        const std::size_t count = std::min(mPartFragment.size(), mLastTransforms.size());
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const unsigned raw = mPartFragment[i];
+            if (raw == 0u)
+                continue;
+            unsigned fragId = 0u;
+            if (raw >= 1u && raw <= 4u)
+                fragId = 1u << (raw - 1u);
+            else if (raw == 5u)
+                fragId = BisectionFragment;
+            else if (raw == 6u)
+                fragId = HeadFragment;
+            else
+                continue;
+            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].getOrigin()) - from).length2();
+            auto it = std::find_if(result.begin(), result.end(),
+                [fragId](const auto& entry) { return entry.first == fragId; });
+            if (it == result.end())
+                result.emplace_back(fragId, distSq);
+            else if (distSq < it->second)
+                it->second = distSq;
+        }
+        for (auto& [_, dist] : result)
+            dist = std::sqrt(dist);
+        return result;
     }
 
     const osg::Matrixf& Ragdoll::getHeadBoneFromBody() const

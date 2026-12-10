@@ -783,6 +783,15 @@ namespace MWLua
                 const auto control = world->getNpcRagdollEnhancementState(object.ptr());
                 const auto found = control.find("torsoDetached");
                 state["torsoDetached"] = found != control.end() && found->second != 0;
+                state["alpha"] = animation->getAlpha();
+                state["torsoAlpha"] = animation->getTorsoVisibilityAlpha();
+                sol::table fragAlpha(lua->unsafeState(), sol::create);
+                for (const auto& [frag, val] : animation->getDetachedVisibilityAlphas())
+                    fragAlpha[frag] = val;
+                state["detachedFragmentAlpha"] = std::move(fragAlpha);
+                state["detachedVisibilityValidNodes"] = animation->getDetachedVisibilityValidNodes();
+                if (const auto* baseNode = object.ptr().getRefData().getBaseNode())
+                    state["baseNodeMask"] = baseNode->getNodeMask();
             }
             return state;
         };

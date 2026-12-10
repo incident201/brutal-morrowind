@@ -3717,9 +3717,51 @@ namespace MWPhysics
             thrown = true;
         }
         const bool released = mTaskScheduler->releaseHeldObject(owner, vel, ang, thrown, adrenaline, mass);
+        if (mHeldFragment != 0)
+            if (const auto found = mRagdolls.find(mHeldObject.mRef); found != mRagdolls.end())
+                found->second->syncDetachedFragmentTransforms(mHeldFragment);
         mHeldObject = MWWorld::Ptr();
         mHeldFragment = 0;
         return released;
+    }
+
+    float PhysicsSystem::getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
+    {
+        if (mHeldFragment != 0 && ptr == mHeldObject && hasHeldObject())
+            return 0.f;
+        if (mRagdolls.empty())
+            return std::numeric_limits<float>::infinity();
+        const auto found = mRagdolls.find(ptr.mRef);
+        if (found == mRagdolls.end())
+            return std::numeric_limits<float>::infinity();
+        return found->second->minDetachedFragmentDistance(from);
+    }
+
+    std::vector<std::pair<unsigned, float>> PhysicsSystem::getDetachedFragmentDistances(
+        const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
+    {
+        if (mRagdolls.empty())
+            return {};
+        const auto found = mRagdolls.find(ptr.mRef);
+        if (found == mRagdolls.end())
+            return {};
+        auto distances = found->second->detachedFragmentDistances(from);
+        if (mHeldFragment != 0 && ptr == mHeldObject && hasHeldObject())
+        {
+            bool updated = false;
+            for (auto& [frag, dist] : distances)
+            {
+                if (frag == mHeldFragment)
+                {
+                    dist = 0.f;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated)
+                distances.emplace_back(mHeldFragment, 0.f);
+        }
+        return distances;
     }
 
     bool PhysicsSystem::hasHeldObject() const
