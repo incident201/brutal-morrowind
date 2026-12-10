@@ -1,6 +1,6 @@
 ## Combat & Controls
 
-- **Unarmed NPCs:** Enabled Brutal combat decisions for unarmed NPCs, including guards, dodges, and counter-kicks (#109).
+- **Unarmed NPCs:** Enabled Brutal combat decisions for unarmed NPCs, including aggressive pursuit, varied punches, dodges, and counter-kicks (#109).
 - **Screen blood:** Restored the red hit overlay for unarmed melee hits that damage Fatigue (#109).
 - **Ranged attacks:** Right-click can now cancel crossbow aim and thrown-weapon windups without interrupting crossbow reloads. Kicks correctly detach nocked arrows while preserving loaded crossbow bolts (#113).
 - **Sliding:** Fixed sliding in place when using Morrowind movement speeds, including for slower characters (#118).
