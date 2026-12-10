@@ -743,6 +743,9 @@ namespace MWPhysics
                 humanoidAnatomical = false;
         }
         mHumanoidEnhancement = humanoidAnatomical;
+        // Enable graph-filtered self-collision for all creatures except hanging-tentacle
+        // aquatics (e.g. Bull Netch) where dense underside tentacles should drape freely.
+        mCreatureSelfCollision = (rig.mArchetype != CreatureArchetype::Aquatic);
 
         auto extractMatrixQuat = [](const osg::Matrixf& m) -> btQuaternion {
             btVector3 x(m(0, 0), m(0, 1), m(0, 2));
@@ -888,85 +891,83 @@ namespace MWPhysics
             }
 
             // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
-            // so keep angular damping and rolling/spinning friction low so boots, skulls,
-            // shells, and horns collapse naturally, while matching NPC linear damping (0.15)
-            // and grounded surface friction so heavy creatures stop where they fall instead
-            // of skating across the floor.
+            // so keep angular damping moderate enough for natural collapse while still
+            // dissipating floor-contact micro-jitter cleanly into sleep.
             part->mBody->setRestitution(0.02f);
-            part->mBody->setDamping(0.15f, 0.14f);
+            part->mBody->setDamping(0.18f, 0.42f);
             part->mBody->setFriction(0.78f);
-            part->mBody->setRollingFriction(0.04f);
-            part->mBody->setSpinningFriction(0.02f);
-            part->mBody->setSleepingThresholds(1.0f, 0.10f);
+            part->mBody->setRollingFriction(0.08f);
+            part->mBody->setSpinningFriction(0.05f);
+            part->mBody->setSleepingThresholds(3.5f, 0.75f);
 
             if (humanoidAnatomical)
             {
                 const HumanoidRole role = partRoles[partIdx];
                 if (role == HumanoidRole::Head)
                 {
-                    part->mBody->setDamping(0.10f, 0.08f);
-                    part->mBody->setFriction(0.58f);
-                    part->mBody->setRollingFriction(0.02f);
-                    part->mBody->setSpinningFriction(0.02f);
-                    part->mBody->setSleepingThresholds(0.8f, 0.08f);
+                    part->mBody->setDamping(0.15f, 0.35f);
+                    part->mBody->setFriction(0.62f);
+                    part->mBody->setRollingFriction(0.06f);
+                    part->mBody->setSpinningFriction(0.04f);
+                    part->mBody->setSleepingThresholds(2.5f, 0.55f);
                 }
                 else if (role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm)
                 {
-                    part->mBody->setDamping(0.12f, 0.06f);
-                    part->mBody->setFriction(0.58f);
-                    part->mBody->setRollingFriction(0.02f);
+                    part->mBody->setDamping(0.16f, 0.32f);
+                    part->mBody->setFriction(0.62f);
+                    part->mBody->setRollingFriction(0.05f);
                 }
                 else if (role == HumanoidRole::LForearm || role == HumanoidRole::RForearm)
                 {
-                    part->mBody->setDamping(0.12f, 0.06f);
-                    part->mBody->setFriction(0.50f);
-                    part->mBody->setRollingFriction(0.02f);
+                    part->mBody->setDamping(0.16f, 0.30f);
+                    part->mBody->setFriction(0.54f);
+                    part->mBody->setRollingFriction(0.05f);
                 }
                 else if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf)
                 {
                     // Moderate boot friction lets legs buckle cleanly without ice-skating.
-                    part->mBody->setDamping(0.14f, 0.08f);
-                    part->mBody->setFriction(0.42f);
-                    part->mBody->setRollingFriction(0.02f);
+                    part->mBody->setDamping(0.16f, 0.34f);
+                    part->mBody->setFriction(0.46f);
+                    part->mBody->setRollingFriction(0.05f);
                 }
                 else if (def.mIsWing || def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.10f, 0.06f);
-                    part->mBody->setFriction(0.32f);
-                    part->mBody->setRollingFriction(0.01f);
+                    part->mBody->setDamping(0.15f, 0.28f);
+                    part->mBody->setFriction(0.38f);
+                    part->mBody->setRollingFriction(0.03f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Arthropod)
             {
                 if (partIdx == 0 || !def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.06f, 0.12f);
-                    part->mBody->setFriction(0.55f);
-                    part->mBody->setRollingFriction(0.03f);
+                    part->mBody->setDamping(0.16f, 0.45f);
+                    part->mBody->setFriction(0.60f);
+                    part->mBody->setRollingFriction(0.08f);
                 }
                 else
                 {
-                    // Multi-legged arthropods: low-friction, loose legs fold under the carapace
-                    // instead of locking the corpse upright on rigid stilts.
-                    part->mBody->setDamping(0.04f, 0.05f);
-                    part->mBody->setFriction(0.10f);
-                    part->mBody->setRollingFriction(0.01f);
-                    part->mBody->setSpinningFriction(0.01f);
+                    // Multi-legged arthropods: low-friction legs still fold under the carapace,
+                    // with enough angular damping to stop perpetual floor jitter.
+                    part->mBody->setDamping(0.12f, 0.28f);
+                    part->mBody->setFriction(0.18f);
+                    part->mBody->setRollingFriction(0.03f);
+                    part->mBody->setSpinningFriction(0.03f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Flyer)
             {
                 if (def.mIsWing || def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.04f, 0.05f);
-                    part->mBody->setFriction(0.14f);
-                    part->mBody->setRollingFriction(0.01f);
+                    part->mBody->setDamping(0.12f, 0.28f);
+                    part->mBody->setFriction(0.22f);
+                    part->mBody->setRollingFriction(0.03f);
                 }
                 else
                 {
-                    part->mBody->setDamping(0.05f, 0.10f);
-                    part->mBody->setFriction(0.48f);
-                    part->mBody->setRollingFriction(0.02f);
+                    part->mBody->setDamping(0.14f, 0.42f);
+                    part->mBody->setFriction(0.55f);
+                    part->mBody->setRollingFriction(0.06f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Quadruped)
@@ -979,39 +980,41 @@ namespace MWPhysics
                     || lb.find("hand") != std::string::npos;
                 if (limbOrTail)
                 {
-                    part->mBody->setDamping(0.04f, 0.06f);
-                    part->mBody->setFriction(0.18f);
-                    part->mBody->setRollingFriction(0.01f);
+                    part->mBody->setDamping(0.14f, 0.34f);
+                    part->mBody->setFriction(0.30f);
+                    part->mBody->setRollingFriction(0.04f);
                 }
                 else
                 {
-                    part->mBody->setDamping(0.06f, 0.12f);
-                    part->mBody->setFriction(0.52f);
-                    part->mBody->setRollingFriction(0.03f);
+                    part->mBody->setDamping(0.18f, 0.48f);
+                    part->mBody->setFriction(0.62f);
+                    part->mBody->setRollingFriction(0.08f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Aquatic)
             {
                 const bool floatingGasbag = (flags & ESM::Creature::Flies) != 0;
                 // Buoyant floating gas-bags (netches) drift down cleanly onto their side
-                // while loose tentacles fold completely flat beneath the dome.
-                part->mBody->setDamping(floatingGasbag ? 0.16f : 0.05f, partIdx == 0 ? 0.10f : 0.05f);
-                part->mBody->setFriction(partIdx == 0 ? 0.45f : 0.08f);
-                part->mBody->setRollingFriction(0.01f);
+                // while loose tentacles fold flat beneath the dome without rolling endlessly.
+                part->mBody->setDamping(floatingGasbag ? 0.30f : 0.16f, partIdx == 0 ? 0.55f : 0.32f);
+                part->mBody->setFriction(partIdx == 0 ? 0.65f : 0.18f);
+                part->mBody->setRollingFriction(partIdx == 0 ? 0.25f : 0.04f);
+                part->mBody->setSpinningFriction(partIdx == 0 ? 0.16f : 0.03f);
             }
             else
             {
-                part->mBody->setDamping(0.06f, 0.12f);
-                part->mBody->setFriction(0.45f);
-                part->mBody->setRollingFriction(0.02f);
+                part->mBody->setDamping(0.16f, 0.44f);
+                part->mBody->setFriction(0.55f);
+                part->mBody->setRollingFriction(0.06f);
             }
 
             if (def.mIsThin)
             {
-                // Long thin tentacles/whip-tails must slide out cleanly instead of propping the body up.
-                part->mBody->setFriction(0.03f);
-                part->mBody->setRollingFriction(0.f);
-                part->mBody->setSpinningFriction(0.f);
+                // Long thin tentacles/whip-tails slide out cleanly without propping the body up,
+                // while retaining mild friction/damping so they come to rest instead of whipping.
+                part->mBody->setFriction(0.09f);
+                part->mBody->setRollingFriction(0.02f);
+                part->mBody->setSpinningFriction(0.02f);
             }
 
             btVector3 partVelocity = Misc::Convert::toBullet(velocity);
@@ -1290,7 +1293,7 @@ namespace MWPhysics
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
                 parent, child, parentWorld.inverse() * jointWorld, childWorld.inverse() * jointWorld);
             joint->setLimit(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist), .9f, .6f, 1.f);
-            joint->setOverrideNumSolverIterations(120);
+            joint->setOverrideNumSolverIterations(80);
             for (int axis = 0; axis < 3; ++axis)
             {
                 joint->setParam(BT_CONSTRAINT_ERP, .9f, axis);
@@ -2348,13 +2351,12 @@ namespace MWPhysics
     {
         const auto& game = Settings::game();
         RagdollControlConfig config;
-        // All creatures now have bind-pose geometry-derived joint controls; keep self-collision
-        // enabled for bipedal humanoids and NPCs while letting dense multi-legged / tentacled
-        // creatures fold cleanly without leg-on-leg snagging.
+        // Enable graph-filtered self-collision for NPCs and supported creatures (bipeds,
+        // quadrupeds, arthropods, flyers, generic) so heads/limbs do not fold through torsos.
         config.enabled = game.mRagdollEnhancement;
         config.softStops = game.mRagdollSoftStops; config.neutralPose = game.mRagdollNeutralPose;
         config.limbResponse = game.mRagdollLimbResponse;
-        config.selfCollision = game.mRagdollSelfCollision && (!mCreature || mHumanoidEnhancement);
+        config.selfCollision = game.mRagdollSelfCollision && (!mCreature || mHumanoidEnhancement || mCreatureSelfCollision);
         config.softStrength = game.mRagdollSoftStrength; config.toneStrength = game.mRagdollToneStrength;
         config.impactStrength = game.mRagdollImpactStrength;
         config.waterEnabled = mWaterEnabled;

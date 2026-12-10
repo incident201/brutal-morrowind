@@ -2094,16 +2094,21 @@ namespace MWPhysics
         if (!std::isfinite(duration) || duration <= 0.f)
         { mRagdollAnimation.clear(); return; }
         auto world = MWBase::Environment::get().getWorld();
+        const MWWorld::Ptr playerPtr = MWMechanics::getPlayer();
+        const bool hasPlayer = !playerPtr.isEmpty() && playerPtr.isInCell();
+        const osg::Vec3f playerPos = hasPlayer ? playerPtr.getRefData().getPosition().asVec3() : osg::Vec3f();
+        constexpr float maxPassiveSampleDistSq = 900.f * 900.f;
         bool rigBuildBudget = true; // Spread first-encounter rig work across sampling frames.
         for (const auto& [ref, actor] : mActors)
         {
             const auto ptr = actor->getPtr();
             const bool isNpc = ptr.getType() == ESM::REC_NPC_;
             const bool isCreature = ptr.getType() == ESM::REC_CREA;
-            if ((!isNpc && !isCreature) || ptr == MWMechanics::getPlayer()
+            if ((!isNpc && !isCreature) || ptr == playerPtr
                 || actor->isRagdoll() || !actor->isActive())
             { mRagdollAnimation.erase(ref); continue; }
-            if (ptr.getClass().getCreatureStats(ptr).isDead())
+            const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            if (stats.isDead())
             {
                 // Scripted death observation can queue activation on a later
                 // frame. Retain the last live velocity briefly, without sampling
@@ -2114,6 +2119,17 @@ namespace MWPhysics
                     if (found->second.deadAge > .25f) mRagdollAnimation.erase(found);
                 }
                 continue;
+            }
+            // Distant peaceful NPCs/creatures in overland towns do not need per-frame
+            // 11..18-bone OSG world-path queries or eager CreatureRig construction.
+            if (hasPlayer && !stats.getAiSequence().isInCombat())
+            {
+                const osg::Vec3f delta = actor->getPosition() - playerPos;
+                if (delta.length2() > maxPassiveSampleDistSq)
+                {
+                    mRagdollAnimation.erase(ref);
+                    continue;
+                }
             }
             auto* animation = world->getAnimation(ptr);
             if (!animation) { mRagdollAnimation.erase(ref); continue; }
@@ -2555,14 +2571,14 @@ namespace MWPhysics
             if (!pos.valid() || !half.valid())
                 continue;
             const bool sliding = stats.mBrutalSliding;
-            float radius = std::clamp(std::max(half.x(), half.y()) * 0.85f, 12.f, 34.f);
+            float radius = std::clamp(std::max(half.x(), half.y()) * 0.95f, 14.f, 38.f);
             if (sliding)
             {
                 pos.x() += (vel.x() / speedXY) * 16.f;
                 pos.y() += (vel.y() / speedXY) * 16.f;
                 radius *= 1.20f;
             }
-            const float footHeight = std::clamp(half.z() * 0.55f, 18.f, 38.f);
+            const float footHeight = std::clamp(half.z() * 1.35f, 36.f, 92.f);
             movers.push_back(MovingActorFoot{
                 ref,
                 ptr.getCell()->getCell()->getWorldSpace(),
@@ -2679,7 +2695,13 @@ namespace MWPhysics
                     timers.walk[frag] = std::max(timers.walk[frag], 0.55f);
                 }
                 else
-                    timers.walk[frag] = 0.30f;
+                {
+                    const auto ragIt = mRagdolls.find(queryKeys[i].ragdoll);
+                    const bool isCreatureRag = ragIt != mRagdolls.end() && ragIt->second && ragIt->second->isCreature();
+                    // Continuous smooth capsule pushing (20 Hz) for heavy creature corpses so
+                    // walking NPCs part them steadily instead of clipping through during a 300ms gap.
+                    timers.walk[frag] = isCreatureRag ? 0.05f : 0.25f;
+                }
             }
         }
     }

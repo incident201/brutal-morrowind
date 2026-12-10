@@ -53,7 +53,7 @@ namespace MWPhysics
         constexpr float sHumanMass = 64.f;
         constexpr float sHumanVolume = 50000.f;
         constexpr std::size_t sMaxParts = 18;
-        constexpr std::size_t sMaxHullVertices = 44;
+        constexpr std::size_t sMaxHullVertices = 20;
         constexpr float sMinHullThickness = 1.6f;
 
         std::string rigKey(std::string_view model)
@@ -606,7 +606,7 @@ namespace MWPhysics
                     }
                     clusters[nearest].insert(clusters[nearest].end(), leftover.begin(), leftover.end());
                 }
-                while (clusters.size() > 4)
+                while (clusters.size() > 2)
                 {
                     std::size_t bi = 0, bj = 1;
                     float bestD = std::numeric_limits<float>::infinity();
@@ -629,7 +629,7 @@ namespace MWPhysics
                     hulls.reserve(clusters.size());
                     for (const auto& cl : clusters)
                         hulls.push_back(computeConvexHull(cl, minThickness));
-                    consider(std::move(hulls), 0.74f);
+                    consider(std::move(hulls), 0.70f);
                 }
             }
 
@@ -671,70 +671,29 @@ namespace MWPhysics
                     {
                         CreatureHull coreHull = computeConvexHull(corePts, minThickness);
                         CreatureHull extHull = computeConvexHull(extPts, minThickness);
-                        std::vector<osg::Vec3f> lobeA, lobeB;
-                        if (splitTwoMeans(extPts, lobeA, lobeB))
-                        {
-                            CreatureHull hA = computeConvexHull(lobeA, minThickness);
-                            CreatureHull hB = computeConvexHull(lobeB, minThickness);
-                            if (hA.mVolume + hB.mVolume < 0.85f * extHull.mVolume)
-                            {
-                                std::vector<CreatureHull> hulls;
-                                hulls.push_back(coreHull);
-                                hulls.push_back(std::move(hA));
-                                hulls.push_back(std::move(hB));
-                                consider(std::move(hulls), 0.82f);
-                            }
-                        }
                         std::vector<CreatureHull> twoHulls;
                         twoHulls.push_back(std::move(coreHull));
                         twoHulls.push_back(std::move(extHull));
-                        consider(std::move(twoHulls), 0.80f);
+                        consider(std::move(twoHulls), 0.72f);
                     }
                 }
             }
 
-            // Candidate C: Recursive 2-means spatial bisection (L-shapes, V-shapes, horns, snouts, bent wings).
+            // Candidate C: Single 2-means spatial bisection (L-shapes, V-shapes, horns, snouts, bent wings).
+            // Cap at 2 child hulls per part so nearly-convex limbs remain single btConvexHullShapes
+            // instead of heavy multi-hull btCompoundShapes on triangle-mesh floors.
             {
                 std::vector<osg::Vec3f> aPts, bPts;
                 if (splitTwoMeans(allPts, aPts, bPts))
                 {
                     CreatureHull hA = computeConvexHull(aPts, minThickness);
                     CreatureHull hB = computeConvexHull(bPts, minThickness);
-                    if (hA.mVolume + hB.mVolume < 0.80f * single.mVolume)
+                    if (hA.mVolume + hB.mVolume < 0.72f * single.mVolume)
                     {
                         std::vector<CreatureHull> hulls;
-                        std::vector<osg::Vec3f> aa, ab, ba, bb;
-                        if (aPts.size() >= 20 && splitTwoMeans(aPts, aa, ab))
-                        {
-                            CreatureHull hAA = computeConvexHull(aa, minThickness);
-                            CreatureHull hAB = computeConvexHull(ab, minThickness);
-                            if (hAA.mVolume + hAB.mVolume < 0.76f * hA.mVolume)
-                            {
-                                hulls.push_back(std::move(hAA));
-                                hulls.push_back(std::move(hAB));
-                            }
-                            else
-                                hulls.push_back(std::move(hA));
-                        }
-                        else
-                            hulls.push_back(std::move(hA));
-
-                        if (bPts.size() >= 20 && hulls.size() <= 2 && splitTwoMeans(bPts, ba, bb))
-                        {
-                            CreatureHull hBA = computeConvexHull(ba, minThickness);
-                            CreatureHull hBB = computeConvexHull(bb, minThickness);
-                            if (hBA.mVolume + hBB.mVolume < 0.76f * hB.mVolume)
-                            {
-                                hulls.push_back(std::move(hBA));
-                                hulls.push_back(std::move(hBB));
-                            }
-                            else
-                                hulls.push_back(std::move(hB));
-                        }
-                        else
-                            hulls.push_back(std::move(hB));
-
-                        consider(std::move(hulls), 0.78f);
+                        hulls.push_back(std::move(hA));
+                        hulls.push_back(std::move(hB));
+                        consider(std::move(hulls), 0.72f);
                     }
                 }
             }
@@ -989,18 +948,20 @@ namespace MWPhysics
             }
             if (archetype == CreatureArchetype::Quadruped)
             {
-                if (containsAny(lowerBone, { "tail", "ponytail" }))
-                { swing1 = 65.f; swing2 = 65.f; twist = 35.f; }
+                if (containsAny(lowerBone, { "ponytail" }))
+                { swing1 = 38.f; swing2 = 34.f; twist = 20.f; }
+                else if (containsAny(lowerBone, { "tail" }))
+                { swing1 = 30.f; swing2 = 26.f; twist = 16.f; }
                 else if (containsAny(lowerBone, { "forearm", "lowerarm", "elbow", "calf", "shin", "knee", "lowerleg", "hock" }))
-                { swing1 = 75.f; swing2 = 22.f; twist = 15.f; }
+                { swing1 = 68.f; swing2 = 18.f; twist = 12.f; }
                 else if (containsAny(lowerBone, { "upperarm", "shoulder", "thigh", "hip", "upperleg" }))
-                { swing1 = 75.f; swing2 = 60.f; twist = 30.f; }
+                { swing1 = 56.f; swing2 = 38.f; twist = 20.f; }
                 else if (containsAny(lowerBone, { "head", "neck", "jaw" }))
-                { swing1 = 35.f; swing2 = 35.f; twist = 25.f; }
+                { swing1 = 32.f; swing2 = 28.f; twist = 20.f; }
                 else if (containsAny(lowerBone, { "spine", "pelvis", "torso", "chest" }))
-                { swing1 = 28.f; swing2 = 28.f; twist = 15.f; }
+                { swing1 = 24.f; swing2 = 22.f; twist = 12.f; }
                 else
-                { swing1 = 60.f; swing2 = 50.f; twist = 25.f; }
+                { swing1 = 36.f; swing2 = 26.f; twist = 16.f; }
                 return;
             }
             if (isAppendage || containsAny(lowerBone, { "tail", "ponytail", "antena", "antenna", "rudder" }))
@@ -1352,8 +1313,9 @@ namespace MWPhysics
                         parts[lower].mPinned = true;
                     // Keep long multi-segment quadruped tails (e.g. Guar) articulated instead of
                     // collapsing them into a 140-unit rigid plank that props the rear off the floor.
+                    // Exclude "ponytail" (head/neck frills) so it never steals slots from Bip01 Tail.
                     else if (pinnedTail < 2 && containsAny(lower, { "tail" })
-                        && !containsAny(lower, { "nub", "dummy" }))
+                        && !containsAny(lower, { "ponytail", "nub", "dummy" }))
                     {
                         parts[lower].mPinned = true;
                         ++pinnedTail;

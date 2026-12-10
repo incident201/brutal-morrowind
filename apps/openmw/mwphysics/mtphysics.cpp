@@ -4249,50 +4249,53 @@ namespace MWPhysics
             // All worker sweeps have finished; no Bullet solver runs concurrently
             // with character queries. Query wrappers honor this exclusive lock.
             MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
-            if (!mRagdollActions.empty())
-            {
-                // Bullet stops solving contacts/friction after the global iteration
-                // count, even when a joint override extends the joint-only loop.
-                // Keep support contacts in the solve until the enhanced joints finish.
-                // With the enhancement off the solver keeps 20 contact iterations.
-                int iterations = 20;
-                for (btActionInterface* action : mRagdollActions)
-                    iterations = std::max(iterations, static_cast<RagdollStepAction*>(action)->solverIterations());
-                auto& info = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo();
-                info.m_numIterations = iterations;
-                // Resolve sliding in the whole tangent plane, including velocity
-                // created by joint impulses after the initial tangent was chosen.
-                info.m_solverMode = mRagdollBaselineSolverMode;
-                if (iterations > 20) info.m_solverMode |= SOLVER_USE_2_FRICTION_DIRECTIONS;
-            }
-            else
-            {
-                auto& info = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo();
-                info.m_numIterations = mBaselineSolverIterations;
-                info.m_solverMode = mRagdollBaselineSolverMode;
-            }
             for (auto& [body, history] : mRagdollTransforms)
                 history.previous = history.current;
             // Ragdoll limbs turn fast enough on a hard landing (up to ~85 rad/s) that one
             // 1/60 s step solves their joints from too far apart: the elbows and neck opened
-            // by up to 9 units. Sleeping corpses require no extra solver frequency.
+            // by up to 9 units. Sleeping corpses require no extra solver frequency; slowly
+            // settling corpses drop from 4 substeps to 2.
             const bool activeRagdoll = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
                 [](const auto& entry) { return entry.first->isActive(); });
             const bool activeDynamicProp = std::any_of(mDynamicTransforms.begin(), mDynamicTransforms.end(),
                 [](const auto& entry) {
                     return !entry.first->isStaticOrKinematicObject() && entry.first->isActive();
                 });
+            bool fastRagdoll = false;
             {
                 auto& info = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->getSolverInfo();
+                if (activeRagdoll && !mRagdollActions.empty())
+                {
+                    // Bullet stops solving contacts/friction after the global iteration
+                    // count, even when a joint override extends the joint-only loop.
+                    // Keep support contacts in the solve until the enhanced joints finish.
+                    int iterations = 20;
+                    for (btActionInterface* action : mRagdollActions)
+                    {
+                        auto* ragAction = static_cast<RagdollStepAction*>(action);
+                        iterations = std::max(iterations, ragAction->solverIterations());
+                        fastRagdoll = fastRagdoll || ragAction->needsFastSubsteps();
+                    }
+                    info.m_numIterations = iterations;
+                    // Resolve sliding in the whole tangent plane, including velocity
+                    // created by joint impulses after the initial tangent was chosen.
+                    info.m_solverMode = mRagdollBaselineSolverMode;
+                    if (iterations > 20)
+                        info.m_solverMode |= SOLVER_USE_2_FRICTION_DIRECTIONS;
+                }
+                else
+                {
+                    info.m_numIterations = activeDynamicProp
+                        ? std::max(mBaselineSolverIterations, 20) : mBaselineSolverIterations;
+                    info.m_solverMode = mRagdollBaselineSolverMode;
+                }
                 // Keep ragdoll solver behavior unchanged; enable split impulse and firmer
                 // contact iterations for loose dynamic props so stacking thin items cannot
                 // convert overlap error into a downward velocity spike through thin surfaces.
                 info.m_splitImpulse = activeRagdoll ? 0 : 1;
                 info.m_splitImpulsePenetrationThreshold = btScalar(-0.12);
-                if (!activeRagdoll && activeDynamicProp)
-                    info.m_numIterations = std::max(info.m_numIterations, 20);
             }
-            const int substeps = activeRagdoll ? 4 : (activeDynamicProp ? 2 : 1);
+            const int substeps = activeRagdoll ? (fastRagdoll ? 4 : 2) : (activeDynamicProp ? 2 : 1);
             const btScalar subDt = mPhysicsDt / substeps;
             std::vector<std::pair<btRigidBody*, btTransform>> floorGuard;
             floorGuard.reserve(mDynamicTransforms.size());
@@ -4320,12 +4323,14 @@ namespace MWPhysics
                     }
                 // Retain nodes across substeps/frames; registration owns their lifetime.
                 // Remember sleeping parts too: a contact can wake one during this step.
-                for (auto& [body, pose] : mRagdollStepTransforms)
-                    pose = body->getWorldTransform();
+                if (activeRagdoll)
+                    for (auto& [body, pose] : mRagdollStepTransforms)
+                        pose = body->getWorldTransform();
                 static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->stepSimulation(subDt, 0);
                 keepDynamicObjectsAboveFloorUnsafe(floorGuard);
                 wakeSleepingPropsAboveUnsafe(floorGuard);
-                keepRagdollsOutOfStaticWorldUnsafe(mRagdollStepTransforms);
+                if (activeRagdoll)
+                    keepRagdollsOutOfStaticWorldUnsafe(mRagdollStepTransforms);
                 afterSuperKickStep(subDt);
                 updateFlyingObjectsUnsafe(subDt);
                 collectDynamicImpactsUnsafe(subDt);

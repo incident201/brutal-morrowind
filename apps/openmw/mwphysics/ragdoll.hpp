@@ -175,6 +175,7 @@ namespace MWPhysics
         bool mCreature = false;
         float mTotalMass = 0.f; // Immutable dynamic mass; held fragments temporarily have zero inverse mass.
         bool mHumanoidEnhancement = false;
+        bool mCreatureSelfCollision = false;
         float mKickScale = 1.f;
         bool mWaterEnabled = false;
         float mWaterHeight = 0.f;
