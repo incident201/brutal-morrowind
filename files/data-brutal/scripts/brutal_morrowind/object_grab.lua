@@ -26,6 +26,8 @@ local useDown = false
 local pickupCuePlayed = false
 local throwAfterPickup = false
 local throwQueued = false
+local throwFromUse = false
+local menuInterruptedThrow = false
 local releaseFired = false
 local throwAdrenaline = false
 local throwSerial, throwId, throwRequested = 0, nil, false
@@ -89,7 +91,8 @@ local function restoreStance()
     state, stateTime = 'idle', 0
     pickupCuePlayed = false
     throwAfterPickup = false
-    throwQueued, releaseFired, throwAdrenaline = false, false, false
+    throwQueued, throwFromUse, menuInterruptedThrow = false, false, false
+    releaseFired, throwAdrenaline = false, false
     throwId, throwRequested = nil, false
 end
 
@@ -215,6 +218,8 @@ local function startThrow()
     throwRequested = false
     releaseFired = false
     throwQueued = false
+    throwFromUse = false
+    menuInterruptedThrow = false
     state, stateTime = 'throwing', 0
     local hasClip = useDmAnims()
     playSection(throwGroup(), 'start', 'stop', 0, false)
@@ -256,19 +261,35 @@ local function onGrabTrigger()
     end
 end
 
-local function beginThrowWindup()
+local function beginThrowWindup(fromUse)
     if not canAct() then return false end
     if state == 'picking' then
         throwAfterPickup = true
+        throwFromUse = fromUse == true
+        menuInterruptedThrow = false
         return true
     end
     if state == 'holding' then
         state, stateTime = 'raising', 0
         throwQueued = false
+        throwFromUse = fromUse == true
+        menuInterruptedThrow = false
         playSection(grabGroup(), 'raise start', 'raise stop', 0, false)
         return true
     end
     return false
+end
+
+local function cancelThrowWindup()
+    throwFromUse = false
+    menuInterruptedThrow = false
+    throwAfterPickup = false
+    throwQueued = false
+    useDown = input.getBooleanActionValue('Use') == true
+    if state == 'raising' then
+        state, stateTime = 'holding', 0
+        playSection(grabGroup(), 'hold start', 'hold stop', 100000, false)
+    end
 end
 
 local function queueThrowRelease()
@@ -284,10 +305,15 @@ local function onUseChanged(down)
     if down == useDown then return end
     useDown = down
     -- Track the input edge without treating menu clicks as throw controls.
-    if not canAct() then return end
+    if not canAct() then
+        if not down and throwFromUse then
+            menuInterruptedThrow = true
+        end
+        return
+    end
     if down then
         if heldItem and (state == 'picking' or state == 'holding') then
-            beginThrowWindup()
+            beginThrowWindup(true)
         end
     else
         queueThrowRelease()
@@ -298,10 +324,17 @@ input.registerTriggerHandler(bindings.GRAB, async:callback(onGrabTrigger))
 input.registerActionHandler('Use', async:callback(onUseChanged))
 
 local function onUpdate(dt)
-    if dt <= 0 or state == 'idle' then return end
+    if state == 'idle' then return end
     -- Opening a UI mode precedes the simulation pause by a frame. Keep the
-    -- grip and its animation clock intact, including for unpaused UI modes.
-    if I.UI.getMode() then return end
+    -- grip and its animation clock intact, including for unpaused UI modes,
+    -- while remembering if Use was released in the menu.
+    if I.UI.getMode() then
+        if throwFromUse and not input.getBooleanActionValue('Use') then
+            menuInterruptedThrow = true
+        end
+        return
+    end
+    if dt <= 0 then return end
     stateTime = stateTime + dt
 
     if state == 'dropping' then
@@ -312,6 +345,10 @@ local function onUpdate(dt)
     if not canAct() then
         startDrop(true)
         return
+    end
+    if throwFromUse and (state == 'raising' or (state == 'picking' and throwAfterPickup))
+        and (menuInterruptedThrow or (not throwQueued and not input.getBooleanActionValue('Use'))) then
+        cancelThrowWindup()
     end
 
     if state == 'throwing' then
@@ -344,8 +381,9 @@ local function onUpdate(dt)
             state, stateTime = 'holding', 0
             if throwAfterPickup then
                 local released = throwQueued
+                local fromUse = throwFromUse
                 throwAfterPickup = false
-                beginThrowWindup()
+                beginThrowWindup(fromUse)
                 if released then queueThrowRelease() end
             else
                 playSection(grabGroup(), 'hold start', 'hold stop', 100000, false)
@@ -450,6 +488,7 @@ return {
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false
             throwAfterPickup = false
+            throwFromUse, menuInterruptedThrow = false, false
             throwSerial, throwId, throwRequested = data and data.throwSerial or 0, nil, false
             cancelAnims()
             if types.Actor.setBrutalCarryingObject then

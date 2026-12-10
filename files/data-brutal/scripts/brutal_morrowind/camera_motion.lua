@@ -372,8 +372,20 @@ local function actionSample()
 end
 
 local current={0,0,0,0,0,0}
+local applied={0,0,0,0,0,0}
 local actionWeight,lastAction,focusedAction=0,ZERO,false
 local pulseState=nil
+local function applyPose(out)
+    local dp,dy,dr=out[1]-applied[1],out[2]-applied[2],out[3]-applied[3]
+    local dx,dyo,dz=out[4]-applied[4],out[5]-applied[5],out[6]-applied[6]
+    if dp~=0 then camera.setExtraPitch(camera.getExtraPitch()+dp) end
+    if dy~=0 then camera.setExtraYaw(camera.getExtraYaw()+dy) end
+    if dr~=0 then camera.setExtraRoll(camera.getExtraRoll()+dr) end
+    if dx~=0 or dyo~=0 or dz~=0 then
+        camera.setFirstPersonOffset(camera.getFirstPersonOffset()+util.vector3(dx,dyo,dz))
+    end
+    applied={out[1],out[2],out[3],out[4],out[5],out[6]}
+end
 return {
     interfaceName='BrutalCameraMotion',
     interface={version=2,pulse=function(pitch,roll,z,duration)
@@ -386,14 +398,27 @@ return {
             pitch=current[1],yaw=current[2],roll=current[3],x=current[4],y=current[5],z=current[6]}
     end},
     engineHandlers={
+        -- omw/camera/camera.lua resets camera extras in onUpdate whenever dt > 0.
+        -- Track our applied contribution so opening/closing paused or unpaused
+        -- menus re-applies the frozen camera pose without jumping to zero or
+        -- double-accumulating across paused frames.
+        onUpdate=function(dt)
+            if dt>0 then applied={0,0,0,0,0,0} end
+        end,
         onFrame=function(dt)
-            current={0,0,0,0,0,0}
-            if not data or not settings.get('enabled') then return end
-            if camera.getMode()~=camera.MODE.FirstPerson or I.UI.getMode() or types.Actor.isDead(self) then return end
-            if settings.get('firstPersonAnimations')~='darkMessiah' then return end
-            if I.BrutalClinch and I.BrutalClinch.status().active then return end
-            -- Paused frames: the omw camera does not reset its extras, so adding again would accumulate.
-            if dt<=0 then return end
+            if not data or not settings.get('enabled')
+                or camera.getMode()~=camera.MODE.FirstPerson
+                or types.Actor.isDead(self)
+                or settings.get('firstPersonAnimations')~='darkMessiah'
+                or (I.BrutalClinch and I.BrutalClinch.status().active) then
+                current={0,0,0,0,0,0}
+                applyPose(current)
+                return
+            end
+            if dt<=0 or I.UI.getMode() then
+                applyPose(current)
+                return
+            end
             dt=math.min(dt,.1)
             local out=settings.get('cameraMotionMovement') and movementSample(dt) or {0,0,0,0,0,0}
             local action,focus=actionSample()
@@ -402,7 +427,7 @@ return {
             else actionWeight=math.max(0,actionWeight-dt/FADE) end
             if actionWeight>0 then out=mix(out,lastAction,actionWeight) end
             if actionWeight>0 and focusedAction then
-                local pitch=camera.getPitch()+camera.getExtraPitch()
+                local pitch=camera.getPitch()+camera.getExtraPitch()-applied[1]
                 local limit=math.pi/2-.001
                 out[1]=math.max(math.min(out[1],math.max(0,limit-pitch)),math.min(0,-limit-pitch))
             end
@@ -418,11 +443,11 @@ return {
                 end
             end
             current=out
-            camera.setExtraPitch(camera.getExtraPitch()+out[1])
-            camera.setExtraYaw(camera.getExtraYaw()+out[2])
-            camera.setExtraRoll(camera.getExtraRoll()+out[3])
-            camera.setFirstPersonOffset(camera.getFirstPersonOffset()+util.vector3(out[4],out[5],out[6]))
+            applyPose(current)
         end,
-        onLoad=function() weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil end,
+        onLoad=function()
+            weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil
+            current,applied={0,0,0,0,0,0},{0,0,0,0,0,0}
+        end,
     },
 }
