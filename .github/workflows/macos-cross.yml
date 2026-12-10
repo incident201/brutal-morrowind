@@ -58,8 +58,14 @@ jobs:
     - name: Install universal Qt
       if: steps.qt.outputs.cache-hit != 'true'
       run: |
+        set -euo pipefail
         python -m pip install aqtinstall==3.3.0
-        python -m aqt install-qt mac desktop 6.8.3 clang_64 --archives qtbase qtsvg qttools qttranslations --outputdir "$PWD/Qt"
+        for mirror in https://download.qt.io https://ftp.fau.de/qtproject https://mirrors.dotsrc.org/qtproject; do
+          if python -m aqt install-qt mac desktop 6.8.3 clang_64 --timeout 30 --base "$mirror" --archives qtbase qtsvg qttools qttranslations --outputdir "$PWD/Qt"; then
+            exit 0
+          fi
+        done
+        exit 1
     - name: Reuse the checksummed arm64 runtime from the published RC1 release
       env:
         GH_TOKEN: ${{ github.token }}

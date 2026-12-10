@@ -12,6 +12,7 @@ local wasAlive, lastDirection, hitAge, hitStrength = nil, nil, 10, 0
 local poweredHit = false
 local authoredVelocity
 local ragdollPose, restoreRagdoll, restoreDelay, poseWait = '', false, 0, 0
+local announceSavedPose = false
 local function capturePose()
     if types.Player.objectIsInstance(self) or not types.Actor.isDead(self) then return end
     if type(types.Actor.getRagdollPoseData) ~= 'function' then return end
@@ -172,6 +173,7 @@ return {eventHandlers = {
         ragdollPose = data and type(data.ragdollPose) == 'string' and #data.ragdollPose <= 2048
             and data.ragdollPose or ''
         poseWait = 0
+        announceSavedPose = ragdollPose ~= ''
         scheduleRestore()
     end,
     onActive = function()
@@ -180,6 +182,13 @@ return {eventHandlers = {
         end
     end,
     onUpdate = function(dt)
+        if announceSavedPose then
+            announceSavedPose = false
+            -- Merge the saved pose with cut restores before their first native action,
+            -- including when only a detached part is near the player.
+            core.sendGlobalEvent('BrutalRagdollDeath', { actor = self, velocity = util.vector3(0, 0, 0),
+                savedPose = ragdollPose, fromSave = true })
+        end
         hitAge = hitAge + dt
         local alive = not types.Actor.isDead(self)
         if alive then

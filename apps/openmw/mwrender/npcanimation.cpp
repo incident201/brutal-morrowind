@@ -6745,8 +6745,11 @@ namespace MWRender
         catch(const std::exception& error)
         { if(logRejection && !prewarmOnly)Log(Debug::Warning)<<"Procedural head separation rejected: "<<error.what();return false; }
         };
-        const osg::Matrixf posedHead = mDecapitation ? mDecapitation->headInNeck * *neck : *actualHead;
-        const bool canNeutralFallback = !prewarmOnly && !mDecapitation;
+        const osg::Matrixf posedHead = mDecapitation ? mDecapitation->headInNeck * *neck
+            : mRestoredHeadInNeck ? *mRestoredHeadInNeck * *neck : *actualHead;
+        // A replacement helmet/neck mesh can need a different anatomical snapshot.
+        // Retry through the same contour/closure guards before retaining old geometry.
+        const bool canNeutralFallback = !prewarmOnly;
         osg::Vec3f neckPos, neckScale, actualHeadPos, actualHeadScale;
         osg::Quat neckRot, neckSo, actualHeadRot, actualHeadSo;
         neck->decompose(neckPos, neckRot, neckScale, neckSo);

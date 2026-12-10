@@ -574,22 +574,33 @@ namespace MWLua
             }, "StartNpcRagdoll");
             return true; // accepted for queueing; object/state is checked again by the action
         };
-        api["startNpcDecapitation"] = [context](const GObject& object, Misc::FiniteVec3f value,
-                                          sol::optional<Misc::FiniteVec3f> direction,
-                                          sol::optional<bool> corpseCutValue) {
-            const osg::Vec3f kick = value;
-            const osg::Vec3f cutDirection = direction ? osg::Vec3f(*direction) : osg::Vec3f();
-            const bool corpseCut = corpseCutValue.value_or(false);
-            if (kick.length2() > 1000.f * 1000.f)
-                throw std::runtime_error("Decapitation velocity change must be <= 1000 units/s");
-            if (cutDirection.length2() > 1000.f * 1000.f)
-                throw std::runtime_error("Decapitation direction exceeds numeric safety bound");
-            context.mLuaManager->addAction([object, kick, cutDirection, corpseCut] {
-                const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty())
-                    MWBase::Environment::get().getWorld()->startNpcDecapitation(ptr, kick, cutDirection, corpseCut);
-            }, "StartNpcDecapitation");
-        };
+        api["startNpcDecapitation"] =
+            [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<Misc::FiniteVec3f> direction,
+                sol::optional<bool> corpseCutValue, sol::optional<std::string> headCutPoseValue) {
+                const osg::Vec3f kick = value;
+                const osg::Vec3f cutDirection = direction ? osg::Vec3f(*direction) : osg::Vec3f();
+                const bool corpseCut = corpseCutValue.value_or(false);
+                if (kick.length2() > 1000.f * 1000.f)
+                    throw std::runtime_error("Decapitation velocity change must be <= 1000 units/s");
+                if (cutDirection.length2() > 1000.f * 1000.f)
+                    throw std::runtime_error("Decapitation direction exceeds numeric safety bound");
+                const std::string headCutPose = headCutPoseValue.value_or("");
+                if (headCutPose.size() > 68)
+                    throw std::runtime_error("Head cut pose exceeds size bound");
+                context.mLuaManager->addAction(
+                    [object, kick, cutDirection, corpseCut, headCutPose] {
+                        const auto ptr = object.ptrOrEmpty();
+                        if (!ptr.isEmpty())
+                        {
+                            auto world = MWBase::Environment::get().getWorld();
+                            if (!headCutPose.empty())
+                                if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
+                                    animation->restoreHeadCutPoseData(headCutPose);
+                            world->startNpcDecapitation(ptr, kick, cutDirection, corpseCut);
+                        }
+                    },
+                    "StartNpcDecapitation");
+            };
         api["startNpcBisection"] = [context](const GObject& object, Misc::FiniteVec3f value,
                                        sol::optional<Misc::FiniteVec3f> direction, sol::optional<std::string> savedPose,
                                        sol::optional<bool> corpseCutValue) {
@@ -599,7 +610,8 @@ namespace MWLua
             if (kick.length2() > 1000.f * 1000.f || cutDirection.length2() > 1000.f * 1000.f)
                 throw std::runtime_error("Bisection velocity and direction must be <= 1000 units/s");
             std::string pose = savedPose.value_or("");
-            if (!pose.empty() && pose.size() != 60) pose = "!"; // Bounded invalid restore intent; never a fresh launch.
+            if (!pose.empty() && pose.size() != 60)
+                pose = "!"; // Bounded invalid restore intent; never a fresh launch.
             context.mLuaManager->addAction([object, kick, cutDirection, pose=std::move(pose), corpseCut] {
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty()) MWBase::Environment::get().getWorld()->startNpcBisection(ptr, kick, cutDirection, pose, corpseCut);

@@ -1,5 +1,7 @@
 #include "actoranimation.hpp"
 
+#include <bit>
+
 #include <components/nifosg/nifloader.hpp>
 #include <algorithm>
 #include <array>
@@ -1043,6 +1045,51 @@ namespace MWRender
         mDismemberedVisibility->update(mDismemberedVisibility->mTorsoAlpha, alphas, *this);
     }
 
+    std::string ActorAnimation::getHeadCutPoseData() const
+    {
+        if (!mDecapitation)
+            return {};
+        std::string data("HCP1");
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            const auto bits = std::bit_cast<std::uint32_t>(mDecapitation->headInNeck.ptr()[i]);
+            for (unsigned shift = 0; shift < 32; shift += 8)
+                data.push_back(static_cast<char>((bits >> shift) & 0xff));
+        }
+        return data;
+    }
+
+    bool ActorAnimation::restoreHeadCutPoseData(std::string_view data)
+    {
+        if (data.size() != 68 || data.substr(0, 4) != "HCP1")
+            return false;
+        osg::Matrixf pose;
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            std::uint32_t bits = 0;
+            for (unsigned byte = 0; byte < 4; ++byte)
+                bits |= std::uint32_t(static_cast<unsigned char>(data[4 + i * 4 + byte])) << (byte * 8);
+            const float value = std::bit_cast<float>(bits);
+            if (!std::isfinite(value) || std::abs(value) > 1024.f)
+                return false;
+            pose.ptr()[i] = value;
+        }
+        for (unsigned row = 0; row < 3; ++row)
+        {
+            const osg::Vec3f axis(pose(row, 0), pose(row, 1), pose(row, 2));
+            if (axis.length2() < .01f || axis.length2() > 100.f)
+                return false;
+        }
+        osg::Matrixf inverse;
+        if (std::abs(pose(0, 3)) > 1e-4f || std::abs(pose(1, 3)) > 1e-4f || std::abs(pose(2, 3)) > 1e-4f
+            || std::abs(pose(3, 3) - 1.f) > 1e-4f || pose.getTrans().length2() > 64.f * 64.f || !inverse.invert(pose))
+            return false;
+        pose(0, 3) = pose(1, 3) = pose(2, 3) = 0.f;
+        pose(3, 3) = 1.f;
+        mRestoredHeadInNeck = pose;
+        return true;
+    }
+
     bool ActorAnimation::setHeadSevered(bool severed)
     {
         if (!severed)
@@ -1050,6 +1097,7 @@ namespace MWRender
             if (mDecapitation && !mLimbSevering)
                 clearCutBloodFlow();
             mDecapitation.reset();
+            mRestoredHeadInNeck.reset();
             syncDismembermentBoneOverrides();
             return true;
         }
@@ -1062,7 +1110,10 @@ namespace MWRender
         if (!result && previous != mDecapitationFailure)
             Log(Debug::Warning) << "Procedural head separation unavailable, stage " << mDecapitationFailure;
         if (result)
+        {
+            mRestoredHeadInNeck.reset();
             syncDismembermentBoneOverrides();
+        }
         return result;
     }
 

@@ -63,6 +63,8 @@ namespace MWRender
         void removeFromScene() override;
 
         virtual bool canSeverLegs() const;
+        std::string getHeadCutPoseData() const;
+        bool restoreHeadCutPoseData(std::string_view data);
         virtual bool setHeadSevered(bool severed);
         virtual bool setTorsoSevered(bool severed);
         virtual bool setLimbsSevered(unsigned mask);
@@ -116,6 +118,7 @@ namespace MWRender
         void clearCutBloodFlow();
         void updateDismembermentState(float dt);
 
+        std::optional<osg::Matrixf> mRestoredHeadInNeck;
         std::unique_ptr<DecapitationGeometry> mDecapitation;
         std::unique_ptr<BisectionGeometry> mBisection;
         std::unique_ptr<LimbSeveringGeometry> mLimbSevering;

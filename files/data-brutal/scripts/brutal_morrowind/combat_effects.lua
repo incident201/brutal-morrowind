@@ -18,6 +18,7 @@ local decapitation = require('scripts.brutal_morrowind.decapitation')
 local decapSelected, restoreDecapitation = false, false
 local torsoSelected, restoreBisection = false, false
 local torsoPoseData = ''
+local headCutPoseData, headCutPoseWait = '', 0
 local torsoPoseWait = 0
 local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, '', 0, false
 local corpseCutCooldown = 0
@@ -61,7 +62,7 @@ local function requestDecapitation(velocity, cutDirection, fromSave, corpseCut)
     if not settings.get('dismemberment') then return end
     core.sendGlobalEvent('BrutalDecapitationDeath', {actor = self, velocity = velocity,
         cutDirection = cutDirection or util.vector3(0, 0, 0), fromSave=fromSave==true,
-        corpseCut = corpseCut == true})
+        corpseCut = corpseCut == true, headCutPoseData = fromSave and headCutPoseData or nil})
 end
 local function requestBisection(velocity, cutDirection, savedPose, fromSave, corpseCut)
     if not settings.get('dismemberment') then return end
@@ -465,6 +466,12 @@ return {
             end
             if corpseCutCooldown > 0 then corpseCutCooldown = math.max(0, corpseCutCooldown - dt) end
             confirmCuts()
+            headCutPoseWait = math.max(0, headCutPoseWait-dt)
+            if headDone and headCutPoseWait==0 and type(types.Actor.getHeadCutPoseData)=='function' then
+                local pose = types.Actor.getHeadCutPoseData(self)
+                if #pose == 68 then headCutPoseData = pose end
+                headCutPoseWait = .25
+            end
             bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
             if settings.get('bloodDecals') and restoreBloodDecals and bloodRestoreWait == 0 then
                 bloodRestoreSerial = bloodRestoreSerial + 1
@@ -531,7 +538,12 @@ return {
                 local pose = types.Actor.getTorsoSeveredPoseData(self)
                 if #pose == 60 then torsoPoseData = pose end
             end
+            if nativeCut and type(types.Actor.getHeadCutPoseData)=='function' then
+                local pose = types.Actor.getHeadCutPoseData(self)
+                if #pose == 68 then headCutPoseData = pose end
+            end
             return {headSevered = (decapSelected and headDone) or nativeCut == true,
+                headCutPoseData = headCutPoseData,
                 torsoSevered = (torsoSelected and torsoDone) or nativeTorso == true,
                 torsoPoseData = torsoPoseData, bloodDecals = bloodDecalData,
                 bloodRestoreSerial = bloodRestoreSerial,
@@ -543,6 +555,9 @@ return {
             bloodRestoreSerial, bloodRestoreRequest = data and data.bloodRestoreSerial or 0, nil
             available, requestAvailability = false, true
             decapSelected = data and data.headSevered == true or false
+            headCutPoseData = data and type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
+                and data.headCutPoseData or ''
+            headCutPoseWait = 0
             torsoSelected = data and data.torsoSevered == true or false
             torsoPoseData = data and type(data.torsoPoseData) == 'string' and data.torsoPoseData or ''
             if #torsoPoseData ~= 60 then torsoPoseData = '' end
