@@ -10,7 +10,7 @@ on:
       source-ref:
         description: Expected packaged source tag or commit
         type: string
-        default: v0.5.0-rc1
+        default: v0.5.0-rc2
       runner:
         description: Apple Silicon runtime image
         type: choice

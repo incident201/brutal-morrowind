@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWPHYSICS_PHYSICSSYSTEM_H
 #define OPENMW_MWPHYSICS_PHYSICSSYSTEM_H
 
+#include "../mwworld/detachedfragment.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -337,7 +338,7 @@ namespace MWPhysics
         std::string getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const;
         unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const;
         float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
-        std::vector<std::pair<unsigned, float>> getDetachedFragmentDistances(
+        MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
         void moveNpcRagdolls(float duration);
         // Called after OSG has evaluated this frame's animation controllers.

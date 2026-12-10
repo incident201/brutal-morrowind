@@ -1465,13 +1465,13 @@ namespace MWMechanics
 
         const float torsoVisibility = computeFadeRatio(torsoDist);
         float maxVisibility = torsoVisibility;
-        std::vector<std::pair<unsigned, float>> fragmentVisibilities;
+        MWWorld::DetachedFragmentValues fragmentVisibilities;
         fragmentVisibilities.reserve(fragmentDistances.size());
         for (const auto& [frag, fdist] : fragmentDistances)
         {
             const float fvis = computeFadeRatio(fdist);
             maxVisibility = std::max(maxVisibility, fvis);
-            fragmentVisibilities.emplace_back(frag, fvis);
+            fragmentVisibilities.push_back({ frag, fvis });
         }
 
         if (maxVisibility <= 0.f)

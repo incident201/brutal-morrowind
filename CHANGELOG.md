@@ -1,3 +1,11 @@
+Brutal Morrowind 0.5 RC2
+----------------------------
+
+    Combat & First Person: Improved unarmed NPC pressure, guard and kick decisions; restored screen blood from incoming melee hits (#109). Kept ranged locomotion and attack cancellation responsive (#113), stabilized recoil arms and first-person menu transitions (#114, #112), corrected bow string and arrow settling (#117), and fixed slides with Morrowind animations (#118).
+    Physics & Visibility: Reduced creature ragdoll and distant actor costs (#115, #116), coordinated joint/contact solver budgets, and restricted forced settling to fragments with physical support so submerged bodies can keep moving. Detached heads and limbs now retain independent distance visibility through equipment changes and save/load (#111); saved cut poses prevent lost heads and open limb seams when restoring separated fragments.
+    Weapons & Platforms: Improved geometry-based melee handle fitting (#110), cached results and bounded fitting work on complex replacement meshes. Fixed the Windows link failure and pinned macOS runtime dependencies to a released package.
+    Updating: Prerelease for testing. Uses Dark Messiah import recipe 51 (updated from 50 in 0.5 RC1). Choose Import and play in the launcher to rebuild the import; saves and settings carry over. Bisection still cannot be combined with other cuts on the same body (#108).
+
 Brutal Morrowind 0.5 RC1
 ----------------------------
 

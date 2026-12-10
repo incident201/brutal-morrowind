@@ -1050,6 +1050,11 @@ namespace MWLua
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation&&animation->getDecapitationStats().at("severed")!=0;
         };
+        actor["getHeadCutPoseData"] = [](const Object& object) {
+            const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
+            return animation ? animation->getHeadCutPoseData() : std::string();
+        };
         actor["getTorsoSeveredPoseData"] = [](const Object& object) {
             const auto& ptr = object.ptr();
             return ptr.getClass().isActor()

@@ -1494,6 +1494,11 @@ namespace MWWorld
         animation->beginRagdollPose();
         try { mPhysics->createNpcRagdoll(ptr, bones, kick, contact, fromSave, poseRestored); }
         catch (...) { animation->endRagdollPose(); throw; }
+        if (poseRestored)
+            // Cut restores queued in this same update must see the saved body pose,
+            // before the next physics/render frame (a detached head may be far away).
+            for (const auto& name : boneNames)
+                animation->setBoneWorldMatrix(name, bones.at(name));
         ptr.getRefData().mBrutalCorpsePositionRepaired = false;
         return true;
     }
@@ -5486,9 +5491,9 @@ namespace MWWorld
         return mPhysics ? mPhysics->getMinDetachedFragmentDistance(ptr, from) : std::numeric_limits<float>::infinity();
     }
 
-    std::vector<std::pair<unsigned, float>> World::getDetachedFragmentDistances(
+    MWWorld::DetachedFragmentValues World::getDetachedFragmentDistances(
         const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
     {
-        return mPhysics ? mPhysics->getDetachedFragmentDistances(ptr, from) : std::vector<std::pair<unsigned, float>>{};
+        return mPhysics ? mPhysics->getDetachedFragmentDistances(ptr, from) : MWWorld::DetachedFragmentValues{};
     }
 }

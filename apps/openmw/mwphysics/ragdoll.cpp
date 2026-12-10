@@ -1293,7 +1293,7 @@ namespace MWPhysics
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
                 parent, child, parentWorld.inverse() * jointWorld, childWorld.inverse() * jointWorld);
             joint->setLimit(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist), .9f, .6f, 1.f);
-            joint->setOverrideNumSolverIterations(80);
+            // Use the scheduler's shared contact/joint iteration budget.
             for (int axis = 0; axis < 3; ++axis)
             {
                 joint->setParam(BT_CONSTRAINT_ERP, .9f, axis);
@@ -1597,14 +1597,9 @@ namespace MWPhysics
             parent, child, parent.getWorldTransform().inverse() * jointWorld, childWorld.inverse() * jointWorld);
         // Firm limits (little give, quickly corrected), so joints don't stretch.
         joint->setLimit(btRadians(swing1), btRadians(swing2), btRadians(twist), 0.9f, 0.6f, 1.f);
-        // A hard landing hits a few parts first; the world's 20 iterations left the others
-        // pulled up to 9 units from their joints for a few steps. Solve these to convergence.
-        joint->setOverrideNumSolverIterations(100);
-        // A kick on the chest must travel through the whole chain within the step that
-        // delivers it: the world's 20 iterations left the neck and shoulders pulled apart
-        // by up to 9 units while limbs caught up. Solve the joints to convergence and pull
-        // a separated anchor back at once, without softness.
-        joint->setOverrideNumSolverIterations(120);
+        // The scheduler raises a shared contact/joint budget for hard impacts.
+        // A joint-only override would keep solving after support contacts stop,
+        // reintroducing floor jitter and defeating the adaptive settling budget.
         for (int axis = 0; axis < 3; ++axis)
         {
             joint->setParam(BT_CONSTRAINT_ERP, 0.9f, axis);
@@ -2273,9 +2268,9 @@ namespace MWPhysics
         return std::isfinite(bestSq) ? std::sqrt(bestSq) : std::numeric_limits<float>::infinity();
     }
 
-    std::vector<std::pair<unsigned, float>> Ragdoll::detachedFragmentDistances(const osg::Vec3f& from) const
+    MWWorld::DetachedFragmentValues Ragdoll::detachedFragmentDistances(const osg::Vec3f& from) const
     {
-        std::vector<std::pair<unsigned, float>> result;
+        MWWorld::DetachedFragmentValues result;
         if (!hasDetachedFragments())
             return result;
         const std::size_t count = std::min(mPartFragment.size(), mLastTransforms.size());
@@ -2295,11 +2290,11 @@ namespace MWPhysics
                 continue;
             const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].getOrigin()) - from).length2();
             auto it = std::find_if(result.begin(), result.end(),
-                [fragId](const auto& entry) { return entry.first == fragId; });
+                [fragId](const auto& entry) { return entry.fragment == fragId; });
             if (it == result.end())
-                result.emplace_back(fragId, distSq);
-            else if (distSq < it->second)
-                it->second = distSq;
+                result.push_back({ fragId, distSq });
+            else if (distSq < it->value)
+                it->value = distSq;
         }
         for (auto& [_, dist] : result)
             dist = std::sqrt(dist);

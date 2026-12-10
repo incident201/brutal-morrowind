@@ -4,6 +4,7 @@
 // Adapted for OpenMW 0.51: standard dead NPCs only, atomic lifecycle and pose snapshots.
 #ifndef OPENMW_MWPHYSICS_RAGDOLL_H
 #define OPENMW_MWPHYSICS_RAGDOLL_H
+#include "../mwworld/detachedfragment.hpp"
 #include <array>
 #include <map>
 #include <memory>
@@ -97,7 +98,7 @@ namespace MWPhysics
         unsigned fragmentIndex(std::size_t part) const;
         static constexpr unsigned HeadFragment = 16;
         static constexpr unsigned BisectionFragment = 32;
-        std::vector<std::pair<unsigned, float>> detachedFragmentDistances(const osg::Vec3f& from) const;
+        MWWorld::DetachedFragmentValues detachedFragmentDistances(const osg::Vec3f& from) const;
         unsigned detachedFragment(const btCollisionObject* body) const;
         std::vector<btRigidBody*> detachedBodies(unsigned fragment) const;
         std::vector<btTypedConstraint*> detachedJoints(unsigned fragment) const;

@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <LinearMath/btIDebugDraw.h>
 #include <BulletCollision/BroadphaseCollision/btBroadphaseInterface.h>
@@ -309,8 +310,6 @@ namespace MWPhysics
 
         int solverIterations() const override
         {
-            if (!mConfig.enabled)
-                return 20;
             bool anyActive = false;
             bool anyFast = false;
             for (const auto* body : mBodies)
@@ -327,9 +326,15 @@ namespace MWPhysics
             }
             if (!anyActive)
                 return 20;
+            // Joints inherit the same world budget as contacts. Keep the full
+            // convergence budget for impacts in either enhancement mode.
+            if (anyFast)
+                return mCreature ? 80 : 120;
+            if (!mConfig.enabled)
+                return 20;
             if (mCreature)
-                return anyFast ? 64 : 36;
-            return anyFast ? 100 : 48;
+                return 36;
+            return 48;
         }
         bool isCreature() const override { return mCreature; }
         bool needsFastSubsteps() const override
@@ -1229,7 +1234,7 @@ namespace MWPhysics
                 mFootQuietTime.fill(btScalar(0));
                 return;
             }
-            settleFootWokenFragments(dt);
+            settleFootWokenFragments(world, dt);
             // Keep detached-fragment and severed-head clearance responsive every step
             // (guarded by O(1) AABB check first; only a few pairs exist briefly after a cut).
             if (!mFragmentCollisionPending.empty())
@@ -1428,10 +1433,47 @@ namespace MWPhysics
         }
 
     private:
-        void settleFootWokenFragments(btScalar dt)
+        unsigned supportedFragmentMask(btCollisionWorld* world) const
+        {
+            if (!world || !world->getDispatcher())
+                return 0;
+            const auto partIndex = [this](const btCollisionObject* body) {
+                return std::find(mBodies.begin(), mBodies.end(), body) - mBodies.begin();
+            };
+            unsigned result = 0;
+            auto* dispatcher = world->getDispatcher();
+            for (int i = 0; i < dispatcher->getNumManifolds(); ++i)
+            {
+                const auto* manifold = dispatcher->getManifoldByIndexInternal(i);
+                const auto* a = manifold->getBody0();
+                const auto* b = manifold->getBody1();
+                if (!a->hasContactResponse() || !b->hasContactResponse())
+                    continue;
+                const std::size_t ia = partIndex(a), ib = partIndex(b);
+                const bool ownsA = ia < mBodies.size(), ownsB = ib < mBodies.size();
+                if ((!ownsA && !ownsB) || (ownsA && ownsB && sameFragment(ia, ib)))
+                    continue;
+                for (int c = 0; c < manifold->getNumContacts(); ++c)
+                {
+                    const auto& contact = manifold->getContactPoint(c);
+                    if (contact.getDistance() > btScalar(.25))
+                        continue;
+                    if (ownsA && contact.m_normalWorldOnB.z() > btScalar(.45))
+                        result |= 1u << fragmentIndex(ia);
+                    if (ownsB && contact.m_normalWorldOnB.z() < btScalar(-.45))
+                        result |= 1u << fragmentIndex(ib);
+                }
+            }
+            return result;
+        }
+
+        void settleFootWokenFragments(btCollisionWorld* world, btScalar dt)
         {
             if (!std::isfinite(dt) || dt <= btScalar(0))
                 return;
+            // Reuse solved contact manifolds: no extra raycasts or GJK queries.
+            // Read them at most once per controller, and only for slow fragments.
+            std::optional<unsigned> supported;
             for (unsigned frag = 0; frag < mFootWakeTime.size(); ++frag)
             {
                 bool hasBodies = false;
@@ -1485,6 +1527,26 @@ namespace MWPhysics
                 const btVector3 comVel = massSum > btScalar(0) ? (velSum / massSum) : btVector3(0, 0, 0);
                 const bool fallingOrFlying = std::abs(comVel.z()) > btScalar(22)
                     || (comVel.x() * comVel.x() + comVel.y() * comVel.y()) > btScalar(35 * 35);
+
+                bool grounded = false;
+                if (std::abs(comVel.z()) <= btScalar(22))
+                {
+                    if (!supported)
+                        supported = supportedFragmentMask(world);
+                    grounded = (*supported & (1u << frag)) != 0;
+                }
+                if (!grounded)
+                {
+                    // A small velocity can be buoyant drift, an apex, or motion
+                    // just after losing a ledge. Never damp or force-sleep it as
+                    // a grounded corpse, and discard previously latched timers.
+                    mFootQuietTime[frag] = btScalar(0);
+                    mFragActiveAge[frag] = btScalar(0);
+                    mFragInPlaceTime[frag] = btScalar(0);
+                    mFragAnchorValid[frag] = false;
+                    mFragResting[frag] = false;
+                    continue;
+                }
 
                 mFragActiveAge[frag] += dt;
                 if (!mFragAnchorValid[frag] || fallingOrFlying)
