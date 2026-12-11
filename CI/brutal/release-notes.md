@@ -13,7 +13,3 @@ Fixes since the published **0.5.0** release.
 Replace the Linux package, run the Windows installer, or drag the updated macOS app (experimental; Apple Silicon, macOS 15 or newer) to Applications.
 
 Dark Messiah import recipe remains **51**, unchanged from **0.5.0**. Updating from **0.5.0** requires **no reimport**. Saves and settings carry over.
-
-## Known Limitation
-
-- Bisection cannot yet be combined with head or limb cuts on the same body (#108).
