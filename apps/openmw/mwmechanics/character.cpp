@@ -676,6 +676,48 @@ namespace MWMechanics
         }
     }
 
+    void CharacterController::cancelBrutalActionsForFormChange()
+    {
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const bool hadBrutalMotion = stats.mBrutalSlidePhase != 0 || stats.mBrutalSliding || stats.mBrutalRushing;
+        cancelGroundFinisher();
+        cancelBackstab(false);
+        cancelBrutalSlide();
+        cancelBrutalCombo();
+        cancelBrutalWeaponWipe();
+        cancelBrutalNpcAction();
+        cancelAttackForKick();
+        if (mAnimation)
+        {
+            for (const char* group : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low",
+                     "brutal_shieldbash", "brutal_block", "brutal_parrybreak", "shield" })
+                mAnimation->disable(group);
+        }
+        mBrutalBlock = BrutalBlock::None;
+        mBrutalChargedHold = mBrutalGuardCharge = false;
+        mBrutalGuardPress = false;
+        mBrutalGuardHeld = 0.f;
+        mBrutalFast = BrutalFast::None;
+        mBrutalFastQueued = false;
+        mBrutalFastIndex = 0;
+        mBrutalFastButton = false;
+        mBrutalFastHeld = 0.f;
+        resetBrutalFastContinuation();
+        stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalBlockImpact = stats.mBrutalParry = false;
+        stats.mBrutalParryResult = BrutalParry_None;
+        stats.mPowerStrike = {};
+        stats.mBrutalComboMultiplier = 1.f;
+        stats.mBrutalFastStrike = false;
+        stats.mBrutalOffhandStrike = false;
+        stats.mBrutalSlideAttack = false;
+        stats.mBrutalSlashRight = false;
+        stats.mBrutalRushing = false;
+        stats.mBrutalRushStrike = false;
+        stats.mBrutalFallStrike = false;
+        if (hadBrutalMotion && mPtr == getPlayer())
+            MWBase::Environment::get().getWorld()->clearActorExternalVelocity(mPtr);
+    }
+
     void CharacterController::resetCurrentDeathState()
     {
         clearStateAnimation(mCurrentDeath);
@@ -1082,10 +1124,11 @@ namespace MWMechanics
             weapShortGroup = {};
 
         std::string::size_type swimpos = movementAnimName.find("swim");
+        const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
         // Imported DM first-person swim clips are bare-handed strokes. Keep
         // armed, spell, fist, bow, thrown and probe stances when drawn in water.
         const bool bareSwimOnly = swimpos != std::string::npos && !weapShortGroup.empty()
-            && mPtr == getPlayer() && brutalDmFirstPerson()
+            && !isWerewolf && mPtr == getPlayer() && brutalDmFirstPerson()
             && MWBase::Environment::get().getWorld()->isFirstPerson();
         if (bareSwimOnly || !mAnimation->hasAnimation(movementAnimName))
         {
@@ -1157,7 +1200,7 @@ namespace MWMechanics
                 || movementAnimName == "walkleft1h" || movementAnimName == "walkright1h");
         const bool carryStep = npcWalk
             && mAnimation->canCarryNpcWalkPhase(mCurrentMovement, movementAnimName);
-        const bool carrySwim = mPtr == getPlayer() && brutalDmFirstPerson()
+        const bool carrySwim = !isWerewolf && mPtr == getPlayer() && brutalDmFirstPerson()
             && MWBase::Environment::get().getWorld()->isFirstPerson()
             && mCurrentMovement.starts_with("swim") && movementAnimName.starts_with("swim");
         float startpoint = 0.f;
@@ -1254,7 +1297,8 @@ namespace MWMechanics
         // The common bare clip must not replace stock bows, spells, fists or probes.
         // Imported DM swimming idle is likewise bare-handed only.
         const std::string_view shortGroup = getWeaponShortGroup(mWeaponType);
-        const bool brutalFp = mPtr == getPlayer() && brutalDmFirstPerson()
+        const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
+        const bool brutalFp = !isWerewolf && mPtr == getPlayer() && brutalDmFirstPerson()
             && MWBase::Environment::get().getWorld()->isFirstPerson();
         const bool importedWeaponSneak = mIdleState == CharState_IdleSneak && brutalFp && !shortGroup.empty();
         const bool importedWeaponSwim = mIdleState == CharState_IdleSwim && brutalFp && !shortGroup.empty();
@@ -2077,6 +2121,7 @@ namespace MWMechanics
     {
         const auto& settings = Settings::game();
         if (mPtr != getPlayer() || !settings.mBrutalGroundFinisher || !brutalDmFirstPerson()
+            || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf())
             || mWeapon.isEmpty() || getWeaponType(mWeaponType)->mWeaponClass != ESM::WeaponType::Melee
             || mWeapon.getType() != ESM::Weapon::sRecordId || !mAnimation)
             return false;
@@ -2364,6 +2409,7 @@ namespace MWMechanics
     {
         const auto& settings = Settings::game();
         if (mPtr != getPlayer() || !settings.mBrutalBackstab || !brutalDmFirstPerson() || !mAnimation
+            || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf())
             || mWeapon.isEmpty() || mWeapon.getType() != ESM::Weapon::sRecordId
             || mWeaponType != ESM::Weapon::ShortBladeOneHand || !hasBrutalOffhandDagger())
             return false;
@@ -6389,7 +6435,9 @@ namespace MWMechanics
                 cancelAttackForKick();
             cancelBrutalSlide();
         }
-        const bool able = Settings::game().mBrutalSlide && Settings::game().mBrutalEnabled && !stats.isDead() && !stats.isParalyzed()
+        const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
+        const bool able = Settings::game().mBrutalSlide && Settings::game().mBrutalEnabled && !isWerewolf
+            && !stats.isDead() && !stats.isParalyzed()
             && !isKnockedDown() && !isKnockedOut() && !isScriptedAnimPlaying()
             && !world->isSwimming(mPtr) && !world->isFlying(mPtr);
         if (!able)
@@ -7957,9 +8005,13 @@ namespace MWMechanics
         }
         // A reload discarded the former set's clips even when the right-hand
         // item and combo option stayed the same. No action may outlive them.
+        cancelGroundFinisher();
+        cancelBackstab(false);
         cancelBrutalCombo();
         cancelBrutalNpcAction();
-        if (!Settings::game().mBrutalSlide) cancelBrutalSlide();
+        if (!Settings::game().mBrutalSlide
+            || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()))
+            cancelBrutalSlide();
         clearAnimQueue();
 
         // A state refresh can keep the same animation sources (for example,

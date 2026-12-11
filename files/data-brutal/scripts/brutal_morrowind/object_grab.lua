@@ -85,7 +85,8 @@ local function restoreStance()
     end
     local prev = savedStance
     savedStance = nil
-    if prev and prev ~= types.Actor.STANCE.Nothing and not types.Actor.isDead(self) then
+    if prev and prev ~= types.Actor.STANCE.Nothing and not types.Actor.isDead(self)
+        and not types.NPC.isWerewolf(self) then
         types.Actor.setStance(self, prev)
     end
     heldItem, requestedItem, heldFragment = nil, nil, nil
@@ -153,7 +154,7 @@ local function canAct()
     local switches = types.Player.CONTROL_SWITCH
     if not types.Player.getControlSwitch(self, switches.Controls)
         or not types.Player.getControlSwitch(self, switches.Fighting)
-        or I.UI.getMode() or types.Actor.isDead(self) or not types.Actor.canMove(self)
+        or I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
         or types.Actor.isSwimming(self) or camera.getMode() ~= camera.MODE.FirstPerson then
         return false
     end

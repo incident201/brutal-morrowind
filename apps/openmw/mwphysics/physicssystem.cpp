@@ -1972,9 +1972,12 @@ namespace MWPhysics
         if (!bestRagdoll->applyCorpseImpulse(bestPart, bestPoint, localDeltaV, carryDeltaV, true))
             return false;
 
+        const bool werewolfAttacker = !attacker.isEmpty() && attacker.getClass().isNpc()
+            && attacker.getClass().getNpcStats(attacker).isWerewolf();
+        const bool meleeWeaponCut = !weapon.isEmpty() && weapon.getType() == ESM::REC_WEAP
+            && (attackType == ESM::Weapon::AT_Slash || attackType == ESM::Weapon::AT_Chop);
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
-            && !weapon.isEmpty() && weapon.getType() == ESM::REC_WEAP
-            && (attackType == ESM::Weapon::AT_Slash || attackType == ESM::Weapon::AT_Chop))
+            && (meleeWeaponCut || werewolfAttacker))
         {
             const std::string_view zone = bestRagdoll->classifyCorpseHitZone(bestPart, bestPoint);
             if (!zone.empty())
@@ -1985,7 +1988,9 @@ namespace MWPhysics
                                             : MWPhysics::DismemberCapabilities{};
                 if (caps.allowed)
                 {
-                    const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash" : "chop";
+                    const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash"
+                        : attackType == ESM::Weapon::AT_Chop                          ? "chop"
+                                                                                      : "thrust";
                     MWBase::Environment::get().getLuaManager()->corpseMeleeHit(
                         attacker, bestPtr, weapon, kind, charged, weak, zone, caps.canSeverLegs, bestPoint, pushDir);
                 }

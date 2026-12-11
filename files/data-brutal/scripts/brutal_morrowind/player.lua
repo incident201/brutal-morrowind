@@ -201,7 +201,8 @@ local function canKick()
     local switches = types.Player.CONTROL_SWITCH
     return types.Player.getControlSwitch(self, switches.Controls)
         and types.Player.getControlSwitch(self, switches.Fighting) and not I.UI.getMode()
-        and not types.Actor.isDead(self) and types.Actor.canMove(self) and not types.Actor.isSwimming(self)
+        and not types.Actor.isDead(self) and not types.NPC.isWerewolf(self)
+        and types.Actor.canMove(self) and not types.Actor.isSwimming(self)
 end
 
 local function tryKick()
@@ -425,7 +426,7 @@ local function updateBlock()
             or kind==types.Weapon.TYPE.MarksmanThrown
     end
     -- For ranged weapons this requests aim/draw cancellation, even when melee guards are disabled.
-    local held = not not request and not I.UI.getMode() and not clinching() and not carrying() and input.isMouseButtonPressed(C.blockButton)
+    local held = not not request and not types.NPC.isWerewolf(self) and not I.UI.getMode() and not clinching() and not carrying() and input.isMouseButtonPressed(C.blockButton)
     -- Send changes only; the native controller decides whether the shield can rise.
     if held ~= blockHeld then
         blockHeld = held
@@ -434,11 +435,12 @@ local function updateBlock()
 end
 
 local function update(dt)
-    if not settings.get('kickEnabled') then
-        windup=nil
+    local werewolf = types.NPC.isWerewolf(self)
+    if not settings.get('kickEnabled') or werewolf then
+        windup, kickVisualTarget = nil, nil
         if activeKick then animation.cancel(self,activeKick);activeKick,activeKickSpeed=nil,nil end
     end
-    if not settings.get('shieldBashEnabled') then
+    if not settings.get('shieldBashEnabled') or werewolf then
         if bash then animation.cancel(self,'brutal_shieldbash') end
         bash,bashWindup,guardPress,bashVisualTarget=nil,nil,nil,nil
     end
@@ -554,6 +556,7 @@ end
 
 local function tryWipeWeapon()
     if not settings.get('enabled') or I.UI.getMode() or types.Actor.isDead(self)
+        or types.NPC.isWerewolf(self)
         or types.Actor.getStance(self) ~= types.Actor.STANCE.Weapon
         or clinching() or carrying() then return end
     if type(types.Player._requestWeaponWipe) == 'function' then
@@ -571,7 +574,7 @@ return {
         kick = tryKick,
         bash = tryBash,
         slideHit = function(target, direction, chargeStamina)
-            if not settings.get('slideEnabled') or not sliding() or not target or not target:isValid() or types.Actor.isDead(target)
+            if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) or not sliding() or not target or not target:isValid() or types.Actor.isDead(target)
                 or not types.Actor.objectIsInstance(target) or direction:length() < .01 then return false end
             chargeStamina = chargeStamina ~= false
             if chargeStamina and settings.get('staminaCombat') then

@@ -2028,6 +2028,10 @@ namespace MWMechanics
 
         MWWorld::Player* player = &MWBase::Environment::get().getWorld()->getPlayer();
 
+        // End any active brutal action, clinch, slide, or attack buffer before rebuilding the skeleton.
+        mActors.cancelSwordClinch(actor, "werewolf");
+        mActors.cancelBrutalActionsForFormChange(actor);
+
         // Werewolfs can not cast spells, so we need to unset the prepared spell if there is one.
         if (npcStats.getDrawState() == MWMechanics::DrawState::Spell)
             npcStats.setDrawState(MWMechanics::DrawState::Nothing);

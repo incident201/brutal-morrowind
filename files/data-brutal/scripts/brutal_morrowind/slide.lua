@@ -47,7 +47,7 @@ local function start()
         result = 'disabled'
         return false
     end
-    if not available or I.UI.getMode() or types.Actor.isDead(self) or not types.Actor.canMove(self)
+    if not available or I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
         or types.Actor.isSwimming(self) or not types.Actor.isOnGround(self)
         or not sprinting()
         or self.controls.movement <= .3 or math.abs(self.controls.sideMovement) > .3
@@ -89,7 +89,7 @@ local function handStrikeRequested()
 end
 
 local function updateRunUp(dt)
-    if not available or not settings.get('slideEnabled') then
+    if not available or not settings.get('slideEnabled') or types.NPC.isWerewolf(self) then
         runUp, currentSpeed, currentForwardSpeed, sampleTime, samplePosition = 0, 0, 0, 0, nil
         return
     end
@@ -130,7 +130,7 @@ local function updateRunUp(dt)
 end
 
 local function update(dt)
-    if not settings.get('slideEnabled') then
+    if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) then
         previousPosition,seen,previousPhase,impacted,slideStepTime,slideStepDistance,slideAge,slideDistance=nil,nil,0,false,0,0,0,0
         return
     end
@@ -263,7 +263,7 @@ local function frame()
     updateRunUp(dt)
     processInput()
     update(dt)
-    if settings.get('slideEnabled') and settings.get('slideFxEnabled') then
+    if settings.get('slideEnabled') and settings.get('slideFxEnabled') and not types.NPC.isWerewolf(self) then
         speedFx.draw(available and query(self) or nil)
     else speedFx.destroy() end
 end

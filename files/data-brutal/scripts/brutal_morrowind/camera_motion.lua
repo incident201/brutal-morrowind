@@ -406,11 +406,16 @@ return {
             if dt>0 then applied={0,0,0,0,0,0} end
         end,
         onFrame=function(dt)
+            local werewolf=types.NPC.isWerewolf(self)
             if not data or not settings.get('enabled')
                 or camera.getMode()~=camera.MODE.FirstPerson
                 or types.Actor.isDead(self)
+                or werewolf
                 or settings.get('firstPersonAnimations')~='darkMessiah'
                 or (I.BrutalClinch and I.BrutalClinch.status().active) then
+                if werewolf then
+                    weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil
+                end
                 current={0,0,0,0,0,0}
                 applyPose(current)
                 return

@@ -13,6 +13,12 @@ for _, name in ipairs({'ShortBladeOneHand', 'LongBladeOneHand', 'LongBladeTwoHan
 local function isPoweredFinisher(attack)
     return attack.brutalPowered == true and settings.get('finisherEnabled') == true
 end
+local function isWerewolfAttack(attack)
+    return attack and not attack.weapon
+        and attack.attacker and attack.attacker:isValid()
+        and types.Player.objectIsInstance(attack.attacker)
+        and types.NPC.isWerewolf(attack.attacker)
+end
 local function cutChance(attack, headBonus)
     if isPoweredFinisher(attack) then return CHANCE end
     local key = attack.brutalCharged == true and 'normalDismembermentChance' or 'fastAttackDismembermentChance'
@@ -24,6 +30,7 @@ local function cutChance(attack, headBonus)
 end
 local function eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer, hit, kind, headBonus)
     if not settings.get('dismemberment') or not types.Actor.getBrutalOption('dismemberment') then return false, 0 end
+    local werewolf = isWerewolfAttack(attack)
     local powered = isPoweredFinisher(attack)
     if attack.brutalPowered == true and not powered then return false, 0 end
     if not aliveBefore or not deadAfter or not victimCanDismember or victimIsPlayer
@@ -32,11 +39,15 @@ local function eligible(attack, aliveBefore, deadAfter, victimCanDismember, vict
         or attack.brutalGroundFinisher == true
         or attack.brutalKick == true
         or attack.brutalBash
-        or (not powered and attack.brutalWeak == true)
-        or attack.brutalAttackType ~= (kind or 'slash') or not hit
+        or not hit
         or attack.sourceType ~= 'melee' or ((attack.damage or {}).health or 0) <= 0
         or not attack.attacker or not attack.attacker:isValid()
-        or not types.Player.objectIsInstance(attack.attacker)
+        or not types.Player.objectIsInstance(attack.attacker) then return false, 0 end
+    if werewolf then
+        return true, CHANCE
+    end
+    if (not powered and attack.brutalWeak == true)
+        or attack.brutalAttackType ~= (kind or 'slash')
         or not attack.weapon or not attack.weapon:isValid()
         or not types.Weapon.objectIsInstance(attack.weapon) then return false, 0 end
     if MELEE[types.Weapon.record(attack.weapon).type] ~= true then return false, 0 end
@@ -52,13 +63,16 @@ function M.considerCorpse(hit, victimCanDismember, victimIsPlayer, state)
     if not settings.get('dismemberment') or not settings.get('corpseDismemberment')
         or not types.Actor.getBrutalOption('dismemberment') then return false, false end
     if not hit or not victimCanDismember or victimIsPlayer
-        or hit.weak == true
-        or (hit.attackType ~= 'slash' and hit.attackType ~= 'chop')
         or not hit.attacker or not hit.attacker:isValid()
-        or not types.Player.objectIsInstance(hit.attacker)
-        or not hit.weapon or not hit.weapon:isValid()
-        or not types.Weapon.objectIsInstance(hit.weapon) then return false, false end
-    if MELEE[types.Weapon.record(hit.weapon).type] ~= true then return false, false end
+        or not types.Player.objectIsInstance(hit.attacker) then return false, false end
+    local werewolf = isWerewolfAttack(hit)
+    if not werewolf then
+        if hit.weak == true
+            or (hit.attackType ~= 'slash' and hit.attackType ~= 'chop')
+            or not hit.weapon or not hit.weapon:isValid()
+            or not types.Weapon.objectIsInstance(hit.weapon) then return false, false end
+        if MELEE[types.Weapon.record(hit.weapon).type] ~= true then return false, false end
+    end
     state = state or {}
     if state.torsoSevered then return false, false end
     local zone = hit.zone
@@ -77,7 +91,7 @@ function M.considerCorpse(hit, victimCanDismember, victimIsPlayer, state)
     else
         return false, false
     end
-    local chance = cutChance({ brutalCharged = hit.charged == true }, cutKind == 'head')
+    local chance = werewolf and CHANCE or cutChance({ brutalCharged = hit.charged == true }, cutKind == 'head')
     if chance <= 0 then return false, false end
     local value = roll()
     return true, value < chance, cutKind, limbBit, value
@@ -115,8 +129,12 @@ function M.considerLegs(attack, aliveBefore, deadAfter, victimCanDismember, vict
 end
 function M.considerArm(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
     local mask = attack.brutalClosestArm
+    local hit = mask == 4 or mask == 8
+    if isWerewolfAttack(attack) then
+        hit = hit and attack.brutalArmHit == true
+    end
     local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,
-        mask == 4 or mask == 8, 'chop')
+        hit, 'chop')
     if not ok then return false, 0 end
     if chance >= 1.0 then return true, mask end
     local value = roll()

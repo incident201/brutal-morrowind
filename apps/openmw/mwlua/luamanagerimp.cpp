@@ -131,7 +131,7 @@ namespace MWLua
 
         struct MeleeLimbContact
         {
-            bool legHit = false, legsAllowed = false;
+            bool legHit = false, legsAllowed = false, armHit = false;
             unsigned closestArm = 0;
         };
 
@@ -163,7 +163,60 @@ namespace MWLua
                 const auto ls = bone("Bip01 L UpperArm"), le = bone("Bip01 L Forearm"), lh = bone("Bip01 L Hand");
                 const auto rs = bone("Bip01 R UpperArm"), re = bone("Bip01 R Forearm"), rh = bone("Bip01 R Hand");
                 if (ls && le && lh && rs && re && rh)
+                {
                     result.closestArm = LimbContact::closestArm(hitPosition, *ls, *le, *lh, *rs, *re, *rh);
+                    const bool explicitLeftArm = contactPart == ESM::PRT_LUpperarm || contactPart == ESM::PRT_LForearm
+                        || contactPart == ESM::PRT_LWrist || contactPart == ESM::PRT_LHand;
+                    const bool explicitRightArm = contactPart == ESM::PRT_RUpperarm || contactPart == ESM::PRT_RForearm
+                        || contactPart == ESM::PRT_RWrist || contactPart == ESM::PRT_RHand;
+                    const bool headOrNeck = contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair
+                        || contactPart == ESM::PRT_Neck;
+                    if (!headOrNeck)
+                    {
+                        if (explicitLeftArm)
+                        {
+                            result.armHit = true;
+                            result.closestArm = 4u;
+                        }
+                        else if (explicitRightArm)
+                        {
+                            result.armHit = true;
+                            result.closestArm = 8u;
+                        }
+                        else if (!result.legHit && pelvis && neck && LimbContact::finite(hitPosition))
+                        {
+                            osg::Vec3f axis = *neck - *pelvis;
+                            const float span = axis.normalize();
+                            const bool belowNeck = std::isfinite(span) && span >= 1.f
+                                && (hitPosition - *neck) * axis < -3.f * caps.torsoScale;
+                            if (belowNeck)
+                            {
+                                if (contactPart == ESM::PRT_LPauldron)
+                                {
+                                    result.armHit = true;
+                                    result.closestArm = 4u;
+                                }
+                                else if (contactPart == ESM::PRT_RPauldron)
+                                {
+                                    result.armHit = true;
+                                    result.closestArm = 8u;
+                                }
+                                else
+                                {
+                                    const float leftDist2 = std::min(LimbContact::segmentDistance2(hitPosition, *ls, *le),
+                                        LimbContact::segmentDistance2(hitPosition, *le, *lh));
+                                    const float rightDist2 = std::min(LimbContact::segmentDistance2(hitPosition, *rs, *re),
+                                        LimbContact::segmentDistance2(hitPosition, *re, *rh));
+                                    const float armDist2 = std::min(leftDist2, rightDist2);
+                                    const float torsoDist2 = LimbContact::segmentDistance2(hitPosition, *pelvis, *neck);
+                                    const float armRadius = 14.f * caps.torsoScale;
+                                    if (armDist2 < torsoDist2 && armDist2 <= armRadius * armRadius)
+                                        result.armHit = true;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             return result;
         }
@@ -895,6 +948,7 @@ namespace MWLua
             }
             data["brutalLegHit"] = limbContact.legHit;
             data["brutalLegsAllowed"] = limbContact.legsAllowed;
+            data["brutalArmHit"] = limbContact.armHit;
             data["brutalClosestArm"] = limbContact.closestArm;
             // A near-waist stroke outranks the generous head AIM-line
             // fallback. Real head/hair/neck contacts are excluded above.

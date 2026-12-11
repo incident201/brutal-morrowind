@@ -539,6 +539,7 @@ namespace MWMechanics
         bool updateSwordClinch(float duration);
 
         void cancelAttackForKick();
+        void cancelBrutalActionsForFormChange();
         void hitBrutalBowKick();
         void updateBrutalNpcAction();
         void handleBrutalNpcActionKey(std::string_view action);

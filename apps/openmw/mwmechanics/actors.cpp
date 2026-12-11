@@ -2369,6 +2369,13 @@ namespace MWMechanics
             iter->second->getCharacterController().cancelAttackForKick();
     }
 
+    void Actors::cancelBrutalActionsForFormChange(const MWWorld::Ptr& ptr) const
+    {
+        const auto iter = mIndex.find(ptr.mRef);
+        if (iter != mIndex.end())
+            iter->second->getCharacterController().cancelBrutalActionsForFormChange();
+    }
+
     void Actors::forceStateUpdate(const MWWorld::Ptr& ptr) const
     {
         const auto iter = mIndex.find(ptr.mRef);

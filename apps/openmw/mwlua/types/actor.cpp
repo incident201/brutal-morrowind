@@ -23,6 +23,7 @@
 #include "apps/openmw/mwmechanics/weapontype.hpp"
 #include "apps/openmw/mwmechanics/creaturestats.hpp"
 #include "apps/openmw/mwmechanics/drawstate.hpp"
+#include "apps/openmw/mwmechanics/npcstats.hpp"
 #include "apps/openmw/mwphysics/raycasting.hpp"
 #include "apps/openmw/mwrender/animation.hpp"
 #include "apps/openmw/mwrender/brutalblood.hpp"
@@ -968,7 +969,7 @@ namespace MWLua
                 throw std::runtime_error("requestKineticSlide requires player SELF");
             context.mLuaManager->addAction([object = Object(self)] {
                 const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty())
+                if (!ptr.isEmpty() && (!ptr.getClass().isNpc() || !ptr.getClass().getNpcStats(ptr).isWerewolf()))
                     ptr.getClass().getCreatureStats(ptr).mBrutalSlideRequested = true;
             }, "KineticSlide");
         };
@@ -992,6 +993,7 @@ namespace MWLua
                     return;
                 auto& stats = source.getClass().getCreatureStats(source);
                 if (stats.isDead() || stats.isParalyzed()
+                    || (source.getClass().isNpc() && source.getClass().getNpcStats(source).isWerewolf())
                     || stats.mBrutalSlidePhase == 0 || stats.mBrutalSlidePhase == 3
                     || !stats.mBrutalSliding || !stats.mBrutalSlideLow
                     || victim.getClass().getCreatureStats(victim).isDead())
@@ -1785,11 +1787,22 @@ namespace MWLua
             const bool waistHit = options.get_or("brutalWaistHit", false);
             const bool legHit = options.get_or("brutalLegHit", false);
             const bool legsAllowed = options.get_or("brutalLegsAllowed", false);
+            const bool armHit = options.get_or("brutalArmHit", false);
             const bool slideAttack = options.get_or("brutalSlideAttack", false);
             const int closestArm = options.get_or("brutalClosestArm", 0);
+            const bool werewolfAttacker = [&] {
+                if (sol::optional<Object> att = options.get<sol::optional<Object>>("attacker"))
+                {
+                    const MWWorld::Ptr p = att->ptrOrEmpty();
+                    return !p.isEmpty() && p.getClass().isNpc() && p.getClass().getNpcStats(p).isWerewolf();
+                }
+                return false;
+            }();
             const bool cutCandidate = (kind == "slash"
                     && (headHit || waistHit || (slideAttack && !legHit) || (legHit && legsAllowed)))
-                || (kind == "chop" && (closestArm == 4 || closestArm == 8));
+                || (kind == "chop" && (closestArm == 4 || closestArm == 8))
+                || (werewolfAttacker && (headHit || waistHit || (legHit && legsAllowed)
+                        || (armHit && (closestArm == 4 || closestArm == 8))));
             LuaUtil::BinaryData receiptAttack;
             if (attackId != 0 && physical)
             {
@@ -1801,7 +1814,7 @@ namespace MWLua
                          "brutalFast", "brutalRushStrike", "brutalFallStrike", "brutalRangedZone",
                          "brutalPreDifficultyDamage", "brutalKick", "brutalBash",
                          "brutalShieldRush", "brutalHeadHit", "brutalWaistHit", "brutalSlideAttack", "brutalLegHit",
-                         "brutalLegsAllowed", "brutalClosestArm", "brutalImpactDirection", "brutalAimDirection" })
+                         "brutalLegsAllowed", "brutalArmHit", "brutalClosestArm", "brutalImpactDirection", "brutalAimDirection" })
                     attack[field] = options.get<sol::object>(field);
                 receiptAttack = LuaUtil::serialize(attack, context.mSerializer);
             }

@@ -1056,9 +1056,9 @@ namespace MWRender
 
     bool NpcAnimation::useStableCrossbowCamera() const
     {
-        return mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && !mBodyAwareness && !mShadowOnly
-            && mViewmodelSet == BrutalViewmodel_Crossbow && mPtr == MWMechanics::getPlayer()
-            && MWMechanics::brutalDmFirstPerson();
+        return mViewMode == VM_FirstPerson && mNpcType != Type_Werewolf && !useFullBodyFirstPerson()
+            && !mBodyAwareness && !mShadowOnly && mViewmodelSet == BrutalViewmodel_Crossbow
+            && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
     }
 
     std::optional<osg::Vec3d> NpcAnimation::getStableFirstPersonEyeWorld() const
@@ -1504,7 +1504,7 @@ namespace MWRender
     bool NpcAnimation::isPlayingSwimArms() const
     {
         if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
-            || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson())
+            || mNpcType == Type_Werewolf || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson())
             return false;
         const std::string_view lower = getActiveGroup(BoneGroup_LowerBody);
         return lower == "idleswim" || lower.starts_with("swimwalk") || lower.starts_with("swimrun");
@@ -1635,6 +1635,7 @@ namespace MWRender
         const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
         const ESM::Race* race = store.get<ESM::Race>().find(mNpc->mRace);
         NpcType curType = getNpcType();
+        mNpcType = curType;
         bool isWerewolf = (curType == Type_Werewolf);
         bool isVampire = (curType == Type_Vampire);
         bool isFemale = !mNpc->isMale();
@@ -1686,8 +1687,8 @@ namespace MWRender
 
         // The Dark Messiah viewmodel rig and clips live under their own paths, so that
         // classic mode reaches the original first-person skeleton and animations.
-        const bool brutalPlayerArms = is1stPerson && !mBodyAwareness && mPtr == MWMechanics::getPlayer()
-            && MWMechanics::brutalDmFirstPerson();
+        const bool brutalPlayerArms = is1stPerson && !isWerewolf && !mBodyAwareness
+            && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
         mViewmodelSet = brutalPlayerArms ? brutalViewmodelSet() : BrutalViewmodel_Default;
         constexpr VFS::Path::NormalizedView brutalSkeleton("meshes/brutal_fp/xbase_anim.1st.nif");
         // Crossbows keep vanilla first-person animations; running them on the Dark Messiah
@@ -3113,8 +3114,9 @@ namespace MWRender
             return;
         }
 
-        if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && mPtr == MWMechanics::getPlayer()
-            && MWMechanics::brutalDmFirstPerson() && brutalViewmodelSet() != mViewmodelSet)
+        if (mViewMode == VM_FirstPerson && mNpcType != Type_Werewolf && !useFullBodyFirstPerson()
+            && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
+            && brutalViewmodelSet() != mViewmodelSet)
         {
             rebuild(); // Reloads the first-person sources with the matching equipment set.
             // The old skeleton's Camera node is gone: let the camera resolve the new one.
@@ -4464,7 +4466,7 @@ namespace MWRender
     float NpcAnimation::targetFirstPersonArmPitchFactor(float pitch) const
     {
         if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
-            || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson()
+            || mNpcType == Type_Werewolf || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson()
             || mGroundFinisherPitch.has_value())
             return 1.f;
 
@@ -4616,7 +4618,7 @@ namespace MWRender
     float NpcAnimation::targetFirstPersonArmYawFactor() const
     {
         if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
-            || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson()
+            || mNpcType == Type_Werewolf || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson()
             || mGroundFinisherPitch.has_value())
             return 1.f;
 
@@ -5147,7 +5149,8 @@ namespace MWRender
             else
                 mAimingFactor = std::max(0.f, mAimingFactor - timepassed * 0.5f);
 
-            float rotateFactor = useFullBodyFirstPerson() || MWMechanics::brutalDmFirstPerson()
+            const bool dmFirstPerson = mNpcType != Type_Werewolf && MWMechanics::brutalDmFirstPerson();
+            float rotateFactor = useFullBodyFirstPerson() || dmFirstPerson
                 ? 1.f
                 : 0.75f + 0.25f * mAimingFactor;
 
@@ -5168,7 +5171,7 @@ namespace MWRender
                     if (ctrl)
                         ctrl->setEnabled(false);
             }
-            else if (MWMechanics::brutalDmFirstPerson())
+            else if (dmFirstPerson)
             {
                 // The imported rig supplies its source-derived base eye. CameraAdd
                 // is an absolute offset about this pivot on land, including during pitch.
@@ -6960,7 +6963,7 @@ namespace MWRender
             if (type == ESM::PRT_Head || type == ESM::PRT_Hair || (type == ESM::PRT_Neck && !mPlayerDeathView))
                 return false;
         }
-        if (mViewMode == VM_FirstPerson && !mShadowOnly && !mPlayerDeathView
+        if (mViewMode == VM_FirstPerson && mNpcType != Type_Werewolf && !mShadowOnly && !mPlayerDeathView
             && (Settings::game().mFirstPersonFullBody || MWMechanics::brutalDmFirstPerson())
             && mPtr == MWMechanics::getPlayer() && (type == ESM::PRT_LPauldron || type == ESM::PRT_RPauldron))
             return false;
@@ -7004,7 +7007,7 @@ namespace MWRender
             const std::string_view bonefilter = (type == ESM::PRT_Hair) ? std::string_view{ "hair" } : bonename;
             mObjectParts[type] = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow && !mShadowOnly, glowColor, isLight);
             mPartModels[type] = mesh.value();
-            if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && !mBodyAwareness
+            if (mViewMode == VM_FirstPerson && mNpcType != Type_Werewolf && !useFullBodyFirstPerson() && !mBodyAwareness
                 && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
                 && type != ESM::PRT_Weapon && type != ESM::PRT_Shield)
             {
@@ -7201,13 +7204,14 @@ namespace MWRender
                     osg::MatrixTransform* node = found->second.get();
                     mFirstPersonNeckController = new RotateController(mObjectRoot.get());
                     mFirstPersonNeckController->setOffsetProvider([this] { return liveBodyEyeOffset(); });
-                    if (MWMechanics::brutalDmFirstPerson())
+                    const bool dmFirstPerson = mNpcType != Type_Werewolf && MWMechanics::brutalDmFirstPerson();
+                    if (dmFirstPerson)
                         mFirstPersonNeckController->setRotationCarrier(
                             dynamic_cast<const osg::MatrixTransform*>(getNode("Brutal Camera Carrier")));
                     node->addUpdateCallback(mFirstPersonNeckController);
                     mActiveControllers.emplace_back(node, mFirstPersonNeckController);
                     if (!useFullBodyFirstPerson() && !mBodyAwareness && mPtr == MWMechanics::getPlayer()
-                        && MWMechanics::brutalDmFirstPerson())
+                        && dmFirstPerson)
                     {
                         int idx = 0;
                         for (const char* bone : { "bip01 l clavicle", "bip01 r clavicle" })
