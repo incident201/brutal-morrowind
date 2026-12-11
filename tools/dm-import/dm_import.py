@@ -6,7 +6,7 @@
 Reads Dark Messiah VPK/GCF archives or extracted resources and the original Morrowind.bsa, runs every
 conversion step in order and writes eight data directories below --output:
 
-    body-data  clinch-data  effects-data  firstperson-data  npc-data  slide-data
+    body-data  clinch-data  creature-data  effects-data  firstperson-data  kick-data  npc-data  slide-data
 
 Nothing in either game folder is modified. Inputs are the game files plus the
 calibration JSON files next to this script; no earlier import is needed.
@@ -32,7 +32,7 @@ EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
 RECIPE_VERSION = 51  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
-TOTAL_STEPS = 49
+TOTAL_STEPS = 50
 KEYFRAMES = ('.kf', '.yaml')
 # Steps run side by side, one core each; the matrices involved are 4x4.
 ENVIRONMENT = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')

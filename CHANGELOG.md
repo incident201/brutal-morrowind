@@ -1,3 +1,11 @@
+Brutal Morrowind 0.5.0
+----------------------------
+
+    Release Summary: Full 0.5.0 release combining all 0.5 RC1 and 0.5 RC2 features (creature ragdolls and dismemberment, living first-person player ragdolls, Dark Messiah first-person body mechanics, corpse and combined cuts, weapon/projectile prop impacts, Mercy: CAO compatibility bridge, ranged body integration, and bow/grip/recoil fixes) with final post-RC2 gameplay and stability fixes.
+    Props, Projectiles & Transitions: Unified geometry-driven prop and missile physics using actual visible mesh hulls (including rigged/morphed models), preserving natural rolling on inclines without forced slope sleep timers while settling flat-floor chatter cleanly. Held objects now release and settle accurately on the floor across cell transitions (#121) using real visual bounds for items without collision nodes, clear held physics state cleanly in World::clear() on save load, and wake under gravity if saved mid-air.
+    Combat, Ragdolls & Saves: Prevented single kicks near both corpses and props from double-hitting or spending Fatigue twice, enabled single-target spells to hit knocked-down living ragdolls, applied Brutal difficulty scaling to lethal magic compression, preserved queued throws and bow attachment bounds across menus, and kept distant ragdoll handoff motion intact.
+    Updating: Uses Dark Messiah import recipe 51 (unchanged from 0.5 RC2; updated from 50 in 0.5 RC1 and 47 in 0.4.5). Updating from 0.5 RC2 requires no reimport; updating from 0.5 RC1, 0.4.5, or earlier requires Import and play in the launcher. Saves and settings carry over. Bisection still cannot be combined with other cuts on the same body (#108).
+
 Brutal Morrowind 0.5 RC2
 ----------------------------
 

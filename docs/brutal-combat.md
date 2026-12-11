@@ -1,9 +1,10 @@
-# Combat fixes after 0.3.3
+# Brutal Morrowind combat notes
 
-This describes the current development branch. The changes below run in the
-engine and bundled Lua scripts. The Dark Messiah importer and its generated
-animations are unchanged: the required import recipe remains **38**. Existing
-imports from 0.3.2 and 0.3.3 can be reused when updating the package.
+This document tracks detailed engine and Lua combat mechanics (stamina,
+weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
+clinch, and AI pursuit) introduced from 0.3.4 through 0.5.0. For the current
+Dark Messiah import recipe version (51 in 0.5.0), see `CHANGELOG.md` and
+`tools/dm-import/dm_import.py`.
 
 ## Jump magic and levitation
 
