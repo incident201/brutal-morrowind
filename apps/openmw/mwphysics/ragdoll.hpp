@@ -6,6 +6,7 @@
 #define OPENMW_MWPHYSICS_RAGDOLL_H
 #include "../mwworld/detachedfragment.hpp"
 #include <array>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -105,6 +106,8 @@ namespace MWPhysics
         std::vector<std::pair<std::string, osg::Matrixf>> detachedBonePoses(unsigned fragment) const;
         const osg::Matrixf& getHeadBoneFromBody() const;
         bool isCreature() const { return mCreature; }
+        void setLivingRagdoll(bool living) { mLivingRagdoll.store(living, std::memory_order_relaxed); }
+        bool isLivingRagdoll() const { return mLivingRagdoll.load(std::memory_order_relaxed); }
         bool canGrabDetachedFragment(unsigned fragment, float* outMass = nullptr, float* outMaxExtent = nullptr) const;
         // One bounded momentum change for exactly the struck connected fragment.
         bool applyKick(std::size_t part, const osg::Vec3f& velocity, const osg::Vec3f& point);
@@ -137,6 +140,7 @@ namespace MWPhysics
         void addJoint(size_t parentIndex, size_t childIndex, const osg::Vec3f& position,
             float swing1, float swing2, float twist);
         PhysicsTaskScheduler* mTaskScheduler;
+        std::atomic<bool> mLivingRagdoll{ false };
         std::vector<std::unique_ptr<Part>> mParts;
         std::vector<std::unique_ptr<btTypedConstraint>> mJoints;
         std::unique_ptr<btActionInterface> mJointFriction;

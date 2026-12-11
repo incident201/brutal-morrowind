@@ -930,7 +930,7 @@ namespace MWPhysics
         const auto& item = object->getPtr();
         if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
             if (body)
-                mSettlingMissiles.insert_or_assign(body, MissileRest{ body->getWorldTransform() });
+                mSettlingMissiles.insert(body);
     }
 
     namespace
@@ -1487,19 +1487,6 @@ namespace MWPhysics
             }
             btVector3 linVel = body->getLinearVelocity();
             btVector3 angVel = body->getAngularVelocity();
-            const bool isMissile = mSettlingMissiles.contains(body);
-            // Projectile anti-cartwheel damping is not applied to ordinary props.
-            if (isMissile && std::abs(linVel.z()) < btScalar(55))
-            {
-                const btScalar spinRate = angVel.length2() > btScalar(2.5 * 2.5) ? btScalar(8.5) : btScalar(4.0);
-                angVel *= btExp(-spinRate * dt);
-                linVel.setX(linVel.x() * btExp(btScalar(-3.5) * dt));
-                linVel.setY(linVel.y() * btExp(btScalar(-3.5) * dt));
-                body->setLinearVelocity(linVel);
-                body->setInterpolationLinearVelocity(linVel);
-                body->setAngularVelocity(angVel);
-                body->setInterpolationAngularVelocity(angVel);
-            }
             const btScalar linSpeed = linVel.length();
             const btScalar angSpeed = angVel.length();
             const btTransform& pose = body->getWorldTransform();
@@ -1508,70 +1495,52 @@ namespace MWPhysics
             st.airTime = 0.f;
             if (inserted)
                 continue;
-            const btScalar maxLinGate = isMissile ? btScalar(85) : btScalar(40);
-            const btScalar maxAngGate = isMissile ? btScalar(14.0) : btScalar(3.5);
-            const btScalar maxPosErr = isMissile ? btScalar(8.0) : btScalar(4.5);
-            if (linSpeed < maxLinGate && angSpeed < maxAngGate && std::abs(linVel.z()) < btScalar(35))
+            const btScalar posErr = (pose.getOrigin() - st.anchorPose.getOrigin()).length();
+            const bool boundedRotation
+                = std::abs(pose.getRotation().dot(st.anchorPose.getRotation())) > btScalar(.9992);
+            // Paper-thin convex hulls (e.g. bonemold bolt) can micro-chatter axially in place
+            // without translating across a level floor. Treat a stationary COM on level ground
+            // as bounded too, while any genuinely rolling/sliding item moves past 1u quickly.
+            const bool pinnedChatter = posErr < btScalar(1.0) && linSpeed < btScalar(12) && angSpeed < btScalar(8);
+            const bool boundedRock = posErr < btScalar(4.5) && boundedRotation && angSpeed < btScalar(3.5);
+            if (linSpeed < btScalar(40) && std::abs(linVel.z()) < btScalar(35) && (boundedRock || pinnedChatter))
             {
-                const btScalar posErr = (pose.getOrigin() - st.anchorPose.getOrigin()).length();
-                const bool boundedRotation = isMissile
-                    || std::abs(pose.getRotation().dot(st.anchorPose.getRotation())) > btScalar(.9992);
-                if (posErr < maxPosErr && boundedRotation)
-                {
-                    st.rockTime += float(dt);
-                    // Observe a bounded pose before damping: smooth rolling must
-                    // not be mistaken for rocking just because its speed is low.
-                    if (!isMissile && st.rockTime < .35f)
-                        continue;
-                    // Progressive contact-gated damping stops curved bows, books, thin blades,
-                    // and ricocheted arrows from rocking or spinning endlessly on stone floors.
-                    const float ramp = std::clamp(st.rockTime / (isMissile ? 0.5f : 0.8f), 0.f, 1.f);
-                    const btScalar linRate = btScalar((isMissile ? 4.5f : 2.8f) + 6.5f * ramp);
-                    const btScalar angRate = btScalar((isMissile ? 6.5f : 4.2f) + 9.5f * ramp);
-                    linVel *= btExp(-linRate * dt);
-                    angVel *= btExp(-angRate * dt);
-                    body->setLinearVelocity(linVel);
-                    body->setAngularVelocity(angVel);
-                    body->setInterpolationLinearVelocity(linVel);
-                    body->setInterpolationAngularVelocity(angVel);
+                st.rockTime += float(dt);
+                // Observe a bounded pose before damping: smooth rolling must
+                // not be mistaken for rocking just because its speed is low.
+                if (st.rockTime < .35f)
+                    continue;
+                // Progressive contact-gated damping stops curved bows, books, thin blades,
+                // and arrows from rocking or micro-jittering endlessly on level stone floors.
+                const float ramp = std::clamp(st.rockTime / 0.8f, 0.f, 1.f);
+                const btScalar linRate = btScalar(2.8f + 6.5f * ramp);
+                const btScalar angRate = btScalar(4.2f + 9.5f * ramp);
+                linVel *= btExp(-linRate * dt);
+                angVel *= btExp(-angRate * dt);
+                body->setLinearVelocity(linVel);
+                body->setAngularVelocity(angVel);
+                body->setInterpolationLinearVelocity(linVel);
+                body->setInterpolationAngularVelocity(angVel);
 
-                    const btScalar newLin = linVel.length();
-                    const btScalar newAng = angVel.length();
-                    if (posErr < (isMissile ? btScalar(2.5) : btScalar(1.5))
-                        && newLin < (isMissile ? btScalar(14) : btScalar(10))
-                        && newAng < (isMissile ? btScalar(0.85) : btScalar(0.55)))
-                        st.stillTime += float(dt);
-                    else
-                        st.stillTime = std::max(0.f, st.stillTime - float(dt) * 0.5f);
-
-                    const float forceRock = isMissile ? 1.1f : 1.6f;
-                    if (st.stillTime >= (isMissile ? 0.30f : 0.45f)
-                        || (st.rockTime >= forceRock && newLin < btScalar(24) && newAng < btScalar(1.5)))
-                    {
-                        body->setLinearVelocity(btVector3(0, 0, 0));
-                        body->setAngularVelocity(btVector3(0, 0, 0));
-                        body->setInterpolationLinearVelocity(btVector3(0, 0, 0));
-                        body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
-                        body->clearForces();
-                        body->setDeactivationTime(btScalar(0));
-                        body->setActivationState(ISLAND_SLEEPING);
-                        mPropSettle.erase(it);
-                    }
-                }
+                const btScalar newLin = linVel.length();
+                const btScalar newAng = angVel.length();
+                if (posErr < btScalar(1.5) && newLin < btScalar(10) && newAng < btScalar(0.55))
+                    st.stillTime += float(dt);
                 else
+                    st.stillTime = std::max(0.f, st.stillTime - float(dt) * 0.5f);
+
+                if (st.stillTime >= 0.45f
+                    || (st.rockTime >= 1.6f && newLin < btScalar(24) && newAng < btScalar(1.5))
+                    || (pinnedChatter && st.rockTime >= 2.0f && newLin < btScalar(8) && newAng < btScalar(4.5)))
                 {
-                    st.anchorPose = pose;
-                    st.stillTime = 0.f;
-                    if (!isMissile)
-                        st.rockTime = 0.f;
-                    else
-                        st.rockTime = std::max(0.f, st.rockTime - float(dt) * 0.5f);
-                    if (isMissile && linSpeed < btScalar(35) && angSpeed < btScalar(8.0))
-                    {
-                        angVel *= btExp(btScalar(-4.5) * dt);
-                        body->setAngularVelocity(angVel);
-                        body->setInterpolationAngularVelocity(angVel);
-                    }
+                    body->setLinearVelocity(btVector3(0, 0, 0));
+                    body->setAngularVelocity(btVector3(0, 0, 0));
+                    body->setInterpolationLinearVelocity(btVector3(0, 0, 0));
+                    body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
+                    body->clearForces();
+                    body->setDeactivationTime(btScalar(0));
+                    body->setActivationState(ISLAND_SLEEPING);
+                    mPropSettle.erase(it);
                 }
             }
             else
@@ -2015,10 +1984,25 @@ namespace MWPhysics
 
         void restoreGrabDynamics(btDiscreteDynamicsWorld* world, btRigidBody* body, float mass, bool ragdoll)
         {
-            btVector3 inertia(0, 0, 0);
-            body->getCollisionShape()->calculateLocalInertia(mass, inertia);
-            body->setMassProps(mass, inertia);
-            body->updateInertiaTensor();
+            if (!ragdoll)
+            {
+                if (auto* obj = dynamic_cast<Object*>(static_cast<PtrHolder*>(body->getUserPointer())))
+                    obj->restoreDynamicProperties(mass);
+                else
+                {
+                    btVector3 inertia(0, 0, 0);
+                    body->getCollisionShape()->calculateLocalInertia(mass, inertia);
+                    body->setMassProps(mass, inertia);
+                    body->updateInertiaTensor();
+                }
+            }
+            else
+            {
+                btVector3 inertia(0, 0, 0);
+                body->getCollisionShape()->calculateLocalInertia(mass, inertia);
+                body->setMassProps(mass, inertia);
+                body->updateInertiaTensor();
+            }
             body->setCollisionFlags(body->getCollisionFlags() & ~btCollisionObject::CF_KINEMATIC_OBJECT);
             setGrabCollisionFilter(world, body, ragdoll ? CollisionType_Dynamic : sGrabHeldGroup, sGrabHeldMask);
         }
@@ -2557,8 +2541,6 @@ namespace MWPhysics
             restoreGrabDynamics(world, part, partMass, ragdoll);
             part->forceActivationState(ACTIVE_TAG);
             part->setGravity(world->getGravity());
-            if (!ragdoll)
-                part->setDamping(.08f, .45f);
             const auto linear = Misc::Convert::toBullet(linearVelocity)
                 + angular.cross(part->getWorldTransform().getOrigin() - root);
             part->setLinearVelocity(linear);
@@ -2574,6 +2556,7 @@ namespace MWPhysics
         for (auto* joint : held.joints)
             world->addConstraint(joint, false);
 
+        const float ignoreDelay = thrown ? 4.2f : .35f;
         if (thrown)
         {
             FlyingObjectState flying{ body, heldOwner, 0.f, mass, adrenaline, root };
@@ -2583,12 +2566,12 @@ namespace MWPhysics
                 flying.secondPrevOrigin = flying.secondBody->getWorldTransform().getOrigin();
             }
             mFlyingObjects.push_back(flying);
-            mActorIgnoreTimers[body] = ActorIgnoreEntry{ 4.2f, heldOwner };
         }
-        else if (held.fragment.empty())
-        {
-            mActorIgnoreTimers[body] = ActorIgnoreEntry{ .35f, heldOwner };
-        }
+        if (held.fragment.empty())
+            mActorIgnoreTimers[body] = ActorIgnoreEntry{ ignoreDelay, heldOwner };
+        else
+            for (const auto& part : held.fragment)
+                mActorIgnoreTimers[part.body] = ActorIgnoreEntry{ ignoreDelay, heldOwner };
         return true;
     }
 
@@ -2605,6 +2588,15 @@ namespace MWPhysics
         if (!mHeldState.body)
             return osg::Vec3f();
         return Misc::Convert::toOsg(mHeldState.body->getWorldTransform().getOrigin());
+    }
+
+    osg::Quat PhysicsTaskScheduler::getHeldRotation() const
+    {
+        MaybeSharedLock lock(mCollisionWorldMutex, mLockingPolicy);
+        std::lock_guard holdLock(mHoldStateMutex);
+        if (!mHeldState.body)
+            return osg::Quat();
+        return Misc::Convert::toOsg(mHeldState.body->getWorldTransform().getRotation());
     }
 
     std::vector<PhysicsTaskScheduler::FlyingObjectHit> PhysicsTaskScheduler::takeFlyingObjectHits()
@@ -2653,14 +2645,20 @@ namespace MWPhysics
     {
         auto* world = static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld);
         btRigidBody* heldBody = nullptr;
+        std::vector<btRigidBody*> heldParts;
         {
             std::lock_guard holdLock(mHoldStateMutex);
             heldBody = mHeldState.body;
+            heldParts.reserve(mHeldState.fragment.size());
+            for (const auto& part : mHeldState.fragment)
+                heldParts.push_back(part.body);
         }
 
         for (auto timerIt = mActorIgnoreTimers.begin(); timerIt != mActorIgnoreTimers.end();)
         {
-            if (timerIt->first == heldBody)
+            const bool isHeldPart = timerIt->first == heldBody
+                || std::find(heldParts.begin(), heldParts.end(), timerIt->first) != heldParts.end();
+            if (isHeldPart)
             {
                 ++timerIt;
                 continue;
@@ -2670,15 +2668,14 @@ namespace MWPhysics
             {
                 auto* body = const_cast<btRigidBody*>(timerIt->first);
                 const bool stillFlying = std::any_of(mFlyingObjects.begin(), mFlyingObjects.end(),
-                    [body](const FlyingObjectState& f) { return f.body == body; });
+                    [body](const FlyingObjectState& f) { return f.body == body || f.secondBody == body; });
                 if (!stillFlying && world && body && body->isInWorld())
                 {
-                    if (!mRagdollTransforms.contains(body))
-                    {
-                        if (timerIt->second.owner && mCollisionObjects.contains(timerIt->second.owner))
-                            body->setIgnoreCollisionCheck(timerIt->second.owner, false);
-                        setGrabCollisionFilter(world, body, sGrabHeldGroup, sGrabNormalMask);
-                    }
+                    if (timerIt->second.owner && mCollisionObjects.contains(timerIt->second.owner))
+                        body->setIgnoreCollisionCheck(timerIt->second.owner, false);
+                    const bool isRagdoll = mRagdollTransforms.contains(body);
+                    setGrabCollisionFilter(world, body, isRagdoll ? CollisionType_Dynamic : sGrabHeldGroup,
+                        sGrabNormalMask);
                     invalidateReleasedPairs(*mCollisionWorld, body);
                     body->activate(true);
                 }
@@ -2793,6 +2790,8 @@ namespace MWPhysics
                     it->secondBody->setAngularVelocity(body->getAngularVelocity());
                 }
                 mActorIgnoreTimers[body] = ActorIgnoreEntry{ .25f, it->owner };
+                if (it->secondBody)
+                    mActorIgnoreTimers[it->secondBody] = ActorIgnoreEntry{ .25f, it->owner };
                 it = mFlyingObjects.erase(it);
                 continue;
             }
@@ -2803,6 +2802,8 @@ namespace MWPhysics
             if (it->age > 4.0f || (it->age > .18f && speed < 65.f) || !body->isActive())
             {
                 mActorIgnoreTimers[body] = ActorIgnoreEntry{ .1f, it->owner };
+                if (it->secondBody)
+                    mActorIgnoreTimers[it->secondBody] = ActorIgnoreEntry{ .1f, it->owner };
                 it = mFlyingObjects.erase(it);
                 continue;
             }
@@ -4086,10 +4087,9 @@ namespace MWPhysics
                 const auto history = mDynamicTransforms.find(body);
                 if (history != mDynamicTransforms.end())
                 {
-                    const auto missile = mSettlingMissiles.find(body);
-                    const bool isMissile = missile != mSettlingMissiles.end();
+                    const bool isMissile = mSettlingMissiles.contains(body);
                     const bool settled = isMissile && !body->isStaticOrKinematicObject()
-                        && (body->getActivationState() == ISLAND_SLEEPING || missile->second.duration >= .45f);
+                        && body->getActivationState() == ISLAND_SLEEPING;
                     DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, isMissile, settled };
                     if (object->takeDynamicTransforms(history->second.rendered(mRagdollInterpolation),
                             snapshot.authoritative, snapshot.rendered, snapshot.authoritativeChanged))
@@ -4402,18 +4402,6 @@ namespace MWPhysics
             settleDynamicPropsUnsafe(mPhysicsDt);
             for (auto& [body, history] : mDynamicTransforms)
                 history.advance(body->getWorldTransform());
-            for (auto& [body, rest] : mSettlingMissiles)
-            {
-                // Small props in a contact island can stay awake. Require a
-                // bounded pose over several completed physics steps, without
-                // counting a kinematic item the player is holding.
-                const auto& pose = body->getWorldTransform();
-                if (body->isStaticOrKinematicObject() || (pose.getOrigin() - rest.pose.getOrigin()).length2() > .64f
-                    || std::abs(pose.getRotation().dot(rest.pose.getRotation())) < .99965f)
-                    rest = { pose };
-                else
-                    rest.duration += mPhysicsDt;
-            }
             mRagdollInterpolation = std::clamp(mTimeAccum / mPhysicsDt + float(mRemainingSteps), 0.f, 1.f);
         }
         mNextJob.store(0, std::memory_order_release);

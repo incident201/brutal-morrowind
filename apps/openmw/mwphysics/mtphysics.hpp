@@ -210,6 +210,7 @@ namespace MWPhysics
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass);
         bool hasHeldObject() const;
         osg::Vec3f getHeldCenter() const;
+        osg::Quat getHeldRotation() const;
         struct FlyingObjectHit
         {
             const btCollisionObject* item = nullptr;
@@ -312,12 +313,8 @@ namespace MWPhysics
         std::vector<std::weak_ptr<Object>> mDynamicObjects;
         // Separate registry: loose items must not alter ragdoll substep policy.
         std::unordered_map<const btRigidBody*, DynamicTransformHistory> mDynamicTransforms;
-        struct MissileRest
-        {
-            btTransform pose;
-            float duration = 0.f;
-        };
-        std::unordered_map<const btRigidBody*, MissileRest> mSettlingMissiles;
+        // Loose missiles retired back to static once Bullet naturally puts them to sleep.
+        std::unordered_set<const btRigidBody*> mSettlingMissiles;
         struct AuthoredWallAnchor
         {
             btVector3 planePoint;

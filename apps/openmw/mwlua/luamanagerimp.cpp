@@ -1136,8 +1136,23 @@ namespace MWLua
             return;
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table data = view.newTable();
-            data["object"] = GObject(item);
+            if (!item.isEmpty())
+                data["object"] = GObject(item);
             sendLocalEvent(player, "BrutalObjectGripLost", data);
+        });
+    }
+
+    void LuaManager::perfectShieldBlock(
+        const MWWorld::Ptr& defender, const MWWorld::Ptr& attacker, std::uint64_t attackId)
+    {
+        if (defender.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["attackId"] = attackId;
+            if (!attacker.isEmpty())
+                data["attacker"] = LObject(attacker);
+            sendLocalEvent(defender, "BrutalPerfectShieldBlock", data);
         });
     }
 

@@ -799,18 +799,26 @@ namespace MWClass
         if (othercls.getCreatureStats(victim).getKnockedDown())
             damage *= store.find("fCombatKODamageMult")->mValue.getFloat();
 
-        // Apply "On hit" enchanted weapons
-        bool appliedOnStrikeMagic = false;
-        if (!followThroughWeapon)
-            appliedOnStrikeMagic = MWMechanics::applyOnStrikeEnchantment(ptr, victim, weapon, hitPosition, false, true);
-
-        MWMechanics::applyElementalShields(ptr, victim);
-
+        const bool hadWeaponParry = othercls.getCreatureStats(victim).mBrutalParry;
         brutalBlocked = !groundFinisher
             && MWMechanics::blockMeleeAttack(
                 ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, brutalPowered);
         if (brutalBlocked)
             damage = 0;
+
+        // Weapon parries and sword clinches deflect blade-to-blade before flesh/armor contact:
+        // do not fire on-strike enchantments or elemental shields (vanilla shield blocks still trigger them).
+        const bool bladeDeflected = brutalBlocked
+            && (hadWeaponParry || othercls.getCreatureStats(victim).mBrutalParry
+                || MWMechanics::isBrutalClinchProtected(victim));
+
+        // Apply "On hit" enchanted weapons
+        bool appliedOnStrikeMagic = false;
+        if (!followThroughWeapon && !bladeDeflected)
+            appliedOnStrikeMagic = MWMechanics::applyOnStrikeEnchantment(ptr, victim, weapon, hitPosition, false, true);
+
+        if (!bladeDeflected)
+            MWMechanics::applyElementalShields(ptr, victim);
 
         if (victim == MWMechanics::getPlayer() && MWBase::Environment::get().getWorld()->getGodModeState())
             damage = 0;

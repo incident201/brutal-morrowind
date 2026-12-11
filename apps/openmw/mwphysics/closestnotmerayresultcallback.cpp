@@ -21,7 +21,11 @@ namespace MWPhysics
         const int group = hitObject->getBroadphaseHandle()->m_collisionFilterGroup;
         if (group == CollisionType_Dynamic && m_collisionFilterGroup == CollisionType_Projectile
             && !MWMechanics::physicalProjectiles())
-            return 1.f;
+        {
+            const auto* holder = static_cast<const PtrHolder*>(hitObject->getUserPointer());
+            if (!holder || !holder->isLivingRagdoll())
+                return 1.f;
+        }
         if ((group == CollisionType_Actor || group == CollisionType_Dynamic) && !mTargets.empty())
         {
             if ((std::find(mTargets.begin(), mTargets.end(), hitObject) == mTargets.end()))

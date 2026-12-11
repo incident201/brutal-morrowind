@@ -18,6 +18,7 @@
 #include <components/esm3/actoridconverter.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadnpc.hpp>
@@ -541,18 +542,24 @@ namespace MWWorld
                 }
         }
 
-        float missileTip(Resource::ResourceSystem* resources, VFS::Path::NormalizedView model, bool backward)
+        std::pair<float, float> missileYBounds(Resource::ResourceSystem* resources, VFS::Path::NormalizedView model)
         {
-            static std::map<std::string, float, std::less<>> tips;
-            if (const auto found = tips.find(model.value()); found != tips.end())
+            static std::map<std::string, std::pair<float, float>, std::less<>> boundsCache;
+            if (const auto found = boundsCache.find(model.value()); found != boundsCache.end())
                 return found->second;
             osg::ref_ptr<osg::Node> node = resources->getSceneManager()->getInstance(model);
             osg::ComputeBoundsVisitor bounds;
             node->accept(bounds);
             const auto& box = bounds.getBoundingBox();
-            const float tip = box.valid() ? (backward ? box.yMin() : box.yMax()) : 0.f;
-            tips.emplace(std::string(model.value()), tip);
-            return tip;
+            const std::pair<float, float> result = box.valid() ? std::pair(box.yMin(), box.yMax()) : std::pair(0.f, 0.f);
+            boundsCache.emplace(std::string(model.value()), result);
+            return result;
+        }
+
+        float missileTip(Resource::ResourceSystem* resources, VFS::Path::NormalizedView model, bool backward)
+        {
+            const auto [yMin, yMax] = missileYBounds(resources, model);
+            return backward ? yMin : yMax;
         }
 
         void playMissileSound(const osg::Vec3f& position, std::string_view sound)
@@ -599,12 +606,14 @@ namespace MWWorld
             return {};
         }
         playMissileSound(hitPosition, sound);
+        osg::Vec3f flight = velocity;
+        if (flight.normalize() < 1e-4f)
+            flight = osg::Vec3f(0.f, 1.f, 0.f);
         osg::Vec3f n = normal;
         if (n.normalize() < 1e-4f)
-        {
-            n = -velocity;
-            n.normalize();
-        }
+            n = -flight;
+        else if (n * flight > 0.f)
+            n = -n;
         // Reflected off the surface, losing most of its speed, with some scatter.
         osg::Vec3f reflected = velocity - n * (2.f * (velocity * n));
         reflected *= bounce;
@@ -612,13 +621,32 @@ namespace MWWorld
         const float scatter = reflected.length() * 0.35f;
         reflected += osg::Vec3f(Misc::Rng::deviate(0.f, scatter, prng), Misc::Rng::deviate(0.f, scatter, prng),
             Misc::Rng::deviate(0.f, scatter * 0.5f, prng));
+        // Random scatter must never drive the deflected missile back into the hit surface
+        // (especially on steep single-sided slopes where a grazing reflection has a small normal component).
+        const float outward = reflected * n;
+        if (outward < 15.f)
+            reflected += n * (15.f - outward);
         constexpr float maximumSpeed = 650.f;
         if (reflected.length() > maximumSpeed)
             reflected *= maximumSpeed / reflected.length();
-        osg::Vec3f flight = velocity;
-        flight.normalize();
-        const MWWorld::Ptr placed
-            = placeMissile(projectile.getCellRef().getRefId(), hitPosition - flight * 6.f + n * 4.f, flight, 0.f);
+        osg::Vec3f spawnTip = hitPosition - flight * 6.f + n * 6.f;
+        {
+            MWWorld::ManualRef ref(*MWBase::Environment::get().getESMStore(), projectile.getCellRef().getRefId(), 1);
+            const auto model = ref.getPtr().getClass().getCorrectedModel(ref.getPtr());
+            const bool backward = MWRender::projectileModelFacesBackward(model);
+            const auto [yMin, yMax] = missileYBounds(mResourceSystem, model);
+            const float modelTip = backward ? yMin : yMax;
+            float rot[3];
+            missileRotation(backward ? -flight : flight, rot);
+            const osg::Vec3f forward = Misc::Convert::makeOsgQuat(rot) * osg::Vec3f(0, 1, 0);
+            const osg::Vec3f origin = spawnTip - forward * modelTip;
+            const float end1 = ((origin + forward * yMin) - hitPosition) * n;
+            const float end2 = ((origin + forward * yMax) - hitPosition) * n;
+            const float minClear = std::min(end1, end2);
+            if (minClear < 4.f)
+                spawnTip += n * (4.f - minClear);
+        }
+        const MWWorld::Ptr placed = placeMissile(projectile.getCellRef().getRefId(), spawnTip, flight, 0.f);
         if (placed.isEmpty())
             return {};
         const float mass = std::clamp(placed.getClass().getWeight(placed), 0.1f, 5.f);
@@ -912,12 +940,15 @@ namespace MWWorld
                             if (deadActorHit)
                             {
                                 mPhysics->applyProjectileRagdollHit(target, contact->mPosition, velocity, projectile);
-                                if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals
-                                    && target.getClass().isNpc() && target.get<ESM::NPC>()->mBase->mBloodType == 0)
+                                const bool redBlood = target.getClass().isNpc()
+                                    ? target.get<ESM::NPC>()->mBase->mBloodType == 0
+                                    : (target.getType() == ESM::REC_CREA
+                                        && target.get<ESM::Creature>()->mBase->mBloodType == 0);
+                                if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
                                 {
-                                    if (auto* npc = dynamic_cast<MWRender::NpcAnimation*>(animation))
-                                        npc->addBloodDecal(contact->mPosition, contact->mNormal, "projectile", false,
-                                            contact->mPart);
+                                    if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(animation))
+                                        actorAnim->addBloodDecal(contact->mPosition, contact->mNormal, "projectile",
+                                            false, contact->mPart);
                                 }
                             }
                             report("body", "flesh", {}, contact->mPosition);

@@ -56,8 +56,9 @@ eventHandlers = {
             if not rec or (rec.bloodType or 0) ~= 0 then return end
         end
         local connected = actor.cell == player.cell or (actor.cell.isExterior and player.cell.isExterior)
-        if not connected or (actor.position - player.position):length() > 2400 then return end
-        if not data.position or (data.position - actor.position):length() > 350 then return end
+        if not connected or not data.position or (data.position - player.position):length() > 2400 then return end
+        local maxActorDist = (data.contactExact and types.Actor.isDead(actor)) and 2400 or 450
+        if (data.position - actor.position):length() > maxActorDist then return end
         world.spawnBrutalImpact(data.kind, data.position, data.direction, {
             intensity = math.max(0.25, math.min(2, data.intensity or 1)), power = data.power == true,
             contactExact = data.contactExact == true,

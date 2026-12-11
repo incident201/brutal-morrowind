@@ -301,12 +301,19 @@ namespace MWMechanics
             return;
         auto& session = *mSwordClinch;
         session.resolved = true;
+        const auto playerIt = session.player.isEmpty() ? mIndex.end() : mIndex.find(session.player.mRef);
+        if (playerIt == mIndex.end() || playerIt->second->isInvalid() || !session.player.getRefData().getCustomData())
+            return;
         auto& stats = session.player.getClass().getCreatureStats(session.player);
         stats.mBrutalClinchLastResultId = session.id;
         stats.mBrutalClinchLastResult = result;
         stats.mBrutalClinchLastReason = reason;
+        const auto oppIt = session.opponent.isEmpty() ? mIndex.end() : mIndex.find(session.opponent.mRef);
+        const MWWorld::Ptr safeOpponent = (oppIt != mIndex.end() && !oppIt->second->isInvalid())
+            ? session.opponent
+            : MWWorld::Ptr();
         MWBase::Environment::get().getLuaManager()->swordClinchResolved(
-            session.player, session.opponent, session.id, result, reason, session.clicks, session.requiredClicks);
+            session.player, safeOpponent, session.id, result, reason, session.clicks, session.requiredClicks);
     }
 
     void Actors::finishSwordClinch(std::string_view reason, bool preserveRecovery)
@@ -318,7 +325,10 @@ namespace MWMechanics
         mSwordClinch.reset();
         for (const MWWorld::Ptr& actor : { session.player, session.opponent })
         {
-            if (actor.isEmpty())
+            if (actor.isEmpty() || !actor.getRefData().getCustomData())
+                continue;
+            const auto it = mIndex.find(actor.mRef);
+            if (it == mIndex.end() || it->second->isInvalid())
                 continue;
             auto& stats = actor.getClass().getCreatureStats(actor);
             stats.mBrutalClinchActive = false;
@@ -330,17 +340,20 @@ namespace MWMechanics
             stats.mBrutalClinchVelocity = {};
             if (actor == session.player)
                 stats.mBrutalClinchReleaseUse = mSwordClinchUseHeld;
-            const auto it = mIndex.find(actor.mRef);
-            if (it != mIndex.end() && !it->second->isInvalid())
-                it->second->getCharacterController().finishSwordClinch(
-                    preserveRecovery && actor == session.opponent && session.phase == 3);
+            it->second->getCharacterController().finishSwordClinch(
+                preserveRecovery && actor == session.opponent && session.phase == 3);
             auto& movement = actor.getClass().getMovementSettings(actor);
             std::fill(std::begin(movement.mPosition), std::end(movement.mPosition), 0.f);
             std::fill(std::begin(movement.mRotation), std::end(movement.mRotation), 0.f);
             MWBase::Environment::get().getWorld()->queueMovement(actor, {});
         }
-        if (session.phase == 0 && !session.opponent.getClass().getCreatureStats(session.opponent).isDead())
-            session.opponent.getClass().getCreatureStats(session.opponent).mBrutalParried = true;
+        if (session.phase == 0 && !session.opponent.isEmpty() && session.opponent.getRefData().getCustomData())
+        {
+            const auto oppIt = mIndex.find(session.opponent.mRef);
+            if (oppIt != mIndex.end() && !oppIt->second->isInvalid()
+                && !session.opponent.getClass().getCreatureStats(session.opponent).isDead())
+                session.opponent.getClass().getCreatureStats(session.opponent).mBrutalParried = true;
+        }
     }
 
     void Actors::cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason)

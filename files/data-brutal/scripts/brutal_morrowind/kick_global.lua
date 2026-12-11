@@ -7,15 +7,20 @@ local available=type(world.applyNpcKick)=='function'
 local ragdollKick=type(world.kickNpcRagdoll)=='function'
 local superKick=type(world.applyNpcSuperKick)=='function'
 return {eventHandlers={BrutalRagdollKick=function(e)
-    if not settings.get('kickEnabled') or not settings.get('ragdollEnabled') then return end
+    if not settings.get('kickEnabled') or not e.attacker or not e.attacker:isValid() then return end
+    if not settings.get('ragdollEnabled') or not ragdollKick then
+        if e.fallbackProp and e.fallbackProp:isValid() then
+            e.attacker:sendEvent('BrutalRagdollKickMissed', {item=e.fallbackProp, direction=e.direction})
+        end
+        return
+    end
     -- The engine picks the nearest reachable corpse part or severed head and reports
-    -- a strike to that corpse as BrutalRagdollKicked.
-    if not ragdollKick or not e.attacker or not e.attacker:isValid() then return end
+    -- a strike to that corpse as BrutalRagdollKicked, or falls back to fallbackProp on miss.
     -- The boot animation keeps real-time speed during a finisher, but its
     -- physical impulse stays ordinary after the adrenaline charge is spent.
     local speed=C.ragdollKickSpeed
     local velocity=e.direction*speed+util.vector3(0,0,speed*C.ragdollKickLift)
-    world.kickNpcRagdoll(e.origin,e.direction,C.reach,velocity)
+    world.kickNpcRagdoll(e.origin,e.direction,C.reach,velocity,e.attacker,e.fallbackProp)
 end,
 BrutalNpcKick=function(e)
     if not settings.get('enabled') then return end

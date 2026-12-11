@@ -851,7 +851,8 @@ namespace MWLua
         // severed head. Physics changes run on the main thread; the struck corpse receives
         // the local event BrutalRagdollKicked {head, position, direction, part}.
         api["kickNpcRagdoll"] = [context](Misc::FiniteVec3f originValue, Misc::FiniteVec3f forwardValue,
-                                    Misc::FiniteFloat reachValue, Misc::FiniteVec3f velocityValue) {
+                                    Misc::FiniteFloat reachValue, Misc::FiniteVec3f velocityValue,
+                                    sol::optional<GObject> attackerValue, sol::optional<GObject> fallbackPropValue) {
             osg::Vec3f forward = forwardValue;
             forward.z() = 0.f;
             const float reach = reachValue;
@@ -859,7 +860,9 @@ namespace MWLua
             if (forward.normalize() < 1e-3f || reach <= 0.f || reach > 400.f || velocity.length() > 2000.f)
                 throw std::runtime_error("Ragdoll kick: horizontal direction, reach 0..400 and speed <= 2000 required");
             context.mLuaManager->addAction([lua = context.mLua, manager = context.mLuaManager,
-                                                origin = osg::Vec3f(originValue), forward, reach, velocity] {
+                                                origin = osg::Vec3f(originValue), forward, reach, velocity,
+                                                attacker = std::move(attackerValue),
+                                                fallbackProp = std::move(fallbackPropValue)] {
                 bool head = false;
                 osg::Vec3f point;
                 std::size_t part = 0;
@@ -867,7 +870,21 @@ namespace MWLua
                 const MWWorld::Ptr hit = MWBase::Environment::get().getWorld()->kickNpcRagdoll(
                     origin, forward, reach, .8f, velocity, head, point, part);
                 if (hit.isEmpty())
+                {
+                    if (attacker && fallbackProp)
+                    {
+                        const MWWorld::Ptr attackerPtr = attacker->ptrOrEmpty();
+                        const MWWorld::Ptr propPtr = fallbackProp->ptrOrEmpty();
+                        if (!attackerPtr.isEmpty() && !propPtr.isEmpty())
+                            lua->protectedCall([&](LuaUtil::LuaView& view) {
+                                sol::table data = view.newTable();
+                                data["item"] = *fallbackProp;
+                                data["direction"] = forward;
+                                manager->sendLocalEvent(attackerPtr, "BrutalRagdollKickMissed", data);
+                            });
+                    }
                     return;
+                }
                 lua->protectedCall([&](LuaUtil::LuaView& view) {
                     sol::table data = view.newTable();
                     data["head"] = head;

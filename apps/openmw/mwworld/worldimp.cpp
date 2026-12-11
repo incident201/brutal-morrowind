@@ -392,6 +392,8 @@ namespace MWWorld
         }
         clearHeldVisual();
         mHeldThrow.reset();
+        mLastHeldObject = {};
+        mHadHeldObject = false;
         mRagdollDroppedItems.clear();
         mWeatherManager->clear();
         mRendering->clear();
@@ -883,6 +885,7 @@ namespace MWWorld
     void World::changeToInteriorCell(
         const std::string_view cellName, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
+        dropHeldObjectForTransition();
         mPhysics->clearQueuedMovement();
         mDiscardMovements = true;
 
@@ -903,6 +906,7 @@ namespace MWWorld
     void World::changeToCell(
         const ESM::RefId& cellId, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
+        dropHeldObjectForTransition();
         const MWWorld::Cell* destinationCell = getWorldModel().getCell(cellId).getCell();
         bool exteriorCell = destinationCell->isExterior();
 
@@ -1072,7 +1076,10 @@ namespace MWWorld
                     if (mWorldScene->isCellActive(*newCell))
                         mWorldScene->changePlayerCell(*newCell, pos, false);
                     else
+                    {
+                        dropHeldObjectForTransition();
                         mWorldScene->changeToExteriorCell(newCell->getCell()->getId(), pos, false);
+                    }
                 }
                 addContainerScripts(getPlayerPtr(), newCell);
                 newPtr = getPlayerPtr();
@@ -2495,6 +2502,11 @@ namespace MWWorld
         }
         resolveHeldThrow(false);
         const bool held = mPhysics->holdObject(ptr, holder, info, fragment);
+        if (held)
+        {
+            mLastHeldObject = SafePtr(ptr);
+            mHadHeldObject = true;
+        }
         if (held && !fragment)
         {
             if (supportBounds.valid())
@@ -2533,7 +2545,54 @@ namespace MWWorld
         }
         rejectThrow();
         clearHeldVisual();
+        mLastHeldObject = {};
+        mHadHeldObject = false;
         return mPhysics->releaseHeldObject(holder, eyePos, throwDir, 0.f, false);
+    }
+
+    void World::forceDropHeldObject()
+    {
+        if (!mPhysics || !mPhysics->hasHeldObject() || !mPlayer)
+            return;
+        const Ptr player = getPlayerPtr();
+        const Ptr item = mPhysics->getHeldObject();
+        clearHeldVisual();
+        resolveHeldThrow(false);
+        if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player)))
+            animation->setHeldGripHidden(false);
+        const auto* camera = mRendering->getCamera();
+        const osg::Vec3f eye = camera ? osg::Vec3f(camera->getPosition()) : osg::Vec3f();
+        const osg::Vec3f forward
+            = camera ? (camera->getOrient() * osg::Vec3f(0.f, 1.f, 0.f)) : osg::Vec3f(0.f, 1.f, 0.f);
+        mPhysics->releaseHeldObject(player, eye, forward, 0.f, false);
+        mLastHeldObject = {};
+        mHadHeldObject = false;
+        if (!player.isEmpty())
+            MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
+    }
+
+    void World::dropHeldObjectForTransition()
+    {
+        if (!mPhysics || !mPhysics->hasHeldObject() || !mPlayer)
+            return;
+        const Ptr player = getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell())
+            return;
+        const Ptr item = mPhysics->getHeldObject();
+        clearHeldVisual();
+        resolveHeldThrow(false);
+        if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player)))
+            animation->setHeldGripHidden(false);
+        osg::Vec3f settledPos;
+        osg::Quat settledRot;
+        unsigned fragment = 0;
+        const bool settled = mPhysics->settleHeldObjectForTransition(player, settledPos, settledRot, fragment);
+        mLastHeldObject = {};
+        mHadHeldObject = false;
+        if (settled && fragment == 0 && !item.isEmpty() && item.isInCell())
+            syncDynamicObject(item, settledPos, settledRot, settledPos, settledRot, true);
+        if (!item.isEmpty())
+            MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
     }
 
     Ptr World::getHeldObject() const
@@ -3086,6 +3145,14 @@ namespace MWWorld
         {
             clearHeldVisual();
             resolveHeldThrow(false);
+            if (mHadHeldObject)
+            {
+                const Ptr lost = mLastHeldObject.ptrOrEmpty();
+                mLastHeldObject = {};
+                mHadHeldObject = false;
+                if (!player.isEmpty())
+                    MWBase::Environment::get().getLuaManager()->objectGripLost(player, lost);
+            }
             return;
         }
         const auto* camera = mRendering->getCamera();
@@ -3103,8 +3170,14 @@ namespace MWWorld
             clearHeldVisual();
             resolveHeldThrow(false);
             mPhysics->releaseHeldObject(player, camera->getPosition(), camera->getOrient() * osg::Vec3f(0, 1, 0), 0.f, false);
+            mLastHeldObject = {};
+            mHadHeldObject = false;
+            if (!player.isEmpty())
+                MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
             return;
         }
+        mLastHeldObject = SafePtr(item);
+        mHadHeldObject = true;
         if (animation)
         {
             osg::Vec3f position;
@@ -3174,6 +3247,8 @@ namespace MWWorld
         const osg::Vec3f eye(camera->getViewPosition());
         const bool released
             = mPhysics->releaseHeldObject(player, eye, aim, mHeldThrow->speed, mHeldThrow->adrenaline);
+        mLastHeldObject = {};
+        mHadHeldObject = false;
         resolveHeldThrow(released);
     }
 

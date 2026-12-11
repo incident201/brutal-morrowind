@@ -289,6 +289,8 @@ namespace MWPhysics
         bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline);
+        bool settleHeldObjectForTransition(const MWWorld::Ptr& holder, osg::Vec3f& outOrigin, osg::Quat& outRotation,
+            unsigned& outFragment);
         bool hasHeldObject() const;
         MWWorld::Ptr getHeldObject() const;
         std::vector<ThrownObjectHit> takeThrownObjectHits();

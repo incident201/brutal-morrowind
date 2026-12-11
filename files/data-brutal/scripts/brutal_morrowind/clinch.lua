@@ -97,7 +97,6 @@ return {
         -- exit while the opponent is still playing its genuine lost recoil.
         if s.lastResultId~=e.id or s.lastResult~=e.result or lastResult==e.id then return end
         lastResult=e.id
-        print(('BRUTAL_CLINCH: result=%s reason=%s clicks=%d/%d'):format(e.result,e.reason or '',e.clicks or 0,e.requiredClicks or 4))
         if e.result=='win' then
             wins=wins+1
             if awarded~=e.id and I.BrutalAdrenaline then

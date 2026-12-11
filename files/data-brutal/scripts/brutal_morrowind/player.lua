@@ -452,7 +452,7 @@ local function update(dt)
     -- Dark Messiah bashes on a short click from the raised shield; held past
     -- mintime_to_bigslash the native controller strikes the charged swing instead.
     if use and not usePrev then guardPress = blockHeld and 0 or nil end
-    if use and guardPress then guardPress = guardPress + math.max(dt, 0) end
+    if use and guardPress then guardPress = guardPress + math.max(dt, 0) / kickTimeScale() end
     if not use and usePrev and guardPress and blockHeld and guardPress < C.guardChargeTime then tryBash() end
     if not use then guardPress = nil end
     usePrev = use
@@ -486,17 +486,18 @@ local function update(dt)
                 return
             end
             local target, direction = chooseTarget()
-            if not target then
-                -- No living actor: the same kick can still strike a ragdoll corpse or head.
-                core.sendGlobalEvent('BrutalRagdollKick', {attacker = self,
-                    origin = self.position + util.vector3(0, 0, 40), direction = direction})
-            end
             local propTarget
             if not target and physicsAvailable and settings.get('dynamicProps') then
                 propTarget = choosePropTarget(direction)
             end
             kickVisualTarget = nil
-            if propTarget then
+            if not target and settings.get('ragdollEnabled') then
+                -- No living actor: try ragdoll corpse/head first; only fall back to propTarget if ragdoll kick misses.
+                core.sendGlobalEvent('BrutalRagdollKick', {attacker = self,
+                    origin = self.position + util.vector3(0, 0, 40), direction = direction,
+                    fallbackProp = propTarget})
+                if propTarget then return end
+            elseif propTarget then
                 -- The global engine API lazily creates a native Bullet body.
                 payKick(C.kickStaminaOther)
                 core.sendGlobalEvent('BrutalPropImpulse', {item = propTarget, attacker = self, direction = direction})
@@ -593,6 +594,16 @@ return {
             payKick(C.kickStaminaOther)
             lastResult = data.head and 'ragdoll-head' or 'ragdoll'
             ragdollHits = ragdollHits + 1
+        end,
+        BrutalRagdollKickMissed = function(data)
+            if not settings.get('kickEnabled') or not settings.get('dynamicProps') then return end
+            local item = data and data.item
+            if not item or not item:isValid() or types.Actor.isAttackExhausted(self) then return end
+            payKick(C.kickStaminaOther)
+            core.sendGlobalEvent('BrutalPropImpulse', {item = item, attacker = self, direction = data.direction})
+            if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end
+            lastResult = 'prop'
+            strikes = strikes + 1
         end,
         -- The engine: this kick sent a living NPC over a ledge into a ragdoll.
         BrutalKickRagdoll = function(data)

@@ -86,8 +86,12 @@ local function direction(attack)
 end
 
 local function metal(item)
-    if not item or not types.Armor.objectIsInstance(item) then return false end
-    local record = types.Armor.record(item)
+    if not item then return false end
+    local record
+    if types.Armor.objectIsInstance(item) then record = types.Armor.record(item)
+    elseif types.Weapon.objectIsInstance(item) then record = types.Weapon.record(item)
+    else return false end
+    if not record then return false end
     -- Morrowind has no per-armor physics material. Match known metal families;
     -- do not treat leather, bone and chitin as metal merely by armor skill.
     local name = string.lower((record.id or '') .. ' ' .. (record.model or ''))
@@ -565,7 +569,7 @@ return {
             limbMask = data and validLimbMask(data.limbsMask) and data.limbsMask or 0
             confirmedLimbMask = limbMask
             limbPose = data and type(data.limbPoseData)=='string' and data.limbPoseData or ''
-            if #limbPose>2048 then limbPose='!' end
+            if #limbPose>2048 then limbPose='' end
             limbPoseWait, limbSelections, legRoll = 0, 0, nil
             corpseEligible, corpseSelections, corpseCutCooldown = 0, 0, 0
             if torsoSelected then decapSelected, limbMask, confirmedLimbMask = false, 0, 0 end

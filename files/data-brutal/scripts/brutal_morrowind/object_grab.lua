@@ -436,7 +436,8 @@ return {
     },
     eventHandlers = {
         BrutalObjectGripLost = function(data)
-            if data and (data.object == heldItem or data.object == requestedItem) then
+            if state == 'idle' then return end
+            if not data or not data.object or data.object == heldItem or data.object == requestedItem then
                 stats.drops = stats.drops + 1
                 restoreStance()
             end

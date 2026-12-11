@@ -2674,20 +2674,23 @@ namespace MWMechanics
         const auto world = MWBase::Environment::get().getWorld();
         const auto sndMgr = MWBase::Environment::get().getSoundManager();
 
-        sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Brutal Backstab Stab"), 1.f, 1.f);
-
-        if (step == 2)
+        if (Settings::game().mBrutalCombatSounds)
         {
-            const ESM::NPC* npc = victim.get<ESM::NPC>()->mBase;
-            const std::string race = Misc::StringUtils::lowerCase(npc->mRace.getRefIdString());
-            const char* voiceId = "Brutal Backstab Voice Male";
-            if (race == "orc")
-                voiceId = "Brutal Backstab Voice Orc";
-            else if (!npc->isMale())
-                voiceId = "Brutal Backstab Voice Female";
-            else if ((victim.getCellRef().getRefNum().mIndex & 1u) != 0)
-                voiceId = "Brutal Backstab Voice Male B";
-            sndMgr->playSound3D(victim, ESM::RefId::stringRefId(voiceId), 1.f, 1.f, MWSound::Type::Voice);
+            sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Brutal Backstab Stab"), 1.f, 1.f);
+
+            if (step == 2)
+            {
+                const ESM::NPC* npc = victim.get<ESM::NPC>()->mBase;
+                const std::string race = Misc::StringUtils::lowerCase(npc->mRace.getRefIdString());
+                const char* voiceId = "Brutal Backstab Voice Male";
+                if (race == "orc")
+                    voiceId = "Brutal Backstab Voice Orc";
+                else if (!npc->isMale())
+                    voiceId = "Brutal Backstab Voice Female";
+                else if ((victim.getCellRef().getRefNum().mIndex & 1u) != 0)
+                    voiceId = "Brutal Backstab Voice Male B";
+                sndMgr->playSound3D(victim, ESM::RefId::stringRefId(voiceId), 1.f, 1.f, MWSound::Type::Voice);
+            }
         }
 
         osg::Vec3f outward = mPtr.getRefData().getPosition().asVec3() - victim.getRefData().getPosition().asVec3();

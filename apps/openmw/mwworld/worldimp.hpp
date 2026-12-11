@@ -123,8 +123,11 @@ namespace MWWorld
             osg::ref_ptr<osg::Callback> cull;
         };
         std::vector<HeldVisual> mHeldVisuals;
+        SafePtr mLastHeldObject;
+        bool mHadHeldObject = false;
         void clearHeldVisual();
         void resolveHeldThrow(bool released);
+        void dropHeldObjectForTransition();
         std::unique_ptr<DetourNavigator::Navigator> mNavigator;
         std::unique_ptr<MWRender::RenderingManager> mRendering;
         std::unique_ptr<MWWorld::Scene> mWorldScene;
@@ -470,6 +473,7 @@ namespace MWWorld
             unsigned fragment = 0) override;
         bool releaseHeldObject(const Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline, std::uint64_t throwId = 0) override;
+        void forceDropHeldObject() override;
         Ptr getHeldObject() const override;
         void syncDynamicObject(const Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation,
             const osg::Vec3f& renderedPosition, const osg::Quat& renderedRotation, bool authoritativeChanged) override;

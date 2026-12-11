@@ -26,6 +26,8 @@ namespace MWPhysics
 
         virtual ~PtrHolder() = default;
 
+        virtual bool isLivingRagdoll() const { return false; }
+
         void updatePtr(const MWWorld::Ptr& updated) { mPtr = updated; }
 
         MWWorld::Ptr getPtr() const { return mPtr; }

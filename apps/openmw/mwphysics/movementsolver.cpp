@@ -677,9 +677,9 @@ namespace MWPhysics
 
         ProjectileConvexCallback resultCallback(
             projectile.mCaster, projectile.mCollisionObject, btFrom, btTo, *projectile.mProjectile);
-        const bool hitRagdolls = !projectile.mProjectile->isMagic() && MWMechanics::physicalProjectiles();
-        resultCallback.m_collisionFilterMask
-            = CollisionType_AnyPhysical | (hitRagdolls ? CollisionType_Dynamic : 0);
+        // Include CollisionType_Dynamic so living knocked-down ragdolls (whose actor capsule mask is 0)
+        // remain hittable by magic bolts and non-physical missiles; dead ragdolls are filtered in callback.
+        resultCallback.m_collisionFilterMask = CollisionType_AnyPhysical | CollisionType_Dynamic;
         resultCallback.m_collisionFilterGroup = CollisionType_Projectile;
 
         const btQuaternion btrot = btQuaternion::getIdentity();

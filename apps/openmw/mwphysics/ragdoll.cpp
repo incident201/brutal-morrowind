@@ -45,11 +45,18 @@ namespace MWPhysics
 {
     struct Ragdoll::Part final : public PtrHolder
     {
-        explicit Part(const MWWorld::Ptr& ptr)
+        explicit Part(const MWWorld::Ptr& ptr, const std::atomic<bool>* livingRagdoll = nullptr)
             : PtrHolder(ptr, osg::Vec3f())
+            , mLivingRagdoll(livingRagdoll)
         {
         }
 
+        bool isLivingRagdoll() const override
+        {
+            return mLivingRagdoll && mLivingRagdoll->load(std::memory_order_relaxed);
+        }
+
+        const std::atomic<bool>* mLivingRagdoll = nullptr;
         std::string mBone;
         int mParent = -1;
         // Declared before mShape so child convex hulls outlive any btCompoundShape referencing them.
@@ -406,7 +413,7 @@ namespace MWPhysics
 
         for (const PartDef& def : sPartDefs)
         {
-            auto part = std::make_unique<Part>(actor);
+            auto part = std::make_unique<Part>(actor, &mLivingRagdoll);
             part->mBone = def.mBone;
             part->mParent = def.mParent;
 
@@ -790,7 +797,7 @@ namespace MWPhysics
             if (axisWorld.normalize() < 1e-6f)
                 axisWorld = osg::Vec3f(0, 0, 1);
 
-            auto part = std::make_unique<Part>(actor);
+            auto part = std::make_unique<Part>(actor, &mLivingRagdoll);
             part->mBone = def.mBone;
             part->mParent = def.mParent;
 

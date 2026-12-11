@@ -250,9 +250,9 @@ local function disable()
     cancelSlowMotion('disabled')
     hud.destroy();fx.destroy();syncArrestEffect(false)
 end
-local function reservationProtected(weapon)
+local function reservationProtected(weapon,allowHidden)
     return reservation~=nil and reservedWeapon~=nil and reservedWeapon==weapon
-        and settings.get('finisherEnabled') and visible() and not types.Actor.isDead(self)
+        and settings.get('finisherEnabled') and (allowHidden or visible()) and not types.Actor.isDead(self)
         and not pendingKick and not pendingThrow and strikeCommitted()
 end
 local function deduct(amount)
@@ -731,7 +731,11 @@ return {
             if not amount then return end
             if fill(amount~='' and tonumber(amount) or nil) then
                 ui.printToConsole(('Adrenaline %d/%d'):format(meter,C.CAPACITY),ui.CONSOLE_COLOR.Success)
-            else ui.printToConsole('Adrenaline: the player is dead',ui.CONSOLE_COLOR.Error) end
+            elseif not settings.get('adrenalineEnabled') then
+                ui.printToConsole('Adrenaline: disabled in settings',ui.CONSOLE_COLOR.Error)
+            else
+                ui.printToConsole('Adrenaline: the player is dead',ui.CONSOLE_COLOR.Error)
+            end
         end,
         onFrame=function(dt)
             if not settings.get('adrenalineEnabled') then disable();return end
@@ -740,7 +744,11 @@ return {
             if not settings.get('slowMotionEnabled') or not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
             -- Menus may pause simulation updates, so cancel and hide here too.
             local show=visible()
-            if not show then clearReservation();cancelSlowMotion('hidden') end
+            if not show then
+                local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+                if not reservationProtected(weapon,true) then clearReservation() end
+                cancelSlowMotion('hidden')
+            end
             hud.draw(meter,C.CAPACITY,hudVisible(),core.getRealTime())
             if settings.get('adrenalineFxEnabled') then fx.draw(meter>=C.CAPACITY,show,core.getSimulationTime(),dt)
             else fx.destroy() end

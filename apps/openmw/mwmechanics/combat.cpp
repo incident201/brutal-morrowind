@@ -241,6 +241,12 @@ namespace MWMechanics
         for (const ActiveSpells::ActiveSpellParams& spell : stats.getActiveSpells())
         {
             const bool isTemporary = spell.hasFlag(ESM::ActiveSpells::Flag_Temporary);
+            const bool affectsBase = spell.hasFlag(ESM::ActiveSpells::Flag_AffectsBaseValues);
+            const MWWorld::Ptr spellCaster = spell.getCaster().isSet()
+                ? MWBase::Environment::get().getWorldModel()->getPtr(spell.getCaster())
+                : MWWorld::Ptr();
+            const bool canScaleCaster
+                = !spellCaster.isEmpty() && spellCaster != target && spellCaster.getClass().isActor();
             for (const ESM::ActiveEffect& effect : spell.getEffects())
             {
                 if (effect.mFlags & ESM::ActiveEffect::Flag_Invalid)
@@ -291,7 +297,9 @@ namespace MWMechanics
                     || effect.mEffectId == ESM::MagicEffect::Poison
                     || effect.mEffectId == ESM::MagicEffect::AbsorbHealth)
                 {
-                    dmgRate = magnitude;
+                    const bool scale = canScaleCaster
+                        && (!affectsBase || effect.mEffectId == ESM::MagicEffect::AbsorbHealth);
+                    dmgRate = scale ? scaleDamage(magnitude, spellCaster, target) : magnitude;
                 }
                 else if (effect.mEffectId == ESM::MagicEffect::SunDamage)
                 {
@@ -1667,7 +1675,9 @@ namespace MWMechanics
             else
             {
                 targetStats.mBrutalBlockImpact = true;
-                targetStats.mBrutalPerfectShieldBlock = true;
+                targetStats.mBrutalPerfectShieldBlock = false;
+                if (isPlayer)
+                    env.getLuaManager()->perfectShieldBlock(target, attacker, nextCombatAttackId());
             }
             if (!godmode)
                 world->addActorExternalVelocity(target, pushDirection * timedPushSpeed);

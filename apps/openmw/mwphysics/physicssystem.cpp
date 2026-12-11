@@ -40,6 +40,7 @@
 #include <components/esm3/loadmgef.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
+#include <components/misc/mathutil.hpp>
 #include <components/misc/rng.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/conversion.hpp>
@@ -47,6 +48,7 @@
 #include <components/resource/bulletshape.hpp>
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/resource/resourcesystem.hpp>
+#include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/settings/values.hpp>
@@ -1366,11 +1368,7 @@ namespace MWPhysics
             {
                 MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
                 if (!mHeldObject.isEmpty())
-                {
-                    if (auto* camera = world->getCamera())
-                        releaseHeldObject(ptr, camera->getPosition(),
-                            camera->getOrient() * osg::Vec3f(0.f, 1.f, 0.f), 0.f, false);
-                }
+                    world->forceDropHeldObject();
                 playerAnimation->preparePlayerDeathPose();
             }
         }
@@ -1500,6 +1498,7 @@ namespace MWPhysics
                 : std::make_unique<Ragdoll>(ptr,bones,inherited,kick,mTaskScheduler.get(),contact,motion,
                     surfaceVertices,unsupportedBones,profile);
             if (fullKnockdown) body->guardSuperKickSpawn();
+            body->setLivingRagdoll(true);
             mRagdollAnimation.erase(ptr.mRef);
             actor->clearExternalVelocity(); actor->setInertialForce({}); actor->setOnGround(false); actor->setRagdoll(true);
             mRagdolls.emplace(ptr.mRef,std::move(body));
@@ -2332,6 +2331,7 @@ namespace MWPhysics
                     push.settled = 0.f;
                 if (stats.isDead())
                 {
+                    ragdoll->setLivingRagdoll(false);
                     mPushRagdolls.erase(it); // Retain the same body and momentum as a corpse.
                     diedWhileDown = true;
                 }
@@ -3139,8 +3139,20 @@ namespace MWPhysics
             std::vector<osg::Vec3f> mVertices;
 
             CollectUnscaledVerticesVisitor()
-                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
             {
+            }
+
+            void collectGeometry(const osg::Geometry* geometry)
+            {
+                if (!geometry)
+                    return;
+                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
+                if (!vertices || vertices->empty())
+                    return;
+                const std::size_t step = vertices->size() > 8192 ? (vertices->size() / 8192) + 1 : 1;
+                for (std::size_t v = 0; v < vertices->size() && mVertices.size() < 65536; v += step)
+                    mVertices.push_back((*vertices)[v] * mMatrix);
             }
 
             void apply(osg::Node& node) override
@@ -3162,20 +3174,28 @@ namespace MWPhysics
                 mMatrix = prev;
             }
 
+            void apply(osg::Drawable& drawable) override
+            {
+                if (drawable.getNodeMask() == 0)
+                    return;
+                if (const auto* morph = dynamic_cast<const SceneUtil::MorphGeometry*>(&drawable))
+                    collectGeometry(morph->getSourceGeometry().get());
+                else if (const auto* rig = dynamic_cast<const SceneUtil::RigGeometry*>(&drawable))
+                    collectGeometry(rig->getSourceGeometry().get());
+            }
+
             void apply(osg::Geometry& geometry) override
             {
-                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
-                if (!vertices || vertices->empty())
+                if (geometry.getNodeMask() == 0)
                     return;
-                const std::size_t step = vertices->size() > 8192 ? (vertices->size() / 8192) + 1 : 1;
-                for (std::size_t v = 0; v < vertices->size() && mVertices.size() < 65536; v += step)
-                    mVertices.push_back((*vertices)[v] * mMatrix);
+                collectGeometry(&geometry);
             }
         };
 
         osg::BoundingBox computeChildLocalBounds(const osg::Node* baseNode)
         {
             osg::ComputeBoundsVisitor cbv;
+            cbv.setTraversalMode(osg::NodeVisitor::TRAVERSE_ACTIVE_CHILDREN);
             if (const auto* group = baseNode ? baseNode->asGroup() : nullptr)
                 for (unsigned i = 0; i < group->getNumChildren(); ++i)
                     if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
@@ -3671,6 +3691,7 @@ namespace MWPhysics
         if (!hasHeldObject())
         {
             mHeldObject = MWWorld::Ptr();
+            mHeldFragment = 0;
             return false;
         }
         const float mass = mHeldMass;
@@ -3723,6 +3744,101 @@ namespace MWPhysics
         if (mHeldFragment != 0)
             if (const auto found = mRagdolls.find(mHeldObject.mRef); found != mRagdolls.end())
                 found->second->syncDetachedFragmentTransforms(mHeldFragment);
+        mHeldObject = MWWorld::Ptr();
+        mHeldFragment = 0;
+        return released;
+    }
+
+    bool PhysicsSystem::settleHeldObjectForTransition(const MWWorld::Ptr& holder, osg::Vec3f& outOrigin,
+        osg::Quat& outRotation, unsigned& outFragment)
+    {
+        if (!hasHeldObject())
+        {
+            mHeldObject = MWWorld::Ptr();
+            mHeldFragment = 0;
+            outFragment = 0;
+            return false;
+        }
+        const MWWorld::Ptr item = mHeldObject;
+        const unsigned fragment = mHeldFragment;
+        outFragment = fragment;
+        const float mass = mHeldMass;
+        const Actor* holderActor = holder.isEmpty() ? nullptr : getActor(holder);
+        const btCollisionObject* owner = holderActor ? holderActor->getCollisionObject() : nullptr;
+
+        const osg::Vec3f curCenter = mTaskScheduler->getHeldCenter();
+        const osg::Quat curRot = mTaskScheduler->getHeldRotation();
+        const osg::Vec3f holderPos = holder.isEmpty() ? curCenter : holder.getRefData().getPosition().asVec3();
+        const osg::Vec3f holderHalf = holderActor ? holderActor->getHalfExtents() : osg::Vec3f(16.f, 16.f, 60.f);
+        const float probeZ = holderPos.z() + std::max(24.f, holderHalf.z());
+        const osg::Vec3f probeStart(holderPos.x(), holderPos.y(), probeZ);
+
+        float radius = 8.f;
+        float bottomOffset = 0.f;
+        if (fragment == 0)
+        {
+            if (const Object* obj = getObject(item); obj && obj->getShapeInstance()
+                && obj->getShapeInstance()->mCollisionShape)
+            {
+                btVector3 localMin(0, 0, 0), localMax(0, 0, 0);
+                obj->getShapeInstance()->mCollisionShape->getAabb(btTransform::getIdentity(), localMin, localMax);
+                radius = std::clamp(std::max(static_cast<float>(localMax.x() - localMin.x()),
+                    static_cast<float>(localMax.y() - localMin.y())) * 0.5f, 4.f, 24.f);
+                bottomOffset = static_cast<float>(localMin.z());
+            }
+        }
+        else
+        {
+            radius = std::clamp(std::max({ mHeldGrip.half.x(), mHeldGrip.half.y(), mHeldGrip.half.z() }), 6.f, 20.f);
+        }
+
+        const int staticMask = CollisionType_World | CollisionType_HeightMap | CollisionType_Door;
+        osg::Vec3f dirXY(curCenter.x() - holderPos.x(), curCenter.y() - holderPos.y(), 0.f);
+        const float rawDist = dirXY.normalize();
+        float dropDist = std::min(rawDist, 32.f);
+        if (dropDist > 1e-3f)
+        {
+            const auto wallHit = castRay(probeStart, probeStart + dirXY * (dropDist + radius + 6.f),
+                { holder, item }, {}, staticMask, CollisionType_Default);
+            if (wallHit.mHit)
+                dropDist = std::max(0.f, (wallHit.mHitPos - probeStart).length() - radius - 6.f);
+        }
+        else
+        {
+            dropDist = 0.f;
+        }
+
+        osg::Vec3f dropXY = probeStart + dirXY * dropDist;
+        auto downHit = castRay(dropXY, dropXY - osg::Vec3f(0.f, 0.f, 500.f), { holder, item }, {}, staticMask,
+            CollisionType_Default);
+        if (!downHit.mHit && dropDist > 1e-3f)
+        {
+            dropXY = probeStart;
+            downHit = castRay(dropXY, dropXY - osg::Vec3f(0.f, 0.f, 500.f), { holder, item }, {}, staticMask,
+                CollisionType_Default);
+        }
+        const float floorZ = downHit.mHit ? downHit.mHitPos.z() : holderPos.z();
+
+        if (fragment == 0)
+        {
+            const float yaw = Misc::toEulerAnglesZYX(curRot).z();
+            outRotation = osg::Quat(yaw, osg::Vec3f(0.f, 0.f, -1.f));
+            outOrigin = osg::Vec3f(dropXY.x(), dropXY.y(), floorZ - bottomOffset + 0.25f);
+            placeHeldObject(outOrigin, outRotation, 0.f);
+        }
+        else
+        {
+            outRotation = curRot;
+            outOrigin = osg::Vec3f(dropXY.x(), dropXY.y(), floorZ + radius);
+            placeHeldObject(outOrigin, outRotation, 0.f);
+            if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(item))
+                poseHeldFragment(*animation);
+        }
+
+        const bool released = mTaskScheduler->releaseHeldObject(owner, osg::Vec3f(), osg::Vec3f(), false, false, mass);
+        if (fragment != 0)
+            if (const auto found = mRagdolls.find(item.mRef); found != mRagdolls.end())
+                found->second->syncDetachedFragmentTransforms(fragment);
         mHeldObject = MWWorld::Ptr();
         mHeldFragment = 0;
         return released;

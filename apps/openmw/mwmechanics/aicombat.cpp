@@ -1531,17 +1531,17 @@ namespace MWMechanics
             storage.mBrutalPickupStall = 0.f;
             storage.mBrutalPickupActorLast = actor.getRefData().getPosition().asVec3();
             stats.mBrutalPickupTarget = item.getCellRef().getRefId();
-            Log(Debug::Info) << "Brutal pickup: " << actor.getCellRef().getRefId() << " goes for "
-                             << item.getCellRef().getRefId() << " at "
-                             << (storage.mBrutalPickupLastPos - actor.getRefData().getPosition().asVec3()).length();
+            Log(Debug::Verbose) << "Brutal pickup: " << actor.getCellRef().getRefId() << " goes for "
+                                << item.getCellRef().getRefId() << " at "
+                                << (storage.mBrutalPickupLastPos - actor.getRefData().getPosition().asVec3()).length();
         }
         sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
 
         storage.mBrutalPickupTime += duration;
         if (storage.mBrutalPickupTime > (wantShield ? BrutalPickupShieldGiveUp : BrutalPickupWeaponGiveUp))
         {
-            Log(Debug::Info) << "Brutal pickup: " << actor.getCellRef().getRefId() << " gives up "
-                             << item.getCellRef().getRefId();
+            Log(Debug::Verbose) << "Brutal pickup: " << actor.getCellRef().getRefId() << " gives up "
+                                << item.getCellRef().getRefId();
             return finish(true);
         }
         const osg::Vec3f itemPos = item.getRefData().getPosition().asVec3();
