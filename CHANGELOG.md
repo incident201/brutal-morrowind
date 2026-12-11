@@ -1,6 +1,7 @@
-Unreleased
+Brutal Morrowind 0.5.1
 ----------------------------
 
+    Bloodmoon Werewolves: Restored the native first-person werewolf skeleton, animations and camera instead of the human Dark Messiah rig. Disabled incompatible human actions in werewolf form and cleared active combat states during transformations. Eligible lethal claw hits and corpse cuts now always dismember according to the hit location, respecting dismemberment settings.
     First-Person Objects: Large two-handed props now rise over the head during throw windup instead of folding into the chest. Improved grip reach, overhead clearance, and camera-turn continuity near obstacles.
     Water: Fixed refraction duplicating submerged first-person legs and arms when the camera is above the surface.
     Equipment: Fixed shields and offhand weapons briefly reappearing as empty hands return after sheathing. Carried lights remain visible when appropriate.

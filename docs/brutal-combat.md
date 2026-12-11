@@ -2,9 +2,24 @@
 
 This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
-clinch, and AI pursuit) introduced from 0.3.4 through 0.5.0. For the current
-Dark Messiah import recipe version (51 in 0.5.0), see `CHANGELOG.md` and
+clinch, and AI pursuit) introduced from 0.3.4 through 0.5.1. For the current
+Dark Messiah import recipe version (51 in 0.5.1), see `CHANGELOG.md` and
 `tools/dm-import/dm_import.py`.
+
+## Bloodmoon werewolf form
+
+Player werewolves use Bloodmoon's native first-person skeleton, animations and
+camera. The human Dark Messiah arm controllers, garment fitting and camera
+motion are bypassed. Human kicks, kinetic slides, ground finishers, backstabs
+and object grabbing are unavailable in werewolf form. Transforming clears active
+special actions, blocks and buffered attacks before rebuilding the skeleton.
+
+With dismemberment enabled, eligible lethal player claw hits select head, arm,
+waist or legs from the actual hit location and use a 100% cut chance without
+requiring a charged attack or a particular attack direction. Corpse claw cuts
+also require corpse dismemberment to be enabled. Explicit arm contacts take
+priority over overlapping hip-height leg classification. Existing cut-state
+restrictions, including the combined-bisection limitation, still apply.
 
 ## Jump magic and levitation
 
