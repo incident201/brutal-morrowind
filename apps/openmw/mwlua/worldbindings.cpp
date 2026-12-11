@@ -960,6 +960,13 @@ namespace MWLua
                 return sol::nullopt;
             return GObject(ptr);
         };
+        api["wakeDynamicProp"] = [context](const GObject& object) {
+            context.mLuaManager->addAction([object] {
+                const auto ptr = object.ptrOrEmpty();
+                if (!ptr.isEmpty())
+                    MWBase::Environment::get().getWorld()->wakeDynamicProp(ptr);
+            }, "WakeDynamicProp");
+        };
 
         ObjectLists* objectLists = context.mObjectLists;
         api["activeActors"] = GObjectList{ objectLists->getActorsInScene() };

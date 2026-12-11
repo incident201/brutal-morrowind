@@ -208,6 +208,7 @@ namespace MWPhysics
         bool heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const btCollisionObject* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass);
+        void clearHeldState();
         bool hasHeldObject() const;
         osg::Vec3f getHeldCenter() const;
         osg::Quat getHeldRotation() const;

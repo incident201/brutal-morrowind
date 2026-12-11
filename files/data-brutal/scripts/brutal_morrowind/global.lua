@@ -69,6 +69,13 @@ return {
         if not player or not player:isValid() or not data.eyePos or not data.throwDir then return end
         world.releaseHeldObject(player, data.eyePos, data.throwDir, data.throwSpeed or 0, data.adrenaline == true,
             data.throwId)
+    end, BrutalWakeDroppedProp = function(data)
+        if type(world.wakeDynamicProp) ~= 'function' then return end
+        local item, player = data.object, data.player
+        if not item or not item:isValid() or not item.enabled or not item.cell
+            or not player or not player:isValid() or not item.cell:isInSameSpace(player)
+            or not types.Item.objectIsInstance(item) then return end
+        world.wakeDynamicProp(item)
     end, BrutalPlayObjectSound3d = function(data)
         if not S.get('combatSounds') or type(data) ~= 'table' or type(data.file) ~= 'string' then return end
         if data.file:sub(1, #soundPrefix) ~= soundPrefix or not vfs.fileExists(data.file) then return end

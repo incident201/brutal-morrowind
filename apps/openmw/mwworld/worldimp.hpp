@@ -474,6 +474,7 @@ namespace MWWorld
         bool releaseHeldObject(const Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline, std::uint64_t throwId = 0) override;
         void forceDropHeldObject() override;
+        bool wakeDynamicProp(const Ptr& ptr) override;
         Ptr getHeldObject() const override;
         void syncDynamicObject(const Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation,
             const osg::Vec3f& renderedPosition, const osg::Quat& renderedRotation, bool authoritativeChanged) override;

@@ -394,6 +394,8 @@ namespace MWWorld
         mHeldThrow.reset();
         mLastHeldObject = {};
         mHadHeldObject = false;
+        if (mPhysics)
+            mPhysics->clearHeldObject();
         mRagdollDroppedItems.clear();
         mWeatherManager->clear();
         mRendering->clear();
@@ -2598,6 +2600,11 @@ namespace MWWorld
     Ptr World::getHeldObject() const
     {
         return mPhysics ? mPhysics->getHeldObject() : Ptr();
+    }
+
+    bool World::wakeDynamicProp(const Ptr& ptr)
+    {
+        return mPhysics && mPhysics->wakeDynamicProp(ptr);
     }
 
     void World::processThrownObjects()

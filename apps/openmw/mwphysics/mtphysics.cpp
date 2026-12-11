@@ -2575,6 +2575,13 @@ namespace MWPhysics
         return true;
     }
 
+    void PhysicsTaskScheduler::clearHeldState()
+    {
+        MaybeExclusiveLock lock(mCollisionWorldMutex, mLockingPolicy);
+        std::lock_guard holdLock(mHoldStateMutex);
+        mHeldState = {};
+    }
+
     bool PhysicsTaskScheduler::hasHeldObject() const
     {
         std::lock_guard holdLock(mHoldStateMutex);

@@ -19,6 +19,7 @@ local PICKUP_REACH = 155
 local state = 'idle'
 local heldItem, requestedItem = nil, nil
 local heldFragment = nil
+local pendingWakeItem = nil
 local dualGrip = false
 local savedStance = nil
 local stateTime = 0
@@ -324,6 +325,13 @@ input.registerTriggerHandler(bindings.GRAB, async:callback(onGrabTrigger))
 input.registerActionHandler('Use', async:callback(onUseChanged))
 
 local function onUpdate(dt)
+    if pendingWakeItem and not I.UI.getMode() and dt > 0 then
+        local item = pendingWakeItem
+        pendingWakeItem = nil
+        if item:isValid() and item.enabled and item.cell and item.cell:isInSameSpace(self) then
+            core.sendGlobalEvent('BrutalWakeDroppedProp', { player = self, object = item })
+        end
+    end
     if state == 'idle' then return end
     -- Opening a UI mode precedes the simulation pause by a frame. Keep the
     -- grip and its animation clock intact, including for unpaused UI modes,
@@ -482,10 +490,17 @@ return {
     },
     engineHandlers = {
         onUpdate = onUpdate,
-        onSave = function() return {stance = savedStance, throwSerial = throwSerial} end,
+        onSave = function()
+            return {
+                stance = savedStance,
+                throwSerial = throwSerial,
+                droppedItem = (not heldFragment and heldItem and heldItem:isValid()) and heldItem or nil,
+            }
+        end,
         onLoad = function(data)
             local previousStance = data and data.stance
             heldItem, requestedItem, heldFragment, dualGrip, savedStance = nil, nil, nil, false, nil
+            pendingWakeItem = data and data.droppedItem or nil
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false
             throwAfterPickup = false

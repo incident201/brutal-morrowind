@@ -3777,7 +3777,12 @@ namespace MWPhysics
         float bottomOffset = 0.f;
         if (fragment == 0)
         {
-            if (const Object* obj = getObject(item); obj && obj->getShapeInstance()
+            if (mHeldGrip.half.length2() > 1e-4f)
+            {
+                radius = std::clamp(std::max(mHeldGrip.half.x(), mHeldGrip.half.y()), 4.f, 24.f);
+                bottomOffset = mHeldGrip.center.z() - mHeldGrip.half.z();
+            }
+            else if (const Object* obj = getObject(item); obj && obj->getShapeInstance()
                 && obj->getShapeInstance()->mCollisionShape)
             {
                 btVector3 localMin(0, 0, 0), localMax(0, 0, 0);
@@ -3842,6 +3847,17 @@ namespace MWPhysics
         mHeldObject = MWWorld::Ptr();
         mHeldFragment = 0;
         return released;
+    }
+
+    void PhysicsSystem::clearHeldObject()
+    {
+        if (mTaskScheduler)
+            mTaskScheduler->clearHeldState();
+        mHeldObject = MWWorld::Ptr();
+        mHeldFragment = 0;
+        mHeldPoseReady = false;
+        mHeldVelocity = {};
+        mHeldGrip = {};
     }
 
     float PhysicsSystem::getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const

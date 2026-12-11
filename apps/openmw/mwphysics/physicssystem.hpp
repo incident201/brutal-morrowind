@@ -291,6 +291,7 @@ namespace MWPhysics
             float throwSpeed, bool adrenaline);
         bool settleHeldObjectForTransition(const MWWorld::Ptr& holder, osg::Vec3f& outOrigin, osg::Quat& outRotation,
             unsigned& outFragment);
+        void clearHeldObject();
         bool hasHeldObject() const;
         MWWorld::Ptr getHeldObject() const;
         std::vector<ThrownObjectHit> takeThrownObjectHits();
