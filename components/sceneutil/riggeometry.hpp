@@ -152,15 +152,15 @@ namespace SceneUtil
         osg::ref_ptr<osg::Geometry> mSourceGeometry;
         // Copy construction deliberately starts with no instance decals.
         osg::ref_ptr<SurfaceDecals> mSurfaceDecals;
-        struct DecalPose
+        struct SkinPose
         {
             std::vector<osg::Matrixf> bones;
             osg::Matrixf transform;
             std::array<unsigned int, 3> sourceVersions;
 
-            bool matches(const DecalPose& previous) const;
+            bool matches(const SkinPose& previous) const;
         };
-        std::unique_ptr<std::array<std::optional<DecalPose>, 2>> mDecalPoses;
+        std::unique_ptr<std::array<std::optional<SkinPose>, 2>> mSkinPoses;
         osg::ref_ptr<const osg::Vec4Array> mSourceTangents;
         Skeleton* mSkeleton{ nullptr };
 

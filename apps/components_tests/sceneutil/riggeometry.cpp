@@ -1,0 +1,139 @@
+#include <components/sceneutil/riggeometry.hpp>
+#include <components/sceneutil/skeleton.hpp>
+
+#include <gtest/gtest.h>
+#include <chrono>
+#include <iostream>
+#include <osg/MatrixTransform>
+#include <osgUtil/CullVisitor>
+
+namespace
+{
+    // Capture the geometry submitted to culling without a GL context. This
+    // exercises the real double-buffered skinning and array upload versions.
+    struct SkinVisitor : osgUtil::CullVisitor
+    {
+        osg::Geometry* geometry = nullptr;
+        void apply(osg::Drawable& drawable) override { geometry = drawable.asGeometry(); }
+    };
+
+    struct RigGeometryTest : testing::Test
+    {
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        osg::ref_ptr<osg::MatrixTransform> bone = new osg::MatrixTransform;
+        osg::ref_ptr<osg::MatrixTransform> skin = new osg::MatrixTransform;
+        osg::ref_ptr<osg::Geometry> source = new osg::Geometry;
+        osg::ref_ptr<SceneUtil::RigGeometry> rig = new SceneUtil::RigGeometry;
+        osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec4Array> tangents = new osg::Vec4Array;
+
+        void SetUp() override
+        {
+            positions->push_back(osg::Vec3(1, 0, 0));
+            normals->push_back(osg::Vec3(0, 1, 0));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+            bone->setName("bone");
+            skin->setName("skin");
+            rig->setName("skin");
+            skeleton->addChild(bone);
+            skeleton->addChild(skin);
+            skin->addChild(rig);
+            source->setVertexArray(positions);
+            source->setNormalArray(normals, osg::Array::BIND_PER_VERTEX);
+            source->setTexCoordArray(7, tangents);
+            rig->setSourceGeometry(source);
+            SceneUtil::RigGeometry::BoneInfo info;
+            info.mName = "bone";
+            info.mInvBindMatrix.makeIdentity();
+            info.mBoundSphere = osg::BoundingSphere(osg::Vec3(), 2);
+            rig->setBoneInfo({ info });
+            rig->setInfluences({ { { 0, 1.f } } });
+            rig->setTransform(osg::Matrixf::identity());
+        }
+
+        osg::Geometry* frame(unsigned number)
+        {
+            osg::NodeVisitor update(osg::NodeVisitor::UPDATE_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+            update.setTraversalNumber(number);
+            skeleton->accept(update);
+            osg::ref_ptr<SkinVisitor> cull = new SkinVisitor;
+            cull->setTraversalNumber(number);
+            rig->accept(*cull);
+            return cull->geometry;
+        }
+    };
+
+    TEST_F(RigGeometryTest, RestingMeshWithoutDecalsDoesNotUploadEitherBufferAgain)
+    {
+        auto* first = frame(1);
+        const auto version1 = first->getVertexArray()->getModifiedCount();
+        auto* second = frame(2);
+        const auto version2 = second->getVertexArray()->getModifiedCount();
+        ASSERT_NE(first, second);
+        EXPECT_EQ(frame(3), first);
+        EXPECT_EQ(first->getVertexArray()->getModifiedCount(), version1);
+        EXPECT_EQ(frame(4), second);
+        EXPECT_EQ(second->getVertexArray()->getModifiedCount(), version2);
+        // A culled frame can leave the same buffer selected twice.
+        EXPECT_EQ(frame(6)->getVertexArray()->getModifiedCount(), version2);
+    }
+
+    TEST_F(RigGeometryTest, SmallBoneMotionAndSourceEditsRefreshBothBuffers)
+    {
+        frame(1);
+        frame(2);
+        bone->setMatrix(osg::Matrixf::translate(.0001f, 0, 0));
+        for (unsigned n : { 3u, 4u })
+        {
+            auto* geometry = frame(n);
+            const auto* vertices = static_cast<osg::Vec3Array*>(geometry->getVertexArray());
+            EXPECT_FLOAT_EQ((*vertices)[0].x(), 1.0001f);
+        }
+        (*positions)[0].z() = 3;
+        positions->dirty();
+        (*normals)[0] = osg::Vec3(0, 0, 1);
+        normals->dirty();
+        (*tangents)[0].w() = -1;
+        tangents->dirty();
+        for (unsigned n : { 5u, 6u })
+        {
+            auto* geometry = frame(n);
+            EXPECT_FLOAT_EQ((*static_cast<osg::Vec3Array*>(geometry->getVertexArray()))[0].z(), 3);
+            EXPECT_EQ((*static_cast<osg::Vec3Array*>(geometry->getNormalArray()))[0], osg::Vec3(0, 0, 1));
+            EXPECT_FLOAT_EQ((*static_cast<osg::Vec4Array*>(geometry->getTexCoordArray(7)))[0].w(), -1);
+        }
+    }
+
+    TEST_F(RigGeometryTest, ReplacingSourceWithMatchingVersionsDoesNotReuseOldVertices)
+    {
+        frame(1);
+        frame(2);
+        osg::ref_ptr<osg::Geometry> replacement = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+        vertices->push_back(osg::Vec3(5, 6, 7));
+        replacement->setVertexArray(vertices);
+        rig->setSourceGeometry(replacement);
+        for (unsigned n : { 3u, 4u })
+            EXPECT_EQ((*static_cast<osg::Vec3Array*>(frame(n)->getVertexArray()))[0], osg::Vec3(5, 6, 7));
+    }
+
+    TEST_F(RigGeometryTest, DISABLED_DenseRestingMeshBenchmark)
+    {
+        // Opt-in CPU benchmark for the high polygon creature replacements in
+        // issue #123. No GPU timing or frame-rate claim is made by this test.
+        constexpr unsigned vertices = 40000, frames = 500;
+        positions->resize(vertices, osg::Vec3(1, 0, 0));
+        normals->resize(vertices, osg::Vec3(0, 1, 0));
+        tangents->resize(vertices, osg::Vec4(1, 0, 0, 1));
+        rig->setSourceGeometry(source);
+        rig->setInfluences(std::vector<SceneUtil::RigGeometry::BoneWeights>(vertices, { { 0, 1.f } }));
+        frame(1);
+        frame(2);
+        const auto start = std::chrono::steady_clock::now();
+        for (unsigned n = 3; n < frames + 3; ++n)
+            frame(n);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::cout << "I123_SKIN_BENCH vertices=" << vertices << " frames=" << frames << " milliseconds=" << ms << '\n';
+    }
+}

@@ -532,10 +532,11 @@ namespace MWPhysics
             return clean.size() >= 8 ? clean : pts;
         }
 
-        // Build 1 tight convex hull for convex parts, or 2..4 sub-hulls (btCompoundShape)
-        // when real concavity (horns, antlers, wings, L-shapes, rigid attachments) saves >= 26% volume.
+        // A second hull multiplies narrowphase work. Reserve compounds for
+        // pronounced concavity, while retaining the finer aquatic tentacles:
+        // bridging their gaps can interlock adjacent chains on land.
         std::vector<CreatureHull> buildPartHulls(
-            const std::vector<LocalGroup>& groups, float fallbackRadius, float minThickness = sMinHullThickness)
+            const std::vector<LocalGroup>& groups, float fallbackRadius, float minThickness, bool simplifyCompounds)
         {
             std::vector<osg::Vec3f> allPts;
             std::size_t totalCount = 0;
@@ -629,7 +630,7 @@ namespace MWPhysics
                     hulls.reserve(clusters.size());
                     for (const auto& cl : clusters)
                         hulls.push_back(computeConvexHull(cl, minThickness));
-                    consider(std::move(hulls), 0.70f);
+                    consider(std::move(hulls), simplifyCompounds ? 0.58f : 0.70f);
                 }
             }
 
@@ -674,7 +675,7 @@ namespace MWPhysics
                         std::vector<CreatureHull> twoHulls;
                         twoHulls.push_back(std::move(coreHull));
                         twoHulls.push_back(std::move(extHull));
-                        consider(std::move(twoHulls), 0.72f);
+                        consider(std::move(twoHulls), simplifyCompounds ? 0.58f : 0.72f);
                     }
                 }
             }
@@ -688,12 +689,13 @@ namespace MWPhysics
                 {
                     CreatureHull hA = computeConvexHull(aPts, minThickness);
                     CreatureHull hB = computeConvexHull(bPts, minThickness);
-                    if (hA.mVolume + hB.mVolume < 0.72f * single.mVolume)
+                    const float ratio = simplifyCompounds ? 0.58f : 0.72f;
+                    if (hA.mVolume + hB.mVolume < ratio * single.mVolume)
                     {
                         std::vector<CreatureHull> hulls;
                         hulls.push_back(std::move(hA));
                         hulls.push_back(std::move(hB));
-                        consider(std::move(hulls), 0.72f);
+                        consider(std::move(hulls), ratio);
                     }
                 }
             }
@@ -955,7 +957,11 @@ namespace MWPhysics
                 else if (containsAny(lowerBone, { "forearm", "lowerarm", "elbow", "calf", "shin", "knee", "lowerleg", "hock" }))
                 { swing1 = 68.f; swing2 = 18.f; twist = 12.f; }
                 else if (containsAny(lowerBone, { "upperarm", "shoulder", "thigh", "hip", "upperleg" }))
-                { swing1 = 56.f; swing2 = 38.f; twist = 20.f; }
+                {
+                    swing1 = 50.f;
+                    swing2 = 20.f;
+                    twist = 12.f;
+                }
                 else if (containsAny(lowerBone, { "head", "neck", "jaw" }))
                 { swing1 = 32.f; swing2 = 28.f; twist = 20.f; }
                 else if (containsAny(lowerBone, { "spine", "pelvis", "torso", "chest" }))
@@ -1400,6 +1406,24 @@ namespace MWPhysics
                     return true;
                 if (parts.at(lower).mPinned || lower == rootBone)
                     return false;
+                if (archetype == CreatureArchetype::Quadruped)
+                {
+                    // Max Bip01 puts clavicles under Neck even though the
+                    // shoulders are sewn into the chest. Fuse the shoulder hub
+                    // into its torso ancestor; keep Head and real neck chains.
+                    if (containsAny(lower, { "clavicle" }))
+                        return true;
+                    if (containsAny(lower, { "neck" }))
+                        for (const auto& [child, node] : td.mBones)
+                            if (node.mParentLower == lower && containsAny(child, { "clavicle" }))
+                                return true;
+                    const std::string& parent = td.mBones.at(lower).mParentLower;
+                    if (containsAny(lower, { "spine" }) && !parent.empty() && containsAny(parent, { "pelvis" })
+                        && (td.mBones.at(lower).mBindWorld.getTrans() - td.mBones.at(parent).mBindWorld.getTrans())
+                                .length()
+                            < bodyDiag * 0.06f)
+                        return true;
+                }
                 if (isUprightBiped)
                 {
                     // Keep substantial tails, wings, and ponytails as real articulated parts; merge fingers/toes/hands/feet/clavicles/neck/spine.
@@ -1624,7 +1648,8 @@ namespace MWPhysics
                 part.mParent = parentIdx[i];
                 part.mBindWorld = bNode.mBindWorld;
                 const float partMinThickness = std::clamp(bodyDiag * 0.009f, sMinHullThickness, 4.5f) / meanScale;
-                part.mHulls = buildPartHulls(localGroups, (bodyDiag * 0.03f) / meanScale, partMinThickness);
+                part.mHulls = buildPartHulls(localGroups, (bodyDiag * 0.03f) / meanScale, partMinThickness,
+                    archetype != CreatureArchetype::Aquatic);
 
                 // Volume-weighted COM, total volume, and bounding principal dimensions in bone-local space.
                 float volSum = 0.f;
@@ -1733,6 +1758,26 @@ namespace MWPhysics
                     if (v1.normalize() > 2.f && v2.normalize() > 2.f)
                     {
                         osg::Vec3f bend = v1 ^ v2;
+                        if (archetype == CreatureArchetype::Quadruped
+                            && containsAny(lower, { "thigh", "upperarm", "shoulder", "hip", "upperleg" }))
+                        {
+                            std::string other = lower;
+                            auto side = other.find(" l ");
+                            if (side != std::string::npos)
+                                other[side + 1] = 'r';
+                            else if ((side = other.find(" r ")) != std::string::npos)
+                                other[side + 1] = 'l';
+                            if (other != lower && td.mBones.contains(other))
+                            {
+                                // The parent-to-hip offset runs sideways, not
+                                // down the limb. Its cross product gave the
+                                // broad swing to abduction. Paired joints give
+                                // the lateral hinge axis even on rotated rigs.
+                                const osg::Vec3f lateral = iPos - td.mBones.at(other).mBindWorld.getTrans();
+                                bend = lateral - v2 * (lateral * v2);
+                                bend.normalize();
+                            }
+                        }
                         const float sinA = bend.normalize();
                         if (sinA > 0.16f && std::isfinite(sinA))
                         {

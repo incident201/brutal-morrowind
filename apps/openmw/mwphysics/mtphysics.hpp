@@ -98,7 +98,8 @@ namespace MWPhysics
             unsigned ignoredFragmentMask = 0);
         bool applyRagdollGroundFinisherImpulse(btActionInterface* action, const btVector3& point,
             btScalar strength, bool pullOut);
-        std::map<std::string, double> readRagdollControl(btActionInterface* action) const;
+        std::map<std::string, double> readRagdollControl(
+            btActionInterface* action, const std::vector<btRigidBody*>& bodies) const;
         struct SuperKickActor
         {
             const btCollisionObject* object;
@@ -389,6 +390,7 @@ namespace MWPhysics
             const std::vector<btTypedConstraint*>& constraints, const btVector3& safeAnchor);
         void keepRagdollsOutOfStaticWorldUnsafe(
             const std::unordered_map<btRigidBody*, btTransform>& before);
+        void separateRagdollIslandsUnsafe(btScalar dt);
         void clearObjectTrackingUnsafe(btCollisionObject* collisionObject);
         struct ReleasedGripPair { btCollisionObject* item; btCollisionObject* grip; };
         std::vector<ReleasedGripPair> mReleasedGripPairs;

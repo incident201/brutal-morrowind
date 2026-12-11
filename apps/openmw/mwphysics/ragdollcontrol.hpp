@@ -5,6 +5,7 @@
 #include "ragdollkick.hpp"
 #include "ragdollenhancement.hpp"
 #include "limbsevering.hpp"
+#include "collisiontype.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -672,12 +673,10 @@ namespace MWPhysics
             unsigned nudgedMask = 0;
             const btScalar localTargetXY = contact.sliding
                 ? btClamped(speedXY * btScalar(1.30), btScalar(200), btScalar(380))
-                : btClamped(speedXY * (mCreature ? btScalar(1.35) : btScalar(1.15)), btScalar(0),
-                    mCreature ? btScalar(320) : btScalar(260));
+                : btMin(speedXY * btScalar(0.45), btScalar(90));
             const btScalar carryTargetXY = contact.sliding
                 ? btClamped(speedXY * btScalar(0.68), btScalar(130), btScalar(260))
-                : btClamped(speedXY * (mCreature ? btScalar(0.92) : btScalar(0.28)), btScalar(0),
-                    mCreature ? btScalar(185) : btScalar(75));
+                : btMin(speedXY * btScalar(0.14), btScalar(32));
             for (unsigned frag = 0; frag < 7; ++frag)
             {
                 if (!(touchedMask & (1u << frag)))
@@ -743,27 +742,32 @@ namespace MWPhysics
                 if (fragmentBodies.empty())
                     continue;
 
+                btScalar fragmentMass = 0;
+                for (const auto* body : fragmentBodies)
+                    fragmentMass += btScalar(1) / body->getInvMass();
+                // Ordinary contact supplies a bounded impulse: a heavy carcass
+                // must not acquire the same clearance speed as a severed hand.
+                const btScalar walkScale = contact.sliding
+                    ? btScalar(1)
+                    : btClamped(btPow(btScalar(64) / fragmentMass, btScalar(0.75)), btScalar(0.12), btScalar(1));
                 const bool singleBody = fragmentBodies.size() == 1;
                 const btScalar currentAlong = hit->getLinearVelocity().dot(pushDir);
                 // Add bounded depth-proportional clearance speed so deep overlap resolves promptly.
                 const btScalar depthBoost = mCreature && !contact.sliding
-                    ? btClamped(cand.depth * btScalar(5.0), btScalar(0), btScalar(110))
+                    ? btClamped(cand.depth * btScalar(0.5), btScalar(0), btScalar(8))
                     : btScalar(0);
                 const btScalar desiredLocalXY = singleBody
-                    ? (contact.sliding
-                        ? btClamped(speedXY * btScalar(1.15), btScalar(180), btScalar(360))
-                        : btClamped(speedXY * btScalar(0.95), btScalar(0), btScalar(220)))
-                    : btMin(btScalar(340), localTargetXY + depthBoost);
+                    ? (contact.sliding ? btClamped(speedXY * btScalar(1.15), btScalar(180), btScalar(360))
+                                       : btMin(speedXY * btScalar(0.35), btScalar(70)) * walkScale)
+                    : btMin(btScalar(340), (localTargetXY + depthBoost) * walkScale);
                 const btScalar neededLocalXY = desiredLocalXY - btMax(btScalar(0), currentAlong);
-                const btScalar minNeeded = mCreature && !contact.sliding ? btScalar(14) : btScalar(28);
+                const btScalar minNeeded = contact.sliding ? btScalar(28) : btScalar(4);
                 if (neededLocalXY < minNeeded)
                     continue;
 
                 const btScalar localDeltaZ = contact.sliding
                     ? btClamped(neededLocalXY * btScalar(0.24), btScalar(25), btScalar(75))
-                    : btClamped(neededLocalXY * (mCreature ? btScalar(0.14) : btScalar(0.20)),
-                        mCreature ? btScalar(6) : btScalar(12),
-                        mCreature ? btScalar(30) : btScalar(45));
+                    : btScalar(0);
                 const btVector3 localDeltaV = pushDir * neededLocalXY + btVector3(0, 0, localDeltaZ);
                 const btVector3 localTotalImpulse = localDeltaV / hit->getInvMass();
                 const btScalar maxImpulse = mCreature ? btScalar(180000) : btScalar(80000);
@@ -777,7 +781,7 @@ namespace MWPhysics
                 if (!RagdollEnhancement::finite(arm) || !RagdollEnhancement::finite(angular)
                     || !RagdollEnhancement::finite(angular.length2()))
                     continue;
-                const btScalar maxSpin = contact.sliding ? btScalar(6) : btScalar(5);
+                const btScalar maxSpin = contact.sliding ? btScalar(6) : walkScale;
                 if (angular.length2() > maxSpin * maxSpin)
                 {
                     const btScalar scale = maxSpin / angular.length();
@@ -801,22 +805,20 @@ namespace MWPhysics
                     for (auto* b : fragmentBodies)
                         avgAlong += b->getLinearVelocity().dot(pushDir);
                     avgAlong /= btScalar(fragmentBodies.size());
-                    const btScalar carryGoal = btMin(btScalar(210), carryTargetXY + depthBoost * btScalar(0.55));
+                    const btScalar carryGoal = btMin(btScalar(210), carryTargetXY * walkScale);
                     const btScalar neededCarryXY = carryGoal - btMax(btScalar(0), avgAlong);
                     if (neededCarryXY > btScalar(6))
                     {
                         const btScalar carryDeltaZ = contact.sliding
                             ? btClamped(neededCarryXY * btScalar(0.28), btScalar(25), btScalar(70))
-                            : btClamped(neededCarryXY * (mCreature ? btScalar(0.18) : btScalar(0.35)),
-                                mCreature ? btScalar(6) : btScalar(10),
-                                mCreature ? btScalar(22) : btScalar(28));
+                            : btScalar(0);
                         const btVector3 carryDeltaV = pushDir * neededCarryXY + btVector3(0, 0, carryDeltaZ);
                         for (auto* b : fragmentBodies)
                             if (b != hit)
                                 b->applyCentralImpulse(carryDeltaV / b->getInvMass());
                     }
                     // Also nudge any secondary parts directly overlapping the actor's capsule.
-                    if (mCreature && touchedParts[frag].size() > 1)
+                    if (mCreature && contact.sliding && touchedParts[frag].size() > 1)
                     {
                         for (const auto& tp : touchedParts[frag])
                         {
@@ -1433,7 +1435,7 @@ namespace MWPhysics
         }
 
     private:
-        unsigned supportedFragmentMask(btCollisionWorld* world) const
+        unsigned supportedFragmentMask(btCollisionWorld* world, unsigned* penetrating = nullptr) const
         {
             if (!world || !world->getDispatcher())
                 return 0;
@@ -1458,6 +1460,16 @@ namespace MWPhysics
                     const auto& contact = manifold->getContactPoint(c);
                     if (contact.getDistance() > btScalar(.25))
                         continue;
+                    if (penetrating && ownsA != ownsB && contact.getDistance() < btScalar(-1)
+                        && a->getBroadphaseHandle() && b->getBroadphaseHandle()
+                        && a->getBroadphaseHandle()->m_collisionFilterGroup == CollisionType_Dynamic
+                        && b->getBroadphaseHandle()->m_collisionFilterGroup == CollisionType_Dynamic)
+                    {
+                        if (ownsA)
+                            *penetrating |= 1u << fragmentIndex(ia);
+                        if (ownsB)
+                            *penetrating |= 1u << fragmentIndex(ib);
+                    }
                     if (ownsA && contact.m_normalWorldOnB.z() > btScalar(.45))
                         result |= 1u << fragmentIndex(ia);
                     if (ownsB && contact.m_normalWorldOnB.z() < btScalar(-.45))
@@ -1474,6 +1486,7 @@ namespace MWPhysics
             // Reuse solved contact manifolds: no extra raycasts or GJK queries.
             // Read them at most once per controller, and only for slow fragments.
             std::optional<unsigned> supported;
+            unsigned penetrating = 0;
             for (unsigned frag = 0; frag < mFootWakeTime.size(); ++frag)
             {
                 bool hasBodies = false;
@@ -1532,7 +1545,7 @@ namespace MWPhysics
                 if (std::abs(comVel.z()) <= btScalar(22))
                 {
                     if (!supported)
-                        supported = supportedFragmentMask(world);
+                        supported = supportedFragmentMask(world, &penetrating);
                     grounded = (*supported & (1u << frag)) != 0;
                 }
                 if (!grounded)
@@ -1545,6 +1558,22 @@ namespace MWPhysics
                     mFragInPlaceTime[frag] = btScalar(0);
                     mFragAnchorValid[frag] = false;
                     mFragResting[frag] = false;
+                    continue;
+                }
+
+                if (penetrating & (1u << frag))
+                {
+                    // Low COM motion is not proof of rest when two corpses
+                    // still overlap deeply. Let bounded contacts separate the
+                    // chains before either Bullet or our in-place timer sleeps
+                    // them. Disable neutral springs while they find support.
+                    mFootQuietTime[frag] = btScalar(0);
+                    mFragInPlaceTime[frag] = btScalar(0);
+                    mFragAnchorValid[frag] = false;
+                    mFragResting[frag] = true;
+                    for (std::size_t i = 0; i < mBodies.size(); ++i)
+                        if (fragmentIndex(i) == frag && mBodies[i] && !mBodies[i]->isStaticOrKinematicObject())
+                            mBodies[i]->activate(true);
                     continue;
                 }
 
@@ -1561,7 +1590,7 @@ namespace MWPhysics
                 {
                     mFragAnchorAge[frag] += dt;
                     const btScalar driftSq = (com - mFragAnchorPos[frag]).length2();
-                    const btScalar maxDrift = mCreature ? btScalar(4.0) : btScalar(3.0);
+                    const btScalar maxDrift = mCreature ? btScalar(8.0) : btScalar(3.0);
                     if (driftSq > maxDrift * maxDrift)
                     {
                         mFragAnchorPos[frag] = com;

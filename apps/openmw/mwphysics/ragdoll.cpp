@@ -988,14 +988,14 @@ namespace MWPhysics
                 if (limbOrTail)
                 {
                     part->mBody->setDamping(0.14f, 0.34f);
-                    part->mBody->setFriction(0.30f);
-                    part->mBody->setRollingFriction(0.04f);
+                    part->mBody->setFriction(def.mIsThin ? 0.30f : 0.55f);
+                    part->mBody->setRollingFriction(def.mIsThin ? 0.04f : 0.12f);
                 }
                 else
                 {
                     part->mBody->setDamping(0.18f, 0.48f);
-                    part->mBody->setFriction(0.62f);
-                    part->mBody->setRollingFriction(0.08f);
+                    part->mBody->setFriction(0.78f);
+                    part->mBody->setRollingFriction(0.25f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Aquatic)
@@ -1466,9 +1466,41 @@ namespace MWPhysics
                 // shifting the bind center so limbs start snap-free and still collapse flat.
                 const btQuaternion qDiff = RagdollEnhancement::canonicalRotation(qAWorld.inverse() * qBWorld);
                 const float diffDeg = std::isfinite(qDiff.getAngle()) ? static_cast<float>(btDegrees(qDiff.getAngle())) : 0.f;
-                const float effS1 = diffDeg > def.mSwing1 ? std::min(135.f, diffDeg + 4.f) : def.mSwing1;
-                const float effS2 = diffDeg > def.mSwing2 ? std::min(135.f, diffDeg + 4.f) : def.mSwing2;
-                const float effTw = diffDeg > def.mTwist ? std::min(120.f, diffDeg + 4.f) : def.mTwist;
+                float effS1 = diffDeg > def.mSwing1 ? std::min(135.f, diffDeg + 4.f) : def.mSwing1;
+                float effS2 = diffDeg > def.mSwing2 ? std::min(135.f, diffDeg + 4.f) : def.mSwing2;
+                float effTw = diffDeg > def.mTwist ? std::min(120.f, diffDeg + 4.f) : def.mTwist;
+                const std::string lowerBone = Misc::StringUtils::lowerCase(def.mBone);
+                if (rig.mArchetype == CreatureArchetype::Quadruped && def.mHasBendAxis
+                    && (lowerBone.find("thigh") != std::string::npos || lowerBone.find("upperarm") != std::string::npos
+                        || lowerBone.find("shoulder") != std::string::npos
+                        || lowerBone.find("hip") != std::string::npos))
+                {
+                    // A forward-bent animated hip may need extra flexion, but
+                    // that must not also unlock lateral swing and axial twist.
+                    // Fit the cone in the starting swing direction only.
+                    const btVector3 direction = quatRotate(qDiff.inverse(), btVector3(1, 0, 0));
+                    const btScalar sine = btSqrt(direction.y() * direction.y() + direction.z() * direction.z());
+                    const btScalar angle = btAtan2(sine, direction.x()) + btRadians(btScalar(4));
+                    const btScalar w1 = sine > SIMD_EPSILON ? direction.y() / sine : btScalar(0);
+                    const btScalar w2 = sine > SIMD_EPSILON ? direction.z() / sine : btScalar(0);
+                    const btScalar s1 = btRadians(def.mSwing1), s2 = btRadians(def.mSwing2);
+                    btScalar lo = 0, hi = SIMD_PI * SIMD_PI;
+                    for (int step = 0; step < 24; ++step)
+                    {
+                        const btScalar extra = (lo + hi) * btScalar(.5);
+                        const btScalar inverseLimitSq
+                            = w1 * w1 / (s1 * s1 + extra * w1 * w1) + w2 * w2 / (s2 * s2 + extra * w2 * w2);
+                        if (inverseLimitSq * angle * angle > btScalar(1))
+                            lo = extra;
+                        else
+                            hi = extra;
+                    }
+                    effS1 = std::min(135.f, float(btDegrees(btSqrt(s1 * s1 + hi * w1 * w1))));
+                    effS2 = std::min(135.f, float(btDegrees(btSqrt(s2 * s2 + hi * w2 * w2))));
+                    const float twistDeg
+                        = float(btDegrees(btScalar(2) * btAtan2(btFabs(qDiff.x()), btFabs(qDiff.w()))));
+                    effTw = std::max(def.mTwist, std::min(120.f, twistDeg + 4.f));
+                }
 
                 control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qAWorld, control.baselineA.getOrigin());
                 control.enhancedB = btTransform(childWorld.getRotation().inverse() * qBWorld, control.baselineB.getOrigin());
@@ -2447,7 +2479,7 @@ namespace MWPhysics
 
     std::map<std::string, double> Ragdoll::getEnhancementState() const
     {
-        auto state = mTaskScheduler->readRagdollControl(mJointFriction.get());
+        auto state = mTaskScheduler->readRagdollControl(mJointFriction.get(), mBodies);
         state["limbsMask"] = mSeveredLimbsMask;
         state["limbConstraintCount"] = mJoints.size();
         state["limbDetachTransformError"] = mLimbDetachErrors[0];

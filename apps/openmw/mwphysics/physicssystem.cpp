@@ -99,14 +99,25 @@
 
 namespace
 {
-    void ragdollActorContact(btBroadphasePair& pair, btCollisionDispatcher& dispatcher,
-        const btDispatcherInfo& info)
+    void ragdollContact(btBroadphasePair& pair, btCollisionDispatcher& dispatcher, const btDispatcherInfo& info)
     {
         btCollisionDispatcher::defaultNearCallback(pair, dispatcher, info);
         const int a = pair.m_pProxy0->m_collisionFilterGroup;
         const int b = pair.m_pProxy1->m_collisionFilterGroup;
-        if (!pair.m_algorithm || !((a == MWPhysics::CollisionType_Dynamic && b == MWPhysics::CollisionType_Actor)
-                || (b == MWPhysics::CollisionType_Dynamic && a == MWPhysics::CollisionType_Actor)))
+        const bool actorContact = (a == MWPhysics::CollisionType_Dynamic && b == MWPhysics::CollisionType_Actor)
+            || (b == MWPhysics::CollisionType_Dynamic && a == MWPhysics::CollisionType_Actor);
+        bool differentRagdolls = false;
+        if (a == MWPhysics::CollisionType_Dynamic && b == MWPhysics::CollisionType_Dynamic)
+        {
+            const auto* bodyA = static_cast<const btCollisionObject*>(pair.m_pProxy0->m_clientObject);
+            const auto* bodyB = static_cast<const btCollisionObject*>(pair.m_pProxy1->m_clientObject);
+            const auto* holderA = static_cast<const MWPhysics::PtrHolder*>(bodyA->getUserPointer());
+            const auto* holderB = static_cast<const MWPhysics::PtrHolder*>(bodyB->getUserPointer());
+            // Loose props also carry the World bit; exact Dynamic groups here
+            // belong to ragdoll parts. Preserve each corpse's own self contacts.
+            differentRagdolls = holderA && holderB && holderA->getPtr() != holderB->getPtr();
+        }
+        if (!pair.m_algorithm || (!actorContact && !differentRagdolls))
             return;
         btManifoldArray manifolds;
         pair.m_algorithm->getAllContactManifolds(manifolds);
@@ -118,7 +129,17 @@ namespace
                 // overlap into an unbounded depenetration launch. The solver
                 // still stops incoming ragdolls; walking uses bounded foot nudges.
                 point.m_contactPointFlags |= BT_CONTACT_FLAG_HAS_CONTACT_ERP;
-                point.m_contactERP = 0;
+                const btScalar depth = -point.getDistance();
+                point.m_contactERP = actorContact || depth > btScalar(1) ? btScalar(0) : btScalar(0.08);
+                if (differentRagdolls)
+                {
+                    // Deep overlaps are separated as complete joint islands by
+                    // the scheduler, without injecting joint/launch velocity.
+                    // A small compliance regularizes two articulated chains;
+                    // hard normal support still carries the carcass's weight.
+                    point.m_contactPointFlags |= BT_CONTACT_FLAG_HAS_CONTACT_CFM;
+                    point.m_contactCFM = btScalar(0.001);
+                }
             }
     }
 
@@ -201,7 +222,7 @@ namespace MWPhysics
 
         mCollisionConfiguration = std::make_unique<btDefaultCollisionConfiguration>();
         mDispatcher = std::make_unique<btCollisionDispatcher>(mCollisionConfiguration.get());
-        mDispatcher->setNearCallback(ragdollActorContact);
+        mDispatcher->setNearCallback(ragdollContact);
         mBroadphase = std::make_unique<btDbvtBroadphase>();
 
         mDynamicsSolver = std::make_unique<btSequentialImpulseConstraintSolver>();
@@ -2690,9 +2711,20 @@ namespace MWPhysics
         for (std::size_t i = 0; i < queries.size(); ++i)
         {
             const unsigned mask = queries[i].nudgedMask;
-            if (!mask)
-                continue;
             auto& timers = mRagdollFootCooldowns[queryKeys[i]];
+            // A tilted limb can overlap the broadphase box without touching the
+            // foot cylinder. Back off failed narrowphase probes as well, instead
+            // of taking the physics lock and repeating GJK every render frame.
+            if (!mask)
+            {
+                for (unsigned frag = 0; frag < 7; ++frag)
+                    if (!(queries[i].contact.ignoredFragmentMask & (1u << frag)))
+                    {
+                        auto& timer = queries[i].contact.sliding ? timers.slide[frag] : timers.walk[frag];
+                        timer = std::max(timer, 0.10f);
+                    }
+                continue;
+            }
             for (unsigned frag = 0; frag < 7; ++frag)
             {
                 if (!(mask & (1u << frag)))
@@ -2704,11 +2736,7 @@ namespace MWPhysics
                 }
                 else
                 {
-                    const auto ragIt = mRagdolls.find(queryKeys[i].ragdoll);
-                    const bool isCreatureRag = ragIt != mRagdolls.end() && ragIt->second && ragIt->second->isCreature();
-                    // Continuous smooth capsule pushing (20 Hz) for heavy creature corpses so
-                    // walking NPCs part them steadily instead of clipping through during a 300ms gap.
-                    timers.walk[frag] = isCreatureRag ? 0.05f : 0.25f;
+                    timers.walk[frag] = 0.20f;
                 }
             }
         }

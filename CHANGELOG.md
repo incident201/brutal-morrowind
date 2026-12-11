@@ -1,3 +1,10 @@
+Unreleased
+----------------------------
+
+    Creature Ragdolls (#123): Corrected quadruped shoulder attachment, limb bend axes and lateral joint limits. Reduced redundant compound hulls while preserving aquatic tentacle detail.
+    Corpse Contacts (#123): Reduced mass-scaled walking nudges without weakening dedicated kicks or slides. Deep overlaps between different corpses now separate connected fragments together, preserving joints and respecting world support before settling.
+    Rendering (#123): Reuse unchanged skinned meshes in both render buffers even without blood decals; bone motion and source mesh edits still refresh the geometry.
+
 Brutal Morrowind 0.5.1
 ----------------------------
 
