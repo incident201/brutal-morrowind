@@ -318,6 +318,20 @@ namespace MWRender
         const float raiseWeight = raise >= 0.f && raised > raise && time >= raise && time <= raised + .001f
             ? ease((time - raise) / (raised - raise)) : 0.f;
         const float holdWeight = throwing ? 0.f : (1.f - raiseWeight) * pickupWeight;
+        const float overheadWeight = throwing ? 1.f : raiseWeight;
+        const bool overheadTilt = grip.dual && !grip.shaft && !grip.shieldStraps;
+        constexpr float maxOverheadSpan = 20.f;
+        const float dualSpan = overheadTilt
+            ? grip.span + (std::min(grip.span, maxOverheadSpan) - grip.span) * overheadWeight
+            : grip.span;
+        float overheadSupport = 0.f;
+        if (overheadTilt && !grip.shield && overheadWeight > 0.f)
+        {
+            const float ratio = grip.span > .001f ? std::clamp(dualSpan / grip.span, 0.f, 1.f) : 1.f;
+            const float underSurface = grip.half[grip.depthAxis] * std::sqrt(std::max(0.f, 1.f - ratio * ratio));
+            const float bulkClearance = std::max(0.f, grip.half[grip.depthAxis] - 18.f);
+            overheadSupport = std::max(underSurface, bulkClearance) * overheadWeight;
+        }
         const auto& nodes = getNodeMap();
         const bool wrapsShaft = grip.narrowEnd || grip.shaft;
         const bool fists = grip.shaft || grip.shieldStraps;
@@ -386,6 +400,11 @@ namespace MWRender
                 lateral.normalize();
             }
             depth = ahead;
+            if (overheadTilt && overheadWeight > 0.f)
+            {
+                const float tilt = overheadWeight * float(osg::PI_2);
+                depth = ahead * std::cos(tilt) + up * std::sin(tilt);
+            }
             if (std::abs(lateral * depth) > .94f)
                 depth = up;
             if (grip.shieldStraps)
@@ -401,7 +420,9 @@ namespace MWRender
                 if (grip.shaft)
                     center -= screenRight * (3.7f * holdWeight);
             }
-            position = center + depth * (shaftOffset + shieldOffset) - rotation * pivot;
+            if (overheadTilt && raiseWeight > 0.f && !throwing)
+                center += ahead * (6.f * std::sin(float(osg::PI) * raiseWeight));
+            position = center + depth * (shaftOffset + shieldOffset + overheadSupport) - rotation * pivot;
         }
         else
         {
@@ -427,11 +448,12 @@ namespace MWRender
             // a stationary pose only after every placement has failed.
             const auto naturalCenter = position + rotation * grip.center;
             const auto aheadAtEyeHeight = position + up * ((eye - naturalCenter) * up);
-            const float fraction = sweep(eye - rotation * grip.center, aheadAtEyeHeight, rotation);
+            const auto probeTarget = aheadAtEyeHeight + (position - aheadAtEyeHeight) * raiseWeight;
+            const float fraction = sweep(eye - rotation * grip.center, probeTarget, rotation);
             const float obstruction = std::clamp((1.f - fraction) / .65f, 0.f, 1.f);
             mHeldGripVisibilityTarget = 1.f - obstruction;
             mHeldGripHidden = obstruction >= .999f;
-            const auto lower = up * (52.f * (1.f - getHeldGripOpacity()));
+            const auto lower = up * (52.f * (1.f - getHeldGripOpacity()) * (1.f - raiseWeight));
             position -= lower;
             center -= lower;
             for (unsigned i = 0; i < (grip.dual ? 2u : 1u); ++i)
@@ -577,6 +599,12 @@ namespace MWRender
                     midpoint += depth * shieldOffset;
                     heldClearance = { midpoint - depth * grip.shieldDepth, depth, 0.f, true };
                 }
+                else if (overheadSupport > 0.f)
+                {
+                    osg::Vec3f normal;
+                    normal[grip.depthAxis] = 1.f;
+                    midpoint += (rotation * normal) * overheadSupport;
+                }
                 position = midpoint - rotation * pivot;
                 if (grip.shaft)
                     heldClearance = { midpoint, span, grip.thickness + .32f, false };
@@ -606,7 +634,7 @@ namespace MWRender
                 for (unsigned i = 0; i < 2; ++i)
                 {
                     const auto out = lateral * (i == 0 ? 1.f : -1.f);
-                    osg::Vec3f point = center + out * grip.span;
+                    osg::Vec3f point = center + out * dualSpan;
                     if (grip.shieldStraps)
                     {
                         const auto bar = rotation * osg::Vec3f(0, 1, 0);
@@ -629,7 +657,9 @@ namespace MWRender
                     else
                     {
                         osg::Quat align, turn;
-                        auto support = grip.shield ? depth - out * .55f : -out;
+                        auto support = grip.shield
+                            ? (ahead * (1.f - overheadWeight) - out * (.55f + .45f * overheadWeight))
+                            : -out;
                         support.normalize();
                         align.makeRotate(direction(palms[i].normal, original[i]), support);
                         turn.slerp(.85f, osg::Quat(), align);
@@ -679,24 +709,63 @@ namespace MWRender
             placed = evaluate(blocked);
             if (!placed && history && evaluate(osg::Vec3f()))
                 placed = refine(previous, osg::Vec3f());
-            for (unsigned attempt = 1; !placed && solvable && attempt <= 32; ++attempt)
+            if (!placed && solvable && overheadWeight > .25f)
             {
-                osg::Vec3f candidate;
-                if (attempt <= 16)
+                // While raising or throwing overhead, clear the head/ceiling by
+                // shifting forward and upward instead of plunging into the body
+                // or teleporting sideways across the view.
+                const std::array<osg::Vec3f, 16> overheadCandidates{
+                    osg::Vec3f(0.f, 6.f, 0.f), osg::Vec3f(0.f, 12.f, 0.f), osg::Vec3f(0.f, 18.f, 0.f),
+                    osg::Vec3f(0.f, 4.f, 6.f), osg::Vec3f(0.f, 10.f, 8.f), osg::Vec3f(0.f, 16.f, 10.f),
+                    osg::Vec3f(0.f, 0.f, 6.f), osg::Vec3f(0.f, 0.f, 12.f), osg::Vec3f(0.f, 0.f, 18.f),
+                    osg::Vec3f(0.f, 8.f, -4.f), osg::Vec3f(0.f, 14.f, -6.f), osg::Vec3f(0.f, 20.f, -8.f),
+                    osg::Vec3f(0.f, 14.f, -12.f), osg::Vec3f(0.f, 20.f, -14.f),
+                    osg::Vec3f(0.f, -6.f, 6.f), osg::Vec3f(0.f, -6.f, 12.f)
+                };
+                for (const auto& candidate : overheadCandidates)
                 {
-                    candidate = history ? previous : osg::Vec3f();
+                    if (!solvable)
+                        break;
+                    if (evaluate(candidate))
+                    {
+                        placed = refine(osg::Vec3f(), candidate);
+                        break;
+                    }
+                }
+            }
+            else if (!placed && solvable)
+            {
+                const osg::Vec3f base = history ? previous : osg::Vec3f();
+                osg::Vec3f downBlocked = base;
+                for (unsigned attempt = 1; !placed && solvable && attempt <= 16; ++attempt)
+                {
+                    osg::Vec3f candidate = base;
                     candidate.z() = std::max(-64.f, candidate.z() - float(attempt * 4));
+                    if (candidate == downBlocked)
+                        break;
+                    if (evaluate(candidate))
+                        placed = refine(downBlocked, candidate);
+                    else
+                        downBlocked = candidate;
                 }
-                else
-                {
-                    const unsigned sample = (attempt - 17) % 8;
-                    const float side = attempt < 25 ? 1.f : -1.f;
-                    candidate = { side * (12.f + 8.f * (sample % 4)), 0.f, -12.f - 12.f * (sample / 4) };
-                }
-                if (evaluate(candidate))
-                    placed = refine(blocked, candidate);
-                else
-                    blocked = candidate;
+                // Keep two-handed side avoidance modest so turning near scenery does
+                // not pull the far arm across the screen or ping-pong sides.
+                const unsigned sideSteps = grip.dual ? 2u : 4u;
+                const float firstSide = (history && previous.x() < -.5f) ? -1.f : 1.f;
+                for (float side : { firstSide, -firstSide })
+                    for (unsigned row = 0; !placed && solvable && row < 2; ++row)
+                    {
+                        const float z = -12.f - 12.f * float(row);
+                        osg::Vec3f sideBlocked(0.f, 0.f, z);
+                        for (unsigned col = 0; !placed && solvable && col < sideSteps; ++col)
+                        {
+                            const osg::Vec3f candidate(side * (12.f + 8.f * float(col)), 0.f, z);
+                            if (evaluate(candidate))
+                                placed = refine(sideBlocked, candidate);
+                            else
+                                sideBlocked = candidate;
+                        }
+                    }
             }
         }
         if (!solvable)
@@ -759,8 +828,9 @@ namespace MWRender
                 }
                 return fitGoals();
             };
+            const float maxSpeed = raiseWeight > 0.f ? 320.f : 90.f;
             const float weight = std::min(float(1. - std::exp(-16. * elapsed)),
-                float(90. * elapsed) / std::max(distance, .001f));
+                float(maxSpeed * elapsed) / std::max(distance, .001f));
             if (!blend(weight))
             {
                 // Walking into an obstacle can require faster correction.

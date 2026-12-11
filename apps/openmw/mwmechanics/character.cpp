@@ -3375,7 +3375,11 @@ namespace MWMechanics
 
                     // If we do not have the "unequip detach" key, hide weapon manually.
                     if (mAnimation->getTextKeyTime(weapgroup + ": unequip detach") < 0)
+                    {
                         mAnimation->showWeapons(false);
+                        if (!useShieldAnims && !updateCarriedLeftVisible(weaptype))
+                            mAnimation->showCarriedLeft(false);
+                    }
                 }
 
                 if (downSoundId && !downSoundId->empty())
@@ -3386,6 +3390,29 @@ namespace MWMechanics
 
             float complete;
             bool animPlaying = mAnimation->getInfo(mCurrentWeapon, &complete);
+            if (mUpperBodyState == UpperBodyState::Unequipping && animPlaying && complete < 1.0f
+                && mAnimation->getCarriedLeftShown() && !mAnimation->useShieldAnimations()
+                && !updateCarriedLeftVisible(weaptype))
+            {
+                const float unequipStart = mAnimation->getTextKeyTime(mCurrentWeapon + ": unequip start");
+                const float unequipStop = mAnimation->getTextKeyTime(mCurrentWeapon + ": unequip stop");
+                const float unequipDetach = mAnimation->getTextKeyTime(mCurrentWeapon + ": unequip detach");
+                const float span = unequipStop - unequipStart;
+                float hideTime = unequipDetach;
+                if (mPtr == getPlayer() && brutalDmFirstPerson() && span > 0.f)
+                {
+                    // Dark Messiah first-person unequip clips append a 0.2s return-to-unarmed
+                    // tail after the hands tuck off-screen. If unequip detach fires early while
+                    // the shield/offhand is still lowering in view, defer hiding carried-left
+                    // until the tucked bottom so it lowers cleanly with the arm and never
+                    // reappears as the empty hands rise back up.
+                    const float tuckTime = std::max(unequipStart + span * 0.5f, unequipStop - 0.2f);
+                    if (hideTime < unequipStart || hideTime < tuckTime)
+                        hideTime = tuckTime;
+                }
+                if (hideTime >= 0.f && mAnimation->getCurrentTime(mCurrentWeapon) >= hideTime)
+                    mAnimation->showCarriedLeft(false);
+            }
             if (!animPlaying || complete >= 1.0f)
             {
                 // Weapon is changed, no current animation (e.g. unequipping or attack).
@@ -4024,6 +4051,8 @@ namespace MWMechanics
                     mAnimation->disable(mCurrentWeapon);
                 if (mAnimation->getWeaponsShown())
                     mAnimation->showWeapons(false);
+                if (!mAnimation->useShieldAnimations())
+                    mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
                 mUpperBodyState = UpperBodyState::None;
                 mWeaponType = ESM::Weapon::None;
             }
@@ -5609,6 +5638,8 @@ namespace MWMechanics
         if (mUpperBodyState == UpperBodyState::Unequipping)
         {
             mAnimation->showWeapons(false);
+            if (!mAnimation->useShieldAnimations())
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
             mUpperBodyState = UpperBodyState::None;
             mWeaponType = ESM::Weapon::None;
         }
@@ -6397,6 +6428,8 @@ namespace MWMechanics
         else if (mUpperBodyState == UpperBodyState::Unequipping)
         {
             mAnimation->showWeapons(false);
+            if (!mAnimation->useShieldAnimations())
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
             mUpperBodyState = UpperBodyState::None;
             mWeaponType = ESM::Weapon::None;
         }

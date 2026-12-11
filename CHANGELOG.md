@@ -1,3 +1,11 @@
+Unreleased
+----------------------------
+
+    First-Person Objects: Large two-handed props now rise over the head during throw windup instead of folding into the chest. Improved grip reach, overhead clearance, and camera-turn continuity near obstacles.
+    Water: Fixed refraction duplicating submerged first-person legs and arms when the camera is above the surface.
+    Equipment: Fixed shields and offhand weapons briefly reappearing as empty hands return after sheathing. Carried lights remain visible when appropriate.
+    Updating: Dark Messiah import recipe remains 51. Existing recipe-51 imports work without reimporting.
+
 Brutal Morrowind 0.5.0
 ----------------------------
 

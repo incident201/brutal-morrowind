@@ -143,13 +143,12 @@ void main(void)
     float ior = (cameraPos.z>0.0)?(1.333/1.0):(1.0/1.333); // air to water; water to air
     float fresnel = clamp(fresnel_dielectric(viewDir, normal, ior), 0.0, 1.0);
 
-    vec2 screenCoordsOffset = normal.xy * REFL_BUMP;
+    vec2 baseScreenCoordsOffset = normal.xy * REFL_BUMP;
+    vec2 screenCoordsOffset = baseScreenCoordsOffset;
 #if @waterRefraction
     float depthSample = linearizeDepth(sampleRefractionDepthMap(screenCoords), near, far);
     float surfaceDepth = linearizeDepth(gl_FragCoord.z, near, far);
     float realWaterDepth = depthSample - surfaceDepth;  // undistorted water depth in view direction, independent of frustum
-    float depthSampleDistorted = linearizeDepth(sampleRefractionDepthMap(screenCoords - screenCoordsOffset), near, far);
-    float waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
     screenCoordsOffset *= clamp(realWaterDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
 #endif
     // reflection
@@ -176,18 +175,45 @@ void main(void)
     float waterTransparency = clamp(fresnel * 6.0 + specular, 0.0, 1.0);
 
 #if @waterRefraction
-    // selectively nullify screenCoordsOffset to eliminate remaining shore artifacts, not needed for reflection
-    if (cameraPos.z > 0.0 && realWaterDepth <= VISIBILITY_DEPTH && waterDepthDistorted > VISIBILITY_DEPTH)
-        screenCoordsOffset = vec2(0.0);
+    vec2 refrOffset = screenCoordsOffset;
+    float depthSampleDistorted = linearizeDepth(sampleRefractionDepthMap(screenCoords - refrOffset), near, far);
+    float waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
 
-    depthSampleDistorted = linearizeDepth(sampleRefractionDepthMap(screenCoords - screenCoordsOffset), near, far);
-    waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
+    // Prevent deep-water pixels from reaching across large UV offsets to duplicate shallow underwater
+    // objects (such as the player's submerged body/arms or nearby meshes), and handle the
+    // VISIBILITY_DEPTH boundary symmetrically so foreground objects do not double against deep water.
+    if (cameraPos.z > 0.0)
+    {
+        float minRefrDepth = max(realWaterDepth, 0.0);
+        if (waterDepthDistorted < minRefrDepth)
+        {
+            minRefrDepth = waterDepthDistorted;
+            refrOffset = baseScreenCoordsOffset * clamp(minRefrDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
+            depthSampleDistorted = linearizeDepth(sampleRefractionDepthMap(screenCoords - refrOffset), near, far);
+            waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
+            if (waterDepthDistorted < minRefrDepth)
+            {
+                minRefrDepth = waterDepthDistorted;
+                refrOffset = baseScreenCoordsOffset * clamp(minRefrDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
+                depthSampleDistorted = linearizeDepth(sampleRefractionDepthMap(screenCoords - refrOffset), near, far);
+                waterDepthDistorted = max(depthSampleDistorted - surfaceDepth, 0.0);
+            }
+        }
+        bool realVisible = realWaterDepth <= VISIBILITY_DEPTH;
+        bool distortedVisible = waterDepthDistorted <= VISIBILITY_DEPTH;
+        if (realVisible != distortedVisible)
+        {
+            refrOffset = vec2(0.0);
+            depthSampleDistorted = depthSample;
+            waterDepthDistorted = max(realWaterDepth, 0.0);
+        }
+    }
 
     // fade to realWaterDepth at a distance to compensate for physically inaccurate depth calculation
     waterDepthDistorted = mix(waterDepthDistorted, realWaterDepth, min(surfaceDepth / REFR_FOG_DISTORT_DISTANCE, 1.0));
 
     // refraction
-    vec3 refraction = sampleRefractionMap(screenCoords - screenCoordsOffset).rgb;
+    vec3 refraction = sampleRefractionMap(screenCoords - refrOffset).rgb;
     vec3 rawRefraction = refraction;
 
     // brighten up the refraction underwater

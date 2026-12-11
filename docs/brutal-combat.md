@@ -558,6 +558,60 @@ recipe-38 imports remain compatible.
 
 ## Validation
 
+The post-0.5.0 held-object, water and sheathing fixes described below use the
+existing recipe-51 assets. They change runtime fitting, equipment visibility
+and the water shader; they do not require new animation files or a reimport.
+
+### Large-object throw windup
+
+Broad two-handed props rotate overhead during the raise and throw phases.
+Their hand spacing narrows to a reachable span, with underside support for
+bulky objects and a forward arc around the face. Shafts and strapped shields
+retain their own grip policies. Overhead clearance searches forward and upward
+before trying modest downward offsets. Ordinary two-handed side avoidance is
+bounded and prefers the previous side, reducing arm jumps during camera turns.
+The raise phase uses a higher fitting speed limit so it can follow the authored
+windup without lagging towards the chest.
+
+Local Linux first-person checks covered bowls, a bucket scaled to barrel size,
+round and tower shields, a warhammer, a basket, a pot and a lantern, including
+camera turns and nearby obstacles. With smooth animation transitions ON and OFF
+and movement smoothing ON, `object_grab` passed 77/77, `grab_clearance` 240/240
+and `object_grab_fragments` 64/64 in each mode. `object_grab_matrix` remained
+113/114 in each mode: the left-palm warhammer shaft check also fails on the
+unchanged 0.5.0 baseline. Selected first-person bowl, bucket and shield images
+were inspected during acceptance.
+
+### Above-water refraction
+
+The reported case has the camera above the surface and the body submerged;
+fully underwater viewing is a separate control. Deep-water pixels could use
+large refraction offsets to sample the nearby shallow body a second time.
+The shader now limits the refraction offset using both the original and sampled
+depths, with bounded refinement, and cancels offsets across either direction
+of the foreground visibility boundary. Reflections retain their separate offset.
+The depth refinement applies to above-water viewing.
+
+The completed local first-person reproduction used the reporter's quicksave,
+refraction and postprocessing enabled, with the eye just above the surface.
+Armed, unarmed and moving cases were checked for duplicated legs and swimming
+arms, alongside shore and reflection controls.
+
+### Carried-left visibility while sheathing
+
+Imported first-person unequip clips append a 0.2-second return to empty hands.
+Their early detach key can precede the shield leaving the screen. The runtime
+now hides carried-left equipment at the tucked bottom of the motion, before
+the empty-hand return, and clears its visibility on interrupted unequip paths.
+The ordinary carried-light visibility policy is preserved.
+
+The completed local first-person check inspected sheathing frame by frame at
+quarter speed with smooth animation transitions ON and OFF and movement
+smoothing ON. Shield drawing and sheathing with a carried torch were controls.
+These are local Linux results; Windows and macOS gameplay was not rerun.
+
+### Earlier validation
+
 The first-person clothing fix was checked on 16 native cuirass/robe forms, with
 Dark Elf, Khajiit and Argonian bodies, a female-body control and FOV 69/90/110.
 First-person block and dual-dagger-clinch regressions preserved weapon contact.
