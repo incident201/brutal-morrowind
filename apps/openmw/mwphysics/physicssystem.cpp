@@ -2635,6 +2635,13 @@ namespace MWPhysics
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
             if (stats.isDead())
                 continue;
+            // Idle root motion and ground correction can move the simulation
+            // origin without a step. Keep real strides, momentum and slides,
+            // but do not plant a boot in a sleeping corpse on cell entry.
+            if (ptr.getClass().getMovementSettings(ptr).mSpeedFactor <= 0.f
+                && !stats.mBrutalSliding && !stats.mBrutalRushing
+                && actor->getLocomotionVelocity().length2() < 1.f && actor->getExternalVelocity().length2() < 1.f)
+                continue;
             const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
             if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
                 if (const auto* body = npc->getBodyAwarenessAnimation())
