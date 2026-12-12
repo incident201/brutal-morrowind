@@ -328,6 +328,29 @@ namespace
         mScheduler.removeRagdollBodies({ body }, {}, nullptr);
     }
 
+    TEST(LimbPose, BoneRotationsHaveAnExplicitFormatEvenOnAnElevenLinkCreature)
+    {
+        using namespace MWPhysics::LimbSevering;
+        const auto frame = JPH::RMat44::sRotationTranslation(Quat::sRotation(Vec3::sAxisZ(), .8f), RVec3(14, 21, 0));
+        const auto angle = Quat::sRotation(Vec3::sAxisX(), .4f);
+        const auto part = JPH::RMat44::sRotationTranslation(angle, RVec3(18, 30, -7));
+        const std::vector<JPH::RMat44> pose(PartCount, part);
+        const auto npc = encodePose(LeftArm, pose, frame);
+        EXPECT_TRUE(npc.starts_with("LSP1"));
+        EXPECT_EQ(npc.size(), PoseBytes);
+        EXPECT_FALSE(decodePose(npc, LeftArm, PartCount, frame, Orientation::Bone));
+        const auto bytes = encodePose(LeftArm, pose, frame, Orientation::Bone);
+        EXPECT_TRUE(bytes.starts_with("LSP3"));
+        EXPECT_FALSE(decodePose(bytes, LeftArm, PartCount, frame));
+        EXPECT_FALSE(decodePose(bytes, RightArm, PartCount, frame, Orientation::Bone));
+        EXPECT_FALSE(decodePose(bytes, LeftArm, PartCount - 1, frame, Orientation::Bone));
+        EXPECT_FALSE(decodePose(bytes.substr(0, bytes.size() - 1), LeftArm, PartCount, frame, Orientation::Bone));
+        const auto decoded = decodePose(bytes, LeftArm, PartCount, frame, Orientation::Bone);
+        ASSERT_TRUE(decoded);
+        EXPECT_NEAR(std::abs(decoded->front().GetQuaternion().Dot(angle)), 1.f, .00001f);
+        EXPECT_LT((decoded->front().GetTranslation() - part.GetTranslation()).Length(), .00001);
+    }
+
     TEST_F(JoltWorld, NewRigsClearLongTipsWhileSavedPosesKeepTheirOffsets)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);

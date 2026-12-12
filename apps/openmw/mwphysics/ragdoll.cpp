@@ -28,6 +28,8 @@
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 
@@ -79,6 +81,14 @@ namespace MWPhysics
             motion->SetAngularDamping(-std::log1p(-angular));
         }
         osg::Matrixf mRenderFromBody; // full affine bone offset, including stretch/shear
+
+        JPH::Quat boneRotationInBody() const
+        {
+            osg::Vec3f position, scale;
+            osg::Quat rotation, scaleOrientation;
+            mRenderFromBody.decompose(position, rotation, scale, scaleOrientation);
+            return Misc::Convert::toJolt(rotation).Normalized();
+        }
         float mRelativeDensity = 1.05f; // to water: a creature's body sinks slowly (people's: see sPartDefs)
 
         ~Part() override { if (mScheduler) mScheduler->destroyCollisionObject(mBody); }
@@ -152,14 +162,12 @@ namespace MWPhysics
         // A count alone cannot identify a generated rig. For example, both
         // guar layouts have 18 parts but assign transforms to different bones.
         // Leave the fixed NPC and humanoid cut payloads unchanged.
-        std::string creaturePoseTag(const MWWorld::Ptr& actor)
+        template <class Parts>
+        std::string poseTag(const Parts& parts)
         {
-            const auto* rig = findCreatureRig(actor);
-            if (!rig || rig->mArchetype == CreatureArchetype::Biped)
-                return {};
             // Stable FNV-1a over the ordered bone names and their parent indices.
             std::uint32_t hash = 2166136261u;
-            for (const auto& part : rig->mParts)
+            for (const auto& part : parts)
             {
                 for (unsigned char c : part.mBone)
                     hash = (hash ^ c) * 16777619u;
@@ -168,6 +176,13 @@ namespace MWPhysics
             std::string tag;
             LimbSevering::appendUnsigned(tag, hash);
             return tag;
+        }
+
+        std::string creaturePoseTag(const CreatureRig* rig, bool legacy = false)
+        {
+            if (!rig || rig->mArchetype == CreatureArchetype::Biped)
+                return {};
+            return legacy ? poseTag(rig->mLegacyPose) : poseTag(rig->mParts);
         }
 
         std::string encodeBonePoseImpl(
@@ -390,19 +405,62 @@ namespace MWPhysics
             return {};
         auto bytes = encodeBonePoseImpl(boneNames, bones, *frame);
         if (!bytes.empty())
-            bytes += creaturePoseTag(actor);
+            bytes += creaturePoseTag(findCreatureRig(actor));
         return bytes;
     }
 
-    bool Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
+    Ragdoll::BonePose Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
         std::string_view savedPose, BoneMatrices& bones)
     {
         const auto frame = bisectionActorFrame(actor);
-        const std::string tag = creaturePoseTag(actor);
-        if (!savedPose.ends_with(tag))
-            return false;
-        savedPose.remove_suffix(tag.size());
-        return frame && decodeBonePoseImpl(savedPose, boneNames, *frame, bones);
+        if (!frame)
+            return BonePose::Rejected;
+        const auto* rig = findCreatureRig(actor);
+        const auto decode = [&](const std::string& tag, const auto& names, BoneMatrices& target) {
+            return savedPose.ends_with(tag)
+                && decodeBonePoseImpl(savedPose.substr(0, savedPose.size() - tag.size()), names, *frame, target);
+        };
+        if (decode(creaturePoseTag(rig), boneNames, bones))
+            return BonePose::Current;
+        if (!rig || rig->mLegacyPose.empty())
+            return BonePose::Rejected;
+
+        // Match only the known layout of this model. Discard a former
+        // animation handle and reconstruct added links in their parent's
+        // saved frame, without applying a stale transform to a new bone.
+        BoneMatrices legacy;
+        std::vector<std::string> names;
+        for (const auto& old : rig->mLegacyPose)
+        {
+            names.push_back(old.mBone);
+            legacy.emplace(old.mBone, old.mBody < 0 ? osg::Matrixf::identity() : bones.at(old.mBone));
+        }
+        if (!decode(creaturePoseTag(rig, true), names, legacy))
+            return BonePose::Rejected;
+        for (const auto& part : rig->mParts)
+        {
+            auto& target = bones.at(part.mBone);
+            const auto saved = legacy.find(part.mBone);
+            if (saved != legacy.end())
+                target = saved->second;
+            if (part.mParent < 0)
+            {
+                if (saved == legacy.end())
+                    return BonePose::Rejected;
+                continue;
+            }
+            const auto& parent = rig->mParts[part.mParent];
+            if (saved != legacy.end() && !(part.mIsTail && parent.mIsTail))
+                continue;
+            // Do not turn the old, displaced child centre into a new joint
+            // anchor. Preserve the bind length even at an inserted vertebra.
+            const auto bind = part.mBindWorld * osg::Matrixf::inverse(parent.mBindWorld) * bones.at(parent.mBone);
+            if (saved == legacy.end())
+                target = bind;
+            else
+                target.setTrans(bind.getTrans());
+        }
+        return BonePose::LegacyCreature;
     }
 
     const std::vector<std::string>& Ragdoll::getRequiredBones()
@@ -1572,7 +1630,19 @@ namespace MWPhysics
                 float effS2 = diffDeg > def.mSwing2 ? std::min(135.f, diffDeg + 4.f) : def.mSwing2;
                 float effTw = diffDeg > def.mTwist ? std::min(120.f, diffDeg + 4.f) : def.mTwist;
                 const std::string lowerBone = Misc::StringUtils::lowerCase(def.mBone);
-                if (rig.mArchetype == CreatureArchetype::Quadruped && def.mHasBendAxis
+                if (def.mIsTail && parentDef.mIsTail)
+                {
+                    JPH::Quat swing, twist;
+                    qDiff.GetSwingTwist(swing, twist);
+                    JPH::Vec3 axis;
+                    float angle;
+                    swing.GetAxisAngle(axis, angle);
+                    effS1 = std::max(def.mSwing1, JPH::RadiansToDegrees(angle));
+                    effS2 = std::max(def.mSwing2, JPH::RadiansToDegrees(angle));
+                    effTw = std::max(def.mTwist,
+                        std::abs(JPH::RadiansToDegrees(twist.GetRotationAngle(JPH::Vec3::sAxisX()))));
+                }
+                else if (rig.mArchetype == CreatureArchetype::Quadruped && def.mHasBendAxis
                     && (lowerBone.find("thigh") != std::string::npos || lowerBone.find("upperarm") != std::string::npos
                         || lowerBone.find("shoulder") != std::string::npos
                         || lowerBone.find("hip") != std::string::npos))
@@ -1659,7 +1729,11 @@ namespace MWPhysics
         settings.mRestitution = .05f;
         configureDynamicBody(settings, mass);
         settings.mMaxAngularVelocity = 20 * JPH::JPH_PI;
-        settings.mEnhancedInternalEdgeRemoval = true;
+        // MeshShape already welded adjacent triangles and marked active
+        // edges. Keep that information for thin links sliding over a seam.
+        // The extra runtime edge collector tests *all* triangle edges and
+        // can produce opposing, oblique contacts on a flat surface.
+        settings.mEnhancedInternalEdgeRemoval = false;
         part.create(*mTaskScheduler, settings);
         part.setDamping(.15f, .7f);
     }
@@ -1957,6 +2031,189 @@ namespace MWPhysics
         return true;
     }
 
+    std::optional<std::vector<JPH::RMat44>> Ragdoll::decodeLimbPose(
+        std::string_view savedPose, unsigned mask, const JPH::RMat44& frame) const
+    {
+        using LimbSevering::Orientation;
+        if (mCreature && savedPose.starts_with("LSP3"))
+        {
+            auto result = LimbSevering::decodePose(savedPose, mask, mBodies.size(), frame, Orientation::Bone);
+            if (!result)
+                return {};
+            for (std::size_t i = 0; i < result->size(); ++i)
+            {
+                auto& pose = (*result)[i];
+                const auto rotation = pose.GetQuaternion() * mParts[i]->boneRotationInBody().Conjugated();
+                pose = JPH::RMat44::sRotationTranslation(rotation.Normalized(), pose.GetTranslation());
+            }
+            return result;
+        }
+        auto result = LimbSevering::decodePose(savedPose, mask, mBodies.size(), frame);
+        if (result || !mCreature)
+            return result;
+        const auto* rig = findCreatureRig(getPtr());
+        if (!rig || rig->mLegacyPose.empty())
+            return {};
+        const auto oldPose = LimbSevering::decodePose(savedPose, mask, rig->mLegacyPose.size(), frame);
+        if (!oldPose)
+            return {};
+        std::vector<JPH::RMat44> pose(mBodies.size());
+        std::vector<bool> restored(mBodies.size());
+        for (std::size_t i = 0; i < oldPose->size(); ++i)
+        {
+            const int index = rig->mLegacyPose[i].mBody;
+            if (index >= 0)
+            {
+                pose[index] = (*oldPose)[i];
+                restored[index] = true;
+            }
+        }
+        if (!fitLegacyAppendages(*rig, pose, restored, false))
+            return {};
+        return pose;
+    }
+
+    void Ragdoll::restoreLegacyAppendages(const CreatureRig& rig)
+    {
+        std::vector<bool> restored(mBodies.size());
+        for (const auto& old : rig.mLegacyPose)
+            if (old.mBody >= 0)
+                restored[old.mBody] = true;
+        std::vector<JPH::RMat44> pose;
+        pose.reserve(mBodies.size());
+        for (const auto* body : mBodies)
+            pose.push_back(body->GetCenterOfMassTransform());
+        if (!fitLegacyAppendages(rig, pose, restored, true))
+            throw std::runtime_error("Incomplete creature joint chain during pose migration");
+        for (std::size_t i = 0; i < pose.size(); ++i)
+        {
+            if (!rig.mParts[i].mIsTail)
+                continue;
+            const auto q = pose[i].GetQuaternion().Normalized();
+            mTaskScheduler->bodies().SetPositionAndRotation(mBodies[i]->GetID(),
+                pose[i].GetTranslation() - q * mBodies[i]->GetShape()->GetCenterOfMass(), q,
+                JPH::EActivation::DontActivate);
+        }
+        // Keep the original connected frame for rebuilding the joints.
+        // Publish and save the corrected body transforms from now on.
+        getBonePoses(1.f);
+    }
+
+    bool Ragdoll::fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
+        const std::vector<bool>& restored, bool fromBones) const
+    {
+        std::vector<const RagdollEnhancement::ConeTwist*> joints(mBodies.size());
+        for (const auto& link : static_cast<const RagdollController&>(*mController).mLinks)
+            joints[link.child] = link.joint;
+
+        // LSP2 stores centres of mass. Splitting a link changes its centre.
+        // Keep detached limbs exactly where they were and join the new tail
+        // to the saved pelvis at the actual Jolt constraint anchors.
+        for (std::size_t i = 0; i < mBodies.size(); ++i)
+        {
+            const auto& part = rig.mParts[i];
+            if (restored[i] && (!part.mIsTail || part.mParent < 0))
+                continue;
+            const auto* joint = joints[i];
+            if (!part.mIsTail || part.mParent < 0 || !joint)
+                return false;
+            const auto anchor = pose[part.mParent] * joint->parentFrame();
+            const auto& local = joint->childFrame();
+            const auto pivot = anchor.GetTranslation();
+            // The old link covered several bones. Its orientation describes
+            // that entire hull, not the new child's frame. Aim at the saved
+            // centre line and continue the last segment along its parent.
+            JPH::Vec3 guide(pivot - pose[part.mParent].GetTranslation());
+            for (std::size_t next = i; next < pose.size(); ++next)
+                if (restored[next] && rig.mParts[next].mIsTail && isDescendantOf(next, i))
+                {
+                    guide = JPH::Vec3(pose[next].GetTranslation() - pivot);
+                    break;
+                }
+            const auto neutral = anchor * local.InversedRotationTranslation();
+            auto rotation = neutral.GetQuaternion();
+            const auto lever = -local.GetTranslation();
+            const auto axis = rotation * lever;
+            if (fromBones && restored[i])
+                rotation = pose[i].GetQuaternion();
+            else if (!fromBones && axis.LengthSq() > .001f && guide.LengthSq() > .001f)
+                rotation = (JPH::Quat::sFromTo(axis, guide) * rotation).Normalized();
+            if (rig.mParts[part.mParent].mIsTail)
+            {
+                // A legacy hinge could carry the bend of several links.
+                // Project its orientation into the actual Jolt joint cone.
+                JPH::SwingTwistConstraintPart limits;
+                RagdollEnhancement::setLimits(limits, JPH::Vec3(JPH::DegreesToRadians(part.mSwing1),
+                    JPH::DegreesToRadians(part.mSwing2), JPH::DegreesToRadians(part.mTwist)), 0.f);
+                const auto a = anchor.GetQuaternion();
+                const auto b = local.GetQuaternion();
+                JPH::Quat swing, twist;
+                (a.Conjugated() * rotation * b).Normalized().GetSwingTwist(swing, twist);
+                JPH::uint clamped;
+                limits.ClampSwingTwist(swing, twist, clamped);
+                if (clamped)
+                    rotation = (a * swing * twist * b.Conjugated()).Normalized();
+            }
+            pose[i] = JPH::RMat44::sRotationTranslation(rotation, pivot + rotation * lever);
+        }
+
+        // CCD starts at the reconstructed pose. Sweep each new link first,
+        // including tips whose centre may already be below a one-sided mesh.
+        // Tilt the entire chain around its attachment, preserving the
+        // projected swing/twist between consecutive links and the body pose.
+        JPH::ShapeCastSettings settings;
+        settings.mUseShrunkenShapeAndConvexRadius = true;
+        const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
+        for (std::size_t root = 0; root < pose.size(); ++root)
+        {
+            const auto& def = rig.mParts[root];
+            if (!def.mIsTail || def.mParent < 0 || rig.mParts[def.mParent].mIsTail)
+                continue;
+            const auto* joint = joints[root];
+            if (!joint)
+                return false;
+            const auto pivot = pose[def.mParent] * joint->parentFrame().GetTranslation();
+            for (int pass = 0; pass < 4; ++pass)
+            {
+                auto rotation = JPH::Quat::sIdentity();
+                for (std::size_t i = root; i < pose.size(); ++i)
+                {
+                    if (!isDescendantOf(i, root))
+                        continue;
+                    const auto* shape = mBodies[i]->GetShape();
+                    auto from = pose[i];
+                    const float radius = shape->GetLocalBounds().GetExtent().Length();
+                    const auto up = JPH::Vec3::sAxisZ() * std::max(2.f * radius,
+                        radius + static_cast<float>(pivot.GetZ() - from.GetTranslation().GetZ()));
+                    from.SetTranslation(from.GetTranslation() + up);
+                    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+                    query.CastShape(JPH::RShapeCast(shape, JPH::Vec3::sReplicate(1.f), from, -up),
+                        settings, pivot, hit, {}, FixedScenery{});
+                    if (!hit.HadHit() || hit.mHit.mFraction <= 0.f || hit.mHit.mFraction >= 1.f)
+                        continue;
+                    // The contact is relative to the pivot (the cast base offset).
+                    const auto contact = hit.mHit.mContactPointOn1;
+                    const auto arm = contact - up * (1.f - hit.mHit.mFraction);
+                    const auto flat = arm - JPH::Vec3::sAxisZ() * arm.GetZ();
+                    const float r2 = arm.LengthSq() - contact.GetZ() * contact.GetZ();
+                    if (r2 <= 0.f || flat.IsNearZero())
+                        continue;
+                    const auto clear = flat.Normalized() * std::sqrt(r2) + JPH::Vec3::sAxisZ() * contact.GetZ();
+                    const auto correction = JPH::Quat::sFromTo(arm, clear);
+                    if (std::abs(correction.GetW()) < std::abs(rotation.GetW()))
+                        rotation = correction;
+                }
+                if (rotation.IsClose(JPH::Quat::sIdentity()))
+                    break;
+                for (std::size_t i = root; i < pose.size(); ++i)
+                    if (isDescendantOf(i, root))
+                        pose[i] = JPH::RMat44::sRotationTranslation((rotation * pose[i].GetQuaternion()).Normalized(),
+                            pivot + rotation * JPH::Vec3(pose[i].GetTranslation() - pivot));
+            }
+        }
+        return true;
+    }
+
     bool Ragdoll::detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose)
     {
         if (!LimbSevering::validMask(mask)) return false;
@@ -1999,7 +2256,7 @@ namespace MWPhysics
         std::optional<std::vector<JPH::RMat44>> desiredPose;
         if (!savedPose.empty())
             if (const auto frame = bisectionActorFrame(getPtr()))
-                desiredPose = LimbSevering::decodePose(savedPose, mask, mBodies.size(), *frame);
+                desiredPose = decodeLimbPose(savedPose, mask, *frame);
         mLimbPosePayloadRejected = !savedPose.empty() && !desiredPose;
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
@@ -2034,8 +2291,20 @@ namespace MWPhysics
         if (!frame) return {};
         // Body and every fragment are read under one completed-step lock. The
         // stable actor frame avoids turning a saved floor gap vertical on reload.
-        const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
-        return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame);
+        auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
+        if (!mCreature)
+            return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame);
+
+        // Aligning the hull with a bone axis leaves one free rotation about
+        // that axis. A different animation at load can change it even when
+        // the restored centres and joint anchors are identical.
+        for (std::size_t i = 0; i < transforms.size(); ++i)
+        {
+            auto& pose = transforms[i];
+            const auto rotation = pose.GetQuaternion() * mParts[i]->boneRotationInBody();
+            pose = JPH::RMat44::sRotationTranslation(rotation.Normalized(), pose.GetTranslation());
+        }
+        return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame, LimbSevering::Orientation::Bone);
     }
 
     std::string_view Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const

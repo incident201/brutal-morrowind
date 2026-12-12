@@ -332,7 +332,7 @@ namespace MWBase
         virtual std::string getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual bool startNpcLimbSevering(const MWWorld::Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
             const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false) = 0;
-        virtual std::string getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const = 0;
+        virtual std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual std::string getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const = 0;
         // knockDown: a living ragdoll fall on open ground (Dark Messiah's chancetofall).

@@ -1551,12 +1551,15 @@ namespace MWWorld
             for (const auto& name : boneNames)
                 bones.emplace(name, *animation->getBoneWorldMatrix(name));
         }
-        const bool poseRestored = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
-            && MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones);
+        using Pose = MWPhysics::Ragdoll::BonePose;
+        const auto pose = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
+            ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones) : Pose::Rejected;
+        const bool poseRestored = pose != Pose::Rejected;
         using Spawn = MWPhysics::PhysicsSystem::RagdollSpawn;
         auto spawn = Spawn::Death;
         if (fromSave)
-            spawn = poseRestored ? Spawn::SavedPose : savedPose.empty() ? Spawn::MissingPose : Spawn::RejectedPose;
+            spawn = pose == Pose::LegacyCreature ? Spawn::LegacyPose : poseRestored ? Spawn::SavedPose
+                : savedPose.empty() ? Spawn::MissingPose : Spawn::RejectedPose;
         if (fromSave && mSeparatedCorpses.contains(ptr.getCellRef().getRefNum()))
         {
             // A display in another cell has no character collision body.
@@ -1769,7 +1772,7 @@ namespace MWWorld
         return true;
     }
 
-    std::string World::getNpcLimbSeveringPoseData(const Ptr& ptr) const
+    std::pair<std::string, std::string> World::getNpcLimbSeveringPoseData(const Ptr& ptr) const
     { return mPhysics->getNpcLimbSeveringPoseData(ptr); }
 
     std::string World::getNpcRagdollPoseData(const Ptr& ptr) const

@@ -1606,6 +1606,30 @@ namespace MWPhysics
                 }
             }
 
+            // A saved pose indexes the fitted bones, in parent-first order.
+            // Retain the former order only for models whose layout changes.
+            const auto poseLayout = [&]() {
+                std::vector<CreatureRig::SavedBone> layout;
+                layout.reserve(parts.size());
+                layout.push_back({ rootBone });
+                std::map<std::string, int, std::less<>> indices;
+                indices.emplace(rootBone, 0);
+                for (const auto& name : td.mOrder)
+                {
+                    if (name == rootBone || !parts.contains(name))
+                        continue;
+                    const auto parent = indices.find(nearestPart(name));
+                    indices.emplace(name, static_cast<int>(layout.size()));
+                    layout.push_back({ name, parent == indices.end() ? 0 : parent->second });
+                }
+                return layout;
+            };
+            CreatureRig rig;
+            const auto preserveLayout = [&]() {
+                if (rig.mLegacyPose.empty())
+                    rig.mLegacyPose = poseLayout();
+            };
+
             // Some models have a ground-level node with no skin or just
             // a tiny marker mesh (e.g. a silt strider) as the lowest
             // common ancestor of their torso and legs. It is an animation
@@ -1628,32 +1652,62 @@ namespace MWPhysics
                 }
                 if (!hub.empty())
                 {
+                    preserveLayout();
                     parts.erase(rootBone);
                     rootBone = hub;
                 }
             }
 
-            // Order parts root-first, parents before children.
-            std::vector<std::string> ordered;
-            ordered.reserve(parts.size());
-            ordered.push_back(rootBone);
-            for (const auto& lower : td.mOrder)
-                if (lower != rootBone && parts.contains(lower))
-                    ordered.push_back(lower);
-
-            std::map<std::string, int, std::less<>> indexOf;
-            for (std::size_t i = 0; i < ordered.size(); ++i)
-                indexOf[ordered[i]] = static_cast<int>(i);
-
-            std::vector<int> parentIdx(ordered.size(), -1);
-            std::vector<std::vector<int>> childrenOf(ordered.size());
-            for (std::size_t i = 1; i < ordered.size(); ++i)
+            // A tail can be long and articulated even if the vertices of any
+            // one joint account for little of the creature's overall extent.
+            // Regroup the weighted vertices by their actual NIF bones. Otherwise
+            // every other bone can follow animation while its neighbours move
+            // as a single rigid body, folding the skin through the support.
+            const auto isTail = [&](const std::string& bone) {
+                return (isUprightBiped || archetype == CreatureArchetype::Quadruped)
+                    && bone.find("tail") != std::string::npos && !containsAny(bone, { "nub", "dummy" });
+            };
+            for (auto& [bone, part] : parts)
             {
-                const std::string pName = nearestPart(ordered[i]);
-                parentIdx[i] = indexOf.contains(pName) ? indexOf[pName] : 0;
-                if (parentIdx[i] >= static_cast<int>(i))
-                    parentIdx[i] = 0;
-                childrenOf[parentIdx[i]].push_back(static_cast<int>(i));
+                if (!isTail(bone))
+                    continue;
+                std::map<std::string, WorkingPart, std::less<>> segments;
+                for (const auto& group : part.mModelGroups)
+                {
+                    if (!group.mSkinned || !isTail(group.mSource) || parts.contains(group.mSource))
+                        continue;
+                    auto& segment = segments[group.mSource];
+                    segment.mLower = group.mSource;
+                    segment.mModelGroups.push_back(group);
+                }
+                for (auto& [name, segment] : segments)
+                {
+                    if (parts.size() >= 64 || segment.mModelGroups.size() == part.mModelGroups.size()
+                        || partDiag(segment) < 2 * sMinHullThickness)
+                        continue;
+                    preserveLayout();
+                    std::erase_if(part.mModelGroups,
+                        [&](const auto& group) { return group.mSkinned && group.mSource == name; });
+                    parts.emplace(name, std::move(segment));
+                }
+            }
+
+            std::vector<std::string> ordered;
+            std::vector<int> parentIdx;
+            std::vector<std::vector<int>> childrenOf(parts.size());
+            for (auto&& part : poseLayout())
+            {
+                if (part.mParent >= 0)
+                    childrenOf[part.mParent].push_back(static_cast<int>(ordered.size()));
+                ordered.push_back(std::move(part.mBone));
+                parentIdx.push_back(part.mParent);
+            }
+            for (auto& old : rig.mLegacyPose)
+            {
+                const auto it = std::find(ordered.begin(), ordered.end(), old.mBone);
+                if (it != ordered.end())
+                    old.mBody = static_cast<int>(it - ordered.begin());
+                old.mBone = td.mBones.at(old.mBone).mOriginalName;
             }
 
             // Skirt / hanging-robe filter data for upright bipeds that have real leg geometry.
@@ -1687,7 +1741,6 @@ namespace MWPhysics
             }
 
             // Build geometry-driven hulls and properties for each part.
-            CreatureRig rig;
             rig.mArchetype = archetype;
             rig.mBodyExtent = bodyDiag;
             rig.mParts.resize(ordered.size());
@@ -1919,6 +1972,17 @@ namespace MWPhysics
 
                 assignJointLimits(archetype, lower, part.mIsWing, part.mIsAppendage, part.mIsThin,
                     part.mSwing1, part.mSwing2, part.mTwist);
+
+                // A slender tapered link still belongs to the caudal chain.
+                // The broad swing for isolated tendrils would let a single
+                // vertebra absorb the curvature of the entire tail.
+                part.mIsTail = isTail(lower);
+                if (part.mIsTail && part.mParent >= 0 && rig.mParts[part.mParent].mIsTail)
+                {
+                    part.mSwing1 = 30.f;
+                    part.mSwing2 = 30.f;
+                    part.mTwist = 16.f;
+                }
 
                 const float worldVol = part.mVolume * meanScale * meanScale * meanScale;
                 partWorldVolumes[i] = std::max(worldVol, 1.f);

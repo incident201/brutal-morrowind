@@ -90,6 +90,7 @@ return {
             and data.mask>=1 and data.mask<=15 and data.mask==math.floor(data.mask) then
             local entry = pending[data.actor.id] or newEntry(data.actor,data)
             entry.limbs, entry.limbSavedPose = data.mask, data.savedPose
+            entry.limbAssembly = data.assembly
             entry.limbCorpseCut = data.corpseCut == true
             entry.fromSave = data.fromSave == true
             entry.age, entry.retry = 0, 0
@@ -132,8 +133,14 @@ return {
                     -- joined pose. Publishing the floor pose here can fold a shoulder
                     -- across the neck and prevent reconstruction on seamless bodies.
                     local limbPose = entry.limbs and type(entry.limbSavedPose)=='string'
-                        and entry.limbSavedPose:match('^LSP[12]')
-                    if not state and entry.fromSave and entry.decapitate and entry.ragdollPose
+                        and entry.limbSavedPose:match('^LSP[123]')
+                    if not state and entry.fromSave and limbPose=='LSP3' and type(entry.limbAssembly)=='string'
+                        and entry.limbAssembly:sub(1,4)=='RGB1' then
+                        -- Fit the original connected skeleton before restoring its
+                        -- separate pieces. The current death animation can have
+                        -- different shoulder and neck pivots and joint limits.
+                        world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.limbAssembly,true)
+                    elseif not state and entry.fromSave and entry.decapitate and entry.ragdollPose
                         and (not entry.limbs or (entry.headCutPoseData and not limbPose)) then
                         world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true,entry.limbs)
                     end

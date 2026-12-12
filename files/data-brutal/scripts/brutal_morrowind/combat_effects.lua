@@ -21,6 +21,7 @@ local torsoPoseData = ''
 local headCutPoseData, headCutPoseWait = '', 0
 local torsoPoseWait = 0
 local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, '', 0, false
+local limbAssembly
 local corpseCutCooldown = 0
 -- A selected cut is only a request. Only a cut the engine actually made is saved
 -- and restored, so a corpse that stayed whole never splits later (on load, on
@@ -70,11 +71,20 @@ local function requestBisection(velocity, cutDirection, savedPose, fromSave, cor
         cutDirection=cutDirection or util.vector3(0, 0, 0), savedPose=savedPose or '', fromSave=fromSave==true,
         corpseCut = corpseCut == true})
 end
+local function captureLimbs()
+    if confirmedLimbMask == 0 or type(types.Actor.getLimbSeveringPoseData) ~= 'function' then return end
+    local pose, assembly = types.Actor.getLimbSeveringPoseData(self)
+    if #pose > 0 and #pose <= 2048 then
+        limbPose = pose
+        limbAssembly = assembly and #assembly > 0 and assembly or nil
+    end
+end
 local function requestLimbs(mask, cutDirection, savedPose, fromSave, corpseCut)
     if not settings.get('dismemberment') then return end
     core.sendGlobalEvent('BrutalLimbSeveringDeath', {actor=self, mask=mask,
         velocity=util.vector3(0,0,0), cutDirection=cutDirection or util.vector3(0,0,0),
-        savedPose=savedPose or '', fromSave=fromSave==true, corpseCut=corpseCut==true})
+        savedPose=savedPose or '', assembly=fromSave and limbAssembly or nil,
+        fromSave=fromSave==true, corpseCut=corpseCut==true})
 end
 
 local function direction(attack)
@@ -490,11 +500,11 @@ return {
             end
             if (limbMask~=0 or confirmedLimbMask~=0) and not types.Actor.isDead(self) then
                 limbMask, confirmedLimbMask, limbPose, restoreLimbs, limbsDone = 0, 0, '', false, false
+                limbAssembly = nil
             end
             limbPoseWait = math.max(0, limbPoseWait-dt)
-            if confirmedLimbMask~=0 and limbPoseWait==0 and type(types.Actor.getLimbSeveringPoseData)=='function' then
-                local pose=types.Actor.getLimbSeveringPoseData(self)
-                if #pose>0 and #pose<=2048 then limbPose=pose end
+            if confirmedLimbMask~=0 and limbPoseWait==0 then
+                captureLimbs()
                 limbPoseWait=.25
             end
             if restoreLimbs then
@@ -534,10 +544,7 @@ return {
             local nativeLimbs = type(types.Actor.getSeveredLimbsMask)=='function'
                 and types.Actor.getSeveredLimbsMask(self) or 0
             if validLimbMask(nativeLimbs) then limbMask, confirmedLimbMask, limbsDone = nativeLimbs, nativeLimbs, true end
-            if confirmedLimbMask~=0 and type(types.Actor.getLimbSeveringPoseData)=='function' then
-                local pose=types.Actor.getLimbSeveringPoseData(self)
-                if #pose>0 and #pose<=2048 then limbPose=pose end
-            end
+            captureLimbs()
             if nativeTorso and type(types.Actor.getTorsoSeveredPoseData) == 'function' then
                 local pose = types.Actor.getTorsoSeveredPoseData(self)
                 if #pose == 60 then torsoPoseData = pose end
@@ -551,7 +558,7 @@ return {
                 torsoSevered = (torsoSelected and torsoDone) or nativeTorso == true,
                 torsoPoseData = torsoPoseData, bloodDecals = bloodDecalData,
                 bloodRestoreSerial = bloodRestoreSerial,
-                limbsMask = confirmedLimbMask, limbPoseData = limbPose}
+                limbsMask = confirmedLimbMask, limbPoseData = limbPose, limbAssembly = limbAssembly}
         end,
         onLoad = function(data)
             bloodDecalData = data and type(data.bloodDecals) == 'string' and data.bloodDecals or ''
@@ -570,6 +577,7 @@ return {
             confirmedLimbMask = limbMask
             limbPose = data and type(data.limbPoseData)=='string' and data.limbPoseData or ''
             if #limbPose>2048 then limbPose='' end
+            limbAssembly = data and type(data.limbAssembly)=='string' and #data.limbAssembly<=2048 and data.limbAssembly or nil
             limbPoseWait, limbSelections, legRoll = 0, 0, nil
             corpseEligible, corpseSelections, corpseCutCooldown = 0, 0, 0
             if torsoSelected then decapSelected, limbMask, confirmedLimbMask = false, 0, 0 end

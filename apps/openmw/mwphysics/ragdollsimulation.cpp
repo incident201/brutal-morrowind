@@ -207,14 +207,7 @@ namespace MWPhysics
         // Loose items (including equipment just dropped on death) yield
         // in the solver. A helmet must not block lifting a foot clear of
         // the floor, or count as the floor under a large creature.
-        struct FixedScenery final : JPH::ObjectLayerFilter
-        {
-            bool ShouldCollide(JPH::ObjectLayer layer) const override
-            {
-                return layer == Layers::RIGID_SURFACE || layer == Layers::WORLD
-                    || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
-            }
-        } scenery;
+        FixedScenery scenery;
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         settings.mReturnDeepestPoint = true;

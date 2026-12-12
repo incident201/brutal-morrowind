@@ -29,6 +29,7 @@ namespace MWPhysics
         using ExtremityVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
         using UnsupportedExtremityBones = std::map<std::string, unsigned, std::less<>>;
         enum class KickProfile { Chest, LowTrip };
+        void restoreLegacyAppendages(const CreatureRig& rig);
         static const std::vector<std::string>& getRequiredBones();
         static BoneMotion sampleAnimationMotion(const BoneMatrices& previous, const BoneMatrices& current,
             const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
@@ -36,7 +37,8 @@ namespace MWPhysics
             const BoneMatrices& current, const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
         static std::string encodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
             const BoneMatrices& bones);
-        static bool decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
+        enum class BonePose { Rejected, Current, LegacyCreature };
+        static BonePose decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
             std::string_view savedPose, BoneMatrices& bones);
         Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
             const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
@@ -136,10 +138,14 @@ namespace MWPhysics
         void addToWorld(RagdollStart start);
         void setupController();
         void recordInitialPose(const BoneMatrices& bones);
+        bool fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
+            const std::vector<bool>& restored, bool fromBones) const;
         void addJoint(size_t parentIndex, size_t childIndex, const osg::Vec3f& position,
             float swing1, float swing2, float twist);
         PhysicsTaskScheduler* mTaskScheduler;
         std::atomic<bool> mLivingRagdoll{ false };
+        std::optional<std::vector<JPH::RMat44>> decodeLimbPose(
+            std::string_view savedPose, unsigned mask, const JPH::RMat44& frame) const;
         std::vector<std::unique_ptr<Part>> mParts;
         std::size_t mRootPoseIndex = 0;
         std::vector<std::unique_ptr<RagdollEnhancement::ConeTwist>> mJoints;

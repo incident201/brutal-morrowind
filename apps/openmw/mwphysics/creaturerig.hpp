@@ -49,6 +49,7 @@ namespace MWPhysics
         osg::Vec3f mBindBendAxisParent; // natural hinge axis in parent bone-local space when mHasBendAxis
         bool mHasBendAxis = false;
         bool mIsWing = false;
+        bool mIsTail = false;
         bool mIsAppendage = false; // tail, tentacle, antenna, long thin limb tip
         bool mIsThin = false;      // very high aspect ratio (e.g. netch tentacle, whip tail)
     };
@@ -56,6 +57,16 @@ namespace MWPhysics
     struct CreatureRig
     {
         std::vector<CreatureRigPart> mParts;
+
+        // Only populated when the 0.5.2 pose and current physical skeleton
+        // differ. A non-physical animation root has no current body.
+        struct SavedBone
+        {
+            std::string mBone;
+            int mParent = -1;
+            int mBody = -1;
+        };
+        std::vector<SavedBone> mLegacyPose;
         std::size_t mRootPoseIndex = 0; // original position of the physical root in NIF traversal order
         CreatureArchetype mArchetype = CreatureArchetype::Generic;
         float mTotalMass = 0.f;

@@ -345,7 +345,7 @@ namespace MWPhysics
             osg::Matrixf& frame, osg::Vec3f& linear, osg::Vec3f& angular) const;
         std::vector<osg::Vec3f> getReleasedEquipmentState(const MWWorld::Ptr& item) const;
         void moveDynamicObjects();
-        enum class RagdollSpawn { Death, SavedPose, MissingPose, RejectedPose, Separated };
+        enum class RagdollSpawn { Death, SavedPose, LegacyPose, MissingPose, RejectedPose, Separated };
         bool captureSeparatedPose(
             const MWWorld::Ptr& owner, MWWorld::SeparatedCorpse& record, std::string headCut) const;
         bool restoreSeparatedPose(const MWWorld::Ptr& owner, const MWWorld::SeparatedCorpse& record);
@@ -366,7 +366,7 @@ namespace MWPhysics
         std::string getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const;
         bool detachNpcRagdollLimbs(const MWWorld::Ptr& ptr, unsigned mask,
             const osg::Vec3f& cutVelocity, const std::string& savedPose = {});
-        std::string getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const;
+        std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const;
         unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const;
         float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
         MWWorld::DetachedFragmentValues getDetachedFragmentDistances(

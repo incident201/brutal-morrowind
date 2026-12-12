@@ -1,4 +1,5 @@
 #include "worldbindings.hpp"
+#include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/physicssystem.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwrender/animation.hpp"
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <memory>
 
+#include <components/lua/utilpackage.hpp>
 #include <components/misc/rng.hpp>
 #include <components/esm3/loadacti.hpp>
 #include <components/esm3/loadalch.hpp>
@@ -745,6 +747,36 @@ namespace MWLua
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty()) MWBase::Environment::get().getWorld()->applyNpcRagdollImpact(ptr, part - 1, point, impulse, id);
             }, "ApplyNpcRagdollImpact");
+        };
+        // Query the NIF chain separately from the simulation. A mesh can be
+        // weighted to additional bones between (or beyond) two rigid bodies.
+        api["_getCreatureRigForAudit"] = [lua = context.mLua](const GObject& object, sol::table names) -> sol::object {
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || ptr.getType() != ESM::REC_CREA)
+                return sol::nil;
+            const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
+            if (!animation)
+                return sol::nil;
+            sol::table result(lua->unsafeState(), sol::create);
+            const auto* rig = MWPhysics::findCreatureRig(ptr);
+            for (std::size_t i = 1; i <= names.size(); ++i)
+            {
+                const auto name = names.get<std::string>(i);
+                const auto matrix = animation->getBoneWorldMatrix(name);
+                if (!matrix)
+                    continue;
+                sol::table bone(lua->unsafeState(), sol::create);
+                bone["transform"] = LuaUtil::asTransform(*matrix);
+                if (rig)
+                    for (const auto& part : rig->mParts)
+                        if (part.mBone == name)
+                        {
+                            bone["parent"] = part.mParent < 0 ? std::string() : rig->mParts[part.mParent].mBone;
+                            break;
+                        }
+                result[name] = std::move(bone);
+            }
+            return result;
         };
         api["getNpcRagdollState"] = [lua=context.mLua](const GObject& object) -> sol::object {
             auto world = MWBase::Environment::get().getWorld();

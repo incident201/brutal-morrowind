@@ -1045,7 +1045,8 @@ namespace MWPhysics
         const std::optional<osg::Vec3f>& contact, RagdollSpawn spawn)
     {
         const bool fromSave = spawn != RagdollSpawn::Death;
-        const bool skipSanitize = spawn == RagdollSpawn::SavedPose || spawn == RagdollSpawn::Separated;
+        const bool skipSanitize = spawn == RagdollSpawn::SavedPose || spawn == RagdollSpawn::LegacyPose
+            || spawn == RagdollSpawn::Separated;
         if (mRagdolls.contains(ptr.mRef))
             throw std::runtime_error("NPC already has a ragdoll");
         Actor* actor = getActor(ptr);
@@ -1083,6 +1084,8 @@ namespace MWPhysics
                 Ragdoll::KickProfile::Chest, placement);
         ragdoll->setWater(mWaterEnabled, mWaterHeight);
         ragdoll->configureEnhancement();
+        if (rig && spawn == RagdollSpawn::LegacyPose)
+            ragdoll->restoreLegacyAppendages(*rig);
         // An older rig can leave the replacement pose standing above the
         // floor. Let gravity settle it without replaying the lethal impact.
         if (startAsleep)
@@ -1803,10 +1806,16 @@ namespace MWPhysics
         return true;
     }
 
-    std::string PhysicsSystem::getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const
+    std::pair<std::string, std::string> PhysicsSystem::getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const
     {
         const auto found = mRagdolls.find(ptr.mRef);
-        return found == mRagdolls.end() ? std::string() : found->second->getLimbSeveringPoseData();
+        if (found == mRagdolls.end())
+            return {};
+        const auto& rig = *found->second;
+        // Only creature constraints are fitted to the animated rest
+        // frame. The NPC cut must be built on the joined skin before any
+        // physics pose is published (including the old assembly pose).
+        return { rig.getLimbSeveringPoseData(), rig.isCreature() ? rig.getAssemblyPose() : std::string{} };
     }
 
     unsigned PhysicsSystem::getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const

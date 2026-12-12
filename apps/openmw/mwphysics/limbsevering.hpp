@@ -68,12 +68,16 @@ namespace MWPhysics::LimbSevering
             out.push_back(static_cast<char>((value >> shift) & 0xff));
     }
 
+    // All versions store centre-of-mass positions. LSP3 expresses the rotation
+    // of each NIF bone instead of the pose-dependent frame used to fit its hull.
+    enum class Orientation { Body, Bone };
+
     inline std::string encodePose(unsigned mask, const std::vector<JPH::RMat44>& world,
-        const JPH::RMat44& actorFrame)
+        const JPH::RMat44& actorFrame, Orientation orientation = Orientation::Body)
     {
         if (!validMask(mask) || world.empty() || world.size() > MaxParts || !finiteRigid(actorFrame)) return {};
-        const bool legacy = world.size() == PartCount;
-        std::string bytes(legacy ? "LSP1" : "LSP2");
+        const bool legacy = orientation == Orientation::Body && world.size() == PartCount;
+        std::string bytes(orientation == Orientation::Bone ? "LSP3" : legacy ? "LSP1" : "LSP2");
         bytes.reserve((legacy ? 8 : 12) + world.size() * 7 * sizeof(float));
         appendUnsigned(bytes, mask);
         if (!legacy)
@@ -94,14 +98,15 @@ namespace MWPhysics::LimbSevering
     }
 
     inline std::optional<std::vector<JPH::RMat44>> decodePose(
-        std::string_view bytes, unsigned mask, std::size_t expectedParts, const JPH::RMat44& actorFrame)
+        std::string_view bytes, unsigned mask, std::size_t expectedParts, const JPH::RMat44& actorFrame,
+        Orientation orientation = Orientation::Body)
     {
         if (!validMask(mask) || expectedParts == 0 || expectedParts > MaxParts || !finiteRigid(actorFrame)
             || bytes.size() < 8)
             return {};
         const bool isV1 = bytes.substr(0, 4) == "LSP1";
-        const bool isV2 = bytes.substr(0, 4) == "LSP2";
-        if (!isV1 && !isV2) return {};
+        if (orientation == Orientation::Bone ? !bytes.starts_with("LSP3") : !isV1 && !bytes.starts_with("LSP2"))
+            return {};
         std::size_t cursor = 4;
         const auto readUnsigned = [&]() {
             std::uint32_t bits = 0;
@@ -111,13 +116,13 @@ namespace MWPhysics::LimbSevering
         };
         if (readUnsigned() != mask) return {};
         std::size_t count = PartCount;
-        if (isV2)
+        if (!isV1)
         {
             if (bytes.size() < 12) return {};
             count = readUnsigned();
         }
         if (count != expectedParts) return {};
-        const std::size_t expectedBytes = (isV2 ? 12 : 8) + count * 7 * sizeof(float);
+        const std::size_t expectedBytes = (isV1 ? 8 : 12) + count * 7 * sizeof(float);
         if (bytes.size() != expectedBytes) return {};
         const auto read = [&]() { return std::bit_cast<float>(readUnsigned()); };
         std::vector<JPH::RMat44> world(count);

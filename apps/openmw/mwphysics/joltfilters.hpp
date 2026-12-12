@@ -11,6 +11,15 @@
 
 namespace MWPhysics
 {
+    struct FixedScenery final : JPH::ObjectLayerFilter
+    {
+        bool ShouldCollide(JPH::ObjectLayer layer) const override
+        {
+            return layer == Layers::RIGID_SURFACE || layer == Layers::WORLD
+                || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
+        }
+    };
+
     class MaskedObjectLayerFilter final : public JPH::ObjectLayerFilter
     {
     public:
