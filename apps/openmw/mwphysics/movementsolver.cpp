@@ -412,7 +412,11 @@ namespace MWPhysics
                 // Keep one contact per actor, even at a junction of several
                 // links. The parallel sweep only records a request. Jolt
                 // resolves it with the joints and the floor in the next step.
-                if (bodyInWay && !actor.mInert && !actor.mBrutalSliding && actor.mMovement.length2() > 0.f)
+                // Some idle animations (e.g. the Hunger) have lateral root
+                // motion. They still collide, but do not exert walking thrust
+                // on a sleeping body under the actor.
+                if (bodyInWay && !actor.mInert && !actor.mBrutalSliding
+                    && (actor.mHasMovementInput || actor.mBrutalRushing) && actor.mMovement.length2() > 0.f)
                 {
                     const float speed = -((origVelocity - actor.mExternalVelocity) * planeNormal);
                     if (speed > actor.mBodyPush.speed)

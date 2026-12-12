@@ -561,7 +561,7 @@ namespace MWLua
         };
         api["startNpcRagdoll"]
             = [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<std::string> savedPose,
-                  sol::optional<bool> fromSave, sol::optional<unsigned> reconnectLimbs) {
+                  sol::optional<bool> fromSave, sol::optional<unsigned> reconnectLimbs, sol::optional<bool> fitSavedPose) {
                   const osg::Vec3f kick = value;
                   if (kick.length2() > 1000.f * 1000.f)
                       throw std::runtime_error("Ragdoll velocity change must be <= 1000 units/s");
@@ -576,7 +576,7 @@ namespace MWLua
                   if (reconnect > 15)
                       throw std::runtime_error("Invalid limb reconnect mask");
                   context.mLuaManager->addAction(
-                      [object, kick, pose = std::move(pose), restore, reconnect] {
+                      [object, kick, pose = std::move(pose), restore, reconnect, fit = fitSavedPose.value_or(false)] {
                           const auto ptr = object.ptrOrEmpty();
                           if (ptr.isEmpty())
                               return;
@@ -608,7 +608,7 @@ namespace MWLua
                                                   *child * osg::Matrixf::inverse(*parent) });
                                       }
                           }
-                          if (world->startNpcRagdoll(ptr, kick, std::nullopt, pose, restore) && animation)
+                          if (world->startNpcRagdoll(ptr, kick, std::nullopt, pose, restore, fit && !reconnect) && animation)
                               // Clip limb meshes while their bone chains are still connected.
                               // The queued limb restore then publishes the saved detached transforms.
                               for (const auto& bone : connected)

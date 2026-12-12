@@ -1745,7 +1745,7 @@ namespace MWPhysics
         for (const auto& joint : mJoints)
             mConstraints.push_back(joint.get());
         JPH::Vec3 safeAnchor = JPH::Vec3::sZero();
-        if (placement != RagdollStart::Saved && !mParts.empty())
+        if ((placement == RagdollStart::Active || placement == RagdollStart::Placed) && !mParts.empty())
         {
             const osg::Vec3f actorPos = mParts.front()->getPtr().getRefData().getPosition().asVec3();
             const auto rootOrigin = centerOfMass(*mParts.front()->mBody);

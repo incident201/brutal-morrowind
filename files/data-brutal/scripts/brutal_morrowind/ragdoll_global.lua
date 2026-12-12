@@ -166,7 +166,10 @@ return {
                                 severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection or entry.cutDirection,entry.limbSavedPose,entry.limbCorpseCut==true)
                             end
                         end
-                    elseif state or world.startNpcRagdoll(actor,entry.velocity,entry.savedPose,entry.fromSave) then
+                    -- Only whole bodies can be fitted to the floor as a unit.
+                    -- The assembly poses used for cuts are intermediate, and
+                    -- detached parts may even be in different cells.
+                    elseif state or world.startNpcRagdoll(actor,entry.velocity,entry.savedPose,entry.fromSave,nil,true) then
                         pending[key]=nil
                     end
                 end

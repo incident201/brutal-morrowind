@@ -103,6 +103,7 @@ namespace MWPhysics
         osg::Vec3f mSimulationVelocity;
         const bool mKineticMovement;
         const bool mBrutalRushing;
+        const bool mHasMovementInput;
         const bool mBrutalSliding;
         const bool mBrutalSlideLow;
         const float mBrutalSlideFrictionBlend; // Active glide, then the phase-3 exit only.
@@ -356,7 +357,8 @@ namespace MWPhysics
         bool hasResidentFragment(const MWWorld::Ptr& owner, unsigned fragment) const;
         void createNpcRagdoll(const MWWorld::Ptr& ptr,
             const std::map<std::string, osg::Matrixf, std::less<>>& bones, const osg::Vec3f& kick,
-            const std::optional<osg::Vec3f>& contact = std::nullopt, RagdollSpawn spawn = RagdollSpawn::Death);
+            const std::optional<osg::Vec3f>& contact = std::nullopt, RagdollSpawn spawn = RagdollSpawn::Death,
+            bool fitSavedPose = false);
         bool applyNpcRagdollKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity, const osg::Vec3f& point);
         void stopNpcRagdoll(const MWWorld::Ptr& ptr);
         bool detachNpcRagdollHead(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,

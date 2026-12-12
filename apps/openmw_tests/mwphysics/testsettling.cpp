@@ -174,6 +174,18 @@ namespace
         EXPECT_FALSE(stepper.withinStepOfGround({ 0, 0, 42 + 40 }, CollisionMask_Default));
     }
 
+    TEST_F(JoltWorld, GlancingContactBelowSleepSpeedDoesNotWakeAStationaryBody)
+    {
+        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
+        mScheduler.bodies().DeactivateBody(body->GetID());
+        BodyPushes pushes(mWorld);
+        pushes.add(body->GetID(), body->GetCenterOfMassPosition(), Vec3::sAxisX(),
+            mWorld.GetPhysicsSettings().mPointVelocitySleepThreshold * .5f, 64.f);
+        step();
+        EXPECT_FALSE(body->IsActive());
+        EXPECT_TRUE(pushes.motors().empty());
+    }
+
     TEST_F(JoltWorld, WalkingPushHasFiniteTractionAndNeverPulls)
     {
         auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
@@ -351,6 +363,111 @@ namespace
         EXPECT_LT((decoded->front().GetTranslation() - part.GetTranslation()).Length(), .00001);
     }
 
+    TEST_F(JoltWorld, PreplacedCorpseRestsOnItsLowestLinkWithoutFallingOrWaking)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(6, 6, 3)), RVec3(10, 0, 3), Layers::RIGID_SURFACE);
+        std::vector<JPH::Body*> links;
+        for (const int x : { -10, 10 })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, 27),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            links.push_back(body);
+        }
+        mScheduler.addRagdollBodies(links, {}, nullptr, Vec3(0, 0, 27), RagdollStart::Placed);
+        mScheduler.sleepRagdollBodies(links);
+        step(12);
+        for (const auto* body : links)
+        {
+            EXPECT_FALSE(body->IsActive());
+            EXPECT_NEAR(body->GetPosition().GetZ(), 9., .02);
+            EXPECT_NEAR(body->GetLinearVelocity().Length(), 0.f, .001f);
+        }
+        EXPECT_NEAR((links[0]->GetPosition() - links[1]->GetPosition()).Length(), 20., .001);
+        mScheduler.removeRagdollBodies(links, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, RestoredLinkAgainstANearlyVerticalWallFindsTheFloor)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        const auto side = Vec3(1, 0, .06f).Normalized();
+        add(new JPH::PlaneShape(JPH::Plane(side, 0)), RVec3::sZero(), Layers::WORLD);
+        const float x = (3.01f - 11 * side.GetZ()) / side.GetX();
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, 11),
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(x, 0, 11), RagdollStart::RestoredWhole);
+        mScheduler.sleepRagdollBodies({ body });
+        step(12);
+        EXPECT_FALSE(body->IsActive());
+        EXPECT_NEAR(body->GetPosition().GetZ(), 3., .1);
+        EXPECT_GE(Vec3(body->GetPosition()).Dot(side), 2.9f);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, PreplacedCorpseClearsTheStandingNeighbourWithoutSinkingOrClimbing)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(6, 6, 20)), RVec3(10, 0, 20), Layers::ACTOR);
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(6), RVec3(0, 0, 11),
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, 11), RagdollStart::Placed);
+        mScheduler.sleepRagdollBodies({ body });
+        step(12);
+        EXPECT_FALSE(body->IsActive());
+        EXPECT_NEAR(body->GetPosition().GetX(), -2. - mWorld.GetPhysicsSettings().mSpeculativeContactDistance, .02);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 6., .02);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, PlacedCorpseClearsTheFootprintOfAnActorEvenWhenTheContactNormalIsVertical)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(14, 33, 25)), RVec3(1, 0, 25), Layers::ACTOR);
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, 3),
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, 3), RagdollStart::Placed);
+        mScheduler.sleepRagdollBodies({ body });
+        step(12);
+        EXPECT_FALSE(body->IsActive());
+        EXPECT_NEAR(body->GetPosition().GetX(), -16. - mWorld.GetPhysicsSettings().mSpeculativeContactDistance, .02);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 3., .02);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, ImportedCorpseFindsTheNewSurfaceOnceWithoutFollowingTheStandingCollider)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(6, 6, 20)), RVec3(10, 0, 20), Layers::ACTOR);
+        for (const double oldBottom : { -1.375, 3.125 })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(6), RVec3(0, 0, 6 + oldBottom),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, 6), RagdollStart::RestoredWhole);
+            mScheduler.sleepRagdollBodies({ body });
+            step(12);
+            EXPECT_FALSE(body->IsActive());
+            EXPECT_NEAR(body->GetPosition().GetX(), 0., .01);
+            EXPECT_NEAR(body->GetPosition().GetZ(), 6., .01);
+            EXPECT_NEAR(body->GetLinearVelocity().Length(), 0.f, .001f);
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+        }
+    }
+
     TEST_F(JoltWorld, NewRigsClearLongTipsWhileSavedPosesKeepTheirOffsets)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
@@ -366,7 +483,10 @@ namespace
             {
                 mScheduler.sleepRagdollBodies({ body });
                 EXPECT_FALSE(body->IsActive());
-                EXPECT_NEAR(body->GetPosition().GetZ(), 120.5, .01);
+                // A placed corpse is fitted to the surface before it goes to
+                // sleep. It must not retain the free fall clearance.
+                EXPECT_NEAR(body->GetPosition().GetZ(), 120., .01);
+                EXPECT_NEAR(shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()), 0.f, .01f);
             }
             else if (placement == RagdollStart::Active)
             {

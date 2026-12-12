@@ -40,6 +40,12 @@ namespace MWPhysics
             if (!body.IsDynamic() || body.GetObjectLayer() != Layers::RAGDOLL)
                 return;
 
+            // A glancing sweep can have a tiny closing velocity even when
+            // a neighbour is merely turning. Do not wake an entire sleeping
+            // island for a motor below Jolt's own sleep threshold.
+            if (!body.IsActive() && speed <= mWorld.GetPhysicsSettings().mPointVelocitySleepThreshold)
+                return;
+
             // Limit traction to a fraction of the actor's weight. The
             // reference human rig weighs 64. Scale strength by area.
             const float scale = halfHeight / 64.f;

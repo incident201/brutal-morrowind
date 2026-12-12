@@ -8,7 +8,9 @@
 #include <Jolt/Physics/Collision/ShapeCast.h>
 
 #include <components/misc/brutalconstants.hpp>
+#include <components/misc/constants.hpp>
 
+#include "constants.hpp"
 #include "dynamics.hpp"
 #include "joltfilters.hpp"
 #include "limbsevering.hpp"
@@ -24,6 +26,250 @@ namespace MWPhysics
             for (unsigned i = 0; i < 3; ++i)
                 error = std::max(error, (actual.GetColumn3(i) - expected.GetColumn3(i)).Abs().ReduceMax());
             return error;
+        }
+
+        struct RestingSurface final : JPH::ObjectLayerFilter
+        {
+            explicit RestingSurface(bool actors = false) : mActors(actors) {}
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return (mActors && layer == Layers::ACTOR) || layer == Layers::RAGDOLL
+                    || FixedScenery{}.ShouldCollide(layer);
+            }
+            bool mActors;
+        };
+
+        // The standing actor exists until all its new links are registered.
+        // Its own cylinder must not displace the body being fitted.
+        struct IgnoreOwner final : JPH::BodyFilter
+        {
+            IgnoreOwner(const PhysicsTaskScheduler& scheduler, const JPH::Body* first)
+                : mScheduler(scheduler), mOwner(scheduler.getUserPointer(first))
+            {
+            }
+            bool ShouldCollideLocked(const JPH::Body& other) const override
+            {
+                if (!mOwner || (other.GetObjectLayer() != Layers::ACTOR && other.GetObjectLayer() != Layers::RAGDOLL))
+                    return true;
+                const auto* holder = mScheduler.getUserPointer(&other);
+                return !holder || holder->getPtr() != mOwner->getPtr();
+            }
+            const PhysicsTaskScheduler& mScheduler;
+            const PtrHolder* mOwner;
+        };
+
+        // Sleeping bodies have no current manifold. A ray from the pelvis
+        // misses stair edges and can mistake a gap under one part for a gap
+        // under the entire body. Sweep all the actual shapes instead.
+        float supportDistance(const JPH::NarrowPhaseQuery& query, const std::vector<JPH::Body*>& parts,
+            JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly)
+        {
+            struct Support final : JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>
+            {
+                void AddHit(const JPH::ShapeCastResult& hit) override
+                {
+                    if (hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < -.5f)
+                        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>::AddHit(hit);
+                }
+            } support;
+            const RestingSurface surfaces;
+            const JPH::Vec3 travel(0, 0, -sStepSizeDown);
+            JPH::ShapeCastSettings settings;
+            settings.mUseShrunkenShapeAndConvexRadius = true;
+            for (const auto* body : parts)
+            {
+                if (residentOnly && !body->IsInBroadPhase())
+                    continue;
+                auto pose = body->GetCenterOfMassTransform();
+                pose.SetTranslation(pose.GetTranslation() + offset);
+                query.CastShape(JPH::RShapeCast(body->GetShape(), JPH::Vec3::sReplicate(1.f), pose, travel),
+                    settings, pose.GetTranslation(), support, {}, surfaces, owner);
+                if (support.HadHit() && support.mHit.mFraction <= 0.f)
+                    return 0.f;
+            }
+            return support.HadHit() ? sStepSizeDown * support.mHit.mFraction : sStepSizeDown;
+        }
+
+        JPH::Vec3 clipTranslation(const JPH::NarrowPhaseQuery& query,
+            const std::vector<JPH::Body*>& parts, JPH::Vec3 shift, bool escapingOverlap = false)
+        {
+            // Only restrict motion into an obstacle. A boot touching the ground
+            // must not prevent the entire rig moving away from that same ground.
+            const FixedScenery scenery;
+            const auto scale = JPH::Vec3::sReplicate(1.f);
+            JPH::ShapeCastSettings settings;
+            settings.mReturnDeepestPoint = true;
+            settings.mUseShrunkenShapeAndConvexRadius = true;
+            settings.mCollectFacesMode = JPH::ECollectFacesMode::CollectFaces;
+            for (const auto* body : parts)
+            {
+                JPH::AllHitCollisionCollector<JPH::CastShapeCollector> obstacles;
+                const auto pose = body->GetCenterOfMassTransform();
+                const auto travel = shift;
+                query.CastShape(JPH::RShapeCast(body->GetShape(), scale, pose, travel), settings,
+                    pose.GetTranslation(), obstacles, {}, scenery);
+                for (const auto& obstacle : obstacles.mHits)
+                {
+                    // An ESM pose may already straddle a thin surface. Let
+                    // the overlap query choose which way clears it. Stop at
+                    // any new surface encountered along the way.
+                    if (escapingOverlap && obstacle.mFraction == 0.f)
+                        continue;
+                    const auto& face = obstacle.mShape2Face;
+                    if (face.size() == 3 && obstacle.mFraction == 0.f
+                        && (face[1] - face[0]).Cross(face[2] - face[0]).Dot(shift) >= 0.f)
+                        continue;
+                    const auto n = obstacle.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                    const auto excess = n.Dot(shift - obstacle.mFraction * travel);
+                    if (excess > .001f)
+                        shift -= n * excess;
+                }
+            }
+            return shift;
+        }
+
+        // A body under a standing actor often has a vertical separation
+        // normal. Flattening it magnifies numerical noise or moves the body
+        // further into the actor. Sweep back from the sides instead and keep
+        // the shortest horizontal correction that clears every link.
+        JPH::Vec3 clearStandingActor(const std::vector<JPH::Body*>& parts, JPH::Vec3Arg shift,
+            const JPH::Body& actor, float margin)
+        {
+            const auto shape = actor.GetTransformedShape();
+            const auto start = parts.front()->GetCenterOfMassPosition() + shift;
+            auto away = JPH::Vec3(start - actor.GetCenterOfMassPosition());
+            away.SetZ(0.f);
+            const auto x = JPH::Vec3::sAxisX(), y = JPH::Vec3::sAxisY();
+            JPH::Vec3 best = JPH::Vec3::sZero();
+            JPH::ShapeCastSettings settings;
+            settings.mUseShrunkenShapeAndConvexRadius = true;
+            for (const auto& direction : { away.NormalizedOr(x), x, -x, y, -y })
+            {
+                const auto travel = direction * sStepSizeDown;
+                JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+                for (const auto* body : parts)
+                {
+                    auto pose = body->GetCenterOfMassTransform();
+                    pose.SetTranslation(pose.GetTranslation() + shift + travel);
+                    shape.CastShape(JPH::RShapeCast(body->GetShape(), JPH::Vec3::sReplicate(1.f), pose, -travel),
+                        settings, start, hit);
+                    if (hit.HadHit() && hit.mHit.mFraction <= 0.f)
+                        break;
+                }
+                if (!hit.HadHit() || hit.mHit.mFraction <= 0.f)
+                    continue;
+                const auto offset = direction * ((1.f - hit.mHit.mFraction) * sStepSizeDown + margin);
+                if (best.IsNearZero() || offset.LengthSq() < best.LengthSq())
+                    best = offset;
+            }
+            return best;
+        }
+
+        // ESM death poses were authored against the standing actor's collision
+        // bounds. Fit the connected body on the detailed surface before it goes
+        // to sleep. Simulating a fall here would also let currents, gravity and
+        // buoyancy carry a quest corpse away before it has ever been touched.
+        JPH::Vec3 fitRestingPose(const JPH::PhysicsSystem& world,
+            const std::vector<JPH::Body*>& parts, const IgnoreOwner& owner, bool clearActors)
+        {
+            const RestingSurface surfaces(clearActors);
+            const auto& query = world.GetNarrowPhaseQuery();
+            auto best = JPH::Vec3::sZero();
+            // Prefer a supported pose clear of solid geometry. Only then
+            // separate it from standing actors, who can also move away.
+            bool buried = false;
+            std::pair<float, float> bestDepth{ std::numeric_limits<float>::max(), 0.f };
+            JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            // Sleeping poses restored from a save need not be nudged closer
+            // than Jolt's contact envelope. Re-fitting on every cell visit
+            // would accumulate displacement from tiny changes in the skin.
+            const auto& settings = world.GetPhysicsSettings();
+            const float contactDistance = clearActors ? settings.mPenetrationSlop : settings.mSpeculativeContactDistance;
+            const auto project = [&](JPH::Vec3 shift) {
+                auto previous = shift;
+                for (int attempt = 0; attempt < 2 * sMaxIterations; ++attempt)
+                {
+                    if (!shift.IsNearZero())
+                        shift = clipTranslation(query, parts, shift, true);
+                    if (attempt > 0 && (shift - previous).LengthSq() < 1.e-6f)
+                        break;
+                    previous = shift;
+                    const float distance = supportDistance(query, parts, shift, owner, false);
+                    if (distance == sStepSizeDown && !shift.IsNearZero())
+                        break; // Do not move off a ledge to make room for an actor.
+                    if (distance > contactDistance && distance < sStepSizeDown)
+                        shift.SetZ(shift.GetZ() - distance);
+
+                    hits.Reset();
+                    for (const auto* body : parts)
+                    {
+                        auto pose = body->GetCenterOfMassTransform();
+                        pose.SetTranslation(pose.GetTranslation() + shift);
+                        query.CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1.f), pose, {},
+                            pose.GetTranslation(), hits, {}, surfaces, owner);
+                    }
+                    std::pair<float, float> depth{};
+                    bool belowSupport = false;
+                    auto solid = JPH::Vec3::sZero();
+                    const JPH::Body* actor = nullptr;
+                    // Resolve the deepest plane first, then project the correction
+                    // onto the other contact planes. A single contact can otherwise
+                    // push a body back and forth in a corner or under a boulder.
+                    hits.Sort();
+                    for (const auto& hit : hits.mHits)
+                    {
+                        if (hit.mPenetrationDepth <= sCollisionMargin)
+                            continue;
+                        const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+                        if (other && other->GetObjectLayer() == Layers::ACTOR)
+                        {
+                            if (!actor)
+                            {
+                                actor = other;
+                                depth.second = hit.mPenetrationDepth;
+                            }
+                            continue;
+                        }
+                        depth.first = std::max(depth.first, hit.mPenetrationDepth);
+                        const auto n = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                        belowSupport |= n.GetZ() < -.5f;
+                        solid += n * std::max(0.f, hit.mPenetrationDepth - n.Dot(solid));
+                    }
+                    if (!clearActors && attempt == 0 && shift.IsNearZero() && !belowSupport)
+                    {
+                        // An intact pose is already supported. Keep even deliberate overhead contacts.
+                        bestDepth = {};
+                        break;
+                    }
+                    if (depth < bestDepth || (depth == bestDepth && shift.LengthSq() < best.LengthSq()))
+                    {
+                        best = shift;
+                        bestDepth = depth;
+                        buried = belowSupport;
+                    }
+                    if (depth.first == 0.f && !actor)
+                        break;
+                    auto step = solid;
+                    if (depth.first == 0.f && actor)
+                        step = -clearStandingActor(parts, shift, *actor, world.GetPhysicsSettings().mSpeculativeContactDistance);
+                    if (step.IsNearZero() || (shift - step).LengthSq() > sStepSizeDown * sStepSizeDown)
+                        break;
+                    shift -= step;
+                }
+            };
+
+            project(best);
+            // A corner can trap a limb below the supporting surface. Try
+            // nearby approaches, always sweeping from the original pose.
+            // Overhead objects can be intentional (a hanging trophy or an
+            // anchored corpse). Do not move a body around or on top of them.
+            if (buried || (bestDepth.first == 0.f && bestDepth.second > 0.f))
+            {
+                const auto x = JPH::Vec3::sAxisX(), y = JPH::Vec3::sAxisY();
+                for (const auto& direction : { x, -x, y, -y, x + y, x - y, -x + y, -x - y })
+                    project(direction.Normalized() * (Constants::sStepSizeUp * .5f));
+            }
+            return best;
         }
 
         // Mutable order is required by Jolt's batch add/remove operations.
@@ -121,14 +367,6 @@ namespace MWPhysics
         float deepestSupport = -std::numeric_limits<float>::max();
         // A diagnostic query measures real overlap even for two sleeping
         // islands, which no longer generate contact events each frame.
-        struct Neighbours final : JPH::ObjectLayerFilter
-        {
-            bool ShouldCollide(JPH::ObjectLayer layer) const override
-            {
-                return layer == Layers::RAGDOLL || layer == Layers::ACTOR || layer == Layers::RIGID_SURFACE
-                    || layer == Layers::WORLD || layer == Layers::DOOR || layer == Layers::HEIGHTMAP;
-            }
-        };
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         JPH::CollideShapeSettings settings;
         settings.mMaxSeparationDistance = mWorld.GetPhysicsSettings().mPenetrationSlop * 2.f;
@@ -145,7 +383,7 @@ namespace MWPhysics
             hits.Reset();
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
                 body->GetCenterOfMassTransform(), settings, body->GetCenterOfMassPosition(), hits,
-                {}, Neighbours{}, JPH::IgnoreSingleBodyFilter(body->GetID()));
+                {}, RestingSurface(true), JPH::IgnoreSingleBodyFilter(body->GetID()));
             for (const auto& hit : hits.mHits)
             {
                 const auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
@@ -183,6 +421,9 @@ namespace MWPhysics
         result["sceneryPenetration"] = sceneryPenetration;
         result["wallContacts"] = walls;
         result["supportContacts"] = supports;
+        result["supportPenetration"] = std::max(0.f, deepestSupport);
+        result["supportDistance"] = supports || bodies.empty() ? 0.f
+            : supportDistance(mWorld.GetNarrowPhaseQuery(), bodies, JPH::Vec3::sZero(), IgnoreOwner(*this, bodies.front()), true);
         result["supportX"] = support.GetX();
         result["supportY"] = support.GetY();
         result["supportZ"] = support.GetZ();
@@ -294,28 +535,7 @@ namespace MWPhysics
         if (shift.LengthSq() < 1.e-4f)
             return;
 
-        // Only restrict motion into an obstacle. A boot touching the ground
-        // must not prevent the entire rig moving away from that same ground.
-        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
-        for (const auto* body : parts)
-        {
-            JPH::AllHitCollisionCollector<JPH::CastShapeCollector> obstacles;
-            const auto pose = body->GetCenterOfMassTransform();
-            const auto travel = shift;
-            query.CastShape(JPH::RShapeCast(body->GetShape(), scale, pose, travel), settings,
-                pose.GetTranslation(), obstacles, {}, scenery);
-            for (const auto& obstacle : obstacles.mHits)
-            {
-                const auto& face = obstacle.mShape2Face;
-                if (face.size() == 3 && obstacle.mFraction == 0.f
-                    && (face[1] - face[0]).Cross(face[2] - face[0]).Dot(shift) >= 0.f)
-                    continue;
-                const auto n = obstacle.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-                const auto excess = n.Dot(shift - obstacle.mFraction * travel);
-                if (excess > .001f)
-                    shift -= n * excess;
-            }
-        }
+        shift = clipTranslation(query, parts, shift);
         for (auto* body : parts)
             bodies().SetPosition(body->GetID(), body->GetPosition() + shift, JPH::EActivation::DontActivate);
     }
@@ -326,8 +546,20 @@ namespace MWPhysics
     {
         if (bodies.empty())
             return;
-        if (placement != RagdollStart::Saved)
+        if (placement == RagdollStart::Active || placement == RagdollStart::Placed)
             sanitizeRagdollSpawn(bodies, safeAnchor);
+        if (placement == RagdollStart::Placed || placement == RagdollStart::RestoredWhole)
+        {
+            // Saved whole poses already have an anchor. Recheck the floor,
+            // keeping nearby actors out of this query. The previous cell may
+            // have unloaded while the body was still in motion.
+            const auto offset = fitRestingPose(mWorld, bodies, IgnoreOwner(*this, bodies.front()),
+                placement == RagdollStart::Placed);
+            if (!offset.IsNearZero())
+                for (auto* body : bodies)
+                    mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + offset,
+                        JPH::EActivation::DontActivate);
+        }
         auto ids = bodyIds(bodies);
         auto joints = jointConstraints(constraints);
         for (auto* body : bodies)

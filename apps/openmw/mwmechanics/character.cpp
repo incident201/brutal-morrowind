@@ -560,6 +560,19 @@ namespace MWMechanics
 {
     namespace
     {
+        bool isPlacedCorpse(const MWWorld::Ptr& ptr)
+        {
+            if (!ptr.getCellRef().getRefNum().hasContentFile()
+                || ptr.getClass().getCreatureStats(ptr).getHealth().getBase() != 0.f)
+                return false;
+            if (ptr.getClass().isNpc())
+            {
+                const auto* base = ptr.get<ESM::NPC>()->mBase;
+                return base->mNpdtType == ESM::NPC::NPC_DEFAULT && base->mNpdt.mHealth == 0;
+            }
+            return ptr.getType() == ESM::Creature::sRecordId && ptr.get<ESM::Creature>()->mBase->mData.mHealth == 0;
+        }
+
         // Dark Messiah's sword combos, parry and kicks use one-handed melee weapons.
         bool isBrutalOneHanded(ESM::RefId weaponType)
         {
@@ -1420,7 +1433,7 @@ namespace MWMechanics
             // NPC death never runs a canned sequence. A loaded finished corpse
             // may sample its saved static endpoint, but must not disturb either
             // a physical ragdoll or the unsupported-skeleton frozen fallback.
-            if (!stats.isDead() || !stats.isDeathAnimationFinished() || startpoint < 1.f
+            if (!stats.isDead() || (!stats.isDeathAnimationFinished() && !isPlacedCorpse(mPtr)) || startpoint < 1.f
                 || (mAnimation && mAnimation->isRagdollPose())
                 || !MWBase::Environment::get().getWorld()->getNpcRagdollState(mPtr).empty())
                 return;
@@ -8223,6 +8236,19 @@ namespace MWMechanics
             const osg::Vec3f deathPush = std::exchange(stats.mBrutalPlayerDeathPush, {});
             if (hasPhysicalDeath())
             {
+                // Non-persistent references with zero health still go through
+                // Started and JustFinished. Sample their endpoint like a persistent
+                // corpse, then let the usual in-range restore fit the sleeping rig.
+                // Simulating a live death from an unevaluated standing pose would
+                // displace them before the player reaches the cell.
+                if (mPtr != getPlayer() && isPlacedCorpse(mPtr) && mAnimation && !mAnimation->isRagdollPose())
+                {
+                    mFloatToSurface = false;
+                    mDeathState = chooseRandomDeathState();
+                    if (!mSkipAnim && !isScriptedAnimPlaying())
+                        playDeath(1.f, mDeathState);
+                    return Result_DeathAnimStarted;
+                }
                 // Capture the last evaluated pose before a death animation or
                 // its idle/weapon resets can replace the rendered stance.
                 // This base NPC death behavior also applies with enhancements

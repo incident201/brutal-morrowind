@@ -837,7 +837,15 @@ namespace MWPhysics
             const bool isPlayer = ptr == world->getPlayerConstPtr();
             const bool godmode = isPlayer && world->getGodModeState();
             if (stats.isDead())
+            {
                 physicActor->clearExternalVelocity();
+                // Until the saved pose is installed the standing hull would
+                // walk the reference up steps, down slopes or out of a wall
+                // once again on every cell visit.
+                if (!isPlayer && stats.isDeathAnimationFinished() && Settings::game().mBrutalRagdoll
+                    && (ptr.getClass().isNpc() || findCreatureRig(ptr)))
+                    continue;
+            }
             const bool inert = stats.isDead()
                 || (!godmode && stats.getMagicEffects().getOrDefault(ESM::MagicEffect::Paralyze).getModifier() > 0);
             if (isPlayer && (physicActor->isExternalVelocityResetPending() || inert
@@ -1042,7 +1050,7 @@ namespace MWPhysics
 
     void PhysicsSystem::createNpcRagdoll(const MWWorld::Ptr& ptr,
         const std::map<std::string, osg::Matrixf, std::less<>>& bones, const osg::Vec3f& kick,
-        const std::optional<osg::Vec3f>& contact, RagdollSpawn spawn)
+        const std::optional<osg::Vec3f>& contact, RagdollSpawn spawn, bool fitSavedPose)
     {
         const bool fromSave = spawn != RagdollSpawn::Death;
         const bool skipSanitize = spawn == RagdollSpawn::SavedPose || spawn == RagdollSpawn::LegacyPose
@@ -1064,15 +1072,13 @@ namespace MWPhysics
             ? sample->second.motion : Ragdoll::BoneMotion{};
         const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
         Ragdoll::UnsupportedExtremityBones unsupportedBones;
-        // Restored bone poses differ from the unloaded death animation mesh, so skip
-        // sampling animation-pose extremity skin vertices for saved-pose ragdolls.
-        const auto surfaceVertices = (!skipSanitize && animation)
+        const auto surfaceVertices = animation
             ? animation->getRagdollExtremityVertices(&unsupportedBones)
             : Ragdoll::ExtremityVertices{};
         const auto* rig = findCreatureRig(ptr);
         const auto* baseNode = ptr.getRefData().getBaseNode();
         const bool startAsleep = fromSave && !(rig && spawn == RagdollSpawn::RejectedPose);
-        const auto placement = skipSanitize ? RagdollStart::Saved
+        const auto placement = fitSavedPose ? RagdollStart::RestoredWhole : skipSanitize ? RagdollStart::Saved
             : startAsleep ? RagdollStart::Placed : RagdollStart::Active;
         const auto physicalKick = rig && effectiveContact
             ? effectiveKick * rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f) : effectiveKick;
@@ -3988,6 +3994,7 @@ namespace MWPhysics
               || (Settings::game().mBrutalSlide && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSlideLow))
               && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalClinchActive)
         , mBrutalRushing(isPlayer && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalRushing)
+        , mHasMovementInput(actor.getPtr().getClass().getMovementSettings(actor.getPtr()).mSpeedFactor > 0.f)
         , mBrutalSliding(mKineticMovement && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSliding)
         , mBrutalSlideLow(isPlayer && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSlideLow)
         , mBrutalSlideFrictionBlend(mBrutalSliding ? 1.f

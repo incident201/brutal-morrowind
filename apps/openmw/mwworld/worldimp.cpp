@@ -1325,13 +1325,16 @@ namespace MWWorld
         if (!force && mPhysics->hasRagdoll(ptr))
             return;
 
-        // A moved creature corpse is anchored at the bottom of its ragdoll.
-        // Adjusting the standing capsule before pose restore can raise it by
-        // another 20 units on every load. Still place authored corpses and
-        // honour explicit ground placement.
-        if (!force && ptr.getType() == ESM::REC_CREA && Settings::game().mBrutalRagdoll
-            && ptr.getClass().getCreatureStats(ptr).isDead() && pos != ptr.getCellRef().getPosition().asVec3()
-            && MWPhysics::findCreatureRig(ptr))
+        // The reference of a physical corpse is already at the bottom of
+        // its linked shapes. A subsequent cell load must not snap that point
+        // to the floor of a standing cylinder before the pose is restored.
+        // Authored positions, explicit placement and repaired references
+        // still need the normal terrain and water checks.
+        if (!force && Settings::game().mBrutalRagdoll && ptr.getClass().isActor()
+            && !ptr.getRefData().mBrutalCorpsePositionRepaired
+            && pos != ptr.getCellRef().getPosition().asVec3()
+            && ptr.getClass().getCreatureStats(ptr).isDead()
+            && (ptr.getClass().isNpc() || MWPhysics::findCreatureRig(ptr)))
             return;
 
         const float terrainHeight = ptr.getCell()->isExterior()
@@ -1522,7 +1525,7 @@ namespace MWWorld
     }
 
     bool World::startNpcRagdoll(const Ptr& ptr, const osg::Vec3f& kick,
-        const std::optional<osg::Vec3f>& contact, const std::string& savedPose, bool fromSave)
+        const std::optional<osg::Vec3f>& contact, const std::string& savedPose, bool fromSave, bool fitSavedPose)
     {
         // A lethal kick can finish an already fallen, living actor. Keep that
         // body's pose/momentum and deliver this contact once instead of rebuilding it.
@@ -1595,13 +1598,21 @@ namespace MWWorld
             }
         }
         animation->beginRagdollPose();
-        try { mPhysics->createNpcRagdoll(ptr, bones, kick, contact, spawn); }
-        catch (...) { animation->endRagdollPose(); throw; }
-        if (poseRestored)
-            // Cut restores queued in this same update must see the saved body pose,
-            // before the next physics/render frame (a detached head may be far away).
-            for (const auto& name : boneNames)
-                animation->setBoneWorldMatrix(name, bones.at(name));
+        try
+        {
+            // Fit the collision hulls to the saved skin. The previous cell's
+            // hands or boots may be the only parts touching the ground. Using
+            // a death animation here would reshape them on every visit.
+            if (poseRestored)
+                for (const auto& name : boneNames)
+                    animation->setBoneWorldMatrix(name, bones.at(name));
+            mPhysics->createNpcRagdoll(ptr, bones, kick, contact, spawn, fitSavedPose && poseRestored && spawn != Spawn::Separated);
+        }
+        catch (...)
+        {
+            animation->endRagdollPose();
+            throw;
+        }
         ptr.getRefData().mBrutalCorpsePositionRepaired = false;
         return true;
     }

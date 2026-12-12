@@ -324,7 +324,7 @@ namespace MWBase
         virtual bool canStartNpcRagdoll(const MWWorld::Ptr& ptr) = 0;
         virtual bool startNpcRagdoll(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
-            bool fromSave = false) = 0;
+            bool fromSave = false, bool fitSavedPose = false) = 0;
         virtual bool startNpcDecapitation(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
             const osg::Vec3f& cutDirection, bool corpseCut = false) = 0;
         virtual bool startNpcBisection(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,

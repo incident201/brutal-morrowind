@@ -447,7 +447,7 @@ namespace MWWorld
         bool canStartNpcRagdoll(const Ptr& ptr) override;
         bool startNpcRagdoll(const Ptr& ptr, const osg::Vec3f& kick,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
-            bool fromSave = false) override;
+            bool fromSave = false, bool fitSavedPose = false) override;
         bool startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
             bool corpseCut = false) override;
         bool startNpcBisection(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
