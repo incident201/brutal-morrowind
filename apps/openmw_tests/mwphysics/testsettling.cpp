@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
+#include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
 #include <apps/openmw/mwphysics/actorconvexcallback.hpp>
@@ -503,6 +504,39 @@ namespace
         EXPECT_FALSE(needsRotationSubstep(*body, dt * .5f));
         mScheduler.bodies().SetShape(body->GetID(), new JPH::SphereShape(1), false, JPH::EActivation::Activate);
         EXPECT_FALSE(needsRotationSubstep(*body, dt));
+    }
+
+    TEST(BipedHip, BothSidesAllowSeatedFlexionAndLimitExtension)
+    {
+        // A winged biped can land sitting with both feet pinned to the
+        // floor. A hip stop before 90 degrees forces the knees apart.
+        for (const auto& pose : { Quat::sIdentity(), Quat::sRotation(Vec3(1, 2, 3).Normalized(), 2.4f) })
+        {
+            const auto right = pose.RotateAxisX();
+            const auto forward = pose.RotateAxisY();
+            const auto up = pose.RotateAxisZ();
+            for (float side : { -1.f, 1.f })
+            {
+                const auto axis = bipedHipLimitAxis(right, forward, up, side);
+                EXPECT_TRUE(axis.IsNormalized());
+                EXPECT_GT(axis.Dot(right) * side, 0.f);
+                const auto y = right.Cross(axis).Normalized();
+                const auto z = axis.Cross(y);
+                JPH::SwingTwistConstraintPart limits;
+                RagdollEnhancement::setLimits(limits, Vec3(68, 32, 25) * JPH::DegreesToRadians(1.f), 0.f);
+                const auto allows = [&](float angle) {
+                    const auto thigh = Quat::sRotation(right, JPH::DegreesToRadians(angle)) * -up;
+                    auto swing = Quat::sFromTo(Vec3::sAxisX(), Vec3(axis.Dot(thigh), y.Dot(thigh), z.Dot(thigh)));
+                    auto twist = Quat::sIdentity();
+                    JPH::uint clamped;
+                    limits.ClampSwingTwist(swing, twist, clamped);
+                    return clamped == 0;
+                };
+                EXPECT_TRUE(allows(95.f));
+                EXPECT_TRUE(allows(0.f));
+                EXPECT_FALSE(allows(-45.f));
+            }
+        }
     }
 
     TEST_F(JoltWorld, BentKneeRetainsLateralClearanceWithoutDrivingAgainstTheHardLimit)

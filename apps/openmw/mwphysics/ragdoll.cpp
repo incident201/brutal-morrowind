@@ -1724,10 +1724,7 @@ namespace MWPhysics
                     case HumanoidRole::RThigh:
                     {
                         const float side = role == HumanoidRole::LThigh ? float(-1) : float(1);
-                        // Keep maximum forward hip flexion below 80 deg (< 90 deg) so legs on a
-                        // supine corpse can never cross vertical and pin against the hip hard stop.
-                        const JPH::Vec3 xLim = (-float(0.97) * torsoU + float(0.18) * side * torsoR
-                            + float(0.14) * torsoF).Normalized();
+                        const JPH::Vec3 xLim = bipedHipLimitAxis(torsoR, torsoF, torsoU, side);
                         const JPH::Vec3 xNeut = (-float(0.97) * torsoU + float(0.16) * side * torsoR
                             + float(0.10) * torsoF).Normalized();
                         setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, false);

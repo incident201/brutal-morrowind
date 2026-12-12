@@ -6,6 +6,16 @@
 
 namespace MWPhysics
 {
+    // Creature hips use a 68 degree half cone for flexion. Aim the cone
+    // forward so the knees can reach the chest without permitting the
+    // same excursion behind the pelvis. Mirroring changes only abduction.
+    inline JPH::Vec3 bipedHipLimitAxis(JPH::Vec3Arg right, JPH::Vec3Arg forward, JPH::Vec3Arg up, float side)
+    {
+        const auto flexion = JPH::Quat::sRotation(right, JPH::DegreesToRadians(35.f));
+        const auto abduction = JPH::Quat::sRotation(forward, JPH::DegreesToRadians(-side * 10.f));
+        return flexion * abduction * -up;
+    }
+
     // Authored editable standard-humanoid profile. Actor axes R=+X,F=+Y,U=+Z;
     // visual long-bone +X follows its segment. Not captured from a death pose.
     struct RagdollNeutralProfile
