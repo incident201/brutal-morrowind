@@ -149,6 +149,27 @@ namespace
         EXPECT_NEAR(item->GetPosition().GetZ(), 10.f, .2f);
     }
 
+    TEST_F(JoltWorld, HeldPropsAndFragmentsDoNotOccludeTheGripObstacle)
+    {
+        const auto* obstacle = add(new JPH::BoxShape(Vec3(50, 2, 50)), RVec3(0, 76, 0), Layers::WORLD);
+        const auto* item = add(new JPH::BoxShape(Vec3(6, 3, 10)), RVec3(0, 40, 0), Layers::PROP);
+        const auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 20, 0), Layers::RAGDOLL);
+        const auto hit = [&](int mask) {
+            JPH::RRayCast ray(RVec3::sZero(), Vec3(0, 100, 0));
+            JPH::RayCastResult result;
+            mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {}, MaskedObjectLayerFilter(mask));
+            return result.mBodyID;
+        };
+        mScheduler.bodies().SetObjectLayer(item->GetID(), Layers::PROP | Layers::HELD);
+        mScheduler.bodies().SetObjectLayer(limb->GetID(), Layers::RAGDOLL | Layers::HELD);
+        EXPECT_EQ(hit(Layers::WORLD), obstacle->GetID());
+        EXPECT_EQ(hit(Layers::WORLD | Layers::DYNAMIC_WORLD), obstacle->GetID());
+        mScheduler.bodies().SetObjectLayer(item->GetID(), Layers::PROP);
+        mScheduler.bodies().SetObjectLayer(limb->GetID(), Layers::RAGDOLL);
+        EXPECT_EQ(hit(Layers::WORLD), item->GetID());
+        EXPECT_EQ(hit(Layers::WORLD | Layers::DYNAMIC_WORLD), limb->GetID());
+    }
+
     TEST_F(JoltWorld, AReleasedItemAboveTheEyeDoesNotRaiseTheCameraFloor)
     {
         const auto* floor = add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), Layers::RIGID_SURFACE);

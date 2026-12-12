@@ -32,6 +32,11 @@ namespace MWPhysics
 
         bool ShouldCollide(JPH::ObjectLayer layer) const override
         {
+            // A carried item or fragment follows the first-person grip and is
+            // swept separately. It must not hide a door or wall from a world
+            // query directed through the player's hands.
+            if (layer & Layers::HELD)
+                return false;
             if (mGroup == Layers::ACTOR && layer == Layers::RAGDOLL)
                 return mStepOnBodies;
             // A movement sweep sees the authored hull. Physical bodies
@@ -46,7 +51,7 @@ namespace MWPhysics
                 return false;
             if (!(mMask & Layers::group(layer)))
                 return false;
-            if (mGroup == Layers::ACTOR && ((layer & (Layers::HELD | Layers::RELEASED))
+            if (mGroup == Layers::ACTOR && ((layer & Layers::RELEASED)
                     || ((layer & Layers::DYNAMIC_WORLD) && !(mMask & Layers::ACTOR))))
                 return false;
             return true;
