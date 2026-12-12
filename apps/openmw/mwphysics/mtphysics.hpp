@@ -27,6 +27,8 @@ namespace MWPhysics
 {
     class ContactEvents;
 
+    int physicsWorkerCount(int requested, unsigned int logicalProcessors);
+
     class PhysicsTaskScheduler
     {
     public:

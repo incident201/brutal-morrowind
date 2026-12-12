@@ -46,6 +46,26 @@ namespace
     using JPH::RVec3;
     using JPH::Quat;
 
+    TEST(PhysicsWorkers, AutomaticSelectionIncludesTheCallingThread)
+    {
+        EXPECT_EQ(physicsWorkerCount(-1, 0), 1);
+        EXPECT_EQ(physicsWorkerCount(-1, 1), 0);
+        EXPECT_EQ(physicsWorkerCount(-1, 2), 1);
+        EXPECT_EQ(physicsWorkerCount(-1, 4), 1);
+        EXPECT_EQ(physicsWorkerCount(-1, 8), 3);
+        EXPECT_EQ(physicsWorkerCount(-1, 16), 7);
+        EXPECT_EQ(physicsWorkerCount(-1, 64), 7);
+    }
+
+    TEST(PhysicsWorkers, ExplicitSingleThreadedAndCustomSettingsArePreserved)
+    {
+        EXPECT_EQ(physicsWorkerCount(0, 0), 0);
+        EXPECT_EQ(physicsWorkerCount(0, 32), 0);
+        EXPECT_EQ(physicsWorkerCount(1, 32), 1);
+        EXPECT_EQ(physicsWorkerCount(10, 16), 10);
+        EXPECT_EQ(physicsWorkerCount(24, 4), 3);
+    }
+
     class JoltWorld : public testing::Test
     {
     protected:

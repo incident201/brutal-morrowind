@@ -66,7 +66,7 @@ namespace OMW
     inline const UserStats UserStatsValue<UserStatsType::Physics>::sValue{ "Phys", "physics" };
 
     template <>
-    inline const UserStats UserStatsValue<UserStatsType::PhysicsWorker>::sValue{ " -Async", "physicsworker" };
+    inline const UserStats UserStatsValue<UserStatsType::PhysicsWorker>::sValue{ " -Step", "physicsworker" };
 
     template <>
     inline const UserStats UserStatsValue<UserStatsType::World>::sValue{ "World", "world" };

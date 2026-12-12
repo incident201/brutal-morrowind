@@ -399,6 +399,19 @@ namespace MWPhysics
         }
     }
 
+    int physicsWorkerCount(int requested, unsigned int logicalProcessors)
+    {
+        if (requested >= 0)
+            return std::min(requested, std::max(1, static_cast<int>(logicalProcessors) - 1));
+        if (logicalProcessors == 0)
+            return 1; // hardware_concurrency could not determine the CPU count
+        if (logicalProcessors == 1)
+            return 0;
+        // Jolt runs jobs on the calling thread too. Leave room for the
+        // renderer, streaming and navigation on machines with many cores.
+        return std::clamp(static_cast<int>(logicalProcessors / 2) - 1, 1, 7);
+    }
+
     PhysicsTaskScheduler::PhysicsTaskScheduler(float physicsDt)
         : mContacts(std::make_unique<ContactEvents>())
         , mAllocator(std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(32 * 1024 * 1024))
@@ -406,12 +419,14 @@ namespace MWPhysics
         , mLOSCacheExpiry(Settings::physics().mLineofsightKeepInactiveCache)
         , mBudget(physicsDt)
     {
-        const auto threads = std::clamp<int>(Settings::physics().mAsyncNumThreads, 0,
-            std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+        const int threads = physicsWorkerCount(Settings::physics().mAsyncNumThreads, std::thread::hardware_concurrency());
         if (threads > 0)
             mJobs = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, threads);
         else
+        {
             mJobs = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+            mLOSCacheExpiry = 0;
+        }
 
         Log(Debug::Info) << "Jolt Physics " << JPH_VERSION_MAJOR << "." << JPH_VERSION_MINOR << "."
                          << JPH_VERSION_PATCH << ", " << threads << " worker threads";

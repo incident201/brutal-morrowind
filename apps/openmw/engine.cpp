@@ -319,10 +319,6 @@ namespace
             profiler.addUserStatsLine(v.mLabel, textColor, barColor, v.mTaken, multiplier, average,
                 averageInInverseSpace, v.mBegin, v.mEnd, maxValue);
         });
-        // the forEachUserStatsValue loop is "run" at compile time, hence the settings manager is not available.
-        // Unconditionnally add the async physics stats, and then remove it at runtime if necessary
-        if (Settings::physics().mAsyncNumThreads == 0)
-            profiler.removeUserStatsLine(" -Async");
     }
 
     struct ScreenCaptureMessageBox

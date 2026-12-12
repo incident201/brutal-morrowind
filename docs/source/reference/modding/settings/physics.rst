@@ -5,10 +5,16 @@ async num threads
 -----------------
 
 :Type:		integer
-:Range:		>= 0
-:Default:	1
+:Range:		>= -1
+:Default:	-1
 
-Determines how many threads will be spawned to compute physics update in the background (that is, process actors movement). A value of 0 means that the update will be performed in the main thread.
+Jolt uses the same worker threads for actor movement, collision detection and rigid body simulation.
+The main thread also processes jobs.
+
+With automatic selection (-1), the physics update uses approximately half of the logical processors,
+including the main thread, with up to seven workers. A value of 0 runs all physics on the main thread.
+A positive number requests that many additional workers, subject to the available processor count.
+The launcher exposes this setting as Background Physics Threads.
 
 lineofsight keep inactive cache
 -------------------------------
