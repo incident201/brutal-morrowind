@@ -1129,13 +1129,18 @@ namespace MWPhysics
             };
 
             // Static leaf geometry transforms (unanimated NiTriShape containers under a real
-            // animated NiNode bone) sometimes carry huge baked local offsets that cancel their
-            // vertex coordinates (e.g. kitbashed spider legs at +/-540u). When the leaf's own
-            // origin sits far outside its geometry while its parent NiNode sits at the real
-            // joint pivot, bubble its geometry up to the owning NiNode bone.
+            // animated NiNode bone, e.g. Tri Rob / Tri hood / Tri Steam_Cent_body or kitbashed
+            // offset legs) are baked mesh offsets, never skeleton joints. Bubble their geometry
+            // up to their owning NiNode bone so sub-meshes cannot detach on bogus ConeTwist pivots.
+            const bool hasAnyAnimation = std::any_of(td.mOrder.begin(), td.mOrder.end(), [&](const std::string& l) {
+                const auto& n = td.mBones.at(l);
+                return n.mHasInlineController || animation.hasBoneController(n.mOriginalName);
+            });
             auto isStaticLeafGeometryWrapper = [&](const std::string& lower) -> bool {
                 const auto it = td.mBones.find(lower);
                 if (it == td.mBones.end() || !it->second.mHasDirectDrawable || it->second.mHasChildTransform)
+                    return false;
+                if (td.mSkinBones.contains(lower))
                     return false;
                 if (it->second.mHasInlineController || animation.hasBoneController(it->second.mOriginalName))
                     return false;
@@ -1145,6 +1150,8 @@ namespace MWPhysics
                 if (pit == td.mBones.end() || !liveBones.contains(it->second.mParentLower)
                     || pit->second.mParentLower.empty())
                     return false;
+                if (hasAnyAnimation)
+                    return true;
                 const osg::Vec3f nodeOrigin = it->second.mBindWorld.getTrans();
                 const osg::Vec3f parentOrigin = pit->second.mBindWorld.getTrans();
                 if ((nodeOrigin - parentOrigin).length() <= std::max(16.f, bodyDiag * 0.12f))
@@ -1188,6 +1195,42 @@ namespace MWPhysics
             }
             if (parts.empty())
                 return std::nullopt;
+
+            const bool skinned = td.mSkinBones.size() >= 4;
+
+            // On non-skinned rigid hierarchies, collapse co-located mesh-holder leaves and twin bones
+            // (e.g. Bonelord Rob->Spine1, hood->Neck, Skull->Head, ulna/radius forearm pairs,
+            // Sphere Centurion ball/hip->Root Bone) onto their shared structural pivot so torso robes
+            // and hoods stay unified with the skeleton instead of detaching as sibling bodies.
+            if (!skinned)
+            {
+                bool collapsed = true;
+                while (collapsed)
+                {
+                    collapsed = false;
+                    for (auto it = td.mOrder.rbegin(); it != td.mOrder.rend(); ++it)
+                    {
+                        const std::string& lower = *it;
+                        if (!parts.contains(lower))
+                            continue;
+                        const std::string parent = nearestLiveAncestor(td.mBones.at(lower).mParentLower);
+                        if (parent.empty() || parent == lower || td.mBones.at(parent).mParentLower.empty())
+                            continue;
+                        const float dist = (td.mBones.at(lower).mBindWorld.getTrans()
+                            - td.mBones.at(parent).mBindWorld.getTrans()).length();
+                        if (dist < 3.0f)
+                        {
+                            auto& dst = parts[parent];
+                            dst.mLower = parent;
+                            auto& src = parts[lower].mModelGroups;
+                            dst.mModelGroups.insert(dst.mModelGroups.end(),
+                                std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+                            parts.erase(lower);
+                            collapsed = true;
+                        }
+                    }
+                }
+            }
 
             // Choose root bone cleanly (never an arbitrary limb leaf!).
             auto ancestorsOf = [&](const std::string& bone) {
@@ -1293,7 +1336,6 @@ namespace MWPhysics
             parts[rootBone].mLower = rootBone;
             parts[rootBone].mPinned = true;
 
-            const bool skinned = td.mSkinBones.size() >= 4;
             // Pin the 11 canonical humanoid bones on upright bipeds (guarantees dismemberment!),
             // and pin major skinned limb/head bones on quadrupeds (never rigid sub-mesh holders
             // like WHead_00) so elbows & knees stay articulated.
@@ -1467,32 +1509,112 @@ namespace MWPhysics
 
             const float minSizeRatio = (archetype == CreatureArchetype::Aquatic) ? 0.09f
                 : (archetype == CreatureArchetype::Arthropod) ? 0.12f : 0.15f;
-            while (true)
+            if (!skinned)
             {
-                std::string smallest;
-                float smallestDiag = std::numeric_limits<float>::infinity();
-                for (const auto& [lower, wp] : parts)
+                // Merge rigid hierarchies bottom-up (leaves into their parents first) so proximal
+                // shoulder/hip joints stay intact instead of collapsing upper arms into the torso
+                // while leaving orphaned forearms behind.
+                while (true)
                 {
-                    if (lower == rootBone || wp.mPinned || wp.mHoldsRigid)
-                        continue;
-                    const float d = partDiag(wp);
-                    if (d < smallestDiag)
+                    std::map<std::string, std::vector<std::string>, std::less<>> children;
+                    for (const auto& [lower, _] : parts)
+                        if (lower != rootBone)
+                            children[nearestPart(lower)].push_back(lower);
+
+                    std::string smallestLeaf;
+                    float smallestLeafDiag = std::numeric_limits<float>::infinity();
+                    for (const auto& [lower, wp] : parts)
                     {
-                        smallestDiag = d;
-                        smallest = lower;
+                        if (lower == rootBone || wp.mPinned || wp.mHoldsRigid || !children[lower].empty())
+                            continue;
+                        const float d = partDiag(wp);
+                        if (d < smallestLeafDiag)
+                        {
+                            smallestLeafDiag = d;
+                            smallestLeaf = lower;
+                        }
                     }
+                    if (!smallestLeaf.empty()
+                        && (smallestLeafDiag < minSizeRatio * bodyDiag || parts.size() > sMaxParts))
+                    {
+                        const std::string target = nearestPart(smallestLeaf);
+                        if (target == smallestLeaf)
+                            break;
+                        auto& dst = parts[target].mModelGroups;
+                        auto& src = parts[smallestLeaf].mModelGroups;
+                        dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+                        parts.erase(smallestLeaf);
+                        continue;
+                    }
+
+                    bool mergedParent = false;
+                    for (auto it = td.mOrder.rbegin(); it != td.mOrder.rend(); ++it)
+                    {
+                        const std::string& lower = *it;
+                        auto pit = parts.find(lower);
+                        if (pit == parts.end() || lower == rootBone || pit->second.mPinned || pit->second.mHoldsRigid)
+                            continue;
+                        const auto& ch = children[lower];
+                        if (ch.empty() || partDiag(pit->second) >= 0.09f * bodyDiag)
+                            continue;
+                        if (ch.size() == 1)
+                        {
+                            const std::string& child = ch.front();
+                            auto cit = parts.find(child);
+                            if (cit != parts.end() && !cit->second.mPinned && !cit->second.mHoldsRigid)
+                            {
+                                auto& dst = pit->second.mModelGroups;
+                                auto& src = cit->second.mModelGroups;
+                                dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+                                parts.erase(cit);
+                                mergedParent = true;
+                                break;
+                            }
+                        }
+                        const std::string target = nearestPart(lower);
+                        if (target != lower)
+                        {
+                            auto& dst = parts[target].mModelGroups;
+                            auto& src = pit->second.mModelGroups;
+                            dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+                            parts.erase(pit);
+                            mergedParent = true;
+                            break;
+                        }
+                    }
+                    if (!mergedParent)
+                        break;
                 }
-                if (smallest.empty())
-                    break;
-                if (smallestDiag >= minSizeRatio * bodyDiag && parts.size() <= sMaxParts)
-                    break;
-                const std::string target = nearestPart(smallest);
-                if (target == smallest)
-                    break;
-                auto& dst = parts[target].mModelGroups;
-                auto& src = parts[smallest].mModelGroups;
-                dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                parts.erase(smallest);
+            }
+            else
+            {
+                while (true)
+                {
+                    std::string smallest;
+                    float smallestDiag = std::numeric_limits<float>::infinity();
+                    for (const auto& [lower, wp] : parts)
+                    {
+                        if (lower == rootBone || wp.mPinned || wp.mHoldsRigid)
+                            continue;
+                        const float d = partDiag(wp);
+                        if (d < smallestDiag)
+                        {
+                            smallestDiag = d;
+                            smallest = lower;
+                        }
+                    }
+                    if (smallest.empty())
+                        break;
+                    if (smallestDiag >= minSizeRatio * bodyDiag && parts.size() <= sMaxParts)
+                        break;
+                    const std::string target = nearestPart(smallest);
+                    if (target == smallest)
+                        break;
+                    auto& dst = parts[target].mModelGroups;
+                    auto& src = parts[smallest].mModelGroups;
+                    dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+                    parts.erase(smallest);
+                }
             }
 
             // On aquatic tentacled creatures (e.g. Bull Netch), if a non-root underside hub bone

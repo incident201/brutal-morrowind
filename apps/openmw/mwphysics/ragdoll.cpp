@@ -1127,6 +1127,32 @@ namespace MWPhysics
             if (hopDist[i] == 2) return peripheral ? 0.42f : 0.52f;
             return 0.42f;
         };
+        btVector3 rootMin(0, 0, 0), rootMax(0, 0, 0);
+        btVector3 totalMin(BT_LARGE_FLOAT, BT_LARGE_FLOAT, BT_LARGE_FLOAT);
+        btVector3 totalMax(-BT_LARGE_FLOAT, -BT_LARGE_FLOAT, -BT_LARGE_FLOAT);
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+        {
+            btVector3 bMin, bMax;
+            mParts[i]->mBody->getAabb(bMin, bMax);
+            if (i == 0)
+            {
+                rootMin = bMin;
+                rootMax = bMax;
+            }
+            totalMin.setMin(bMin);
+            totalMax.setMax(bMax);
+        }
+        const btVector3 rootSpan = rootMax - rootMin;
+        const btVector3 totalSpan = totalMax - totalMin;
+        // A tall upright legless column (e.g. Bonelord in a full-length rigid robe) has a wide flat
+        // bottom hem on its root body and no leg joints to buckle, so it would balance upright like a
+        // statue unless given enough pitch angular velocity to clear its base stability angle.
+        const bool tallUprightColumn = !uprightBiped && !isQuadrupedRig
+            && rig.mArchetype == CreatureArchetype::Generic
+            && totalSpan.z() > btMax(totalSpan.x(), totalSpan.y()) * btScalar(1.15)
+            && rootSpan.z() > btMax(rootSpan.x(), rootSpan.y()) * btScalar(1.35)
+            && rootSpan.z() > totalSpan.z() * btScalar(0.50);
+
         if (kick.length2() > 0.f)
         {
             btScalar weighted = 0;
@@ -1140,7 +1166,7 @@ namespace MWPhysics
             com /= totalMass;
             btVector3 trip = Misc::Convert::toBullet(kick) * totalMass / weighted;
             btVector3 spin(0, 0, 0);
-            const bool needsTipOver = uprightBiped || isQuadrupedRig
+            const bool needsTipOver = uprightBiped || isQuadrupedRig || tallUprightColumn
                 || rig.mArchetype == CreatureArchetype::Flyer
                 || (rig.mArchetype == CreatureArchetype::Aquatic && (flags & ESM::Creature::Flies));
             if (contact)
@@ -1202,7 +1228,8 @@ namespace MWPhysics
                         // straight down into the floor and bounces the body backward. Use only the
                         // horizontal kick impulse for torque on non-bipeds.
                         const btVector3 impBt = Misc::Convert::toBullet(mImpulse);
-                        const btVector3 torqueImpulse = uprightBiped ? impBt : btVector3(impBt.x(), impBt.y(), 0);
+                        const btVector3 torqueImpulse = (uprightBiped || tallUprightColumn)
+                            ? impBt : btVector3(impBt.x(), impBt.y(), 0);
                         spin = inertia.inverse() * lever.cross(torqueImpulse);
                     }
                     btVector3 along(kick.x(), kick.y(), 0);
@@ -1215,6 +1242,14 @@ namespace MWPhysics
                             const btVector3 axis = lever.cross(along);
                             if (axis.length() > 1.f)
                                 spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
+                        }
+                        if (tallUprightColumn)
+                        {
+                            const btVector3 pitchAxis = btVector3(0, 0, 1).cross(along);
+                            const btScalar currentPitch = spin.dot(pitchAxis);
+                            constexpr btScalar minToppleSpin = btScalar(2.6);
+                            if (currentPitch < minToppleSpin)
+                                spin += pitchAxis * (minToppleSpin - currentPitch);
                         }
                         if (needsTipOver)
                             spin -= along * btScalar(0.25);
@@ -1233,7 +1268,9 @@ namespace MWPhysics
                 {
                     along /= speed;
                     const btVector3 axis = btVector3(0, 0, 1).cross(along);
-                    spin = axis * btMin(btScalar(2.4), btMax(btScalar(1.4), speed * btScalar(0.015)))
+                    const btScalar minPitch = tallUprightColumn ? btScalar(2.6) : btScalar(1.4);
+                    const btScalar maxPitch = tallUprightColumn ? btScalar(3.2) : btScalar(2.4);
+                    spin = axis * btMin(maxPitch, btMax(minPitch, speed * btScalar(0.015)))
                         + along * btScalar(0.35);
                 }
             }
@@ -1242,6 +1279,31 @@ namespace MWPhysics
                 btRigidBody* body = mParts[i]->mBody;
                 body->setLinearVelocity(body->getLinearVelocity() + trip * kickShare(i)
                     + spin.cross(body->getCenterOfMassPosition() - com));
+                body->setAngularVelocity(body->getAngularVelocity() + spin);
+            }
+        }
+        else if (tallUprightColumn && !skipSanitize)
+        {
+            btVector3 com(0, 0, 0);
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                const btScalar mass = 1 / mParts[i]->mBody->getInvMass();
+                com += mParts[i]->mBody->getCenterOfMassPosition() * mass;
+            }
+            if (totalMass > 0)
+                com /= totalMass;
+            const float yaw = actor.getRefData().getPosition().rot[2];
+            const btVector3 backward(-std::sin(yaw), -std::cos(yaw), 0);
+            static std::atomic<unsigned> sideToggle{ 0 };
+            const btScalar rollSign = (sideToggle++ & 1) ? btScalar(1) : btScalar(-1);
+            const btVector3 pitchAxis = btVector3(0, 0, 1).cross(backward);
+            const btVector3 spin = pitchAxis * btScalar(2.6) + backward * (rollSign * btScalar(0.35));
+            const btVector3 basePivot(com.x(), com.y(), totalMin.z());
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                btRigidBody* body = mParts[i]->mBody;
+                body->setLinearVelocity(body->getLinearVelocity()
+                    + spin.cross(body->getCenterOfMassPosition() - basePivot));
                 body->setAngularVelocity(body->getAngularVelocity() + spin);
             }
         }

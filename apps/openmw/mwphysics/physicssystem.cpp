@@ -1477,18 +1477,29 @@ namespace MWPhysics
                     if (!spinePos && (lb.find("spine") != std::string::npos || lb.find("spjne") != std::string::npos
                             || lb.find("chest") != std::string::npos || lb.find("thorax") != std::string::npos))
                         spinePos = bones.at(part.mBone).getTrans();
-                    if (!headPos && lb.find("head") != std::string::npos)
+                    if (!headPos && (lb.find("head") != std::string::npos || lb.find("neck") != std::string::npos))
                         headPos = bones.at(part.mBone).getTrans();
                 }
+                const bool tallUprightGeneric = rig->mArchetype != CreatureArchetype::Biped
+                    && half.z() > std::max(half.x(), half.y()) * 1.15f;
                 if (spinePos)
                 {
-                    if (rig->mArchetype == CreatureArchetype::Biped && spinePos->z() - rootBone.z() < half.z() * .20f)
+                    if ((rig->mArchetype == CreatureArchetype::Biped || tallUprightGeneric)
+                        && spinePos->z() - rootBone.z() < half.z() * .20f)
                         chestPos = headPos ? ((*spinePos + *headPos) * .5f)
                                            : (*spinePos + osg::Vec3f(0.f, 0.f, half.z() * .30f));
                     else
                         chestPos = *spinePos;
                 }
-                if (rig->mArchetype != CreatureArchetype::Biped)
+                if (tallUprightGeneric)
+                {
+                    // Strike tall upright legless rigs (e.g. Bonelord) on the upper chest above COM
+                    // so kicks pitch them backward cleanly instead of pushing below COM.
+                    chestPos.z() = std::max(chestPos.z(), position.z() + half.z() * 1.30f);
+                    const float contactOffset = std::min(half.x() * .65f, 20.f);
+                    creatureContact = chestPos - direction * contactOffset;
+                }
+                else if (rig->mArchetype != CreatureArchetype::Biped)
                 {
                     // On long horizontal quadrupeds (e.g. horkers), Spine is already forward of COM
                     // and half.x() spans the full body length. Keep the boot contact on the upper
