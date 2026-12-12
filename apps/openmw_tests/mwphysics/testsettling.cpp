@@ -163,6 +163,31 @@ namespace
         EXPECT_TRUE(feet.boots[0]);
     }
 
+    TEST_F(JoltWorld, ARisingRagdollLinkMeetsTheUndersideOfTheStandingHull)
+    {
+        add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(0, 0, 84), Layers::ACTOR);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 7.8f), Layers::RAGDOLL);
+        mWorld.GetBodyInterface().SetLinearVelocity(limb->GetID(), Vec3(0, 0, 120));
+        step();
+        EXPECT_LE(limb->GetPosition().GetZ(), 8.1f);
+        step();
+        EXPECT_LE(limb->GetPosition().GetZ(), 8.1f);
+    }
+
+    TEST_F(JoltWorld, ADescendingWalkerCannotCrushARisingPinnedLink)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 8), Layers::RAGDOLL);
+        auto* actor = add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(0, 0, 90), Layers::ACTOR);
+        for (int i = 0; i < 10; ++i)
+        {
+            mScheduler.bodies().SetPosition(actor->GetID(), RVec3(0, 0, 90 - i * 2), JPH::EActivation::DontActivate);
+            mWorld.GetBodyInterface().SetLinearVelocity(limb->GetID(), Vec3(0, 0, 15));
+            step();
+            EXPECT_GT(limb->GetPosition().GetZ(), 7.5f);
+        }
+    }
+
     TEST_F(JoltWorld, OnlyTheUnderlyingFloorCountsTowardTheStepHeight)
     {
         add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);

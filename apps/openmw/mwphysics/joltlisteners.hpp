@@ -124,9 +124,9 @@ namespace MWPhysics
         void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
             JPH::ContactSettings& settings, bool added)
         {
-            // The standing hull is kinematic. Let the solver resist an
-            // incoming link, including below the waist. Only the motorized
-            // feet should bear down on a body trapped under the walker.
+            // The kinematic hull stops rising links at first contact. Once
+            // a step has put it inside a link, leave the downward load to
+            // the force-limited feet so it cannot crush a limb into the floor.
             if ((a.GetObjectLayer() == Layers::ACTOR && b.GetObjectLayer() == Layers::RAGDOLL)
                 || (b.GetObjectLayer() == Layers::ACTOR && a.GetObjectLayer() == Layers::RAGDOLL))
             {
@@ -134,9 +134,11 @@ namespace MWPhysics
                 const auto towardsActor = &actor == &a ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
                 const auto point = manifold.GetWorldSpaceContactPointOn1(0);
                 const auto& link = &actor == &a ? b : a;
-                settings.mIsSensor |= (towardsActor.GetZ() > .5f && point.GetZ() < actor.GetCenterOfMassPosition().GetZ())
-                    || (manifold.mPenetrationDepth > mSpeculativeContactDistance
-                        && link.GetPointVelocity(point).Dot(towardsActor) <= 0.f);
+                const bool underfoot = towardsActor.GetZ() > .5f && point.GetZ() < actor.GetCenterOfMassPosition().GetZ();
+                const bool deep = manifold.mPenetrationDepth > mSpeculativeContactDistance;
+                if (underfoot || deep)
+                    settings.mIsSensor |= (underfoot && deep)
+                        || link.GetPointVelocity(point).Dot(towardsActor) <= 0.f;
             }
             const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;
             if (foot && (!added || (a.GetObjectLayer() != Layers::RAGDOLL && b.GetObjectLayer() != Layers::RAGDOLL)))
