@@ -491,10 +491,10 @@ namespace MWRender
         float fovRatio = 1.f;
         if (camera->getProjectionMatrix().getPerspective(fov, aspect, near, far))
             fovRatio = std::tan(osg::DegreesToRadians(fov) * .5) / std::tan(osg::DegreesToRadians(mFirstPersonFieldOfView) * .5f);
-        const auto projected = [](const osg::Matrixf& weapon, const osg::Matrixf& cameraMatrix, float ratio) {
+        const auto projected = [](const osg::Matrixf& pose, const osg::Matrixf& cameraMatrix, float ratio) {
             if (std::abs(ratio - 1.f) < 1e-5f)
-                return weapon;
-            return weapon * osg::Matrixf::inverse(cameraMatrix)
+                return pose;
+            return pose * osg::Matrixf::inverse(cameraMatrix)
                 * osg::Matrixf::scale(ratio, ratio, 1.f) * cameraMatrix;
         };
         const osg::Matrixf matrix = projected(raw, cameraWorld, fovRatio);
@@ -637,7 +637,7 @@ namespace MWRender
             int selectedDegrees = 0;
             osg::Vec3f selectedAxis = axis;
             float selectedRequired = 0.f, selectedDepth = 0.f;
-            constexpr int maxDegrees = 65;
+            constexpr int maxDegrees = 95;
             const float maximumWithdrawal = shortBlade || pairedGrasp ? 32.f : 24.f;
             const float fallbackWithdrawal = shortBlade || pairedGrasp ? 44.f : 32.f;
             const float minimumDepth = std::max(float(near) + 2.f, 10.f);
@@ -680,6 +680,8 @@ namespace MWRender
                     const auto point = vertex * visible;
                     nearest = std::min(nearest, -(point * view).z());
                     movement += (point - vertex * matrix).length2();
+                    if (!fresh)
+                        movement += (point - vertex * previous).length2() * 2.f;
                 }
                 float reachPenalty = 0.f;
                 float handDepthPenalty = 0.f;
@@ -722,7 +724,7 @@ namespace MWRender
                 std::array<std::pair<float, float>, 2> score{ worst, worst };
                 // Coarse sweep followed by one-degree local refinement. The
                 // previous fold is an exact candidate, keeping recoil stable.
-                for (int option = 0; option <= 28; ++option)
+                for (int option = 0; option <= 2 * (maxDeg - minDeg + 10) / 10 + 2; ++option)
                 {
                     const int magnitude = ((option + 1) / 2) * 10;
                     const int degrees = center + (option % 2 ? magnitude : -magnitude);
@@ -780,6 +782,15 @@ namespace MWRender
                             break;
                     }
                 }
+            }
+            if (bestPenalty > .001f)
+            {
+                // A vertical swing can turn an edge-on blade face-on in a
+                // single frame. A fixed world-space fold plane then cannot
+                // bring the tip back, even with full wrist withdrawal.
+                osg::Vec3f outward = bladeDirection ^ normalRaw;
+                if (outward.normalize() > .01f)
+                    search(outward, fallbackWithdrawal, 0, -maxDegrees, maxDegrees);
             }
             if (bestPenalty > .001f && std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS"))
                 Log(Debug::Info) << "Sword recoil clearance compromise: age=" << age
