@@ -4,8 +4,10 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 
 #include <osg/Matrixd>
+#include <osg/Matrixf>
 #include <osg/Object>
 #include <osg/Vec3f>
 #include <osg/ref_ptr>
@@ -72,6 +74,10 @@ namespace Resource
     {
     public:
         explicit PhysicsShapeInstance(std::shared_ptr<const PhysicsShape> source);
+
+        // A disabled switch passes no transform. Returns whether the shape
+        // actually changed, so callers can skip broad phase and navmesh work.
+        bool updateAnimatedChild(int index, const std::optional<osg::Matrixf>& transform);
 
         const std::shared_ptr<const PhysicsShape>& getSource() const { return mSource; }
 

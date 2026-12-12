@@ -538,6 +538,47 @@ namespace
         checkShape(*result, expected);
     }
 
+    TEST_F(TestJoltNifLoader, MirroredAnimatedLimbRetainsItsVerticesAndOutwardNormal)
+    {
+        // The juvenile river strider mirrors its right legs in the NIF
+        // basis. No unit quaternion alone can encode that reflection.
+        const auto mirrored = mTransform * JPH::Mat44::sScale(JPH::Vec3(-1, 1, 1));
+        copy(mirrored, mNiTriShape2.mTransform);
+        mNiTriShape2.mTransform.mScale = 3;
+        Nif::NIFFile file(xtestNif);
+        file.mRoots.push_back(&mNiTriShape2);
+        file.mHash = mHash;
+        const auto result = mLoader.load(file);
+        ExpectedShape expected;
+        auto triangle = triangleAt(1, mirrored, 3);
+        std::swap(triangle[1], triangle[2]);
+        expected.mCollisionShape = { triangle };
+        expected.mAnimatedShapes = { { -1, 0 } };
+        checkShape(*result, expected);
+
+        Resource::PhysicsShapeInstance instance(result);
+        const auto initial = mNiTriShape2.mTransform.toMatrix();
+        EXPECT_FALSE(instance.updateAnimatedChild(0, initial));
+        EXPECT_TRUE(instance.updateAnimatedChild(0, osg::Matrixf::scale(0, 0, 0)));
+        EXPECT_TRUE(getTriangles(instance.mCollisionShape).empty());
+        EXPECT_FALSE(instance.updateAnimatedChild(0, std::nullopt));
+
+        // Pass a half turn, then mirror again at a different scale. Repeating
+        // a key must not keep invalidating the physics and navigation caches.
+        const auto turn = JPH::Mat44::sRotationTranslation(
+            JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 3.4f), JPH::Vec3(10, -2, 1));
+        copy(turn, mNiTriShape2.mTransform);
+        mNiTriShape2.mTransform.mScale = 1;
+        const auto turned = mNiTriShape2.mTransform.toMatrix();
+        EXPECT_TRUE(instance.updateAnimatedChild(0, turned));
+        EXPECT_FALSE(instance.updateAnimatedChild(0, turned));
+        checkTriangles(instance.mCollisionShape, { triangleAt(1, turn) });
+        EXPECT_TRUE(instance.updateAnimatedChild(0, initial));
+        EXPECT_FALSE(instance.updateAnimatedChild(0, initial));
+        checkTriangles(instance.mCollisionShape, { triangle });
+        checkShape(*result, expected);
+    }
+
     TEST_F(TestJoltNifLoader, for_tri_shape_child_node_and_filename_starting_with_x_should_return_animated_shape)
     {
         copy(mTransform, mNiTriShape.mTransform);

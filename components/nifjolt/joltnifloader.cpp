@@ -24,6 +24,7 @@
 #include <components/nif/node.hpp>
 #include <components/nif/parent.hpp>
 #include <components/nif/property.hpp>
+#include <components/physicshelpers/shapetransform.hpp>
 #include <components/vfs/manager.hpp>
 
 namespace
@@ -104,22 +105,6 @@ namespace NifJolt
             return true;
 
         return mVfs->exists(keyframeFileName);
-    }
-
-    // Some nif scales aren't exactly 1.0f, 1.0f, 1.0f but within a small epsilon
-    // detect that so we can skip potentially expensive scaling
-    bool isScaleUniformAndCloseToOne(const osg::Vec3& localScale)
-    {
-        const float targetScale = 1.0f;
-        const float epsilon = 0.0001f;
-
-        // Check if each component of localScale is within epsilon of targetScale
-        bool scaleXCloseToOne = std::abs(localScale.x() - targetScale) < epsilon;
-        bool scaleYCloseToOne = std::abs(localScale.y() - targetScale) < epsilon;
-        bool scaleZCloseToOne = std::abs(localScale.z() - targetScale) < epsilon;
-
-        // Return true only if all components are within epsilon of 1.0f
-        return scaleXCloseToOne && scaleYCloseToOne && scaleZCloseToOne;
     }
 
     std::shared_ptr<Resource::PhysicsShape> JoltNifLoader::load(Nif::FileView nif)
@@ -486,8 +471,14 @@ namespace NifJolt
         for (const Nif::Parent* parent = nodeParent; parent != nullptr; parent = parent->mParent)
             transform *= parent->mNiNode.mTransform.toMatrix();
 
+        const auto pose = PhysicsSystemHelpers::decomposeShapeTransform(transform);
+        if (!pose)
+            return;
         if (args.mSurface)
         {
+            // Baked triangles need the same winding correction that Jolt
+            // applies to a ScaledShape with an odd number of mirrored axes.
+            const bool flip = JPH::ScaleHelpers::IsInsideOut(pose->mScale);
             const auto& vertices = childShape->mTriangleVertices;
             const auto point = [&](unsigned index) {
                 const auto& v = vertices[index];
@@ -497,18 +488,12 @@ namespace NifJolt
             {
                 const auto* indices = triangle.mIdx;
                 if (indices[0] < vertices.size() && indices[1] < vertices.size() && indices[2] < vertices.size())
-                    args.mSurface->emplace_back(point(indices[0]), point(indices[1]), point(indices[2]));
+                    args.mSurface->emplace_back(
+                        point(indices[0]), point(indices[flip ? 2 : 1]), point(indices[flip ? 1 : 2]));
             }
             return;
         }
 
-        osg::Vec3f localScale = transform.getScale();
-        transform.orthoNormalize(transform);
-
-        const osg::Vec3f& osgPos = transform.getTrans();
-        const osg::Quat& osgQuat = transform.getRotate();
-
-        // Try create shape, Jolt will validate and give error if it failed (it shouldnt usually)
         auto createdRef = childShape->Create();
         if (createdRef.HasError())
         {
@@ -526,11 +511,9 @@ namespace NifJolt
             }
         }
 
-        // Scaled shapes require wrapping the initial shape in a ScaledShape
-        bool isScaledShape = !isScaleUniformAndCloseToOne(localScale);
-        if (isScaledShape)
+        if (pose->mScale != JPH::Vec3::sOne())
         {
-            JPH::ScaledShapeSettings scaledSettings(createdRef.Get(), Misc::Convert::toJolt<JPH::Vec3>(localScale));
+            JPH::ScaledShapeSettings scaledSettings(createdRef.Get(), pose->mScale);
             createdRef = scaledSettings.Create();
             if (createdRef.HasError())
             {
@@ -580,8 +563,7 @@ namespace NifJolt
             if (args.mCollisionSwitchRecordIndex.has_value())
                 mShape->mCollisionSwitches.emplace(niGeometry.mRecordIndex, *args.mCollisionSwitchRecordIndex);
 
-            mCompoundShape->AddShape(
-                JPH::Vec3(osgPos.x(), osgPos.y(), osgPos.z()), Misc::Convert::toJolt(osgQuat), createdRef.Get());
+            mCompoundShape->AddShape(pose->mOrigin, pose->mRotation, createdRef.Get());
         }
         else
         {
@@ -599,8 +581,7 @@ namespace NifJolt
                 }
             }
 
-            mAvoidCompoundShape->AddShape(
-                JPH::Vec3(osgPos.x(), osgPos.y(), osgPos.z()), Misc::Convert::toJolt(osgQuat), createdRef.Get());
+            mAvoidCompoundShape->AddShape(pose->mOrigin, pose->mRotation, createdRef.Get());
         }
 
         // `childShape` is no longer needed after `Create()`, let unique_ptr clean it up.

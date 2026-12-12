@@ -122,6 +122,7 @@ add_component_dir (physicshelpers
     collisionobject
     heightfield
     aabb
+    shapetransform
     )
 
 add_component_dir (vfs

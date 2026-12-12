@@ -11,12 +11,10 @@
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
-#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
-#include <Jolt/Physics/Collision/Shape/EmptyShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 
 #include <cmath>
@@ -344,10 +342,6 @@ namespace MWPhysics
         if (!mPtr.getRefData().getBaseNode())
             return false;
 
-        auto* compound = static_cast<JPH::MutableCompoundShape*>(mShapeInstance->mCollisionShape.GetPtr());
-        const auto* source = static_cast<const JPH::MutableCompoundShape*>(
-            mShapeInstance->getSource()->mCollisionShape.GetPtr());
-
         const auto getNodePathByRecordIndex = [this](int recordIndex) -> osg::NodePath* {
             auto nodePathFound = mRecordIndexToNodePath.find(recordIndex);
             if (nodePathFound == mRecordIndexToNodePath.end())
@@ -379,58 +373,18 @@ namespace MWPhysics
                 break;
             }
 
-            assert(static_cast<int>(compound->GetNumSubShapes()) > shapeIndex);
-
-            const JPH::uint shapeIndexUnsigned = static_cast<JPH::uint>(shapeIndex);
-            const JPH::CompoundShape::SubShape& subShape = compound->GetSubShape(shapeIndexUnsigned);
-            JPH::RefConst<JPH::Shape> childShape = subShape.mShape;
-            auto subShapePosition = subShape.GetPositionCOM();
-            auto subShapeRotation = subShape.GetRotation();
-
+            bool disabled = false;
             if (const auto collisionSwitch = mShapeInstance->mCollisionSwitches.find(recordIndex);
                 collisionSwitch != mShapeInstance->mCollisionSwitches.end())
             {
-                osg::NodePath* switchNodePath = getNodePathByRecordIndex(collisionSwitch->second);
-                if (switchNodePath && !switchNodePath->empty()
-                    && switchNodePath->back()->getNodeMask() == NifOsg::Loader::getIntersectionDisabledNodeMask())
-                {
-                    if (childShape->GetSubType() != JPH::EShapeSubType::Empty)
-                    {
-                        // A disabled switch has no triangles. Keep its index and
-                        // original resource so it can be re-enabled in place.
-                        compound->ModifyShape(shapeIndexUnsigned, JPH::Vec3::sZero(), JPH::Quat::sIdentity(),
-                            new JPH::EmptyShape());
-                        result = true;
-                    }
-                    continue;
-                }
+                const auto* path = getNodePathByRecordIndex(collisionSwitch->second);
+                disabled = path && !path->empty()
+                    && path->back()->getNodeMask() == NifOsg::Loader::getIntersectionDisabledNodeMask();
             }
-
-            osg::Matrixf matrix = osg::computeLocalToWorld(*nodePath);
-            osg::Vec3f scale = matrix.getScale();
-            matrix.orthoNormalize(matrix);
-
-            auto origin = Misc::Convert::toJolt<JPH::Vec3>(matrix.getTrans());
-            auto rotation = Misc::Convert::toJolt(matrix.getRotate()).Normalized();
-            const auto newScale = Misc::Convert::toJolt<JPH::Vec3>(scale);
-            if (newScale.Abs().ReduceMin() < 1.e-6f)
-                continue;
-            const auto* scaled = dynamic_cast<const JPH::ScaledShape*>(childShape.GetPtr());
-            const auto currentScale = scaled ? scaled->GetScale() : JPH::Vec3::sReplicate(1);
-            if (childShape->GetSubType() == JPH::EShapeSubType::Empty || currentScale != newScale)
-            {
-                const auto* base = source->GetSubShape(shapeIndexUnsigned).mShape.GetPtr();
-                if (const auto* originalScale = dynamic_cast<const JPH::ScaledShape*>(base))
-                    base = originalScale->GetInnerShape();
-                compound->ModifyShape(shapeIndexUnsigned, origin, rotation, new JPH::ScaledShape(base, newScale));
-                result = true;
-            }
-            else if (!subShapeRotation.IsClose(rotation)
-                || !subShapePosition.IsClose(origin - compound->GetCenterOfMass() + rotation * childShape->GetCenterOfMass()))
-            {
-                compound->ModifyShape(shapeIndexUnsigned, origin, rotation);
-                result = true;
-            }
+            std::optional<osg::Matrixf> transform;
+            if (!disabled)
+                transform = osg::computeLocalToWorld(*nodePath);
+            result |= mShapeInstance->updateAnimatedChild(shapeIndex, transform);
         }
         if (result && !isDynamic())
             mTaskScheduler->bodies().NotifyShapeChanged(getPhysicsBody(), mPhysicsBody->GetShape()->GetCenterOfMass(),
