@@ -29,10 +29,11 @@ namespace MWRender
         {
             if (actorRoot && std::find(path.begin(), path.end(), actorRoot) == path.end())
                 continue;
-            // Match Animation::getBoneWorldMatrix: camera ancestors do not
+            // Distant actors have a masked root. Keep its transform when dropping gear.
+            // As in Animation::getBoneWorldMatrix, camera ancestors do not
             // become part of an item's game-world pose. Shadow/view DAG paths
             // are legitimate if they describe the same actual world transform.
-            const osg::Matrixd world = osg::computeLocalToWorld(path);
+            const osg::Matrixd world = SceneUtil::computeLocalToWorldUnmasked(path);
             if (result.empty())
             {
                 result = path;
@@ -178,7 +179,7 @@ namespace MWRender
                     if (const auto* face = dynamic_cast<const osg::FrontFace*>(
                             state->getAttribute(osg::StateAttribute::FRONTFACE)))
                         saved.mClockwise = face->getMode() == osg::FrontFace::CLOCKWISE;
-            osg::Matrixd drawableWorld = osg::computeLocalToWorld(path);
+            osg::Matrixd drawableWorld = SceneUtil::computeLocalToWorldUnmasked(path);
             drawableWorld.setTrans(drawableWorld.getTrans() - mOrigin);
             osg::Matrixd inverseWorld;
             if (!inverseWorld.invert(drawableWorld))

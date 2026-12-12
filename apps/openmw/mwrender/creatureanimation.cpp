@@ -308,7 +308,7 @@ namespace MWRender
             const auto found = getNodeMap().find(std::string(name));
             if (found == getNodeMap().end())
                 return {};
-            return osg::computeLocalToWorld(
+            return SceneUtil::computeLocalToWorldUnmasked(
                 releasedEquipmentPath(found->second, mPtr.getRefData().getBaseNode()));
         };
         ReleasedEquipmentCapture capture(*saved, root->getNode(),
@@ -328,7 +328,7 @@ namespace MWRender
     {
         if (!mShield)
             return {};
-        return osg::computeLocalToWorld(releasedEquipmentPath(mShield->getNode(), mPtr.getRefData().getBaseNode()))
+        return SceneUtil::computeLocalToWorldUnmasked(releasedEquipmentPath(mShield->getNode(), mPtr.getRefData().getBaseNode()))
             * osg::Matrixd::inverse(osg::Matrixd(releasedRoot));
     }
 

@@ -5613,7 +5613,7 @@ namespace MWRender
                 // Rebase before float conversion in the capture visitor. The
                 // ordinary float world getter has already rounded exterior
                 // coordinates and cannot recover the actual attachment pose.
-                return osg::computeLocalToWorld(releasedEquipmentPath(
+                return SceneUtil::computeLocalToWorldUnmasked(releasedEquipmentPath(
                     found->second, mPtr.getRefData().getBaseNode()));
             };
         ReleasedEquipmentCapture capture(*saved, root->getNode(),
@@ -5639,7 +5639,7 @@ namespace MWRender
         const auto* shield = mObjectParts[ESM::PRT_Shield].get();
         if (!shield)
             return {};
-        return osg::computeLocalToWorld(releasedEquipmentPath(shield->getNode(), mPtr.getRefData().getBaseNode()))
+        return SceneUtil::computeLocalToWorldUnmasked(releasedEquipmentPath(shield->getNode(), mPtr.getRefData().getBaseNode()))
             * osg::Matrixd::inverse(osg::Matrixd(releasedRoot));
     }
 
