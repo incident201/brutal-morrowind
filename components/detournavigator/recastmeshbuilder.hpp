@@ -9,20 +9,9 @@
 #include <osg/Vec3f>
 
 #include <array>
-#include <functional>
 #include <memory>
 #include <tuple>
 #include <vector>
-
-namespace JPH
-{
-    class Shape;
-    class ConvexShape;
-    class MeshShape;
-    class CompoundShape;
-    class HeightFieldShape;
-    class RotatedTranslatedShape;
-}
 
 namespace DetourNavigator
 {
@@ -36,9 +25,6 @@ namespace DetourNavigator
             return std::tie(lhs.mAreaType, lhs.mVertices) < std::tie(rhs.mAreaType, rhs.mVertices);
         }
     };
-
-    using TriangleProcessFunc = std::function<void(JPH::Float3* triangle, int partId, int triangleIndex)>;
-    using TriangleWalkerFunc = std::function<void(JPH::Float3& v1, JPH::Float3& v2, JPH::Float3& v3, int)>;
 
     class RecastMeshBuilder
     {
@@ -64,20 +50,6 @@ namespace DetourNavigator
         std::vector<Heightfield> mHeightfields;
         std::vector<FlatHeightfield> mFlatHeightfields;
         std::vector<MeshSource> mSources;
-
-        inline void addObject(const JPH::Shape& shape, const osg::Matrixd& transform, const AreaType areaType);
-
-        void addObject(const JPH::Shape& shape, const osg::Matrixd& transform, TriangleProcessFunc& processTriangle);
-
-        void addObject(
-            const JPH::HeightFieldShape& shape, const osg::Matrixd& transform, TriangleProcessFunc& processTriangle);
-
-        void addObject(
-            const JPH::RotatedTranslatedShape& shape, const osg::Matrixd& transform, const AreaType areaType);
-
-        void addObject(const JPH::CompoundShape& shape, const osg::Matrixd& transform, const AreaType areaType);
-
-        void addObject(const JPH::HeightFieldShape& shape, const osg::Matrixd& transform, const AreaType areaType);
     };
 
     Mesh makeMesh(std::vector<RecastMeshTriangle>&& triangles, const osg::Vec3f& shift = osg::Vec3f());

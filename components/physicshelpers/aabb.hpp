@@ -4,14 +4,14 @@
 #include <osg/Matrixd>
 
 #include <Jolt/Jolt.h>
-#include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 
 #include <components/misc/convert.hpp>
 
 namespace PhysicsSystemHelpers
 {
     // OSG transforms the model origin, Jolt transforms the scaled center of mass.
-    inline JPH::AABox getAabb(const JPH::Shape& shape, const osg::Matrixd& transform)
+    inline JPH::TransformedShape getTransformedShape(const JPH::Shape& shape, const osg::Matrixd& transform)
     {
         const auto scale = Misc::Convert::toJolt<JPH::Vec3>(transform.getScale());
         const auto position = Misc::Convert::toJolt<JPH::RVec3>(
@@ -19,12 +19,14 @@ namespace PhysicsSystemHelpers
         osg::Matrixd rotation;
         rotation.orthoNormalize(transform);
         const auto orientation = Misc::Convert::toJolt(rotation.getRotate()).Normalized();
-        return shape.GetWorldSpaceBounds(JPH::RMat44::sRotationTranslation(orientation, position), scale);
+        JPH::TransformedShape result(position, orientation, &shape, JPH::BodyID());
+        result.SetShapeScale(scale);
+        return result;
     }
 
-    inline JPH::AABox getAabb(const JPH::Shape* shape, const osg::Matrixd& transform)
+    inline JPH::AABox getAabb(const JPH::Shape& shape, const osg::Matrixd& transform)
     {
-        return getAabb(*shape, transform);
+        return getTransformedShape(shape, transform).GetWorldSpaceBounds();
     }
 }
 

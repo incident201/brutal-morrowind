@@ -61,7 +61,7 @@ namespace
         const AgentBounds mAgentBounds{ CollisionShapeType::Aabb, { 29, 29, 66 } };
         const TilePosition mPlayerTile{ 0, 0 };
         const ESM::RefId mWorldspace = ESM::RefId::stringRefId("sys::default");
-        const JPH::BoxShape mBox{ JPH::Vec3(100, 100, 20) };
+        const JPH::RefConst<JPH::BoxShape> mBox = new JPH::BoxShape(JPH::Vec3(100, 100, 20));
         Loading::Listener mListener;
     };
 
@@ -177,7 +177,7 @@ namespace
     {
         mRecastMeshManager.setWorldspace(mWorldspace, nullptr);
         addHeightFieldPlane(mRecastMeshManager);
-        addObject(mBox, mRecastMeshManager);
+        addObject(*mBox, mRecastMeshManager);
         auto db = std::make_unique<NavMeshDb>(":memory:", std::numeric_limits<std::uint64_t>::max());
         NavMeshDb* const dbPtr = db.get();
         AsyncNavMeshUpdater updater(mSettings, mRecastMeshManager, mOffMeshConnectionsManager, std::move(db));
@@ -203,7 +203,7 @@ namespace
     {
         mRecastMeshManager.setWorldspace(mWorldspace, nullptr);
         addHeightFieldPlane(mRecastMeshManager);
-        addObject(mBox, mRecastMeshManager);
+        addObject(*mBox, mRecastMeshManager);
         auto db = std::make_unique<NavMeshDb>(":memory:", std::numeric_limits<std::uint64_t>::max());
         NavMeshDb* const dbPtr = db.get();
         mSettings.mWriteToNavMeshDb = false;
@@ -228,7 +228,7 @@ namespace
     {
         mRecastMeshManager.setWorldspace(mWorldspace, nullptr);
         addHeightFieldPlane(mRecastMeshManager);
-        addObject(mBox, mRecastMeshManager);
+        addObject(*mBox, mRecastMeshManager);
         auto db = std::make_unique<NavMeshDb>(":memory:", std::numeric_limits<std::uint64_t>::max());
         NavMeshDb* const dbPtr = db.get();
         mSettings.mWriteToNavMeshDb = false;
@@ -300,7 +300,7 @@ namespace
         for (int x = -1; x <= 1; ++x)
             for (int y = -1; y <= 1; ++y)
                 addHeightFieldPlane(mRecastMeshManager, osg::Vec2i(x, y));
-        addObject(mBox, mRecastMeshManager);
+        addObject(*mBox, mRecastMeshManager);
         auto db = std::make_unique<NavMeshDb>(":memory:", 4097);
         NavMeshDb* const dbPtr = db.get();
         AsyncNavMeshUpdater updater(mSettings, mRecastMeshManager, mOffMeshConnectionsManager, std::move(db));
@@ -341,7 +341,7 @@ namespace
     {
         mRecastMeshManager.setWorldspace(mWorldspace, nullptr);
         addHeightFieldPlane(mRecastMeshManager);
-        addObject(mBox, mRecastMeshManager);
+        addObject(*mBox, mRecastMeshManager);
         auto db = std::make_unique<NavMeshDb>(":memory:", std::numeric_limits<std::uint64_t>::max());
         NavMeshDb* const dbPtr = db.get();
         AsyncNavMeshUpdater updater(mSettings, mRecastMeshManager, mOffMeshConnectionsManager, std::move(db));

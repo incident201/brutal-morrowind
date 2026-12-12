@@ -1,5 +1,6 @@
 
 #include <components/detournavigator/debug.hpp>
+#include <components/detournavigator/recastmesh.hpp>
 #include <components/detournavigator/settingsutils.hpp>
 #include <components/detournavigator/tilecachedrecastmeshmanager.hpp>
 #include <memory>
@@ -7,6 +8,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/EmptyShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 
 #include <osg/io_utils>
@@ -52,8 +54,8 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, add_object_for_new_object_should_return_true)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         EXPECT_TRUE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
     }
@@ -61,8 +63,8 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, add_object_for_existing_object_should_return_false)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         EXPECT_FALSE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
@@ -72,8 +74,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         ASSERT_TRUE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
         for (int x = -1; x < 1; ++x)
@@ -84,8 +86,8 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, add_object_should_return_add_changed_tiles)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         const TilesPositionsRange range{
             .mBegin = TilePosition(0, 0),
             .mEnd = TilePosition(1, 1),
@@ -95,13 +97,55 @@ namespace
         EXPECT_THAT(manager.takeChangedTiles(nullptr), ElementsAre(std::pair(TilePosition(0, 0), ChangeType::add)));
     }
 
+    TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, collision_switch_keeps_cached_geometry_current)
+    {
+        const auto zero = JPH::Vec3::sZero();
+        const auto rotation = JPH::Quat::sIdentity();
+        JPH::MutableCompoundShapeSettings settings;
+        settings.AddShape(zero, rotation, new JPH::BoxShape(JPH::Vec3(10, 10, 20)));
+        settings.AddShape(zero, rotation, new JPH::BoxShape(JPH::Vec3(20, 20, 100)));
+        auto result = settings.Create();
+        ASSERT_FALSE(result.HasError());
+        auto& compound = static_cast<JPH::MutableCompoundShape&>(*result.Get());
+        const ObjectId id(&compound);
+        TileCachedRecastMeshManager manager(mSettings);
+        manager.setWorldspace(mWorldspace, nullptr);
+        const CollisionShape shape(mInstance, compound, mObjectTransform);
+        const auto transform = osg::Matrixd::identity();
+        ASSERT_TRUE(manager.addObject(id, shape, transform, AreaType_ground, nullptr));
+        const auto tile = TilePosition(0, 0);
+        EXPECT_EQ(manager.takeChangedTiles(nullptr).at(tile), ChangeType::add);
+        const auto before = manager.getMesh(mWorldspace, tile);
+        ASSERT_NE(before, nullptr);
+        EXPECT_EQ(before->getMesh().getIndices().size(), 72u);
+
+        // A disappearing child may leave the compound's bounds unchanged.
+        compound.ModifyShape(0, zero, rotation, new JPH::EmptyShape());
+        EXPECT_TRUE(manager.updateObject(id, transform, AreaType_ground, nullptr));
+        EXPECT_EQ(manager.takeChangedTiles(nullptr).at(tile), ChangeType::update);
+        const auto after = manager.getMesh(mWorldspace, tile);
+        ASSERT_NE(after, nullptr);
+        EXPECT_EQ(after->getMesh().getIndices().size(), 36u);
+        EXPECT_EQ(before->getMesh().getIndices().size(), 72u);
+        EXPECT_FALSE(manager.updateObject(id, transform, AreaType_ground, nullptr));
+        EXPECT_TRUE(manager.takeChangedTiles(nullptr).empty());
+
+        compound.ModifyShape(0, zero, rotation, new JPH::BoxShape(JPH::Vec3(10, 10, 20)));
+        EXPECT_TRUE(manager.updateObject(id, transform, AreaType_ground, nullptr));
+        EXPECT_EQ(manager.takeChangedTiles(nullptr).at(tile), ChangeType::update);
+        const auto restored = manager.getMesh(mWorldspace, tile);
+        ASSERT_NE(restored, nullptr);
+        EXPECT_EQ(restored->getMesh().getIndices(), before->getMesh().getIndices());
+        EXPECT_EQ(restored->getMesh().getVertices(), before->getMesh().getVertices());
+    }
+
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, update_object_for_changed_object_should_add_changed_tiles)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
         const osg::Matrixd transform
             = osg::Matrixd::translate(osg::Vec3f(getTileSize(mSettings) / mSettings.mRecastScaleFactor, 0, 0));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         const TilesPositionsRange range{
             .mBegin = TilePosition(-1, -1),
             .mEnd = TilePosition(2, 2),
@@ -121,10 +165,10 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, object_removals_report_types)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape1(JPH::Vec3(20, 20, 100));
-        const JPH::BoxShape boxShape2(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape1(mInstance, boxShape1, mObjectTransform);
-        const CollisionShape shape2(mInstance, boxShape2, mObjectTransform);
+        const JPH::ShapeRefC boxShape1 = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape2 = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape1(mInstance, *boxShape1, mObjectTransform);
+        const CollisionShape shape2(mInstance, *boxShape2, mObjectTransform);
         const TilesPositionsRange range{
             .mBegin = TilePosition(0, 0),
             .mEnd = TilePosition(1, 1),
@@ -143,10 +187,10 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, pending_remove_reports_add)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape1(JPH::Vec3(20, 20, 100));
-        const JPH::BoxShape boxShape2(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape1(mInstance, boxShape1, mObjectTransform);
-        const CollisionShape shape2(mInstance, boxShape2, mObjectTransform);
+        const JPH::ShapeRefC boxShape1 = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape2 = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape1(mInstance, *boxShape1, mObjectTransform);
+        const CollisionShape shape2(mInstance, *boxShape2, mObjectTransform);
         const TilesPositionsRange range{
             .mBegin = TilePosition(0, 0),
             .mEnd = TilePosition(1, 1),
@@ -162,8 +206,8 @@ namespace
         update_object_for_not_changed_object_should_not_add_changed_tiles)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         manager.takeChangedTiles(nullptr);
         EXPECT_FALSE(
@@ -174,8 +218,8 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, remove_object_should_return_add_changed_tiles)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         const TilesPositionsRange range{
             .mBegin = TilePosition(0, 0),
             .mEnd = TilePosition(1, 1),
@@ -192,8 +236,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         EXPECT_NE(manager.getMesh(mWorldspace, TilePosition(-1, -1)), nullptr);
         EXPECT_NE(manager.getMesh(mWorldspace, TilePosition(-1, 0)), nullptr);
@@ -206,8 +250,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         EXPECT_EQ(manager.getMesh(mWorldspace, TilePosition(1, 0)), nullptr);
     }
@@ -223,10 +267,10 @@ namespace
         manager.setRange(range, nullptr);
         manager.setWorldspace(mWorldspace, nullptr);
 
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
         const osg::Matrixd transform
             = osg::Matrixd::translate(osg::Vec3f(getTileSize(mSettings) / mSettings.mRecastScaleFactor, 0, 0));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
 
         manager.addObject(ObjectId(&boxShape), shape, transform, AreaType::AreaType_ground, nullptr);
         EXPECT_NE(manager.getMesh(mWorldspace, TilePosition(0, -1)), nullptr);
@@ -247,10 +291,10 @@ namespace
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
 
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
         const osg::Matrixd transform
             = osg::Matrixd::translate(osg::Vec3f(getTileSize(mSettings) / mSettings.mRecastScaleFactor, 0, 0));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
 
         manager.addObject(ObjectId(&boxShape), shape, transform, AreaType::AreaType_ground, nullptr);
         EXPECT_EQ(manager.getMesh(mWorldspace, TilePosition(-1, -1)), nullptr);
@@ -266,8 +310,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         manager.removeObject(ObjectId(&boxShape), nullptr);
         EXPECT_EQ(manager.getMesh(mWorldspace, TilePosition(-1, -1)), nullptr);
@@ -281,8 +325,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
 
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         EXPECT_NE(manager.getMesh(mWorldspace, TilePosition(-1, -1)), nullptr);
@@ -302,8 +346,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         const auto initialRevision = manager.getRevision();
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         EXPECT_EQ(manager.getRevision(), initialRevision + 1);
     }
@@ -312,8 +356,8 @@ namespace
         DetourNavigatorTileCachedRecastMeshManagerTest, get_revision_after_add_object_existing_should_return_same_value)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         const auto beforeAddRevision = manager.getRevision();
         EXPECT_FALSE(manager.addObject(
@@ -325,10 +369,10 @@ namespace
         get_revision_after_update_moved_object_should_return_incremented_value)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
         const osg::Matrixd transform
             = osg::Matrixd::translate(osg::Vec3f(getTileSize(mSettings) / mSettings.mRecastScaleFactor, 0, 0));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, transform, AreaType::AreaType_ground, nullptr);
         const auto beforeUpdateRevision = manager.getRevision();
         manager.updateObject(ObjectId(&boxShape), osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
@@ -340,8 +384,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         const auto beforeUpdateRevision = manager.getRevision();
         manager.updateObject(ObjectId(&boxShape), osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
@@ -352,8 +396,8 @@ namespace
         get_revision_after_remove_existing_object_should_return_incremented_value)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         const auto beforeRemoveRevision = manager.getRevision();
         manager.removeObject(ObjectId(&boxShape), nullptr);
@@ -398,8 +442,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         ASSERT_TRUE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
         const osg::Vec2i cellPosition(0, 0);
@@ -436,8 +480,8 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, water_removal_reports_types)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr);
         const osg::Vec2i cellPosition(0, 0);
         const int cellSize = 8192;
@@ -470,8 +514,8 @@ namespace
     {
         TileCachedRecastMeshManager manager(mSettings);
         manager.setWorldspace(mWorldspace, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         ASSERT_TRUE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
         const osg::Vec2i cellPosition(0, 0);
@@ -490,8 +534,8 @@ namespace
         manager.setWorldspace(mWorldspace, nullptr);
         const osg::Vec2i cellPosition(0, 0);
         const int cellSize = 8192;
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         ASSERT_TRUE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
         manager.addWater(cellPosition, cellSize, 0.0f, nullptr);
@@ -510,8 +554,8 @@ namespace
             .mEnd = TilePosition(1, 1),
         };
         manager.setRange(range, nullptr);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(nullptr, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(nullptr, *boxShape, mObjectTransform);
         ASSERT_TRUE(manager.addObject(
             ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType::AreaType_ground, nullptr));
         EXPECT_THAT(manager.takeChangedTiles(nullptr), ElementsAre(std::pair(TilePosition(0, 0), ChangeType::add)));
@@ -526,8 +570,8 @@ namespace
     TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, set_bounds_should_add_changed_tiles)
     {
         TileCachedRecastMeshManager manager(mSettings);
-        const JPH::BoxShape boxShape(JPH::Vec3(20, 20, 100));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         const TilesPositionsRange range1{
             .mBegin = TilePosition(0, 0),
             .mEnd = TilePosition(1, 1),
@@ -551,8 +595,8 @@ namespace
 
         manager.setWorldspace(mWorldspace, nullptr);
 
-        const JPH::BoxShape boxShape(JPH::Vec3(100, 100, 20));
-        const CollisionShape shape(mInstance, boxShape, mObjectTransform);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(100, 100, 20));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
         const TilesPositionsRange range1{
             .mBegin = TilePosition(0, 0),
             .mEnd = TilePosition(1, 1),

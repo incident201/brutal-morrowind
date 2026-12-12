@@ -8,6 +8,8 @@
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
@@ -129,6 +131,40 @@ namespace
             << recastMesh->getMesh().getVertices();
         EXPECT_EQ(recastMesh->getMesh().getIndices(), std::vector<int>({ 2, 1, 0 }));
         EXPECT_EQ(recastMesh->getMesh().getAreaTypes(), std::vector<AreaType>({ AreaType_ground }));
+    }
+
+    TEST_F(DetourNavigatorRecastMeshBuilderTest, off_center_hull_uses_model_origin_for_tile_and_vertices)
+    {
+        JPH::ConvexHullShapeSettings settings;
+        settings.mPoints = { JPH::Vec3(40, 60, 10), JPH::Vec3(44, 60, 10), JPH::Vec3(40, 64, 10),
+            JPH::Vec3(40, 60, 18) };
+        const auto hull = settings.Create();
+        ASSERT_FALSE(hull.HasError());
+        const osg::Matrixd transform = osg::Matrixd::scale(2, 3, 1) * osg::Matrixd::translate(1000, -50, 1);
+        mBounds.mMin = osg::Vec2f(1079, 129);
+        mBounds.mMax = osg::Vec2f(1089, 143);
+
+        RecastMeshBuilder builder(mBounds);
+        builder.addObject(*hull.Get(), transform, AreaType_ground, mSource, mObjectTransform);
+        const auto mesh = std::move(builder).create(mVersion);
+        EXPECT_EQ(mesh->getMesh().getVertices(),
+            std::vector<float>({ 1080, 130, 11, 1080, 130, 19, 1080, 142, 11, 1088, 130, 11 }));
+        EXPECT_EQ(mesh->getMesh().getIndices().size(), 12u);
+    }
+
+    TEST_F(DetourNavigatorRecastMeshBuilderTest, center_of_mass_decorator_does_not_move_compound_geometry)
+    {
+        JPH::MutableCompoundShapeSettings settings;
+        settings.AddShape(JPH::Vec3(20, 50, 11), JPH::Quat::sIdentity(),
+            new JPH::OffsetCenterOfMassShape(new JPH::BoxShape(JPH::Vec3(1, 2, 3)), JPH::Vec3(4, -2, 1)));
+        const auto compound = settings.Create();
+        ASSERT_FALSE(compound.HasError());
+        RecastMeshBuilder builder(mBounds);
+        builder.addObject(*compound.Get(), osg::Matrixd::identity(), AreaType_ground, mSource, mObjectTransform);
+        const auto mesh = std::move(builder).create(mVersion);
+        EXPECT_EQ(mesh->getMesh().getVertices(),
+            std::vector<float>({ 19, 48, 8, 19, 48, 14, 19, 52, 8, 19, 52, 14,
+                21, 48, 8, 21, 48, 14, 21, 52, 8, 21, 52, 14 }));
     }
 
     TEST_F(DetourNavigatorRecastMeshBuilderTest, clipped_land_preserves_cell_diagonals_and_winding)

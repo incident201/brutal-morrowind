@@ -202,14 +202,19 @@ namespace DetourNavigator
             if (it == mObjects.end())
                 return false;
 
-            if (!it->second->mObject.update(transform, areaType))
+            const auto change = it->second->mObject.update(transform, areaType);
+            if (change == RecastMeshObject::Change::None)
                 return false;
 
             const std::size_t lastChangeRevision = it->second->mLastNavMeshReportedChange.has_value()
                 ? it->second->mLastNavMeshReportedChange->mRevision
                 : mRevision;
             const JPH::Shape& shape = it->second->mObject.getShape();
-            if (!it->second->mAabb.update(lastChangeRevision, PhysicsSystemHelpers::getAabb(&shape, transform)))
+            // The bounds of an oscillating object often stay inside a previous
+            // envelope. A collision switch can remove geometry inside it too.
+            const bool expanded
+                = it->second->mAabb.update(lastChangeRevision, PhysicsSystemHelpers::getAabb(shape, transform));
+            if (!expanded && change == RecastMeshObject::Change::Transform)
                 return false;
 
             newRange = makeTilesPositionsRange(shape, transform, mSettings);
@@ -521,8 +526,8 @@ namespace DetourNavigator
     std::shared_ptr<RecastMesh> TileCachedRecastMeshManager::makeMesh(const TilePosition& tilePosition) const
     {
         RecastMeshBuilder builder(makeRealTileBoundsWithBorder(mSettings, tilePosition));
-        using Object = std::tuple<std::shared_ptr<const Resource::PhysicsShapeInstance>, ObjectTransform,
-            std::reference_wrapper<const JPH::Shape>, osg::Matrixd, AreaType>;
+        using Object = std::tuple<std::shared_ptr<const Resource::PhysicsShape>, ObjectTransform,
+            JPH::ShapeRefC, osg::Matrixd, AreaType>;
         std::vector<Object> objects;
         Version version;
         bool hasInput = false;
@@ -544,7 +549,7 @@ namespace DetourNavigator
             for (auto it = mObjectIndex.qbegin(makeIndexQuery(tilePosition)); it != mObjectIndex.qend(); ++it)
             {
                 const auto& object = it->second->mObject;
-                objects.emplace_back(object.getInstance(), object.getObjectTransform(), object.getShape(),
+                objects.emplace_back(object.getSource(), object.getObjectTransform(), &object.getShape(),
                     object.getTransform(), object.getAreaType());
                 hasInput = true;
             }
@@ -562,8 +567,8 @@ namespace DetourNavigator
         }
         if (!hasInput)
             return nullptr;
-        for (const auto& [instance, objectTransform, shape, transform, areaType] : objects)
-            builder.addObject(shape, transform, areaType, instance->getSource(), objectTransform);
+        for (const auto& [source, objectTransform, shape, transform, areaType] : objects)
+            builder.addObject(*shape, transform, areaType, source, objectTransform);
         return std::move(builder).create(version);
     }
 

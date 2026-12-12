@@ -122,7 +122,6 @@ add_component_dir (physicshelpers
     collisionobject
     heightfield
     aabb
-    transformboundingbox
     )
 
 add_component_dir (vfs
