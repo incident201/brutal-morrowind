@@ -266,6 +266,96 @@ namespace
         EXPECT_EQ(feet.boots[0]->body->GetObjectLayer(), Layers::FOOT);
     }
 
+    TEST_F(JoltWorld, RestoredCreatureArmsShallowContactsOnlyOnItsFirstActiveStep)
+    {
+        auto* anchor = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);
+        auto* near = add(new JPH::SphereShape(10), RVec3(19, 0, 20), Layers::RAGDOLL);
+        auto* deep = add(new JPH::SphereShape(10), RVec3(-10, 0, 20), Layers::RAGDOLL);
+        auto* adjacent = add(new JPH::SphereShape(10), RVec3(0, 40, 20), Layers::RAGDOLL);
+        JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(4);
+        anatomy->DisableCollision(0, 3);
+        RagdollController rig;
+        rig.mCreature = true;
+        rig.mBodies = { anchor, near, deep, adjacent };
+        rig.mAnatomy = anatomy;
+        RagdollControlConfig config;
+        config.enabled = true;
+        rig.configure(config, &mWorld);
+        auto& bodies = mWorld.GetBodyInterface();
+        for (auto* body : rig.mBodies)
+            bodies.DeactivateBody(body->GetID());
+        constexpr float dt = 1.f / 120;
+        rig.beforeStep(dt);
+        rig.afterStep(&mWorld, dt);
+        ASSERT_EQ(rig.mPendingCollisionPairs.size(), 2u);
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(anchor->IsActive());
+        bodies.ActivateBody(anchor->GetID());
+        rig.beforeStep(dt);
+        EXPECT_TRUE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 2));
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 3));
+        bodies.SetPosition(deep->GetID(), RVec3(-21, 0, 20), JPH::EActivation::Activate);
+        rig.afterStep(&mWorld, .05f);
+        EXPECT_TRUE(rig.mFilter->IsCollisionEnabled(0, 2));
+        EXPECT_TRUE(rig.mPendingCollisionPairs.empty());
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 3));
+    }
+
+    TEST_F(JoltWorld, SeveringACreatureKeepsAnatomicalExclusionsOnTheSurvivingLinks)
+    {
+        auto* root = add(new JPH::SphereShape(5), RVec3(0, 0, 20), Layers::RAGDOLL);
+        auto* tip = add(new JPH::SphereShape(5), RVec3(9, 0, 20), Layers::RAGDOLL);
+        auto* sibling = add(new JPH::SphereShape(5), RVec3(-9, 0, 20), Layers::RAGDOLL);
+        JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(3);
+        anatomy->DisableCollision(0, 2);
+        RagdollController original;
+        original.mCreature = true;
+        original.mBodies = { root, tip, sibling };
+        original.mAnatomy = anatomy;
+        RagdollControlConfig config;
+        config.enabled = true;
+        original.configure(config, &mWorld);
+        RagdollController cut;
+        cut.mSeveredLimbsMask = 1;
+        cut.mPartFragment = { 0, 1, 0 };
+        cut.inherit(original, nullptr, &mWorld);
+        cut.beforeStep(1.f / 120);
+        cut.afterStep(&mWorld, .05f);
+        EXPECT_FALSE(cut.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_TRUE(cut.mFilter->IsCollisionEnabled(1, 2));
+        mWorld.GetBodyInterface().SetPosition(tip->GetID(), RVec3(12, 0, 20), JPH::EActivation::Activate);
+        cut.afterStep(&mWorld, .05f);
+        EXPECT_TRUE(cut.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(cut.mFilter->IsCollisionEnabled(0, 2));
+        EXPECT_TRUE(cut.mFragmentCollisionPending.empty());
+        config.selfCollision = false;
+        cut.configure(config, &mWorld);
+        config.selfCollision = true;
+        cut.configure(config, &mWorld);
+        EXPECT_TRUE(cut.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(cut.mFilter->IsCollisionEnabled(0, 2));
+        EXPECT_TRUE(cut.mAnatomy->IsCollisionEnabled(0, 1));
+    }
+
+    TEST_F(JoltWorld, ChangingTheJointProfilePreservesSolverOrderAndDisabledState)
+    {
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
+        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        const auto a = JPH::Mat44::sIdentity();
+        const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        RagdollEnhancement::ConeTwist joint(*anchor, *child, a, b);
+        JPH::SwingTwistConstraintSettings settings;
+        settings.mConstraintPriority = 7;
+        joint.configure(settings, a, b, Vec3(.8f, .4f, .5f));
+        const auto steps = joint.constraint()->GetNumVelocityStepsOverride();
+        joint.constraint()->SetEnabled(false);
+        joint.configure(a, b, Vec3(.7f, .5f, .3f));
+        EXPECT_EQ(joint.constraint()->GetConstraintPriority(), 7u);
+        EXPECT_EQ(joint.constraint()->GetNumVelocityStepsOverride(), steps);
+        EXPECT_FALSE(joint.constraint()->GetEnabled());
+    }
+
     TEST_F(JoltWorld, SwingTwistUsesJoltLimitsAndOnlyDrivesTheAxisInTheCushion)
     {
         auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);

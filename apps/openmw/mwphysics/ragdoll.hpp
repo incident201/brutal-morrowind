@@ -17,6 +17,11 @@
 #include <osg/Vec3f>
 #include "ptrholder.hpp"
 #include "ragdollstep.hpp"
+namespace JPH
+{
+    class RagdollSettings;
+}
+
 namespace MWPhysics
 {
     class PhysicsTaskScheduler;
@@ -136,7 +141,7 @@ namespace MWPhysics
         bool isDescendantOf(std::size_t part, std::size_t root) const;
         void makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass);
         void addToWorld(RagdollStart start);
-        void setupController();
+        void setupController(JPH::RagdollSettings& hierarchy);
         void recordInitialPose(const BoneMatrices& bones);
         bool fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
             const std::vector<bool>& restored, bool fromBones) const;

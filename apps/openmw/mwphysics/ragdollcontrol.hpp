@@ -129,6 +129,9 @@ namespace MWPhysics
     class RagdollController final : public RagdollStepAction
     {
     public:
+        // The layout is immutable. The live filter follows cuts, toggles
+        // and contacts that become safe after leaving the starting pose.
+        JPH::RefConst<JPH::GroupFilterTable> mAnatomy;
         JPH::Ref<JPH::GroupFilterTable> mFilter;
         JPH::PhysicsSystem* mWorld = nullptr;
         std::vector<JPH::Body*> mBodies;
@@ -161,6 +164,7 @@ namespace MWPhysics
         std::uint64_t mThrownCorpseHitCount = 0;
         std::array<bool, 7> mFootWoken{};
         float mPendingCheckAccum = float(0.05);
+        bool mFirstActiveStep = false;
         float mLastKickMass = 0, mLastKickLocalSpeed = 0;
         JPH::Vec3 mLastKickVelocity{ 0, 0, 0 }, mLastKickPoint{ 0, 0, 0 };
         std::size_t mLastKickPart = 0;
@@ -170,7 +174,7 @@ namespace MWPhysics
         std::array<std::uint64_t, 64> mSeen{};
         std::size_t mSeenCursor = 0;
         bool mConfigured = false;
-        bool mCollisionFiltersDirty = false;
+        std::vector<unsigned char> mDirtyContacts;
         std::vector<std::pair<std::size_t, std::size_t>> mCollisionPairs, mPendingCollisionPairs;
 
         unsigned fragmentIndex(std::size_t part) const
@@ -203,16 +207,19 @@ namespace MWPhysics
                 mFilter->EnableCollision(i, j);
             else
                 mFilter->DisableCollision(i, j);
-            mCollisionFiltersDirty = true;
+            if (mDirtyContacts.empty())
+                mDirtyContacts.resize(mBodies.size());
+            mDirtyContacts[i] = mDirtyContacts[j] = 1;
         }
 
         void flushCollisionFilters(JPH::PhysicsSystem* world)
         {
-            if (!world || !mCollisionFiltersDirty)
+            if (!world || mDirtyContacts.empty())
                 return;
-            for (const auto* body : mBodies)
-                world->GetBodyInterface().InvalidateContactCache(body->GetID());
-            mCollisionFiltersDirty = false;
+            for (std::size_t i = 0; i < mDirtyContacts.size(); ++i)
+                if (mDirtyContacts[i] && mBodies[i]->IsInBroadPhase())
+                    world->GetBodyInterface().InvalidateContactCache(mBodies[i]->GetID());
+            mDirtyContacts.clear();
         }
 
         static bool aabbClear(const JPH::Body* a, const JPH::Body* b, float pad)
@@ -308,17 +315,17 @@ namespace MWPhysics
                 {
                     if (fragmentIndex(a) == 6 || fragmentIndex(b) == 6) continue;
                     if (!sameFragment(a, b)) continue; // Independently rearmed after physical clearance.
-                    allowCollision(mBodies[a], mBodies[b], false);
-                    if (!config.enabled || !config.selfCollision || !collisionCandidate(a, b)) continue;
-                    // Start contacts only from non-overlapping proxies. Already-folded
-                    // animation poses are handled by anatomical limits, not ejection.
-                    if (separation(mBodies[a], mBodies[b]) >= float(-.15))
+                    const bool candidate = config.enabled && config.selfCollision && collisionCandidate(a, b);
+                    bool enable = false;
+                    if (candidate)
                     {
-                        allowCollision(mBodies[a], mBodies[b], true);
-                        mCollisionPairs.emplace_back(a, b);
+                        enable = aabbClear(mBodies[a], mBodies[b], 0.f)
+                            || separation(mBodies[a], mBodies[b]) >= -.15f;
+                        (enable ? mCollisionPairs : mPendingCollisionPairs).emplace_back(a, b);
                     }
-                    else mPendingCollisionPairs.emplace_back(a, b);
+                    allowCollision(mBodies[a], mBodies[b], enable);
                 }
+            mFirstActiveStep = mCreature && !mPendingCollisionPairs.empty();
             mConfigured = true;
             clearFootWake();
             mPendingCheckAccum = float(0.05);
@@ -336,6 +343,20 @@ namespace MWPhysics
             return 0;
         }
 
+        void armContacts(float minDistance)
+        {
+            std::erase_if(mPendingCollisionPairs, [&](const auto& pair) {
+                auto* a = mBodies[pair.first];
+                auto* b = mBodies[pair.second];
+                if ((!a->IsActive() && !b->IsActive())
+                    || (!aabbClear(a, b, std::max(0.f, minDistance)) && separation(a, b) < minDistance))
+                    return false;
+                allowCollision(a, b, true);
+                mCollisionPairs.push_back(pair);
+                return true;
+            });
+        }
+
         void beforeStep(float dt) override
         {
             if (!std::isfinite(dt) || dt <= 0) { ++mInvalidCount; return; }
@@ -346,6 +367,15 @@ namespace MWPhysics
                 return;
             applyWater(dt);
             if (!mConfig.enabled) return;
+            if (mFirstActiveStep)
+            {
+                // A sleeping, restored pose may still be refitted after configure().
+                // Only let the solver separate shallow skin overlaps when it can
+                // immediately solve them. Interlocked links need real clearance.
+                mFirstActiveStep = false;
+                armContacts(-.5f * mWorld->GetPhysicsSettings().mMaxPenetrationDistance);
+                flushCollisionFilters(mWorld);
+            }
             for (auto& link : mLinks)
             {
                 const auto& a = *mBodies[link.parent];
@@ -776,7 +806,9 @@ namespace MWPhysics
             mLastKickMass = old.mLastKickMass; mLastKickLocalSpeed = old.mLastKickLocalSpeed;
             mLastKickVelocity = old.mLastKickVelocity; mLastKickPoint = old.mLastKickPoint;
             mLastKickPart = old.mLastKickPart;
-            mCollisionFiltersDirty = old.mCollisionFiltersDirty;
+            mFirstActiveStep = old.mFirstActiveStep;
+            mAnatomy = old.mAnatomy;
+            mDirtyContacts = old.mDirtyContacts;
             mMaxSoftTorque = old.mMaxSoftTorque; mMaxToneTorque = old.mMaxToneTorque;
             mMaxAddedAngularSpeed = old.mMaxAddedAngularSpeed;
             for (const auto& link : old.mLinks)
@@ -892,24 +924,8 @@ namespace MWPhysics
             const bool runPendingChecks = mPendingCheckAccum >= float(0.04);
             if (runPendingChecks)
                 mPendingCheckAccum = float(0);
-            if (mConfig.enabled)
-            {
-                if (runPendingChecks && !mPendingCollisionPairs.empty())
-                {
-                    for (auto it = mPendingCollisionPairs.begin(); it != mPendingCollisionPairs.end();)
-                    {
-                        auto [a, b] = *it;
-                        if (!aabbClear(mBodies[a], mBodies[b], float(.15))
-                            && separation(mBodies[a], mBodies[b]) < float(.15))
-                        { ++it; continue; }
-                        allowCollision(mBodies[a], mBodies[b], true);
-                        mCollisionPairs.push_back(*it);
-                        it = mPendingCollisionPairs.erase(it);
-                    }
-                }
-                flushCollisionFilters(world);
-                return;
-            }
+            if (mConfig.enabled && runPendingChecks && !mPendingCollisionPairs.empty())
+                armContacts(.15f);
             flushCollisionFilters(world);
         }
 
@@ -1024,29 +1040,7 @@ namespace MWPhysics
         bool collisionCandidate(std::size_t a, std::size_t b) const
         {
             if (mCreature)
-            {
-                // Graph-based self-collision for arbitrary creature topologies: exclude directly
-                // linked parent-child pairs, grandparent-grandchild pairs (e.g. Pelvis<->Calf,
-                // Pelvis<->UpperArm, Spine1<->Forearm), and siblings sharing the same joint parent
-                // so bulky compound hulls (armor, claws, horns) never wedge limbs against the torso.
-                auto parentOf = [&](std::size_t idx) -> std::size_t {
-                    for (const auto& link : mLinks)
-                        if (link.child == idx)
-                            return link.parent;
-                    return static_cast<std::size_t>(-1);
-                };
-                const std::size_t pA = parentOf(a);
-                const std::size_t pB = parentOf(b);
-                if (pA == b || pB == a)
-                    return false;
-                if (pA != static_cast<std::size_t>(-1) && pA == pB)
-                    return false;
-                const std::size_t gpA = pA != static_cast<std::size_t>(-1) ? parentOf(pA) : static_cast<std::size_t>(-1);
-                const std::size_t gpB = pB != static_cast<std::size_t>(-1) ? parentOf(pB) : static_cast<std::size_t>(-1);
-                if (gpA == b || gpB == a)
-                    return false;
-                return true;
-            }
+                return mAnatomy && mAnatomy->IsCollisionEnabled(a, b);
             if (a >= 11 || b >= 11) return false;
             // Keep overlapping proximal shoulder/hip proxies excluded. Explicit
             // head/chest contact is necessary even though they share a joint.

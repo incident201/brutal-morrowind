@@ -701,7 +701,12 @@ namespace MWPhysics
             if (def.mParent >= 0)
                 addJoint(def.mParent, i, position(def.mBone), def.mSwing1, def.mSwing2, def.mTwist);
         }
-        setupController();
+        JPH::RagdollSettings hierarchy;
+        hierarchy.mSkeleton = new JPH::Skeleton;
+        hierarchy.mParts.resize(mParts.size());
+        for (const auto& part : mParts)
+            hierarchy.mSkeleton->AddJoint(part->mBone.c_str(), part->mParent);
+        setupController(hierarchy);
         addToWorld(placement);
         try { configureEnhancement(); }
         catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
@@ -1111,10 +1116,15 @@ namespace MWPhysics
             part->mBody->SetLinearVelocityClamped(partVelocity);
             mParts.push_back(std::move(part));
         }
+        mController = std::make_unique<RagdollController>();
+        static std::atomic<std::uint64_t> generation{ 0 };
+        auto* creatureControl = static_cast<RagdollController*>(mController.get());
+        creatureControl->mGeneration = (std::uint64_t(1) << 62) | ++generation;
+        creatureControl->mCreature = true;
         // Stabilize the complete hierarchy before computing momentum. Jolt
         // redistributes mass along the chain while retaining its total.
+        JPH::RagdollSettings settings;
         {
-            JPH::RagdollSettings settings;
             settings.mSkeleton = new JPH::Skeleton;
             settings.mParts.resize(mParts.size());
             for (std::size_t i = 0; i < mParts.size(); ++i)
@@ -1123,6 +1133,33 @@ namespace MWPhysics
                 settings.mSkeleton->AddJoint(part->mBone.c_str(), part->mParent);
                 static_cast<JPH::BodyCreationSettings&>(settings.mParts[i]) = part->mBody->GetBodyCreationSettings();
             }
+            // Fit the anatomical exclusion table in bind space. Posed limbs
+            // may already cross, particularly when loading a saved pose.
+            std::vector<JPH::Mat44> bind;
+            bind.reserve(mParts.size());
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                const auto transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * rig.mParts[i].mBindWorld;
+                const auto axis = [&](unsigned j) {
+                    return JPH::Vec4(transform(j, 0), transform(j, 1), transform(j, 2), transform(j, 3));
+                };
+                bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
+            }
+            settings.DisableParentChildCollisions(bind.data());
+            JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(
+                *static_cast<const JPH::GroupFilterTable*>(settings.mParts.front().mCollisionGroup.GetGroupFilter()));
+            // Remote links (e.g. the tips of folded wings) may touch at
+            // rest, but can collide once separated during motion.
+            for (int i = 1; i < static_cast<int>(mParts.size()); ++i)
+            {
+                const int parent = mParts[i]->mParent;
+                const int grandparent = mParts[parent]->mParent;
+                for (int j = 0; j < i; ++j)
+                    if (j != parent && j != grandparent && mParts[j]->mParent != parent)
+                        anatomy->EnableCollision(i, j);
+            }
+            creatureControl->mAnatomy = anatomy;
+
             std::vector<float> armSq(mParts.size(), 0.f);
             for (std::size_t i = 1; i < mParts.size(); ++i)
             {
@@ -1413,11 +1450,6 @@ namespace MWPhysics
                 body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
             }
         }
-        mController = std::make_unique<RagdollController>();
-        static std::atomic<std::uint64_t> generation{ 0 };
-        auto* creatureControl = static_cast<RagdollController*>(mController.get());
-        creatureControl->mGeneration = (std::uint64_t(1) << 62) | ++generation;
-        creatureControl->mCreature = true;
         const auto makeJointQuat = [](JPH::Vec3 xAxis, JPH::Vec3 zHint) {
             if (xAxis.LengthSq() < float(1e-8))
                 xAxis = JPH::Vec3::sAxisX();
@@ -1695,7 +1727,7 @@ namespace MWPhysics
             creatureControl->mLinks.push_back(control);
             mJoints.push_back(std::move(joint));
         }
-        setupController();
+        setupController(settings);
         addToWorld(placement);
         try { configureEnhancement(); }
         catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
@@ -1789,7 +1821,7 @@ namespace MWPhysics
         mJoints.push_back(std::move(joint));
     }
 
-    void Ragdoll::setupController()
+    void Ragdoll::setupController(JPH::RagdollSettings& hierarchy)
     {
         auto* controller = static_cast<RagdollController*>(mController.get());
         controller->mBodies = mBodies;
@@ -1826,11 +1858,20 @@ namespace MWPhysics
                 shape.hullVertices = static_cast<const JPH::ConvexHullShape*>(offset->GetInnerShape())->GetNumPoints();
                 controller->mShapes.push_back(std::move(shape));
             }
+        // Solve from the leaves towards the root. A long articulated chain
+        // needs additional iterations to propagate a contact back to the
+        // tip. The override follows the joint, affecting only its Jolt island.
+        for (const auto& link : controller->mLinks)
+            hierarchy.mParts[link.child].mToParent = new JPH::SwingTwistConstraintSettings;
+        hierarchy.CalculateConstraintPriorities();
         const bool enhanced = Settings::game().mRagdollEnhancement;
         for (const auto& link : controller->mLinks)
-            link.joint->configure(enhanced ? link.enhancedA : link.baselineA,
+        {
+            auto& settings = static_cast<JPH::SwingTwistConstraintSettings&>(*hierarchy.mParts[link.child].mToParent);
+            link.joint->configure(settings, enhanced ? link.enhancedA : link.baselineA,
                 enhanced ? link.enhancedB : link.baselineB,
                 enhanced ? link.enhancedSpans : link.baselineSpans);
+        }
     }
 
     Ragdoll::~Ragdoll()
@@ -2112,7 +2153,9 @@ namespace MWPhysics
         for (std::size_t i = 0; i < mBodies.size(); ++i)
         {
             const auto& part = rig.mParts[i];
-            if (restored[i] && (!part.mIsTail || part.mParent < 0))
+            // RGB1 already reconstructed rigid branches in the saved
+            // parent's bind space, including any newly articulated limbs.
+            if ((fromBones && !part.mIsTail) || (restored[i] && (!part.mIsTail || part.mParent < 0)))
                 continue;
             const auto* joint = joints[i];
             if (!part.mIsTail || part.mParent < 0 || !joint)

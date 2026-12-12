@@ -1,4 +1,5 @@
 #include "creaturerig.hpp"
+#include "limbsevering.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,12 +17,15 @@
 #include <vector>
 
 #include <components/misc/convert.hpp>
-#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Geometry/ConvexHullBuilder.h>
+#include <Jolt/Math/EigenValueSymmetric.h>
+#include <Jolt/Math/Matrix.h>
 #include <osg/Geometry>
 #include <osg/LightSource>
 #include <osg/MatrixTransform>
 #include <osg/NodeVisitor>
 #include <osg/PositionAttitudeTransform>
+#include <osg/TriangleIndexFunctor>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadcrea.hpp>
@@ -54,7 +58,7 @@ namespace MWPhysics
         constexpr float sHumanMass = 64.f;
         constexpr float sHumanVolume = 50000.f;
         constexpr std::size_t sMaxParts = 18;
-        constexpr std::size_t sMaxHullVertices = 20;
+        constexpr int sMaxHullVertices = 32;
         constexpr float sMinHullThickness = 1.6f;
 
         std::string rigKey(std::string_view model)
@@ -106,109 +110,34 @@ namespace MWPhysics
             return false;
         }
 
-        // Canonical 3x3 symmetric eigensolver (Jacobi) for PCA axes & thin-sheet padding.
-        void pcaAxes(const std::vector<osg::Vec3f>& pts, const osg::Vec3f& mean,
-            std::array<osg::Vec3f, 3>& outAxes, std::array<float, 3>& outVars)
+        // Use the same eigensolver as Jolt's principal inertia calculation.
+        // Pivot selection needs the largest principal axis first.
+        std::array<osg::Vec3f, 3> principalAxes(
+            const std::vector<osg::Vec3f>& points, const osg::Vec3f& center)
         {
-            double cov[3][3] = {};
-            for (const auto& p : pts)
+            using Matrix = JPH::Matrix<3, 3>;
+            Matrix covariance = Matrix::sZero();
+            for (const auto& p : points)
             {
-                const double dx = p.x() - mean.x();
-                const double dy = p.y() - mean.y();
-                const double dz = p.z() - mean.z();
-                cov[0][0] += dx * dx;
-                cov[0][1] += dx * dy;
-                cov[0][2] += dx * dz;
-                cov[1][1] += dy * dy;
-                cov[1][2] += dy * dz;
-                cov[2][2] += dz * dz;
+                const auto d = p - center;
+                for (unsigned row = 0; row < 3; ++row)
+                    for (unsigned col = row; col < 3; ++col)
+                        covariance(row, col) += d[row] * d[col];
             }
-            const double invN = pts.empty() ? 1.0 : 1.0 / static_cast<double>(pts.size());
-            cov[0][0] *= invN;
-            cov[0][1] *= invN;
-            cov[0][2] *= invN;
-            cov[1][1] *= invN;
-            cov[1][2] *= invN;
-            cov[2][2] *= invN;
-            cov[1][0] = cov[0][1];
-            cov[2][0] = cov[0][2];
-            cov[2][1] = cov[1][2];
+            for (unsigned row = 0; row < 3; ++row)
+                for (unsigned col = 0; col < row; ++col)
+                    covariance(row, col) = covariance(col, row);
 
-            double v[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
-            for (int iter = 0; iter < 18; ++iter)
-            {
-                int p = 0, q = 1;
-                double maxOff = std::abs(cov[0][1]);
-                if (std::abs(cov[0][2]) > maxOff) { p = 0; q = 2; maxOff = std::abs(cov[0][2]); }
-                if (std::abs(cov[1][2]) > maxOff) { p = 1; q = 2; maxOff = std::abs(cov[1][2]); }
-                if (maxOff < 1e-10)
-                    break;
-                const double diff = cov[q][q] - cov[p][p];
-                const double t = std::abs(cov[p][q]) < 1e-18 ? 0.0
-                    : (std::abs(diff) < 1e-18 ? (cov[p][q] >= 0 ? 1.0 : -1.0)
-                                              : std::copysign(1.0 / (std::abs(diff / (2.0 * cov[p][q]))
-                                                                     + std::sqrt(1.0 + (diff / (2.0 * cov[p][q])) * (diff / (2.0 * cov[p][q])))),
-                                                    diff / (2.0 * cov[p][q])));
-                const double c = 1.0 / std::sqrt(1.0 + t * t);
-                const double s = t * c;
-                const double tau = s / (1.0 + c);
-                const double h = t * cov[p][q];
-                cov[p][p] -= h;
-                cov[q][q] += h;
-                cov[p][q] = cov[q][p] = 0.0;
-                for (int r = 0; r < 3; ++r)
-                {
-                    if (r == p || r == q)
-                        continue;
-                    const double g = cov[r][p];
-                    const double k = cov[r][q];
-                    cov[r][p] = cov[p][r] = g - s * (k + g * tau);
-                    cov[r][q] = cov[q][r] = k + s * (g - k * tau);
-                }
-                for (int r = 0; r < 3; ++r)
-                {
-                    const double g = v[r][p];
-                    const double k = v[r][q];
-                    v[r][p] = g - s * (k + g * tau);
-                    v[r][q] = k + s * (g - k * tau);
-                }
-            }
-            std::array<int, 3> ord = { 0, 1, 2 };
-            std::sort(ord.begin(), ord.end(), [&](int a, int b) { return cov[a][a] > cov[b][b]; });
-            for (int i = 0; i < 3; ++i)
-            {
-                const int idx = ord[i];
-                osg::Vec3f ax(static_cast<float>(v[0][idx]), static_cast<float>(v[1][idx]), static_cast<float>(v[2][idx]));
-                if (ax.normalize() < 1e-5f)
-                    ax = i == 0 ? osg::Vec3f(1, 0, 0) : (i == 1 ? osg::Vec3f(0, 1, 0) : osg::Vec3f(0, 0, 1));
-                outAxes[i] = ax;
-                outVars[i] = static_cast<float>(std::max(0.0, cov[idx][idx]));
-            }
-        }
-
-        const std::vector<osg::Vec3f>& fibonacciDirections()
-        {
-            static const std::vector<osg::Vec3f> dirs = []() {
-                std::vector<osg::Vec3f> out;
-                constexpr int count = 38;
-                out.reserve(count + 6);
-                out.emplace_back(1, 0, 0);
-                out.emplace_back(-1, 0, 0);
-                out.emplace_back(0, 1, 0);
-                out.emplace_back(0, -1, 0);
-                out.emplace_back(0, 0, 1);
-                out.emplace_back(0, 0, -1);
-                constexpr float goldenAngle = 2.39996322972865332f;
-                for (int i = 0; i < count; ++i)
-                {
-                    const float z = 1.f - 2.f * (static_cast<float>(i) + 0.5f) / static_cast<float>(count);
-                    const float r = std::sqrt(std::max(0.f, 1.f - z * z));
-                    const float theta = goldenAngle * static_cast<float>(i);
-                    out.emplace_back(r * std::cos(theta), r * std::sin(theta), z);
-                }
-                return out;
-            }();
-            return dirs;
+            Matrix axes = Matrix::sIdentity();
+            JPH::Vector<3> values;
+            if (!JPH::EigenValueSymmetric(covariance, axes, values))
+                return { osg::Vec3f(1, 0, 0), osg::Vec3f(0, 1, 0), osg::Vec3f(0, 0, 1) };
+            std::array<unsigned, 3> order = { 0, 1, 2 };
+            std::sort(order.begin(), order.end(), [&](unsigned a, unsigned b) { return values[a] > values[b]; });
+            std::array<osg::Vec3f, 3> result;
+            for (unsigned i = 0; i < order.size(); ++i)
+                result[i].set(axes(0, order[i]), axes(1, order[i]), axes(2, order[i]));
+            return result;
         }
 
         CreatureHull makeFallbackBoxHull(const osg::Vec3f& center, const osg::Vec3f& halfExtents)
@@ -226,7 +155,9 @@ namespace MWPhysics
             return hull;
         }
 
-        // Compute an exact, bounded-vertex, non-degenerate 3D convex hull with exact polyhedron volume.
+        // Compute volume, center of mass and collision vertices from the same
+        // bounded hull. Reducing the vertex list afterwards changes inertia
+        // and can discard the tip or sole supporting a limb.
         CreatureHull computeConvexHull(const std::vector<osg::Vec3f>& rawPoints, float minThickness = sMinHullThickness)
         {
             if (rawPoints.size() < 4)
@@ -239,57 +170,13 @@ namespace MWPhysics
                 return makeFallbackBoxHull(mean, osg::Vec3f(2.f, 2.f, 2.f));
             }
 
-            // Deduplicate / thin large clouds gently while preserving all outer extremes.
-            std::vector<osg::Vec3f> pts;
-            if (rawPoints.size() > 700)
-            {
-                osg::Vec3f lo = rawPoints[0], hi = rawPoints[0];
-                for (const auto& p : rawPoints)
-                {
-                    lo.x() = std::min(lo.x(), p.x()); lo.y() = std::min(lo.y(), p.y()); lo.z() = std::min(lo.z(), p.z());
-                    hi.x() = std::max(hi.x(), p.x()); hi.y() = std::max(hi.y(), p.y()); hi.z() = std::max(hi.z(), p.z());
-                }
-                const float cell = std::max((hi - lo).length() / 40.f, 0.25f);
-                const float invCell = 1.f / cell;
-                using Cell = std::tuple<int, int, int>;
-                std::vector<std::pair<Cell, std::size_t>> cells;
-                cells.reserve(rawPoints.size());
-                for (std::size_t i = 0; i < rawPoints.size(); ++i)
-                {
-                    const auto& p = rawPoints[i];
-                    cells.emplace_back(Cell(static_cast<int>(std::floor(p.x() * invCell)),
-                        static_cast<int>(std::floor(p.y() * invCell)),
-                        static_cast<int>(std::floor(p.z() * invCell))), i);
-                }
-                std::sort(cells.begin(), cells.end());
-                pts.reserve(cells.size());
-                for (std::size_t i = 0; i < cells.size(); ++i)
-                    if (i == 0 || cells[i].first != cells[i - 1].first)
-                        pts.push_back(rawPoints[cells[i].second]);
-                // Always retain exact extremes along Fibonacci directions so silhouette never shrinks.
-                for (const auto& d : fibonacciDirections())
-                {
-                    float bestDot = -std::numeric_limits<float>::infinity();
-                    osg::Vec3f bestPt = rawPoints[0];
-                    for (const auto& p : rawPoints)
-                    {
-                        const float proj = p * d;
-                        if (proj > bestDot) { bestDot = proj; bestPt = p; }
-                    }
-                    pts.push_back(bestPt);
-                }
-            }
-            else
-                pts = rawPoints;
-
+            auto pts = rawPoints;
             // Ensure minimum thickness along thin axes (wings, shields, flat shells) so GJK/EPA is rock solid.
             osg::Vec3f mean(0, 0, 0);
             for (const auto& p : pts)
                 mean += p;
             mean /= static_cast<float>(pts.size());
-            std::array<osg::Vec3f, 3> axes;
-            std::array<float, 3> vars;
-            pcaAxes(pts, mean, axes, vars);
+            const auto axes = principalAxes(pts, mean);
             std::array<float, 3> minP = { 1e30f, 1e30f, 1e30f };
             std::array<float, 3> maxP = { -1e30f, -1e30f, -1e30f };
             for (const auto& p : pts)
@@ -321,54 +208,53 @@ namespace MWPhysics
                 }
             }
 
-            JPH::ConvexHullShapeSettings settings;
-            settings.mPoints.reserve(pts.size());
+            JPH::ConvexHullBuilder::Positions positions;
+            positions.reserve(pts.size());
             for (const auto& p : pts)
-                settings.mPoints.push_back(Misc::Convert::toJolt<JPH::Vec3>(p));
-            auto result = settings.Create();
-            if (result.HasError() || !std::isfinite(result.Get()->GetVolume()) || result.Get()->GetVolume() < 1e-3f)
+                positions.push_back(Misc::Convert::toJolt<JPH::Vec3>(p));
+            JPH::ConvexHullBuilder builder(positions);
+            const char* error = nullptr;
+            const auto result = builder.Initialize(sMaxHullVertices, .01f, error);
+            if (result == JPH::ConvexHullBuilder::EResult::Success
+                || result == JPH::ConvexHullBuilder::EResult::MaxVerticesReached)
             {
-                const osg::Vec3f half(std::max(0.5f * extents[0], 1.2f),
-                    std::max(0.5f * extents[1], 1.2f), std::max(0.5f * extents[2], 1.2f));
-                return makeFallbackBoxHull(mean, half);
-            }
-
-            const auto& convex = static_cast<const JPH::ConvexHullShape&>(*result.Get());
-            CreatureHull hull;
-            hull.mVolume = convex.GetVolume();
-            hull.mCenter = Misc::Convert::toOsg(convex.GetCenterOfMass());
-            const auto point = [&](int index) {
-                return Misc::Convert::toOsg(convex.GetPoint(index) + convex.GetCenterOfMass());
-            };
-            hull.mMinThickness = std::max(0.5f * std::min({ extents[0], extents[1], extents[2] }), 0.8f);
-
-            const int numHullVerts = static_cast<int>(convex.GetNumPoints());
-            if (static_cast<std::size_t>(numHullVerts) <= sMaxHullVertices)
-            {
-                hull.mVertices.reserve(numHullVerts);
-                for (int i = 0; i < numHullVerts; ++i)
-                    hull.mVertices.push_back(point(i));
-            }
-            else
-            {
-                // Keep exact extremal hull vertices across uniform sphere directions (preserves tips & contact faces).
-                std::set<int> chosen;
-                for (const auto& d : fibonacciDirections())
+                JPH::Vec3 center;
+                CreatureHull hull;
+                builder.GetCenterOfMassAndVolume(center, hull.mVolume);
+                if (std::isfinite(hull.mVolume) && hull.mVolume >= 1e-3f)
                 {
-                    int bestIdx = 0;
-                    float bestDot = -std::numeric_limits<float>::infinity();
-                    for (int i = 0; i < numHullVerts; ++i)
+                    hull.mCenter = Misc::Convert::toOsg(center);
+                    hull.mMinThickness = std::max(.5f * std::min({ extents[0], extents[1], extents[2] }), .8f);
+                    std::vector<bool> used(positions.size());
+                    hull.mVertices.reserve(builder.GetNumVerticesUsed());
+                    for (const auto* face : builder.GetFaces())
                     {
-                        const float proj = point(i) * d;
-                        if (proj > bestDot) { bestDot = proj; bestIdx = i; }
+                        const auto* edge = face->mFirstEdge;
+                        do
+                        {
+                            const int index = edge->mStartIdx;
+                            if (!used[index])
+                            {
+                                hull.mVertices.push_back(pts[index]);
+                                used[index] = true;
+                            }
+                            edge = edge->mNextEdge;
+                        } while (edge != face->mFirstEdge);
                     }
-                    chosen.insert(bestIdx);
+                    return hull;
                 }
-                hull.mVertices.reserve(chosen.size());
-                for (int idx : chosen)
-                    hull.mVertices.push_back(point(idx));
             }
-            return hull;
+
+            // Nearly collinear bones still need a solid shape. Keep the
+            // bounding box in the principal frame in which it was measured.
+            auto center = mean;
+            for (unsigned i = 0; i < 3; ++i)
+                center += axes[i] * (.5f * (minP[i] + maxP[i]));
+            auto box = makeFallbackBoxHull({}, osg::Vec3f(extents[0], extents[1], extents[2]) * .5f);
+            box.mCenter = center;
+            for (auto& vertex : box.mVertices)
+                vertex = center + axes[0] * vertex.x() + axes[1] * vertex.y() + axes[2] * vertex.z();
+            return box;
         }
 
         // Fast 2-means spatial bisection seeded along principal axis.
@@ -380,9 +266,7 @@ namespace MWPhysics
             for (const auto& p : pts)
                 mean += p;
             mean /= static_cast<float>(pts.size());
-            std::array<osg::Vec3f, 3> axes;
-            std::array<float, 3> vars;
-            pcaAxes(pts, mean, axes, vars);
+            const auto axes = principalAxes(pts, mean);
             float minP = 1e30f, maxP = -1e30f;
             osg::Vec3f cA = mean, cB = mean;
             for (const auto& p : pts)
@@ -433,6 +317,37 @@ namespace MWPhysics
             std::string mSource;
             bool mSkinned = false;
             std::vector<osg::Vec3f> mPoints;
+            std::vector<std::array<unsigned, 3>> mTriangles;
+        };
+
+        struct PartBounds
+        {
+            osg::BoundingBoxf mBounds;
+            std::size_t mPointCount = 0;
+            std::size_t mGroupCount = 0;
+
+            void add(const LocalGroup& group)
+            {
+                for (const auto& p : group.mPoints)
+                    mBounds.expandBy(p);
+                mPointCount += group.mPoints.size();
+                ++mGroupCount;
+            }
+
+            float diagonal() const
+            {
+                return mPointCount >= 4 ? (mBounds._max - mBounds._min).length() : 0.f;
+            }
+        };
+
+        struct RigidTriangles
+        {
+            LocalGroup* mGroup = nullptr;
+            void operator()(unsigned a, unsigned b, unsigned c)
+            {
+                if (std::max({ a, b, c }) < mGroup->mPoints.size())
+                    mGroup->mTriangles.push_back({ a, b, c });
+            }
         };
 
         std::vector<osg::Vec3f> removeIsolatedOutliers(const std::vector<osg::Vec3f>& pts)
@@ -660,6 +575,52 @@ namespace MWPhysics
                 }
             }
 
+            // The empty seat inside a rigid frame must remain available to
+            // the attached actor. Try cutting the actual mesh at planes in
+            // the bone's local space. Include crossing edges on both sides
+            // so that splitting a long triangle cannot create a hole.
+            if (allPts.size() >= 80 && groups.size() > 1
+                && std::all_of(groups.begin(), groups.end(), [](const auto& g) { return !g.mTriangles.empty(); }))
+            {
+                osg::BoundingBoxf bounds;
+                for (const auto& p : allPts)
+                    bounds.expandBy(p);
+                for (unsigned axis = 0; axis < 3; ++axis)
+                {
+                    for (float t : { 1.f / 3.f, .5f, 2.f / 3.f })
+                    {
+                        const float plane = std::lerp(bounds._min[axis], bounds._max[axis], t);
+                        std::array<std::vector<osg::Vec3f>, 2> spans;
+                        for (const auto& group : groups)
+                        {
+                            for (const auto& p : group.mPoints)
+                                spans[p[axis] > plane].push_back(p);
+                            for (const auto& triangle : group.mTriangles)
+                            {
+                                const auto* a = &group.mPoints[triangle.back()];
+                                for (const auto index : triangle)
+                                {
+                                    const auto* b = &group.mPoints[index];
+                                    if (((*a)[axis] > plane) != ((*b)[axis] > plane))
+                                    {
+                                        const auto p = *a + (*b - *a)
+                                            * ((plane - (*a)[axis]) / ((*b)[axis] - (*a)[axis]));
+                                        spans[0].push_back(p);
+                                        spans[1].push_back(p);
+                                    }
+                                    a = b;
+                                }
+                            }
+                        }
+                        if (spans[0].size() < 8 || spans[1].size() < 8)
+                            continue;
+                        consider({ computeConvexHull(spans[0], minThickness),
+                                     computeConvexHull(spans[1], minThickness) },
+                            .82f);
+                    }
+                }
+            }
+
             if (!bestSplit.empty())
                 return bestSplit;
             return { std::move(single) };
@@ -724,7 +685,7 @@ namespace MWPhysics
                     for (auto& [lower, pts] : byBone)
                     {
                         if (!pts.empty())
-                            mData.mBones[lower].mModelGroups.push_back({ lower, true, std::move(pts) });
+                            mData.mBones[lower].mModelGroups.push_back({ lower, true, std::move(pts), {} });
                     }
                 }
             }
@@ -833,7 +794,14 @@ namespace MWPhysics
                         if (inHandOrWeapon && isWeaponMesh)
                             return;
                         mData.mBones[mCurBone].mHasDirectDrawable = true;
-                        mData.mBones[mCurBone].mModelGroups.push_back({ std::move(src), false, std::move(modelPts) });
+                        auto& group = mData.mBones[mCurBone].mModelGroups.emplace_back(
+                            LocalGroup{ mCurBone, false, std::move(modelPts), {} });
+                        if (verts->size() == group.mPoints.size())
+                        {
+                            osg::TriangleIndexFunctor<RigidTriangles> triangles;
+                            triangles.mGroup = &group;
+                            geom->accept(triangles);
+                        }
                     }
                 }
             }
@@ -1457,17 +1425,11 @@ namespace MWPhysics
             }
 
             // Size-based merging down to clean structural parts (<= sMaxParts).
-            auto partDiag = [&](const WorkingPart& wp) -> float {
-                osg::Vec3f lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
-                std::size_t n = 0;
-                for (const auto& g : wp.mModelGroups)
-                    for (const auto& p : g.mPoints)
-                    {
-                        lo.x() = std::min(lo.x(), p.x()); lo.y() = std::min(lo.y(), p.y()); lo.z() = std::min(lo.z(), p.z());
-                        hi.x() = std::max(hi.x(), p.x()); hi.y() = std::max(hi.y(), p.y()); hi.z() = std::max(hi.z(), p.z());
-                        ++n;
-                    }
-                return n >= 4 ? (hi - lo).length() : 0.f;
+            const auto partDiag = [](const WorkingPart& part) {
+                PartBounds bounds;
+                for (const auto& group : part.mModelGroups)
+                    bounds.add(group);
+                return bounds.diagonal();
             };
 
             const float minSizeRatio = (archetype == CreatureArchetype::Aquatic) ? 0.09f
@@ -1630,6 +1592,164 @@ namespace MWPhysics
                     rig.mLegacyPose = poseLayout();
             };
 
+            // On a mixed rig the rider may be skinned while the mount consists
+            // of rigid meshes attached to animated pivots. A rigid mesh holder
+            // is not a joint, but its animated ancestors can form whole limbs.
+            if (skinned && !isUprightBiped)
+            {
+                std::map<std::string, std::string, std::less<>> reassigned;
+                std::set<std::string, std::less<>> added;
+                bool articulatedBase = false;
+                for (const auto& [hub, part] : parts)
+                {
+                    if (part.mModelGroups.size() < 2 && hub != rootBone)
+                        continue;
+                    std::map<std::string, PartBounds, std::less<>> animated;
+                    for (const auto& group : part.mModelGroups)
+                    {
+                        const auto& node = td.mBones.at(group.mSource);
+                        if (group.mSkinned)
+                        {
+                            // A size budget can leave one upper leg on the
+                            // empty control root and retain its knee. Keep
+                            // that pivot, just like its opposite limb.
+                            if (hub == rootBone && !td.mSkinBones.contains(hub)
+                                && node.mParentLower == hub && !parts.contains(group.mSource)
+                                && liveBones.contains(group.mSource) && node.mHasChildTransform
+                                && std::any_of(parts.begin(), parts.end(), [&](const auto& child) {
+                                    return td.mBones.at(child.first).mParentLower == group.mSource;
+                                }))
+                            {
+                                reassigned[group.mSource] = group.mSource;
+                                added.insert(group.mSource);
+                            }
+                            continue;
+                        }
+                        const auto bone = nearestLiveAncestor(isStaticLeafGeometryWrapper(group.mSource)
+                            ? node.mParentLower : group.mSource);
+                        if (bone.empty() || parts.contains(bone) || td.mSkinBones.contains(bone)
+                            || hasSkinnedDescendant.contains(bone))
+                            continue;
+                        const auto& pivot = td.mBones.at(bone);
+                        if (pivot.mParentLower.empty() || (!pivot.mHasInlineController
+                                && !animation.hasBoneController(pivot.mOriginalName)))
+                            continue;
+                        const auto& parent = td.mBones.at(pivot.mParentLower);
+                        if ((pivot.mBindWorld.getTrans() - parent.mBindWorld.getTrans()).length() < sMinHullThickness)
+                            continue;
+                        animated[bone].add(group);
+                    }
+                    // Require a genuine chain of separately animated meshes.
+                    // Single horns, armor plates and weapon holders stay fused.
+                    std::set<std::string, std::less<>> linked;
+                    for (const auto& [bone, segment] : animated)
+                    {
+                        const auto& parent = td.mBones.at(bone).mParentLower;
+                        if (animated.contains(parent))
+                        {
+                            linked.insert(parent);
+                            linked.insert(bone);
+                        }
+                    }
+                    if (linked.empty())
+                        continue;
+                    articulatedBase = true;
+                    std::set<std::string, std::less<>> joints;
+                    for (const auto& [bone, segment] : animated)
+                        if (segment.diagonal() > (linked.contains(bone) ? .04f : minSizeRatio) * bodyDiag)
+                            joints.insert(bone);
+                    for (const auto& group : part.mModelGroups)
+                    {
+                        if (group.mSkinned)
+                            continue;
+                        auto name = group.mSource;
+                        while (!name.empty() && name != hub && !joints.contains(name))
+                            name = td.mBones.at(name).mParentLower;
+                        if (joints.contains(name))
+                        {
+                            reassigned[group.mSource] = name;
+                            added.insert(name);
+                        }
+                    }
+                }
+                // A skinned rider can sit on an independently animated,
+                // rigid mount. The overall size threshold then tends to
+                // merge a forearm or an entire leg into the torso. Restore
+                // paired pivots from the rider's own skeleton.
+                std::map<std::string, std::vector<LocalGroup>, std::less<>> attachments;
+                if (articulatedBase)
+                {
+                    std::set<std::string, std::less<>> pivots;
+                    const bool hasClavicle = std::any_of(parts.begin(), parts.end(),
+                        [](const auto& entry) { return entry.first.ends_with(" clavicle"); });
+                    unsigned arms = 0;
+                    for (const auto& name : liveBones)
+                    {
+                        if (name.ends_with(" upperarm") && td.mSkinBones.contains(name))
+                            ++arms;
+                        const auto& node = td.mBones.at(name);
+                        if ((name.ends_with(" head") && !node.mHasDirectDrawable
+                                && (node.mHasInlineController || animation.hasBoneController(node.mOriginalName)))
+                            || (td.mSkinBones.contains(name)
+                            && (name.ends_with(" upperarm") || name.ends_with(" forearm")
+                                || name.ends_with(" thigh") || name.ends_with(" calf")
+                                || (hasClavicle && name.ends_with(" clavicle")))))
+                            pivots.insert(name);
+                    }
+                    if (arms >= 2)
+                    {
+                        std::set<std::string, std::less<>> assigned;
+                        for (const auto& [name, part] : parts)
+                            for (const auto& group : part.mModelGroups)
+                                assigned.insert(group.mSource);
+                        for (const auto& [name, node] : td.mBones)
+                        {
+                            if (node.mModelGroups.empty())
+                                continue;
+                            auto pivot = name;
+                            while (!pivot.empty() && !parts.contains(pivot) && !pivots.contains(pivot))
+                                pivot = td.mBones.at(pivot).mParentLower;
+                            if (!pivots.contains(pivot) || parts.contains(pivot))
+                                continue;
+                            if (assigned.contains(name))
+                                reassigned[name] = pivot;
+                            else if (pivot.ends_with(" head"))
+                                for (const auto& group : node.mModelGroups)
+                                    attachments[pivot].push_back(group);
+                            else
+                                continue;
+                            added.insert(pivot);
+                        }
+                    }
+                }
+                if (!added.empty() && parts.size() + added.size() <= LimbSevering::MaxParts)
+                {
+                    preserveLayout();
+                    std::map<std::string, WorkingPart, std::less<>> segments;
+                    for (auto& [bone, part] : parts)
+                    {
+                        for (auto& group : part.mModelGroups)
+                        {
+                            if (const auto it = reassigned.find(group.mSource); it != reassigned.end())
+                            {
+                                auto& target = segments[it->second];
+                                target.mLower = it->second;
+                                target.mModelGroups.emplace_back(std::exchange(group, LocalGroup{}));
+                            }
+                        }
+                        std::erase_if(part.mModelGroups, [](const auto& group) { return group.mPoints.empty(); });
+                    }
+                    for (auto& [bone, groups] : attachments)
+                    {
+                        auto& target = segments[bone];
+                        target.mLower = bone;
+                        for (auto& group : groups)
+                            target.mModelGroups.emplace_back(std::move(group));
+                    }
+                    parts.merge(segments);
+                }
+            }
+
             // Some models have a ground-level node with no skin or just
             // a tiny marker mesh (e.g. a silt strider) as the lowest
             // common ancestor of their torso and legs. It is an animation
@@ -1663,32 +1783,35 @@ namespace MWPhysics
             // Regroup the weighted vertices by their actual NIF bones. Otherwise
             // every other bone can follow animation while its neighbours move
             // as a single rigid body, folding the skin through the support.
+            // The same names also drive jointed horns on skinned land
+            // creatures. Keep their segments when extending tail support
+            // to swimmers and fliers.
             const auto isTail = [&](const std::string& bone) {
-                return (isUprightBiped || archetype == CreatureArchetype::Quadruped)
-                    && bone.find("tail") != std::string::npos && !containsAny(bone, { "nub", "dummy" });
+                return bone.find("tail") != std::string::npos && !containsAny(bone, { "nub", "dummy" })
+                    && (isUprightBiped || archetype == CreatureArchetype::Quadruped
+                        || bone.find("ponytail") == std::string::npos);
             };
             for (auto& [bone, part] : parts)
             {
                 if (!isTail(bone))
                     continue;
-                std::map<std::string, WorkingPart, std::less<>> segments;
+                std::map<std::string, PartBounds, std::less<>> segments;
                 for (const auto& group : part.mModelGroups)
+                    if (group.mSkinned && isTail(group.mSource) && !parts.contains(group.mSource))
+                        segments[group.mSource].add(group);
+                for (const auto& [name, bounds] : segments)
                 {
-                    if (!group.mSkinned || !isTail(group.mSource) || parts.contains(group.mSource))
-                        continue;
-                    auto& segment = segments[group.mSource];
-                    segment.mLower = group.mSource;
-                    segment.mModelGroups.push_back(group);
-                }
-                for (auto& [name, segment] : segments)
-                {
-                    if (parts.size() >= 64 || segment.mModelGroups.size() == part.mModelGroups.size()
-                        || partDiag(segment) < 2 * sMinHullThickness)
+                    if (parts.size() >= LimbSevering::MaxParts || bounds.mGroupCount == part.mModelGroups.size()
+                        || bounds.diagonal() < 2 * sMinHullThickness)
                         continue;
                     preserveLayout();
-                    std::erase_if(part.mModelGroups,
-                        [&](const auto& group) { return group.mSkinned && group.mSource == name; });
-                    parts.emplace(name, std::move(segment));
+                    auto& target = parts[name];
+                    target.mLower = name;
+                    auto& groups = part.mModelGroups;
+                    for (auto& group : groups)
+                        if (group.mSkinned && group.mSource == name)
+                            target.mModelGroups.emplace_back(std::exchange(group, LocalGroup{}));
+                    std::erase_if(groups, [](const auto& group) { return group.mPoints.empty(); });
                 }
             }
 
@@ -1792,6 +1915,8 @@ namespace MWPhysics
                         if (isFiniteVec(lp))
                             lg.mPoints.push_back(lp);
                     }
+                    if (lg.mPoints.size() == mg.mPoints.size())
+                        lg.mTriangles = mg.mTriangles;
                     if (!lg.mPoints.empty())
                         localGroups.push_back(std::move(lg));
                 }
@@ -1804,7 +1929,7 @@ namespace MWPhysics
                     localGroups.clear();
                     for (const auto& mg : parts[lower].mModelGroups)
                     {
-                        LocalGroup lg{ mg.mSource, mg.mSkinned, {} };
+                        LocalGroup lg{ mg.mSource, mg.mSkinned, {}, {} };
                         lg.mPoints.reserve(mg.mPoints.size());
                         for (const auto& mp : mg.mPoints)
                         {
@@ -1843,9 +1968,7 @@ namespace MWPhysics
                 part.mVolume = std::max(volSum, 1.f);
                 part.mCenter = volSum > 1e-3f ? (com / volSum) : osg::Vec3f(0, 0, 0);
 
-                std::array<osg::Vec3f, 3> axes;
-                std::array<float, 3> vars;
-                pcaAxes(allHullVerts, part.mCenter, axes, vars);
+                const auto axes = principalAxes(allHullVerts, part.mCenter);
                 osg::Vec3f primaryAxis = axes[0];
                 // Prefer the true skeletal bone-to-child direction for joint frames/axes so bulky
                 // muscular limbs, pauldrons, clawed feet, or winged forearms never tilt hinge axes

@@ -100,6 +100,14 @@ namespace MWPhysics::RagdollEnhancement
             JPH::PhysicsSystem* world = nullptr)
         {
             JPH::SwingTwistConstraintSettings settings;
+            if (mConstraint)
+                settings.mConstraintPriority = mConstraint->GetConstraintPriority();
+            configure(settings, frameA, frameB, spans, world);
+        }
+
+        void configure(JPH::SwingTwistConstraintSettings& settings, const JPH::Mat44& frameA,
+            const JPH::Mat44& frameB, JPH::Vec3 spans, JPH::PhysicsSystem* world = nullptr)
+        {
             settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
             settings.mPosition1 = JPH::RVec3(frameA.GetTranslation());
             settings.mPosition2 = JPH::RVec3(frameB.GetTranslation());
@@ -113,7 +121,7 @@ namespace MWPhysics::RagdollEnhancement
             settings.mPlaneHalfConeAngle = std::clamp(spans.GetY(), 0.f, JPH::JPH_PI);
             settings.mTwistMaxAngle = std::clamp(spans.GetZ(), 0.f, JPH::JPH_PI);
             settings.mTwistMinAngle = -settings.mTwistMaxAngle;
-            settings.mNumVelocityStepsOverride = 14;
+            settings.mNumVelocityStepsOverride = settings.mConstraintPriority >= 6 ? 32 : 14;
             settings.mNumPositionStepsOverride = 6;
             JPH::Ref<JPH::SwingTwistConstraint> next = new JPH::SwingTwistConstraint(mParent, mChild, settings);
             if (mConstraint)
