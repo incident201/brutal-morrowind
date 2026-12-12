@@ -46,9 +46,8 @@ local function crouched()
 end
 
 local function propAimVectors()
-    local viewToWorld = camera.getViewTransform():inverse()
-    local camPos = viewToWorld:apply(util.vector3(0, 0, 0))
-    local forward = (viewToWorld:apply(util.vector3(0, 0, -32)) - camPos):normalize()
+    local camPos = camera.getViewPosition()
+    local forward = camera.viewportToWorldVector(util.vector2(.5,.5)):normalize()
     local eyePos = camera.getMode() == camera.MODE.FirstPerson and camPos
         or (self.position + util.vector3(0, 0, 110))
     return eyePos, forward

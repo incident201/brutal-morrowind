@@ -99,10 +99,7 @@ local function restoreStance()
 end
 
 local function aimVectors()
-    local viewToWorld = camera.getViewTransform():inverse()
-    local eyePos = viewToWorld:apply(util.vector3(0, 0, 0))
-    local forward = viewToWorld:apply(util.vector3(0, 0, -32)) - eyePos
-    return eyePos, forward:normalize()
+    return camera.getViewPosition(), camera.viewportToWorldVector(util.vector2(.5,.5)):normalize()
 end
 
 local function canGrab(obj)

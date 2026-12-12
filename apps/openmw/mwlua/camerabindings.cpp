@@ -100,6 +100,7 @@ namespace MWLua
         api["setViewDistance"]
             = [renderingManager](const FiniteFloat d) { renderingManager->setViewDistance(d, true); };
 
+        api["getViewPosition"] = [camera]() -> osg::Vec3f { return camera->getViewPosition(); };
         api["getViewTransform"] = [camera]() { return LuaUtil::TransformM{ camera->getViewMatrix() }; };
 
         api["viewportToWorldVector"] = [camera, renderingManager](osg::Vec2f pos) -> osg::Vec3f {

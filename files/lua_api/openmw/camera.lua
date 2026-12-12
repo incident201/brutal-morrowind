@@ -224,6 +224,12 @@
 -- @function [parent=#camera] setViewDistance
 -- @param #number distance View distance in game units
 
+--- Return the eye position of the rendered view.
+-- Use this origin with @{#camera.viewportToWorldVector} for crosshair rays.
+-- The gameplay camera position may precede the final head animation.
+-- @function [parent=#camera] getViewPosition
+-- @return openmw.util#Vector3
+
 --- Get the world to local transform for the camera.
 -- @function [parent=#camera] getViewTransform
 -- @return openmw.util#Transform
