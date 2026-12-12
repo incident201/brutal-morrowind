@@ -25,6 +25,7 @@
 #include "../mwphysics/raycasting.hpp"
 
 #include "npcanimation.hpp"
+#include "playerviewcollision.hpp"
 
 namespace
 {
@@ -44,14 +45,14 @@ namespace
         const double down = towardNeck * (eyeOrientation * osg::Vec3d(0., 0., -1.));
         const double projected = std::hypot(across, down);
         // Stop the nod before the neck enters the view cone in front of the eyes.
-        const double limit = std::cos(osg::DegreesToRadians(65.));
+        const double limit = std::cos(osg::DegreesToRadians(MWRender::PlayerViewGaze::MinNeckAngle));
         if (projected <= limit)
             return droop;
         const double center = std::atan2(down, across);
         const double halfSpan = std::acos(limit / projected);
         const double first = center - halfSpan, last = center + halfSpan;
         if (first <= droop && last > 0.)
-            return std::max(first, osg::DegreesToRadians(-20.));
+            return std::max(first, osg::DegreesToRadians(-MWRender::PlayerViewGaze::MaxUpPitch));
         return droop;
     }
 
@@ -401,9 +402,17 @@ namespace MWRender
                 }
             }
 
-            headPos = mAnimation->clearPlayerView(headPos, eyeRadius, *rays, worldGeometry);
-            mPosition = headPos;
             const osg::Quat eyes = death.orientationInHead * boneRotation(*head);
+            const auto neck = mAnimation->getBoneWorldMatrix("Bip01 Neck");
+            PlayerViewGaze gaze;
+            if (neck)
+            {
+                const double upPitch = osg::DegreesToRadians(PlayerViewGaze::MaxUpPitch);
+                gaze.mNeck = neck->getTrans();
+                gaze.mHighestForward = eyes * osg::Vec3d(0., std::cos(upPitch), std::sin(upPitch));
+            }
+            headPos = mAnimation->clearPlayerView(headPos, eyeRadius, *rays, worldGeometry, gaze);
+            mPosition = headPos;
             if (hasFloor)
             {
                 const double height = headPos.z() - floor.mHitPos.z();
@@ -418,7 +427,7 @@ namespace MWRender
             const double step = osg::DegreesToRadians(180.) * std::exchange(death.nodTimeStep, 0.f);
             if (!death.recovering)
                 droop = std::clamp(droop, death.lastDroop - step, death.lastDroop + step);
-            if (const auto neck = mAnimation->getBoneWorldMatrix("Bip01 Neck"))
+            if (neck)
                 droop = limitDeathNeckPitch(eyes, osg::Vec3d(neck->getTrans()) - headPos, droop);
 
             const osg::Quat headOrient = osg::Quat(-droop, osg::Vec3d(1., 0., 0.)) * eyes;

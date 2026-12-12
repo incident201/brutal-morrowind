@@ -28,13 +28,26 @@ namespace MWRender
 {
     class NpcAnimation;
 
+    // With the face against a wall there can be several collision-free
+    // positions. Prefer one where the neck stays out of the forward view
+    // without pitching the eyes too far back relative to the head.
+    struct PlayerViewGaze
+    {
+        static constexpr double MinNeckAngle = 65.;
+        static constexpr double MaxUpPitch = 20.;
+        osg::Vec3d mNeck;
+        osg::Vec3d mHighestForward;
+
+        osg::Vec3d correction(const osg::Vec3d& eye) const;
+    };
+
     // Camera queries only. A shield or a long weapon welded to an arm can
     // support the whole body during a fall. These shapes never enter the world.
     class PlayerViewCollision
     {
     public:
         osg::Vec3d resolve(const NpcAnimation& player, const osg::Vec3d& eye, float radius,
-            const MWPhysics::RayCastingInterface& world, int mask);
+            const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze);
 
     private:
         struct Piece

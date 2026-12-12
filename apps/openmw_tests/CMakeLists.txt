@@ -18,6 +18,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwmechanics/testactiontiming.cpp
 
     mwrender/testbrutalblood.cpp
+    mwrender/testplayerview.cpp
     mwrender/testreleasedequipment.cpp
 
     mwphysics/testprojectileshield.cpp

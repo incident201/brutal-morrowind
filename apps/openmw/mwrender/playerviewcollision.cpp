@@ -12,7 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <tuple>
 
 namespace MWRender
 {
@@ -143,8 +143,28 @@ namespace MWRender
         }
     }
 
+    osg::Vec3d PlayerViewGaze::correction(const osg::Vec3d& eye) const
+    {
+        // Shortest displacement to the side of the forbidden cone. A zero
+        // direction means this skeleton has no neck to exclude.
+        const auto offset = mNeck - eye;
+        const double forward = mHighestForward * offset;
+        if (forward <= 0.)
+            return {};
+        auto lateral = offset - mHighestForward * forward;
+        const double length = lateral.normalize();
+        static const double along = std::sin(osg::DegreesToRadians(MinNeckAngle));
+        static const double across = std::cos(osg::DegreesToRadians(MinNeckAngle));
+        const double inside = forward * along - length * across;
+        if (inside <= 0.)
+            return {};
+        if (length < .001)
+            return mHighestForward * (forward + .02);
+        return (mHighestForward * along - lateral * across) * (inside + .02);
+    }
+
     osg::Vec3d PlayerViewCollision::resolve(const NpcAnimation& player, const osg::Vec3d& eye, float radius,
-        const MWPhysics::RayCastingInterface& world, int mask)
+        const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze)
     {
         updateParts(player);
         JPH::SphereShape camera(radius);
@@ -189,7 +209,7 @@ namespace MWRender
             return osg::Vec3d(Misc::Convert::toOsg(displacement));
         };
         const osg::Vec3d first = penetration(eye);
-        if (first.length2() == 0.)
+        if (first.length2() == 0. && gaze.correction(eye).length2() == 0.)
         {
             mPreviousShift = {};
             return eye;
@@ -199,7 +219,8 @@ namespace MWRender
         // of any wall, including the floor on a sloping landing.
         osg::Vec3d best = eye;
         double bestDepth = first.length2();
-        double bestCost = std::numeric_limits<double>::infinity();
+        double bestGazeError = gaze.correction(eye).length2();
+        double bestCost = 0.;
         const auto fit = [&](osg::Vec3d delta) {
             osg::Vec3d center = eye;
             for (int pass = 0; pass < 10; ++pass)
@@ -211,10 +232,14 @@ namespace MWRender
                 const double depth = delta.length2();
                 const osg::Vec3d shift = center - eye;
                 const double cost = shift.length2() + (shift - mPreviousShift).length2();
-                if (depth < bestDepth || (depth == bestDepth && cost < bestCost))
+                const double gazeError = gaze.correction(center).length2();
+                // Solid clearance is mandatory. Among equally clear positions,
+                // preserve the line of sight, then minimize eye travel.
+                if (std::tie(depth, gazeError, cost) < std::tie(bestDepth, bestGazeError, bestCost))
                 {
                     best = center;
                     bestDepth = depth;
+                    bestGazeError = gazeError;
                     bestCost = cost;
                 }
                 if (depth == 0.)
@@ -230,20 +255,23 @@ namespace MWRender
         fit(first);
         if (mPreviousShift.length2() > .01 && (best - eye - mPreviousShift).length2() > 1.)
             fit(mPreviousShift * .8);
-        if (bestDepth > 0. || (best - eye).length2() > 4. * radius * radius)
+        if (bestGazeError > 0.)
+            fit((best - eye) + gaze.correction(best));
+        if (bestDepth > 0. || bestGazeError > 0. || (best - eye).length2() > 4. * radius * radius)
         {
             // Alternating closest points can get trapped between two
             // opposing surfaces (for example a gauntlet and the cuirass).
             // Project from both sides of their shared tangent plane.
-            const osg::Vec3d tangent
-                = std::abs(first.z()) < .8 * first.length() ? first ^ osg::Vec3d(0, 0, 1) : first ^ osg::Vec3d(1, 0, 0);
-            osg::Vec3d along = tangent, across = first ^ tangent;
+            const auto normal = first.length2() > 0. ? first : gaze.correction(eye);
+            const osg::Vec3d tangent = std::abs(normal.z()) < .8 * normal.length()
+                ? normal ^ osg::Vec3d(0, 0, 1) : normal ^ osg::Vec3d(1, 0, 0);
+            osg::Vec3d along = tangent, across = normal ^ tangent;
             along.normalize();
             across.normalize();
             const double distance = radius * 2. + first.length();
             for (const osg::Vec3d& axis : { along, -along, across, -across })
                 fit(axis * distance);
-            if (bestDepth > 0.)
+            if (bestDepth > 0. || bestGazeError > 0.)
                 for (const osg::Vec3d& axis : { along + across, along - across, across - along, -along - across })
                     fit(axis * distance);
         }

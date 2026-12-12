@@ -5670,11 +5670,11 @@ namespace MWRender
     }
 
     osg::Vec3d NpcAnimation::clearPlayerView(const osg::Vec3d& eye, float radius,
-        const MWPhysics::RayCastingInterface& world, int mask)
+        const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze)
     {
         if (!mViewCollision)
             mViewCollision = std::make_unique<PlayerViewCollision>();
-        return mViewCollision->resolve(*this, eye, radius, world, mask);
+        return mViewCollision->resolve(*this, eye, radius, world, mask, gaze);
     }
 
     Animation::RagdollExtremityVertices NpcAnimation::getRagdollExtremityVertices(

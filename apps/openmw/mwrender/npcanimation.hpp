@@ -49,6 +49,7 @@ namespace MWRender
     class RotateController;
     class HeadAnimationTime;
     class PlayerViewCollision;
+    struct PlayerViewGaze;
     struct DecapitationGeometry;
     struct BisectionGeometry;
     struct LimbSeveringGeometry;
@@ -733,7 +734,7 @@ namespace MWRender
         std::map<std::string, osg::Vec3f> getShieldGeometryForAudit() const;
         osg::Vec3f getStandUpEyeOffset() const;
         osg::Vec3d clearPlayerView(const osg::Vec3d& eye, float radius,
-            const MWPhysics::RayCastingInterface& world, int mask);
+            const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze);
         std::map<std::string, double> getDeathCameraClearanceForAudit(const osg::Vec3f& eye) const;
         struct WeaponGripGeometry
         {
