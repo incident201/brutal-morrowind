@@ -907,7 +907,6 @@ namespace MWWorld
     void World::changeToInteriorCell(
         const std::string_view cellName, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
-        dropHeldObjectForTransition();
         mPhysics->clearQueuedMovement();
         mDiscardMovements = true;
 
@@ -921,14 +920,14 @@ namespace MWWorld
         }
 
         removeContainerScripts(getPlayerPtr());
-        mWorldScene->changeToInteriorCell(cellName, position, adjustPlayerPos, changeEvent);
+        changeCellWithHeldObject(
+            [&] { mWorldScene->changeToInteriorCell(cellName, position, adjustPlayerPos, changeEvent); });
         addContainerScripts(getPlayerPtr(), getPlayerPtr().getCell());
     }
 
     void World::changeToCell(
         const ESM::RefId& cellId, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
-        dropHeldObjectForTransition();
         const MWWorld::Cell* destinationCell = getWorldModel().getCell(cellId).getCell();
         bool exteriorCell = destinationCell->isExterior();
 
@@ -943,10 +942,12 @@ namespace MWWorld
             mCurrentWorldSpace = destinationCell->getNameId();
         }
         removeContainerScripts(getPlayerPtr());
-        if (exteriorCell)
-            mWorldScene->changeToExteriorCell(cellId, position, adjustPlayerPos, changeEvent);
-        else
-            mWorldScene->changeToInteriorCell(destinationCell->getNameId(), position, adjustPlayerPos, changeEvent);
+        changeCellWithHeldObject([&] {
+            if (exteriorCell)
+                mWorldScene->changeToExteriorCell(cellId, position, adjustPlayerPos, changeEvent);
+            else
+                mWorldScene->changeToInteriorCell(destinationCell->getNameId(), position, adjustPlayerPos, changeEvent);
+        });
         addContainerScripts(getPlayerPtr(), getPlayerPtr().getCell());
     }
 
@@ -1091,10 +1092,8 @@ namespace MWWorld
                     if (mWorldScene->isCellActive(*newCell))
                         mWorldScene->changePlayerCell(*newCell, pos, false);
                     else
-                    {
-                        dropHeldObjectForTransition();
-                        mWorldScene->changeToExteriorCell(newCell->getCell()->getId(), pos, false);
-                    }
+                        changeCellWithHeldObject(
+                            [&] { mWorldScene->changeToExteriorCell(newCell->getCell()->getId(), pos, false); });
                 }
                 addContainerScripts(getPlayerPtr(), newCell);
                 newPtr = getPlayerPtr();
@@ -2623,6 +2622,48 @@ namespace MWWorld
         mHadHeldObject = false;
         if (!player.isEmpty())
             MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
+    }
+
+    void World::changeCellWithHeldObject(const std::function<void()>& change)
+    {
+        if (!mPhysics->hasHeldObject())
+            return change();
+
+        if (mPhysics->getHeldFragment())
+        {
+            dropHeldObjectForTransition();
+            return change();
+        }
+
+        // A cell unload destroys both the scene node and its Jolt body. Retain
+        // the actual reference and the hand pose in camera space across the
+        // synchronous load. No new pickup, theft check or grip-lost event.
+        const Ptr original = mPhysics->getHeldObject();
+        const auto* node = original.getRefData().getBaseNode();
+        if (!node)
+            return change();
+        const SafePtr held(original);
+        const auto* camera = mRendering->getCamera();
+        const auto inverseView = camera->getOrient().inverse();
+        const osg::Vec3f local = inverseView * (osg::Vec3f(node->getPosition()) - osg::Vec3f(camera->getViewPosition()));
+        const auto localRotation = node->getAttitude() * inverseView;
+        clearHeldVisual();
+        change();
+
+        const Ptr player = getPlayerPtr();
+        Ptr item = held.ptrOrEmpty();
+        if (item.isEmpty() || !item.isInCell() || !item.getRefData().isEnabled() || item.mRef->isDeleted())
+            return;
+        const auto& pose = player.getRefData().getPosition();
+        const auto view = osg::Quat(-pose.rot[0], osg::Vec3f(1, 0, 0)) * osg::Quat(-pose.rot[2], osg::Vec3f(0, 0, 1));
+        const auto eye = pose.asVec3() + osg::Vec3f(0, 0, 1.85f * mPhysics->getHalfExtents(player).z());
+        const auto position = eye + view * local;
+        const auto rotation = localRotation * view;
+        item = moveObject(item, player.getCell(), position, false);
+        if (!mPhysics->hasHeldObject() && !mPhysics->holdObject(item, player))
+            return;
+        mPhysics->teleportHeldObject(position, rotation);
+        syncDynamicObject(item, position, rotation, position, rotation, true);
     }
 
     void World::dropHeldObjectForTransition()

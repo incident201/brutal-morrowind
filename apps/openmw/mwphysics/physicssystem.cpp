@@ -3564,6 +3564,17 @@ namespace MWPhysics
         return true;
     }
 
+    void PhysicsSystem::teleportHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation)
+    {
+        // Never feed the inter-cell displacement into the release velocity or
+        // interpolate a pickup from the old world space.
+        mHeldVelocity = {};
+        mHeldPoseReady = false;
+        mHeldPickupTransform.makeRotate(rotation);
+        mHeldPickupTransform.setTrans(origin);
+        placeHeldObject(origin, rotation, 0.f);
+    }
+
     void PhysicsSystem::placeHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation, float duration)
     {
         const auto* object = mHeldFragment ? nullptr : getObject(mHeldObject);

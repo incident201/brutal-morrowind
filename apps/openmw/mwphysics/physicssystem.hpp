@@ -290,6 +290,7 @@ namespace MWPhysics
         const osg::Matrixf& getHeldPickupTransform() const { return mHeldPickupTransform; }
         unsigned getHeldFragment() const { return mHeldFragment; }
         void poseHeldFragment(MWRender::Animation& animation) const;
+        void teleportHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation);
         void placeHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation, float duration);
         float sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation) const;
         bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;

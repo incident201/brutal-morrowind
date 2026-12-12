@@ -1,5 +1,6 @@
 #ifndef GAME_MWWORLD_WORLDIMP_H
 #define GAME_MWWORLD_WORLDIMP_H
+#include <functional>
 #include <map>
 #include <optional>
 
@@ -130,6 +131,7 @@ namespace MWWorld
         bool mHadHeldObject = false;
         void clearHeldVisual();
         void resolveHeldThrow(bool released);
+        void changeCellWithHeldObject(const std::function<void()>& change);
         void dropHeldObjectForTransition();
         std::unique_ptr<DetourNavigator::Navigator> mNavigator;
         std::unique_ptr<MWRender::RenderingManager> mRendering;
