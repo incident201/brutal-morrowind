@@ -32,3 +32,4 @@ brutalmorrowind-import     the Dark Messiah importer, with its own Python in dm-
 lib/                       bundled libraries and OpenSceneGraph plugins
 plugins/                   Qt plugins
 resources/                 engine resources and the built-in Brutal Morrowind scripts
+JoltPhysics-LICENSE.txt    license for Jolt Physics

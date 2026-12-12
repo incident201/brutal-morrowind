@@ -21,6 +21,8 @@ def main():
     for name in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH'):
         environment.pop(name, None)
     failures = []
+    if not (package / 'JoltPhysics-LICENSE.txt').is_file():
+        failures.append('Missing Jolt Physics license')
     resource_version = package / 'resources/version'
     revision = resource_version.read_text().splitlines() if resource_version.is_file() else []
     if len(revision) < 2 or not re.fullmatch(r'[0-9a-f]{40}', revision[1]):
@@ -33,6 +35,8 @@ def main():
                                 env=environment, text=True, capture_output=True)
         if result.returncode or f'Revision: {revision[1][:10]}' not in result.stdout:
             failures.append('Executable revision does not match resources/version')
+        if 'Jolt Physics 5.7.0' not in result.stdout.splitlines():
+            failures.append('Unexpected Jolt Physics version')
     count = 0
     glibc = set()
     for path in sorted(package.rglob('*')):

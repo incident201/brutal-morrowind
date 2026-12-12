@@ -86,23 +86,6 @@ namespace Misc::Convert
         return osg::Quat(quat.GetX(), quat.GetY(), quat.GetZ(), quat.GetW());
     }
 
-    inline osg::Matrixd toOsgNoScale(const JPH::Mat44& joltMatrix)
-    {
-        osg::Matrixd mat;
-        auto inPosition = joltMatrix.GetTranslation();
-        auto subRot = joltMatrix.GetRotation().GetQuaternion();
-        mat.makeRotate(osg::Quat(subRot.GetX(), subRot.GetY(), subRot.GetZ(), subRot.GetW()));
-        mat.setTrans(osg::Vec3f(inPosition.GetX(), inPosition.GetY(), inPosition.GetZ()));
-        return mat;
-    }
-
-    inline JPH::RMat44 toJoltNoScale(const osg::Matrixd& mat)
-    {
-        JPH::Quat quat = toJolt(mat.getRotate()).Normalized();
-        osg::Vec3d trans = mat.getTrans();
-        return JPH::RMat44::sRotationTranslation(quat, toJolt<JPH::RVec3>(trans));
-    }
-
     inline osg::Vec3f toOsg(const JPH::RVec3& vec)
     {
         return osg::Vec3f(

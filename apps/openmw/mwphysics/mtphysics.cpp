@@ -15,6 +15,7 @@
 
 #include "components/debug/debuglog.hpp"
 #include "components/misc/convert.hpp"
+#include <components/physicshelpers/runtime.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwmechanics/actorutil.hpp"
@@ -428,8 +429,7 @@ namespace MWPhysics
             mLOSCacheExpiry = 0;
         }
 
-        Log(Debug::Info) << "Jolt Physics " << JPH_VERSION_MAJOR << "." << JPH_VERSION_MINOR << "."
-                         << JPH_VERSION_PATCH << ", " << threads << " worker threads";
+        Log(Debug::Info) << PhysicsSystemHelpers::getVersionDescription() << ", " << threads << " worker threads";
         mWorld.Init(131072, 0, 131072, 65536, mLayers, mTrees, mPairs);
         mWorld.SetContactListener(mContacts.get());
         // Game units (roughly 70 per metre). The smallest pieces of loose

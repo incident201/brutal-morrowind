@@ -1,4 +1,3 @@
-#include <components/physicshelpers/runtime.hpp>
 #include <components/debug/debugging.hpp>
 #include <components/fallback/fallback.hpp>
 #include <components/fallback/validate.hpp>
@@ -7,6 +6,7 @@
 #include <components/misc/osgpluginchecker.hpp>
 #include <components/misc/darkmessiahdata.hpp>
 #include <components/misc/rng.hpp>
+#include <components/physicshelpers/runtime.hpp>
 #include <components/platform/platform.hpp>
 #include <components/version/version.hpp>
 
@@ -61,7 +61,8 @@ bool parseOptions(int argc, char** argv, OMW::Engine& engine, Files::Configurati
 
     if (variables.count("version"))
     {
-        Debug::getRawStdout() << Version::getOpenmwVersionDescription() << std::endl;
+        Debug::getRawStdout() << Version::getOpenmwVersionDescription() << '\n'
+                              << PhysicsSystemHelpers::getVersionDescription() << std::endl;
         return false;
     }
 
