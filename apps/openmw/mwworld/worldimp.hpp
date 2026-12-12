@@ -458,7 +458,7 @@ namespace MWWorld
             std::string_view bonePose = {}) override;
         std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const Ptr& ptr) const override;
         std::string getNpcRagdollPoseData(const Ptr& ptr) const override;
-        unsigned getNpcSeveredLimbsMask(const Ptr& ptr) const override;
+        MWWorld::RagdollStatus getNpcRagdollStatus(const Ptr& ptr) const override;
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
             bool knockDown = false, bool slideTrip = false) override;
         bool applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker,

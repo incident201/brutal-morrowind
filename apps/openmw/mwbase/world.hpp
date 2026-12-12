@@ -1,8 +1,5 @@
 #ifndef GAME_MWBASE_WORLD_H
 #define GAME_MWBASE_WORLD_H
-#include <optional>
-
-#include <map>
 
 #include "rotationflags.hpp"
 
@@ -335,7 +332,7 @@ namespace MWBase
             std::string_view bonePose = {}) = 0;
         virtual std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual std::string getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const = 0;
-        virtual unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const = 0;
+        virtual MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const = 0;
         // knockDown: a living ragdoll fall on open ground (Dark Messiah's chancetofall).
         // slideTrip: the sliding boot enters at the shins; other knockdowns use the chest.
         virtual bool applyNpcKick(

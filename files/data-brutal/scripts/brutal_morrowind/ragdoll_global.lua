@@ -127,7 +127,7 @@ return {
                     -- A moving lethal pose can briefly fail anatomical cut
                     -- clearance. Recheck early without changing any geometry guard.
                     entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2
-                    local state = world.getNpcRagdollState(actor)
+                    local state = world.getNpcRagdollStatus(actor)
                     -- A saved limb pose includes every body, even the detached head. Build
                     -- the neck surfaces first, while the shoulders are still in their
                     -- joined pose. Publishing the floor pose here can fold a shoulder

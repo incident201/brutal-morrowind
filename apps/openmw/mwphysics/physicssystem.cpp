@@ -1836,10 +1836,13 @@ namespace MWPhysics
         return { rig.getLimbSeveringPoseData(), rig.isCreature() ? rig.getAssemblyPose() : std::string{} };
     }
 
-    unsigned PhysicsSystem::getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const
+    MWWorld::RagdollStatus PhysicsSystem::getNpcRagdollStatus(const MWWorld::Ptr& ptr) const
     {
         const auto found = mRagdolls.find(ptr.mRef);
-        return found == mRagdolls.end() ? 0 : found->second->getSeveredLimbsMask();
+        if (found == mRagdolls.end())
+            return {};
+        const auto& body = *found->second;
+        return { true, body.isHeadDetached(), body.isTorsoDetached(), body.getSeveredLimbsMask() };
     }
 
     MWWorld::Ptr PhysicsSystem::kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,

@@ -1063,7 +1063,7 @@ namespace MWLua
                 ? MWBase::Environment::get().getWorld()->getNpcBisectionPoseData(ptr) : std::string();
         };
         actor["getSeveredLimbsMask"] = [](const Object& object) {
-            return MWBase::Environment::get().getWorld()->getNpcSeveredLimbsMask(object.ptr());
+            return MWBase::Environment::get().getWorld()->getNpcRagdollStatus(object.ptr()).mLimbsMask;
         };
         actor["getLimbSeveringPoseData"] = [](const Object& object) {
             return MWBase::Environment::get().getWorld()->getNpcLimbSeveringPoseData(object.ptr());
@@ -2017,7 +2017,7 @@ namespace MWLua
                             {
                                 // Keep a prone victim pinned beneath the finisher blade instead of pushing it away,
                                 // while jolting the head and limbs in place so the body reacts to the impale.
-                                if (world->getNpcRagdollState(target).empty())
+                                if (!world->getNpcRagdollStatus(target).mExists)
                                     world->startNpcRagdoll(target, osg::Vec3f());
                                 const osg::Vec3f point = lethalPoint.value_or(
                                     target.getRefData().getPosition().asVec3() + osg::Vec3f(0.f, 0.f, 12.f));
@@ -2036,7 +2036,7 @@ namespace MWLua
                                 const bool started = world->startNpcRagdoll(target, osg::Vec3f());
                                 // A native attack ID deduplicates the impulse on an
                                 // existing living ragdoll without restarting it.
-                                if (started || (attackId != 0 && !world->getNpcRagdollState(target).empty()))
+                                if (started || (attackId != 0 && world->getNpcRagdollStatus(target).mExists))
                                     world->applyNpcRagdollImpact(target, std::numeric_limits<std::size_t>::max(),
                                         *lethalPoint, *lethalVelocity * 15.f, attackId);
                             }

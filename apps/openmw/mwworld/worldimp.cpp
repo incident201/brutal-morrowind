@@ -1742,8 +1742,8 @@ namespace MWWorld
         try
         {
             surfaces = animation->getBisectionSurfacesForAudit();
-            const auto existing = mPhysics->getNpcRagdollEnhancementState(ptr);
-            if (!existing.empty() && existing.at("torsoDetached") != 0) return true;
+            if (mPhysics->getNpcRagdollStatus(ptr).mTorsoDetached)
+                return true;
             if (!mPhysics->hasRagdoll(ptr)
                 && !startNpcRagdoll(ptr, initialKick, std::nullopt, {}, !freshCut))
             { animation->setTorsoSevered(false); return false; }
@@ -1761,8 +1761,8 @@ namespace MWWorld
         }
         catch (...)
         {
-            const auto physical = mPhysics->getNpcRagdollEnhancementState(ptr);
-            if (physical.empty() || physical.at("torsoDetached") == 0) animation->setTorsoSevered(false);
+            if (!mPhysics->getNpcRagdollStatus(ptr).mTorsoDetached)
+                animation->setTorsoSevered(false);
             throw;
         }
         if (freshCut)
@@ -1813,8 +1813,10 @@ namespace MWWorld
         return MWPhysics::Ragdoll::encodeBonePose(ptr, boneNames, bones);
     }
 
-    unsigned World::getNpcSeveredLimbsMask(const Ptr& ptr) const
-    { return mPhysics->getNpcSeveredLimbsMask(ptr); }
+    RagdollStatus World::getNpcRagdollStatus(const Ptr& ptr) const
+    {
+        return mPhysics->getNpcRagdollStatus(ptr);
+    }
 
     bool World::startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
         const osg::Vec3f& cutDirection, const std::string& savedPose, bool corpseCut, std::string_view bonePose)
@@ -1828,7 +1830,7 @@ namespace MWWorld
         const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
         if (!caps.allowed || ((mask & 3u) && !caps.canSeverLegs) || ((mask & 12u) && !caps.canSeverArms))
             return false;
-        const unsigned physicalMask = mPhysics->getNpcSeveredLimbsMask(ptr);
+        const unsigned physicalMask = mPhysics->getNpcRagdollStatus(ptr).mLimbsMask;
         mask |= physicalMask;
         if (physicalMask == mask) return animation->setLimbsSevered(mask);
         const unsigned newMask = mask & ~physicalMask;
@@ -1858,7 +1860,7 @@ namespace MWWorld
         }
         catch (...)
         {
-            if (mPhysics->getNpcSeveredLimbsMask(ptr) != mask) animation->setLimbsSevered(previousMask);
+            if (mPhysics->getNpcRagdollStatus(ptr).mLimbsMask != mask) animation->setLimbsSevered(previousMask);
             throw;
         }
         if (fresh)

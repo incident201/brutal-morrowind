@@ -1435,7 +1435,7 @@ namespace MWMechanics
             // a physical ragdoll or the unsupported-skeleton frozen fallback.
             if (!stats.isDead() || (!stats.isDeathAnimationFinished() && !isPlacedCorpse(mPtr)) || startpoint < 1.f
                 || (mAnimation && mAnimation->isRagdollPose())
-                || !MWBase::Environment::get().getWorld()->getNpcRagdollState(mPtr).empty())
+                || MWBase::Environment::get().getWorld()->getNpcRagdollStatus(mPtr).mExists)
                 return;
         }
         mDeathState = death;

@@ -6,6 +6,16 @@
 
 namespace MWWorld
 {
+    // Gameplay needs cut flags even during assembly, before the next
+    // rendered pose. Keep this independent of mesh and contact diagnostics.
+    struct RagdollStatus
+    {
+        bool mExists = false;
+        bool mHeadDetached = false;
+        bool mTorsoDetached = false;
+        unsigned mLimbsMask = 0;
+    };
+
     // Shared by distance and visibility queries. Keep this a project-owned type:
     // osgAnimation exports vector<pair<unsigned, float>> on Windows, so using that
     // specialization here causes duplicate STL symbols when linking the engine.

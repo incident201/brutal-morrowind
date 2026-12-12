@@ -797,6 +797,16 @@ namespace MWLua
                 result[key] = value;
             return result;
         };
+        api["getNpcRagdollStatus"] = [lua = context.mLua](const GObject& object) -> sol::object {
+            const auto status = MWBase::Environment::get().getWorld()->getNpcRagdollStatus(object.ptr());
+            if (!status.mExists)
+                return sol::nil;
+            sol::table result(lua->unsafeState(), sol::create);
+            result["headDetached"] = status.mHeadDetached;
+            result["torsoDetached"] = status.mTorsoDetached;
+            result["limbsMask"] = status.mLimbsMask;
+            return result;
+        };
         api["getNpcRagdollState"] = [lua=context.mLua](const GObject& object) -> sol::object {
             auto world = MWBase::Environment::get().getWorld();
             const auto data = world->getNpcRagdollState(object.ptr());
@@ -878,16 +888,15 @@ namespace MWLua
                 sol::table cutSurfaces(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : animation->getBisectionSurfacesForAudit()) cutSurfaces[name] = value;
                 state["bisectionSurfaces"] = std::move(cutSurfaces);
-                state["limbsMask"] = world->getNpcSeveredLimbsMask(object.ptr());
+                const auto status = world->getNpcRagdollStatus(object.ptr());
+                state["limbsMask"] = status.mLimbsMask;
+                state["torsoDetached"] = status.mTorsoDetached;
                 sol::table limbs(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : animation->getLimbSeveringStats()) limbs[name] = value;
                 state["limbGeometry"] = std::move(limbs);
                 sol::table limbSurfaces(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : animation->getLimbSeveringSurfacesForAudit()) limbSurfaces[name] = value;
                 state["limbSurfaces"] = std::move(limbSurfaces);
-                const auto control = world->getNpcRagdollEnhancementState(object.ptr());
-                const auto found = control.find("torsoDetached");
-                state["torsoDetached"] = found != control.end() && found->second != 0;
                 state["alpha"] = animation->getAlpha();
                 state["torsoAlpha"] = animation->getTorsoVisibilityAlpha();
                 sol::table fragAlpha(lua->unsafeState(), sol::create);

@@ -369,7 +369,7 @@ namespace MWPhysics
         bool detachNpcRagdollLimbs(const MWWorld::Ptr& ptr, unsigned mask,
             const osg::Vec3f& cutVelocity, const std::string& savedPose, std::string_view bonePose);
         std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const;
-        unsigned getNpcSeveredLimbsMask(const MWWorld::Ptr& ptr) const;
+        MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const;
         float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
         MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
