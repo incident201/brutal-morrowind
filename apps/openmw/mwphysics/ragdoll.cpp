@@ -1763,63 +1763,13 @@ namespace MWPhysics
                 const auto qAWorld = (extractMatrixQuat(boneAt(parentDef)) * basis.mParent).Normalized();
                 const auto qBWorld = (extractMatrixQuat(boneAt(def)) * basis.mChild).Normalized();
 
-                // If a creature's animated pose sits far outside its static NIF bind pose
-                // (e.g. unrolled Dwarven Sphere Centurion), widen spans minimally instead of
-                // shifting the bind center so limbs start snap-free and still collapse flat.
-                const JPH::Quat qDiff = RagdollEnhancement::canonicalRotation(qAWorld.Conjugated() * qBWorld);
-                const float diffDeg = std::isfinite(RagdollEnhancement::rotationVector(qDiff).Length()) ? static_cast<float>(JPH::RadiansToDegrees(RagdollEnhancement::rotationVector(qDiff).Length())) : 0.f;
-                float effS1 = diffDeg > def.mSwing1 ? std::min(135.f, diffDeg + 4.f) : def.mSwing1;
-                float effS2 = diffDeg > def.mSwing2 ? std::min(135.f, diffDeg + 4.f) : def.mSwing2;
-                float effTw = diffDeg > def.mTwist ? std::min(120.f, diffDeg + 4.f) : def.mTwist;
-                const std::string lowerBone = Misc::StringUtils::lowerCase(def.mBone);
-                if (def.mIsTail && parentDef.mIsTail)
-                {
-                    JPH::Quat swing, twist;
-                    qDiff.GetSwingTwist(swing, twist);
-                    JPH::Vec3 axis;
-                    float angle;
-                    swing.GetAxisAngle(axis, angle);
-                    effS1 = std::max(def.mSwing1, JPH::RadiansToDegrees(angle));
-                    effS2 = std::max(def.mSwing2, JPH::RadiansToDegrees(angle));
-                    effTw = std::max(def.mTwist,
-                        std::abs(JPH::RadiansToDegrees(twist.GetRotationAngle(JPH::Vec3::sAxisX()))));
-                }
-                else if (rig.mArchetype == CreatureArchetype::Quadruped && def.mHasBendAxis
-                    && (lowerBone.find("thigh") != std::string::npos || lowerBone.find("upperarm") != std::string::npos
-                        || lowerBone.find("shoulder") != std::string::npos
-                        || lowerBone.find("hip") != std::string::npos))
-                {
-                    // A forward-bent animated hip may need extra flexion, but
-                    // that must not also unlock lateral swing and axial twist.
-                    // Fit the cone in the starting swing direction only.
-                    const JPH::Vec3 direction = (qDiff.Conjugated() * JPH::Vec3(1, 0, 0));
-                    const float sine = std::sqrt(direction.GetY() * direction.GetY() + direction.GetZ() * direction.GetZ());
-                    const float angle = std::atan2(sine, direction.GetX()) + JPH::DegreesToRadians(float(4));
-                    const float w1 = sine > std::numeric_limits<float>::epsilon() ? direction.GetY() / sine : float(0);
-                    const float w2 = sine > std::numeric_limits<float>::epsilon() ? direction.GetZ() / sine : float(0);
-                    const float s1 = JPH::DegreesToRadians(def.mSwing1), s2 = JPH::DegreesToRadians(def.mSwing2);
-                    float lo = 0, hi = JPH::JPH_PI * JPH::JPH_PI;
-                    for (int step = 0; step < 24; ++step)
-                    {
-                        const float extra = (lo + hi) * float(.5);
-                        const float inverseLimitSq
-                            = w1 * w1 / (s1 * s1 + extra * w1 * w1) + w2 * w2 / (s2 * s2 + extra * w2 * w2);
-                        if (inverseLimitSq * angle * angle > float(1))
-                            lo = extra;
-                        else
-                            hi = extra;
-                    }
-                    effS1 = std::min(135.f, float(JPH::RadiansToDegrees(std::sqrt(s1 * s1 + hi * w1 * w1))));
-                    effS2 = std::min(135.f, float(JPH::RadiansToDegrees(std::sqrt(s2 * s2 + hi * w2 * w2))));
-                    const float twistDeg
-                        = float(JPH::RadiansToDegrees(float(2) * std::atan2(std::abs(qDiff.GetX()), std::abs(qDiff.GetW()))));
-                    effTw = std::max(def.mTwist, std::min(120.f, twistDeg + 4.f));
-                }
-
-                control.enhancedA = JPH::Mat44::sRotationTranslation(parentWorld.GetQuaternion().Conjugated() * qAWorld, control.baselineA.GetTranslation());
-                control.enhancedB = JPH::Mat44::sRotationTranslation(childWorld.GetQuaternion().Conjugated() * qBWorld, control.baselineB.GetTranslation());
-                control.neutral = JPH::Quat(0, 0, 0, 1);
-                control.enhancedSpans = JPH::Vec3(JPH::DegreesToRadians(effS1), JPH::DegreesToRadians(effS2), JPH::DegreesToRadians(effTw));
+                control.enhancedA = JPH::Mat44::sRotationTranslation(
+                    parentWorld.GetQuaternion().Conjugated() * qAWorld, control.baselineA.GetTranslation());
+                control.enhancedB = JPH::Mat44::sRotationTranslation(
+                    childWorld.GetQuaternion().Conjugated() * qBWorld, control.baselineB.GetTranslation());
+                control.neutral = JPH::Quat::sIdentity();
+                control.enhancedSpans = RagdollEnhancement::fitCreatureJoint(
+                    control.baselineSpans, qAWorld.Conjugated() * qBWorld, def.mIsTail && parentDef.mIsTail);
                 const bool parentIsPeripheral = parentDef.mIsWing || parentDef.mIsAppendage || parentDef.mIsThin;
                 if ((def.mIsWing || def.mIsAppendage) && !parentIsPeripheral)
                     control.limbRoot = true;

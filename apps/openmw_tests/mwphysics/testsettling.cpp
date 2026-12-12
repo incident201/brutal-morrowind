@@ -592,6 +592,44 @@ namespace
         }
     }
 
+    TEST(CreatureRig, FitOnlyTheAxesNeededByTheAnimatedPose)
+    {
+        using RagdollEnhancement::fitCreatureJoint;
+        const Vec3 limits(.85f, .4f, .25f);
+        EXPECT_EQ(fitCreatureJoint(limits, Quat::sRotation(Vec3::sAxisZ(), .8f)), limits);
+        const auto twist = fitCreatureJoint(limits, Quat::sRotation(Vec3::sAxisX(), -3.1f));
+        EXPECT_EQ(twist.GetX(), limits.GetX());
+        EXPECT_EQ(twist.GetY(), limits.GetY());
+        EXPECT_GE(twist.GetZ(), 3.1f);
+        const auto flex = fitCreatureJoint(limits, Quat::sRotation(Vec3::sAxisZ(), 2.6f));
+        EXPECT_GE(flex.GetX(), 2.6f);
+        EXPECT_EQ(flex.GetY(), limits.GetY());
+        EXPECT_EQ(flex.GetZ(), limits.GetZ());
+        EXPECT_EQ(fitCreatureJoint(Vec3::sReplicate(JPH::JPH_PI), Quat(0, 1, 0, 0)), Vec3::sReplicate(JPH::JPH_PI));
+    }
+
+    TEST(CreatureRig, JoltAcceptsMixedSwingAndTwistInBothDirections)
+    {
+        const Vec3 limits(1.f, .4f, .3f);
+        for (float direction : { -1.5f, -.8f, -.1f, 0.f, .01f, .5f, 1.4f })
+            for (float bend : { .1f, .75f, 1.6f, 2.9f, 3.13f })
+                for (float axial : { -3.1f, -.75f, -.05f, .05f, 1.8f, 3.1f })
+                {
+                    const Vec3 axis(0.f, std::cos(direction), std::sin(direction));
+                    const auto pose = Quat::sRotation(axis, bend) * Quat::sRotation(Vec3::sAxisX(), axial);
+                    const auto spans = RagdollEnhancement::fitCreatureJoint(limits, pose);
+                    EXPECT_EQ(spans, RagdollEnhancement::fitCreatureJoint(limits, -pose));
+                    EXPECT_EQ(spans, JPH::Vec3::sMax(limits, spans));
+                    JPH::SwingTwistConstraintPart joint;
+                    RagdollEnhancement::setLimits(joint, spans, 0.f);
+                    Quat swing, twist;
+                    pose.GetSwingTwist(swing, twist);
+                    JPH::uint clamped;
+                    joint.ClampSwingTwist(swing, twist, clamped);
+                    EXPECT_EQ(clamped, 0u) << direction << " " << bend << " " << axial;
+                }
+    }
+
     TEST(BipedHip, BothSidesAllowSeatedFlexionAndLimitExtension)
     {
         // A winged biped can land sitting with both feet pinned to the

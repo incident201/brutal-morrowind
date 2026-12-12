@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Geometry/Ellipse.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
@@ -88,6 +89,47 @@ namespace MWPhysics::RagdollEnhancement
         const float z = halfAngle(spans.GetX());
         limit.SetSwingType(type);
         limit.SetLimits(-x, x, -y, y, -z, z);
+    }
+
+    // A death animation can start outside a creature's bind-pose limits.
+    // Fit its swing in the same half-angle ellipse used by Jolt. Flexion
+    // must not unlock twist, nor axial rotation open both swing axes.
+    inline JPH::Vec3 fitCreatureJoint(JPH::Vec3 spans, JPH::QuatArg pose, bool tail = false)
+    {
+        JPH::Quat swing, twist;
+        canonicalRotation(pose).GetSwingTwist(swing, twist);
+        const float margin = tail ? 0.f : JPH::DegreesToRadians(4.f);
+        const float angle = std::abs(twist.GetRotationAngle(JPH::Vec3::sAxisX()));
+        if (angle > spans.GetZ())
+            spans.SetZ(std::min(JPH::JPH_PI, angle + margin));
+
+        const float z = std::abs(swing.GetZ());
+        const float y = std::abs(swing.GetY());
+        const float a = std::sin(.5f * spans.GetX());
+        const float b = std::sin(.5f * spans.GetY());
+        if (JPH::Ellipse(a, b).IsInside({ z, y }))
+            return spans;
+
+        const float sine = std::hypot(z, y);
+        const float half = std::min(.5f * JPH::JPH_PI, std::atan2(sine, swing.GetW()) + .5f * margin);
+        if (tail)
+            return JPH::Vec3::sMax(spans, JPH::Vec3(2 * half, 2 * half, 0.f));
+
+        // Minimize A^2 + B^2 while keeping both original radii and admitting
+        // (u,v). On the boundary t = (u/A)^2 = 1 - (v/B)^2. The unconstrained
+        // minimum is t = u/(u+v). Each radius is bounded above by one.
+        const double scale = std::sin(double(half)) / std::hypot(double(z), double(y));
+        const double u = z * scale, v = y * scale;
+        const double lo = std::max(u * u, 1.0 - JPH::Square(v / b));
+        const double hi = std::min(1.0 - v * v, JPH::Square(u / a));
+        const double t = std::clamp(u / (u + v), lo, std::max(lo, hi));
+        const auto cone = [](double component, double weight) {
+            if (component == 0.)
+                return 0.f;
+            return weight <= component * component ? JPH::JPH_PI
+                : static_cast<float>(2. * std::asin(component / std::sqrt(weight)));
+        };
+        return JPH::Vec3::sMax(spans, JPH::Vec3(cone(u, t), cone(v, 1. - t), 0.f));
     }
 
     class ConeTwist final
