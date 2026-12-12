@@ -109,11 +109,19 @@ namespace MWPhysics
     {
         auto result = action->snapshot();
         double penetration = 0;
+        double actorPenetration = 0;
         unsigned footContacts = 0;
         unsigned slideContacts = 0;
         unsigned contacts = 0;
         // A diagnostic query measures real overlap even for two sleeping
         // islands, which no longer generate contact events each frame.
+        struct Neighbours final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return layer == Layers::RAGDOLL || layer == Layers::ACTOR;
+            }
+        };
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         for (const auto* body : bodies)
         {
@@ -126,17 +134,23 @@ namespace MWPhysics
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
                 body->GetCenterOfMassTransform(), {}, body->GetCenterOfMassPosition(), hits,
                 JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-                JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL), JPH::IgnoreSingleBodyFilter(body->GetID()));
+                Neighbours{}, JPH::IgnoreSingleBodyFilter(body->GetID()));
             for (const auto& hit : hits.mHits)
             {
                 const auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                 if (hit.mPenetrationDepth <= 0.f || !other
                     || other->GetCollisionGroup().GetGroupID() == body->GetCollisionGroup().GetGroupID())
                     continue;
+                if (other->GetObjectLayer() == Layers::ACTOR)
+                {
+                    actorPenetration = std::max(actorPenetration, static_cast<double>(hit.mPenetrationDepth));
+                    continue;
+                }
                 penetration = std::max(penetration, static_cast<double>(hit.mPenetrationDepth));
                 ++contacts;
             }
         }
+        result["actorPenetration"] = actorPenetration;
         result["footNudgeCount"] = footContacts;
         result["slideCorpseHitCount"] = slideContacts;
         result["otherRagdollPenetration"] = penetration;

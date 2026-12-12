@@ -134,8 +134,12 @@ namespace MWPhysics
                 // Let incoming impacts hit a standing torso. A kinematic
                 // actor may already be inside a link after a step, a turn
                 // or a teleport. Such a deep overlap is not an impact.
+                const auto point = manifold.GetWorldSpaceContactPointOn1(0);
+                const auto& link = &actor == &a ? b : a;
+                const auto towardsActor = &actor == &a ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
                 settings.mIsSensor |= manifold.mPenetrationDepth > mSpeculativeContactDistance
-                    || manifold.GetWorldSpaceContactPointOn1(0).GetZ() < actor.GetCenterOfMassPosition().GetZ();
+                    || (point.GetZ() < actor.GetCenterOfMassPosition().GetZ()
+                        && link.GetPointVelocity(point).Dot(towardsActor) <= 0.f);
                 // Still report thrown fragments hitting the legs.
             }
             const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;

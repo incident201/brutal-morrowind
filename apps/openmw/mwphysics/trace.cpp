@@ -46,7 +46,10 @@ namespace MWPhysics
             if (actorFilter)
                 actualMask &= ~Layers::ACTOR;
 
-            MaskedObjectLayerFilter objectLayerFilter(actualMask, Layers::ACTOR);
+            // Only normal movement sweeps can step onto a body. The ground
+            // probe used when placing actors must keep finding the world.
+            MaskedObjectLayerFilter objectLayerFilter(actualMask, Layers::ACTOR,
+                !actorFilter && (actualMask & Layers::ACTOR));
 
             // Ignore actor's own body
             JPH::IgnoreSingleBodyFilter bodyFilter(actor);

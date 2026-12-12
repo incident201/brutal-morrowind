@@ -116,7 +116,7 @@ namespace MWPhysics
         JPH::RVec3 rayOrigin = Misc::Convert::toJolt<JPH::RVec3>(position);
         JPH::RRayCast ray(rayOrigin, JPH::Vec3(0.0f, 0.0f, -maxHeight));
 
-        MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP);
+        MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP, Layers::ACTOR);
 
         // Cast ray and return closest hit.
         JPH::RayCastResult hit;

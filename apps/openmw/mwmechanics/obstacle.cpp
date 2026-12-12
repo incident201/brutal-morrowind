@@ -1,14 +1,18 @@
 #include "obstacle.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <span>
 
 #include <components/detournavigator/agentbounds.hpp>
 #include <components/esm3/loaddoor.hpp>
+#include <components/misc/constants.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
+#include "../mwphysics/raycasting.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 
@@ -39,6 +43,57 @@ namespace MWMechanics
             { -1.0f, 0.0f, MWWorld::MovementDirectionFlag_Left }, // move to left
             { -1.0f, 1.0f, MWWorld::MovementDirectionFlag_Forward }, // move to left and forward
         };
+
+        // A fallen creature is not a permanent obstacle in the navmesh. When
+        // progress stops, probe the portion above a normal stair step. Prefer
+        // the nearer end of the body, but never sidestep through a wall or
+        // off a ledge. Let the ordinary obstacle check handle closed passages.
+        float avoidBody(const MWWorld::Ptr& actor, MWWorld::MovementDirectionFlags directions, std::size_t& index)
+        {
+            using namespace MWPhysics;
+            const auto world = MWBase::Environment::get().getWorld();
+            const auto* query = world->getRayCasting();
+            const auto half = world->getHalfExtents(actor);
+            const float radius = std::min({ half.x(), half.y(), half.z() });
+            if (radius <= 0.f || half.z() * 2.f <= Constants::sStepSizeUp)
+                return 0.f;
+            const auto& position = actor.getRefData().getPosition();
+            const osg::Vec3f forward(std::sin(position.rot[2]), std::cos(position.rot[2]), 0);
+            const osg::Vec3f right(forward.y(), -forward.x(), 0);
+            const float height = Constants::sStepSizeUp + radius;
+            const auto start = position.asVec3() + osg::Vec3f(0, 0, height);
+            const auto target = start + forward * (radius * 1.5f);
+            const auto hit = query->castSphere(start, target, radius, Layers::RAGDOLL);
+            if (hit.mCollisionGroup != Layers::RAGDOLL)
+                return 0.f;
+
+            const float speed = std::max(actor.getClass().getCurrentSpeed(actor), 1.f);
+            const float betterSide = hit.mHitNormal * right < 0.f ? -1.f : 1.f;
+            for (float sign : { betterSide, -betterSide })
+            {
+                const std::size_t side = sign > 0 ? 1 : 5;
+                if (!(directions & evadeDirections[side].mRequiredAnimation))
+                    continue;
+                float distance = 0;
+                for (int step = 1; step <= 6; ++step)
+                {
+                    const auto next = start + right * (sign * step * radius);
+                    if (query->castSphere(start, next, radius, Layers::SCENERY).mHit
+                        || !query->castRay(next, next - osg::Vec3f(0, 0, height + Constants::sStepSizeUp),
+                            {}, {}, Layers::SCENERY, Layers::ACTOR).mHit)
+                        break;
+                    distance = step * radius;
+                    if (!query->castSphere(next, next + forward * (2.f * radius), radius, Layers::RAGDOLL).mHit)
+                        break;
+                }
+                if (distance > 0.f)
+                {
+                    index = side;
+                    return std::min(distance / speed, durationToEvade);
+                }
+            }
+            return 0.f;
+        }
     }
 
     bool proximityToDoor(const MWWorld::Ptr& actor, float minDist)
@@ -186,6 +241,17 @@ namespace MWMechanics
             }
 
             mStateDuration += duration;
+            constexpr float bodyReaction = .22f;
+            if (mStateDuration >= bodyReaction && mStateDuration - duration < bodyReaction)
+            {
+                mEvadeDuration = avoidBody(actor, supportedMovementDirection, mEvadeDirectionIndex);
+                if (mEvadeDuration > 0.f)
+                {
+                    mWalkState = WalkState::Evade;
+                    mStateDuration = 0.f;
+                    return;
+                }
+            }
             if (mStateDuration < durationSameSpot)
             {
                 return;
@@ -193,6 +259,7 @@ namespace MWMechanics
 
             mWalkState = WalkState::Evade;
             mStateDuration = 0;
+            mEvadeDuration = durationToEvade;
             std::size_t newEvadeDirectionIndex = mEvadeDirectionIndex;
             do
             {
@@ -202,11 +269,12 @@ namespace MWMechanics
                 if ((evadeDirections[newEvadeDirectionIndex].mRequiredAnimation & supportedMovementDirection) != 0)
                     break;
             } while (mEvadeDirectionIndex != newEvadeDirectionIndex);
+            mEvadeDirectionIndex = newEvadeDirectionIndex;
             return;
         }
 
         mStateDuration += duration;
-        if (mStateDuration >= durationToEvade)
+        if (mStateDuration >= mEvadeDuration)
         {
             // tried to evade, assume all is ok and start again
             mWalkState = WalkState::Norm;

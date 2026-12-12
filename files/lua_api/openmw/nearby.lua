@@ -47,6 +47,7 @@
 -- @field [parent=#COLLISION_TYPE] #number Actor
 -- @field [parent=#COLLISION_TYPE] #number HeightMap
 -- @field [parent=#COLLISION_TYPE] #number Projectile
+-- @field [parent=#COLLISION_TYPE] #number RigidBody Physical objects and individual ragdoll links in Brutal Morrowind
 -- @field [parent=#COLLISION_TYPE] #number Water
 -- @field [parent=#COLLISION_TYPE] #number Default Used by default: World+Door+Actor+HeightMap
 -- @field [parent=#COLLISION_TYPE] #number AnyPhysical World+Door+Actor+HeightMap+Projectile+Water

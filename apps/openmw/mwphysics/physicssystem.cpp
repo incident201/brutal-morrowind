@@ -1748,7 +1748,12 @@ namespace MWPhysics
     std::map<std::string, double> PhysicsSystem::getNpcRagdollEnhancementState(const MWWorld::Ptr& ptr) const
     {
         const auto found = mRagdolls.find(ptr.mRef);
-        return found == mRagdolls.end() ? std::map<std::string, double>() : found->second->getEnhancementState();
+        if (found == mRagdolls.end())
+            return {};
+        auto state = found->second->getEnhancementState();
+        state["standingActors"] = std::count_if(mActors.begin(), mActors.end(),
+            [&ptr](const auto& entry) { return entry.second->getStandingOnPtr() == ptr; });
+        return state;
     }
 
     bool PhysicsSystem::applyNpcRagdollImpact(const MWWorld::Ptr& ptr, std::size_t part,
@@ -2496,6 +2501,9 @@ namespace MWPhysics
             if (stats.isDead())
                 continue;
             const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
+            if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
+                if (const auto* body = npc->getBodyAwarenessAnimation())
+                    animation = body;
             const bool sliding = stats.mBrutalSliding;
             const float radius = std::clamp(.39f * std::min(half.x(), half.y()), 2.f, 16.f);
             auto& feet = mWalkingFeet[ref];

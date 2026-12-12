@@ -14,13 +14,17 @@ namespace MWPhysics
     class MaskedObjectLayerFilter final : public JPH::ObjectLayerFilter
     {
     public:
-        explicit MaskedObjectLayerFilter(int mask, int group = 0xffff)
-            : mMask(mask), mGroup(group)
+        explicit MaskedObjectLayerFilter(int mask, int group = 0xffff, bool stepOnBodies = false)
+            : mMask(mask)
+            , mGroup(group)
+            , mStepOnBodies(stepOnBodies)
         {
         }
 
         bool ShouldCollide(JPH::ObjectLayer layer) const override
         {
+            if (mGroup == Layers::ACTOR && layer == Layers::RAGDOLL)
+                return mStepOnBodies;
             // A movement sweep sees the authored hull. Physical bodies
             // and world / projectile queries see the detailed surface.
             if (layer == Layers::MOVEMENT_HULL && mGroup != Layers::ACTOR)
@@ -29,7 +33,7 @@ namespace MWPhysics
                 return false;
             if (!(mMask & Layers::group(layer)))
                 return false;
-            if (mGroup == Layers::ACTOR && (layer == Layers::RAGDOLL || (layer & (Layers::HELD | Layers::RELEASED))
+            if (mGroup == Layers::ACTOR && ((layer & (Layers::HELD | Layers::RELEASED))
                     || ((layer & Layers::DYNAMIC_WORLD) && !(mMask & Layers::ACTOR))))
                 return false;
             return true;
@@ -38,6 +42,7 @@ namespace MWPhysics
     private:
         int mMask;
         int mGroup;
+        bool mStepOnBodies;
     };
 }
 

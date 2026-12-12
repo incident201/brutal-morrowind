@@ -1354,6 +1354,10 @@ namespace MWLua
                     state["leftFoot"] = osg::Vec3f(foot->getTrans());
                 if (const auto foot = body->getBoneWorldMatrix("Bip01 R Foot"))
                     state["rightFoot"] = osg::Vec3f(foot->getTrans());
+                if (const auto knee = body->getBoneWorldMatrix("Bip01 L Calf"))
+                    state["leftKnee"] = osg::Vec3f(knee->getTrans());
+                if (const auto knee = body->getBoneWorldMatrix("Bip01 R Calf"))
+                    state["rightKnee"] = osg::Vec3f(knee->getTrans());
                 if (const auto pelvis = body->getBoneWorldMatrix("Bip01 Pelvis"))
                     state["bodyPelvisPosition"] = osg::Vec3f(pelvis->getTrans());
                 if (const auto spine = body->getBoneWorldMatrix("Bip01 Spine2"))

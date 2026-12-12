@@ -64,6 +64,14 @@ namespace MWPhysics
 
             const JPH::ObjectLayer collisionGroup = Layers::group(body->GetObjectLayer());
 
+            if (collisionGroup == Layers::RAGDOLL)
+            {
+                // A moving link must be able to hit an actor, not act as
+                // a lift that carries the actor away with the projectile.
+                if (body->IsActive() && body->GetLinearVelocity().LengthSq() > 100.f * 100.f)
+                    return;
+            }
+
             JPH::Vec3 hitNormalWorld = -inResult.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
 
             // override data for actor-actor collisions

@@ -41,8 +41,8 @@ namespace MWPhysics
         static constexpr JPH::ObjectLayer DYNAMIC_WORLD = 1 << 8;
 
         // Preserve the public query bits (including nearby.COLLISION_TYPE).
-        // Props also obstruct world rays. Individual ragdoll links only obstruct
-        // dynamic queries, never character locomotion or ground probes.
+        // Props also obstruct world rays. Movement can step on individual links,
+        // but the ground probe for placing actors ignores them.
         constexpr JPH::ObjectLayer PROP = WORLD | DYNAMIC_WORLD;
         constexpr JPH::ObjectLayer RAGDOLL = DYNAMIC_WORLD;
         constexpr JPH::ObjectLayer HELD = 1 << 9;

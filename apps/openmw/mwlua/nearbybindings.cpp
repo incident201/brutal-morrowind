@@ -101,6 +101,7 @@ namespace MWLua
                 { "Actor", MWPhysics::Layers::ACTOR },
                 { "HeightMap", MWPhysics::Layers::HEIGHTMAP },
                 { "Projectile", MWPhysics::Layers::PROJECTILE },
+                { "RigidBody", MWPhysics::Layers::DYNAMIC_WORLD },
                 { "Water", MWPhysics::Layers::WATER },
                 { "Default", MWPhysics::CollisionMask_Default },
                 { "AnyPhysical", MWPhysics::CollisionMask_AnyPhysical },

@@ -10,6 +10,7 @@
 #include <apps/openmw/mwphysics/superkick.hpp>
 #include <apps/openmw/mwphysics/water.hpp>
 #include <apps/openmw/mwphysics/walkingfeet.hpp>
+#include <apps/openmw/mwphysics/trace.h>
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -120,6 +121,29 @@ namespace
             EXPECT_LT(limb->GetLinearVelocity().Length(), 240.f);
         }
         EXPECT_TRUE(feet.boots[0]);
+    }
+
+    TEST_F(JoltWorld, WalkingSweepsStopAtRestingBodiesButIgnoreFastOrCarriedLinks)
+    {
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), Layers::ACTOR);
+        auto* link = add(new JPH::SphereShape(40), RVec3(0, 0, 40), Layers::RAGDOLL);
+        ActorTracer sweep;
+        const auto move = [&] {
+            sweep.doTrace(actor->GetID(), { 0, -80, 42 }, { 0, 80, 42 }, &mWorld, Layers::WORLD | Layers::ACTOR);
+            return sweep.mHitObject;
+        };
+        mScheduler.bodies().DeactivateBody(link->GetID());
+        EXPECT_EQ(move(), link);
+        EXPECT_NEAR(sweep.mEndPos.y(), -54.f, .2f);
+        sweep.doTrace(actor->GetID(), { 0, 0, 160 }, { 0, 0, 42 }, &mWorld, Layers::WORLD | Layers::ACTOR);
+        EXPECT_EQ(sweep.mHitObject, link);
+        EXPECT_NEAR(sweep.mEndPos.z(), 122.f, .2f);
+        EXPECT_FALSE(MaskedObjectLayerFilter(Layers::WORLD, Layers::ACTOR).ShouldCollide(Layers::RAGDOLL));
+        mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3(0, -600, 0));
+        EXPECT_EQ(move(), nullptr);
+        mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3::sZero());
+        mScheduler.bodies().SetObjectLayer(link->GetID(), Layers::RAGDOLL | Layers::HELD);
+        EXPECT_EQ(move(), nullptr);
     }
 
     TEST_F(JoltWorld, ANewFootCanOnlyPlantOutsideARagdoll)
