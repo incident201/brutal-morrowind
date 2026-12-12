@@ -837,15 +837,21 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        add(shape.Get(), RVec3(10, 0, 0), Layers::WORLD);
-        auto* book = add(new JPH::BoxShape(Vec3(2, 4, 6)), RVec3(9, 0, 0), Layers::PROP);
-        const auto shift = authoredWallOffset(mWorld, *book, osg::Vec3f(50, 0, 0));
-        EXPECT_NEAR(shift.GetX(), 3.05f, .01f);
-        EXPECT_NEAR(shift.GetY(), 0, .001f);
-        EXPECT_NEAR(shift.GetZ(), 0, .001f);
-        EXPECT_TRUE(authoredWallOffset(mWorld, *book, osg::Vec3f(-50, 0, 0)).IsNearZero());
-        mScheduler.bodies().SetPosition(book->GetID(), book->GetPosition() + shift, JPH::EActivation::Activate);
-        EXPECT_TRUE(authoredWallOffset(mWorld, *book, std::nullopt).IsNearZero());
+        for (auto layer : { Layers::WORLD, Layers::RIGID_SURFACE })
+        {
+            const float x = layer == Layers::WORLD ? 10.f : 210.f;
+            add(shape.Get(), RVec3(x, 0, 0), layer);
+            if (layer == Layers::RIGID_SURFACE)
+                add(shape.Get(), RVec3(x + .5f, 0, 0), Layers::MOVEMENT_HULL);
+            auto* book = add(new JPH::BoxShape(Vec3(2, 4, 6)), RVec3(x - 1, 0, 0), Layers::PROP);
+            const auto shift = authoredWallOffset(mWorld, *book, osg::Vec3f(x + 50, 0, 0));
+            EXPECT_NEAR(shift.GetX(), 3.05f, .01f);
+            EXPECT_NEAR(shift.GetY(), 0, .001f);
+            EXPECT_NEAR(shift.GetZ(), 0, .001f);
+            EXPECT_TRUE(authoredWallOffset(mWorld, *book, osg::Vec3f(x - 50, 0, 0)).IsNearZero());
+            mScheduler.bodies().SetPosition(book->GetID(), book->GetPosition() + shift, JPH::EActivation::Activate);
+            EXPECT_TRUE(authoredWallOffset(mWorld, *book, std::nullopt).IsNearZero());
+        }
     }
 
     TEST_F(JoltWorld, InvertedSpeculativeContactDoesNotDiscardOtherTriangles)

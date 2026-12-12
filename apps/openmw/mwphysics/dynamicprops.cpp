@@ -59,7 +59,7 @@ namespace MWPhysics
         world.GetNarrowPhaseQuery().CollideShape(body.GetShape(), JPH::Vec3::sReplicate(1),
             body.GetCenterOfMassTransform(), settings, origin, hits,
             JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD),
-            JPH::SpecifiedObjectLayerFilter(Layers::WORLD));
+            FixedScenery());
 
         JPH::Vec3 shift = JPH::Vec3::sZero();
         for (const auto& hit : hits.mHits)
