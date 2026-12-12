@@ -4,7 +4,7 @@
 
 Brutal Morrowind is Morrowind with the combat of Dark Messiah of Might and Magic: kicks,
 directional and charged attacks, parries, sliding, adrenaline finishers, ragdolls and dismemberment,
-with Dark Messiah's own first-person animations. It is a fork of [OpenMW](https://openmw.org) 0.51.0.
+with Dark Messiah's own first-person animations. It is a fork of [OpenMW](https://openmw.org) 0.52 RC2.
 
 No game files are included. Brutal Morrowind uses the games you own.
 
@@ -54,6 +54,9 @@ Settings, saves and the imported data are kept apart from OpenMW's: in `~/.confi
 and `~/.local/share/brutalmorrowind` on Linux, in `Documents\My Games\Brutal Morrowind` on Windows,
 and in `~/Library/Preferences/brutalmorrowind` and `~/Library/Application Support/brutalmorrowind`
 on macOS.
+
+The `nextgen` branch loads Brutal Morrowind 0.5.2 saves and reuses import recipe 51.
+Save in a new slot if you plan to return to 0.5.2. It cannot load saves written by `nextgen`.
 
 ## FAQ
 
@@ -172,4 +175,3 @@ Ubisoft. Brutal Morrowind is not affiliated with either.
 The best way to help the project is to play, test new releases, and report bugs, regressions, mod compatibility issues, and anything else that feels off. Feedback and suggestions on balance and mechanics are also very welcome.
 
 Also, following some requests from the community, I've added an option to support the project via [Boosty](https://boosty.to/incident201/donate). Donations are entirely optional. The project will remain free and open source, with no paywalls, exclusive features or early access for supporters.
-

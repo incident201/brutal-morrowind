@@ -70,7 +70,7 @@ namespace MWRender
         if (weaponSlot->getType() != ESM::Weapon::sRecordId)
             return;
 
-        int type = weaponSlot->get<ESM::Weapon>()->mBase->mData.mType;
+        const ESM::RefId type = weaponSlot->get<ESM::Weapon>()->mBase->mData.mType;
         ESM::WeaponType::Class weapclass = MWMechanics::getWeaponType(type)->mWeaponClass;
         if (weapclass == ESM::WeaponType::Thrown)
         {
@@ -95,7 +95,7 @@ namespace MWRender
 
             osg::ref_ptr<osg::Node> arrow = getResourceSystem()->getSceneManager()->getInstance(model, parent);
 
-            mAmmunition = std::make_unique<PartHolder>(arrow);
+            mAmmunition = std::make_unique<PartHolder>(arrow, model);
         }
     }
 
@@ -104,7 +104,7 @@ namespace MWRender
         mAmmunition.reset();
     }
 
-    void WeaponAnimation::releaseArrow(MWWorld::Ptr actor, float attackStrength)
+    void WeaponAnimation::releaseArrow(MWWorld::Ptr actor, float attackStrength, float attackWindUp)
     {
         MWWorld::InventoryStore& inv = actor.getClass().getInventoryStore(actor);
         MWWorld::ContainerStoreIterator weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
@@ -136,7 +136,7 @@ namespace MWRender
 
             MWWorld::Ptr weaponPtr = *weapon;
             MWBase::Environment::get().getWorld()->launchProjectile(
-                actor, weaponPtr, launchPos, orient, weaponPtr, speed, attackStrength);
+                actor, weaponPtr, launchPos, orient, weaponPtr, speed, attackStrength, attackWindUp);
 
             showWeapon(false);
 
@@ -159,13 +159,13 @@ namespace MWRender
             osg::Vec3f launchPos = osg::computeLocalToWorld(nodepaths[0]).getTrans();
 
             const bool playerBow = actor == MWMechanics::getPlayer()
-                && weapon->get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::MarksmanBow;
+                && weapon->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanBow;
             const float speed = MWMechanics::getProjectileLaunchSpeed(false, attackStrength, playerBow);
 
             MWWorld::Ptr weaponPtr = *weapon;
             MWWorld::Ptr ammoPtr = *ammo;
             MWBase::Environment::get().getWorld()->launchProjectile(
-                actor, ammoPtr, launchPos, orient, weaponPtr, speed, attackStrength);
+                actor, ammoPtr, launchPos, orient, weaponPtr, speed, attackStrength, attackWindUp);
 
             inv.remove(ammoPtr, 1);
             mAmmunition.reset();

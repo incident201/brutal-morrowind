@@ -47,6 +47,7 @@ namespace ESM
         RefId mBowId;
         Vector3 mVelocity;
         float mAttackStrength;
+        float mAttackWindUp = -1.f;
         RefNum mFinisherTarget;
         float mFinisherSpeed = 0.f;
         float mFinisherTimeLeft = 0.f;

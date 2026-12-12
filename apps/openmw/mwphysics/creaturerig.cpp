@@ -2291,7 +2291,7 @@ namespace MWPhysics
         if ((flags & ESM::Creature::Swims) && !(flags & ESM::Creature::Walks) && !(flags & ESM::Creature::Bipedal))
             return caps;
 
-        const std::string key = rigKey(record->mModel);
+        const std::string key = rigKey(record->mModel.getOriginal());
         if (dismemberBlacklist().contains(key))
             return caps;
 
@@ -2330,7 +2330,7 @@ namespace MWPhysics
         const auto* record = ptr.get<ESM::Creature>()->mBase;
         if (!record || record->mModel.empty())
             return nullptr;
-        const std::string key = rigKey(record->mModel);
+        const std::string key = rigKey(record->mModel.getOriginal());
         // Scripted set piece whose death is part of a quest scene.
         if (key == "r\\heart_akulakhan.nif")
             return nullptr;

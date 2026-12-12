@@ -140,23 +140,30 @@ namespace MWWorld
         ///< success.
         /// (default implementation: throw an exception)
 
-        virtual void hit(const Ptr& ptr, float attackStrength, int type = -1, const Ptr& victim = Ptr(),
+        virtual void hit(const Ptr& ptr, float attackStrength, float attackWindUp, int type = -1, const Ptr& victim = Ptr(),
             const osg::Vec3f& hitPosition = osg::Vec3f(), bool success = false, int contactPart = -1,
             bool groundFinisher = false, const Ptr* followThroughWeapon = nullptr) const;
         ///< Execute a melee hit on the victim at hitPosition, using the current weapon. If the hit was successful,
         ///< apply damage and process corresponding events.
         /// \param attackStrength how long the attack was charged for, a value in 0-1 range.
+        /// \param attackWindUp how long the attack was winding up for, a value in 0-1 range.
         /// \param type - type of attack, one of the MWMechanics::CreatureStats::AttackType
         ///               enums. ignored for creature attacks.
         /// (default implementation: throw an exception)
 
         virtual void onHit(const MWWorld::Ptr& ptr, const std::map<std::string, float>& damages, ESM::RefId object,
             const MWWorld::Ptr& attacker, bool successful, MWMechanics::DamageSourceType sourceType,
-            bool charged = false, bool weak = false, bool specialMelee = false) const;
+            bool charged = false, bool weak = false, bool specialMelee = false, bool ignoreStagger = false) const;
         ///< Alerts \a ptr that it's being hit for \a damages by \a object (sword, arrow, etc). \a attacker specifies
         ///< the
         /// actor responsible for the attack. \a successful specifies if the hit is
         /// successful or not. \a sourceType classifies the damage source.
+
+        virtual std::string_view getWerewolfRefusalSoundId() const { return {}; }
+        ///< Return the refusal sound to be played when a werewolf activates an object of the class
+
+        std::unique_ptr<Action> getWerewolfRefusalAction(const Ptr& actor) const;
+        ///< Generate werewolf refusal action, if applicable
 
         virtual std::unique_ptr<Action> activate(const Ptr& ptr, const Ptr& actor) const;
         ///< Generate action for activation (default implementation: return a null action).
@@ -264,7 +271,7 @@ namespace MWWorld
         virtual float getArmorRating(const MWWorld::Ptr& ptr, bool useLuaInterfaceIfAvailable = false) const;
         ///< @return combined armor rating of this actor
 
-        virtual const std::string& getInventoryIcon(const MWWorld::ConstPtr& ptr) const;
+        virtual VFS::Path::NormalizedView getInventoryIcon(const MWWorld::ConstPtr& ptr) const;
         ///< Return name of inventory icon.
 
         virtual ESM::RefId getEnchantment(const MWWorld::ConstPtr& ptr) const;
@@ -282,14 +289,15 @@ namespace MWWorld
 
         virtual int getServices(const MWWorld::ConstPtr& actor) const;
 
-        virtual std::string_view getModel(const MWWorld::ConstPtr& ptr) const;
+        virtual VFS::Path::NormalizedView getModel(const MWWorld::ConstPtr& ptr) const;
 
         virtual VFS::Path::Normalized getCorrectedModel(const MWWorld::ConstPtr& ptr) const;
 
         virtual bool useAnim() const;
         ///< Whether or not to use animated variant of model (default false)
 
-        virtual void getModelsToPreload(const MWWorld::ConstPtr& ptr, std::vector<std::string_view>& models) const;
+        virtual void getModelsToPreload(
+            const MWWorld::ConstPtr& ptr, std::vector<VFS::Path::NormalizedView>& models) const;
         ///< Get a list of models to preload that this object may use (directly or indirectly). default implementation:
         ///< list getModel().
 

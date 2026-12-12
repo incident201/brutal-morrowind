@@ -1546,7 +1546,7 @@ namespace MWMechanics
                 // material, so match the metal families also used for sparks.
                 const auto* armor = shield->get<ESM::Armor>()->mBase;
                 const std::string name
-                    = Misc::StringUtils::lowerCase(armor->mId.getRefIdString() + " " + armor->mModel);
+                    = Misc::StringUtils::lowerCase(armor->mId.getRefIdString() + " " + armor->mModel.getOriginal());
                 bool metal = false;
                 for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "daedric",
                          "adamantium", "orcish" })
@@ -1715,7 +1715,7 @@ namespace MWMechanics
                         pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
                 else
                     world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
-                env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, isBash ? 7.f : 6.f, true,
+                env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, isBash ? 7.f : 6.f, true,
                     getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
             }
@@ -1743,7 +1743,7 @@ namespace MWMechanics
             world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
         if (!isPlayer)
             env.getMechanicsManager()->staggerActor(target, isBash ? "brutal_hit" : "brutal_push_front");
-        env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, isBash ? 7.f : 6.f, true,
+        env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, isBash ? 7.f : 6.f, true,
             getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
     }
@@ -1804,7 +1804,7 @@ namespace MWMechanics
 
         bool isMetalShield(const ESM::Armor& armor)
         {
-            const std::string name = Misc::StringUtils::lowerCase(armor.mId.getRefIdString() + " " + armor.mModel);
+            const std::string name = Misc::StringUtils::lowerCase(armor.mId.getRefIdString() + " " + armor.mModel.getOriginal());
             for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "daedric",
                      "adamantium", "orcish", "imperial", "templar", "dragonscale", "indoril", "her_hand", "glass" })
                 if (name.find(family) != std::string::npos)
@@ -1954,9 +1954,9 @@ namespace MWMechanics
         sLastCombatAttackId = std::max(sLastCombatAttackId, id);
     }
 
-    bool supportsRangedFinisher(int weaponType)
+    bool supportsRangedFinisher(ESM::RefId weaponType)
     {
-        return weaponType == ESM::Weapon::MarksmanBow || weaponType == ESM::Weapon::MarksmanCrossbow
+        return weaponType == ESM::WeaponType::MarksmanBow || weaponType == ESM::WeaponType::MarksmanCrossbow
             || getWeaponType(weaponType)->mWeaponClass == ESM::WeaponType::Thrown;
     }
 
@@ -1993,12 +1993,12 @@ namespace MWMechanics
 
     float getProjectileGravity()
     {
-        const float g = Constants::GravityConst * Constants::UnitsPerMeter;
+        const float g = Constants::GravityUnits;
         return g * (physicalProjectiles() ? Settings::game().mBrutalProjectileGravity.get() : 0.1f);
     }
 
     ProjectileOutcome projectileHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, MWWorld::Ptr weapon,
-        const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength,
+        const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength, float attackWindUp,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight, std::uint64_t attackId, bool finisherHit,
         const MWRender::ProjectileContact* contact, bool shieldHit, float kineticEnergyScale)
     {
@@ -2024,13 +2024,14 @@ namespace MWMechanics
             if (!physicalProjectiles() && Misc::Rng::roll0to99(world->getPrng()) >= getHitChance(attacker, victim, skillValue))
             {
                 MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0,
-                    attackStrength, damage, false, hitPosition, false, MWMechanics::DamageSourceType::Ranged);
+                    attackStrength, attackWindUp, damage, false, hitPosition, false,
+                    MWMechanics::DamageSourceType::Ranged);
                 MWMechanics::reduceWeaponCondition(damage, false, weapon, attacker);
                 return ProjectileOutcome::Missed;
             }
 
             const bool playerBow = physicalProjectiles() && attacker == getPlayer()
-                && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::Arrow;
+                && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow;
             const float strength = playerBow ? 1.f : attackStrength;
             {
                 const auto& attack = weapon.get<ESM::Weapon>()->mBase->mData.mChop;
@@ -2054,7 +2055,7 @@ namespace MWMechanics
             {
                 reduceWeaponCondition(damage, true, weapon, attacker);
                 MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0,
-                    attackStrength, 0.f, true, hitPosition, true, MWMechanics::DamageSourceType::Ranged, 0, false,
+                    attackStrength, attackWindUp, 0.f, true, hitPosition, true, MWMechanics::DamageSourceType::Ranged, 0, false,
                     true);
                 return blocked;
             }
@@ -2067,7 +2068,7 @@ namespace MWMechanics
             {
                 reduceWeaponCondition(damage, false, weapon, attacker);
                 MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0,
-                    attackStrength, 0.f, true, hitPosition, false, MWMechanics::DamageSourceType::Ranged);
+                    attackStrength, attackWindUp, 0.f, true, hitPosition, false, MWMechanics::DamageSourceType::Ranged);
                 return ProjectileOutcome::Missed;
             }
         }
@@ -2104,6 +2105,8 @@ namespace MWMechanics
 
         if (validVictim)
         {
+            if (!Settings::game().mBrutalEnabled)
+                applyElementalShields(attacker, victim);
             // Non-enchanted arrows shot at enemies have a chance to turn up in their inventory.
             // Physical missiles are kept by the projectile manager, which shows them stuck in the body.
             if (victim != getPlayer() && !appliedEnchantment && !physicalProjectiles())
@@ -2111,12 +2114,16 @@ namespace MWMechanics
                 static const float fProjectileThrownStoreChance
                     = gmst.find("fProjectileThrownStoreChance")->mValue.getFloat();
                 if (Misc::Rng::rollProbability(world->getPrng()) < fProjectileThrownStoreChance / 100.f)
-                    victim.getClass().getContainerStore(victim).add(projectile, 1);
+                {
+                    // On point-blank hits the projectile is the attacker's live ammo stack -
+                    // adding it directly would duplicate its RefNum into the victim's inventory
+                    victim.getClass().getContainerStore(victim).add(projectile.getCellRef().getRefId(), 1);
+                }
             }
 
             const int part = contact && contact->mPart >= 0 ? contact->mPart : finisherHit ? ESM::PRT_Head : -1;
             MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0, attackStrength,
-                damage, true, impactPosition, true, MWMechanics::DamageSourceType::Ranged, attackId, finisherHit,
+                attackWindUp, damage, true, impactPosition, true, MWMechanics::DamageSourceType::Ranged, attackId, finisherHit,
                 false, part, false, contact ? &contact->mNormal : nullptr, false, appliedEnchantment);
             return ProjectileOutcome::Body;
         }
@@ -2378,6 +2385,27 @@ namespace MWMechanics
         }
     }
 
+    int getFightTerm(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
+    {
+        const auto mechanicsManager = MWBase::Environment::get().getMechanicsManager();
+        int disposition = actor.getClass().isNpc() ? mechanicsManager->getDerivedDisposition(actor) : 50;
+        int fight = actor.getClass().getCreatureStats(actor).getAiSetting(AiSetting::Fight).getModified()
+            + static_cast<int>(
+                getFightDistanceBias(actor, target) + getFightDispositionBias(static_cast<float>(disposition)));
+
+        return fight;
+    }
+
+    float getFightDispositionBias(float disposition)
+    {
+        static const float fFightDispMult = MWBase::Environment::get()
+                                                .getESMStore()
+                                                ->get<ESM::GameSetting>()
+                                                .find("fFightDispMult")
+                                                ->mValue.getFloat();
+        return ((50.f - disposition) * fFightDispMult);
+    }
+
     float getFightDistanceBias(const MWWorld::Ptr& actor1, const MWWorld::Ptr& actor2)
     {
         osg::Vec3f pos1(actor1.getRefData().getPosition().asVec3());
@@ -2404,6 +2432,50 @@ namespace MWMechanics
         if (canActorMoveByZAxis(actor))
             return distanceIgnoreZ(lhs, rhs);
         return distance(lhs, rhs);
+    }
+
+    bool isAggressionCapable(const MWWorld::Ptr& actor)
+    {
+        // Immobile creatures can enter combat, but are never aggressive
+        if (!actor.getClass().isMobile(actor))
+            return false;
+
+        const MWWorld::Class& actorClass = actor.getClass();
+        MagicEffects magEffects = actorClass.getCreatureStats(actor).getMagicEffects();
+
+        // Actor isn't aggressive if a calm effect is active, as it would cause combat to cycle on/off
+        // when combat is activated here and then canceled by the calm effect
+        if ((actorClass.isNpc() && magEffects.getOrDefault(ESM::MagicEffect::CalmHumanoid).getMagnitude() > 0)
+            || (!actorClass.isNpc() && magEffects.getOrDefault(ESM::MagicEffect::CalmCreature).getMagnitude() > 0))
+            return false;
+
+        return true;
+    }
+
+    bool isAggressive(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
+    {
+        // If already in combat with target, consider aggressive
+        if (actor.getClass().getCreatureStats(actor).getAiSequence().isInCombat(target))
+            return true;
+
+        if (!isAggressionCapable(actor))
+            return false;
+
+        // Aggression is easier if the target is a werewolf
+        int fight = getFightTerm(actor, target);
+        if (actor.getClass().isNpc() && target.getClass().isNpc())
+        {
+            if (target.getClass().getNpcStats(target).isWerewolf()
+                || (target == getPlayer()
+                    && MWBase::Environment::get().getWorld()->getGlobalInt(MWWorld::Globals::sPCKnownWerewolf)))
+            {
+                const ESM::GameSetting* iWerewolfFightMod
+                    = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>().find("iWerewolfFightMod");
+                fight += iWerewolfFightMod->mValue.getInteger();
+            }
+        }
+
+        return (fight >= 100);
     }
 
     float getDistanceToBounds(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
@@ -2493,7 +2565,7 @@ namespace MWMechanics
         const std::array<MWWorld::Ptr, 1> ignore{ actor };
         MWPhysics::RayCastingResult surface;
         if (!world->castRenderingRay(surface, origin, origin + direction * length,
-                actor == getPlayer(), false, ignore, true)
+                actor == getPlayer(), false, false, ignore, true)
             || surface.mHitObject != target || surface.mHitPart != contactPart)
             return false;
         const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(world->getAnimation(target));
@@ -2532,7 +2604,7 @@ namespace MWMechanics
         const std::array<MWWorld::Ptr, 1> ignore{ actor };
         MWPhysics::RayCastingResult surface;
         if (!world->castRenderingRay(surface, origin, origin + direction * length,
-                actor == getPlayer(), false, ignore, true))
+                actor == getPlayer(), false, false, ignore, true))
             return;
         if (surface.mHitObject == victim && isAdaptiveGuardSurface(victim, surface.mHitPart))
         {
@@ -2865,7 +2937,7 @@ namespace MWMechanics
                 const osg::Vec3f direction = aimDirection * (std::cos(pitch) * std::cos(yaw))
                     + right * (std::cos(pitch) * std::sin(yaw)) + up * std::sin(pitch);
                 MWPhysics::RayCastingResult contact;
-                if (world->castRenderingRay(contact,aimOrigin,aimOrigin+direction*length,true,false,{},true)
+                if (world->castRenderingRay(contact,aimOrigin,aimOrigin+direction*length,true,false, false, {}, true)
                     && !contact.mHitObject.isEmpty() && contact.mHitObject.getClass().isActor()
                     && !contact.mHitObject.getClass().getCreatureStats(contact.mHitObject).isDead()
                     && (isInMeleeReach(actor,contact.mHitObject,reach)
@@ -2942,7 +3014,7 @@ namespace MWMechanics
             if (!best.isEmpty())
             {
                 MWPhysics::RayCastingResult barrier;
-                if (world->castRenderingRay(barrier, aimOrigin, bestPoint, true, false, {}, true)
+                if (world->castRenderingRay(barrier, aimOrigin, bestPoint, true, false, false, {}, true)
                     && isAdaptiveGuardSurface(barrier.mHitObject, barrier.mHitPart)
                     && clearContact(barrier.mHitPos, barrier.mHitObject))
                 {
@@ -3039,7 +3111,7 @@ namespace MWMechanics
             const osg::Vec3f end=target+direction*(world->getHalfExtents(result).y()+16.f);
             const std::array<MWWorld::Ptr,1> ignore{actor};
             MWPhysics::RayCastingResult contact;
-            const bool rendered=world->castRenderingRay(contact,aimOrigin,end,false,false,ignore,true);
+            const bool rendered=world->castRenderingRay(contact,aimOrigin,end,false,false, false, ignore, true);
             if(rendered && contact.mHitObject==result && clearContact(contact.mHitPos,result))
             {
                 if(contactPart)*contactPart=contact.mHitPart;

@@ -4,7 +4,7 @@
 
 Brutal Morrowind — это Morrowind с боевой системой из Dark Messiah of Might and Magic: пинки,
 направленные и заряженные атаки, парирования, подкат, добивания в адреналине, рэгдоллы и расчленение,
-а также оригинальные анимации Dark Messiah от первого лица. Это форк [OpenMW](https://openmw.org) 0.51.0.
+а также оригинальные анимации Dark Messiah от первого лица. Это форк [OpenMW](https://openmw.org) 0.52 RC2.
 
 Файлы игр не включены. Brutal Morrowind использует игры, которыми вы владеете.
 
@@ -54,6 +54,9 @@ Qt и Boost поставляются в комплекте.
 и `~/.local/share/brutalmorrowind` в Linux, в `Documents\My Games\Brutal Morrowind` в Windows,
 и в `~/Library/Preferences/brutalmorrowind` и `~/Library/Application Support/brutalmorrowind`
 в macOS.
+
+Ветка `nextgen` загружает сохранения Brutal Morrowind 0.5.2 и использует прежний импорт (recipe 51).
+Если планируете вернуться на 0.5.2, сохранитесь в новый слот. Версия 0.5.2 не открывает сохранения из `nextgen`.
 
 ## FAQ
 

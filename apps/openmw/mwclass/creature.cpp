@@ -132,9 +132,8 @@ namespace MWClass
             MWWorld::LiveCellRef<ESM::Creature>* ref = ptr.get<ESM::Creature>();
 
             // creature stats
-            for (size_t i = 0; i < ref->mBase->mData.mAttributes.size(); ++i)
-                data->mCreatureStats.setAttribute(ESM::Attribute::indexToRefId(static_cast<int>(i)),
-                    static_cast<float>(ref->mBase->mData.mAttributes[i]));
+            for (const auto& [attribute, value] : ref->mBase->mData.mAttributes)
+                data->mCreatureStats.setAttribute(attribute, static_cast<float>(value));
             data->mCreatureStats.setHealth(static_cast<float>(ref->mBase->mData.mHealth));
             data->mCreatureStats.setMagicka(static_cast<float>(ref->mBase->mData.mMana));
             data->mCreatureStats.setFatigue(static_cast<float>(ref->mBase->mData.mFatigue));
@@ -184,14 +183,15 @@ namespace MWClass
         objects.insertCreature(ptr, model, hasInventoryStore(ptr));
     }
 
-    std::string_view Creature::getModel(const MWWorld::ConstPtr& ptr) const
+    VFS::Path::NormalizedView Creature::getModel(const MWWorld::ConstPtr& ptr) const
     {
         return getClassModel<ESM::Creature>(ptr);
     }
 
-    void Creature::getModelsToPreload(const MWWorld::ConstPtr& ptr, std::vector<std::string_view>& models) const
+    void Creature::getModelsToPreload(
+        const MWWorld::ConstPtr& ptr, std::vector<VFS::Path::NormalizedView>& models) const
     {
-        std::string_view model = getModel(ptr);
+        VFS::Path::NormalizedView model = getModel(ptr);
         if (!model.empty())
             models.push_back(model);
 
@@ -261,7 +261,7 @@ namespace MWClass
         return Settings::game().mMeleeContactAlwaysHits || rolledSuccess;
     }
 
-    void Creature::hit(const MWWorld::Ptr& ptr, float attackStrength, int type, const MWWorld::Ptr& victim,
+    void Creature::hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
         const osg::Vec3f& hitPosition, bool success, int contactPart, bool, const MWWorld::Ptr*) const
     {
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
@@ -301,7 +301,7 @@ namespace MWClass
 
         if (!success)
         {
-            MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
+            MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength, attackWindUp,
                 0.0f, false, hitPosition, false, MWMechanics::DamageSourceType::Melee, 0, false, false, contactPart);
             MWMechanics::reduceWeaponCondition(0.f, false, weapon, ptr);
             return;
@@ -356,7 +356,7 @@ namespace MWClass
             const bool blocked = MWMechanics::blockMeleeAttack(
                 ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart);
             MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type,
-                attackStrength, 0.f, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee,
+                attackStrength, attackWindUp, 0.f, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee,
                 0, false, blocked, contactPart);
             return;
         }
@@ -374,13 +374,13 @@ namespace MWClass
 
         MWMechanics::diseaseContact(victim, ptr);
 
-        MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
+        MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength, attackWindUp,
             damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, 0, false, brutalBlocked, contactPart,
             false, nullptr, false, appliedOnStrikeMagic);
     }
 
     void Creature::onHit(const MWWorld::Ptr& ptr, const std::map<std::string, float>& damages, ESM::RefId object,
-        const MWWorld::Ptr& attacker, bool successful, MWMechanics::DamageSourceType sourceType, bool, bool weak, bool) const
+        const MWWorld::Ptr& attacker, bool successful, MWMechanics::DamageSourceType sourceType, bool, bool weak, bool, bool ignoreStagger) const
     {
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
         const bool wasDead = stats.isDead();
@@ -469,7 +469,7 @@ namespace MWClass
             }
         }
 
-        if (hasDamage && !weak)
+        if (hasDamage && !weak && !ignoreStagger)
         {
             if (!attacker.isEmpty())
             {
@@ -493,18 +493,9 @@ namespace MWClass
 
     std::unique_ptr<MWWorld::Action> Creature::activate(const MWWorld::Ptr& ptr, const MWWorld::Ptr& actor) const
     {
-        if (actor.getClass().isNpc() && actor.getClass().getNpcStats(actor).isWerewolf())
-        {
-            const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
-            auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-            const ESM::Sound* sound = store.get<ESM::Sound>().searchRandom("WolfCreature", prng);
-
-            std::unique_ptr<MWWorld::Action> action = std::make_unique<MWWorld::FailedAction>("#{sWerewolfRefusal}");
-            if (sound)
-                action->setSound(sound->mId);
-
-            return action;
-        }
+        std::unique_ptr<MWWorld::Action> werewolfAction = getWerewolfRefusalAction(actor);
+        if (werewolfAction)
+            return werewolfAction;
 
         const MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
         if (stats.isDead())
@@ -679,13 +670,13 @@ namespace MWClass
 
         if (sounds.empty())
         {
-            const std::string_view model = getModel(ptr);
+            const VFS::Path::NormalizedView model = getModel(ptr);
             if (!model.empty())
             {
                 for (const ESM::Creature& creature : store.get<ESM::Creature>())
                 {
                     if (creature.mId != ourId && creature.mOriginal != ourId && !creature.mModel.empty()
-                        && Misc::StringUtils::ciEqual(model, creature.mModel))
+                        && model == creature.mModel.getNormalized())
                     {
                         const ESM::RefId& fallbackId = !creature.mOriginal.empty() ? creature.mOriginal : creature.mId;
                         sound = store.get<ESM::SoundGenerator>().begin();

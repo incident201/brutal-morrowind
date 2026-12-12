@@ -49,8 +49,7 @@ unzip -q mygui.zip
 cmake_build mygui-MyGUI3.4.3 -DMYGUI_RENDERSYSTEM=1 -DMYGUI_BUILD_DEMOS=OFF -DMYGUI_BUILD_TOOLS=OFF \
     -DMYGUI_BUILD_PLUGINS=OFF -DMYGUI_DISABLE_PLUGINS=ON -DMYGUI_DONT_USE_OBSOLETE=ON
 
-# OpenSceneGraph: the OpenMW fork at the commit pinned in extern/CMakeLists.txt,
-# with the plugins the engine loads.
+# Keep the OpenMW OSG build used by Brutal Morrowind 0.5.2 and its loader plugins.
 OSG_COMMIT=01cc2b585c8456a4ff843066b7e1a8715558289f
 fetch "https://github.com/OpenMW/osg/archive/$OSG_COMMIT.zip" \
     osg.zip 3fe02f29906cf371ffc9e49d979c1b517669960f67a57269238bc40d58b651b7

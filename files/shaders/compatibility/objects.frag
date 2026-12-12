@@ -1,9 +1,6 @@
 #version 120
-#pragma import_defines(FORCE_OPAQUE, DISTORTION)
 
-#if @useUBO
-    #extension GL_ARB_uniform_buffer_object : require
-#endif
+#pragma import_defines(FORCE_OPAQUE, DISTORTION)
 
 #if @useGPUShader4
     #extension GL_EXT_gpu_shader4: require
@@ -68,17 +65,20 @@ uniform float far;
 uniform float alphaRef;
 uniform float heldGripFade;
 uniform float distortionStrength;
+uniform float alpha;
+uniform float actorFade;
 
 #define PER_PIXEL_LIGHTING (@normalMap || @specularMap || @forcePPL)
 
+centroid varying vec4 passColor;
+
 #if !PER_PIXEL_LIGHTING
+centroid varying vec3 shadedLighting;
+centroid varying vec3 shadedSpecular;
 centroid varying vec3 passLighting;
 centroid varying vec3 passSpecular;
-centroid varying vec3 shadowDiffuseLighting;
-centroid varying vec3 shadowSpecularLighting;
 #else
-uniform float emissiveMult;
-uniform float specStrength;
+#include "lib/light/clamp.glsl"
 #endif
 varying vec3 passViewPos;
 varying vec3 passNormal;
@@ -91,13 +91,12 @@ varying vec4 passTangent;
 #endif
 
 #include "lib/core/fragment.h.glsl"
-#include "lib/light/lighting.glsl"
 #include "lib/material/parallax.glsl"
 #include "lib/material/alpha.glsl"
 #include "lib/util/distortion.glsl"
 
 #include "fog.glsl"
-#include "vertexcolors.glsl"
+#include "lib/material/vertexcolors.glsl"
 #include "shadows_fragment.glsl"
 #include "compatibility/normals.glsl"
 
@@ -123,6 +122,8 @@ void main()
     applyOcclusionDiscard(orthoDepthMapCoord, texture2D(orthoDepthMap, orthoDepthMapCoord.xy * 0.5 + 0.5).r);
 #endif
 
+    Material material = getMaterial();
+
     // only offset diffuse and normal maps for now, other textures are more likely to be using a completely different UV set
     vec2 offset = vec2(0.0);
 
@@ -141,7 +142,7 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     gl_FragData[0] = texture2D(diffuseMap, diffuseMapUV + offset);
 
 #if defined(DISTORTION) && DISTORTION
-    gl_FragData[0].a *= getDiffuseColor().a;
+    gl_FragData[0].a *= getDiffuseColor(material, passColor).a;
     gl_FragData[0] = applyDistortion(gl_FragData[0], distortionStrength, gl_FragCoord.z, sampleOpaqueDepthTex(screenCoords / @distorionRTRatio).x);
     return;
 #endif
@@ -155,8 +156,8 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     gl_FragData[0] = vec4(1.0);
 #endif
 
-    vec4 diffuseColor = getDiffuseColor();
-    gl_FragData[0].a *= diffuseColor.a;
+    vec4 diffuseColor = getDiffuseColor(material, passColor);
+    gl_FragData[0].a *= diffuseColor.a * alpha * actorFade;
 
 #if @darkMap
     gl_FragData[0] *= texture2D(darkMap, darkMapUV);
@@ -220,24 +221,26 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     float shadowing = unshadowedLightRatio(-passViewPos.z);
     vec3 lighting, specular;
 #if !PER_PIXEL_LIGHTING
-    lighting = passLighting + shadowDiffuseLighting * shadowing;
-    specular = passSpecular + shadowSpecularLighting * shadowing;
+    lighting = mix(shadedLighting, passLighting, shadowing);
+    specular = mix(shadedSpecular, passSpecular, shadowing);
 #else
 #if @specularMap
     vec4 specTex = texture2D(specularMap, specularMapUV);
     float shininess = specTex.a * 255.0;
     vec3 specularColor = specTex.xyz;
 #else
-    float shininess = gl_FrontMaterial.shininess;
-    vec3 specularColor = getSpecularColor().xyz;
+    float shininess = material.shininess;
+    vec3 specularColor = getSpecularColor(material, passColor).xyz;
 #endif
     vec3 diffuseLight, ambientLight, specularLight;
-    doLighting(passViewPos, viewNormal, shininess, shadowing, diffuseLight, ambientLight, specularLight);
-    lighting = diffuseColor.xyz * diffuseLight + getAmbientColor().xyz * ambientLight + getEmissionColor().xyz * emissiveMult;
-    specular = specularColor * specularLight * specStrength;
+
+    doLighting(gl_FragCoord.xy, passViewPos, viewNormal, shininess, shadowing, diffuseLight, ambientLight, specularLight);
+
+    lighting = diffuseColor.xyz * diffuseLight + getAmbientColor(material, passColor).xyz * ambientLight + getEmissionColor(material, passColor).xyz * material.emissiveMult;
+    specular = specularColor * specularLight * material.specStrength;
+    clampLighting(lighting);
 #endif
 
-    clampLightingResult(lighting);
     gl_FragData[0].xyz = gl_FragData[0].xyz * lighting + specular;
 
 #if @envMap && !@preLightEnv
@@ -248,7 +251,7 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
     gl_FragData[0].xyz += texture2D(emissiveMap, emissiveMapUV).xyz;
 #endif
 
-    gl_FragData[0] = applyFogAtPos(gl_FragData[0], passViewPos, far);
+    gl_FragData[0] = applyFogAtPos(gl_FragData[0], passViewPos, near, far);
 
 #if !defined(FORCE_OPAQUE) && @softParticles
     gl_FragData[0].a *= calcSoftParticleFade(
@@ -260,7 +263,11 @@ vec2 screenCoords = gl_FragCoord.xy / screenRes;
         sampleOpaqueDepthTex(screenCoords).x,
         particleSize,
         particleFade,
-        softFalloffDepth
+        softFalloffDepth,
+        waterEnabled,
+        isReflection,
+        waterHeight,
+        osg_ViewMatrixInverse
     );
 #endif
 

@@ -57,6 +57,7 @@ namespace ESM
         esm.writeHNRefId("BOW_", mBowId);
         esm.writeHNT("VEL_", mVelocity);
         esm.writeHNT("STR_", mAttackStrength);
+        esm.writeHNT("WIND", mAttackWindUp);
         if (mFinisherTarget.isSet())
         {
             esm.writeFormId(mFinisherTarget, true, "BFTG");
@@ -78,6 +79,9 @@ namespace ESM
 
         mAttackStrength = 1.f;
         esm.getHNOT(mAttackStrength, "STR_");
+
+        mAttackWindUp = -1.f;
+        esm.getHNOT(mAttackWindUp, "WIND");
         mFinisherTarget = {};
         if (esm.peekNextSub("BFTG"))
         {

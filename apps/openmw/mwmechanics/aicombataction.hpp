@@ -101,8 +101,8 @@ namespace MWMechanics
 
     // Select without equipping, consuming or changing stance. Pickup uses the same priorities as combat.
     std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
-    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
     float getBestActionRating(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
+    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
 
     float getDistanceMinusHalfExtents(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool minusZDist = false);
     float getMaxAttackDistance(const MWWorld::Ptr& actor);

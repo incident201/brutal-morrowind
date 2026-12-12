@@ -55,7 +55,7 @@ namespace
     std::string_view chooseBestAttack(const ESM::Weapon* weapon);
 
     osg::Vec3f AimDirToMovingTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-        const osg::Vec3f& vLastTargetPos, float duration, int weapType, float strength);
+        const osg::Vec3f& vLastTargetPos, float duration, ESM::RefId weapType, float strength);
 
     bool hitAttemptMatchesTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
     {
@@ -106,9 +106,9 @@ namespace MWMechanics
             if (!actor.getClass().hasInventoryStore(actor)
                 || actor.getClass().getCreatureStats(actor).getDrawState() != DrawState::Weapon)
                 return false;
-            int type = ESM::Weapon::None;
+            ESM::RefId type;
             getActiveWeapon(actor, &type);
-            return type == ESM::Weapon::HandToHand;
+            return type == ESM::WeaponType::HandToHand;
         }
 
         bool prefersHandToHandOverWeapon(const MWWorld::Ptr& actor, const MWWorld::Ptr& item)
@@ -160,10 +160,10 @@ namespace MWMechanics
         bool hasUsableWeapon(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
         {
             auto& inventory = actor.getClass().getInventoryStore(actor);
-            const float arrows = rateAmmo(actor, target, ESM::Weapon::Arrow);
-            const float bolts = rateAmmo(actor, target, ESM::Weapon::Bolt);
+            const float arrows = rateAmmo(actor, target, ESM::WeaponType::Arrow);
+            const float bolts = rateAmmo(actor, target, ESM::WeaponType::Bolt);
             for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Weapon); it != inventory.end(); ++it)
-                if (rateWeapon(*it, actor, target, -1, arrows, bolts) > 0.f)
+                if (rateWeapon(*it, actor, target, {}, arrows, bolts) > 0.f)
                     return true;
             return false;
         }
@@ -173,9 +173,9 @@ namespace MWMechanics
             if (!target.getClass().hasInventoryStore(target)
                 || target.getClass().getCreatureStats(target).getDrawState() != DrawState::Weapon)
                 return false;
-            int type = ESM::Weapon::None;
+            ESM::RefId type;
             getActiveWeapon(target, &type);
-            return type != ESM::Weapon::PickProbe && getWeaponType(type)->mWeaponClass == ESM::WeaponType::Melee;
+            return type != ESM::WeaponType::PickProbe && getWeaponType(type)->mWeaponClass == ESM::WeaponType::Melee;
         }
 
         bool targetAttackActive(const MWWorld::Ptr& target)
@@ -304,7 +304,7 @@ namespace MWMechanics
             if (isBrutalWoundedNpc(actor) && (intent == BrutalNpcCombat::Intent::Ordinary
                     || actor.getClass().getCreatureStats(actor).mBrutalNpcCombat.mWoundedEscapeUsed))
                 return false;
-            int activeType = ESM::Weapon::None;
+            ESM::RefId activeType;
             getActiveWeapon(actor, &activeType);
             const auto* activeWt = getWeaponType(activeType);
             const bool oneHanded = hasMeleeDrawn(actor) && (activeWt->mFlags & ESM::WeaponType::TwoHanded) == 0;
@@ -607,9 +607,20 @@ namespace MWMechanics
      * whether the target was hit, etc.
      */
 
+    MWWorld::Ptr AiCombat::getTarget() const
+    {
+        const MWWorld::Ptr target = AiPackage::getTarget();
+        if (!target.isEmpty() && !target.getClass().isActor())
+            return {};
+        return target;
+    }
+
     bool AiCombat::execute(
         const MWWorld::Ptr& actor, CharacterController& characterController, AiState& state, float duration)
     {
+        if (!actor.getClass().isActor())
+            return true;
+
         // Get or create temporary storage
         AiCombatStorage& storage = state.get<AiCombatStorage>();
 
@@ -997,12 +1008,12 @@ namespace MWMechanics
             return 0;
         }
 
-        int weapType = ESM::Weapon::None;
+        ESM::RefId weapType;
         const auto weaponSlot = getActiveWeapon(actor, &weapType);
         const auto& inv = actor.getClass().getInventoryStore(actor);
-        const bool unarmed = weapType == ESM::Weapon::HandToHand;
+        const bool unarmed = weapType == ESM::WeaponType::HandToHand;
         if (!unarmed
-            && (weaponSlot == inv.end() || weapType <= ESM::Weapon::None || weapType == ESM::Weapon::PickProbe
+            && (weaponSlot == inv.end() || !isWeaponType(weapType)
                 || getWeaponType(weapType)->mWeaponClass != ESM::WeaponType::Melee
                 || weaponSlot->getType() != ESM::Weapon::sRecordId))
         {
@@ -1756,7 +1767,7 @@ namespace MWMechanics
         {
             // rotate actor taking into account target movement direction and projectile speed
             osg::Vec3f vAimDir = AimDirToMovingTarget(actor, target, storage.mLastTargetPos, AI_REACTION_TIME,
-                (weapon ? weapon->mData.mType : 0), storage.mStrength);
+                (weapon ? weapon->mData.mType : ESM::RefId{}), storage.mStrength);
 
             storage.mMovement.mRotation[0] = getXAngleToDir(vAimDir);
             storage.mMovement.mRotation[2] = getZAngleToDir(vAimDir);
@@ -2073,9 +2084,9 @@ namespace MWMechanics
 
         if (targetClass.hasInventoryStore(target))
         {
-            int weapType = ESM::Weapon::None;
+            ESM::RefId weapType;
             MWWorld::ContainerStoreIterator weaponSlot = MWMechanics::getActiveWeapon(target, &weapType);
-            if (weapType > ESM::Weapon::None)
+            if (MWMechanics::isWeaponType(weapType))
                 targetWeapon = *weaponSlot;
         }
 
@@ -2311,9 +2322,9 @@ namespace MWMechanics
         float targetMeleeRange = mAttackRange;
         if (target.getClass().hasInventoryStore(target))
         {
-            int targetWeapType = ESM::Weapon::None;
+            ESM::RefId targetWeapType;
             MWWorld::ContainerStoreIterator targetSlot = MWMechanics::getActiveWeapon(target, &targetWeapType);
-            MWWorld::Ptr targetWeapon = (targetWeapType > ESM::Weapon::None) ? *targetSlot : MWWorld::Ptr();
+            MWWorld::Ptr targetWeapon = (MWMechanics::isWeaponType(targetWeapType)) ? *targetSlot : MWWorld::Ptr();
             bool targetRanged = false;
             targetMeleeRange = ActionWeapon(targetWeapon).getCombatRange(targetRanged);
         }
@@ -3377,20 +3388,20 @@ namespace
     }
 
     osg::Vec3f AimDirToMovingTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-        const osg::Vec3f& vLastTargetPos, float duration, int weapType, float strength)
+        const osg::Vec3f& vLastTargetPos, float duration, ESM::RefId weapType, float strength)
     {
         float projSpeed;
         const MWWorld::Store<ESM::GameSetting>& gmst
             = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
 
         // get projectile speed (depending on weapon type)
-        const bool missile = weapType != 0;
+        const bool missile = !weapType.empty();
         const bool thrown = missile && MWMechanics::getWeaponType(weapType)->mWeaponClass == ESM::WeaponType::Thrown;
         if (thrown)
             projSpeed = MWMechanics::getProjectileLaunchSpeed(true, strength);
         else if (missile)
             projSpeed = MWMechanics::getProjectileLaunchSpeed(false, strength);
-        else // weapType is 0 ==> it's a target spell projectile
+        else // weapType is empty ==> it's a target spell projectile
         {
             projSpeed = gmst.find("fTargetSpellMaxSpeed")->mValue.getFloat();
         }

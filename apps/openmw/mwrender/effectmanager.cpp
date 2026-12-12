@@ -5,12 +5,11 @@
 
 #include <osg/PositionAttitudeTransform>
 #include <osg/Billboard>
-#include "skyutil.hpp"
 #include <osg/Geometry>
 #include <osg/BlendFunc>
 #include <osg/Depth>
 #include <components/sceneutil/depth.hpp>
-#include <osg/Material>
+#include <components/sceneutil/material.hpp>
 #include <components/resource/imagemanager.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/settings/values.hpp>
@@ -121,7 +120,13 @@ namespace MWRender
                 billboard->addDrawable(geometry);
                 auto* state = billboard->getOrCreateStateSet();
                 state->setMode(GL_LIGHTING, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
-                state->setAttributeAndModes(createAlphaTrackingUnlitMaterial(), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+                osg::ref_ptr<SceneUtil::Material> material = new SceneUtil::Material({
+                    .mDiffuse = { 0.f, 0.f, 0.f, 1.f },
+                    .mAmbient = { 0.f, 0.f, 0.f, 1.f },
+                    .mEmission = { 1.f, 1.f, 1.f, 1.f },
+                    .mVertexColorMode = SceneUtil::VertexColorModes::Diffuse,
+                });
+                material->setStateSet(state, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
                 state->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
                 state->setTextureAttributeAndModes(0, texture, osg::StateAttribute::ON);
                 state->setTextureAttribute(0, new SceneUtil::TextureType("diffuseMap"));
@@ -239,8 +244,7 @@ namespace MWRender
         if (useAmbientLight)
         {
             // Morrowind has a white ambient light attached to the root VFX node of the scenegraph
-            node->getOrCreateStateSet()->setAttributeAndModes(
-                getVFXLightModelInstance(), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+            SceneUtil::configureSunAmbientOverride(osg::Vec4f(1, 1, 1, 1), node->getOrCreateStateSet());
         }
 
         mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(node->getOrCreateStateSet(), false);

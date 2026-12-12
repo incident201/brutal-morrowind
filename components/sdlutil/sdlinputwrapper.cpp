@@ -29,8 +29,7 @@ namespace SDLUtil
         , mMouseRelative(false)
         , mFirstMouseMove(true)
         , mMouseZ(0)
-        , mMouseX(0)
-        , mMouseY(0)
+        , mPendingWheelY(0.0)
         , mWindowHasFocus(true)
         , mMouseInWindow(true)
     {
@@ -119,12 +118,10 @@ namespace SDLUtil
                 {
                     // A click can be the first event after resize/scale changes. Use
                     // this event's logical position, not the previous GUI cursor cache.
-                    mMouseX = evt.button.x;
-                    mMouseY = evt.button.y;
                     MouseMotionEvent motion{};
                     motion.type = SDL_MOUSEMOTION;
-                    motion.x = static_cast<Sint32>(std::lround(mMouseX * mScaleX));
-                    motion.y = static_cast<Sint32>(std::lround(mMouseY * mScaleY));
+                    motion.x = static_cast<Sint32>(std::lround(evt.button.x * mScaleX));
+                    motion.y = static_cast<Sint32>(std::lround(evt.button.y * mScaleY));
                     motion.z = mMouseZ;
                     mMouseListener->mouseMoved(motion);
                     if (evt.type == SDL_MOUSEBUTTONDOWN)
@@ -448,16 +445,12 @@ namespace SDLUtil
     MouseMotionEvent InputWrapper::_packageMouseMotion(const SDL_Event& evt)
     {
         MouseMotionEvent packEvt = {};
-        packEvt.x = static_cast<Sint32>(std::lround(mMouseX * mScaleX));
-        packEvt.y = static_cast<Sint32>(std::lround(mMouseY * mScaleY));
         packEvt.z = mMouseZ;
 
         if (evt.type == SDL_MOUSEMOTION)
         {
-            mMouseX = evt.motion.x; // Store logical coordinates; wheel events scale them once.
-            packEvt.x = static_cast<Sint32>(std::lround(mMouseX * mScaleX));
-            mMouseY = evt.motion.y;
-            packEvt.y = static_cast<Sint32>(std::lround(mMouseY * mScaleY));
+            packEvt.x = static_cast<Sint32>(std::lround(evt.motion.x * mScaleX));
+            packEvt.y = static_cast<Sint32>(std::lround(evt.motion.y * mScaleY));
             const float relativeX = evt.motion.xrel * mScaleX + mRelativeRemainderX;
             const float relativeY = evt.motion.yrel * mScaleY + mRelativeRemainderY;
             packEvt.xrel = static_cast<Sint32>(std::lround(relativeX));
@@ -476,9 +469,19 @@ namespace SDLUtil
         }
         else if (evt.type == SDL_MOUSEWHEEL)
         {
-            mMouseZ += packEvt.zrel = (evt.wheel.y * 120);
+            double preciseY = evt.wheel.preciseY;
+
+            mPendingWheelY += preciseY * 120.0;
+            const int zrel = static_cast<int>(mPendingWheelY);
+            mPendingWheelY -= zrel;
+
+            mMouseZ += zrel;
+            packEvt.zrel = zrel;
             packEvt.z = mMouseZ;
             packEvt.type = SDL_MOUSEWHEEL;
+
+            packEvt.x = static_cast<Sint32>(std::lround(evt.wheel.mouseX * mScaleX));
+            packEvt.y = static_cast<Sint32>(std::lround(evt.wheel.mouseY * mScaleY));
         }
         else
         {

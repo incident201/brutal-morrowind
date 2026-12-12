@@ -249,7 +249,7 @@ namespace MWPhysics
             }
             if (slideSupportNormal.z() > 0.f)
             {
-                const float gravityStep = Constants::GravityConst * Constants::UnitsPerMeter * time;
+                const float gravityStep = Constants::GravityUnits * time;
                 // Horizontal component of gravity rejected from the support normal.
                 moving.x() += gravityStep * slideSupportNormal.z() * slideSupportNormal.x();
                 moving.y() += gravityStep * slideSupportNormal.z() * slideSupportNormal.y();
@@ -562,9 +562,10 @@ namespace MWPhysics
                 {
                     isOnGround = true;
                     isOnSlope = !isWalkableSlope(tracer.mPlaneNormal);
-                    actor.mStandingOn = tracer.mHitObject;
+                    if (!actor.mFlying)
+                        actor.mStandingOn = tracer.mHitObject;
 
-                    if (actor.mStandingOn->getBroadphaseHandle()->m_collisionFilterGroup == CollisionType_Water)
+                    if (tracer.mHitObject->getBroadphaseHandle()->m_collisionFilterGroup == CollisionType_Water)
                         actor.mWalkingOnWater = true;
                     if (!actor.mFlying && !isOnSlope)
                     {
@@ -625,9 +626,10 @@ namespace MWPhysics
             // Subsequent airborne steps are owned entirely by ordinary gravity.
             if (slideSupportNormal.z() > 0.f)
                 actor.mInertia.z() = std::min(actor.mInertia.z(), origVelocity.z());
-            actor.mInertia.z() -= time * Constants::GravityConst * Constants::UnitsPerMeter;
+            actor.mInertia.z() -= time * Constants::GravityUnits;
             if (actor.mInertia.z() < 0)
                 actor.mInertia.z() *= actor.mSlowFall;
+            actor.mInertia.z() = std::max(actor.mInertia.z(), Constants::MaxFallSpeed);
             if (actor.mSlowFall < 1.f)
             {
                 actor.mInertia.x() *= actor.mSlowFall;
@@ -648,6 +650,7 @@ namespace MWPhysics
                 actor.mExternalVelocity *= std::max(0.f, 1.f - drop / speed);
             }
         }
+
         actor.mIsOnGround = isOnGround;
         actor.mIsOnSlope = isOnSlope;
 

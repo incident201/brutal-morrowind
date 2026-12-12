@@ -549,7 +549,7 @@ namespace MWRender
             float cx = 0.f, cz = 0.f, rx = 0.f, rz = 0.f;
         };
         // Bounded per-player cache, invalidated when SceneManager replaces a template.
-        std::map<std::tuple<std::string, int, int, bool>, WeaponHandleSeat> mWeaponHandleSeats;
+        std::map<std::tuple<std::string, ESM::RefId, int, bool>, WeaponHandleSeat> mWeaponHandleSeats;
         osg::Matrixf mBowMountAdjust;
         osg::Vec3f mLastBowArrowNock;
         osg::Vec3f mLastBowArrowForward{ 0.f, 1.f, 0.f };
@@ -557,6 +557,7 @@ namespace MWRender
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBowArmSourcePose;
         void loadArrowMount();
         std::optional<osg::Vec3f> getBowNockWorld() const;
+        std::optional<osg::Vec3f> getBowRestWorld() const;
         std::optional<osg::Vec3f> getBowstringNockWorld() const;
         void fitBowArm();
         void collectBowstringMorphs(osg::Node& root);
@@ -790,13 +791,13 @@ namespace MWRender
         bool getWeaponsShown() const override { return mShowWeapons; }
         void showWeapons(bool showWeapon) override;
 
-        bool updateCarriedLeftVisible(const int weaptype) const override;
+        bool updateCarriedLeftVisible(ESM::RefId weaptype) const override;
         bool getCarriedLeftShown() const override { return mShowCarriedLeft; }
         void showCarriedLeft(bool show) override;
 
         void attachArrow() override;
         void detachArrow() override;
-        void releaseArrow(float attackStrength) override;
+        void releaseArrow(float attackStrength, float attackWindUp) override;
 
         osg::Group* getArrowBone() override;
         osg::Node* getWeaponNode() override;
@@ -817,6 +818,8 @@ namespace MWRender
 
         /// Get the inventory slot that the given node path leads into, or -1 if not found.
         int getSlot(const osg::NodePath& path) const;
+
+        const PartHolder* getPart(ESM::PartReferenceType type) const { return mObjectParts[type].get(); }
 
         void setVampire(bool vampire) override;
 

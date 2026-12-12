@@ -269,12 +269,12 @@ namespace
                 blade = player->getWeaponBladeForBlood();
             if (blade)
             {
-                if (world->castRenderingRay(hit, blade->first, blade->second, true, false, {}, true)
+                if (world->castRenderingRay(hit, blade->first, blade->second, true, false, false, {}, true)
                     && hit.mHitObject == victim)
                 {
                     MWPhysics::RayCastingResult viewHit;
                     const bool covered = world->castRenderingRay(viewHit,
-                        osg::Vec3f(world->getCamera()->getPosition()), blade->second, true, false, {}, true)
+                        osg::Vec3f(world->getCamera()->getPosition()), blade->second, true, false, false, {}, true)
                         && viewHit.mHitObject == victim;
                     Log(Debug::Verbose) << "Brutal backstab blade contact " << step << " on "
                         << victim.getCellRef().getRefId() << ", tip covered=" << covered
@@ -292,7 +292,7 @@ namespace
             destination = step == 1 ? (spine->getTrans() + neck->getTrans()) * .5f : neck->getTrans();
         // The animation key is processed before the scene graph traverses the
         // new blade pose. Find the live body surface when the last sample misses.
-        if (world->castRenderingRay(hit, destination + outward * 30.f, destination, true, false, {}, true)
+        if (world->castRenderingRay(hit, destination + outward * 30.f, destination, true, false, false, {}, true)
             && hit.mHitObject == victim)
         {
             outward = hit.mHitNormal;
@@ -300,6 +300,8 @@ namespace
         }
         return destination;
     }
+
+    const ESM::RefId wolfRun = ESM::RefId::stringRefId("WolfRun");
 
     std::string_view getBestAttack(const ESM::Weapon* weapon)
     {
@@ -552,12 +554,6 @@ namespace
         return 0.f;
     }
 
-    bool isRealWeapon(int weaponType)
-    {
-        return weaponType != ESM::Weapon::HandToHand && weaponType != ESM::Weapon::Spell
-            && weaponType != ESM::Weapon::None;
-    }
-
 }
 
 namespace MWMechanics
@@ -565,10 +561,10 @@ namespace MWMechanics
     namespace
     {
         // Dark Messiah's sword combos, parry and kicks use one-handed melee weapons.
-        bool isBrutalOneHanded(int weaponType)
+        bool isBrutalOneHanded(ESM::RefId weaponType)
         {
-            return weaponType == ESM::Weapon::ShortBladeOneHand || weaponType == ESM::Weapon::LongBladeOneHand
-                || weaponType == ESM::Weapon::BluntOneHand || weaponType == ESM::Weapon::AxeOneHand
+            return weaponType == ESM::WeaponType::ShortBladeOneHand || weaponType == ESM::WeaponType::LongBladeOneHand
+                || weaponType == ESM::WeaponType::BluntOneHand || weaponType == ESM::WeaponType::AxeOneHand
                 || (brutalStaffWeapon(weaponType) && brutalDmFirstPerson());
         }
 
@@ -889,15 +885,11 @@ namespace MWMechanics
         {
             if (!mCurrentWeapon.empty())
                 mAnimation->disable(mCurrentWeapon);
-            if (mUpperBodyState > UpperBodyState::WeaponEquipped)
+            if (mUpperBodyState != UpperBodyState::None)
             {
                 mUpperBodyState = UpperBodyState::WeaponEquipped;
-                if (mWeaponType > ESM::Weapon::None)
+                if (isWeaponType(mWeaponTypeId))
                     mAnimation->showWeapons(true);
-            }
-            else if (mUpperBodyState < UpperBodyState::WeaponEquipped)
-            {
-                mUpperBodyState = UpperBodyState::None;
             }
         }
 
@@ -928,7 +920,7 @@ namespace MWMechanics
             return;
         }
 
-        std::string_view weapShortGroup = getWeaponShortGroup(mWeaponType);
+        std::string_view weapShortGroup = getWeaponShortGroup(mWeaponTypeId);
         std::string jumpAnimName = "jump";
         jumpAnimName += weapShortGroup;
         MWRender::Animation::BlendMask jumpmask = MWRender::BlendMask_All;
@@ -994,23 +986,25 @@ namespace MWMechanics
         }
     }
 
-    int CharacterController::brutalAnimationWeaponType(int weaponType) const
+    ESM::RefId CharacterController::brutalAnimationWeaponType(ESM::RefId weaponType) const
     {
         // The staff viewmodel set replaces the one-handed group names, like the
         // shield set: every combo, kick and body group keeps its established name.
         if (brutalStaffWeapon(weaponType) && mPtr == getPlayer() && mAnimation && mAnimation->useBrutalStaffSet())
-            return ESM::Weapon::LongBladeOneHand;
+            return ESM::WeaponType::LongBladeOneHand;
         return weaponType;
     }
 
-    std::string_view CharacterController::getWeaponAnimation(int weaponType) const
+    std::string_view CharacterController::getWeaponAnimation(ESM::RefId weaponType) const
     {
         weaponType = brutalAnimationWeaponType(weaponType);
         std::string_view weaponGroup = getWeaponType(weaponType)->mLongGroup;
-        if (isRealWeapon(weaponType) && !mAnimation->hasAnimation(weaponGroup))
+        if (isWeaponOrToolType(weaponType) && !mAnimation->hasAnimation(weaponGroup))
         {
-            static const std::string_view oneHandFallback = getWeaponType(ESM::Weapon::LongBladeOneHand)->mLongGroup;
-            static const std::string_view twoHandFallback = getWeaponType(ESM::Weapon::LongBladeTwoHand)->mLongGroup;
+            static const std::string_view oneHandFallback
+                = getWeaponType(ESM::WeaponType::LongBladeOneHand)->mLongGroup;
+            static const std::string_view twoHandFallback
+                = getWeaponType(ESM::WeaponType::LongBladeTwoHand)->mLongGroup;
 
             const ESM::WeaponType* weapInfo = getWeaponType(weaponType);
 
@@ -1020,15 +1014,15 @@ namespace MWMechanics
             else
                 weaponGroup = oneHandFallback;
         }
-        else if (weaponType == ESM::Weapon::HandToHand && !mPtr.getClass().isBipedal(mPtr))
+        else if (weaponType == ESM::WeaponType::HandToHand && !mPtr.getClass().isBipedal(mPtr))
             return "attack1";
 
         return weaponGroup;
     }
 
-    std::string_view CharacterController::getWeaponShortGroup(int weaponType) const
+    std::string_view CharacterController::getWeaponShortGroup(ESM::RefId weaponType) const
     {
-        if (weaponType == ESM::Weapon::HandToHand && !mPtr.getClass().isBipedal(mPtr))
+        if (weaponType == ESM::WeaponType::HandToHand && !mPtr.getClass().isBipedal(mPtr))
             return {};
         return getWeaponType(brutalAnimationWeaponType(weaponType))->mShortGroup;
     }
@@ -1036,7 +1030,7 @@ namespace MWMechanics
     std::string CharacterController::fallbackShortWeaponGroup(
         const std::string& baseGroupName, MWRender::Animation::BlendMask* blendMask) const
     {
-        if (!isRealWeapon(mWeaponType))
+        if (!isWeaponOrToolType(mWeaponTypeId))
         {
             if (blendMask != nullptr)
                 *blendMask = MWRender::BlendMask_LowerBody;
@@ -1044,11 +1038,11 @@ namespace MWMechanics
             return baseGroupName;
         }
 
-        static const std::string_view oneHandFallback = getWeaponShortGroup(ESM::Weapon::LongBladeOneHand);
-        static const std::string_view twoHandFallback = getWeaponShortGroup(ESM::Weapon::LongBladeTwoHand);
+        static const std::string_view oneHandFallback = getWeaponShortGroup(ESM::WeaponType::LongBladeOneHand);
+        static const std::string_view twoHandFallback = getWeaponShortGroup(ESM::WeaponType::LongBladeTwoHand);
 
         std::string groupName = baseGroupName;
-        const ESM::WeaponType* weapInfo = getWeaponType(mWeaponType);
+        const ESM::WeaponType* weapInfo = getWeaponType(mWeaponTypeId);
 
         // For real two-handed melee weapons use 2h swords animations as fallback, otherwise use the 1h ones
         if (weapInfo->mFlags & ESM::WeaponType::TwoHanded && weapInfo->mWeaponClass == ESM::WeaponType::Melee)
@@ -1057,18 +1051,18 @@ namespace MWMechanics
             groupName += oneHandFallback;
 
         // Special case for crossbows - we should apply 1h animations a fallback only for lower body
-        if (mWeaponType == ESM::Weapon::MarksmanCrossbow && blendMask != nullptr)
+        if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow && blendMask != nullptr)
             *blendMask = MWRender::BlendMask_LowerBody;
         // Dark Messiah first-person bows have no dedicated jump1h/fallback arm clips:
         // keep the bow mounted in the left hand (idlebow) instead of snapping both
         // arms into the 1h sword jump pose.
-        else if (mWeaponType == ESM::Weapon::MarksmanBow && blendMask != nullptr && mPtr == getPlayer()
+        else if (mWeaponTypeId == ESM::WeaponType::MarksmanBow && blendMask != nullptr && mPtr == getPlayer()
             && brutalDmFirstPerson() && MWBase::Environment::get().getWorld()->isFirstPerson()
             && mAnimation->hasAnimation("idlebow"))
             *blendMask = MWRender::BlendMask_LowerBody;
         // Dark Messiah first-person thrown weapons keep their right-arm ready stance
         // (idle1t) instead of snapping the throwing hand into a 1h sword grip while moving.
-        else if (mWeaponType == ESM::Weapon::MarksmanThrown && blendMask != nullptr && mPtr == getPlayer()
+        else if (mWeaponTypeId == ESM::WeaponType::MarksmanThrown && blendMask != nullptr && mPtr == getPlayer()
             && brutalDmFirstPerson() && MWBase::Environment::get().getWorld()->isFirstPerson()
             && mAnimation->hasAnimation("idle1t"))
             *blendMask = static_cast<MWRender::Animation::BlendMask>(
@@ -1089,8 +1083,8 @@ namespace MWMechanics
         const auto& cls = mPtr.getClass();
         return mPtr != getPlayer() && cls.isNpc() && Settings::game().mBrutalEnabled
             && Settings::game().mDarkMessiahNpcCombat && cls.getCreatureStats(mPtr).getAiSequence().isInCombat()
-            && isRealWeapon(mWeaponType)
-            && getWeaponType(mWeaponType)->mWeaponClass == ESM::WeaponType::Melee;
+            && isWeaponOrToolType(mWeaponTypeId)
+            && getWeaponType(mWeaponTypeId)->mWeaponClass == ESM::WeaponType::Melee;
     }
 
     void CharacterController::refreshMovementAnims(CharacterState movement, bool force)
@@ -1117,10 +1111,10 @@ namespace MWMechanics
         mBrutalSprintRequested = sprintRequested;
         MWRender::Animation::BlendMask movemask = MWRender::BlendMask_All;
 
-        std::string_view weapShortGroup = getWeaponShortGroup(mWeaponType);
+        std::string_view weapShortGroup = getWeaponShortGroup(mWeaponTypeId);
 
         // Non-biped creatures don't use spellcasting-specific movement animations.
-        if (!isRealWeapon(mWeaponType) && !mPtr.getClass().isBipedal(mPtr))
+        if (!isWeaponOrToolType(mWeaponTypeId) && !mPtr.getClass().isBipedal(mPtr))
             weapShortGroup = {};
 
         std::string::size_type swimpos = movementAnimName.find("swim");
@@ -1143,7 +1137,7 @@ namespace MWMechanics
         {
             std::string weapMovementAnimName;
             // Spellcasting stance turning is a special case
-            if (mWeaponType == ESM::Weapon::Spell && isTurning())
+            if (mWeaponTypeId == ESM::WeaponType::Spell && isTurning())
             {
                 weapMovementAnimName = weapShortGroup;
                 weapMovementAnimName += movementAnimName;
@@ -1168,7 +1162,7 @@ namespace MWMechanics
             sprint += weapShortGroup;
             // Short blades share the imported one-handed set. Ordinary gait
             // groups already use that fallback; the sprint must use it too.
-            if (!mAnimation->hasAnimation(sprint) && mWeaponType == ESM::Weapon::ShortBladeOneHand)
+            if (!mAnimation->hasAnimation(sprint) && mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand)
                 sprint = "brutal_sprint1h";
             if (mAnimation->hasAnimation(sprint))
             {
@@ -1296,14 +1290,14 @@ namespace MWMechanics
         // Imported first-person melee sets distinguish bare and armed crouch.
         // The common bare clip must not replace stock bows, spells, fists or probes.
         // Imported DM swimming idle is likewise bare-handed only.
-        const std::string_view shortGroup = getWeaponShortGroup(mWeaponType);
+        const std::string_view shortGroup = getWeaponShortGroup(mWeaponTypeId);
         const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
         const bool brutalFp = !isWerewolf && mPtr == getPlayer() && brutalDmFirstPerson()
             && MWBase::Environment::get().getWorld()->isFirstPerson();
         const bool importedWeaponSneak = mIdleState == CharState_IdleSneak && brutalFp && !shortGroup.empty();
         const bool importedWeaponSwim = mIdleState == CharState_IdleSwim && brutalFp && !shortGroup.empty();
         bool importedCrouch = false;
-        if (importedWeaponSneak && isRealWeapon(mWeaponType) && mWeaponType != ESM::Weapon::PickProbe)
+        if (importedWeaponSneak && isWeaponOrToolType(mWeaponTypeId) && mWeaponTypeId != ESM::WeaponType::PickProbe)
         {
             const std::string_view suffix = shortGroup == "1h" || shortGroup == "1s" ? "1h"
                 : usesBrutalPairedWeapon()                                           ? shortGroup
@@ -1333,7 +1327,7 @@ namespace MWMechanics
 
         if (fallback || mIdleState == CharState_Idle || mIdleState == CharState_SpecialIdle)
         {
-            std::string_view weapShortGroup = getWeaponShortGroup(mWeaponType);
+            std::string_view weapShortGroup = getWeaponShortGroup(mWeaponTypeId);
             if (!weapShortGroup.empty())
             {
                 std::string weapIdleGroup = idleGroup;
@@ -1368,7 +1362,7 @@ namespace MWMechanics
         bool thrownShield = false;
         if (mPtr == getPlayer() && brutalDmFirstPerson()
             && MWBase::Environment::get().getWorld()->isFirstPerson()
-            && getWeaponType(mWeaponType)->mWeaponClass == ESM::WeaponType::Thrown)
+            && getWeaponType(mWeaponTypeId)->mWeaponClass == ESM::WeaponType::Thrown)
         {
             const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
             const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
@@ -1485,12 +1479,13 @@ namespace MWMechanics
     {
         std::string result;
         bool isSwimming = MWBase::Environment::get().getWorld()->isSwimming(mPtr);
+        const bool isSpell = mWeaponTypeId == ESM::WeaponType::Spell;
 
         if (isSwimming)
-            result = chooseRandomGroup("swimattack");
+            result = isSpell ? "swimattack1" : chooseRandomGroup("swimattack");
 
         if (!isSwimming || !mAnimation->hasAnimation(result))
-            result = chooseRandomGroup("attack");
+            result = isSpell ? "attack1" : chooseRandomGroup("attack");
 
         return result;
     }
@@ -1510,26 +1505,26 @@ namespace MWMechanics
 
             if (cls.hasInventoryStore(mPtr))
             {
-                getActiveWeapon(mPtr, &mWeaponType);
-                if (mWeaponType != ESM::Weapon::None)
+                getActiveWeapon(mPtr, &mWeaponTypeId);
+                if (!mWeaponTypeId.empty())
                 {
                     mUpperBodyState = UpperBodyState::WeaponEquipped;
-                    mCurrentWeapon = getWeaponAnimation(mWeaponType);
+                    mCurrentWeapon = getWeaponAnimation(mWeaponTypeId);
                 }
 
-                if (mWeaponType != ESM::Weapon::None && mWeaponType != ESM::Weapon::Spell
-                    && mWeaponType != ESM::Weapon::HandToHand)
+                if (!mWeaponTypeId.empty() && mWeaponTypeId != ESM::WeaponType::Spell
+                    && mWeaponTypeId != ESM::WeaponType::HandToHand)
                 {
                     mAnimation->showWeapons(true);
                     // Note: controllers for ranged weapon should use time for beginning of animation to play shooting
                     // properly, for other weapons they should use absolute time. Some mods rely on this behaviour (to
                     // rotate throwing projectiles, for example)
-                    ESM::WeaponType::Class weaponClass = getWeaponType(mWeaponType)->mWeaponClass;
+                    ESM::WeaponType::Class weaponClass = getWeaponType(mWeaponTypeId)->mWeaponClass;
                     bool useRelativeDuration = weaponClass == ESM::WeaponType::Ranged;
                     mAnimation->setWeaponGroup(mCurrentWeapon, useRelativeDuration);
                 }
 
-                mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
             }
 
             if (!cls.getCreatureStats(mPtr).isDead())
@@ -1664,8 +1659,9 @@ namespace MWMechanics
                 MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
                 if (soundgen == "left" || soundgen == "right")
                 {
-                    sndMgr->playSound3D(
-                        mPtr, sound, volume, pitch, MWSound::Type::Foot, MWSound::PlayMode::NoPlayerLocal);
+                    if (!sndMgr->getSoundPlaying(mPtr, wolfRun))
+                        sndMgr->playSound3D(
+                            mPtr, sound, volume, pitch, MWSound::Type::Foot, MWSound::PlayMode::NoPlayerLocal);
                 }
                 else
                 {
@@ -1738,7 +1734,7 @@ namespace MWMechanics
                 const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
                 const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
                 const bool hasShield = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
-                    && updateCarriedLeftVisible(mWeaponType);
+                    && updateCarriedLeftVisible(mWeaponTypeId);
                 brutalComboHit(hasShield ? 1.f : 2.f / 1.5f, brutalComboPush(hasShield ? 15.f : 2.f), true);
             }
             return;
@@ -1857,13 +1853,13 @@ namespace MWMechanics
 
                 if (groupname == "attack1" || groupname == "swimattack1")
                     charClass.hit(
-                        mPtr, mAttackStrength, ESM::Weapon::AT_Chop, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
+                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Chop, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
                 else if (groupname == "attack2" || groupname == "swimattack2")
                     charClass.hit(
-                        mPtr, mAttackStrength, ESM::Weapon::AT_Slash, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
+                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Slash, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
                 else if (groupname == "attack3" || groupname == "swimattack3")
                     charClass.hit(
-                        mPtr, mAttackStrength, ESM::Weapon::AT_Thrust, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
+                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Thrust, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
                 mReadyToHit=false;
             }
         }
@@ -1875,7 +1871,7 @@ namespace MWMechanics
             if (mReadyToHit)
             {
                 MWWorld::ConstPtr ammo;
-                if (mPtr == getPlayer() && mWeaponType == ESM::Weapon::MarksmanBow && brutalDmFirstPerson())
+                if (mPtr == getPlayer() && mWeaponTypeId == ESM::WeaponType::MarksmanBow && brutalDmFirstPerson())
                 {
                     const auto& inv = charClass.getInventoryStore(mPtr);
                     const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
@@ -1883,7 +1879,7 @@ namespace MWMechanics
                         ammo = *slot;
                 }
                 const int count = ammo.isEmpty() ? 0 : ammo.getCellRef().getCount();
-                mAnimation->releaseArrow(mAttackStrength);
+                mAnimation->releaseArrow(mAttackStrength, mAttackWindUp);
                 if (count > 0 && ammo.getCellRef().getCount() < count)
                     mBrutalBowRepeatUntil = brutalSimulationTime() + 1.15;
                 mReadyToHit = false;
@@ -1952,7 +1948,7 @@ namespace MWMechanics
         }
     }
 
-    bool CharacterController::updateCarriedLeftVisible(const int weaptype) const
+    bool CharacterController::updateCarriedLeftVisible(ESM::RefId weaptype) const
     {
         // Shields/torches shouldn't be visible during any operation involving two hands
         // There seems to be no text keys for this purpose, except maybe for "[un]equip start/stop",
@@ -1981,7 +1977,7 @@ namespace MWMechanics
         if (!mAnimation || mCurrentWeapon.empty())
             return 0.f;
         float speed = 1.f;
-        if (mWeaponType == ESM::Weapon::HandToHand)
+        if (mWeaponTypeId == ESM::WeaponType::HandToHand)
         {
             if (!mPtr.getClass().isBipedal(mPtr))
                 return 0.f;
@@ -2011,7 +2007,7 @@ namespace MWMechanics
 
     float CharacterController::calculateWindUp() const
     {
-        if (!mAnimation || mCurrentWeapon.empty() || mWeaponType == ESM::Weapon::PickProbe
+        if (!mAnimation || mCurrentWeapon.empty() || mWeaponTypeId == ESM::WeaponType::PickProbe
             || isRandomAttackAnimation(mCurrentWeapon))
             return -1.f;
 
@@ -2037,6 +2033,7 @@ namespace MWMechanics
         mBrutalOffhandType = -1;
         auto& prng = MWBase::Environment::get().getWorld()->getPrng();
         mAttackStrength = calculateWindUp();
+        mAttackWindUp = mAttackStrength;
         if (mAttackStrength == -1.f)
             mAttackStrength = std::min(1.f, 0.1f + Misc::Rng::rollClosedProbability(prng));
         // A ready adrenaline slide finisher needs one click, rather than a
@@ -2047,7 +2044,7 @@ namespace MWMechanics
         if (mPtr == getPlayer() && stats.mBrutalSlideAttack && !stats.mPowerStrike.token.empty()
             && stats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon)
             mAttackStrength = 1.f;
-        ESM::WeaponType::Class weapclass = getWeaponType(mWeaponType)->mWeaponClass;
+        ESM::WeaponType::Class weapclass = getWeaponType(mWeaponTypeId)->mWeaponClass;
         if (weapclass != ESM::WeaponType::Ranged)
         {
             if (!Settings::game().mBrutalMeleeGeometry && weapclass != ESM::WeaponType::Thrown)
@@ -2096,25 +2093,25 @@ namespace MWMechanics
         bool sweep = false;
         if (mPtr == getPlayer() && !mWeapon.isEmpty() && brutalDmFirstPerson() && Settings::game().mBrutalMeleeGeometry)
         {
-            const bool sidewaysSpear = mWeaponType == ESM::Weapon::SpearTwoWide && mAttackType == "slash"
+            const bool sidewaysSpear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && mAttackType == "slash"
                 && (mBrutalFast == BrutalFast::Attack ? mBrutalFastClip.starts_with("faststrafe")
                                                      : brutalActiveKey("brutal spear grip"));
-            sweep = mWeaponType == ESM::Weapon::BluntTwoWide || sidewaysSpear;
+            sweep = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || sidewaysSpear;
         }
         const MWWorld::Ptr weapon = mWeapon;
         const float strength = mAttackStrength;
         std::vector<MeleeFollowThrough> contacts;
         resolveMeleeHit(sweep ? &contacts : nullptr);
         const auto& cls = mPtr.getClass();
-        cls.hit(mPtr, mAttackStrength, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess, mAttackContactPart);
+        cls.hit(mPtr, mAttackStrength, mAttackWindUp, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess, mAttackContactPart);
         for (const auto& contact : contacts)
-            cls.hit(mPtr, strength, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
+            cls.hit(mPtr, strength, mAttackWindUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
                 contact.mPart, false, &weapon);
     }
 
     bool CharacterController::brutalStaffSecondStrike() const
     {
-        return mPtr == getPlayer() && mAnimation && mAnimation->useBrutalStaffSet() && brutalStaffWeapon(mWeaponType);
+        return mPtr == getPlayer() && mAnimation && mAnimation->useBrutalStaffSet() && brutalStaffWeapon(mWeaponTypeId);
     }
 
     bool CharacterController::canPlayGroundFinisher() const
@@ -2122,7 +2119,7 @@ namespace MWMechanics
         const auto& settings = Settings::game();
         if (mPtr != getPlayer() || !settings.mBrutalGroundFinisher || !brutalDmFirstPerson()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf())
-            || mWeapon.isEmpty() || getWeaponType(mWeaponType)->mWeaponClass != ESM::WeaponType::Melee
+            || mWeapon.isEmpty() || getWeaponType(mWeaponTypeId)->mWeaponClass != ESM::WeaponType::Melee
             || mWeapon.getType() != ESM::Weapon::sRecordId || !mAnimation)
             return false;
         const auto world = MWBase::Environment::get().getWorld();
@@ -2185,9 +2182,9 @@ namespace MWMechanics
         if (world->getRayCasting()->castRay(origin, torso, { mPtr, target }, {}, mask).mHit)
             return std::nullopt;
         MWPhysics::RayCastingResult surface;
-        if (world->castRenderingRay(surface, origin, torso, true, false, {}, true) && surface.mHitObject != target)
+        if (world->castRenderingRay(surface, origin, torso, true, false, false, {}, true) && surface.mHitObject != target)
             return std::nullopt;
-        if (world->castRenderingRay(surface, torso + osg::Vec3f(0, 0, 44.f), torso, true, false, {}, true))
+        if (world->castRenderingRay(surface, torso + osg::Vec3f(0, 0, 44.f), torso, true, false, false, {}, true))
         {
             if (surface.mHitObject != target)
                 return std::nullopt;
@@ -2231,7 +2228,7 @@ namespace MWMechanics
 
         const float yaw = playerPose.rot[2];
         const float pitch = playerPose.rot[0];
-        const float strikePitch = brutalStaffWeapon(mWeaponType) ? .57f : .20f;
+        const float strikePitch = brutalStaffWeapon(mWeaponTypeId) ? .57f : .20f;
         const float eyeHeight = getMeleeAim(mPtr).first.z() - origin.z();
         mGroundFinisher.emplace(GroundFinisher{ MWWorld::SafePtr(victim), MWWorld::SafePtr(victim),
             MWWorld::SafePtr(mWeapon), entry, entry - getMeleeTorsoPosition(victim), std::nullopt,
@@ -2300,7 +2297,7 @@ namespace MWMechanics
                 finisher.mFocusYaw = std::lerp(finisher.mFocusYaw, finisher.mInitialYaw + yawOffset, blend);
             }
             // The head layer supplies the rest of the downward look during the drive.
-            const float framing = brutalStaffWeapon(mWeaponType) ? .26f : .41f;
+            const float framing = brutalStaffWeapon(mWeaponTypeId) ? .26f : .41f;
             const float pitch = std::clamp(
                 std::atan2(finisher.mEyeHeight - finisher.mLowering - facing.z(), reach) - framing, .18f, 1.1f);
             finisher.mFocusPitch = std::lerp(finisher.mFocusPitch, pitch, blend);
@@ -2382,7 +2379,7 @@ namespace MWMechanics
             const auto& skill = mWeapon.getClass().getEquipmentSkill(mWeapon);
             const int attack = skill == ESM::Skill::ShortBlade || skill == ESM::Skill::LongBlade || skill == ESM::Skill::Spear
                 ? ESM::Weapon::AT_Thrust : ESM::Weapon::AT_Chop;
-            mPtr.getClass().hit(mPtr, 1.f, attack, victim, *contact, true, -1, true);
+            mPtr.getClass().hit(mPtr, 1.f, -1.f, attack, victim, *contact, true, -1, true);
         }
         else
         {
@@ -2396,7 +2393,7 @@ namespace MWMechanics
 
     void CharacterController::onGroundFinisherPullOut()
     {
-        if (!mGroundFinisher || brutalStaffWeapon(mWeaponType))
+        if (!mGroundFinisher || brutalStaffWeapon(mWeaponTypeId))
             return;
         const auto& victim = mGroundFinisher->mHeldVictim.ptrOrEmpty();
         if (victim.isEmpty() || !victim.isInCell() || !victim.getClass().getCreatureStats(victim).isDead())
@@ -2411,7 +2408,7 @@ namespace MWMechanics
         if (mPtr != getPlayer() || !settings.mBrutalBackstab || !brutalDmFirstPerson() || !mAnimation
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf())
             || mWeapon.isEmpty() || mWeapon.getType() != ESM::Weapon::sRecordId
-            || mWeaponType != ESM::Weapon::ShortBladeOneHand || !hasBrutalOffhandDagger())
+            || mWeaponTypeId != ESM::WeaponType::ShortBladeOneHand || !hasBrutalOffhandDagger())
             return false;
         if (!mAnimation->hasAnimation(sBackstabIn) || !mAnimation->hasAnimation(sBackstabIdle)
             || !mAnimation->hasAnimation(sBackstabCancel) || !mAnimation->hasAnimation(sBackstabOut))
@@ -2997,7 +2994,7 @@ namespace MWMechanics
         const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
         const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
         return left != inv.end() && left->getType() == ESM::Weapon::sRecordId
-            && left->get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::ShortBladeOneHand;
+            && left->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
     }
 
     void CharacterController::normalizeBrutalDualDaggers()
@@ -3009,7 +3006,7 @@ namespace MWMechanics
         auto& inv = mPtr.getClass().getInventoryStore(mPtr);
         const auto isShortBlade = [](const MWWorld::ConstPtr& item) {
             return item.getType() == ESM::Weapon::sRecordId
-                && item.get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::ShortBladeOneHand;
+                && item.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
         };
         const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
         if (left == inv.end() || left->getType() != ESM::Weapon::sRecordId)
@@ -3026,8 +3023,8 @@ namespace MWMechanics
 
     ESM::RefNum CharacterController::getWeaponWipeItem(bool manual) const
     {
-        const bool bladed = mWeaponType == ESM::Weapon::LongBladeOneHand
-            || mWeaponType == ESM::Weapon::ShortBladeOneHand;
+        const bool bladed = mWeaponTypeId == ESM::WeaponType::LongBladeOneHand
+            || mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand;
         if (!bladed || mUpperBodyState != UpperBodyState::WeaponEquipped
             || !brutalDmFirstPerson() || (!manual && !Settings::game().mBrutalWeaponBlood) || mWeapon.isEmpty()
             || mInJump || isKnockedDown() || isKnockedOut() || isRecovery() || isScriptedAnimPlaying()
@@ -3128,9 +3125,9 @@ namespace MWMechanics
                 mBrutalAttackCancelled = false;
             const bool freshBlock = inputStats.mBrutalBlockRequested && !mBrutalCancelBlockHeld;
             mBrutalCancelBlockHeld = inputStats.mBrutalBlockRequested;
-            const bool canCancelRanged = (mWeaponType == ESM::Weapon::MarksmanBow
+            const bool canCancelRanged = (mWeaponTypeId == ESM::WeaponType::MarksmanBow
                     && mUpperBodyState <= UpperBodyState::AttackEnd)
-                || ((mWeaponType == ESM::Weapon::MarksmanCrossbow || mWeaponType == ESM::Weapon::MarksmanThrown)
+                || ((mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow || mWeaponTypeId == ESM::WeaponType::MarksmanThrown)
                     && mUpperBodyState <= UpperBodyState::AttackWindUp);
             if (freshBlock && Settings::game().mBrutalEnabled && canCancelRanged
                 && inputStats.getDrawState() == DrawState::Weapon && !inputStats.isDead() && !inputStats.isParalyzed()
@@ -3175,7 +3172,7 @@ namespace MWMechanics
             && mPtr.getClass().getCreatureStats(mPtr).mBrutalSlidePhase != 0;
         if (sliding && mPtr.getClass().hasInventoryStore(mPtr))
         {
-            int currentType = ESM::Weapon::None;
+            ESM::RefId currentType;
             auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
             auto current = getActiveWeapon(mPtr, &currentType);
             if (inputStats.getDrawState() == DrawState::Spell)
@@ -3184,14 +3181,14 @@ namespace MWMechanics
             // A hotkey can change the equipped item before the controller's
             // weapon cache. End the old slide before Lua can assign its foot
             // contact to a new blade whose animation has not been installed.
-            if (currentType != mWeaponType || currentWeapon != mWeapon)
+            if (currentType != mWeaponTypeId || currentWeapon != mWeapon)
             {
                 cancelAttackForKick();
                 cancelBrutalSlide();
                 sliding = false;
             }
         }
-        if (sliding && !isBrutalOneHanded(mWeaponType))
+        if (sliding && !isBrutalOneHanded(mWeaponTypeId))
             return false;
         // If the current animation is scripted, we can't do anything here.
         if (isScriptedAnimPlaying())
@@ -3214,11 +3211,11 @@ namespace MWMechanics
 
         const MWWorld::Class& cls = mPtr.getClass();
         CreatureStats& stats = cls.getCreatureStats(mPtr);
-        int weaptype = ESM::Weapon::None;
+        ESM::RefId weaponTypeId;
         if (stats.getDrawState() == DrawState::Weapon)
-            weaptype = ESM::Weapon::HandToHand;
+            weaponTypeId = ESM::WeaponType::HandToHand;
         else if (stats.getDrawState() == DrawState::Spell)
-            weaptype = ESM::Weapon::Spell;
+            weaponTypeId = ESM::WeaponType::Spell;
 
         const bool isWerewolf = cls.isNpc() && cls.getNpcStats(mPtr).isWerewolf();
 
@@ -3229,7 +3226,7 @@ namespace MWMechanics
         if (cls.hasInventoryStore(mPtr))
         {
             MWWorld::InventoryStore& inv = cls.getInventoryStore(mPtr);
-            MWWorld::ContainerStoreIterator weapon = getActiveWeapon(mPtr, &weaptype);
+            MWWorld::ContainerStoreIterator weapon = getActiveWeapon(mPtr, &weaponTypeId);
             if (stats.getDrawState() == DrawState::Spell)
                 weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
 
@@ -3237,11 +3234,12 @@ namespace MWMechanics
             if (weapon != inv.end())
             {
                 newWeapon = *weapon;
-                if (isRealWeapon(mWeaponType))
+                if (isWeaponOrToolType(mWeaponTypeId))
                     downSoundId = &newWeapon.getClass().getDownSoundId(newWeapon);
             }
             // weapon->HtH switch: weapon is empty already, so we need to take sound from previous weapon
-            else if (!mWeapon.isEmpty() && weaptype == ESM::Weapon::HandToHand && mWeaponType != ESM::Weapon::Spell)
+            else if (!mWeapon.isEmpty() && weaponTypeId == ESM::WeaponType::HandToHand
+                && mWeaponTypeId != ESM::WeaponType::Spell)
                 downSoundId = &mWeapon.getClass().getDownSoundId(mWeapon);
 
             if (mWeapon != newWeapon)
@@ -3256,8 +3254,8 @@ namespace MWMechanics
             {
                 weapSpeed = mWeapon.get<ESM::Weapon>()->mBase->mData.mSpeed;
                 MWWorld::ConstContainerStoreIterator ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
-                int ammotype = getWeaponType(mWeapon.get<ESM::Weapon>()->mBase->mData.mType)->mAmmoType;
-                if (ammotype != ESM::Weapon::None)
+                const ESM::RefId ammotype = getWeaponType(mWeapon.get<ESM::Weapon>()->mBase->mData.mType)->mAmmoType;
+                if (!ammotype.empty())
                     ammunition = ammo != inv.end() && ammo->get<ESM::Weapon>()->mBase->mData.mType == ammotype;
                 // Cancel attack if we no longer have ammunition
                 if (!ammunition)
@@ -3266,7 +3264,7 @@ namespace MWMechanics
 
             MWWorld::ConstContainerStoreIterator torch = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             if (torch != inv.end() && torch->getType() == ESM::Light::sRecordId
-                && updateCarriedLeftVisible(weaptype))
+                && updateCarriedLeftVisible(mWeaponTypeId))
             {
                 if (mAnimation->isPlaying("shield"))
                     mAnimation->disable("shield");
@@ -3301,13 +3299,13 @@ namespace MWMechanics
         bool forcestateupdate = false;
 
         // We should not play equipping animation and sound during weapon->weapon transition
-        const bool isStillWeapon = isRealWeapon(mWeaponType) && isRealWeapon(weaptype);
+        const bool isStillWeapon = isWeaponOrToolType(mWeaponTypeId) && isWeaponOrToolType(weaponTypeId);
 
         // If the current weapon type was changed in the middle of attack (e.g. by Equip console command or when bound
         // spell expires), we should force actor to the "weapon equipped" state, interrupt attack and update animations.
         // Morrowind does this at the end of the attack (see #4646 and PR 1972).
         // If we decide to cope with the resulting problems, the thrown weapon->H2H case below should be extended.
-        if (isStillWeapon && mWeaponType != weaptype && mUpperBodyState > UpperBodyState::WeaponEquipped)
+        if (isStillWeapon && mWeaponTypeId != weaponTypeId && mUpperBodyState > UpperBodyState::WeaponEquipped)
         {
             forcestateupdate = true;
             if (!mCurrentWeapon.empty())
@@ -3322,7 +3320,7 @@ namespace MWMechanics
 
         if (!isKnockedOut() && !isKnockedDown() && !isRecovery())
         {
-            if (mPtr == getPlayer() && stats.mBrutalCarryingObject && weaptype == ESM::Weapon::None && weaptype != mWeaponType)
+            if (mPtr == getPlayer() && stats.mBrutalCarryingObject && weaponTypeId == ESM::RefId{} && weaponTypeId != mWeaponTypeId)
             {
                 if (!mCurrentWeapon.empty())
                     mAnimation->disable(mCurrentWeapon);
@@ -3337,34 +3335,35 @@ namespace MWMechanics
                 stats.mBrutalSlideAttack = false;
                 mBrutalBlock = BrutalBlock::None;
                 stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
-                mWeaponType = weaptype;
+                mWeaponTypeId = weaponTypeId;
                 mCurrentWeapon.clear();
             }
             std::string weapgroup;
-            if (((!isWerewolf && cls.isBipedal(mPtr)) || mWeaponType != ESM::Weapon::Spell) && weaptype != mWeaponType
-                && mUpperBodyState <= UpperBodyState::AttackWindUp && mUpperBodyState != UpperBodyState::Unequipping
-                && !isStillWeapon)
+            if (((!isWerewolf && cls.isBipedal(mPtr)) || mWeaponTypeId != ESM::WeaponType::Spell)
+                && weaponTypeId != mWeaponTypeId && mUpperBodyState <= UpperBodyState::AttackWindUp
+                && mUpperBodyState != UpperBodyState::Unequipping && !isStillWeapon)
             {
                 // We can not play un-equip animation if weapon changed since last update
                 if (!weaponChanged)
                 {
                     // Note: we do not disable the weapon unequipping animation automatically to avoid body desync
-                    weapgroup = getWeaponAnimation(mWeaponType);
+                    weapgroup = getWeaponAnimation(mWeaponTypeId);
                     int unequipMask = MWRender::BlendMask_All;
                     mUpperBodyState = UpperBodyState::Unequipping;
                     mReadyToHit = false;
                     stats.mBrutalSlashRight = false;
                     stats.mBrutalSlideAttack = false;
                     bool useShieldAnims = mAnimation->useShieldAnimations();
-                    if (useShieldAnims && mWeaponType != ESM::Weapon::HandToHand && mWeaponType != ESM::Weapon::Spell
-                        && !(mWeaponType == ESM::Weapon::None && weaptype == ESM::Weapon::Spell))
+                    if (useShieldAnims && mWeaponTypeId != ESM::WeaponType::HandToHand
+                        && mWeaponTypeId != ESM::WeaponType::Spell
+                        && !(mWeaponTypeId.empty() && weaponTypeId == ESM::WeaponType::Spell))
                     {
                         unequipMask = unequipMask | ~MWRender::BlendMask_LeftArm;
                         mAnimation->disable("shield");
                         playBlendedAnimation("shield", Priority_Block, MWRender::BlendMask_LeftArm, true, 1.0f,
                             "unequip start", "unequip stop", 0.0f, 0);
                     }
-                    else if (mWeaponType == ESM::Weapon::HandToHand)
+                    else if (mWeaponTypeId == ESM::WeaponType::HandToHand)
                         mAnimation->showCarriedLeft(false);
 
                     mAnimation->disable(weapgroup);
@@ -3377,7 +3376,7 @@ namespace MWMechanics
                     if (mAnimation->getTextKeyTime(weapgroup + ": unequip detach") < 0)
                     {
                         mAnimation->showWeapons(false);
-                        if (!useShieldAnims && !updateCarriedLeftVisible(weaptype))
+                        if (!useShieldAnims && !updateCarriedLeftVisible(weaponTypeId))
                             mAnimation->showCarriedLeft(false);
                     }
                 }
@@ -3392,7 +3391,7 @@ namespace MWMechanics
             bool animPlaying = mAnimation->getInfo(mCurrentWeapon, &complete);
             if (mUpperBodyState == UpperBodyState::Unequipping && animPlaying && complete < 1.0f
                 && mAnimation->getCarriedLeftShown() && !mAnimation->useShieldAnimations()
-                && !updateCarriedLeftVisible(weaptype))
+                && !updateCarriedLeftVisible(weaponTypeId))
             {
                 const float unequipStart = mAnimation->getTextKeyTime(mCurrentWeapon + ": unequip start");
                 const float unequipStop = mAnimation->getTextKeyTime(mCurrentWeapon + ": unequip stop");
@@ -3417,19 +3416,19 @@ namespace MWMechanics
             {
                 // Weapon is changed, no current animation (e.g. unequipping or attack).
                 // Start equipping animation now.
-                if (weaptype != mWeaponType && mUpperBodyState <= UpperBodyState::WeaponEquipped)
+                if (weaponTypeId != mWeaponTypeId && mUpperBodyState <= UpperBodyState::WeaponEquipped)
                 {
                     forcestateupdate = true;
                     bool useShieldAnims = mAnimation->useShieldAnimations();
                     if (!useShieldAnims)
-                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(weaptype));
+                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
 
-                    weapgroup = getWeaponAnimation(weaptype);
+                    weapgroup = getWeaponAnimation(weaponTypeId);
 
                     // Note: controllers for ranged weapon should use time for beginning of animation to play shooting
                     // properly, for other weapons they should use absolute time. Some mods rely on this behaviour (to
                     // rotate throwing projectiles, for example)
-                    ESM::WeaponType::Class weaponClass = getWeaponType(weaptype)->mWeaponClass;
+                    ESM::WeaponType::Class weaponClass = getWeaponType(weaponTypeId)->mWeaponClass;
                     bool useRelativeDuration = weaponClass == ESM::WeaponType::Ranged;
                     mAnimation->setWeaponGroup(weapgroup, useRelativeDuration);
 
@@ -3437,13 +3436,13 @@ namespace MWMechanics
                     {
                         if (animPlaying)
                             mAnimation->disable(mCurrentWeapon);
-                        if (weaptype != ESM::Weapon::None)
+                        if (!weaponTypeId.empty())
                         {
                             mAnimation->showWeapons(false);
                             int equipMask = MWRender::BlendMask_All;
                             mUpperBodyState = UpperBodyState::Equipping;
                             mResetIdleOnAttackEnd = true;
-                            if (useShieldAnims && weaptype != ESM::Weapon::Spell)
+                            if (useShieldAnims && weaponTypeId != ESM::WeaponType::Spell)
                             {
                                 equipMask = equipMask | ~MWRender::BlendMask_LeftArm;
                                 mAnimation->disable("shield");
@@ -3451,20 +3450,21 @@ namespace MWMechanics
                                     "equip start", "equip stop", 0.0f, 0);
                             }
 
-                            if (weaptype != ESM::Weapon::Spell || cls.isBipedal(mPtr))
+                            if (weaponTypeId != ESM::WeaponType::Spell || cls.isBipedal(mPtr))
                             {
                                 playBlendedAnimation(weapgroup, priorityWeapon, equipMask, false, 1.0f, "equip start",
                                     "equip stop", 0.0f, 0);
                             }
 
                             // If we do not have the "equip attach" key, show weapon manually.
-                            if (weaptype != ESM::Weapon::Spell
+                            if (weaponTypeId != ESM::WeaponType::Spell
                                 && mAnimation->getTextKeyTime(weapgroup + ": equip attach") < 0)
                             {
                                 mAnimation->showWeapons(true);
                             }
 
-                            if (!mWeapon.isEmpty() && mWeaponType != ESM::Weapon::HandToHand && isRealWeapon(weaptype))
+                            if (!mWeapon.isEmpty() && mWeaponTypeId != ESM::WeaponType::HandToHand
+                                && isWeaponOrToolType(weaponTypeId))
                             {
                                 const ESM::RefId& upSoundId = mWeapon.getClass().getUpSoundId(mWeapon);
                                 if (!upSoundId.empty())
@@ -3473,7 +3473,7 @@ namespace MWMechanics
                         }
                     }
 
-                    if (isWerewolf)
+                    if (isWerewolf && !weaponTypeId.empty())
                     {
                         const MWWorld::ESMStore& store = world->getStore();
                         const ESM::Sound* sound = store.get<ESM::Sound>().searchRandom("WolfEquip", prng);
@@ -3483,7 +3483,7 @@ namespace MWMechanics
                         }
                     }
 
-                    mWeaponType = weaptype;
+                    mWeaponTypeId = weaponTypeId;
                     mCurrentWeapon = weapgroup;
                 }
 
@@ -3491,21 +3491,9 @@ namespace MWMechanics
                 if (mUpperBodyState == UpperBodyState::Unequipping)
                 {
                     resetCurrentWeaponState();
-                    mWeaponType = ESM::Weapon::None;
+                    mWeaponTypeId = {};
                 }
             }
-        }
-
-        if (isWerewolf)
-        {
-            const ESM::RefId wolfRun = ESM::RefId::stringRefId("WolfRun");
-            if (isRunning() && !world->isSwimming(mPtr) && mWeaponType == ESM::Weapon::None)
-            {
-                if (!sndMgr->getSoundPlaying(mPtr, wolfRun))
-                    sndMgr->playSound3D(mPtr, wolfRun, 1.0f, 1.0f, MWSound::Type::Sfx, MWSound::PlayMode::Loop);
-            }
-            else
-                sndMgr->stopSound3D(mPtr, wolfRun);
         }
 
         brutalBounce();
@@ -3534,9 +3522,9 @@ namespace MWMechanics
 
         float complete = 0.f;
         bool animPlaying = false;
-        ESM::WeaponType::Class weapclass = getWeaponType(mWeaponType)->mWeaponClass;
-        const bool canRepeatBow = mPtr == getPlayer() && mWeaponType == ESM::Weapon::MarksmanBow
-            && weaptype == mWeaponType && ammunition && brutalDmFirstPerson();
+        ESM::WeaponType::Class weapclass = getWeaponType(mWeaponTypeId)->mWeaponClass;
+        const bool canRepeatBow = mPtr == getPlayer() && mWeaponTypeId == ESM::WeaponType::MarksmanBow
+            && weaponTypeId == mWeaponTypeId && ammunition && brutalDmFirstPerson();
         const double bowTime = canRepeatBow ? brutalSimulationTime() : 0.;
         if (!canRepeatBow || weaponChanged || (mBrutalBowRepeatUntil >= 0. && bowTime > mBrutalBowRepeatUntil))
         {
@@ -3558,7 +3546,7 @@ namespace MWMechanics
                     && (mAnimation->isPlaying("brutal_kick") || mAnimation->isPlaying("brutal_kick1h")
                         || mAnimation->isPlaying("brutal_kick1h_low"))))
             {
-                mAttackStrength = -1.f;
+                mAttackStrength = mAttackWindUp = -1.f;
                 mReadyToHit = false;
                 mBrutalChargedHold = mBrutalGuardCharge = false;
                 stats.mBrutalSlashRight = false;
@@ -3574,7 +3562,7 @@ namespace MWMechanics
                     mCurrentWeapon = chooseRandomAttackAnimation();
                 }
 
-                if (mWeaponType == ESM::Weapon::Spell)
+                if (mWeaponTypeId == ESM::WeaponType::Spell)
                 {
                     // Unset casting flag, otherwise pressing the mouse button down would
                     // continue casting every frame if there is no animation
@@ -3652,32 +3640,22 @@ namespace MWMechanics
                                     = world->getStore().get<ESM::Static>().find(ESM::RefId::stringRefId("VFX_Hands"));
 
                                 const VFS::Path::Normalized castStaticModel
-                                    = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(castStatic->mModel));
+                                    = Misc::ResourceHelpers::correctMeshPath(castStatic->mModel.getNormalized());
 
                                 if (mAnimation->getNode("Bip01 L Hand"))
-                                    mAnimation->addEffect(
-                                        castStaticModel.value(), "", false, "Bip01 L Hand", effect->mParticle);
+                                    mAnimation->addEffect(castStaticModel.value(), "", false, "Bip01 L Hand",
+                                        effect->mParticle.getOriginal());
 
                                 if (mAnimation->getNode("Bip01 R Hand"))
-                                    mAnimation->addEffect(
-                                        castStaticModel.value(), "", false, "Bip01 R Hand", effect->mParticle);
+                                    mAnimation->addEffect(castStaticModel.value(), "", false, "Bip01 R Hand",
+                                        effect->mParticle.getOriginal());
                             }
                             // first effect used for casting animation
                             const ESM::ENAMstruct& firstEffect = effects->front().mData;
 
                             std::string startKey;
                             std::string stopKey;
-                            if (isRandomAttackAnimation(mCurrentWeapon))
-                            {
-                                startKey = "start";
-                                stopKey = "stop";
-                                if (mCanCast)
-                                    world->castSpell(mPtr,
-                                        mCastingScriptedSpell); // No "release" text key to use, so cast immediately
-                                mCastingScriptedSpell = false;
-                                mCanCast = false;
-                            }
-                            else
+                            if (!isRandomAttackAnimation(mCurrentWeapon))
                             {
                                 switch (firstEffect.mRange)
                                 {
@@ -3694,7 +3672,28 @@ namespace MWMechanics
 
                                 startKey = mAttackType + " start";
                                 stopKey = mAttackType + " stop";
+
+                                if (!cls.isBipedal(mPtr))
+                                {
+                                    const float startTime
+                                        = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + startKey);
+                                    const float stopTime = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + stopKey);
+                                    if (startTime == -1.f || stopTime < startTime)
+                                        mCurrentWeapon = chooseRandomAttackAnimation();
+                                }
                             }
+
+                            if (isRandomAttackAnimation(mCurrentWeapon))
+                            {
+                                startKey = "start";
+                                stopKey = "stop";
+                                if (mCanCast)
+                                    world->castSpell(mPtr,
+                                        mCastingScriptedSpell); // No "release" text key to use, so cast immediately
+                                mCastingScriptedSpell = false;
+                                mCanCast = false;
+                            }
+
                             playBlendedAnimation(mCurrentWeapon, priorityWeapon, MWRender::BlendMask_All, false, 1,
                                 startKey, stopKey, 0.0f, 0);
                             mUpperBodyState = UpperBodyState::Casting;
@@ -3710,7 +3709,7 @@ namespace MWMechanics
                         = MWBase::Environment::get().getLuaManager()->getActorControls(mPtr);
                     const bool aiInactive
                         = actorControls->mDisableAI || !MWBase::Environment::get().getMechanicsManager()->isAIActive();
-                    if (mWeaponType != ESM::Weapon::PickProbe && !isRandomAttackAnimation(mCurrentWeapon))
+                    if (mWeaponTypeId != ESM::WeaponType::PickProbe && !isRandomAttackAnimation(mCurrentWeapon))
                     {
                         if (weapclass == ESM::WeaponType::Ranged || weapclass == ESM::WeaponType::Thrown)
                             mAttackType = "shoot";
@@ -3766,7 +3765,7 @@ namespace MWMechanics
                             && mAnimation->getTextKeyTime(mCurrentWeapon + ": slashright max attack") >= 0.f
                             && mAnimation->getTextKeyTime(mCurrentWeapon + ": slashright hit") >= 0.f;
                         mBrutalNeutralAttack = false;
-                        const bool spear = mPtr == getPlayer() && mWeaponType == ESM::Weapon::SpearTwoWide
+                        const bool spear = mPtr == getPlayer() && mWeaponTypeId == ESM::WeaponType::SpearTwoWide
                             && brutalDmFirstPerson()
                             && brutalActiveKey("brutal spear grip");
                         if (brutalChargedAvailable() || spear)
@@ -3816,7 +3815,7 @@ namespace MWMechanics
         // Random attack and pick/probe animations never have wind up and are played to their end.
         // Other animations must be released when the attack state is unset.
         if (mUpperBodyState == UpperBodyState::AttackWindUp
-            && (mWeaponType == ESM::Weapon::PickProbe || isRandomAttackAnimation(mCurrentWeapon)
+            && (mWeaponTypeId == ESM::WeaponType::PickProbe || isRandomAttackAnimation(mCurrentWeapon)
                 || !getAttackingOrSpell()))
         {
             const bool fullyCharged = mBrutalChargedHold || calculateWindUp() >= 1.f;
@@ -3864,7 +3863,7 @@ namespace MWMechanics
                 mUpperBodyState = UpperBodyState::AttackEnd;
                 startBrutalFastNext();
             }
-            else if (mWeaponType == ESM::Weapon::PickProbe)
+            else if (mWeaponTypeId == ESM::WeaponType::PickProbe)
             {
                 // TODO: this will only work for the player, and needs to be fixed if NPCs should ever use
                 // lockpicks/probes.
@@ -3890,7 +3889,7 @@ namespace MWMechanics
                 prepareHit();
             }
 
-            if (mWeaponType == ESM::Weapon::PickProbe || isRandomAttackAnimation(mCurrentWeapon))
+            if (mWeaponTypeId == ESM::WeaponType::PickProbe || isRandomAttackAnimation(mCurrentWeapon))
                 mUpperBodyState = UpperBodyState::AttackEnd;
         }
 
@@ -3991,7 +3990,7 @@ namespace MWMechanics
             if (mUpperBodyState == UpperBodyState::Equipping || mUpperBodyState == UpperBodyState::AttackEnd
                 || mUpperBodyState == UpperBodyState::Casting)
             {
-                if (ammunition && mWeaponType == ESM::Weapon::MarksmanCrossbow)
+                if (ammunition && mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow)
                     mAnimation->attachArrow();
 
                 // Cancel stagger animation at the end of an attack to avoid abrupt transitions
@@ -4016,28 +4015,28 @@ namespace MWMechanics
                         mBrutalBowRepeatQueued = false;
                     stats.mBrutalSlashRight = false;
                     stats.mBrutalSlideAttack = false;
-                    if (weapclass == ESM::WeaponType::Thrown && weaptype == ESM::Weapon::HandToHand)
+                    if (weapclass == ESM::WeaponType::Thrown && weaponTypeId == ESM::WeaponType::HandToHand)
                     {
                         forcestateupdate = true;
-                        mWeaponType = weaptype;
-                        mCurrentWeapon = getWeaponAnimation(mWeaponType);
+                        mWeaponTypeId = weaponTypeId;
+                        mCurrentWeapon = getWeaponAnimation(mWeaponTypeId);
                         mAnimation->showWeapons(false);
                     }
                 }
-                if (mUpperBodyState == UpperBodyState::Equipping && isRealWeapon(mWeaponType)
+                if (mUpperBodyState == UpperBodyState::Equipping && isWeaponOrToolType(mWeaponTypeId)
                     && !mAnimation->getWeaponsShown())
                 {
                     mAnimation->showWeapons(true);
                     if (mAnimation->useShieldAnimations())
                     {
                         mAnimation->disable("shield");
-                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
                     }
                 }
 
                 // We should not break swim, sneak, or first-person crossbow idle loops on reload completion.
                 if (mResetIdleOnAttackEnd && mIdleState != CharState_IdleSneak && mIdleState != CharState_IdleSwim
-                    && !(mPtr == getPlayer() && mWeaponType == ESM::Weapon::MarksmanCrossbow && brutalDmFirstPerson()
+                    && !(mPtr == getPlayer() && mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow && brutalDmFirstPerson()
                         && mUpperBodyState == UpperBodyState::AttackEnd))
                 {
                     resetCurrentIdleState();
@@ -4052,17 +4051,17 @@ namespace MWMechanics
                 if (mAnimation->getWeaponsShown())
                     mAnimation->showWeapons(false);
                 if (!mAnimation->useShieldAnimations())
-                    mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
+                    mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::RefId{}));
                 mUpperBodyState = UpperBodyState::None;
-                mWeaponType = ESM::Weapon::None;
+                mWeaponTypeId = ESM::RefId{};
             }
         }
 
-        if (mUpperBodyState == UpperBodyState::WeaponEquipped && isRealWeapon(mWeaponType) && weaptype == mWeaponType
+        if (mUpperBodyState == UpperBodyState::WeaponEquipped && isWeaponOrToolType(mWeaponTypeId) && weaponTypeId == mWeaponTypeId
             && !stats.mBrutalCarryingObject && !mAnimation->getWeaponsShown())
         {
             mAnimation->showWeapons(true);
-            mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+            mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
         }
 
         mAnimation->setPitchFactor(0.f);
@@ -4086,7 +4085,7 @@ namespace MWMechanics
             {
                 // technically we do not need a pitch for crossbow reload animation,
                 // but we should avoid abrupt repositioning
-                if (mWeaponType == ESM::Weapon::MarksmanCrossbow)
+                if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow)
                     mAnimation->setPitchFactor(std::max(0.f, 1.f - complete * 10.f));
                 else
                     mAnimation->setPitchFactor(1.f - complete);
@@ -4176,6 +4175,7 @@ namespace MWMechanics
         MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
         const MWWorld::Class& cls = mPtr.getClass();
         osg::Vec3f movement(0.f, 0.f, 0.f);
+        bool isMoving = false;
         float speed = 0.f;
         float stationaryDmPoseYaw = 0.f;
         float strafingDmPoseYaw = 0.f;
@@ -4358,8 +4358,7 @@ namespace MWMechanics
 
             // Force Jump Logic
 
-            bool isMoving
-                = (std::abs(movementSettings.mPosition[0]) > .5 || std::abs(movementSettings.mPosition[1]) > .5);
+            isMoving = (std::abs(movementSettings.mPosition[0]) > .5 || std::abs(movementSettings.mPosition[1]) > .5);
             if (!inwater && !flying)
             {
                 // Force Jump
@@ -5015,7 +5014,7 @@ namespace MWMechanics
 
         // Sample the weapon clock across this frame. A seek or an interrupted
         // attack must never move the player through a skipped section.
-        const bool spearStep = mPtr == getPlayer() && mWeaponType == ESM::Weapon::SpearTwoWide
+        const bool spearStep = mPtr == getPlayer() && mWeaponTypeId == ESM::WeaponType::SpearTwoWide
             && !mSkipAnim && duration > 0.f && world->isFirstPerson() && brutalDmFirstPerson()
             && (mBrutalFast == BrutalFast::Attack || mUpperBodyState == UpperBodyState::AttackRelease)
             && world->isOnGround(mPtr) && !world->isSwimming(mPtr) && !world->isFlying(mPtr)
@@ -5194,7 +5193,7 @@ namespace MWMechanics
         if (isPlayer && cls.isActor())
         {
             auto& st = cls.getCreatureStats(mPtr);
-            const bool weaponStrike = mWeaponType != ESM::Weapon::Spell
+            const bool weaponStrike = mWeaponTypeId != ESM::WeaponType::Spell
                 && (mUpperBodyState == UpperBodyState::AttackWindUp
                     || mUpperBodyState == UpperBodyState::AttackRelease
                     || mUpperBodyState == UpperBodyState::AttackEnd);
@@ -5214,6 +5213,36 @@ namespace MWMechanics
 
         updateBrutalWallSweep();
         mAnimation->enableHeadAnimation(cls.isActor() && !cls.getCreatureStats(mPtr).isDead());
+
+        // Werewolf running sound logic
+        if (isPlayer)
+        {
+            bool playWolfRun = false;
+            if (movement != osg::Vec3f() && isMoving && mHitState == CharState_None)
+            {
+                if (mWeaponTypeId.empty() || mUpperBodyState == UpperBodyState::Unequipping)
+                {
+                    const NpcStats& stats = cls.getNpcStats(mPtr);
+                    if (stats.isWerewolf() && !stats.isDead())
+                    {
+                        const bool sneaking = stats.getStance(MWMechanics::CreatureStats::Stance_Sneak);
+                        const bool running = stats.getStance(MWMechanics::CreatureStats::Stance_Run);
+                        playWolfRun = running && !sneaking && !world->isSwimming(mPtr);
+                    }
+                }
+            }
+
+            if (playWolfRun)
+            {
+                if (!sndMgr->getSoundPlaying(mPtr, wolfRun))
+                    sndMgr->playSound3D(mPtr, wolfRun, 1.0f, 1.0f, MWSound::Type::Foot, MWSound::PlayMode::Loop);
+            }
+            else
+            {
+                if (sndMgr->getSoundPlaying(mPtr, wolfRun))
+                    sndMgr->stopSound3D(mPtr, wolfRun);
+            }
+        }
     }
 
     void CharacterController::persistAnimationState() const
@@ -5501,7 +5530,7 @@ namespace MWMechanics
         mReadyToHit = false;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         mCanCast = mCastingScriptedSpell = false;
         setAttackingOrSpell(false);
         mUpperBodyState = UpperBodyState::WeaponEquipped;
@@ -5617,7 +5646,7 @@ namespace MWMechanics
         mReadyToHit = false;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         mCanCast = false;
         mCastingScriptedSpell = false;
         mBrutalFast = BrutalFast::None;
@@ -5633,16 +5662,16 @@ namespace MWMechanics
             if (mAnimation->useShieldAnimations())
             {
                 mAnimation->disable("shield");
-                mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
             }
         }
         if (mUpperBodyState == UpperBodyState::Unequipping)
         {
             mAnimation->showWeapons(false);
             if (!mAnimation->useShieldAnimations())
-                mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::RefId{}));
             mUpperBodyState = UpperBodyState::None;
-            mWeaponType = ESM::Weapon::None;
+            mWeaponTypeId = ESM::RefId{};
         }
         else if (mUpperBodyState != UpperBodyState::None)
             mUpperBodyState = UpperBodyState::WeaponEquipped;
@@ -5780,7 +5809,7 @@ namespace MWMechanics
             || !mAnimation || !mAnimation->hasAnimation(sBowKick) || mHitState != CharState_None
             || mUpperBodyState < UpperBodyState::WeaponEquipped || brutalSimulationTime() < mBrutalBowKickReadyAt)
             return false;
-        const auto weaponClass = getWeaponType(mWeaponType)->mWeaponClass;
+        const auto weaponClass = getWeaponType(mWeaponTypeId)->mWeaponClass;
         if ((weaponClass != ESM::WeaponType::Ranged && weaponClass != ESM::WeaponType::Thrown)
             || mWeapon.isEmpty())
             return false;
@@ -5801,7 +5830,7 @@ namespace MWMechanics
         auto& pressure = target.getClass().getCreatureStats(target).mBrutalNpcCombat;
         if ((target == getPlayer() && pressure.kickInProgress(now)) || !stagger(sBowKick))
             return false;
-        if (mWeaponType == ESM::Weapon::MarksmanBow)
+        if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
             mAnimation->detachArrow();
         fatigue.setCurrent(fatigue.getCurrent() - cost);
         stats.setFatigue(fatigue);
@@ -5841,7 +5870,7 @@ namespace MWMechanics
             env.getWorld()->addActorExternalVelocity(target, *away * 250.f);
         if (Settings::game().mBrutalCombatSounds)
             env.getSoundManager()->playSound3D(target, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
-        env.getLuaManager()->onHit(mPtr, target, {}, {}, -1, 1.f, 5.f, true,
+        env.getLuaManager()->onHit(mPtr, target, {}, {}, -1, 1.f, -1.f, 5.f, true,
             getMeleeTorsoPosition(target), true, DamageSourceType::Melee,
             0, false, false, -1, false, nullptr, false, false, Settings::game().mBrutalCombatSounds);
     }
@@ -5904,7 +5933,7 @@ namespace MWMechanics
 
     bool CharacterController::isBrutalPlayerChargingAttack() const
     {
-        if (mWeaponType == ESM::Weapon::PickProbe || getWeaponType(mWeaponType)->mWeaponClass != ESM::WeaponType::Melee)
+        if (mWeaponTypeId == ESM::WeaponType::PickProbe || getWeaponType(mWeaponTypeId)->mWeaponClass != ESM::WeaponType::Melee)
             return false;
         if (mUpperBodyState != UpperBodyState::AttackWindUp)
             return false;
@@ -6036,8 +6065,8 @@ namespace MWMechanics
         if (!world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr))
             return false;
 
-        const auto* wt = getWeaponType(mWeaponType);
-        const bool unarmed = mWeaponType == ESM::Weapon::HandToHand && mWeapon.isEmpty();
+        const auto* wt = getWeaponType(mWeaponTypeId);
+        const bool unarmed = mWeaponTypeId == ESM::WeaponType::HandToHand && mWeapon.isEmpty();
         if (wt->mWeaponClass != ESM::WeaponType::Melee || (!unarmed && mWeapon.isEmpty()))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
@@ -6056,7 +6085,7 @@ namespace MWMechanics
         ESM::RefNum shieldRef;
         const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
         const bool hasShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId
-            && updateCarriedLeftVisible(mWeaponType);
+            && updateCarriedLeftVisible(mWeaponTypeId);
         if (hasShield)
             shieldRef = left->getCellRef().getRefNum();
         if ((action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::BlockAttack) && !hasShield)
@@ -6103,7 +6132,7 @@ namespace MWMechanics
         stats.setAttackingOrSpell(false);
         mBrutalBlock = BrutalBlock::None;
         mReadyToHit = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
         mUpperBodyState = UpperBodyState::WeaponEquipped;
@@ -6303,6 +6332,7 @@ namespace MWMechanics
             return;
         mAttackType = "slash";
         mAttackStrength = strength;
+        mAttackWindUp = -1.f;
         mReadyToHit = false;
         ++mBrutalWallSwing;
         mBrutalWallBodyHit = false;
@@ -6407,12 +6437,12 @@ namespace MWMechanics
             // Straight into the hand: adopt the weapon as drawn, with no unequip/equip clips
             // after the crouch, as the weapon->weapon path does for a changed type.
             stats.setDrawState(DrawState::Weapon);
-            int weaptype = ESM::Weapon::None;
+            ESM::RefId weaptype;
             const auto active = getActiveWeapon(mPtr, &weaptype);
             if (!mCurrentWeapon.empty())
                 mAnimation->disable(mCurrentWeapon);
             mWeapon = active != inventory.end() ? *active : MWWorld::Ptr();
-            mWeaponType = weaptype;
+            mWeaponTypeId = weaptype;
             mCurrentWeapon = getWeaponAnimation(weaptype);
             mAnimation->setWeaponGroup(
                 mCurrentWeapon, getWeaponType(weaptype)->mWeaponClass == ESM::WeaponType::Ranged);
@@ -6422,7 +6452,7 @@ namespace MWMechanics
             resetBrutalFastContinuation();
             mAnimation->showWeapons(true);
         }
-        mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+        mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
         const ESM::RefId& sound = held.getClass().getUpSoundId(held);
         if (!sound.empty())
             MWBase::Environment::get().getSoundManager()->playSound3D(mPtr, sound, 1.f, 1.f);
@@ -6447,14 +6477,14 @@ namespace MWMechanics
         mBrutalStrokeInterrupted = false;
         if (!mCurrentWeapon.empty())
             mAnimation->disable(mCurrentWeapon);
-        if (mWeaponType == ESM::Weapon::MarksmanBow)
+        if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
             mAnimation->detachArrow();
-        else if (mWeaponType == ESM::Weapon::MarksmanCrossbow && mUpperBodyState == UpperBodyState::AttackEnd
+        else if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow && mUpperBodyState == UpperBodyState::AttackEnd
             && mPtr.getClass().hasInventoryStore(mPtr))
         {
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
-            const int ammoType = getWeaponType(ESM::Weapon::MarksmanCrossbow)->mAmmoType;
+            const auto ammoType = getWeaponType(ESM::WeaponType::MarksmanCrossbow)->mAmmoType;
             if (ammo != inv.end() && ammo->getType() == ESM::Weapon::sRecordId
                 && ammo->get<ESM::Weapon>()->mBase->mData.mType == ammoType)
                 mAnimation->attachArrow();
@@ -6467,18 +6497,18 @@ namespace MWMechanics
         mPtr.getClass().getCreatureStats(mPtr).mBrutalSlideAttack = false;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         setAttackingOrSpell(false);
         // The disabled weapon animation may be an equip or unequip that has not reached its
         // attach/detach key yet; that key will not come, so finish the change here.
         if (mUpperBodyState == UpperBodyState::Equipping)
         {
-            if (isRealWeapon(mWeaponType))
+            if (isWeaponOrToolType(mWeaponTypeId))
                 mAnimation->showWeapons(true);
             if (mAnimation->useShieldAnimations())
             {
                 mAnimation->disable("shield");
-                mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
             }
             mUpperBodyState = UpperBodyState::WeaponEquipped;
         }
@@ -6486,9 +6516,9 @@ namespace MWMechanics
         {
             mAnimation->showWeapons(false);
             if (!mAnimation->useShieldAnimations())
-                mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
+                mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::RefId{}));
             mUpperBodyState = UpperBodyState::None;
-            mWeaponType = ESM::Weapon::None;
+            mWeaponTypeId = ESM::RefId{};
         }
         else if (mUpperBodyState != UpperBodyState::None)
             mUpperBodyState = UpperBodyState::WeaponEquipped;
@@ -6580,8 +6610,8 @@ namespace MWMechanics
             mBrutalSlideStopped = false;
             mBrutalSlideTravelStart = position;
             const bool rangedSlide = brutalDmFirstPerson()
-                && (mWeaponType == ESM::Weapon::MarksmanBow || mWeaponType == ESM::Weapon::MarksmanCrossbow
-                    || mWeaponType == ESM::Weapon::MarksmanThrown);
+                && (mWeaponTypeId == ESM::WeaponType::MarksmanBow || mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow
+                    || mWeaponTypeId == ESM::WeaponType::MarksmanThrown);
             const int slideMask = rangedSlide
                 ? (MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso) : MWRender::BlendMask_All;
             playBlendedAnimation(group, brutalSlidePriority(), slideMask, false, 1.f,
@@ -6627,7 +6657,7 @@ namespace MWMechanics
                 && (mUpperBodyState == UpperBodyState::AttackWindUp
                     || mUpperBodyState == UpperBodyState::AttackRelease);
             const bool handContactWindow = mBrutalSlideAge < .95f && !stats.mPowerStrike.token.empty()
-                && stats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon && isBrutalOneHanded(mWeaponType);
+                && stats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon && isBrutalOneHanded(mWeaponTypeId);
             const bool impactStop = std::exchange(stats.mBrutalSlideImpactStop, false);
             // A front target can stop travel before the held blade lands. Keep
             // that collision in the low pose through the strike. Only supported
@@ -6643,8 +6673,8 @@ namespace MWMechanics
                 mBrutalSlideExitBlend = stats.mBrutalSlideBlend;
                 mAnimation->disable(group);
                 const bool rangedSlide = brutalDmFirstPerson()
-                    && (mWeaponType == ESM::Weapon::MarksmanBow || mWeaponType == ESM::Weapon::MarksmanCrossbow
-                        || mWeaponType == ESM::Weapon::MarksmanThrown);
+                    && (mWeaponTypeId == ESM::WeaponType::MarksmanBow || mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow
+                        || mWeaponTypeId == ESM::WeaponType::MarksmanThrown);
                 const int slideMask = rangedSlide
                     ? (MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso) : MWRender::BlendMask_All;
                 playBlendedAnimation(group, brutalSlidePriority(), slideMask, true, 1.f,
@@ -6677,14 +6707,14 @@ namespace MWMechanics
         mUpperBodyState = UpperBodyState::WeaponEquipped;
         mAttackVictim = {};
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
     }
 
     bool CharacterController::startBrutalRush()
     {
         const auto world = MWBase::Environment::get().getWorld();
         if (mPtr != getPlayer() || !Settings::game().mDarkMessiahComboAttacks || !brutalDmFirstPerson()
-            || !mAnimation || mBrutalCombo != BrutalCombo::None || !isBrutalOneHanded(mWeaponType)
+            || !mAnimation || mBrutalCombo != BrutalCombo::None || !isBrutalOneHanded(mWeaponTypeId)
             || !mBrutalSprinting || mInJump || !world->isOnGround(mPtr) || world->isSwimming(mPtr)
             || world->isFlying(mPtr) || !mAnimation->hasAnimation("brutal_rush"))
             return false;
@@ -6698,7 +6728,7 @@ namespace MWMechanics
         mBrutalRushLastZ = mPtr.getRefData().getPosition().pos[2];
         // Spears keep their authored start/drive impulses, but must carry the
         // incoming run velocity through the same rush friction channel too.
-        if (mWeaponType == ESM::Weapon::SpearTwoWide)
+        if (mWeaponTypeId == ESM::WeaponType::SpearTwoWide)
             mPtr.getClass().getCreatureStats(mPtr).mBrutalRushing = true;
         world->breakInvisibility(mPtr);
         return true;
@@ -6706,12 +6736,12 @@ namespace MWMechanics
 
     void CharacterController::updateBrutalRushMotion(float from, float to)
     {
-        if (mBrutalCombo != BrutalCombo::Rush || to <= from || mWeaponType == ESM::Weapon::SpearTwoWide)
+        if (mBrutalCombo != BrutalCombo::Rush || to <= from || mWeaponTypeId == ESM::WeaponType::SpearTwoWide)
             return; // The adapted spear rush has its own start/drive impulses.
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
         const bool shield = left != inventory.end() && left->getType() == ESM::Armor::sRecordId
-            && updateCarriedLeftVisible(mWeaponType);
+            && updateCarriedLeftVisible(mWeaponTypeId);
         const bool daggers = isBrutalDaggerSet(), staff = isBrutalChainStaff();
         // Source event 2136 is separate from swing (2107) and contact (2102/2139).
         // Recipe 38 already preserves the latter clocks. Recover the missing
@@ -6755,7 +6785,7 @@ namespace MWMechanics
             mBrutalComboRelease = false;
         const bool onGround = world->isOnGround(mPtr);
         const bool swimming = world->isSwimming(mPtr);
-        const bool oneHanded = isBrutalOneHanded(mWeaponType);
+        const bool oneHanded = isBrutalOneHanded(mWeaponTypeId);
         const bool paired = usesBrutalPairedWeapon();
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const auto equipped = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
@@ -6918,7 +6948,7 @@ namespace MWMechanics
         mBrutalNeutralAttack = false;
         const auto world = MWBase::Environment::get().getWorld();
         const bool sprintRushReady = Settings::game().mDarkMessiahComboAttacks && mBrutalSprinting
-            && isBrutalOneHanded(mWeaponType) && !mInJump && world->isOnGround(mPtr)
+            && isBrutalOneHanded(mWeaponTypeId) && !mInJump && world->isOnGround(mPtr)
             && !world->isSwimming(mPtr) && !world->isFlying(mPtr) && mAnimation->hasAnimation("brutal_rush");
         if (sprintRushReady && !brutalActiveKey("brutal spear grip"))
         {
@@ -6970,13 +7000,13 @@ namespace MWMechanics
 
     bool CharacterController::usesBrutalPairedWeapon() const
     {
-        return mAnimation && mPtr == getPlayer() && brutalDmFirstPerson() && brutalPairedWeapon(mWeaponType)
+        return mAnimation && mPtr == getPlayer() && brutalDmFirstPerson() && brutalPairedWeapon(mWeaponTypeId)
             && brutalActiveKey("brutal paired grip");
     }
 
     bool CharacterController::isBrutalWallWeapon() const
     {
-        return mWeaponType == ESM::Weapon::LongBladeOneHand || mWeaponType == ESM::Weapon::ShortBladeOneHand
+        return mWeaponTypeId == ESM::WeaponType::LongBladeOneHand || mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand
             || usesBrutalPairedWeapon() || isBrutalChainStaff();
     }
 
@@ -7018,7 +7048,7 @@ namespace MWMechanics
 
     int CharacterController::getBrutalSpearStrafe() const
     {
-        if (mWeaponType != ESM::Weapon::SpearTwoWide)
+        if (mWeaponTypeId != ESM::WeaponType::SpearTwoWide)
             return 0;
         const auto* move = mPtr.getClass().getMovementSettings(mPtr).mPosition;
         if (std::abs(move[0]) <= std::abs(move[1]) + .2f)
@@ -7035,7 +7065,7 @@ namespace MWMechanics
         const bool dagger = isBrutalDaggerSet();
         const std::string side = mBrutalSpearStrafe < 0 ? "faststrafeleft" : "faststraferight";
         const bool spearSweep = mBrutalSpearStrafe != 0 && brutalActiveKey(side + " start");
-        const bool spear = mWeaponType == ESM::Weapon::SpearTwoWide && brutalActiveKey("fastloopa start");
+        const bool spear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("fastloopa start");
         const int previous = spear && !spearSweep && mBrutalFastIndex == 0 ? mBrutalLastSpearJab : mBrutalFastIndex;
         int next = previous + 1;
         if (next > last)
@@ -7332,7 +7362,7 @@ namespace MWMechanics
             || (mUpperBodyState != UpperBodyState::AttackRelease && mUpperBodyState != UpperBodyState::AttackEnd))
             return false;
         mReadyToHit = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         mBrutalOffhandType = -1;
         mBrutalFast = BrutalFast::None;
         mBrutalFastQueued = false;
@@ -7430,6 +7460,7 @@ namespace MWMechanics
         stats.mBrutalSlideAttack = false;
         mBrutalNeutralAttack = false;
         mAttackStrength = 1.f;
+        mAttackWindUp = -1.f;
         // Two daggers take turns: each click is one complete native hit with that dagger's own
         // target, damage, wear, enchantment and effects. One dagger always strikes with itself.
         stats.mBrutalOffhandStrike = action.ends_with(" left") && hasBrutalOffhandDagger();
@@ -7444,7 +7475,7 @@ namespace MWMechanics
         stats.mBrutalSlashRight = false;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
     }
 
     void CharacterController::cancelBrutalCombo()
@@ -7485,11 +7516,12 @@ namespace MWMechanics
         stats.mBrutalFallStrike = falling;
         stats.mBrutalSlideAttack = false;
         mAttackStrength = 1.f;
+        mAttackWindUp = -1.f;
         stats.mBrutalComboMultiplier = ratio;
         const auto& inv = cls.getInventoryStore(mPtr);
         const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
         stats.mBrutalShieldRush = !falling && shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
-            && updateCarriedLeftVisible(mWeaponType);
+            && updateCarriedLeftVisible(mWeaponTypeId);
         applyMeleeImpact(falling ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Slash);
         stats.mBrutalShieldRush = false;
         stats.mBrutalRushStrike = false;
@@ -7500,7 +7532,7 @@ namespace MWMechanics
         const bool success = mAttackSuccess;
         mAttackVictim = MWWorld::Ptr();
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         if (!success || victim.isEmpty() || !victim.getClass().isActor()
             || victim.getClass().getCreatureStats(victim).isDead())
             return;
@@ -7721,9 +7753,9 @@ namespace MWMechanics
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             hasShield = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
-                && updateCarriedLeftVisible(mWeaponType);
+                && updateCarriedLeftVisible(mWeaponTypeId);
         }
-        const auto* guardWeapon = getWeaponType(mWeaponType);
+        const auto* guardWeapon = getWeaponType(mWeaponTypeId);
         const bool twoHandedGuard = guardWeapon->mWeaponClass == ESM::WeaponType::Melee
             && (guardWeapon->mFlags & ESM::WeaponType::TwoHanded);
         const std::string group = hasShield ? "shield" : twoHandedGuard
@@ -7740,8 +7772,8 @@ namespace MWMechanics
             && !stats.mBrutalClinchActive && !mAnimation->isRagdollPose()
             && (!stats.getHitRecovery() || minorRecovery)
             && stats.getAiSequence().isInCombat() && stats.getDrawState() == DrawState::Weapon
-            && mWeaponType != ESM::Weapon::HandToHand
-            && mWeaponType != ESM::Weapon::Spell && mWeaponType != ESM::Weapon::None
+            && mWeaponTypeId != ESM::WeaponType::HandToHand
+            && mWeaponTypeId != ESM::WeaponType::Spell && mWeaponTypeId != ESM::RefId{}
             // A guard must not replace the draw/holster before its attach key.
             // Equipping and Unequipping sort below WeaponEquipped in this enum.
             && mUpperBodyState >= UpperBodyState::WeaponEquipped
@@ -7764,7 +7796,7 @@ namespace MWMechanics
                     mAnimation->disable(mCurrentWeapon);
                 mUpperBodyState = UpperBodyState::WeaponEquipped;
                 mReadyToHit = false;
-                mAttackStrength = -1.f;
+                mAttackStrength = mAttackWindUp = -1.f;
                 stats.mBrutalGuardBreakingAttack = false;
                 stats.setAttackingOrSpell(false);
             }
@@ -7847,10 +7879,10 @@ namespace MWMechanics
             // Two-handed weapons retain the shield's inventory slot, but cannot
             // use it. A staff raises its own parry even when that slot is occupied.
             hasShield = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
-                && updateCarriedLeftVisible(mWeaponType);
+                && updateCarriedLeftVisible(mWeaponTypeId);
         }
         const bool parry = !hasShield && Settings::game().mDarkMessiahSwordParry
-            && (isBrutalOneHanded(mWeaponType) || usesBrutalPairedWeapon());
+            && (isBrutalOneHanded(mWeaponTypeId) || usesBrutalPairedWeapon());
         static const std::string parryBreak = "brutal_parrybreak";
         const bool able = (hasShield || parry) && !mAnimation->isPlaying(parryBreak) && !isBrutalComboActive()
             && brutalSimulationTime() >= stats.mBrutalGuardBrokenUntil
@@ -7858,7 +7890,7 @@ namespace MWMechanics
                 || stats.getFatigue().getCurrent() > 0.f)
             && stats.mBrutalSlidePhase == 0 && !stats.mBrutalSlideAttack
             && !isDead() && !stats.isDead() && !stats.isParalyzed() && !isKnockedDown() && !isKnockedOut()
-            && stats.getDrawState() == DrawState::Weapon && mWeaponType != ESM::Weapon::Spell && isReadyToBlock()
+            && stats.getDrawState() == DrawState::Weapon && mWeaponTypeId != ESM::WeaponType::Spell && isReadyToBlock()
             && (mHitState == CharState_None || mHitState == CharState_Block) && !isScriptedAnimPlaying()
             && !MWBase::Environment::get().getWorld()->isSwimming(mPtr);
         const bool wanted = able && stats.mBrutalBlockRequested
@@ -8008,7 +8040,7 @@ namespace MWMechanics
         if (mBrutalFallPreview)
             cancelBrutalCombo();
         mAnimation->disable(mCurrentWeapon);
-        if (mWeaponType == ESM::Weapon::MarksmanBow)
+        if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
             mAnimation->detachArrow();
         const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(mPtr);
         // A release may already have preceded the block. In that case the next
@@ -8017,7 +8049,7 @@ namespace MWMechanics
                                          : mPtr.getClass().getCreatureStats(mPtr).getAttackingOrSpell();
         mUpperBodyState = UpperBodyState::WeaponEquipped;
         mReadyToHit = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         mBrutalFast = BrutalFast::None;
         mBrutalFastQueued = false;
         mBrutalFastIndex = 0;
@@ -8112,7 +8144,7 @@ namespace MWMechanics
         if (mUpperBodyState > UpperBodyState::WeaponEquipped && !mCurrentWeapon.empty())
         {
             mAnimation->disable(mCurrentWeapon);
-            if (mWeaponType == ESM::Weapon::MarksmanBow)
+            if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
                 mAnimation->detachArrow();
         }
         mCanCast = false;
@@ -8121,7 +8153,7 @@ namespace MWMechanics
         mReadyToHit = false;
         mAttackVictim = {};
         mAttackSuccess = false;
-        mAttackStrength = -1.f;
+        mAttackStrength = mAttackWindUp = -1.f;
         mBrutalOffhandType = -1;
         mBrutalChargedHold = mBrutalGuardCharge = false;
         mBrutalGuardPress = false;
@@ -8148,18 +8180,18 @@ namespace MWMechanics
         if (mUpperBodyState == UpperBodyState::Equipping
             && (mCurrentWeapon.empty() || !mAnimation->getInfo(mCurrentWeapon)))
         {
-            if (isRealWeapon(mWeaponType))
+            if (isWeaponOrToolType(mWeaponTypeId))
                 mAnimation->showWeapons(true);
-            mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponType));
+            mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
             mUpperBodyState = UpperBodyState::WeaponEquipped;
         }
         else if (mUpperBodyState == UpperBodyState::Unequipping
             && (mCurrentWeapon.empty() || !mAnimation->getInfo(mCurrentWeapon)))
         {
             mAnimation->showWeapons(false);
-            mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::Weapon::None));
+            mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::RefId{}));
             mUpperBodyState = UpperBodyState::None;
-            mWeaponType = ESM::Weapon::None;
+            mWeaponTypeId = ESM::RefId{};
         }
 
         if (mDeathState != CharState_None)
@@ -8286,7 +8318,7 @@ namespace MWMechanics
         mBrutalSummonDeathElapsed = 0.f;
         if (mPtr.getClass().isActor())
             mPtr.getClass().getCreatureStats(mPtr).mBrutalDeferredDeathVoiceTicks = 0;
-        mWeaponType = ESM::Weapon::None;
+        mWeaponTypeId = ESM::RefId{};
         if (mPtr == getPlayer())
         {
             const auto world = MWBase::Environment::get().getWorld();
@@ -8353,10 +8385,12 @@ namespace MWMechanics
             return;
         if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(mAnimation))
             actorAnim->clearDetachedVisibility();
+
+        float alpha = 1.f;
+
         // We should take actor's invisibility in account
         if (mPtr.getClass().isActor())
         {
-            float alpha = 1.f;
             if (mPtr.getClass()
                     .getCreatureStats(mPtr)
                     .getMagicEffects()
@@ -8377,12 +8411,10 @@ namespace MWMechanics
             {
                 alpha *= std::clamp(1.f - chameleon / 100.f, 0.25f, 0.75f);
             }
-
-            visibility = std::min(visibility, alpha);
         }
 
         // TODO: implement a dithering shader rather than just change object transparency.
-        mAnimation->setAlpha(visibility);
+        mAnimation->setAlpha(visibility, alpha);
     }
 
     void CharacterController::setDetachedVisibility(
@@ -8450,9 +8482,9 @@ namespace MWMechanics
     {
         if (usesBrutalPairedWeapon())
             return true;
-        if (mAnimation && mAnimation->useBrutalStaffSet() && brutalStaffWeapon(mWeaponType))
+        if (mAnimation && mAnimation->useBrutalStaffSet() && brutalStaffWeapon(mWeaponTypeId))
             return true; // The staff guard is a two-handed parry, not a shield stance.
-        return mAnimation && updateCarriedLeftVisible(mWeaponType);
+        return mAnimation && updateCarriedLeftVisible(mWeaponTypeId);
     }
 
     bool CharacterController::isKnockedDown() const
@@ -8492,7 +8524,7 @@ namespace MWMechanics
 
     bool CharacterController::isMissileAttackActive() const
     {
-        const auto weaponClass = getWeaponType(mWeaponType)->mWeaponClass;
+        const auto weaponClass = getWeaponType(mWeaponTypeId)->mWeaponClass;
         return (weaponClass == ESM::WeaponType::Ranged || weaponClass == ESM::WeaponType::Thrown)
             && (mUpperBodyState == UpperBodyState::AttackWindUp || mUpperBodyState == UpperBodyState::AttackRelease
                 || mUpperBodyState == UpperBodyState::AttackEnd);
@@ -8564,8 +8596,8 @@ namespace MWMechanics
             || stats.mBrutalClinchActive || !mAnimation || mAnimation->isRagdollPose()
             || (stats.getHitRecovery() && !isUpperBodyRecovery())
             || !stats.getAiSequence().isInCombat() || stats.getDrawState() != DrawState::Weapon
-            || mWeaponType == ESM::Weapon::HandToHand
-            || mWeaponType == ESM::Weapon::Spell || mWeaponType == ESM::Weapon::None
+            || mWeaponTypeId == ESM::WeaponType::HandToHand
+            || mWeaponTypeId == ESM::WeaponType::Spell || mWeaponTypeId == ESM::RefId{}
             || mUpperBodyState < UpperBodyState::WeaponEquipped || !mAnimation->getWeaponsShown()
             || !(readyToPrepareAttack() || isUpperBodyRecovery())
             || MWBase::Environment::get().getWorld()->isSwimming(mPtr))
@@ -8576,9 +8608,9 @@ namespace MWMechanics
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             hasShield = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
-                && updateCarriedLeftVisible(mWeaponType);
+                && updateCarriedLeftVisible(mWeaponTypeId);
         }
-        const auto* guardWeapon = getWeaponType(mWeaponType);
+        const auto* guardWeapon = getWeaponType(mWeaponTypeId);
         const bool twoHandedGuard = guardWeapon->mWeaponClass == ESM::WeaponType::Melee
             && (guardWeapon->mFlags & ESM::WeaponType::TwoHanded);
         const std::string group = hasShield ? "shield" : twoHandedGuard
@@ -8590,8 +8622,8 @@ namespace MWMechanics
 
     bool CharacterController::isBrutalMeleeAttackActive() const
     {
-        return mWeaponType != ESM::Weapon::PickProbe
-            && getWeaponType(mWeaponType)->mWeaponClass == ESM::WeaponType::Melee
+        return mWeaponTypeId != ESM::WeaponType::PickProbe
+            && getWeaponType(mWeaponTypeId)->mWeaponClass == ESM::WeaponType::Melee
             && ((mUpperBodyState >= UpperBodyState::AttackWindUp && mUpperBodyState <= UpperBodyState::AttackEnd)
                 || mBrutalFast != BrutalFast::None || mBrutalCombo != BrutalCombo::None
                 || isBrutalNpcActionOffensive()
@@ -8694,8 +8726,7 @@ namespace MWMechanics
 
     void CharacterController::updateHeadTracking(float duration)
     {
-        const osg::Node* head = mAnimation->getNode("Bip01 Head");
-        if (!head)
+        if (!mAnimation->hasNode("Bip01 Head"))
             return;
 
         float zAngleRadians = 0.f;
@@ -8703,24 +8734,13 @@ namespace MWMechanics
 
         if (!mHeadTrackTarget.isEmpty())
         {
-            osg::NodePathList nodepaths = head->getParentalNodePaths();
-            if (nodepaths.empty())
-                return;
-            osg::Matrixf mat = osg::computeLocalToWorld(nodepaths[0]);
-            osg::Vec3f headPos = mat.getTrans();
+            const osg::Vec3f headPos = mAnimation->getNodeWorldTransform("Bip01 Head")->getTrans();
 
             osg::Vec3f direction;
             if (const MWRender::Animation* anim = MWBase::Environment::get().getWorld()->getAnimation(mHeadTrackTarget))
             {
-                const osg::Node* node = anim->getNode("Head");
-                if (node == nullptr)
-                    node = anim->getNode("Bip01 Head");
-                if (node != nullptr)
-                {
-                    nodepaths = node->getParentalNodePaths();
-                    if (!nodepaths.empty())
-                        direction = osg::computeLocalToWorld(nodepaths[0]).getTrans() - headPos;
-                }
+                if (const std::optional<osg::Matrixf> targetHead = anim->getHeadWorldTransform())
+                    direction = targetHead->getTrans() - headPos;
                 else
                     // no head node to look at, fall back to look at center of collision box
                     direction = MWBase::Environment::get().getWorld()->aimToTarget(mPtr, mHeadTrackTarget, false);

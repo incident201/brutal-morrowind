@@ -1,4 +1,6 @@
-#!/bin/sh -ex
+#!/bin/bash -e
+
+DEPS_DIR="/tmp"
 
 source ./CI/macos/deps_versions.sh
 
@@ -9,23 +11,21 @@ brew install curl p7zip
 
 if [[ "${MACOS_AMD64}" ]]; then
     VCPKG_FILE="vcpkg-x64-osx-dynamic"
-    command -v /usr/local/bin/brew || arch -x86_64 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-
-    arch -x86_64 bash -c "command -v qmake >/dev/null 2>&1 && qmake -v | grep -F 'Using Qt version 6.' >/dev/null || /usr/local/bin/brew install qt@6"
 else
     VCPKG_FILE="vcpkg-arm64-osx-dynamic"
-
-    command -v qmake >/dev/null 2>&1 && qmake -v | grep -F "Using Qt version 6." >/dev/null || brew install qt@6
 fi
 
-curl "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/${VCPKG_FILE}-${VCPKG_TAG}-manifest.txt" -o openmw-manifest.txt
+pip install aqtinstall
+aqt install-qt -O /tmp/Qt mac desktop $QT_VER && rm aqtinstall.log
 
-{ read -r URL && read -r HASH FILE; } < openmw-manifest.txt
+curl "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/${VCPKG_FILE}-${VCPKG_TAG}-manifest.txt" -o $DEPS_DIR/openmw-manifest.txt
 
-curl -fSL -R -J $URL -o $FILE
-echo "${HASH:?}  ${FILE:?}" | shasum -a 512 -c
-7z x -y -o/tmp/openmw-deps-pre $FILE && \
-    mv /tmp/openmw-deps-pre/*/ /tmp/openmw-deps/ && \
-    rmdir /tmp/openmw-deps-pre
+{ read -r URL && read -r HASH FILE; } < $DEPS_DIR/openmw-manifest.txt
+
+curl -fSL -R -J $URL -o $DEPS_DIR/$FILE
+echo "${HASH:?}  $DEPS_DIR/${FILE:?}" | shasum -a 512 -c
+7z x -y -o$DEPS_DIR/openmw-deps-pre $DEPS_DIR/$FILE && \
+    mv $DEPS_DIR/openmw-deps-pre/*/ $DEPS_DIR/openmw-deps/ && \
+    rmdir $DEPS_DIR/openmw-deps-pre
 
 command -v cmake >/dev/null 2>&1 || brew install cmake

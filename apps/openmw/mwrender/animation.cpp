@@ -1,9 +1,10 @@
 #include "animation.hpp"
 
+#include <components/sceneutil/templateref.hpp>
+
 #include <cctype>
 
 #include <algorithm>
-#include <iomanip>
 #include <limits>
 #include <set>
 #include <array>
@@ -15,9 +16,11 @@
 #include <osg/FrontFace>
 #include <osg/LightModel>
 #include <osg/Material>
+#include <osg/Matrix>
 #include <osg/MatrixTransform>
 #include <osg/Switch>
 
+#include <osg/Vec4f>
 #include <osgParticle/ParticleProcessor>
 #include <osgParticle/ParticleSystem>
 
@@ -401,7 +404,7 @@ namespace
             && (group == "brutal_slide" || (group == "weapononehand" && slideAttack));
     }
 
-    osg::ref_ptr<const SceneUtil::AnimBlendRules> slideArmBlendRules(
+    std::shared_ptr<const SceneUtil::AnimBlendRules> slideArmBlendRules(
         std::string_view group, std::string_view startKey)
     {
         // Windup/release/follow disable and replay the same weapon group. The
@@ -409,7 +412,7 @@ namespace
         // not turn that bookkeeping transition into another strike-time blend.
         if (group == "weapononehand" && startKey != "slash start")
             return nullptr;
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> rules = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "brutal_slide", "*", "weapononehand", "slash *", .08f, "sineOut" },
                 { "weapononehand", "*", "brutal_slide", "*", .08f, "sineOut" },
@@ -419,9 +422,9 @@ namespace
 
     // The dagger and staff contests enter with the Source sequence fade (.2 s, linear): their guard
     // and contest poses are much further apart than the sword's, and a shorter ease shows as a jump.
-    osg::ref_ptr<const SceneUtil::AnimBlendRules> familyClinchArmBlendRules()
+    std::shared_ptr<const SceneUtil::AnimBlendRules> familyClinchArmBlendRules()
     {
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> rules = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "*", "*", "brutal_clinch*", "*", .2f, "linear" },
                 { "brutal_clinch*", "*", "*", "*", .2f, "linear" },
@@ -429,29 +432,29 @@ namespace
         return rules;
     }
 
-    osg::ref_ptr<const SceneUtil::AnimBlendRules> npcGuardRaiseBlendRules()
+    std::shared_ptr<const SceneUtil::AnimBlendRules> npcGuardRaiseBlendRules()
     {
         // Snappy smooth raise into adaptive guard so reactive blocks physically
         // reach the intercept pose before incoming swings instead of lingering
         // through the generic locomotion crossfade.
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> rules = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "*", "*", "*", "*", .06f, "sineOut" },
             });
         return rules;
     }
 
-    osg::ref_ptr<const SceneUtil::AnimBlendRules> npcFallbackPoseRules(bool locomotion, bool weapon)
+    std::shared_ptr<const SceneUtil::AnimBlendRules> npcFallbackPoseRules(bool locomotion, bool weapon)
     {
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> movement = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> movement = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "*", "*", "*", "*", .2f, "linear" },
             });
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> immediate = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> immediate = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "*", "*", "*", "*", 0.f, "linear" },
             });
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> combat = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> combat = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "*", "*", "*", "*", .1f, "linear" },
             });
@@ -486,11 +489,11 @@ namespace
         }
     };
 
-    osg::ref_ptr<const SceneUtil::AnimBlendRules> clinchArmBlendRules()
+    std::shared_ptr<const SceneUtil::AnimBlendRules> clinchArmBlendRules()
     {
         // Only the paired sword action opts the private first-person arms into
         // interpolation. Camera/root and the normal weapon timings stay authored.
-        static const osg::ref_ptr<const SceneUtil::AnimBlendRules> rules = new SceneUtil::AnimBlendRules(
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
                 { "*", "*", "brutal_clinch*", "*", .12f, "sineOut" },
                 { "brutal_clinch*", "*", "*", "*", .12f, "sineOut" },
@@ -609,7 +612,7 @@ namespace
             geometry->setUserDataContainer(found->geometry->getUserDataContainer()
                 ? static_cast<osg::UserDataContainer*>(found->geometry->getUserDataContainer()->clone(osg::CopyOp::SHALLOW_COPY))
                 : new osg::DefaultUserDataContainer);
-            geometry->getOrCreateUserDataContainer()->addUserObject(new Resource::TemplateRef(found->geometry));
+            SceneUtil::addTemplateRef(*geometry, found->geometry);
             osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
             vbo->setUsage(GL_STATIC_DRAW_ARB);
             geometry->setSupportsDisplayList(false);
@@ -736,27 +739,17 @@ namespace
     class DayNightCallback : public SceneUtil::NodeCallback<DayNightCallback, osg::Switch*>
     {
     public:
-        DayNightCallback()
-            : mCurrentState(0)
-        {
-        }
-
         void operator()(osg::Switch* node, osg::NodeVisitor* nv)
         {
             unsigned int state = MWBase::Environment::get().getWorld()->getNightDayMode();
             const unsigned int newState = node->getNumChildren() > state ? state : 0;
 
-            if (newState != mCurrentState)
-            {
-                mCurrentState = newState;
-                node->setSingleChildOn(mCurrentState);
-            }
+            const osg::Switch::ValueList& values = node->getValueList();
+            if (newState >= values.size() || !values[newState] || std::count(values.begin(), values.end(), true) != 1)
+                node->setSingleChildOn(newState);
 
             traverse(node, nv);
         }
-
-    private:
-        unsigned int mCurrentState;
     };
 
     class AddSwitchCallbacksVisitor : public osg::NodeVisitor
@@ -888,11 +881,11 @@ namespace
 
         void apply(osg::Node& node) override { traverse(node); }
 
-        void apply(osg::Group& group) override
+        void apply(osg::MatrixTransform& node) override
         {
-            traverse(group);
+            traverse(node);
 
-            osg::Callback* callback = group.getUpdateCallback();
+            osg::Callback* callback = node.getUpdateCallback();
             if (callback)
             {
                 // We should remove empty transformation nodes and finished callbacks here
@@ -900,14 +893,12 @@ namespace
                 if (vfxCallback)
                 {
                     if (vfxCallback->mFinished)
-                        mToRemove.emplace_back(group.asNode(), group.getParent(0));
+                        mToRemove.emplace_back(node.asNode(), node.getParent(0));
                     else
                         mHasMagicEffects = true;
                 }
             }
         }
-
-        void apply(osg::MatrixTransform& node) override { traverse(node); }
 
         void apply(osg::Geometry&) override {}
     };
@@ -934,11 +925,11 @@ namespace
 
         void apply(osg::Node& node) override { traverse(node); }
 
-        void apply(osg::Group& group) override
+        void apply(osg::MatrixTransform& node) override
         {
-            traverse(group);
+            traverse(node);
 
-            osg::Callback* callback = group.getUpdateCallback();
+            osg::Callback* callback = node.getUpdateCallback();
             if (callback)
             {
                 MWRender::UpdateVfxCallback* vfxCallback = dynamic_cast<MWRender::UpdateVfxCallback*>(callback);
@@ -960,14 +951,12 @@ namespace
                         // Non-looping hit bursts finish naturally via RemoveFinishedCallbackVisitor.
                     }
                     if (toRemove)
-                        mToRemove.emplace_back(group.asNode(), group.getParent(0));
+                        mToRemove.emplace_back(node.asNode(), node.getParent(0));
                     else
                         mHasMagicEffects = true;
                 }
             }
         }
-
-        void apply(osg::MatrixTransform& node) override { traverse(node); }
 
         void apply(osg::Geometry&) override {}
 
@@ -994,9 +983,9 @@ namespace
 
         void apply(osg::Node& node) override { traverse(node); }
 
-        void apply(osg::Group& group) override
+        void apply(osg::MatrixTransform& node) override
         {
-            osg::Callback* callback = group.getUpdateCallback();
+            osg::Callback* callback = node.getUpdateCallback();
             if (callback)
             {
                 MWRender::UpdateVfxCallback* vfxCallback = dynamic_cast<MWRender::UpdateVfxCallback*>(callback);
@@ -1008,10 +997,8 @@ namespace
                     }
                 }
             }
-            traverse(group);
+            traverse(node);
         }
-
-        void apply(osg::MatrixTransform& node) override { traverse(node); }
 
         void apply(osg::Geometry&) override {}
 
@@ -1079,46 +1066,45 @@ namespace MWRender
     class TransparencyUpdater : public SceneUtil::StateSetUpdater
     {
     public:
-        TransparencyUpdater(const float alpha)
-            : mAlpha(alpha)
+        TransparencyUpdater(float actorFade, float alpha)
+            : mActorFade(actorFade)
+            , mAlpha(alpha)
         {
         }
 
-        void setAlpha(const float alpha) { mAlpha = alpha; }
+        void setAlpha(float actorFade, float alpha)
+        {
+            mActorFade = actorFade;
+            mAlpha = alpha;
+        }
 
     protected:
         void setDefaults(osg::StateSet* stateset) override
         {
             osg::BlendFunc* blendfunc(new osg::BlendFunc);
-            stateset->setAttributeAndModes(blendfunc, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+            stateset->setAttributeAndModes(blendfunc, osg::StateAttribute::ON);
 
             stateset->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
             stateset->setRenderBinMode(osg::StateSet::OVERRIDE_RENDERBIN_DETAILS);
 
-            // FIXME: overriding diffuse/ambient/emissive colors
-            osg::Material* material = new osg::Material;
-            material->setColorMode(osg::Material::OFF);
-            material->setDiffuse(osg::Material::FRONT_AND_BACK, osg::Vec4f(1, 1, 1, mAlpha));
-            material->setAmbient(osg::Material::FRONT_AND_BACK, osg::Vec4f(1, 1, 1, 1));
-            stateset->setAttributeAndModes(material, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
-            stateset->addUniform(
-                new osg::Uniform("colorMode", 0), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+            stateset->addUniform(new osg::Uniform("alpha", mAlpha));
+            stateset->addUniform(new osg::Uniform("actorFade", mActorFade));
         }
 
         void apply(osg::StateSet* stateset, osg::NodeVisitor* /*nv*/) override
         {
-            osg::Material* material
-                = static_cast<osg::Material*>(stateset->getAttribute(osg::StateAttribute::MATERIAL));
-            material->setAlpha(osg::Material::FRONT_AND_BACK, mAlpha);
+            stateset->getUniform("actorFade")->set(mActorFade);
+            stateset->getUniform("alpha")->set(mAlpha);
         }
 
     private:
+        float mActorFade;
         float mAlpha;
     };
 
     struct Animation::AnimSource
     {
-        osg::ref_ptr<const SceneUtil::KeyframeHolder> mKeyframes;
+        std::shared_ptr<const SceneUtil::KeyframeHolder> mKeyframes;
 
         typedef std::map<std::string, osg::ref_ptr<SceneUtil::KeyframeController>> ControllerMap;
 
@@ -1126,7 +1112,7 @@ namespace MWRender
 
         const SceneUtil::TextKeyMap& getTextKeys() const;
 
-        osg::ref_ptr<const SceneUtil::AnimBlendRules> mAnimBlendRules;
+        std::shared_ptr<const SceneUtil::AnimBlendRules> mAnimBlendRules;
         bool mImportedNpcBlending = false;
         bool mImportedFamilyArms = false;
         bool mImportedFarArms = false; // Dagger and staff sets: see familyClinchArmBlendRules.
@@ -1166,7 +1152,7 @@ namespace MWRender
     {
         if (!mFinished && mParams.mTrackRagdollTorso)
         {
-            if (auto* pat = dynamic_cast<SceneUtil::PositionAttitudeTransform*>(node))
+            if (auto* pat = dynamic_cast<osg::MatrixTransform*>(node))
             {
                 if (mParams.mRagdollActive && *mParams.mRagdollActive)
                 {
@@ -1180,13 +1166,17 @@ namespace MWRender
                             // Keep hit VFX (authored around z=75..92) resting on top of a fallen
                             // corpse (~z=25..42 above floor) instead of clipping below the ground.
                             offset.z() = std::clamp(offset.z(), -50.f, 80.f);
-                            pat->setPosition(mParams.mBaseOffset + offset);
+                            auto matrix = pat->getMatrix();
+                            matrix.setTrans(mParams.mBaseOffset + offset);
+                            pat->setMatrix(matrix);
                         }
                     }
                 }
                 else
                 {
-                    pat->setPosition(mParams.mBaseOffset);
+                    auto matrix = pat->getMatrix();
+                    matrix.setTrans(mParams.mBaseOffset);
+                    pat->setMatrix(matrix);
                 }
             }
         }
@@ -1268,6 +1258,7 @@ namespace MWRender
         , mBodyPitchRadians(0.f)
         , mHasMagicEffects(false)
         , mAlpha(1.f)
+        , mActorFade(1.f)
         , mPlayScriptedOnly(false)
         , mRequiresBoneMap(false)
     {
@@ -1397,18 +1388,21 @@ namespace MWRender
     }
 
     std::shared_ptr<Animation::AnimSource> Animation::addSingleAnimSource(
-        const std::string& kfname, const std::string& baseModel, bool bodySyncOnly)
+        VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly)
     {
         if (!mResourceSystem->getVFS()->exists(kfname))
             return nullptr;
 
-        auto animsrc = std::make_shared<AnimSource>();
-        animsrc->mKeyframes = mResourceSystem->getKeyframeManager()->get(VFS::Path::toNormalized(kfname));
-        animsrc->mBodySyncOnly = bodySyncOnly;
+        std::shared_ptr<const SceneUtil::KeyframeHolder> keyframes = mResourceSystem->getKeyframeManager()->get(kfname);
 
-        if (!animsrc->mKeyframes || animsrc->mKeyframes->mTextKeys.empty()
-            || (!bodySyncOnly && animsrc->mKeyframes->mKeyframeControllers.empty()))
+        if (!keyframes || keyframes->mTextKeys.empty()
+            || (!bodySyncOnly && keyframes->mKeyframeControllers.empty()))
             return nullptr;
+
+        std::shared_ptr<AnimSource> animsrc = std::make_shared<AnimSource>();
+
+        animsrc->mKeyframes = std::move(keyframes);
+        animsrc->mBodySyncOnly = bodySyncOnly;
 
         const NodeMap& nodeMap = getNodeMap();
         const auto& controllerMap = animsrc->mKeyframes->mKeyframeControllers;
@@ -1480,10 +1474,10 @@ namespace MWRender
         // Do not enable global vanilla/player smoothing or inherit global rules.
         const bool importedNpc = mPtr.getClass().isNpc()
             && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr()
-            && (kfname.starts_with("animations/brutal_npc/") || kfname.starts_with("animations/brutal_npc_wounded/"));
-        const auto filename = std::string_view(kfname).substr(kfname.find_last_of('/') + 1);
+            && (kfname.value().starts_with("animations/brutal_npc/") || kfname.value().starts_with("animations/brutal_npc_wounded/"));
+        const auto filename = kfname.filename().value();
         animsrc->mNpcCombatWalk = importedNpc && filename.starts_with("walk");
-        animsrc->mBrutalWounded = kfname.starts_with("animations/brutal_npc_wounded/");
+        animsrc->mBrutalWounded = kfname.value().starts_with("animations/brutal_npc_wounded/");
         if (animsrc->mNpcCombatWalk)
         {
             for (std::string_view group : { "walkforward1h", "walkback1h", "walkleft1h", "walkright1h" })
@@ -1520,23 +1514,23 @@ namespace MWRender
         // Weapon families opt only their first-person arm tracks into local
         // source fade rules. Never turn on global smoothing for their camera,
         // root, classic animations or other actors.
-        const bool polearm = kfname.starts_with("animations/brutal_fp_staff/") || kfname.starts_with("animations/brutal_fp_spear/");
-        const bool paired = kfname.starts_with("animations/brutal_fp_paired/")
-            || kfname.starts_with("animations/brutal_fp_paired_blunt/");
+        const bool polearm = kfname.value().starts_with("animations/brutal_fp_staff/") || kfname.value().starts_with("animations/brutal_fp_spear/");
+        const bool paired = kfname.value().starts_with("animations/brutal_fp_paired/")
+            || kfname.value().starts_with("animations/brutal_fp_paired_blunt/");
         const bool importedFamily = mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr()
-            && (kfname.starts_with("animations/brutal_fp/")
-                || kfname.starts_with("animations/brutal_fp_shield/")
+            && (kfname.value().starts_with("animations/brutal_fp/")
+                || kfname.value().starts_with("animations/brutal_fp_shield/")
                 || polearm
                 || paired
-                || kfname.starts_with("animations/brutal_fp_bow/")
-                || kfname.starts_with("animations/brutal_fp_thrown/")
-                || kfname.starts_with("animations/brutal_fp_dagger/"));
+                || kfname.value().starts_with("animations/brutal_fp_bow/")
+                || kfname.value().starts_with("animations/brutal_fp_thrown/")
+                || kfname.value().starts_with("animations/brutal_fp_dagger/"));
         animsrc->mImportedFamilyArms = importedFamily;
         animsrc->mImportedFarArms = importedFamily
-            && (polearm || kfname.starts_with("animations/brutal_fp_dagger/"));
-        animsrc->mImportedDaggerArms = importedFamily && kfname.starts_with("animations/brutal_fp_dagger/");
+            && (polearm || kfname.value().starts_with("animations/brutal_fp_dagger/"));
+        animsrc->mImportedDaggerArms = importedFamily && kfname.value().starts_with("animations/brutal_fp_dagger/");
         animsrc->mImportedPairedArms = paired;
-        animsrc->mImportedBow = kfname.starts_with("animations/brutal_fp_bow/");
+        animsrc->mImportedBow = kfname.value().starts_with("animations/brutal_fp_bow/");
         if (Settings::game().mSmoothAnimTransitions || importedNpc || importedFamily)
         {
             constexpr VFS::Path::ExtensionView yaml("yaml");
@@ -1549,7 +1543,7 @@ namespace MWRender
             // globalBlendConfigPath is only used with actors! Objects have no default blending.
             constexpr VFS::Path::NormalizedView globalBlendConfigPath("animations/animation-config.yaml");
 
-            osg::ref_ptr<const SceneUtil::AnimBlendRules> blendRules;
+            std::shared_ptr<const SceneUtil::AnimBlendRules> blendRules;
             if (importedNpc || importedFamily)
             {
                 blendRules = mResourceSystem->getAnimBlendRulesManager()->getRules(blendConfigPath, blendConfigPath);
@@ -1569,7 +1563,7 @@ namespace MWRender
             }
 
             // At this point blendRules will either be nullptr or an AnimBlendRules instance with > 0 rules inside.
-            animsrc->mAnimBlendRules = blendRules;
+            animsrc->mAnimBlendRules = std::move(blendRules);
         }
 
         return animsrc;
@@ -1787,6 +1781,12 @@ namespace MWRender
             return compatible(**it);
         }
         return false;
+    }
+
+    void Animation::getTextKeyMaps(std::vector<const SceneUtil::TextKeyMap*>& out) const
+    {
+        for (const auto& source : mAnimSources)
+            out.push_back(&source->getTextKeys());
     }
 
     void Animation::handleTextKey(AnimState& state, std::string_view groupname,
@@ -2248,14 +2248,14 @@ namespace MWRender
 
     namespace
     {
-        osg::ref_ptr<const SceneUtil::AnimBlendRules> primaryCrouchBlendRules(
-            const osg::ref_ptr<const SceneUtil::AnimBlendRules>& base, bool cameraAncestor,
+        std::shared_ptr<const SceneUtil::AnimBlendRules> primaryCrouchBlendRules(
+            const std::shared_ptr<const SceneUtil::AnimBlendRules>& base, bool cameraAncestor,
             bool pairedSprintArms = false)
         {
             using Rule = SceneUtil::AnimBlendRules::BlendRule;
-            osg::ref_ptr<SceneUtil::AnimBlendRules> rules = base
-                ? new SceneUtil::AnimBlendRules(*base, osg::CopyOp::SHALLOW_COPY)
-                : new SceneUtil::AnimBlendRules;
+            std::shared_ptr<SceneUtil::AnimBlendRules> rules = base
+                ? std::make_shared<SceneUtil::AnimBlendRules>(*base)
+                : std::make_shared<SceneUtil::AnimBlendRules>();
             std::vector<Rule> overrides{
                 {"idlesneak*", "", "*", "", .22f, "sineInOut", false},
                 {"sneak*", "", "*", "", .22f, "sineInOut", false},
@@ -2303,14 +2303,14 @@ namespace MWRender
             return rules;
         }
 
-        osg::ref_ptr<const SceneUtil::AnimBlendRules> bodyCrouchBlendRules(
-            const osg::ref_ptr<const SceneUtil::AnimBlendRules>& base)
+        std::shared_ptr<const SceneUtil::AnimBlendRules> bodyCrouchBlendRules(
+            const std::shared_ptr<const SceneUtil::AnimBlendRules>& base)
         {
             // Preserve an explicitly enabled global body transition policy. With
             // no base rule the blend controller already defaults to duration zero.
             // The first-person eye rides this torso, so a gait change (or a crouch blend
             // interrupted by one) must not snap it: locomotion changes fade like the crouch.
-            osg::ref_ptr<const SceneUtil::AnimBlendRules> crouch = primaryCrouchBlendRules(base, false);
+            std::shared_ptr<const SceneUtil::AnimBlendRules> crouch = primaryCrouchBlendRules(base, false);
             using Rule = SceneUtil::AnimBlendRules::BlendRule;
             std::vector<Rule> gait;
             for (const auto* from :
@@ -2326,8 +2326,8 @@ namespace MWRender
                 for (const auto* kick : { "brutal_kick", "brutal_kick1h*" })
                     gait.push_back({ "*", "", kick, "", .25f, "sineOut", true });
             }
-            osg::ref_ptr<SceneUtil::AnimBlendRules> rules
-                = new SceneUtil::AnimBlendRules(*crouch, osg::CopyOp::SHALLOW_COPY);
+            std::shared_ptr<SceneUtil::AnimBlendRules> rules
+                = std::make_shared<SceneUtil::AnimBlendRules>(*crouch);
             rules->addOverrideRules(SceneUtil::AnimBlendRules(gait));
             return rules;
         }
@@ -2338,7 +2338,7 @@ namespace MWRender
     inline osg::Callback* Animation::handleBlendTransform(const osg::ref_ptr<osg::Node>& node,
         osg::ref_ptr<SceneUtil::KeyframeController> keyframeController,
         std::map<osg::ref_ptr<osg::Node>, osg::ref_ptr<ControllerType>>& blendControllers,
-        const AnimBlendStateData& stateData, const osg::ref_ptr<const SceneUtil::AnimBlendRules>& blendRules,
+        const AnimBlendStateData& stateData, const std::shared_ptr<const SceneUtil::AnimBlendRules>& blendRules,
         const AnimState& active)
     {
         osg::ref_ptr<ControllerType> animController;
@@ -2383,9 +2383,9 @@ namespace MWRender
             || !mPtr.getClass().isNpc() || !mPtr.getRefData().getCustomData()
             || mPtr.getClass().getCreatureStats(mPtr).isDead())
             return false;
-        int weaponType = ESM::Weapon::None;
+        ESM::RefId weaponType;
         MWMechanics::getActiveWeapon(mPtr, &weaponType);
-        return weaponType > ESM::Weapon::None
+        return MWMechanics::isWeaponType(weaponType)
             && MWMechanics::getWeaponType(weaponType)->mWeaponClass == ESM::WeaponType::Melee
             && std::any_of(mAnimSources.begin(), mAnimSources.end(),
                 [](const auto& source) { return source->mImportedNpcBlending; });
@@ -3018,7 +3018,7 @@ namespace MWRender
             return;
         try
         {
-            const auto model = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(record->mModel));
+            const auto model = Misc::ResourceHelpers::correctMeshPath(record->mModel.getNormalized());
             const auto projectile = mResourceSystem->getSceneManager()->getInstance(model);
             mountProjectile(*projectile, parent, transform, item, bone,
                 projectileModelTip(*projectile, projectileModelFacesBackward(model)));
@@ -3539,11 +3539,11 @@ namespace MWRender
         bool exterior = mPtr.isInCell() && mPtr.getCell()->getCell()->isExterior();
 
         mExtraLightSource = SceneUtil::addLight(parent, esmLight, Mask_Lighting, exterior);
-        mExtraLightSource->setActorFade(mAlpha);
+        mExtraLightSource->setActorFade(mActorFade);
     }
 
     void Animation::addEffect(std::string_view model, std::string_view effectId, bool loop, std::string_view bonename,
-        std::string_view texture, bool useAmbientLight)
+        std::string_view texture, bool useAmbientLight, bool autoTransform, const std::optional<osg::Matrix>& transform)
     {
         if (!mObjectRoot.get())
             return;
@@ -3575,13 +3575,16 @@ namespace MWRender
             parentNode = found->second;
         }
 
-        osg::ref_ptr<SceneUtil::PositionAttitudeTransform> trans = new SceneUtil::PositionAttitudeTransform;
-        if (!mPtr.getClass().isNpc())
+        osg::ref_ptr<osg::MatrixTransform> trans = new osg::MatrixTransform;
+
+        osg::Matrix finalTransform;
+
+        if (!mPtr.getClass().isNpc() && autoTransform)
         {
             osg::Vec3f bounds(MWBase::Environment::get().getWorld()->getHalfExtents(mPtr) * 2.f);
             float scale = std::max({ bounds.x(), bounds.y(), bounds.z() / 2.f }) / 64.f;
             if (scale > 1.f)
-                trans->setScale(osg::Vec3f(scale, scale, scale));
+                finalTransform = osg::Matrix::scale(scale, scale, scale);
             float offset = 0.f;
             if (bounds.z() < 128.f)
                 offset = bounds.z() - 128.f;
@@ -3589,8 +3592,17 @@ namespace MWRender
                 offset = 128.f - bounds.z();
             if (MWBase::Environment::get().getWorld()->isFlying(mPtr))
                 offset /= 20.f;
-            trans->setPosition(osg::Vec3f(0.f, 0.f, offset * scale));
+
+            finalTransform.setTrans(osg::Vec3f(0.f, 0.f, offset * scale));
         }
+
+        if (transform)
+        {
+            finalTransform *= (*transform);
+        }
+
+        trans->setMatrix(finalTransform);
+
         parentNode->addChild(trans);
 
         osg::ref_ptr<osg::Node> node
@@ -3599,8 +3611,8 @@ namespace MWRender
         if (useAmbientLight)
         {
             // Morrowind has a white ambient light attached to the root VFX node of the scenegraph
-            node->getOrCreateStateSet()->setAttributeAndModes(
-                getVFXLightModelInstance(), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+            SceneUtil::configureSunAmbientOverride(osg::Vec4f(1, 1, 1, 1), node->getOrCreateStateSet());
+            node->getOrCreateStateSet()->addUniform(new osg::Uniform("alpha", 1.f), osg::StateAttribute::ON);
         }
 
         mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(node->getOrCreateStateSet(), false);
@@ -3614,7 +3626,7 @@ namespace MWRender
         params.mLoop = loop;
         params.mEffectId = effectId;
         params.mBoneName = bonename;
-        params.mBaseOffset = trans->getPosition();
+        params.mBaseOffset = trans->getMatrix().getTrans();
         if (bonename.empty() && mPtr.getClass().isActor())
         {
             const NodeMap& nodes = getNodeMap();
@@ -3648,7 +3660,8 @@ namespace MWRender
                     {
                         osg::Vec3f offset = *current - params.mStandingTrackLocal;
                         offset.z() = std::clamp(offset.z(), -50.f, 80.f);
-                        trans->setPosition(params.mBaseOffset + offset);
+                        finalTransform.setTrans(params.mBaseOffset + offset);
+                        trans->setMatrix(finalTransform);
                     }
                 }
             }
@@ -3737,22 +3750,39 @@ namespace MWRender
             return found->second;
     }
 
-    void Animation::setAlpha(float alpha)
+    std::optional<osg::Matrixf> Animation::getNodeWorldTransform(std::string_view name) const
     {
-        if (alpha == mAlpha || !mObjectRoot)
+        const osg::Node* node = getNode(name);
+        if (node == nullptr)
+            return std::nullopt;
+        // Never empty: a node without parents still yields the path to itself
+        return osg::computeLocalToWorld(node->getParentalNodePaths()[0]);
+    }
+
+    std::optional<osg::Matrixf> Animation::getHeadWorldTransform() const
+    {
+        if (std::optional<osg::Matrixf> transform = getNodeWorldTransform("Head"))
+            return transform;
+        return getNodeWorldTransform("Bip01 Head");
+    }
+
+    void Animation::setAlpha(float actorFade, float alpha)
+    {
+        if ((alpha == mAlpha && actorFade == mActorFade) || !mObjectRoot)
             return;
         mAlpha = alpha;
+        mActorFade = actorFade;
 
         // TODO: we use it to fade actors away too, but it would be nice to have a dithering shader instead.
-        if (alpha != 1.f)
+        if (mAlpha != 1.f || mActorFade != 1.f)
         {
             if (mTransparencyUpdater == nullptr)
             {
-                mTransparencyUpdater = new TransparencyUpdater(alpha);
+                mTransparencyUpdater = new TransparencyUpdater(actorFade, alpha);
                 mObjectRoot->addCullCallback(mTransparencyUpdater);
             }
             else
-                mTransparencyUpdater->setAlpha(alpha);
+                mTransparencyUpdater->setAlpha(actorFade, alpha);
         }
         else
         {
@@ -3760,7 +3790,7 @@ namespace MWRender
             mTransparencyUpdater = nullptr;
         }
         if (mExtraLightSource)
-            mExtraLightSource->setActorFade(alpha);
+            mExtraLightSource->setActorFade(actorFade);
     }
 
     void Animation::setLightEffect(float effect)
@@ -3788,10 +3818,10 @@ namespace MWRender
                     mGlowLight = nullptr;
                 }
 
-                osg::ref_ptr<osg::Light> light(new osg::Light);
-                light->setDiffuse(osg::Vec4f(0, 0, 0, 0));
-                light->setSpecular(osg::Vec4f(0, 0, 0, 0));
-                light->setAmbient(osg::Vec4f(1.5f, 1.5f, 1.5f, 1.f));
+                SceneUtil::Light light;
+                light.setDiffuse(osg::Vec4f(0, 0, 0, 0));
+                light.setSpecular(osg::Vec4f(0, 0, 0, 0));
+                light.setAmbient(osg::Vec4f(1.5f, 1.5f, 1.5f, 1.f));
 
                 bool isExterior = mPtr.isInCell() && mPtr.getCell()->getCell()->isExterior();
                 SceneUtil::configureLight(light, radius, isExterior);
@@ -4072,8 +4102,9 @@ namespace MWRender
 
     // ------------------------------
 
-    PartHolder::PartHolder(osg::ref_ptr<osg::Node> node)
+    PartHolder::PartHolder(osg::ref_ptr<osg::Node> node, VFS::Path::NormalizedView model)
         : mNode(std::move(node))
+        , mModel(model)
     {
     }
 

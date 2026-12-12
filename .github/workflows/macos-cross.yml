@@ -20,6 +20,8 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
+      # The checked ARM runtime and the cross compiler must use matching dependencies.
+      VCPKG_TAG: "2026-02-24"
       BRUTAL_PYTHON_RUNTIME: ${{ github.workspace }}/python-runtime
       BRUTAL_QT_ROOT: ${{ github.workspace }}/Qt/6.8.3/macos
       BRUTAL_COMPAT_LIBS: /tmp/brutal-macos-compat
@@ -54,7 +56,6 @@ jobs:
         tar -xzf ccache.tar.gz --strip-components=1 -C "$RUNNER_TEMP/ccache"
         "$RUNNER_TEMP/ccache/ccache" --version
         echo "$RUNNER_TEMP/ccache" >> "$GITHUB_PATH"
-        source CI/macos/deps_versions.sh
         curl --fail --retry 3 -L "https://gitlab.com/OpenMW/openmw-deps/-/raw/main/macos/vcpkg-arm64-osx-dynamic-${VCPKG_TAG}-manifest.txt" -o manifest.txt
         { read -r URL && read -r HASH FILE; } < manifest.txt
         curl --fail --retry 3 -L "$URL" -o "$FILE"
@@ -95,7 +96,7 @@ jobs:
           cmp "tools/dm-import/$file" "reference-$file"
         done
         curl --fail -L 'https://raw.githubusercontent.com/incident201/brutal-morrowind/cf549f9e2ec9b21cee4eb4a546367821a340ae83/CI/macos/deps_versions.sh' -o reference-deps_versions.sh
-        cmp CI/macos/deps_versions.sh reference-deps_versions.sh
+        grep -Fx "VCPKG_TAG='$VCPKG_TAG'" reference-deps_versions.sh
         # Release assets survive Actions retention. Pin both the source inputs
         # and the bytes so a replacement or incompatible runtime fails closed.
         curl --fail --retry 3 -L 'https://github.com/incident201/brutal-morrowind/releases/download/v0.5.0-rc1/BrutalMorrowind-0.5.0-rc1-macOS-arm64.dmg' -o reference.dmg

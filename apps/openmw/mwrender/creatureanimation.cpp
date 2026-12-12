@@ -121,7 +121,7 @@ namespace MWRender
         {
             if (item.getType() == ESM::Weapon::sRecordId)
             {
-                int type = item.get<ESM::Weapon>()->mBase->mData.mType;
+                const ESM::RefId type = item.get<ESM::Weapon>()->mBase->mData.mType;
                 bonename = MWMechanics::getWeaponType(type)->mAttachBone;
                 if (bonename != "Weapon Bone")
                 {
@@ -148,7 +148,7 @@ namespace MWRender
             osg::ref_ptr<osg::Node> attached
                 = attach(itemModel, bonename, bonename, item.getType() == ESM::Light::sRecordId);
 
-            scene = std::make_unique<PartHolder>(attached);
+            scene = std::make_unique<PartHolder>(attached, itemModel);
             if (slot == MWWorld::InventoryStore::Slot_CarriedRight)
                 mWeaponModel = itemModel;
             else if (slot == MWWorld::InventoryStore::Slot_CarriedLeft)
@@ -161,9 +161,9 @@ namespace MWRender
             // Crossbows start out with a bolt attached
             // FIXME: code duplicated from NpcAnimation
             if (slot == MWWorld::InventoryStore::Slot_CarriedRight && item.getType() == ESM::Weapon::sRecordId
-                && item.get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::MarksmanCrossbow)
+                && item.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanCrossbow)
             {
-                const ESM::WeaponType* weaponInfo = MWMechanics::getWeaponType(ESM::Weapon::MarksmanCrossbow);
+                const ESM::WeaponType* weaponInfo = MWMechanics::getWeaponType(ESM::WeaponType::MarksmanCrossbow);
                 MWWorld::ConstContainerStoreIterator ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
                 if (ammo != inv.end() && ammo->get<ESM::Weapon>()->mBase->mData.mType == weaponInfo->mAmmoType)
                     attachArrow();
@@ -220,9 +220,9 @@ namespace MWRender
         updateQuiver();
     }
 
-    void CreatureWeaponAnimation::releaseArrow(float attackStrength)
+    void CreatureWeaponAnimation::releaseArrow(float attackStrength, float attackWindUp)
     {
-        WeaponAnimation::releaseArrow(mPtr, attackStrength);
+        WeaponAnimation::releaseArrow(mPtr, attackStrength, attackWindUp);
         updateQuiver();
     }
 
@@ -239,9 +239,9 @@ namespace MWRender
         if (weapon == inv.end() || weapon->getType() != ESM::Weapon::sRecordId)
             return nullptr;
 
-        int type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
-        int ammoType = MWMechanics::getWeaponType(type)->mAmmoType;
-        if (ammoType == ESM::Weapon::None)
+        const ESM::RefId type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
+        const ESM::RefId ammoType = MWMechanics::getWeaponType(type)->mAmmoType;
+        if (ammoType.empty())
             return nullptr;
 
         // Try to find and attachment bone in actor's skeleton, otherwise fall back to the ArrowBone in weapon's mesh

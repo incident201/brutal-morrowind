@@ -20,7 +20,9 @@ namespace
                                    // can then be handled by a script.
         Flag_OnActivate = 2,
         Flag_ActivationBuffered = 4,
-        Flag_BrutalCorpsePositionRepair = 8
+        // Local-script pause survives save/load, unlike activation interception.
+        Flag_LocalScriptDisabled = 8,
+        Flag_BrutalCorpsePositionRepair = 16,
     };
 }
 
@@ -124,8 +126,10 @@ namespace MWWorld
         , mPhysicsPostponed(false)
         , mChanged(true)
     {
-        mBrutalCorpsePositionRepaired = (mFlags & Flag_BrutalCorpsePositionRepair) != 0;
-        mFlags &= ~Flag_BrutalCorpsePositionRepair;
+        // Brutal 0.5.2 used bit 3 before OpenMW assigned it to paused local scripts.
+        const auto repairFlag = objectState.mVersion == 38 ? Flag_LocalScriptDisabled : Flag_BrutalCorpsePositionRepair;
+        mBrutalCorpsePositionRepaired = (mFlags & repairFlag) != 0;
+        mFlags &= ~repairFlag;
         // "Note that the ActivationFlag_UseEnabled is saved to the reference,
         // which will result in permanently suppressed activation if the reference script is removed.
         // This occurred when removing the animated containers mod, and the fix in MCP is to reset UseEnabled to true on
@@ -235,6 +239,22 @@ namespace MWWorld
         return mLocals;
     }
 
+    bool RefData::isLocalScriptEnabled() const
+    {
+        return !(mFlags & Flag_LocalScriptDisabled);
+    }
+
+    void RefData::setLocalScriptEnabled(bool enabled)
+    {
+        if (enabled == isLocalScriptEnabled())
+            return;
+        mChanged = true;
+        if (enabled)
+            mFlags &= ~Flag_LocalScriptDisabled;
+        else
+            mFlags |= Flag_LocalScriptDisabled;
+    }
+
     bool RefData::isEnabled() const
     {
         return mEnabled;
@@ -285,6 +305,11 @@ namespace MWWorld
         return mCustomData.get();
     }
 
+    bool RefData::hasCustomData() const
+    {
+        return mCustomData != nullptr;
+    }
+
     bool RefData::hasChanged() const
     {
         return mChanged || !mAnimationState.empty();
@@ -326,6 +351,11 @@ namespace MWWorld
     ESM::AnimationState& RefData::getAnimationState()
     {
         return mAnimationState;
+    }
+
+    void RefData::setChanged(bool changed)
+    {
+        mChanged = changed;
     }
 
 }

@@ -43,7 +43,7 @@ namespace MWMechanics
     std::uint64_t nextCombatAttackId();
     std::uint64_t getLastCombatAttackId();
     void restoreCombatAttackId(std::uint64_t id);
-    bool supportsRangedFinisher(int weaponType);
+    bool supportsRangedFinisher(ESM::RefId weaponType);
 
     bool isBrutalClinchProtected(const MWWorld::Ptr& actor);
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor);
@@ -94,7 +94,7 @@ namespace MWMechanics
     /// With \a flight (the missile's path through the victim, from and to), a raised shield stops it only
     /// when that path actually crosses the shield.
     ProjectileOutcome projectileHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, MWWorld::Ptr weapon,
-        const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength,
+        const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength, float attackWindUp,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight = nullptr, std::uint64_t attackId = 0, bool finisherHit = false,
         const MWRender::ProjectileContact* contact = nullptr, bool shieldHit = false, float kineticEnergyScale = 1.f);
     bool canInterceptProjectileWithShield(const MWWorld::Ptr& blocker);
@@ -129,9 +129,12 @@ namespace MWMechanics
     void applyFatigueLoss(
         const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon, float attackStrength, bool melee = true);
 
+    int getFightTerm(const MWWorld::Ptr& actor, const MWWorld::Ptr& target);
+    float getFightDispositionBias(float disposition);
     float getFightDistanceBias(const MWWorld::Ptr& actor1, const MWWorld::Ptr& actor2);
-
     float getAggroDistance(const MWWorld::Ptr& actor, const osg::Vec3f& lhs, const osg::Vec3f& rhs);
+    bool isAggressionCapable(const MWWorld::Ptr& actor);
+    bool isAggressive(const MWWorld::Ptr& actor, const MWWorld::Ptr& target);
 
     // Cursed distance calculation used for combat proximity and hit checks in Morrowind
     float getDistanceToBounds(const MWWorld::Ptr& actor, const MWWorld::Ptr& target);

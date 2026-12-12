@@ -42,9 +42,9 @@ if (WIN32)
     set(DM_IMPORT_BIN_DIR ".")
     set(DM_IMPORT_RELATIVE "dm-import")
 elseif (UNIX AND NOT APPLE)
-    set(DM_IMPORT_INSTALL_DIR "${DATADIR}/dm-import")
-    set(DM_IMPORT_BIN_DIR "${BINDIR}")
-    file(RELATIVE_PATH DM_IMPORT_RELATIVE "${BINDIR}" "${DM_IMPORT_INSTALL_DIR}")
+    set(DM_IMPORT_INSTALL_DIR "${CMAKE_INSTALL_DATADIR}/dm-import")
+    set(DM_IMPORT_BIN_DIR "${CMAKE_INSTALL_BINDIR}")
+    file(RELATIVE_PATH DM_IMPORT_RELATIVE "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/dm-import")
 elseif (APPLE)
     # brutalmorrowind-import is built into the app bundle next to the launcher.
     # dm-import goes in Contents/Resources: codesign takes folders with a dot in

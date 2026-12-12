@@ -764,7 +764,7 @@ namespace MWLua
                 auto& inv = ptr.getClass().getInventoryStore(ptr);
                 const auto it = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
                 if (it == inv.end() || it->getType() != ESM::Weapon::sRecordId) return;
-                const int type = it->get<ESM::Weapon>()->mBase->mData.mType;
+                const auto type = it->get<ESM::Weapon>()->mBase->mData.mType;
                 if (MWMechanics::getWeaponType(type)->mWeaponClass != ESM::WeaponType::Melee
                     && !(MWMechanics::physicalProjectiles() && MWMechanics::supportsRangedFinisher(type)))
                     return;
@@ -1832,6 +1832,7 @@ namespace MWLua
                     ordinaryKick = options.get_or("brutalKick", false) && !options.get_or("brutalSuperKick", false)
                         && !options.get_or("brutalSlide", false),
                     attackId, charged = options.get_or("brutalCharged", false), weak = options.get_or("brutalWeak", false),
+                    ignoreStagger = options.get_or("ignoreStagger", false),
                     cutCandidate,
                     specialMelee = options.get_or("brutalKick", false)
                         || options.get<sol::optional<std::string>>("brutalBash").has_value(),
@@ -1881,7 +1882,7 @@ namespace MWLua
                         && Settings::game().mBrutalEnabled && attackerPtr == MWMechanics::getPlayer()
                         && sourceType == MWMechanics::DamageSourceType::Melee && !charged && !specialMelee;
                     // This gate authenticates physical ledge pushes, not repeat-stagger poise.
-                    const bool allowReaction = !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
+                    const bool allowReaction = !ignoreStagger && !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
                         MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()));
                     struct KillAttributionGuard
                     {
@@ -1916,7 +1917,7 @@ namespace MWLua
                                 fatigue->second = std::min(fatigue->second, std::max(0.f, stats.getFatigue().getCurrent()));
                         }
                         target.getClass().onHit(target, appliedDamage, weaponId, attackerPtr,
-                            successful, sourceType, charged, weak, specialMelee);
+                            successful, sourceType, charged, weak, specialMelee, ignoreStagger || !Settings::game().mBrutalEnabled);
                     }
                     if (aliveBefore && attackerPtr == MWMechanics::getPlayer() && target != attackerPtr
                         && target.getClass().isActor() && (specialMelee || brutalSlide || brutalSuperKick))
@@ -2019,8 +2020,8 @@ namespace MWLua
                                 float finisherStrength = 1.f;
                                 if (!weaponId.empty())
                                     if (const auto* w = world->getStore().get<ESM::Weapon>().search(weaponId))
-                                        if (w->mData.mType == ESM::Weapon::BluntTwoWide
-                                            || w->mData.mType == ESM::Weapon::SpearTwoWide)
+                                        if (w->mData.mType == ESM::WeaponType::BluntTwoWide
+                                            || w->mData.mType == ESM::WeaponType::SpearTwoWide)
                                             finisherStrength = 1.25f;
                                 world->applyNpcRagdollGroundFinisherImpulse(target, point, finisherStrength, false);
                             }
@@ -2094,6 +2095,38 @@ namespace MWLua
                         });
                 },
                 "HitAction");
+        };
+
+        actor["setKnockedDown"] = [context](const Object& object, bool value) {
+            if (!object.isGObject() && !object.isSelfObject())
+                throw std::runtime_error("Can only be used in global scripts or in local scripts on self.");
+            context.mLuaManager->addAction(
+                [obj = Object(object), value] {
+                    const MWWorld::Ptr ptr = obj.ptr();
+                    ptr.getClass().getCreatureStats(ptr).setKnockedDown(value);
+                },
+                "SetKnockedDownAction");
+        };
+
+        actor["getKnockedDown"] = [](const Object& object) {
+            const MWWorld::Ptr ptr = object.ptr();
+            return ptr.getClass().getCreatureStats(ptr).getKnockedDown();
+        };
+
+        actor["setHitRecovery"] = [context](const Object& object, bool value) {
+            if (!object.isGObject() && !object.isSelfObject())
+                throw std::runtime_error("Can only be used in global scripts or in local scripts on self.");
+            context.mLuaManager->addAction(
+                [obj = Object(object), value] {
+                    const MWWorld::Ptr ptr = obj.ptr();
+                    ptr.getClass().getCreatureStats(ptr).setHitRecovery(value);
+                },
+                "SetHitRecoveryAction");
+        };
+
+        actor["getHitRecovery"] = [](const Object& object) {
+            const MWWorld::Ptr ptr = object.ptr();
+            return ptr.getClass().getCreatureStats(ptr).getHitRecovery();
         };
 
         addActorStatsBindings(actor, context);

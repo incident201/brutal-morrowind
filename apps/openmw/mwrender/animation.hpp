@@ -21,6 +21,7 @@
 #include <osg/observer_ptr>
 #include <optional>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -40,7 +41,7 @@ namespace Resource
 
 namespace SceneUtil
 {
-    class KeyframeHolder;
+    struct KeyframeHolder;
     class KeyframeController;
     class LightSource;
     class LightListCallback;
@@ -93,14 +94,17 @@ namespace MWRender
     class PartHolder
     {
     public:
-        PartHolder(osg::ref_ptr<osg::Node> node);
+        PartHolder(osg::ref_ptr<osg::Node> node, VFS::Path::NormalizedView model);
 
         ~PartHolder();
 
         const osg::ref_ptr<osg::Node>& getNode() const { return mNode; }
 
+        const VFS::Path::Normalized& getModel() const { return mModel; }
+
     private:
         osg::ref_ptr<osg::Node> mNode;
+        VFS::Path::Normalized mModel;
 
         void operator=(const PartHolder&);
         PartHolder(const PartHolder&);
@@ -123,6 +127,7 @@ namespace MWRender
         bool mTrackRagdollTorso = false;
     };
 
+    // Scene graph callbacks hold osg::observer_ptrs and lock them for each traversal.
     class Animation : public osg::Referenced
     {
     public:
@@ -142,7 +147,7 @@ namespace MWRender
 
         void setTextKeyListener(TextKeyListener* listener);
 
-        virtual bool updateCarriedLeftVisible(const int weaptype) const { return false; }
+        virtual bool updateCarriedLeftVisible(ESM::RefId weaptype) const { return false; }
 
         // Only the separate player torso/legs opt into visual crouch crossfades.
         virtual bool useBodyCrouchTransitions() const { return false; }
@@ -314,6 +319,7 @@ namespace MWRender
         osg::ref_ptr<SceneUtil::LightSource> mExtraLightSource;
 
         float mAlpha;
+        float mActorFade;
 
         mutable std::map<std::string, float, std::less<>> mAnimVelocities;
 
@@ -377,12 +383,12 @@ namespace MWRender
         /** Adds the keyframe controllers in the specified model as a new animation source.
          * @note Later added animation sources have the highest priority when it comes to finding a particular
          * animation.
-         * @param model The file to add the keyframes for. Note that the .nif file extension will be replaced with .kf.
+         * @param kfname The file to add the keyframes for. Note that the .nif file extension will be replaced with .kf.
          * @param baseModel The filename of the mObjectRoot, only used for error messages.
          */
         void addAnimSource(std::string_view model, const std::string& baseModel);
         std::shared_ptr<AnimSource> addSingleAnimSource(
-            const std::string& model, const std::string& baseModel, bool bodySyncOnly = false);
+            VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly = false);
 
         /** Adds an additional light to the given node using the specified ESM record. */
         void addExtraLight(osg::ref_ptr<osg::Group> parent, const SceneUtil::LightCommon& light);
@@ -402,7 +408,7 @@ namespace MWRender
         inline osg::Callback* handleBlendTransform(const osg::ref_ptr<osg::Node>& node,
             osg::ref_ptr<SceneUtil::KeyframeController> keyframeController,
             std::map<osg::ref_ptr<osg::Node>, osg::ref_ptr<ControllerType>>& blendControllers,
-            const AnimBlendStateData& stateData, const osg::ref_ptr<const SceneUtil::AnimBlendRules>& blendRules,
+            const AnimBlendStateData& stateData, const std::shared_ptr<const SceneUtil::AnimBlendRules>& blendRules,
             const AnimState& active);
 
         void animationEnded(AnimState& state) const;
@@ -435,12 +441,14 @@ namespace MWRender
          *              you need to remove it manually using removeEffect when the effect should end.
          * @param bonename Bone to attach to, or empty string to use the scene node instead
          * @param texture override the texture specified in the model's materials - if empty, do not override
-         * @param useAmbientLight attach white ambient light to the root VFX node of the scenegraph (Morrowind
-         * default)
+         * @param useAmbientLight attach white ambient light to the root VFX node of the scenegraph (Morrowind default)
+         * @param autoTransform auto-calculate vfx transform
+         * @param transform apply a relative transform
          * @note Will not add an effect twice.
          */
         void addEffect(std::string_view model, std::string_view effectId, bool loop = false,
-            std::string_view bonename = {}, std::string_view texture = {}, bool useAmbientLight = true);
+            std::string_view bonename = {}, std::string_view texture = {}, bool useAmbientLight = true,
+            bool autoTransform = true, const std::optional<osg::Matrix>& transform = std::nullopt);
 
         void removeEffect(std::string_view effectId);
         void removeEffects();
@@ -526,6 +534,8 @@ namespace MWRender
         // Whether the top source holding `owner` also holds `key`. getTextKeyTime searches every source, so
         // a key missing from the active weapon set would otherwise be found in a set beneath it.
         bool activeSourceHasTextKey(std::string_view owner, std::string_view key) const;
+
+        void getTextKeyMaps(std::vector<const SceneUtil::TextKeyMap*>& out) const;
 
         /// Get the current absolute position in the animation track for the animation that is currently playing from
         /// the given group.
@@ -621,6 +631,14 @@ namespace MWRender
         /// @note The matching is case-insensitive.
         const osg::Node* getNode(std::string_view name) const;
 
+        bool hasNode(std::string_view name) const { return getNode(name) != nullptr; }
+
+        /// Return the world transform of the node with the specified name, or nothing if not existing.
+        std::optional<osg::Matrixf> getNodeWorldTransform(std::string_view name) const;
+
+        /// Return the world transform of the head: the "Head" node if there is one, otherwise "Bip01 Head".
+        std::optional<osg::Matrixf> getHeadWorldTransform() const;
+
         MWWorld::MovementDirectionFlags getSupportedMovementDirections(
             std::span<const std::string_view> prefixes) const;
 
@@ -635,13 +653,12 @@ namespace MWRender
         virtual void showCarriedLeft(bool show) {}
         virtual void setWeaponGroup(const std::string& group, bool relativeDuration) {}
         virtual void setVampire(bool vampire) {}
-        /// A value < 1 makes the animation translucent, 1.f = fully opaque
-        void setAlpha(float alpha);
-        float getAlpha() const { return mAlpha; }
+        void setAlpha(float actorFade, float alpha);
+        float getAlpha() const { return std::min(mActorFade, mAlpha); }
         virtual void setPitchFactor(float factor) {}
         virtual void attachArrow() {}
         virtual void detachArrow() {}
-        virtual void releaseArrow(float attackStrength) {}
+        virtual void releaseArrow(float attackStrength, float attackWindUp) {}
         virtual void enableHeadAnimation(bool enable) {}
         // TODO: move outside of this class
         /// Makes this object glow, by placing a Light in its center.

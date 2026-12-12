@@ -15,6 +15,8 @@
 
 #include "../mwbase/soundmanager.hpp"
 
+#include "../mwmechanics/movingtarget.hpp"
+
 #include "ptr.hpp"
 
 namespace MWPhysics
@@ -56,13 +58,14 @@ namespace MWWorld
         ProjectileManager(osg::Group* parent, Resource::ResourceSystem* resourceSystem,
             MWRender::RenderingManager* rendering, MWPhysics::PhysicsSystem* physics);
 
-        /// If caster is an actor, the actor's facing orientation is used. Otherwise fallbackDirection is used.
+        /// If caster is an actor, the bolt is aimed at movingTarget if given, otherwise the actor's facing orientation
+        /// is used. If caster is not an actor, fallbackDirection is used.
         void launchMagicBolt(const ESM::RefId& spellId, const MWWorld::Ptr& caster, const osg::Vec3f& fallbackDirection,
-            ESM::RefNum item);
+            ESM::RefNum item, const std::optional<MWMechanics::MovingTarget>& movingTarget);
 
         /// With a contact already in front of the muzzle, launch only a finisher locked on that actor.
         bool launchProjectile(const MWWorld::Ptr& actor, const MWWorld::ConstPtr& projectile, const osg::Vec3f& pos,
-            const osg::Quat& orient, const MWWorld::Ptr& bow, float speed, float attackStrength,
+            const osg::Quat& orient, const MWWorld::Ptr& bow, float speed, float attackStrength, float attackWindUp,
             const MWWorld::Ptr& immediateTarget = {}, float airLaunchSpeed = 0.f, bool touchedWater = false);
 
         void updateCasters();
@@ -73,7 +76,7 @@ namespace MWWorld
         /// missiles, where the missile ends up (stuck in a body, a shield or a soft surface, or glancing off).
         void landProjectile(const MWWorld::Ptr& caster, const MWWorld::Ptr& target, const MWWorld::Ptr& bow,
             const MWWorld::Ptr& projectile, osg::Vec3f hitPosition, osg::Vec3f hitNormal,
-            const osg::Vec3f& velocity, float attackStrength, MWPhysics::ProjectileHitType hitType, std::uint64_t finisherId = 0,
+            const osg::Vec3f& velocity, float attackStrength, float attackWindUp, MWPhysics::ProjectileHitType hitType, std::uint64_t finisherId = 0,
             bool finisherHit = false, float kineticEnergyScale = 1.f);
 
         void update(float dt);
@@ -150,6 +153,7 @@ namespace MWWorld
             osg::Vec3f mVelocity;
             osg::Vec3f mLastPosition;
             float mAttackStrength;
+            float mAttackWindUp = -1.f;
             float mAirLaunchSpeed = 0.f;
             bool mModelFacesBackward = false;
             bool mThrown = false;
@@ -182,7 +186,7 @@ namespace MWWorld
         void moveMagicBolts(float dt);
 
         void createModel(State& state, VFS::Path::NormalizedView model, const osg::Vec3f& pos, const osg::Quat& orient,
-            bool rotate, bool createLight, osg::Vec4 lightDiffuseColor, const std::string& texture = "");
+            bool rotate, bool createLight, osg::Vec4 lightDiffuseColor, VFS::Path::NormalizedView texture = {});
         void update(State& state, float duration);
 
         void operator=(const ProjectileManager&);

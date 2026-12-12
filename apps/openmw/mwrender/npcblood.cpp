@@ -1,4 +1,6 @@
 #include "npcblood.hpp"
+
+#include "../mwmechanics/weapontype.hpp"
 #include "brutalblood.hpp"
 #include "effectmanager.hpp"
 #include "../mwworld/inventorystore.hpp"
@@ -793,7 +795,7 @@ namespace MWRender
         {
             if (!objectRoot || !isRedBloodCreature(ptr))
                 return;
-            SurfacesVisitor visitor(surfaces, -1, ptr.get<ESM::Creature>()->mBase->mModel);
+            SurfacesVisitor visitor(surfaces, -1, ptr.get<ESM::Creature>()->mBase->mModel.getOriginal());
             visitor.excluded = baseExcluded;
             if (decap)
             {
@@ -1600,7 +1602,7 @@ namespace MWRender
         struct HeldWeapon
         {
             MWWorld::Ptr item;
-            int type = -1;
+            ESM::RefId type;
         };
 
         HeldWeapon heldMeleeWeapon(const MWWorld::Ptr& actor, bool left)
@@ -1613,19 +1615,20 @@ namespace MWRender
                 left ? MWWorld::InventoryStore::Slot_CarriedLeft : MWWorld::InventoryStore::Slot_CarriedRight);
             if (it == inventory.end() || it->getType() != ESM::Weapon::sRecordId)
                 return result;
-            const int type = it->get<ESM::Weapon>()->mBase->mData.mType;
-            if (type < ESM::Weapon::ShortBladeOneHand || type > ESM::Weapon::AxeTwoHand)
+            const auto type = it->get<ESM::Weapon>()->mBase->mData.mType;
+            if (!MWMechanics::isWeaponType(type)
+                || MWMechanics::getWeaponType(type)->mWeaponClass != ESM::WeaponType::Melee)
                 return result;
             result.item = *it;
             result.type = type;
             return result;
         }
 
-        bool bluntHead(int type)
+        bool bluntHead(ESM::RefId type)
         {
-            return type == ESM::Weapon::BluntOneHand || type == ESM::Weapon::BluntTwoClose
-                || type == ESM::Weapon::BluntTwoWide || type == ESM::Weapon::AxeOneHand
-                || type == ESM::Weapon::AxeTwoHand;
+            return type == ESM::WeaponType::BluntOneHand || type == ESM::WeaponType::BluntTwoClose
+                || type == ESM::WeaponType::BluntTwoWide || type == ESM::WeaponType::AxeOneHand
+                || type == ESM::WeaponType::AxeTwoHand;
         }
 
         // Where the blade is: the attached model extends along its local +Y.
@@ -2024,7 +2027,7 @@ namespace MWRender
             view.lastLength = length;
             const bool thrust = kind == "thrust";
             const bool head = bluntHead(held.type);
-            const bool polearm = held.type == ESM::Weapon::SpearTwoWide;
+            const bool polearm = held.type == ESM::WeaponType::SpearTwoWide;
             const bool cuttingBlade = !head && !polearm && !thrust;
             const float along = cuttingBlade
                 ? std::clamp((power ? .9f : .78f) * length, 5.f, 72.f)

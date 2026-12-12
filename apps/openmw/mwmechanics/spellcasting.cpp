@@ -1,5 +1,7 @@
 #include "spellcasting.hpp"
 
+#include <utility>
+
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadstat.hpp>
@@ -10,6 +12,7 @@
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
+#include "../mwbase/luamanager.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
@@ -68,19 +71,18 @@ namespace MWMechanics
             else
                 areaStatic = world->getStore().get<ESM::Static>().find(ESM::RefId::stringRefId("VFX_DefaultArea"));
 
-            const std::string& texture = effect->mParticle;
+            const std::string& texture = effect->mParticle.getOriginal();
 
             if (effectInfo.mData.mArea <= 0)
             {
                 if (effectInfo.mData.mRange == ESM::RT_Target)
-                    world->spawnEffect(
-                        Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(areaStatic->mModel)), texture,
-                        mHitPosition, 1.0f);
+                    world->spawnEffect(Misc::ResourceHelpers::correctMeshPath(areaStatic->mModel.getNormalized()),
+                        texture, mHitPosition, 1.0f);
                 continue;
             }
             else
-                world->spawnEffect(Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(areaStatic->mModel)),
-                    texture, mHitPosition, static_cast<float>(effectInfo.mData.mArea * 2));
+                world->spawnEffect(Misc::ResourceHelpers::correctMeshPath(areaStatic->mModel.getNormalized()), texture,
+                    mHitPosition, static_cast<float>(effectInfo.mData.mArea * 2));
 
             // Play explosion sound (make sure to use NoTrack, since we will delete the projectile now)
             {
@@ -139,7 +141,7 @@ namespace MWMechanics
             fallbackDirection = (mTarget.getRefData().getPosition().asVec3() + offset)
                 - (mCaster.getRefData().getPosition().asVec3());
 
-        MWBase::Environment::get().getWorld()->launchMagicBolt(mId, mCaster, fallbackDirection, mItem);
+        MWBase::Environment::get().getWorld()->launchMagicBolt(mId, mCaster, fallbackDirection, mItem, mMovingTarget);
     }
 
     void CastSpell::inflict(
@@ -171,6 +173,10 @@ namespace MWMechanics
         if (!found)
             return;
 
+        // A weapon hit and its enchantment share lethal attribution in Brutal. Queueing
+        // the enchantment through Lua would deliver it after that hit has been resolved.
+        const bool nativeEffects = Settings::game().mBrutalEnabled;
+        std::vector<ESM::IndexedENAMstruct> toApply;
         ActiveSpells::ActiveSpellParams params(mCaster, mId, mSourceName, mItem);
         params.setFlag(mFlags);
         bool castByPlayer = (!mCaster.isEmpty() && mCaster == getPlayer());
@@ -201,6 +207,12 @@ namespace MWMechanics
             if (magicEffect->mData.mFlags & ESM::MagicEffect::CasterLinked
                 && (mCaster.isEmpty() || !mCaster.getClass().isActor()))
                 continue;
+
+            if (!nativeEffects)
+            {
+                toApply.push_back(enam);
+                continue;
+            }
 
             ActiveSpells::ActiveEffect effect;
             effect.mEffectId = enam.mData.mEffectID;
@@ -236,6 +248,10 @@ namespace MWMechanics
                 playEffects(target, *magicEffect);
             }
         }
+
+        if (!nativeEffects)
+            MWBase::Environment::get().getLuaManager()->applyMagicEffects(mId, mCaster, mItem, target, toApply,
+                mScriptedSpell, false, mFlags & ESM::ActiveSpells::Flag_Stackable, false);
 
         if (!exploded)
             explodeSpell(effects, target, range);
@@ -299,7 +315,7 @@ namespace MWMechanics
                                             || effect.mEffectId == ESM::MagicEffect::ShockDamage;
                                         hasNonPoison = hasNonPoison || effect.mEffectId != ESM::MagicEffect::Poison;
                                         for (const auto& enam : effects.mList)
-                                            if (enam.mIndex == effect.mEffectIndex && enam.mData.mRange == range
+                                            if (std::cmp_equal(enam.mIndex, effect.mEffectIndex) && enam.mData.mRange == range
                                                 && enam.mData.mArea > 0)
                                             {
                                                 hasArea = true;
@@ -439,7 +455,7 @@ namespace MWMechanics
         bool isProjectile = false;
         if (item.getType() == ESM::Weapon::sRecordId)
         {
-            int type = item.get<ESM::Weapon>()->mBase->mData.mType;
+            const ESM::RefId type = item.get<ESM::Weapon>()->mBase->mData.mType;
             ESM::WeaponType::Class weapclass = MWMechanics::getWeaponType(type)->mWeaponClass;
             isProjectile = (weapclass == ESM::WeaponType::Thrown || weapclass == ESM::WeaponType::Ammo);
         }
@@ -595,7 +611,7 @@ namespace MWMechanics
             ESM::ActiveSpells::Flag_Temporary | ESM::ActiveSpells::Flag_Stackable);
         mSourceName = ingredient->mName;
 
-        std::optional<ESM::EffectList> effect = rollIngredientEffect(mCaster, ingredient, 0);
+        std::optional<ESM::EffectList> effect = rollIngredientEffect(mCaster, ingredient);
 
         if (effect)
         {
@@ -645,7 +661,7 @@ namespace MWMechanics
                 castStatic = store.get<ESM::Static>().find(ESM::RefId::stringRefId("VFX_DefaultCast"));
 
             VFS::Path::Normalized castStaticModel
-                = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(castStatic->mModel));
+                = Misc::ResourceHelpers::correctMeshPath(castStatic->mModel.getNormalized());
 
             // check if the effect was already added
             if (std::find(addedEffects.begin(), addedEffects.end(), castStaticModel) != addedEffects.end())
@@ -655,7 +671,7 @@ namespace MWMechanics
             if (animation)
             {
                 animation->addEffect(
-                    castStaticModel.value(), effect->mId.getRefIdString(), false, {}, effect->mParticle);
+                    castStaticModel.value(), effect->mId.getRefIdString(), false, {}, effect->mParticle.getOriginal());
             }
             else
             {
@@ -684,7 +700,8 @@ namespace MWMechanics
                     scale *= npcScaleVec.z();
                 }
                 scale = std::max(scale, 1.f);
-                MWBase::Environment::get().getWorld()->spawnEffect(castStaticModel, effect->mParticle, pos, scale);
+                MWBase::Environment::get().getWorld()->spawnEffect(
+                    castStaticModel, effect->mParticle.getOriginal(), pos, scale);
             }
 
             if (animation && !mCaster.getClass().isActor())
@@ -729,9 +746,9 @@ namespace MWMechanics
             if (playNonLooping || loop)
             {
                 const VFS::Path::Normalized castStaticModel
-                    = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(castStatic->mModel));
-                anim->addEffect(
-                    castStaticModel.value(), magicEffect.mId.getRefIdString(), loop, {}, magicEffect.mParticle);
+                    = Misc::ResourceHelpers::correctMeshPath(castStatic->mModel.getNormalized());
+                anim->addEffect(castStaticModel.value(), magicEffect.mId.getRefIdString(), loop, {},
+                    magicEffect.mParticle.getOriginal());
             }
         }
     }

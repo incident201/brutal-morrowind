@@ -37,15 +37,15 @@ namespace MWMechanics
         return Settings::game().mBrutalEnabled && sBrutalDualWield;
     }
 
-    inline bool brutalStaffWeapon(int type)
+    inline bool brutalStaffWeapon(ESM::RefId type)
     {
-        return type == ESM::Weapon::BluntTwoWide || type == ESM::Weapon::SpearTwoWide;
+        return type == ESM::WeaponType::BluntTwoWide || type == ESM::WeaponType::SpearTwoWide;
     }
 
-    inline bool brutalPairedWeapon(int type)
+    inline bool brutalPairedWeapon(ESM::RefId type)
     {
-        return type == ESM::Weapon::LongBladeTwoHand || type == ESM::Weapon::AxeTwoHand
-            || type == ESM::Weapon::BluntTwoClose;
+        return type == ESM::WeaponType::LongBladeTwoHand || type == ESM::WeaponType::AxeTwoHand
+            || type == ESM::WeaponType::BluntTwoClose;
     }
 }
 

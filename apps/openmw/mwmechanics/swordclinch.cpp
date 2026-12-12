@@ -39,12 +39,12 @@ namespace MWMechanics
             const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (right == inventory.end() || right->getType() != ESM::Weapon::sRecordId)
                 return {};
-            const int type = right->get<ESM::Weapon>()->mBase->mData.mType;
+            const auto type = right->get<ESM::Weapon>()->mBase->mData.mType;
             // The player can use the imported two-handed contest. The NPC still
             // needs a sword suitable for its side of the paired animation.
             const bool playerSet = player && (brutalStaffWeapon(type) || brutalPairedWeapon(type));
-            if (!playerSet && type != ESM::Weapon::ShortBladeOneHand && type != ESM::Weapon::LongBladeOneHand
-                && (player || type != ESM::Weapon::LongBladeTwoHand))
+            if (!playerSet && type != ESM::WeaponType::ShortBladeOneHand && type != ESM::WeaponType::LongBladeOneHand
+                && (player || type != ESM::WeaponType::LongBladeTwoHand))
                 return {};
             if (player && !playerSet)
             {

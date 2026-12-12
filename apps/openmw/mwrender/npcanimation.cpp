@@ -38,7 +38,6 @@
 #include <osg/Depth>
 #include <osg/ComputeBoundsVisitor>
 #include <osg/MatrixTransform>
-#include <osg/UserDataContainer>
 
 #include <osgUtil/CullVisitor>
 #include <osgUtil/RenderBin>
@@ -63,6 +62,8 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/skeleton.hpp>
 #include <components/sceneutil/riggeometryosgaextension.hpp>
+#include <components/sceneutil/textkeymap.hpp>
+#include <components/sceneutil/userdata.hpp>
 #include <components/sceneutil/visitor.hpp>
 #include <components/settings/values.hpp>
 
@@ -243,37 +244,44 @@ namespace
         { Log(Debug::Warning) << "Decapitation audit output failed: " << error.what(); }
     }
 
-    std::string getVampireHead(const ESM::RefId& race, bool female)
+    VFS::Path::Normalized getVampireHead(ESM::RefId race, bool female)
     {
-        static std::map<std::pair<ESM::RefId, int>, const ESM::BodyPart*> sVampireMapping;
+        static std::map<std::pair<ESM::RefId, bool>, const ESM::BodyPart*> sVampireMapping;
 
-        std::pair<ESM::RefId, int> thisCombination = std::make_pair(race, int(female));
+        const std::pair<ESM::RefId, bool> key(race, female);
+        const ESM::BodyPart* vampireHead = nullptr;
 
-        if (sVampireMapping.find(thisCombination) == sVampireMapping.end())
+        if (const auto it = sVampireMapping.find(key); it == sVampireMapping.end())
         {
             const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
-            for (const ESM::BodyPart& bodypart : store.get<ESM::BodyPart>())
+
+            for (const ESM::BodyPart& bodyPart : store.get<ESM::BodyPart>())
             {
-                if (!bodypart.mData.mVampire)
+                if (!bodyPart.mData.mVampire)
                     continue;
-                if (bodypart.mData.mType != ESM::BodyPart::MT_Skin)
+                if (bodyPart.mData.mType != ESM::BodyPart::MT_Skin)
                     continue;
-                if (bodypart.mData.mPart != ESM::BodyPart::MP_Head)
+                if (bodyPart.mData.mPart != ESM::BodyPart::MP_Head)
                     continue;
-                if (female != (bodypart.mData.mFlags & ESM::BodyPart::BPF_Female))
+                if (female != (bodyPart.mData.mFlags & ESM::BodyPart::BPF_Female))
                     continue;
-                if (!(bodypart.mRace == race))
+                if (!(bodyPart.mRace == race))
                     continue;
-                sVampireMapping[thisCombination] = &bodypart;
+
+                vampireHead = &bodyPart;
             }
+
+            sVampireMapping.emplace_hint(it, key, vampireHead);
+        }
+        else
+        {
+            vampireHead = it->second;
         }
 
-        sVampireMapping.emplace(thisCombination, nullptr);
+        if (vampireHead == nullptr)
+            return {};
 
-        const ESM::BodyPart* bodyPart = sVampireMapping[thisCombination];
-        if (!bodyPart)
-            return std::string();
-        return Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(bodyPart->mModel)).value();
+        return Misc::ResourceHelpers::correctMeshPath(vampireHead->mModel.getNormalized());
     }
 
 }
@@ -1109,9 +1117,9 @@ namespace MWRender
 
         if (viewChange && Settings::game().mShieldSheathing)
         {
-            int weaptype = ESM::Weapon::None;
-            MWMechanics::getActiveWeapon(mPtr, &weaptype);
-            showCarriedLeft(updateCarriedLeftVisible(weaptype));
+            ESM::RefId weaponTypeId;
+            MWMechanics::getActiveWeapon(mPtr, &weaponTypeId);
+            showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
         }
     }
 
@@ -1650,7 +1658,7 @@ namespace MWRender
         {
             const ESM::BodyPart* bp = store.get<ESM::BodyPart>().search(headName);
             if (bp)
-                mHeadModel = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(bp->mModel));
+                mHeadModel = Misc::ResourceHelpers::correctMeshPath(bp->mModel.getNormalized());
             else
                 Log(Debug::Warning) << "Warning: Failed to load body part '" << headName << "'";
         }
@@ -1659,14 +1667,14 @@ namespace MWRender
         {
             const ESM::BodyPart* bp = store.get<ESM::BodyPart>().search(hairName);
             if (bp)
-                mHairModel = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(bp->mModel));
+                mHairModel = Misc::ResourceHelpers::correctMeshPath(bp->mModel.getNormalized());
             else
                 Log(Debug::Warning) << "Warning: Failed to load body part '" << hairName << "'";
         }
 
-        const std::string vampireHead = getVampireHead(mNpc->mRace, isFemale);
-        if (!isWerewolf && isVampire && !vampireHead.empty())
-            mHeadModel = vampireHead;
+        if (!isWerewolf && isVampire)
+            if (VFS::Path::Normalized vampireHead = getVampireHead(mNpc->mRace, isFemale); !vampireHead.empty())
+                mHeadModel = std::move(vampireHead);
 
         bool is1stPerson = mViewMode == VM_FirstPerson && !useFullBodyFirstPerson();
         bool isBeast = (race->mData.mFlags & ESM::Race::Beast) != 0;
@@ -1699,7 +1707,7 @@ namespace MWRender
         bool isCustomModel = false;
         if (!is1stPerson && !isWerewolf && !mNpc->mModel.empty())
         {
-            VFS::Path::Normalized model = Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(mNpc->mModel));
+            const VFS::Path::Normalized model = Misc::ResourceHelpers::correctMeshPath(mNpc->mModel.getNormalized());
             isCustomModel = !isDefaultActorSkeleton(model);
             smodel = Misc::ResourceHelpers::correctActorModelPath(model, mResourceSystem->getVFS());
         }
@@ -1772,7 +1780,7 @@ namespace MWRender
             for (const char* kf : { "animations/brutal_firstperson/brutal_slide.kf",
                      "animations/brutal_firstperson/brutal_kick1h.kf",
                      "animations/brutal_firstperson/brutal_kick1h_low.kf" })
-                addSingleAnimSource(kf, smodel, true);
+                addSingleAnimSource(VFS::Path::NormalizedView(kf), smodel, true);
         }
 
         if (mViewMode == VM_FirstPerson)
@@ -1803,8 +1811,8 @@ namespace MWRender
             && Settings::game().mUseAdditionalAnimSources && !Settings::game().mBrutalClassicNpcAnimations)
         {
             // Load Dark Messiah stand-up clips for the player's full-body living ragdoll recovery.
-            addSingleAnimSource("animations/brutal_npc/brutal_standup_front.kf", smodel, true);
-            addSingleAnimSource("animations/brutal_npc/brutal_standup_back.kf", smodel, true);
+            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_front.kf"), smodel, true);
+            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_back.kf"), smodel, true);
         }
 
         mWeaponAnimationTime->updateStartTime();
@@ -2592,8 +2600,7 @@ namespace MWRender
 
     void NpcAnimation::syncFirstPersonBodyPose(NpcAnimation& body, float duration)
     {
-        if (body.mAlpha != mAlpha)
-            body.setAlpha(mAlpha);
+        body.setAlpha(mActorFade, mAlpha);
         if (mDmBody.active)
         {
             // Keep legs at world feetYaw while progressive 3-spine twist (1/6, 2/6, 3/6)
@@ -3031,27 +3038,27 @@ namespace MWRender
             return BrutalViewmodel_Default;
         const MWWorld::InventoryStore& inv = mPtr.getClass().getInventoryStore(mPtr);
         const auto weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-        const int type = weapon != inv.end() && weapon->getType() == ESM::Weapon::sRecordId
-            ? weapon->get<ESM::Weapon>()->mBase->mData.mType : ESM::Weapon::None;
+        const auto type = weapon != inv.end() && weapon->getType() == ESM::Weapon::sRecordId
+            ? weapon->get<ESM::Weapon>()->mBase->mData.mType : ESM::RefId{};
         // OpenMW keeps a shield equipped while a two-handed weapon hides it. Its
         // inventory slot must not override the weapon's animation set.
-        if (type == ESM::Weapon::SpearTwoWide
+        if (type == ESM::WeaponType::SpearTwoWide
             && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("animations/brutal_fp_spear/weapononehand.kf")))
             return BrutalViewmodel_Spear;
         if (MWMechanics::brutalStaffWeapon(type))
             return BrutalViewmodel_Staff;
         if (MWMechanics::brutalPairedWeapon(type))
         {
-            const bool sword = type == ESM::Weapon::LongBladeTwoHand;
+            const bool sword = type == ESM::WeaponType::LongBladeTwoHand;
             const VFS::Path::NormalizedView clips(sword ? "animations/brutal_fp_paired/weapontwohand.kf"
                                                         : "animations/brutal_fp_paired_blunt/blunttwohand.kf");
             if (mResourceSystem->getVFS()->exists(clips))
                 return sword ? BrutalViewmodel_Paired : BrutalViewmodel_PairedBlunt;
         }
-        if (type == ESM::Weapon::MarksmanBow
+        if (type == ESM::WeaponType::MarksmanBow
             && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("animations/brutal_fp_bow/bowandarrow.kf")))
             return BrutalViewmodel_Bow;
-        if (type == ESM::Weapon::MarksmanCrossbow)
+        if (type == ESM::WeaponType::MarksmanCrossbow)
             return BrutalViewmodel_Crossbow;
         if (MWMechanics::getWeaponType(type)->mFlags & ESM::WeaponType::TwoHanded)
             return BrutalViewmodel_Default;
@@ -3061,9 +3068,9 @@ namespace MWRender
         // blades. A single blade uses the sword palm/mount and animation set;
         // the shield case above already selects the sword-and-shield set.
         const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-        const bool twoDaggers = MWMechanics::brutalDualWield() && type == ESM::Weapon::ShortBladeOneHand && left != inv.end()
+        const bool twoDaggers = MWMechanics::brutalDualWield() && type == ESM::WeaponType::ShortBladeOneHand && left != inv.end()
             && left->getType() == ESM::Weapon::sRecordId
-            && left->get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::ShortBladeOneHand;
+            && left->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
         return twoDaggers ? BrutalViewmodel_Dagger : BrutalViewmodel_Default;
     }
 
@@ -3209,7 +3216,7 @@ namespace MWRender
             {
                 const ESM::Light* light = part.get<ESM::Light>()->mBase;
                 addOrReplaceIndividualPart(ESM::PRT_Shield, MWWorld::InventoryStore::Slot_CarriedLeft, 1,
-                    Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(light->mModel)), false, nullptr, true);
+                    Misc::ResourceHelpers::correctMeshPath(light->mModel.getNormalized()), false, nullptr, true);
                 if (!mShadowOnly && mObjectParts[ESM::PRT_Shield])
                     addExtraLight(mObjectParts[ESM::PRT_Shield]->getNode()->asGroup(), SceneUtil::LightCommon(*light));
             }
@@ -3240,7 +3247,7 @@ namespace MWRender
             {
                 if (const ESM::BodyPart* bodypart = parts[part])
                     addOrReplaceIndividualPart(static_cast<ESM::PartReferenceType>(part), -1, 1,
-                        Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(bodypart->mModel)));
+                        Misc::ResourceHelpers::correctMeshPath(bodypart->mModel.getNormalized()));
             }
         }
 
@@ -3822,13 +3829,13 @@ namespace MWRender
             const auto slot = bonename == sBrutalLeftWeaponBone ? MWWorld::InventoryStore::Slot_CarriedLeft
                                                                 : MWWorld::InventoryStore::Slot_CarriedRight;
             const auto item = inv.getSlot(slot);
-            const int weaponType = item != inv.end() && item->getType() == ESM::Weapon::sRecordId
+            const auto weaponType = item != inv.end() && item->getType() == ESM::Weapon::sRecordId
                 ? item->get<ESM::Weapon>()->mBase->mData.mType
-                : ESM::Weapon::None;
-            const bool meleeHilt = weaponType == ESM::Weapon::ShortBladeOneHand
-                || weaponType == ESM::Weapon::LongBladeOneHand || weaponType == ESM::Weapon::LongBladeTwoHand
-                || weaponType == ESM::Weapon::BluntOneHand || weaponType == ESM::Weapon::BluntTwoClose
-                || weaponType == ESM::Weapon::AxeOneHand || weaponType == ESM::Weapon::AxeTwoHand;
+                : ESM::RefId{};
+            const bool meleeHilt = weaponType == ESM::WeaponType::ShortBladeOneHand
+                || weaponType == ESM::WeaponType::LongBladeOneHand || weaponType == ESM::WeaponType::LongBladeTwoHand
+                || weaponType == ESM::WeaponType::BluntOneHand || weaponType == ESM::WeaponType::BluntTwoClose
+                || weaponType == ESM::WeaponType::AxeOneHand || weaponType == ESM::WeaponType::AxeTwoHand;
             if (meleeHilt)
             {
                 const auto source = mResourceSystem->getSceneManager()->getTemplate(model);
@@ -4256,7 +4263,7 @@ namespace MWRender
         if (enchantedGlow)
             mGlowUpdater = SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor);
 
-        return std::make_unique<PartHolder>(std::move(attached));
+        return std::make_unique<PartHolder>(std::move(attached), model);
     }
 
     void NpcAnimation::fitBackstabPose(osg::NodeVisitor& visitor)
@@ -4556,9 +4563,9 @@ namespace MWRender
             const auto weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (weapon == inv.end() || weapon->getType() != ESM::Weapon::sRecordId)
                 return 1.f; // Hand-to-hand fists or lockpick/probe aim directly at crosshair.
-            const int type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
-            if (type == ESM::Weapon::MarksmanBow || type == ESM::Weapon::MarksmanCrossbow
-                || type == ESM::Weapon::MarksmanThrown)
+            const auto type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
+            if (type == ESM::WeaponType::MarksmanBow || type == ESM::WeaponType::MarksmanCrossbow
+                || type == ESM::WeaponType::MarksmanThrown)
                 return 1.f;
         }
 
@@ -4672,9 +4679,9 @@ namespace MWRender
             const auto weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (weapon == inv.end() || weapon->getType() != ESM::Weapon::sRecordId)
                 return 1.f;
-            const int type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
-            if (type == ESM::Weapon::MarksmanBow || type == ESM::Weapon::MarksmanCrossbow
-                || type == ESM::Weapon::MarksmanThrown)
+            const auto type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
+            if (type == ESM::WeaponType::MarksmanBow || type == ESM::WeaponType::MarksmanCrossbow
+                || type == ESM::WeaponType::MarksmanThrown)
                 return 1.f;
         }
 
@@ -5378,13 +5385,13 @@ namespace MWRender
             const auto arrow = mAmmunition->getNode();
             const auto paths = arrow->getParentalNodePaths();
             const auto nock = getBowNockWorld();
-            const auto left = getBoneWorldMatrix("Bip01 L Hand");
-            if (!paths.empty() && nock && left)
+            const auto rest = getBowRestWorld();
+            if (!paths.empty() && nock && rest)
             {
                 const osg::Matrixf arrowWorld = osg::computeLocalToWorld(paths.front());
                 result.roots["arrowNock"] = osg::Matrixf::translate(0.f, mNockedArrowBack, 0.f) * arrowWorld;
                 result.roots["bowNock"] = osg::Matrixf::translate(*nock);
-                result.roots["bowRest"] = osg::Matrixf::translate(mArrowMount->mRest * *left);
+                result.roots["bowRest"] = osg::Matrixf::translate(*rest);
             }
         }
         if (mViewmodelSet == BrutalViewmodel_Bow && !mBowstringMorphs.empty())
@@ -6989,8 +6996,8 @@ namespace MWRender
                 MWWorld::ConstContainerStoreIterator weapon = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
                 if (weapon != inv.end() && weapon->getType() == ESM::Weapon::sRecordId)
                 {
-                    int weaponType = weapon->get<ESM::Weapon>()->mBase->mData.mType;
-                    const std::string& weaponBonename = MWMechanics::getWeaponType(weaponType)->mAttachBone;
+                    const ESM::RefId weaponTypeId = weapon->get<ESM::Weapon>()->mBase->mData.mType;
+                    const std::string& weaponBonename = MWMechanics::getWeaponType(weaponTypeId)->mAttachBone;
 
                     if (weaponBonename != bonename)
                     {
@@ -7064,27 +7071,18 @@ namespace MWRender
             {
                 src = mHeadAnimationTime;
 
-                if (node->getUserDataContainer())
+                if (const SceneUtil::TextKeyMap* keys = SceneUtil::findUserData<SceneUtil::TextKeyMap>(*node))
                 {
-                    for (unsigned int i = 0; i < node->getUserDataContainer()->getNumUserObjects(); ++i)
+                    for (const auto& key : *keys)
                     {
-                        osg::Object* obj = node->getUserDataContainer()->getUserObject(i);
-                        if (SceneUtil::TextKeyMapHolder* keys = dynamic_cast<SceneUtil::TextKeyMapHolder*>(obj))
-                        {
-                            for (const auto& key : keys->mTextKeys)
-                            {
-                                if (Misc::StringUtils::ciEqual(key.second, "talk: start"))
-                                    mHeadAnimationTime->setTalkStart(key.first);
-                                if (Misc::StringUtils::ciEqual(key.second, "talk: stop"))
-                                    mHeadAnimationTime->setTalkStop(key.first);
-                                if (Misc::StringUtils::ciEqual(key.second, "blink: start"))
-                                    mHeadAnimationTime->setBlinkStart(key.first);
-                                if (Misc::StringUtils::ciEqual(key.second, "blink: stop"))
-                                    mHeadAnimationTime->setBlinkStop(key.first);
-                            }
-
-                            break;
-                        }
+                        if (Misc::StringUtils::ciEqual(key.second, "talk: start"))
+                            mHeadAnimationTime->setTalkStart(key.first);
+                        if (Misc::StringUtils::ciEqual(key.second, "talk: stop"))
+                            mHeadAnimationTime->setTalkStop(key.first);
+                        if (Misc::StringUtils::ciEqual(key.second, "blink: start"))
+                            mHeadAnimationTime->setBlinkStart(key.first);
+                        if (Misc::StringUtils::ciEqual(key.second, "blink: stop"))
+                            mHeadAnimationTime->setBlinkStop(key.first);
                     }
                 }
                 SceneUtil::ForceControllerSourcesVisitor assignVisitor(std::move(src));
@@ -7149,8 +7147,7 @@ namespace MWRender
 
             if (bodypart)
                 addOrReplaceIndividualPart(static_cast<ESM::PartReferenceType>(part.mPart), group, priority,
-                    Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(bodypart->mModel)), enchantedGlow,
-                    glowColor);
+                    Misc::ResourceHelpers::correctMeshPath(bodypart->mModel.getNormalized()), enchantedGlow, glowColor);
             else
                 reserveIndividualPart((ESM::PartReferenceType)part.mPart, group, priority);
         }
@@ -7261,9 +7258,10 @@ namespace MWRender
 
                 // Crossbows start out with a bolt attached
                 if (weapon->getType() == ESM::Weapon::sRecordId
-                    && weapon->get<ESM::Weapon>()->mBase->mData.mType == ESM::Weapon::MarksmanCrossbow)
+                    && weapon->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanCrossbow)
                 {
-                    int ammotype = MWMechanics::getWeaponType(ESM::Weapon::MarksmanCrossbow)->mAmmoType;
+                    const ESM::RefId ammotype
+                        = MWMechanics::getWeaponType(ESM::WeaponType::MarksmanCrossbow)->mAmmoType;
                     MWWorld::ConstContainerStoreIterator ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
                     if (ammo != inv.end() && ammo->get<ESM::Weapon>()->mBase->mData.mType == ammotype)
                         attachArrow();
@@ -7284,7 +7282,7 @@ namespace MWRender
             mPlayerShadowAnimation->showWeapons(mShowWeapons);
     }
 
-    bool NpcAnimation::updateCarriedLeftVisible(const int weaptype) const
+    bool NpcAnimation::updateCarriedLeftVisible(ESM::RefId weaptype) const
     {
         if (mPtr == MWMechanics::getPlayer()
             && mPtr.getClass().getCreatureStats(mPtr).mBrutalCarryingObject)
@@ -7423,6 +7421,21 @@ namespace MWRender
         if (const auto right = getBoneWorldMatrix("Bip01 R Hand"))
             return mArrowMount->mNock * *right;
         return std::nullopt;
+    }
+
+    std::optional<osg::Vec3f> NpcAnimation::getBowRestWorld() const
+    {
+        const auto left = getBoneWorldMatrix("Bip01 L Hand");
+        if (!mArrowMount || !left)
+            return std::nullopt;
+        // The rest moves with the fitted bow, including its mesh-specific grip correction.
+        osg::Vec3f rest = mArrowMount->mRest * *left;
+        if (const auto bowMount = getBoneWorldMatrix(sBrutalLeftWeaponBone))
+        {
+            const osg::Vec3f restLocal = rest * osg::Matrixf::inverse(*bowMount);
+            rest = (restLocal * mBowMountAdjust) * *bowMount;
+        }
+        return rest;
     }
 
     std::optional<osg::Vec3f> NpcAnimation::getBowstringNockWorld() const
@@ -7770,10 +7783,10 @@ namespace MWRender
             && mViewmodelSet == BrutalViewmodel_Bow && mNockedArrow->getNumParents() > 0)
         {
             const auto right = getBoneWorldMatrix("Bip01 R Hand");
-            const auto left = getBoneWorldMatrix("Bip01 L Hand");
+            const auto rest = getBowRestWorld();
             const auto nockOpt = getBowNockWorld();
             const osg::NodePathList paths = mNockedArrow->getParent(0)->getParentalNodePaths();
-            if (right && left && nockOpt && !paths.empty())
+            if (right && rest && nockOpt && !paths.empty())
             {
                 const float time = getCurrentTime("bowandarrow");
                 const float fastStart = getTextKeyTime("bowandarrow: shoot fast start");
@@ -7789,13 +7802,7 @@ namespace MWRender
 
                 const bool launching = maxAttack >= 0.f && time > maxAttack + 0.005f;
                 osg::Vec3f nock = *nockOpt;
-                osg::Vec3f rest = mArrowMount->mRest * *left;
-                if (const auto bowMount = getBoneWorldMatrix(sBrutalLeftWeaponBone))
-                {
-                    const osg::Vec3f restLocal = rest * osg::Matrixf::inverse(*bowMount);
-                    rest = (restLocal * mBowMountAdjust) * *bowMount;
-                }
-                osg::Vec3f forward = rest - nock;
+                osg::Vec3f forward = *rest - nock;
                 bool validForward = false;
                 if (launching && mHasLastBowArrowAim)
                 {
@@ -7901,9 +7908,9 @@ namespace MWRender
         updateQuiver();
     }
 
-    void NpcAnimation::releaseArrow(float attackStrength)
+    void NpcAnimation::releaseArrow(float attackStrength, float attackWindUp)
     {
-        WeaponAnimation::releaseArrow(mPtr, attackStrength);
+        WeaponAnimation::releaseArrow(mPtr, attackStrength, attackWindUp);
         updateQuiver();
     }
 
@@ -7918,9 +7925,9 @@ namespace MWRender
         if (weapon == inv.end() || weapon->getType() != ESM::Weapon::sRecordId)
             return nullptr;
 
-        int type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
-        int ammoType = MWMechanics::getWeaponType(type)->mAmmoType;
-        if (ammoType == ESM::Weapon::None)
+        const ESM::RefId type = weapon->get<ESM::Weapon>()->mBase->mData.mType;
+        const ESM::RefId ammoType = MWMechanics::getWeaponType(type)->mAmmoType;
+        if (ammoType.empty())
             return nullptr;
 
         // Try to find and attachment bone in actor's skeleton, otherwise fall back to the ArrowBone in weapon's mesh
@@ -7963,9 +7970,9 @@ namespace MWRender
         clearNpcTwoHandGuardPose();
         if (Settings::game().mShieldSheathing)
         {
-            int weaptype = ESM::Weapon::None;
-            MWMechanics::getActiveWeapon(mPtr, &weaptype);
-            showCarriedLeft(updateCarriedLeftVisible(weaptype));
+            ESM::RefId weaponTypeId;
+            MWMechanics::getActiveWeapon(mPtr, &weaponTypeId);
+            showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
         }
 
         updateParts();

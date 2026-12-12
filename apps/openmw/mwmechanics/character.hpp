@@ -313,7 +313,7 @@ namespace MWMechanics
         std::string mCurrentJump;
         bool mInJump{ false };
 
-        int mWeaponType{ ESM::Weapon::None };
+        ESM::RefId mWeaponTypeId;
         std::string mCurrentWeapon;
         ESM::RefNum mBrutalWipeWeapon;
         bool mBrutalWipeManual = false;
@@ -321,6 +321,7 @@ namespace MWMechanics
         bool mBrutalBowRepeatQueued = false;
         bool mBrutalBowFastDraw = false;
 
+        float mAttackWindUp{ -1.f };
         float mAttackStrength{ -1.f };
         bool mReadyToHit{ false };
         MWWorld::Ptr mAttackVictim;
@@ -395,8 +396,8 @@ namespace MWMechanics
         /// @param num if non-nullptr, the chosen animation number will be written here
         std::string chooseRandomGroup(const std::string& prefix, int* num = nullptr) const;
 
-        bool updateCarriedLeftVisible(int weaptype) const;
-        int brutalAnimationWeaponType(int weaponType) const;
+        bool updateCarriedLeftVisible(ESM::RefId weaptype) const;
+        ESM::RefId brutalAnimationWeaponType(ESM::RefId weaponType) const;
         void normalizeBrutalDualDaggers();
         bool hasBrutalOffhandDagger() const;
         bool brutalStaffSecondStrike() const;
@@ -406,8 +407,8 @@ namespace MWMechanics
         std::string fallbackShortWeaponGroup(
             const std::string& baseGroupName, MWRender::Animation::BlendMask* blendMask = nullptr) const;
 
-        std::string_view getWeaponAnimation(int weaponType) const;
-        std::string_view getWeaponShortGroup(int weaponType) const;
+        std::string_view getWeaponAnimation(ESM::RefId weaponType) const;
+        std::string_view getWeaponShortGroup(ESM::RefId weaponType) const;
 
         bool getAttackingOrSpell() const;
         void setAttackingOrSpell(bool attackingOrSpell) const;

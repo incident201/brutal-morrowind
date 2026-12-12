@@ -1,10 +1,16 @@
 #ifndef MWMECHANICS_SPELLCASTING_H
 #define MWMECHANICS_SPELLCASTING_H
 
+#include <optional>
+
+#include <osg/Vec3f>
+
 #include <components/esm3/activespells.hpp>
 #include <components/esm3/effectlist.hpp>
 
 #include "../mwworld/ptr.hpp"
+
+#include "movingtarget.hpp"
 
 namespace ESM
 {
@@ -39,6 +45,7 @@ namespace MWMechanics
         osg::Vec3f mHitPosition{ 0, 0, 0 }; // Used for spawning area orb
         osg::Vec3f mImpactDirection{ 0, 0, 0 }; // Optional normalized flight direction for target magic bolts
         bool mDeferLethalToWeaponHit{ false }; // True when weapon HitAction owns primary target lethal ragdoll
+        std::optional<MovingTarget> mMovingTarget; // If set, magic bolts are aimed ahead of this target
         bool mAlwaysSucceed{
             false
         }; // Always succeed spells casted by NPCs/creatures regardless of their chance (default: false)
