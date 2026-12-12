@@ -1109,8 +1109,11 @@ namespace MWPhysics
                 || (rig.mArchetype == CreatureArchetype::Aquatic && rig.mParts.size() >= 10))
             {
                 auto* motionProperties = part->mBody->GetMotionProperties();
-                motionProperties->SetNumVelocityStepsOverride(22);
-                motionProperties->SetNumPositionStepsOverride(10);
+                // Long strider limbs can carry the weight of the entire
+                // creature on a single contact at the end of the lever.
+                const bool giant = rig.mBodyExtent * size > 1000.f;
+                motionProperties->SetNumVelocityStepsOverride(giant ? 32 : 22);
+                motionProperties->SetNumPositionStepsOverride(giant ? 16 : 10);
             }
 
             // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
