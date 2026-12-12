@@ -70,7 +70,7 @@ namespace MWPhysics
             JPH::PhysicsSystem* world = nullptr) = 0;
         virtual std::map<std::string, double> snapshot() const = 0;
         virtual bool isCreature() const { return false; }
-        virtual bool needsFastSubsteps() const { return false; }
+        virtual int collisionSteps() const { return 0; }
     };
 }
 #endif

@@ -571,11 +571,18 @@ namespace MWPhysics
         if (mRagdollTransforms.empty() && mDynamicTransforms.empty())
             return;
 
-        const bool fast = std::any_of(mRagdollActions.begin(), mRagdollActions.end(),
-            [](const auto* action) { return action->needsFastSubsteps(); });
-        // Long, articulated chains need short angular steps right up to sleep.
-        // LinearCast continuous collision detection only sweeps translation.
-        const float maxStep = fast ? std::min(mDefaultPhysicsDt, 1.f / 120.f) : mDefaultPhysicsDt;
+        int collisionSteps = 0;
+        for (const auto* action : mRagdollActions)
+        {
+            collisionSteps = std::max(collisionSteps, action->collisionSteps());
+            if (collisionSteps == 2)
+                break;
+        }
+        // LinearCast sweeps translation, not rotation. Give Jolt an extra
+        // narrow-phase pass for fast arcs on thin compound links, keeping the
+        // same timing for the drives, input, and water forces.
+        const float maxStep = collisionSteps ? std::min(mDefaultPhysicsDt, 1.f / 120.f) : mDefaultPhysicsDt;
+        const int passes = collisionSteps > 1 && dt > 1.f / 240.f ? 2 : 1;
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, 8);
         const float subDt = dt / steps;
         for (int step = 0; step < steps; ++step)
@@ -585,7 +592,7 @@ namespace MWPhysics
             beforeSuperKickStep();
             applyWaterToDynamicProps(subDt);
             mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
-            const auto error = mWorld.Update(subDt, 1, mAllocator.get(), mJobs.get());
+            const auto error = mWorld.Update(subDt, passes, mAllocator.get(), mJobs.get());
             if (error != JPH::EPhysicsUpdateError::None)
                 Log(Debug::Error) << "Jolt physics update failed with flags " << static_cast<unsigned>(error);
             for (auto* action : mRagdollActions)

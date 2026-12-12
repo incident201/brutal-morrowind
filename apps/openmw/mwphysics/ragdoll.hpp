@@ -153,6 +153,8 @@ namespace MWPhysics
         mutable std::vector<JPH::Vec3> mLinearVelocities, mAngularVelocities;
         mutable float mMaxSpeed = 0.f, mMaxAngularSpeed = 0.f;
         float mInitialMaxAngularSpeed = 0.f;
+        osg::Vec3f mInitialPlacement;
+        float mInitialRelativeError = 0.f;
         float mInitialPoseError = 0.f, mInitialRotationError=0.f, mInitialMatrixError=0.f;
         float mLandingCount=0.f, mLastFallHeight=0.f, mLastFallDamage=0.f;
         bool mHeadDetached = false;

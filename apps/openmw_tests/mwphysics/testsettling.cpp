@@ -216,7 +216,7 @@ namespace
         mWorld.RemoveConstraint(joint.constraint());
     }
 
-    TEST_F(JoltWorld, StaticCorpsesNeedFullClearanceWhileSavedPosesKeepTheirOffsets)
+    TEST_F(JoltWorld, NewRigsClearLongTipsWhileSavedPosesKeepTheirOffsets)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
         JPH::BodyCreationSettings settings(new JPH::CapsuleShape(118, 2), RVec3(0, 0, 100),
@@ -235,7 +235,8 @@ namespace
             }
             else if (placement == RagdollStart::Active)
             {
-                EXPECT_NEAR(body->GetPosition().GetZ(), 112., .01);
+                EXPECT_NEAR(body->GetPosition().GetZ(), 120.5, .01);
+                EXPECT_NEAR(shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()), .5f, .01f);
                 step(12);
                 EXPECT_GE(shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()), -.2f);
             }

@@ -113,16 +113,23 @@ namespace MWPhysics
         unsigned footContacts = 0;
         unsigned slideContacts = 0;
         unsigned contacts = 0;
+        double sceneryPenetration = 0;
+        unsigned supports = 0, walls = 0;
+        JPH::RVec3 support = JPH::RVec3::sZero();
+        float deepestSupport = -std::numeric_limits<float>::max();
         // A diagnostic query measures real overlap even for two sleeping
         // islands, which no longer generate contact events each frame.
         struct Neighbours final : JPH::ObjectLayerFilter
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return layer == Layers::RAGDOLL || layer == Layers::ACTOR;
+                return layer == Layers::RAGDOLL || layer == Layers::ACTOR || layer == Layers::RIGID_SURFACE
+                    || layer == Layers::WORLD || layer == Layers::DOOR || layer == Layers::HEIGHTMAP;
             }
         };
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        JPH::CollideShapeSettings settings;
+        settings.mMaxSeparationDistance = mWorld.GetPhysicsSettings().mPenetrationSlop * 2.f;
         for (const auto* body : bodies)
         {
             if (const auto it = mRagdollTransforms.find(body); it != mRagdollTransforms.end())
@@ -132,13 +139,31 @@ namespace MWPhysics
             }
             hits.Reset();
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
-                body->GetCenterOfMassTransform(), {}, body->GetCenterOfMassPosition(), hits,
-                JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-                Neighbours{}, JPH::IgnoreSingleBodyFilter(body->GetID()));
+                body->GetCenterOfMassTransform(), settings, body->GetCenterOfMassPosition(), hits,
+                {}, Neighbours{}, JPH::IgnoreSingleBodyFilter(body->GetID()));
             for (const auto& hit : hits.mHits)
             {
                 const auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
-                if (hit.mPenetrationDepth <= 0.f || !other
+                if (!other)
+                    continue;
+                if (Layers::group(other->GetObjectLayer()) & Layers::SCENERY)
+                {
+                    sceneryPenetration = std::max(sceneryPenetration, static_cast<double>(hit.mPenetrationDepth));
+                    const float up = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
+                    if (up > .5f)
+                    {
+                        ++supports;
+                        if (hit.mPenetrationDepth > deepestSupport)
+                        {
+                            deepestSupport = hit.mPenetrationDepth;
+                            support = body->GetCenterOfMassPosition() + hit.mContactPointOn2;
+                        }
+                    }
+                    else if (std::abs(up) < .5f)
+                        ++walls;
+                    continue;
+                }
+                if (hit.mPenetrationDepth <= 0.f
                     || other->GetCollisionGroup().GetGroupID() == body->GetCollisionGroup().GetGroupID())
                     continue;
                 if (other->GetObjectLayer() == Layers::ACTOR)
@@ -150,6 +175,12 @@ namespace MWPhysics
                 ++contacts;
             }
         }
+        result["sceneryPenetration"] = sceneryPenetration;
+        result["wallContacts"] = walls;
+        result["supportContacts"] = supports;
+        result["supportX"] = support.GetX();
+        result["supportY"] = support.GetY();
+        result["supportZ"] = support.GetZ();
         result["actorPenetration"] = actorPenetration;
         result["footNudgeCount"] = footContacts;
         result["slideCorpseHitCount"] = slideContacts;
@@ -159,7 +190,7 @@ namespace MWPhysics
     }
 
     void PhysicsTaskScheduler::sanitizeRagdollSpawn(
-        const std::vector<JPH::Body*>& parts, JPH::Vec3Arg safeAnchor, RagdollStart placement)
+        const std::vector<JPH::Body*>& parts, JPH::Vec3Arg safeAnchor)
     {
         // An animation can place a limb on the other side of a thin wall
         // before its body exists. Continuous collision detection only covers
@@ -170,6 +201,9 @@ namespace MWPhysics
         const MaskedObjectLayerFilter scenery(Layers::SCENERY, Layers::RAGDOLL);
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        settings.mReturnDeepestPoint = true;
+        settings.mUseShrunkenShapeAndConvexRadius = true;
+        settings.mCollectFacesMode = JPH::ECollectFacesMode::CollectFaces;
         const JPH::RVec3 anchor(safeAnchor);
         JPH::Vec3 shift = JPH::Vec3::sZero();
         for (const auto* body : parts)
@@ -183,7 +217,16 @@ namespace MWPhysics
                 anchor, hit, {}, scenery);
             if (!hit.HadHit() || hit.mHit.mFraction <= 0.f)
                 continue;
-            const auto normal = hit.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+            auto normal = hit.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+            const auto& face = hit.mHit.mShape2Face;
+            if (face.size() == 3)
+            {
+                const auto n = (face[1] - face[0]).Cross(face[2] - face[0]).NormalizedOr(JPH::Vec3::sZero());
+                // Project onto the supporting plane, not the diagonal shared
+                // by two coplanar triangles below the same foot.
+                if (std::abs(normal.Dot(n)) > .5f)
+                    normal = hit.mHit.mIsBackFaceHit ? n : -n;
+            }
             const float distance = normal.Dot(travel) * (1.f - hit.mHit.mFraction);
             if (distance > .04f)
                 shift -= normal * distance;
@@ -205,26 +248,6 @@ namespace MWPhysics
             if (query.CastRay(ray, floor, {}, scenery))
             {
                 const float overlap = distance * (1.f - floor.mFraction);
-                // Preserve the animated handoff for a protruding tip only
-                // if the solver can actually see a supporting contact. A thin
-                // child of a compound can be entirely behind a one-sided floor.
-                constexpr float maxPoseLift = 12.f;
-                const float height = static_cast<float>(center.GetZ()) - lowest;
-                if (placement == RagdollStart::Active && overlap > maxPoseLift && overlap <= .25f * height
-                    && overlap <= maxPoseLift * 2.5f)
-                {
-                    const auto trial = JPH::RMat44::sTranslation(JPH::RVec3(0, 0, maxPoseLift)) * pose;
-                    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
-                    query.CollideShape(body->GetShape(), scale, trial, {}, center, hits, {}, scenery);
-                    if (std::any_of(hits.mHits.begin(), hits.mHits.end(), [&](const auto& hit) {
-                            return hit.mBodyID2 == floor.mBodyID && hit.mPenetrationDepth >= 0.f
-                                && hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < -.5f;
-                        }))
-                    {
-                        lift = std::max(lift, maxPoseLift);
-                        continue;
-                    }
-                }
                 lift = std::max(lift, overlap);
             }
         }
@@ -274,6 +297,10 @@ namespace MWPhysics
                 pose.GetTranslation(), obstacles, {}, scenery);
             for (const auto& obstacle : obstacles.mHits)
             {
+                const auto& face = obstacle.mShape2Face;
+                if (face.size() == 3 && obstacle.mFraction == 0.f
+                    && (face[1] - face[0]).Cross(face[2] - face[0]).Dot(shift) >= 0.f)
+                    continue;
                 const auto n = obstacle.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
                 const auto excess = n.Dot(shift - obstacle.mFraction * travel);
                 if (excess > .001f)
@@ -291,7 +318,7 @@ namespace MWPhysics
         if (bodies.empty())
             return;
         if (placement != RagdollStart::Saved)
-            sanitizeRagdollSpawn(bodies, safeAnchor, placement);
+            sanitizeRagdollSpawn(bodies, safeAnchor);
         auto ids = bodyIds(bodies);
         auto joints = jointConstraints(constraints);
         for (auto* body : bodies)

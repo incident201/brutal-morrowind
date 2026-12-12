@@ -2558,12 +2558,26 @@ namespace MWPhysics
         // Find true floor height at a candidate (x, y) near refZ without climbing onto high walls/ledges.
         const auto findFloor = [&](float x, float y, float startZ, float minZ, float& floorZ) -> bool {
             const auto hit = castRay(osg::Vec3f(x, y, startZ), osg::Vec3f(x, y, minZ), {}, {}, staticMask, Layers::ACTOR);
-            if (hit.mHit && hit.mHitNormal.z() > 0.5f)
-            {
-                floorZ = hit.mHitPos.z() + sGroundOffset;
-                return true;
-            }
-            return false;
+            if (!hit.mHit || hit.mHitNormal.z() <= .5f)
+                return false;
+            // A centre ray finds the level, but on a ramp the uphill rim of
+            // the actor's collider touches first. Sweep the actual standing
+            // shape so the clearance search doesn't mistake the slope for a
+            // wall and relocate the actor to the far end of the ramp.
+            const float rise = Constants::sStepSizeUp;
+            const auto start = Misc::Convert::toJolt<JPH::RVec3>(hit.mHitPos + centerOffset)
+                + JPH::Vec3(0, 0, rise);
+            const JPH::RShapeCast cast(shape, JPH::Vec3::sReplicate(1),
+                JPH::RMat44::sRotationTranslation(rotation, start), JPH::Vec3(0, 0, -rise));
+            JPH::AllHitCollisionCollector<JPH::CastShapeCollector> contacts;
+            mTaskScheduler->world().GetNarrowPhaseQuery().CastShape(cast, {}, start, contacts, {},
+                MaskedObjectLayerFilter(staticMask, Layers::ACTOR));
+            float fraction = 1.f;
+            for (const auto& contact : contacts.mHits)
+                if (contact.mFraction > 0.f && contact.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < -.5f)
+                    fraction = std::min(fraction, contact.mFraction);
+            floorZ = hit.mHitPos.z() + sGroundOffset + rise * (1.f - fraction);
+            return true;
         };
 
         struct RecoveryClearanceCallback final : JPH::CollideShapeCollector

@@ -688,7 +688,9 @@ namespace MWPhysics
         for (const auto& [bone, pose] : mLastPoses)
         {
             const auto& source=bones.at(bone);
-            mInitialPoseError = std::max(mInitialPoseError, float((pose.getTrans()-source.getTrans()).length()));
+            const osg::Vec3f displacement = pose.getTrans() - source.getTrans();
+            mInitialPoseError = std::max(mInitialPoseError, displacement.length());
+            mInitialRelativeError = std::max(mInitialRelativeError, (displacement - mInitialPlacement).length());
             osg::Vec3f pa,pb,sa,sb;osg::Quat a,b,soa,sob;
             pose.decompose(pa,a,sa,soa);source.decompose(pb,b,sb,sob);
             for (int i=0;i<16;++i) mInitialMatrixError=std::max(mInitialMatrixError,std::abs(pose.ptr()[i]-source.ptr()[i]));
@@ -905,10 +907,6 @@ namespace MWPhysics
             const float mass = std::max(0.25f, def.mMass * std::pow(size, 2.25f));
             part->mRelativeDensity = density;
             makeBody(*part, bodyWorld, mass);
-            // CCD follows linear travel. Limit rotation of thin wings so
-            // their outer edge cannot fold through the floor in one step.
-            if (def.mIsWing)
-                part->mBody->GetMotionProperties()->SetMaxAngularVelocity(20.f);
             // Give long chains and wide wings a larger solver budget only
             // in the Jolt islands they touch. Ordinary props and NPCs keep
             // the cheaper profile.
@@ -1662,7 +1660,9 @@ namespace MWPhysics
             const float anchorZ = std::clamp(rootOrigin.GetZ(), float(actorPos.z() + 20.f), float(actorPos.z() + 100.f));
             safeAnchor = JPH::Vec3(actorPos.x(), actorPos.y(), anchorZ);
         }
+        const auto start = mBodies.front()->GetCenterOfMassPosition();
         mTaskScheduler->addRagdollBodies(mBodies, mConstraints, mController.get(), safeAnchor, placement);
+        mInitialPlacement = Misc::Convert::toOsg(mBodies.front()->GetCenterOfMassPosition() - start);
         mRegistered = true;
     }
 
@@ -1706,6 +1706,18 @@ namespace MWPhysics
         {
             controller->mBodies.push_back(part->mBody);
             controller->mWaterBodies.emplace_back(part->mBody, part->mRelativeDensity);
+            // The centre of a small child can cross a triangle while the
+            // parent is nearly stationary. Check the real fitted geometry,
+            // including model scale, rather than wing or tail bone names.
+            const auto* shape = part->mBody->GetShape();
+            if (shape->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
+                shape = static_cast<const JPH::OffsetCenterOfMassShape*>(shape)->GetInnerShape();
+            if (shape->GetType() == JPH::EShapeType::Compound)
+            {
+                const float reach = shape->GetLocalBounds().GetExtent().Length();
+                const float margin = mTaskScheduler->world().GetPhysicsSettings().mSpeculativeContactDistance;
+                controller->mThinCompound |= shape->GetInnerRadius() < std::max(.05f * reach, 2.f * margin);
+            }
         }
         for (std::size_t i = 0; i < mParts.size(); ++i)
             if (const auto& part = mParts[i]; part->mEnhancedShape)
@@ -2450,6 +2462,9 @@ namespace MWPhysics
     std::map<std::string, double> Ragdoll::getEnhancementState() const
     {
         auto state = mTaskScheduler->readRagdollControl(mController.get(), mBodies);
+        state["initialRelativeError"] = mInitialRelativeError;
+        state["placementShift"] = mInitialPlacement.length();
+        state["placementLift"] = mInitialPlacement.z();
         state["limbsMask"] = mSeveredLimbsMask;
         state["limbConstraintCount"] = mJoints.size();
         state["limbDetachTransformError"] = mLimbDetachErrors[0];

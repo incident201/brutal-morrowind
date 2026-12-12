@@ -300,7 +300,7 @@ namespace MWPhysics
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
             const JPH::Vec3& linear, const JPH::Vec3& angular);
         void sanitizeRagdollSpawn(
-            const std::vector<JPH::Body*>& bodies, JPH::Vec3Arg safeAnchor, RagdollStart placement);
+            const std::vector<JPH::Body*>& bodies, JPH::Vec3Arg safeAnchor);
         float mDefaultPhysicsDt;
         std::vector<LOSRequest> mLOSCache;
         int mLOSCacheExpiry;
