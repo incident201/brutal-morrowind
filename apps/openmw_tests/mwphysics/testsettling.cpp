@@ -442,6 +442,37 @@ namespace
         EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
     }
 
+    TEST_F(JoltWorld, BentKneeRetainsLateralClearanceWithoutDrivingAgainstTheHardLimit)
+    {
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
+        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        const auto a = JPH::Mat44::sIdentity();
+        const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        const Vec3 spans(JPH::DegreesToRadians(70.f), JPH::DegreesToRadians(12.f), JPH::DegreesToRadians(12.f));
+        RagdollEnhancement::ConeTwist joint(*anchor, *child, a, b, JPH::ESwingType::Pyramid);
+        joint.configure(a, b, spans);
+        RagdollJointControl link;
+        link.joint = &joint;
+        link.configureDrive(true, mWorld.GetGravity().Length());
+        // Near full flexion with six degrees of lateral rotation, as in a
+        // crouched scamp. An elliptical cone would already be at its stop.
+        const auto swing = [](float lateral) {
+            const auto yz = Quat::sRotation(Vec3::sAxisZ(), JPH::DegreesToRadians(64.f))
+                * Quat::sRotation(Vec3::sAxisY(), JPH::DegreesToRadians(lateral));
+            return Quat(0.f, yz.GetY(), yz.GetZ(), yz.GetW()).Normalized();
+        };
+        mScheduler.bodies().SetRotation(child->GetID(), swing(6.f), JPH::EActivation::Activate);
+        link.drive(true, false, 1.f, 0.f);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::Off);
+        EXPECT_EQ(joint.limitViolation(joint.relativeRotation()), 0.f);
+        const auto target = swing(11.f);
+        joint.constraint()->SetTargetOrientationCS(target);
+        EXPECT_NEAR(joint.constraint()->GetTargetOrientationCS().Dot(target), 1.f, 1.e-5f);
+        EXPECT_GT(joint.limitViolation(swing(14.f)), 0.f);
+        joint.constraint()->SetTargetOrientationCS(swing(14.f));
+        EXPECT_NEAR(joint.limitViolation(joint.constraint()->GetTargetOrientationCS()), 0.f, 1.e-4f);
+    }
+
     TEST_F(JoltWorld, NativeMotorDampsAFreeNeckWithoutPullingItBackToTheBindPose)
     {
         auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);

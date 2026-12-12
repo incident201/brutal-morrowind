@@ -75,7 +75,8 @@ namespace MWPhysics::RagdollEnhancement
     // Keep game joint profiles in anatomical order (swing Z, swing Y,
     // twist X). Both the hard joint and the cushion inside its limits use
     // Jolt's projection, including its locked and free axis conventions.
-    inline void setLimits(JPH::SwingTwistConstraintPart& limit, JPH::Vec3Arg spans, float width)
+    inline void setLimits(JPH::SwingTwistConstraintPart& limit, JPH::Vec3Arg spans, float width,
+        JPH::ESwingType type = JPH::ESwingType::Cone)
     {
         const auto halfAngle = [width](float angle) {
             if (angle >= JPH::JPH_PI)
@@ -85,14 +86,16 @@ namespace MWPhysics::RagdollEnhancement
         const float x = halfAngle(spans.GetZ());
         const float y = halfAngle(spans.GetY());
         const float z = halfAngle(spans.GetX());
+        limit.SetSwingType(type);
         limit.SetLimits(-x, x, -y, y, -z, z);
     }
 
     class ConeTwist final
     {
     public:
-        ConeTwist(JPH::Body& a, JPH::Body& b, const JPH::Mat44& frameA, const JPH::Mat44& frameB)
-            : mParent(a), mChild(b), mParentFrame(frameA), mChildFrame(frameB)
+        ConeTwist(JPH::Body& a, JPH::Body& b, const JPH::Mat44& frameA, const JPH::Mat44& frameB,
+            JPH::ESwingType type = JPH::ESwingType::Cone)
+            : mParent(a), mChild(b), mParentFrame(frameA), mChildFrame(frameB), mSwingType(type)
         {
         }
 
@@ -109,6 +112,7 @@ namespace MWPhysics::RagdollEnhancement
             const JPH::Mat44& frameB, JPH::Vec3 spans, JPH::PhysicsSystem* world = nullptr)
         {
             settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+            settings.mSwingType = mSwingType;
             settings.mPosition1 = JPH::RVec3(frameA.GetTranslation());
             settings.mPosition2 = JPH::RVec3(frameB.GetTranslation());
             settings.mTwistAxis1 = frameA.GetAxisX().Normalized();
@@ -146,6 +150,11 @@ namespace MWPhysics::RagdollEnhancement
         const JPH::Mat44& childFrame() const { return mChildFrame; }
         JPH::Vec3 spans() const { return mSpans; }
 
+        void configureLimits(JPH::SwingTwistConstraintPart& limits, float width) const
+        {
+            setLimits(limits, mSpans, width, mSwingType);
+        }
+
         JPH::Quat relativeRotation() const
         {
             return mConstraint->GetRotationInConstraintSpace();
@@ -175,7 +184,7 @@ namespace MWPhysics::RagdollEnhancement
             if (!validRotation(rotation))
                 return std::numeric_limits<float>::max();
             JPH::SwingTwistConstraintPart limits;
-            setLimits(limits, mSpans, 0.f);
+            configureLimits(limits, 0.f);
             JPH::Quat swing, twist;
             rotation.GetSwingTwist(swing, twist);
             JPH::uint clamped;
@@ -188,6 +197,7 @@ namespace MWPhysics::RagdollEnhancement
         JPH::Body& mParent;
         JPH::Body& mChild;
         JPH::Mat44 mParentFrame, mChildFrame;
+        JPH::ESwingType mSwingType;
         JPH::Vec3 mSpans = JPH::Vec3::sZero();
         JPH::Ref<JPH::SwingTwistConstraint> mConstraint;
     };

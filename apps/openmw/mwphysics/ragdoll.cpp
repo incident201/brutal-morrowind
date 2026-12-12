@@ -376,22 +376,25 @@ namespace MWPhysics
             // Relative to water: the chest floats high (the lungs), the rest only just, so a body floats face
             // down, near the surface, its head and limbs drooping a little.
             float mDensity;
+            JPH::ESwingType mSwingType = JPH::ESwingType::Cone;
         };
 
         // A human-sized body (about 128 units tall). Knees and elbows swing mostly one way, so one swing span
-        // is kept small; shoulders and hips are loose.
+        // is kept small. Preserve that lateral allowance at full flexion
+        // using Jolt's pyramid limits. An elliptical cone collapses it at
+        // either end and can lock a bent leg against a second contact.
         constexpr PartDef sPartDefs[] = {
             { "Bip01 Pelvis", "Bip01 Spine1", 11.f, 12.f, -1, 0, 0, 0, 0.8f },
             { "Bip01 Spine1", "Bip01 Neck", 12.f, 15.f, 0, 25, 25, 15, 0.65f },
             { "Bip01 Head", "", Ragdoll::NpcHeadRadius, 5.f, 1, 40, 40, 40, 0.95f },
             { "Bip01 L UpperArm", "Bip01 L Forearm", 4.5f, 3.f, 1, 80, 80, 40, 0.98f },
-            { "Bip01 L Forearm", "Bip01 L Hand", 4.f, 2.f, 3, 70, 10, 20, 0.98f },
+            { "Bip01 L Forearm", "Bip01 L Hand", 4.f, 2.f, 3, 70, 10, 20, 0.98f, JPH::ESwingType::Pyramid },
             { "Bip01 R UpperArm", "Bip01 R Forearm", 4.5f, 3.f, 1, 80, 80, 40, 0.98f },
-            { "Bip01 R Forearm", "Bip01 R Hand", 4.f, 2.f, 5, 70, 10, 20, 0.98f },
+            { "Bip01 R Forearm", "Bip01 R Hand", 4.f, 2.f, 5, 70, 10, 20, 0.98f, JPH::ESwingType::Pyramid },
             { "Bip01 L Thigh", "Bip01 L Calf", 6.5f, 7.f, 0, 60, 40, 15, 0.98f },
-            { "Bip01 L Calf", "Bip01 L Foot", 5.f, 4.f, 7, 70, 10, 10, 0.98f },
+            { "Bip01 L Calf", "Bip01 L Foot", 5.f, 4.f, 7, 70, 10, 10, 0.98f, JPH::ESwingType::Pyramid },
             { "Bip01 R Thigh", "Bip01 R Calf", 6.5f, 7.f, 0, 60, 40, 15, 0.98f },
-            { "Bip01 R Calf", "Bip01 R Foot", 5.f, 4.f, 9, 70, 10, 10, 0.98f },
+            { "Bip01 R Calf", "Bip01 R Foot", 5.f, 4.f, 9, 70, 10, 10, 0.98f, JPH::ESwingType::Pyramid },
         };
 
         constexpr std::size_t sHeadPart = 2;
@@ -1616,9 +1619,13 @@ namespace MWPhysics
             const JPH::Vec3 childAxis = childWorld.GetAxisY();
             const auto jointWorld = JPH::RMat44::sRotationTranslation(
                 JPH::Quat::sFromTo(JPH::Vec3::sAxisX(), childAxis), JPH::RVec3(jointPos));
+            const HumanoidRole role = humanoidAnatomical ? partRoles[i] : HumanoidRole::None;
+            const bool elbow = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
+            const bool knee = role == HumanoidRole::LCalf || role == HumanoidRole::RCalf;
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(parent, child,
                 (parent.GetInverseCenterOfMassTransform() * jointWorld).ToMat44(),
-                (child.GetInverseCenterOfMassTransform() * jointWorld).ToMat44());
+                (child.GetInverseCenterOfMassTransform() * jointWorld).ToMat44(),
+                elbow || knee ? JPH::ESwingType::Pyramid : JPH::ESwingType::Cone);
 
             RagdollJointControl control;
             control.joint = joint.get();
@@ -1632,7 +1639,6 @@ namespace MWPhysics
             control.enhancedSpans = control.baselineSpans;
             control.neutral = JPH::Quat(0, 0, 0, 1);
 
-            const HumanoidRole role = humanoidAnatomical ? partRoles[i] : HumanoidRole::None;
             const JPH::Vec3 childDistal = distalAxisOf(childWorld, jointPos);
             const JPH::Vec3 parentJointPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(parentDef).getTrans());
             const JPH::Vec3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
@@ -1830,7 +1836,7 @@ namespace MWPhysics
                 }
             }
 
-            control.elbow = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
+            control.elbow = elbow;
             creatureControl->mLinks.push_back(control);
             mJoints.push_back(std::move(joint));
         }
@@ -1909,7 +1915,7 @@ namespace MWPhysics
             JPH::Quat::sFromTo(JPH::Vec3::sAxisX(), childAxis), Misc::Convert::toJolt<JPH::RVec3>(position));
         auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(parent, child,
             (parent.GetInverseCenterOfMassTransform() * jointWorld).ToMat44(),
-            (child.GetInverseCenterOfMassTransform() * jointWorld).ToMat44());
+            (child.GetInverseCenterOfMassTransform() * jointWorld).ToMat44(), sPartDefs[childIndex].mSwingType);
         RagdollJointControl control;
         control.joint = joint.get(); control.parent = parentIndex; control.child = childIndex;
         control.limbRoot = (childIndex == 3 || childIndex == 5 || childIndex == 7 || childIndex == 9);

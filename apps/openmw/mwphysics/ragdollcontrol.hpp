@@ -55,7 +55,7 @@ namespace MWPhysics
                 frequency = omega / (2.f * JPH::JPH_PI * std::sqrt(softWidth));
                 drag = 2.f * inertia * omega * (neck ? 1.f : .15f);
             }
-            RagdollEnhancement::setLimits(cushion, joint->spans(), softWidth);
+            joint->configureLimits(cushion, softWidth);
             joint->constraint()->SetMaxFrictionTorque(gravityTorque * (creature ? .025f : .08f));
             swingDrive = twistDrive = Drive::Off;
         }
