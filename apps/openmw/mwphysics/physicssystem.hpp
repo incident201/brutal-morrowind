@@ -61,6 +61,7 @@ namespace MWPhysics
     class Object;
     class Actor;
     class Ragdoll;
+    struct WalkingFeet;
     class PhysicsTaskScheduler;
     class Projectile;
     class ProjectileMedium;
@@ -511,29 +512,10 @@ namespace MWPhysics
         struct KickWatch { MWWorld::Ptr actor, attacker; osg::Vec3f direction; float age=0.f; float lift=0.f; };
         std::unordered_map<const MWWorld::LiveCellRefBase*, KickWatch> mKickWatches;
         ObjectMap mObjects;
-        void applyNpcRagdollFootNudges(float duration);
+        void updateFootContacts();
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<Ragdoll>> mRagdolls;
-        struct RagdollFootCooldownKey
-        {
-            const MWWorld::LiveCellRefBase* actor = nullptr;
-            const MWWorld::LiveCellRefBase* ragdoll = nullptr;
-            bool operator==(const RagdollFootCooldownKey&) const = default;
-        };
-        struct RagdollFootCooldownHash
-        {
-            std::size_t operator()(const RagdollFootCooldownKey& key) const noexcept
-            {
-                const auto h1 = std::hash<const void*>{}(key.actor);
-                const auto h2 = std::hash<const void*>{}(key.ragdoll);
-                return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
-            }
-        };
-        struct RagdollFootCooldownTimers
-        {
-            std::array<float, 7> walk{};
-            std::array<float, 7> slide{};
-        };
-        std::unordered_map<RagdollFootCooldownKey, RagdollFootCooldownTimers, RagdollFootCooldownHash> mRagdollFootCooldowns;
+
+        std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<WalkingFeet>> mWalkingFeet;
         struct RagdollAnimationSample
         {
             std::map<std::string, osg::Matrixf, std::less<>> bones;

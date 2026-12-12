@@ -69,41 +69,13 @@ namespace MWPhysics
         return action->kick(part, point, velocity, id);
     }
 
-    void PhysicsTaskScheduler::queryRagdollBodiesInAabbs(
-        const std::vector<std::pair<JPH::Vec3, JPH::Vec3>>& boxes,
-        std::vector<RagdollBroadphaseHit>& hits) const
+    bool PhysicsTaskScheduler::hasRagdollInBox(const JPH::AABox& box) const
     {
-        hits.clear();
-        if (mRagdollTransforms.empty())
-            return;
-        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> collector;
-        for (std::size_t i = 0; i < boxes.size(); ++i)
-        {
-            collector.Reset();
-            mWorld.GetBroadPhaseQuery().CollideAABox(JPH::AABox(boxes[i].first, boxes[i].second), collector,
-                JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-                MaskedObjectLayerFilter(Layers::DYNAMIC_WORLD));
-            for (auto id : collector.mHits)
-            {
-                const auto* body = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(id);
-                if (!body || body->GetObjectLayer() != Layers::RAGDOLL)
-                    continue;
-                if (const auto* holder = getUserPointer(body))
-                    if (const auto* ref = holder->getPtr().mRef)
-                        hits.push_back({ i, body, ref });
-            }
-        }
-    }
-
-    void PhysicsTaskScheduler::applyRagdollFootNudges(std::vector<RagdollFootQuery>& queries)
-    {
-        if (queries.empty())
-            return;
-        for (auto& query : queries)
-        {
-            if (query.action)
-                query.nudgedMask = query.action->footNudge(query.contact);
-        }
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> collector;
+        mWorld.GetBroadPhaseQuery().CollideAABox(box, collector,
+            JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
+            JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL));
+        return collector.HadHit();
     }
 
     bool PhysicsTaskScheduler::applyRagdollCorpseImpulse(RagdollStepAction* action, std::size_t part,
@@ -137,12 +109,19 @@ namespace MWPhysics
     {
         auto result = action->snapshot();
         double penetration = 0;
+        unsigned footContacts = 0;
+        unsigned slideContacts = 0;
         unsigned contacts = 0;
         // A diagnostic query measures real overlap even for two sleeping
         // islands, which no longer generate contact events each frame.
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         for (const auto* body : bodies)
         {
+            if (const auto it = mRagdollTransforms.find(body); it != mRagdollTransforms.end())
+            {
+                footContacts += it->second.steps;
+                slideContacts += it->second.slides;
+            }
             hits.Reset();
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
                 body->GetCenterOfMassTransform(), {}, body->GetCenterOfMassPosition(), hits,
@@ -158,6 +137,8 @@ namespace MWPhysics
                 ++contacts;
             }
         }
+        result["footNudgeCount"] = footContacts;
+        result["slideCorpseHitCount"] = slideContacts;
         result["otherRagdollPenetration"] = penetration;
         result["otherRagdollContacts"] = contacts;
         return result;

@@ -78,6 +78,7 @@
 #include "constants.hpp"
 
 #include "joltfilters.hpp"
+#include "walkingfeet.hpp"
 #include "water.hpp"
 #include "../mwrender/joltdebugdraw.hpp"
 #include "heightfield.hpp"
@@ -196,6 +197,7 @@ namespace MWPhysics
         mSuperKickSources.clear();
         mSuperKickVictims.clear();
         mKickWatches.clear();
+        mWalkingFeet.clear();
         mRagdolls.clear();
         mActors.clear();
         mProjectiles.clear();
@@ -546,13 +548,7 @@ namespace MWPhysics
     void PhysicsSystem::remove(const MWWorld::Ptr& ptr)
     {
         stopNpcRagdoll(ptr);
-        for (auto it = mRagdollFootCooldowns.begin(); it != mRagdollFootCooldowns.end(); )
-        {
-            if (it->first.actor == ptr.mRef || it->first.ragdoll == ptr.mRef)
-                it = mRagdollFootCooldowns.erase(it);
-            else
-                ++it;
-        }
+        mWalkingFeet.erase(ptr.mRef);
         if (ptr == mHeldObject)
         {
             mHeldObject = {};
@@ -591,13 +587,7 @@ namespace MWPhysics
             mHeldObject = updated;
         if (old.mRef != updated.mRef)
         {
-            for (auto it = mRagdollFootCooldowns.begin(); it != mRagdollFootCooldowns.end(); )
-            {
-                if (it->first.actor == old.mRef || it->first.ragdoll == old.mRef)
-                    it = mRagdollFootCooldowns.erase(it);
-                else
-                    ++it;
-            }
+            mWalkingFeet.erase(old.mRef);
             if (auto source = mSuperKickSources.extract(old.mRef); !source.empty())
             { source.key() = updated.mRef; mSuperKickSources.insert(std::move(source)); }
             if (auto victim = mSuperKickVictims.extract(old.mRef); !victim.empty())
@@ -1128,13 +1118,6 @@ namespace MWPhysics
         }
         mSuperKickSources.erase(ptr.mRef);
         mSuperKickVictims.erase(ptr.mRef);
-        for (auto it = mRagdollFootCooldowns.begin(); it != mRagdollFootCooldowns.end(); )
-        {
-            if (it->first.ragdoll == ptr.mRef)
-                it = mRagdollFootCooldowns.erase(it);
-            else
-                ++it;
-        }
         const auto found = mRagdolls.find(ptr.mRef);
         if (found == mRagdolls.end())
             return;
@@ -2166,7 +2149,7 @@ namespace MWPhysics
                 MWBase::Environment::get().getMechanicsManager()->forceStateUpdate(actor);
             }
             mKickWatches.clear();
-            mRagdollFootCooldowns.clear();
+            mWalkingFeet.clear();
             return;
         }
 
@@ -2207,7 +2190,7 @@ namespace MWPhysics
         // worker timing. Include bodies just created by a ledge watch, wait once
         // for the whole group, then select one deterministic residual clock.
         processSuperKickContacts();
-        applyNpcRagdollFootNudges(duration);
+        updateFootContacts();
         struct Update
         {
             MWWorld::Ptr ptr;
@@ -2477,56 +2460,34 @@ namespace MWPhysics
         }
     }
 
-    void PhysicsSystem::applyNpcRagdollFootNudges(float duration)
+    void PhysicsSystem::updateFootContacts()
     {
-        if (!std::isfinite(duration) || duration <= 0.f)
-            return;
         if (mRagdolls.empty())
         {
-            mRagdollFootCooldowns.clear();
+            mWalkingFeet.clear();
             return;
         }
-        for (auto it = mRagdollFootCooldowns.begin(); it != mRagdollFootCooldowns.end(); )
-        {
-            bool anyActive = false;
-            for (float& timer : it->second.walk)
-            {
-                if (timer > 0.f)
-                {
-                    timer = std::max(0.f, timer - duration);
-                    anyActive = anyActive || timer > 0.f;
-                }
-            }
-            for (float& timer : it->second.slide)
-            {
-                if (timer > 0.f)
-                {
-                    timer = std::max(0.f, timer - duration);
-                    anyActive = anyActive || timer > 0.f;
-                }
-            }
-            if (!anyActive)
-                it = mRagdollFootCooldowns.erase(it);
-            else
-                ++it;
-        }
-
-        struct MovingActorFoot
-        {
-            const MWWorld::LiveCellRefBase* ref = nullptr;
-            ESM::RefId worldSpace;
-            osg::Vec3f position;
-            osg::Vec3f velocity;
-            float radius = 20.f;
-            float zMin = 0.f;
-            float zMax = 0.f;
-            bool sliding = false;
-        };
-        std::vector<MovingActorFoot> movers;
-        movers.reserve(8);
+        // Only sample animation for movers actually near a ragdoll. The
+        // broad phase contains the real parts, including detached limbs.
+        for (auto& [_, pair] : mWalkingFeet)
+            pair->updated = false;
         for (const auto& [ref, actor] : mActors)
         {
-            if (!actor || !actor->isActive() || actor->isRagdoll())
+            if (!actor || !actor->isActive() || actor->isRagdoll()
+                || actor->getCollisionObject()->GetObjectLayer() != Layers::ACTOR)
+                continue;
+            const auto velocity = actor->getSimulationVelocity();
+            const osg::Vec3f forward(velocity.x(), velocity.y(), 0.f);
+            if (!forward.valid() || forward.length2() < 1.f)
+                continue;
+            const auto pos = actor->getPosition();
+            const auto half = actor->getHalfExtents();
+            const float width = std::max(half.x(), half.y());
+            const float reach = width + std::min(forward.length() * .15f, 100.f);
+            const auto origin = Misc::Convert::toJolt<JPH::Vec3>(pos);
+            if (!pos.valid() || !half.valid() || width <= 0.f
+                || !mTaskScheduler->hasRagdollInBox({ origin - JPH::Vec3(reach, reach, width),
+                    origin + JPH::Vec3(reach, reach, half.z()) }))
                 continue;
             const auto ptr = actor->getPtr();
             if (!ptr.isInCell() || !ptr.getRefData().isEnabled())
@@ -2534,155 +2495,40 @@ namespace MWPhysics
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
             if (stats.isDead())
                 continue;
-            const osg::Vec3f vel = actor->getSimulationVelocity();
-            const float speedXY = std::hypot(vel.x(), vel.y());
-            if (!std::isfinite(speedXY) || speedXY < 40.f)
-                continue;
-            osg::Vec3f pos = actor->getPosition();
-            const osg::Vec3f half = actor->getHalfExtents();
-            if (!pos.valid() || !half.valid())
-                continue;
+            const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
             const bool sliding = stats.mBrutalSliding;
-            float radius = std::clamp(std::max(half.x(), half.y()) * 0.95f, 14.f, 38.f);
-            if (sliding)
+            const float radius = std::clamp(.39f * std::min(half.x(), half.y()), 2.f, 16.f);
+            auto& feet = mWalkingFeet[ref];
+            if (!feet)
+                feet = std::make_unique<WalkingFeet>();
+            feet->updated = true;
+            const auto direction = forward / forward.length();
+            constexpr std::array<std::string_view, 2> ankles{ "Bip01 L Foot", "Bip01 R Foot" };
+            constexpr std::array<std::string_view, 2> toes{ "Bip01 L Toe0", "Bip01 R Toe0" };
+            for (std::size_t i = 0; i < ankles.size(); ++i)
             {
-                pos.x() += (vel.x() / speedXY) * 16.f;
-                pos.y() += (vel.y() / speedXY) * 16.f;
-                radius *= 1.20f;
-            }
-            const float footHeight = std::clamp(half.z() * 1.35f, 36.f, 92.f);
-            movers.push_back(MovingActorFoot{
-                ref,
-                ptr.getCell()->getCell()->getWorldSpace(),
-                pos,
-                osg::Vec3f(vel.x(), vel.y(), 0.f),
-                radius,
-                pos.z() - 6.f,
-                pos.z() + footHeight,
-                sliding,
-            });
-        }
-        if (movers.empty())
-            return;
-
-        // Query Jolt's dynamic broadphase once across all moving actors so both
-        // intact corpses and far-flung detached fragments are filtered spatially by
-        // their actual world AABBs before ever taking the exclusive physics lock.
-        std::vector<std::pair<JPH::Vec3, JPH::Vec3>> footBoxes;
-        footBoxes.reserve(movers.size());
-        for (const auto& mover : movers)
-        {
-            footBoxes.emplace_back(
-                JPH::Vec3(mover.position.x() - mover.radius, mover.position.y() - mover.radius, mover.zMin),
-                JPH::Vec3(mover.position.x() + mover.radius, mover.position.y() + mover.radius, mover.zMax));
-        }
-
-        std::vector<PhysicsTaskScheduler::RagdollBroadphaseHit> broadphaseHits;
-        mTaskScheduler->queryRagdollBodiesInAabbs(footBoxes, broadphaseHits);
-        if (broadphaseHits.empty())
-            return;
-
-        std::vector<PhysicsTaskScheduler::RagdollFootQuery> queries;
-        std::vector<RagdollFootCooldownKey> queryKeys;
-        std::set<std::pair<std::size_t, const MWWorld::LiveCellRefBase*>> queuedPairs;
-
-        for (const auto& hit : broadphaseHits)
-        {
-            if (hit.boxIndex >= movers.size() || !hit.ref || !hit.body)
-                continue;
-            const auto pairKey = std::make_pair(hit.boxIndex, hit.ref);
-            if (queuedPairs.contains(pairKey))
-                continue;
-            const auto ragIt = mRagdolls.find(hit.ref);
-            if (ragIt == mRagdolls.end() || !ragIt->second || mPushRagdolls.contains(hit.ref))
-                continue;
-            const auto& ragdoll = *ragIt->second;
-            RagdollStepAction* action = ragdoll.getStepAction();
-            if (!action)
-                continue;
-            const auto ragPtr = ragdoll.getPtr();
-            if (!ragPtr.isInCell() || !ragPtr.getRefData().isEnabled())
-                continue;
-            const auto& stats = ragPtr.getClass().getCreatureStats(ragPtr);
-            if (!stats.isDead() || stats.mBrutalGroundFinisherVictim)
-                continue;
-            const auto& mover = movers[hit.boxIndex];
-            if (mover.worldSpace != ragPtr.getCell()->getCell()->getWorldSpace())
-                continue;
-
-            const auto& bodies = ragdoll.getCollisionBodies();
-            const auto bodyIt = std::find(bodies.begin(), bodies.end(), hit.body);
-            if (bodyIt == bodies.end())
-                continue;
-            const std::size_t part = static_cast<std::size_t>(std::distance(bodies.begin(), bodyIt));
-            const unsigned fragBit = 1u << ragdoll.fragmentIndex(part);
-
-            const unsigned heldMask = (ragPtr == mHeldObject && mHeldFragment != 0)
-                ? heldFragmentBitMask(mHeldFragment) : 0u;
-            const RagdollFootCooldownKey key{ mover.ref, hit.ref };
-            unsigned cooldownMask = 0u;
-            if (const auto cdIt = mRagdollFootCooldowns.find(key); cdIt != mRagdollFootCooldowns.end())
-            {
-                const auto& activeTimers = mover.sliding ? cdIt->second.slide : cdIt->second.walk;
-                for (unsigned frag = 0; frag < 7; ++frag)
-                    if (activeTimers[frag] > 0.f)
-                        cooldownMask |= (1u << frag);
-            }
-            const unsigned ignoredMask = heldMask | cooldownMask;
-            if ((ignoredMask & fragBit) != 0)
-                continue;
-
-            queuedPairs.insert(pairKey);
-            PhysicsTaskScheduler::RagdollFootQuery query;
-            query.action = action;
-            query.contact.position = Misc::Convert::toJolt<JPH::Vec3>(mover.position);
-            query.contact.velocity = Misc::Convert::toJolt<JPH::Vec3>(mover.velocity);
-            query.contact.radius = mover.radius;
-            query.contact.zMin = mover.zMin;
-            query.contact.zMax = mover.zMax;
-            query.contact.ignoredFragmentMask = ignoredMask;
-            query.contact.sliding = mover.sliding;
-            queries.push_back(query);
-            queryKeys.push_back(key);
-        }
-
-        if (queries.empty())
-            return;
-
-        mTaskScheduler->applyRagdollFootNudges(queries);
-
-        for (std::size_t i = 0; i < queries.size(); ++i)
-        {
-            const unsigned mask = queries[i].nudgedMask;
-            auto& timers = mRagdollFootCooldowns[queryKeys[i]];
-            // A tilted limb can overlap the broadphase box without touching the
-            // foot cylinder. Back off failed narrowphase probes as well, instead
-            // of taking the physics lock and repeating GJK every render frame.
-            if (!mask)
-            {
-                for (unsigned frag = 0; frag < 7; ++frag)
-                    if (!(queries[i].contact.ignoredFragmentMask & (1u << frag)))
+                // In first person the active skeleton may have only arms.
+                // Keep a finite stride width in that case, also for creatures
+                // without the biped's bone names.
+                const osg::Vec3f side(direction.y(), -direction.x(), 0);
+                auto target = pos + side * (i == 0 ? -radius : radius)
+                    + direction * (sliding ? 1.5f * width : .5f * radius) + osg::Vec3f(0, 0, radius);
+                if (animation)
+                {
+                    if (const auto foot = animation->getBoneWorldMatrix(ankles[i]))
                     {
-                        auto& timer = queries[i].contact.sliding ? timers.slide[frag] : timers.walk[frag];
-                        timer = std::max(timer, 0.10f);
+                        auto boot = foot->getTrans();
+                        if (const auto toe = animation->getBoneWorldMatrix(toes[i]))
+                            boot = (boot + toe->getTrans()) * .5f;
+                        if (boot.valid() && (boot - pos).length2() < half.length2() * 4.f)
+                            target = boot;
                     }
-                continue;
-            }
-            for (unsigned frag = 0; frag < 7; ++frag)
-            {
-                if (!(mask & (1u << frag)))
-                    continue;
-                if (queries[i].contact.sliding)
-                {
-                    timers.slide[frag] = 0.55f;
-                    timers.walk[frag] = std::max(timers.walk[frag], 0.55f);
                 }
-                else
-                {
-                    timers.walk[frag] = 0.20f;
-                }
+                feet->track(*mTaskScheduler, i, Misc::Convert::toJolt<JPH::RVec3>(target),
+                    Misc::Convert::toJolt<JPH::Vec3>(forward), radius, sliding);
             }
         }
+        std::erase_if(mWalkingFeet, [](const auto& entry) { return !entry.second->updated; });
     }
 
     osg::Vec3f PhysicsSystem::findSafeRecoveryPosition(Actor* actor, const osg::Vec3f& com, float bottomZ,

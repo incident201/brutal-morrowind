@@ -47,10 +47,14 @@ namespace MWPhysics
         constexpr JPH::ObjectLayer RAGDOLL = DYNAMIC_WORLD;
         constexpr JPH::ObjectLayer HELD = 1 << 9;
         constexpr JPH::ObjectLayer RELEASED = 1 << 10;
+        // Force-limited feet participate only in the solver. They are never
+        // obstacles for actor motion, projectiles, ray casts or interaction.
+        constexpr JPH::ObjectLayer FOOT = 1 << 11;
+        constexpr JPH::ObjectLayer SLIDING_FOOT = FOOT | (1 << 12);
         constexpr JPH::ObjectLayer INACTIVE = 0;
         constexpr JPH::ObjectLayer SCENERY = WORLD | DOOR | HEIGHTMAP;
 
-        constexpr JPH::ObjectLayer group(JPH::ObjectLayer layer) { return layer & ~(HELD | RELEASED); }
+        constexpr JPH::ObjectLayer group(JPH::ObjectLayer layer) { return (layer & FOOT) ? 0 : layer & ~(HELD | RELEASED); }
     }
 
     enum CollisionMask
@@ -74,7 +78,7 @@ namespace MWPhysics
 
         JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override
         {
-            if (layer & (Layers::DYNAMIC_WORLD | Layers::ACTOR | Layers::DOOR))
+            if (layer & (Layers::DYNAMIC_WORLD | Layers::ACTOR | Layers::DOOR | Layers::FOOT))
                 return BroadPhaseLayers::MOVING;
             if (layer & (Layers::WORLD | Layers::HEIGHTMAP | Layers::CAMERA_ONLY))
                 return BroadPhaseLayers::WORLD;
@@ -97,7 +101,7 @@ namespace MWPhysics
     public:
         bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer tree) const override
         {
-            if (layer & Layers::DYNAMIC_WORLD)
+            if (layer & (Layers::DYNAMIC_WORLD | Layers::FOOT))
                 return tree != BroadPhaseLayers::QUERY_ONLY;
             return (layer & (Layers::SCENERY | Layers::CAMERA_ONLY | Layers::ACTOR)) && tree == BroadPhaseLayers::MOVING;
         }
@@ -110,6 +114,12 @@ namespace MWPhysics
         {
             if ((a | b) & Layers::HELD)
                 return false;
+            if ((a | b) & Layers::FOOT)
+            {
+                const auto other = a & Layers::FOOT ? b : a;
+                return other == Layers::RAGDOLL || other == Layers::WORLD || other == Layers::HEIGHTMAP
+                    || other == Layers::DOOR;
+            }
             if (!(a & Layers::DYNAMIC_WORLD))
                 std::swap(a, b);
             if (!(a & Layers::DYNAMIC_WORLD))

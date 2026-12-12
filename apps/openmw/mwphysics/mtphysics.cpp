@@ -427,6 +427,7 @@ namespace MWPhysics
         settings.mNumVelocitySteps = 10;
         settings.mNumPositionSteps = 4;
         mWorld.SetPhysicsSettings(settings);
+        mContacts->mSpeculativeContactDistance = settings.mSpeculativeContactDistance;
     }
 
     PhysicsTaskScheduler::~PhysicsTaskScheduler()

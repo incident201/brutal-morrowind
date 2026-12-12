@@ -12,7 +12,6 @@
 #include <optional>
 #include <stdexcept>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
-#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 
 namespace MWPhysics
@@ -157,8 +156,6 @@ namespace MWPhysics
         JPH::Vec3 mLastImpulse{ 0, 0, 0 }, mLastPrimaryAngularImpulse{ 0, 0, 0 };
         float mLastProceduralH = 0, mLastImpactScale = 1;
         std::uint64_t mFragmentKickCount = 0;
-        std::uint64_t mFootNudgeCount = 0;
-        std::uint64_t mSlideCorpseHitCount = 0;
         std::uint64_t mMeleeCorpseHitCount = 0;
         std::uint64_t mThrownCorpseHitCount = 0;
         std::array<bool, 7> mFootWoken{};
@@ -465,270 +462,6 @@ namespace MWPhysics
             return true;
         }
 
-        unsigned footNudge(const RagdollFootContact& contact) override
-        {
-            if (mBodies.empty() || !RagdollEnhancement::finite(contact.position)
-                || !RagdollEnhancement::finite(contact.velocity)
-                || !std::isfinite(contact.radius) || contact.radius <= 0
-                || !std::isfinite(contact.zMin) || !std::isfinite(contact.zMax)
-                || contact.zMax < contact.zMin)
-                return 0;
-            const float speedXY = std::sqrt(contact.velocity.GetX() * contact.velocity.GetX()
-                + contact.velocity.GetY() * contact.velocity.GetY());
-            if (!std::isfinite(speedXY) || speedXY < float(40))
-                return 0;
-            const JPH::Vec3 moveDir(contact.velocity.GetX() / speedXY, contact.velocity.GetY() / speedXY, 0);
-            const float radiusSq = contact.radius * contact.radius;
-            const JPH::Vec3 footRef(contact.position.GetX(), contact.position.GetY(), contact.position.GetZ() + float(10));
-            const float footHalfHeight = std::max(float(0.5) * (contact.zMax - contact.zMin), float(0.01));
-            const float footMidZ = float(0.5) * (contact.zMin + contact.zMax);
-            JPH::CylinderShape footShape(footHalfHeight, contact.radius,
-                std::min({ .02f, .25f * footHalfHeight, .25f * contact.radius }));
-            footShape.SetEmbedded();
-            const auto footTransform = JPH::RMat44::sRotationTranslation(JPH::Quat::sRotation(
-                JPH::Vec3::sAxisX(), .5f * JPH::JPH_PI), JPH::RVec3(contact.position.GetX(), contact.position.GetY(), footMidZ));
-
-            struct TouchedPart
-            {
-                std::size_t part = 0;
-                float distSq = std::numeric_limits<float>::max();
-                float depth = 0;
-                JPH::Vec3 hitPoint{ 0, 0, 0 };
-                JPH::Vec3 outwardNormal{ 0, 0, 0 };
-            };
-            std::array<TouchedPart, 7> best{};
-            std::array<std::vector<TouchedPart>, 7> touchedParts{};
-            unsigned touchedMask = 0;
-
-            for (std::size_t i = 0; i < mBodies.size(); ++i)
-            {
-                auto* body = mBodies[i];
-                if (!body || !body->IsInBroadPhase() || !body->IsDynamic()
-                    || !std::isfinite(inverseMass(*body)) || inverseMass(*body) <= 0)
-                    continue;
-                const unsigned frag = fragmentIndex(i);
-                if (contact.ignoredFragmentMask & (1u << frag))
-                    continue;
-                const auto& bMin = body->GetWorldSpaceBounds().mMin;
-                const auto& bMax = body->GetWorldSpaceBounds().mMax;
-                if (bMax.GetZ() < contact.zMin || bMin.GetZ() > contact.zMax)
-                    continue;
-                const float cx = std::clamp(contact.position.GetX(), bMin.GetX(), bMax.GetX());
-                const float cy = std::clamp(contact.position.GetY(), bMin.GetY(), bMax.GetY());
-                const float dx = cx - contact.position.GetX();
-                const float dy = cy - contact.position.GetY();
-                if (dx * dx + dy * dy > radiusSq)
-                    continue;
-
-                // Do not pull a resting part backward into the actor's heels after stepping past it.
-                const JPH::Vec3 bodyOrigin = centerOfMass(*body);
-                const JPH::Vec3 toBodyXY(bodyOrigin.GetX() - contact.position.GetX(), bodyOrigin.GetY() - contact.position.GetY(), 0);
-                const float toBodyLenSq = toBodyXY.LengthSq();
-                if (toBodyLenSq > radiusSq * float(0.36))
-                {
-                    const float approach = moveDir.Dot(toBodyXY) / std::sqrt(toBodyLenSq);
-                    if (approach < float(-0.35))
-                        continue;
-                }
-
-                // Resolve against the actual convex pieces, including feet
-                // and compound creature limbs at the edge of the cylinder.
-                JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
-                body->GetTransformedShape().CollideShape(&footShape, JPH::Vec3::sReplicate(1), footTransform,
-                    {}, footTransform.GetTranslation(), hits);
-                if (!hits.HadHit() || hits.mHit.mPenetrationDepth < 0.f)
-                    continue;
-                const auto hitPoint = JPH::Vec3(footTransform.GetTranslation()) + hits.mHit.mContactPointOn2;
-                const auto outwardNormal = hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-                const auto penDepth = hits.mHit.mPenetrationDepth;
-
-                const float distSq = (hitPoint - footRef).LengthSq();
-                const TouchedPart tp{ i, distSq, penDepth, hitPoint, outwardNormal };
-                touchedParts[frag].push_back(tp);
-                if (!(touchedMask & (1u << frag)) || penDepth > best[frag].depth + float(0.5)
-                    || (std::abs(penDepth - best[frag].depth) <= float(0.5) && distSq < best[frag].distSq))
-                {
-                    best[frag] = tp;
-                    touchedMask |= (1u << frag);
-                }
-            }
-
-            if (!touchedMask)
-                return 0;
-
-            unsigned nudgedMask = 0;
-            const float localTargetXY = contact.sliding
-                ? std::clamp(speedXY * float(1.30), float(200), float(380))
-                : std::min(speedXY * float(0.45), float(90));
-            const float carryTargetXY = contact.sliding
-                ? std::clamp(speedXY * float(0.68), float(130), float(260))
-                : std::min(speedXY * float(0.14), float(32));
-            for (unsigned frag = 0; frag < 7; ++frag)
-            {
-                if (!(touchedMask & (1u << frag)))
-                    continue;
-                const auto& cand = best[frag];
-                auto* hit = mBodies[cand.part];
-                const JPH::Vec3 bodyPos = centerOfMass(*hit);
-                JPH::Vec3 awayXY(bodyPos.GetX() - contact.position.GetX(), bodyPos.GetY() - contact.position.GetY(), 0);
-                const float awayLenSq = awayXY.LengthSq();
-                if (awayLenSq > float(1e-4))
-                    awayXY /= std::sqrt(awayLenSq);
-                else
-                    awayXY = moveDir;
-
-                // Use the true GJK/EPA outward horizontal normal when available so the corpse
-                // clears the walking actor's capsule cleanly instead of being walked through.
-                JPH::Vec3 normalXY(cand.outwardNormal.GetX(), cand.outwardNormal.GetY(), 0);
-                if (normalXY.LengthSq() > float(1e-4))
-                {
-                    normalXY = normalXY.Normalized();
-                    if (normalXY.Dot(awayXY) < float(0))
-                        normalXY = -normalXY;
-                }
-                else
-                    normalXY = awayXY;
-
-                // For large creature corpses, combine the true capsule-outward normal with a
-                // lateral deflection out of the walking NPC's lane so the corpse visibly parts
-                // around the passer-by without blocking narrow corridors.
-                JPH::Vec3 lateralDir = (normalXY * float(0.65) + awayXY * float(0.35));
-                if (lateralDir.LengthSq() > float(1e-4))
-                    lateralDir = lateralDir.Normalized();
-                else
-                    lateralDir = awayXY;
-                if (mCreature && !contact.sliding)
-                {
-                    const JPH::Vec3 side(-moveDir.GetY(), moveDir.GetX(), 0);
-                    const float sideSign = lateralDir.Dot(side) >= float(0) ? float(1) : float(-1);
-                    lateralDir = (lateralDir * float(0.60) + side * (sideSign * float(0.40))).Normalized();
-                }
-
-                JPH::Vec3 pushDir = contact.sliding
-                    ? (moveDir * float(0.82) + awayXY * float(0.18))
-                    : (mCreature
-                        ? (moveDir * float(0.35) + lateralDir * float(0.65))
-                        : (moveDir * float(0.65) + awayXY * float(0.35)));
-                const float pushLenSq = pushDir.LengthSq();
-                if (pushLenSq > float(1e-4))
-                    pushDir /= std::sqrt(pushLenSq);
-                else
-                    pushDir = moveDir;
-
-                std::vector<JPH::Body*> fragmentBodies;
-                fragmentBodies.reserve(mBodies.size());
-                for (std::size_t i = 0; i < mBodies.size(); ++i)
-                {
-                    auto* b = mBodies[i];
-                    if (sameFragment(cand.part, i) && b && b->IsInBroadPhase() && !!b->IsDynamic()
-                        && std::isfinite(inverseMass(*b)) && inverseMass(*b) > 0)
-                        fragmentBodies.push_back(b);
-                }
-                if (fragmentBodies.empty())
-                    continue;
-
-                float fragmentMass = 0;
-                for (const auto* body : fragmentBodies)
-                    fragmentMass += float(1) / inverseMass(*body);
-                // Ordinary contact supplies a bounded impulse: a heavy carcass
-                // must not acquire the same clearance speed as a severed hand.
-                const float walkScale = contact.sliding
-                    ? float(1)
-                    : std::clamp(std::pow(float(64) / fragmentMass, float(0.75)), float(0.12), float(1));
-                const bool singleBody = fragmentBodies.size() == 1;
-                const float currentAlong = hit->GetLinearVelocity().Dot(pushDir);
-                // Add bounded depth-proportional clearance speed so deep overlap resolves promptly.
-                const float depthBoost = mCreature && !contact.sliding
-                    ? std::clamp(cand.depth * float(0.5), float(0), float(8))
-                    : float(0);
-                const float desiredLocalXY = singleBody
-                    ? (contact.sliding ? std::clamp(speedXY * float(1.15), float(180), float(360))
-                                       : std::min(speedXY * float(0.35), float(70)) * walkScale)
-                    : std::min(float(340), (localTargetXY + depthBoost) * walkScale);
-                const float neededLocalXY = desiredLocalXY - std::max(float(0), currentAlong);
-                const float minNeeded = contact.sliding ? float(28) : float(4);
-                if (neededLocalXY < minNeeded)
-                    continue;
-
-                const float localDeltaZ = contact.sliding
-                    ? std::clamp(neededLocalXY * float(0.24), float(25), float(75))
-                    : float(0);
-                const JPH::Vec3 localDeltaV = pushDir * neededLocalXY + JPH::Vec3(0, 0, localDeltaZ);
-                const JPH::Vec3 localTotalImpulse = localDeltaV / inverseMass(*hit);
-                const float maxImpulse = mCreature ? float(180000) : float(80000);
-                if (!RagdollEnhancement::finite(localTotalImpulse)
-                    || localTotalImpulse.LengthSq() > maxImpulse * maxImpulse)
-                    continue;
-
-                JPH::Vec3 pointImpulse = localTotalImpulse * float(0.30);
-                const JPH::Vec3 arm = cand.hitPoint - bodyPos;
-                JPH::Vec3 angular = (hit->GetInverseInertia().Multiply3x3(arm.Cross(pointImpulse)));
-                if (!RagdollEnhancement::finite(arm) || !RagdollEnhancement::finite(angular)
-                    || !RagdollEnhancement::finite(angular.LengthSq()))
-                    continue;
-                const float maxSpin = contact.sliding ? float(6) : walkScale;
-                if (angular.LengthSq() > maxSpin * maxSpin)
-                {
-                    const float scale = maxSpin / angular.Length();
-                    pointImpulse *= scale;
-                }
-                const JPH::Vec3 centralImpulse = localTotalImpulse - pointImpulse;
-
-                // Wake only the struck connected fragment so unrelated resting parts stay asleep.
-                const bool wasAsleep = std::none_of(fragmentBodies.begin(), fragmentBodies.end(),
-                    [](const JPH::Body* b) { return b->IsActive(); });
-                for (auto* b : fragmentBodies)
-                    activate(b);
-                if (wasAsleep || mFootWoken[frag])
-                    setFragmentFootWake(frag, true);
-
-                // For multi-body fragments (e.g. a full corpse), add a shared carry so
-                // brushing a creature/limb smoothly shifts the connected body out of the actor's lane.
-                if (!singleBody)
-                {
-                    float avgAlong = 0;
-                    for (auto* b : fragmentBodies)
-                        avgAlong += b->GetLinearVelocity().Dot(pushDir);
-                    avgAlong /= float(fragmentBodies.size());
-                    const float carryGoal = std::min(float(210), carryTargetXY * walkScale);
-                    const float neededCarryXY = carryGoal - std::max(float(0), avgAlong);
-                    if (neededCarryXY > float(6))
-                    {
-                        const float carryDeltaZ = contact.sliding
-                            ? std::clamp(neededCarryXY * float(0.28), float(25), float(70))
-                            : float(0);
-                        const JPH::Vec3 carryDeltaV = pushDir * neededCarryXY + JPH::Vec3(0, 0, carryDeltaZ);
-                        for (auto* b : fragmentBodies)
-                            if (b != hit)
-                                b->AddImpulse(carryDeltaV / inverseMass(*b));
-                    }
-                    // Also nudge any secondary parts directly overlapping the actor's capsule.
-                    if (mCreature && contact.sliding && touchedParts[frag].size() > 1)
-                    {
-                        for (const auto& tp : touchedParts[frag])
-                        {
-                            if (tp.part == cand.part)
-                                continue;
-                            auto* other = mBodies[tp.part];
-                            const float cur = other->GetLinearVelocity().Dot(pushDir);
-                            const float need = std::min(float(220), speedXY * float(1.10) + tp.depth * float(3.5))
-                                - std::max(float(0), cur);
-                            if (need > float(12))
-                                other->AddImpulse((pushDir * (need * float(0.65))) / inverseMass(*other));
-                        }
-                    }
-                }
-
-                hit->AddImpulse(centralImpulse);
-                hit->AddImpulse(pointImpulse, hit->GetCenterOfMassPosition() + arm);
-                nudgedMask |= (1u << frag);
-                ++mFootNudgeCount;
-                if (contact.sliding)
-                    ++mSlideCorpseHitCount;
-            }
-            return nudgedMask;
-        }
-
         bool corpseImpulse(std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee) override
         {
@@ -1028,8 +761,6 @@ namespace MWPhysics
             mLastProceduralH = old.mLastProceduralH; mLastImpactScale = old.mLastImpactScale;
             mSimulatedAge = old.mSimulatedAge;
             mFragmentKickCount = old.mFragmentKickCount;
-            mFootNudgeCount = old.mFootNudgeCount;
-            mSlideCorpseHitCount = old.mSlideCorpseHitCount;
             mMeleeCorpseHitCount = old.mMeleeCorpseHitCount;
             mThrownCorpseHitCount = old.mThrownCorpseHitCount;
             // Fresh dismemberment (live or corpse cut) must clear latched sleep timers so
@@ -1198,8 +929,8 @@ namespace MWPhysics
                 {"selfCollision", mConfig.enabled && mConfig.selfCollision}, {"generation", double(mGeneration)},
                 {"impactCount", double(mImpactCount)}, {"duplicateCount", double(mDuplicateCount)},
                 {"simulatedAge", mSimulatedAge},
-                {"fragmentKickCount", double(mFragmentKickCount)}, {"footNudgeCount", double(mFootNudgeCount)},
-                {"slideCorpseHitCount", double(mSlideCorpseHitCount)}, {"meleeCorpseHitCount", double(mMeleeCorpseHitCount)},
+                {"fragmentKickCount", double(mFragmentKickCount)},
+                {"meleeCorpseHitCount", double(mMeleeCorpseHitCount)},
                 {"thrownCorpseHitCount", double(mThrownCorpseHitCount)}, {"lastKickMass", mLastKickMass},
                 {"lastKickPart", double(mLastKickPart)}, {"lastKickLocalSpeed", mLastKickLocalSpeed},
                 {"lastKickVelocityX", mLastKickVelocity.GetX()}, {"lastKickVelocityY", mLastKickVelocity.GetY()},

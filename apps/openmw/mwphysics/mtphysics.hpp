@@ -54,21 +54,7 @@ namespace MWPhysics
         bool applyRagdollImpact(RagdollStepAction* action, const struct RagdollImpact& event);
         bool applyRagdollKick(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& velocity, std::uint64_t id);
-        struct RagdollFootQuery
-        {
-            RagdollStepAction* action = nullptr;
-            RagdollFootContact contact;
-            unsigned nudgedMask = 0;
-        };
-        struct RagdollBroadphaseHit
-        {
-            std::size_t boxIndex = 0;
-            const JPH::Body* body = nullptr;
-            const MWWorld::LiveCellRefBase* ref = nullptr;
-        };
-        void queryRagdollBodiesInAabbs(const std::vector<std::pair<JPH::Vec3, JPH::Vec3>>& boxes,
-            std::vector<RagdollBroadphaseHit>& hits) const;
-        void applyRagdollFootNudges(std::vector<RagdollFootQuery>& queries);
+        bool hasRagdollInBox(const JPH::AABox& box) const;
         bool applyRagdollCorpseImpulse(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee);
         bool applyRagdollCorpseImpulseAtPoint(RagdollStepAction* action, const JPH::Vec3& point,
@@ -233,7 +219,13 @@ namespace MWPhysics
         std::unique_ptr<JPH::TempAllocator> mAllocator;
         std::unique_ptr<JPH::JobSystem> mJobs;
         JPH::PhysicsSystem mWorld;
-        std::unordered_map<JPH::Body*, DynamicTransformHistory> mRagdollTransforms;
+        struct RagdollBodyState : DynamicTransformHistory
+        {
+            using DynamicTransformHistory::DynamicTransformHistory;
+            unsigned steps = 0;
+            unsigned slides = 0;
+        };
+        std::unordered_map<const JPH::Body*, RagdollBodyState> mRagdollTransforms;
         std::vector<RagdollStepAction*> mRagdollActions;
         struct SuperKickProjectile
         {

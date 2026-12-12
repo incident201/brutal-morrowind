@@ -50,17 +50,6 @@ namespace MWPhysics
         bool alreadyApplied = false;
     };
 
-    struct RagdollFootContact
-    {
-        JPH::Vec3 position{ 0, 0, 0 };
-        JPH::Vec3 velocity{ 0, 0, 0 };
-        float radius = 0;
-        float zMin = 0;
-        float zMax = 0;
-        unsigned ignoredFragmentMask = 0;
-        bool sliding = false;
-    };
-
     class RagdollStepAction
     {
     public:
@@ -71,7 +60,6 @@ namespace MWPhysics
         virtual bool impact(const RagdollImpact& event) = 0;
         virtual bool kick(std::size_t part, const JPH::Vec3& point, const JPH::Vec3& velocity,
             std::uint64_t id) = 0;
-        virtual unsigned footNudge(const RagdollFootContact& contact) = 0;
         virtual bool corpseImpulse(std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee) = 0;
         virtual bool corpseImpulseAtPoint(const JPH::Vec3& point,

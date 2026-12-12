@@ -265,6 +265,19 @@ namespace MWPhysics
             }
         };
         mContacts->consume([&](const auto& contact) {
+            const auto first = contact.a->GetObjectLayer();
+            const auto second = contact.b->GetObjectLayer();
+            if ((first | second) & Layers::FOOT)
+            {
+                const auto it = mRagdollTransforms.find((first & Layers::FOOT) ? contact.b : contact.a);
+                if (it != mRagdollTransforms.end())
+                {
+                    ++it->second.steps;
+                    if (first == Layers::SLIDING_FOOT || second == Layers::SLIDING_FOOT)
+                        ++it->second.slides;
+                }
+                return;
+            }
             impact(contact, false);
             impact(contact, true);
         });

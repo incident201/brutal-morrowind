@@ -8,6 +8,7 @@
 #include <components/terrain/landgrid.hpp>
 #include <apps/openmw/mwphysics/superkick.hpp>
 #include <apps/openmw/mwphysics/water.hpp>
+#include <apps/openmw/mwphysics/walkingfeet.hpp>
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -76,6 +77,39 @@ namespace
                 mScheduler.destroyCollisionObject(body);
         }
     };
+
+    TEST_F(JoltWorld, WalkingOverAPinnedBodyCannotPressItThroughTheFloor)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(5, 100, 50)), RVec3(20, 0, 50), Layers::WORLD);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(7, 0, 8), Layers::RAGDOLL);
+        auto* actor = add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(-60, 0, 68), Layers::ACTOR);
+        step(120);
+        WalkingFeet feet;
+        for (int i = 0; i < 50; ++i)
+        {
+            const float x = -60.f + i * 2.f;
+            mScheduler.bodies().SetPosition(actor->GetID(), RVec3(x, 0, 68), JPH::EActivation::DontActivate);
+            feet.track(mScheduler, 0, RVec3(x, 0, 9), Vec3(240, 0, 0), 8.f, false);
+            step();
+            EXPECT_GT(limb->GetPosition().GetZ(), 7.f);
+            EXPECT_LT(limb->GetPosition().GetX(), 8.f);
+            EXPECT_LT(limb->GetLinearVelocity().Length(), 240.f);
+        }
+        EXPECT_TRUE(feet.boots[0]);
+    }
+
+    TEST_F(JoltWorld, ANewFootCanOnlyPlantOutsideARagdoll)
+    {
+        auto* limb = add(new JPH::SphereShape(10.f), RVec3(0, 0, 10), Layers::RAGDOLL);
+        WalkingFeet feet;
+        feet.track(mScheduler, 0, limb->GetPosition(), Vec3(200, 0, 0), 8.f, false);
+        EXPECT_FALSE(feet.boots[0]);
+        feet.track(mScheduler, 0, RVec3(20, 0, 10), Vec3(200, 0, 0), 8.f, false);
+        ASSERT_TRUE(feet.boots[0]);
+        EXPECT_TRUE(feet.boots[0]->body->IsDynamic());
+        EXPECT_EQ(feet.boots[0]->body->GetObjectLayer(), Layers::FOOT);
+    }
 
     TEST_F(JoltWorld, SwingTwistUsesJoltLimitsAndOnlyDrivesTheAxisInTheCushion)
     {

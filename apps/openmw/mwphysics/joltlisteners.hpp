@@ -43,6 +43,7 @@ namespace MWPhysics
         // Read-only during Update. Ignore pairs only as long as needed for a
         // released item to leave the hand or for newly separated parts to clear.
         std::unordered_map<std::uint64_t, Exclusion> mExcluded;
+        float mSpeculativeContactDistance = 0.f;
         bool mHasFlyingObjects = false;
         bool excluded(const JPH::Body& a, const JPH::Body& b) const { return mExcluded.contains(key(a, b)); }
         void exclude(const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.f)
@@ -81,15 +82,15 @@ namespace MWPhysics
         }
 
         void OnContactAdded(const JPH::Body& a, const JPH::Body& b,
-            const JPH::ContactManifold& manifold, JPH::ContactSettings&) override
+            const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
         {
-            collect(a, b, manifold);
+            collect(a, b, manifold, settings, true);
         }
 
         void OnContactPersisted(const JPH::Body& a, const JPH::Body& b,
-            const JPH::ContactManifold& manifold, JPH::ContactSettings&) override
+            const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
         {
-            collect(a, b, manifold);
+            collect(a, b, manifold, settings, false);
         }
 
         template <class F>
@@ -120,15 +121,33 @@ namespace MWPhysics
             return (std::uint64_t(std::min(first, second)) << 32) | std::max(first, second);
         }
 
-        void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold)
+        void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
+            JPH::ContactSettings& settings, bool added)
         {
-            if (!mHasFlyingObjects && Layers::group(a.GetObjectLayer()) != Layers::PROP
+            // A movement hull has infinite mass. Its lower half must not
+            // crush a resting body against the ground or push it a second
+            // time on top of the animated, motor-driven feet.
+            if ((a.GetObjectLayer() == Layers::ACTOR && b.GetObjectLayer() == Layers::RAGDOLL)
+                || (b.GetObjectLayer() == Layers::ACTOR && a.GetObjectLayer() == Layers::RAGDOLL))
+            {
+                const auto& actor = a.GetObjectLayer() == Layers::ACTOR ? a : b;
+                // Let incoming impacts hit a standing torso. A kinematic
+                // actor may already be inside a link after a step, a turn
+                // or a teleport. Such a deep overlap is not an impact.
+                settings.mIsSensor |= manifold.mPenetrationDepth > mSpeculativeContactDistance
+                    || manifold.GetWorldSpaceContactPointOn1(0).GetZ() < actor.GetCenterOfMassPosition().GetZ();
+                // Still report thrown fragments hitting the legs.
+            }
+            const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;
+            if (foot && (!added || (a.GetObjectLayer() != Layers::RAGDOLL && b.GetObjectLayer() != Layers::RAGDOLL)))
+                return;
+            if (!foot && !mHasFlyingObjects && Layers::group(a.GetObjectLayer()) != Layers::PROP
                 && Layers::group(b.GetObjectLayer()) != Layers::PROP)
                 return;
             const auto point = manifold.GetWorldSpaceContactPointOn1(0);
             const auto normal = manifold.mWorldSpaceNormal;
             const auto speed = (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(normal);
-            if (!mHasFlyingObjects && speed < 20.f)
+            if (!foot && !mHasFlyingObjects && speed < 20.f)
                 return;
             auto& queue = mQueues[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size()];
             std::lock_guard lock(queue.mutex);
