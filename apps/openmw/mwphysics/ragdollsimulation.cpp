@@ -232,7 +232,7 @@ namespace MWPhysics
                         }
                         depth.first = std::max(depth.first, hit.mPenetrationDepth);
                         const auto n = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-                        belowSupport |= n.GetZ() < -.5f;
+                        belowSupport |= n.GetZ() < -.5f && hit.mPenetrationDepth > contactDistance;
                         solid += n * std::max(0.f, hit.mPenetrationDepth - n.Dot(solid));
                     }
                     if (!clearActors && attempt == 0 && shift.IsNearZero() && !belowSupport)

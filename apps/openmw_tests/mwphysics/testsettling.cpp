@@ -534,6 +534,27 @@ namespace
         mScheduler.removeRagdollBodies(links, {}, nullptr);
     }
 
+    TEST_F(JoltWorld, RestoredSkinContactsPreserveTheAnchorButBuriedLinksAreLifted)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        const float envelope = mWorld.GetPhysicsSettings().mSpeculativeContactDistance;
+        for (const float overlap : { -.5f * envelope, .5f * envelope, 2.f * envelope })
+        {
+            const float height = 3.f - overlap;
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, height),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, height), RagdollStart::RestoredWhole);
+            mScheduler.sleepRagdollBodies({ body });
+            step(12);
+            EXPECT_FALSE(body->IsActive());
+            EXPECT_NEAR(body->GetPosition().GetZ(), overlap > envelope ? 3.f : height, .001);
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+        }
+    }
+
     TEST_F(JoltWorld, RestoredLinkAgainstANearlyVerticalWallFindsTheFloor)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);

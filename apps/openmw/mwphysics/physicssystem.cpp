@@ -2377,7 +2377,9 @@ namespace MWPhysics
             auto poses = ragdoll->getBonePoses(std::nullopt, true);
             // The sleeping pose was already published. Avoid computing every
             // hull's support point and moving an unchanged reference each frame.
-            if (poses.empty() && ragdoll->speed() == 0.f && !mPushRagdolls.contains(ptr.mRef))
+            const bool atRest = ragdoll->speed() == 0.f && ragdoll->angularSpeed() == 0.f
+                && !mPushRagdolls.contains(ptr.mRef);
+            if (poses.empty() && atRest)
                 continue;
             auto position = ragdoll->getActorPosition();
             if (position && ptr.getClass().getCreatureStats(ptr).isDead())
@@ -2457,7 +2459,11 @@ namespace MWPhysics
             }
             // Actor origin and articulated pose are independent: a settled pelvis
             // can still have a moving arm, while a fully sleeping corpse needs neither.
-            if (position && (*position - ptr.getRefData().getPosition().asVec3()).length2() < 1e-8f)
+            // Rebuilding a sleeping pose can change a fingertip's support
+            // height. Keep the saved origin within Jolt's contact envelope.
+            const float tolerance = atRest ? mTaskScheduler->world().GetPhysicsSettings().mSpeculativeContactDistance
+                                           : 1.e-4f;
+            if (position && (*position - ptr.getRefData().getPosition().asVec3()).length2() <= tolerance * tolerance)
                 position.reset();
             // Reanchoring the scene root still needs the cached world-space
             // skeleton even when the physical parts themselves did not move.
