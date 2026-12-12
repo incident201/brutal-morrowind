@@ -1,6 +1,8 @@
 #ifndef OPENMW_MWMECHANICS_BRUTALNPCCOMBAT_H
 #define OPENMW_MWMECHANICS_BRUTALNPCCOMBAT_H
 
+#include "brutalgroupcombat.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -23,6 +25,16 @@ namespace MWMechanics::BrutalNpcCombat
     // Transient combat observations. Guard changes and hit reactions do not erase pressure.
     struct State
     {
+        // Stored on the player. Reserve only after a real kick has started,
+        // through contact and the first part of the leg's return.
+        double mLastIncomingKick = -1e9;
+        bool kickInProgress(double now) const
+        {
+            return now >= mLastIncomingKick && now - mLastIncomingKick < .9;
+        }
+
+        BrutalNpcAction mLastAction = BrutalNpcAction::None;
+        double mLastActionAt = -1e9;
         int mLightPressure = 0;
         double mLastLightAt = -1e9;
         struct Loss { double time; float health; };

@@ -329,10 +329,10 @@ namespace MWPhysics
             osg::Matrixf& frame, osg::Vec3f& linear, osg::Vec3f& angular) const;
         std::vector<osg::Vec3f> getReleasedEquipmentState(const MWWorld::Ptr& item) const;
         void moveDynamicObjects();
+        enum class RagdollSpawn { Death, SavedPose, MissingPose, RejectedPose };
         void createNpcRagdoll(const MWWorld::Ptr& ptr,
             const std::map<std::string, osg::Matrixf, std::less<>>& bones, const osg::Vec3f& kick,
-            const std::optional<osg::Vec3f>& contact = std::nullopt, bool fromSave = false,
-            bool skipSanitize = false);
+            const std::optional<osg::Vec3f>& contact = std::nullopt, RagdollSpawn spawn = RagdollSpawn::Death);
         bool applyNpcRagdollKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity, const osg::Vec3f& point);
         void stopNpcRagdoll(const MWWorld::Ptr& ptr);
         bool detachNpcRagdollHead(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
@@ -358,6 +358,7 @@ namespace MWPhysics
             const MWWorld::Ptr& attacker);
         std::map<std::string, double> getNpcSuperKickState(const MWWorld::Ptr& ptr) const;
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const;
+        bool hasRagdoll(const MWWorld::Ptr& ptr) const { return mRagdolls.contains(ptr.mRef); }
         bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const;
         std::vector<osg::Vec3f> getNpcRagdollState(const MWWorld::Ptr& ptr) const;
         std::map<std::string, double> getNpcRagdollEnhancementState(const MWWorld::Ptr& ptr) const;

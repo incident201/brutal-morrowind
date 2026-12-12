@@ -919,8 +919,8 @@ namespace MWRender
                         && ptrHolder->mPtr != MWMechanics::getPlayer() && ptrHolder->mPtr.getClass().isNpc())
                     {
                         const auto& stats = ptrHolder->mPtr.getClass().getCreatureStats(ptrHolder->mPtr);
-                        if (stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised
-                            && npc->hasNpcGuardMeshForCombat())
+                        if (((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                                || stats.mBrutalBlockAttackBracing) && npc->hasNpcGuardMeshForCombat())
                             return; // Combat tests the published shield on the segment to the body hit.
                     }
                 }
@@ -1205,7 +1205,8 @@ namespace MWRender
                         || std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end())
                         continue;
                     const auto& stats = actor.getClass().getCreatureStats(actor);
-                    if (stats.isDead() || !stats.mBrutalNpcGuardRequested || !stats.mBrutalBlockRaised)
+                    if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                            && !stats.mBrutalBlockAttackBracing))
                         continue;
                     const auto* npc = dynamic_cast<const NpcAnimation*>(getAnimation(actor));
                     if (!npc || !npc->hasNpcGuardMeshForCombat())

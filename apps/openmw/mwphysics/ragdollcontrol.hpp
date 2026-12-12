@@ -93,9 +93,8 @@ namespace MWPhysics
         std::array<btScalar, 7> mFootWakeTime{ -1, -1, -1, -1, -1, -1, -1 };
         std::array<btScalar, 7> mFootQuietTime{};
         std::array<bool, 7> mFragmentSettled{};
-        std::array<btScalar, 7> mFragActiveAge{};
+        std::array<btScalar, 7> mUnsupportedTime{};
         std::array<btScalar, 7> mFragInPlaceTime{};
-        std::array<btScalar, 7> mFragAnchorAge{};
         std::array<btVector3, 7> mFragAnchorPos{};
         std::array<bool, 7> mFragAnchorValid{};
         std::array<bool, 7> mFragResting{};
@@ -178,9 +177,8 @@ namespace MWPhysics
                 return;
             mFootWakeTime[frag] = footWake ? btScalar(0) : btScalar(-1);
             mFootQuietTime[frag] = btScalar(0);
-            mFragActiveAge[frag] = btScalar(0);
+            mUnsupportedTime[frag] = btScalar(0);
             mFragInPlaceTime[frag] = btScalar(0);
-            mFragAnchorAge[frag] = btScalar(0);
             mFragAnchorValid[frag] = false;
             mFragResting[frag] = false;
             if (!footWake)
@@ -364,6 +362,8 @@ namespace MWPhysics
             // The physical clock also advances with the enhancement disabled or
             // asleep. Render updates and configuration changes do not advance it.
             mSimulatedAge += dt;
+            if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->isActive(); }))
+                return;
             applyWater(dt);
             if (!mConfig.enabled) return;
             // Evaluate every link from the same pre-step velocities, preserving
@@ -1234,6 +1234,10 @@ namespace MWPhysics
                         mFragmentSettled[frag] = true;
                 mFootWakeTime.fill(btScalar(-1));
                 mFootQuietTime.fill(btScalar(0));
+                mFragAnchorValid.fill(false);
+                mFragInPlaceTime.fill(btScalar(0));
+                mFragResting.fill(false);
+                mUnsupportedTime.fill(btScalar(0));
                 return;
             }
             settleFootWokenFragments(world, dt);
@@ -1529,7 +1533,7 @@ namespace MWPhysics
                     mFragmentSettled[frag] = true;
                     mFootWakeTime[frag] = btScalar(-1);
                     mFootQuietTime[frag] = btScalar(0);
-                    mFragActiveAge[frag] = btScalar(0);
+                    mUnsupportedTime[frag] = btScalar(0);
                     mFragInPlaceTime[frag] = btScalar(0);
                     mFragAnchorValid[frag] = false;
                     mFragResting[frag] = false;
@@ -1550,51 +1554,34 @@ namespace MWPhysics
                 }
                 if (!grounded)
                 {
-                    // A small velocity can be buoyant drift, an apex, or motion
-                    // just after losing a ledge. Never damp or force-sleep it as
-                    // a grounded corpse, and discard previously latched timers.
+                    // Contact with another moving hull can flicker for a few
+                    // substeps. Preserve the anchor across that gap, but never
+                    // damp or sleep an unsupported fragment.
                     mFootQuietTime[frag] = btScalar(0);
-                    mFragActiveAge[frag] = btScalar(0);
+                    mUnsupportedTime[frag] += dt;
+                    if (!fallingOrFlying && mUnsupportedTime[frag] < btScalar(.1))
+                        continue;
                     mFragInPlaceTime[frag] = btScalar(0);
                     mFragAnchorValid[frag] = false;
                     mFragResting[frag] = false;
                     continue;
                 }
 
-                if (penetrating & (1u << frag))
-                {
-                    // Low COM motion is not proof of rest when two corpses
-                    // still overlap deeply. Let bounded contacts separate the
-                    // chains before either Bullet or our in-place timer sleeps
-                    // them. Disable neutral springs while they find support.
-                    mFootQuietTime[frag] = btScalar(0);
-                    mFragInPlaceTime[frag] = btScalar(0);
-                    mFragAnchorValid[frag] = false;
-                    mFragResting[frag] = true;
-                    for (std::size_t i = 0; i < mBodies.size(); ++i)
-                        if (fragmentIndex(i) == frag && mBodies[i] && !mBodies[i]->isStaticOrKinematicObject())
-                            mBodies[i]->activate(true);
-                    continue;
-                }
-
-                mFragActiveAge[frag] += dt;
+                mUnsupportedTime[frag] = btScalar(0);
                 if (!mFragAnchorValid[frag] || fallingOrFlying)
                 {
                     mFragAnchorPos[frag] = com;
-                    mFragAnchorAge[frag] = btScalar(0);
                     mFragAnchorValid[frag] = true;
                     mFragInPlaceTime[frag] = btScalar(0);
                     mFragResting[frag] = false;
                 }
                 else
                 {
-                    mFragAnchorAge[frag] += dt;
                     const btScalar driftSq = (com - mFragAnchorPos[frag]).length2();
                     const btScalar maxDrift = mCreature ? btScalar(8.0) : btScalar(3.0);
                     if (driftSq > maxDrift * maxDrift)
                     {
                         mFragAnchorPos[frag] = com;
-                        mFragAnchorAge[frag] = btScalar(0);
                         mFragInPlaceTime[frag] = btScalar(0);
                         mFragResting[frag] = false;
                     }
@@ -1603,6 +1590,13 @@ namespace MWPhysics
                         mFragInPlaceTime[frag] += dt;
                     }
                 }
+
+                // Allow separation while the pile is moving. A wedged
+                // fragment must still accumulate in-place time, even if the
+                // solver cannot clear the last unit against a wall.
+                const bool overlapping = (penetrating & (1u << frag)) != 0;
+                if (overlapping)
+                    mFragResting[frag] = true;
 
                 // Track post-settle passive wakeups through the fast foot-wake settle path too.
                 if (mFootWakeTime[frag] < btScalar(0) && mFragmentSettled[frag])
@@ -1642,9 +1636,9 @@ namespace MWPhysics
                     }
                 }
 
-                if (allQuiet && !fallingOrFlying)
+                if (allQuiet && !fallingOrFlying && !overlapping)
                     mFootQuietTime[frag] += dt;
-                else if (!allSlow || fallingOrFlying)
+                else if (!allSlow || fallingOrFlying || overlapping)
                     mFootQuietTime[frag] = btScalar(0);
 
                 const btScalar quietThreshold = (mFootWakeTime[frag] >= btScalar(0) || mCreature)

@@ -61,6 +61,29 @@ namespace
         EXPECT_EQ(getProjectileHitType(CollisionType_World | CollisionType_Dynamic), ProjectileHitType::World);
     }
 
+    TEST(ProjectileWaterBallistics, UnderwaterAimMatchesSimulatedFlightAndStopsAtDrop)
+    {
+        using namespace MWPhysics;
+        for (const bool thrown : { false, true })
+        {
+            const float distance = thrown ? 180.f : 260.f;
+            const auto aim = predictUnderwaterAim(distance, 2000.f, 533.f, thrown);
+            EXPECT_GT(aim.mFlightTime, distance / 2000.f);
+            osg::Vec3f pos(0.f, 0.f, -100.f), velocity(0.f, 2000.f, 0.f);
+            const float dt = aim.mFlightTime / 100;
+            for (int i = 0; i < 100; ++i)
+            {
+                const auto step = stepProjectileInMedium(pos, velocity, dt, 533.f, 0.f, thrown);
+                pos += step.mSweepVelocity * dt;
+                velocity = step.mVelocity;
+            }
+            EXPECT_NEAR(pos.y(), distance, 0.5f);
+            EXPECT_NEAR(-100.f - pos.z(), aim.mDrop, 0.5f);
+            EXPECT_EQ(predictUnderwaterAim(distance, 0.f, 533.f, thrown).mFlightTime, 0.f);
+            EXPECT_LT(predictUnderwaterAim(1e6f, 2000.f, 533.f, thrown).mFlightTime, 1.f);
+        }
+    }
+
     TEST(ProjectileWaterBallistics, QuadraticDragAndDropThresholdUnderwater)
     {
         using namespace MWPhysics;

@@ -883,7 +883,8 @@ namespace MWMechanics
                 || !Settings::game().mDarkMessiahNpcCombat)
                 return false;
             const auto& stats = target.getClass().getCreatureStats(target);
-            if (stats.isDead() || !stats.mBrutalNpcGuardRequested || !stats.mBrutalBlockRaised)
+            if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                    && !stats.mBrutalBlockAttackBracing))
                 return false;
             const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(target));
@@ -1367,7 +1368,7 @@ namespace MWMechanics
             const bool timedPlayerGuard = playerGuard
                 && now - blockerStats.mBrutalBlockRaisedAt <= Settings::game().mDarkMessiahParryWindow.get();
             if (now < blockerStats.mBrutalGuardBrokenUntil
-                || (npcGuard && !blockAttackBrace && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart)))
+                || (npcGuard && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart)))
                 return false;
             // A wounded NPC's guard gives way: Dark Messiah's WoundedParryBreakChance (0.5) for a
             // sword parry and WoundedBlockBreakChance (0.8) for a shield block.

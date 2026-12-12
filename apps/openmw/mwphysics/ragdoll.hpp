@@ -52,7 +52,7 @@ namespace MWPhysics
         Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
             const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
-            KickProfile kickProfile = KickProfile::Chest, bool skipSanitize = false);
+            KickProfile kickProfile = KickProfile::Chest, bool skipSanitize = false, bool startAsleep = false);
         ~Ragdoll();
         // Render-only interpolation; omitted alpha uses the scheduler's coherent residual clock.
         // Physical transforms and velocities remain the exact latest completed Bullet step.

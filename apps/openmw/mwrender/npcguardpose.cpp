@@ -263,7 +263,12 @@ namespace MWRender
     void NpcAnimation::setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
         const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection)
     {
-        if (!enabled && !mNpcGuardPose && !mNpcTwoHandGuardPose)
+        // A bash or block attack can start without a preceding held guard.
+        // Track the animated shield for contact without applying guard IK.
+        const bool brace = !enabled && mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing;
+        if (brace)
+            shield = true;
+        if (!enabled && !brace && !mNpcGuardPose && !mNpcTwoHandGuardPose)
             return;
         if (!shield && usesNpcTwoHandGuard())
         {
@@ -275,7 +280,7 @@ namespace MWRender
         enabled = enabled && finite(worldPoint) && finite(incomingDirection) && incomingDirection.length2() > .01f;
         if (!mNpcGuardPose)
         {
-            if (!enabled)
+            if (!enabled && !brace)
                 return;
             mNpcGuardPose = std::make_shared<NpcGuardPose>(this);
         }
@@ -287,7 +292,7 @@ namespace MWRender
             pose.releaseStartWeight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
             pose.releaseDelta = pose.publishedDelta;
         }
-        if (enabled)
+        if (enabled || (brace && !pose.shield))
         {
             pose.releasing = false;
             if (!pose.enabled && pose.weight <= 0.f && !pose.published)
@@ -378,9 +383,10 @@ namespace MWRender
         audit.frame = visitor.getTraversalNumber();
         const float duration = std::exchange(pose.pendingDuration, 0.f);
         const float elapsed = std::exchange(pose.pendingElapsed, 0.f);
-        if (!pose.enabled && !pose.releasing)
-            return;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const bool braceOnly = !pose.enabled && !pose.releasing;
+        if (braceOnly && !(pose.shield && stats.mBrutalBlockAttackBracing))
+            return;
         if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mViewMode != VM_Normal
             || !Settings::game().mDarkMessiahNpcCombat || Settings::game().mBrutalClassicNpcAnimations || stats.isDead()
             || stats.getKnockedDown() || stats.isParalyzed() || isRagdollPose() || stats.mBrutalClinchActive
@@ -516,6 +522,9 @@ namespace MWRender
             pose.meshItemActor = *itemWorld * osg::Matrixf::inverse(*actorWorld);
             pose.meshActorValid = true;
         }
+
+        if (braceOnly)
+            return; // Publish the authored shield transform without posing the arm.
 
         const unsigned side = pose.shield ? 1 : 0;
         GripArm arm;

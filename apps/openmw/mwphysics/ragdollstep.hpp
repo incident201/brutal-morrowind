@@ -10,6 +10,15 @@ class btTypedConstraint;
 
 namespace MWPhysics
 {
+    // With split impulse off, Bullet adds ERP * depth / dt to the
+    // separating velocity. Keep its default response for shallow contacts.
+    inline btScalar ragdollSceneryErp(btScalar depth, btScalar dt)
+    {
+        constexpr btScalar normalErp = btScalar(.2);
+        constexpr btScalar maxCorrectionSpeed = btScalar(60);
+        return depth > 0 && dt > 0 ? btMin(normalErp, maxCorrectionSpeed * dt / depth) : normalErp;
+    }
+
     // Engine length/mass/time units throughout. Configuration is copied while the
     // scheduler owns its world lock, never read from Settings on a physics worker.
     struct RagdollControlConfig

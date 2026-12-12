@@ -1,15 +1,26 @@
-Fixes since the published **0.5.0** release.
+Brutal Morrowind **0.5.2** includes the following changes since **0.5.1**.
 
-## Fixes
+## Creature physics and performance
 
-- **Bloodmoon werewolf form:** Restored the native first-person werewolf skeleton, animations and camera instead of the human Dark Messiah rig. Incompatible human actions are disabled in werewolf form, and transformations clear active combat and animation states.
-- **Werewolf claw dismemberment:** Eligible lethal claw hits and corpse cuts now dismember according to the actual hit location, with a 100% chance regardless of charge or attack direction. Dismemberment settings and existing cut restrictions still apply.
-- **Large-object throws:** Fixed broad two-handed objects folding into the chest during windup. They now rise over the head with reachable grips, and the hands stay more stable during camera turns near obstacles.
-- **Water refraction:** Fixed duplicated submerged legs and arms when looking down from above the water surface with refraction enabled.
-- **Shield sheathing:** Fixed shields and offhand weapons briefly reappearing as empty hands return after sheathing. Carried lights retain their normal visibility.
+- Fixed Bonelords coming apart or staying upright after death. Improved joint placement on rigid creatures and the way quadrupeds fold their legs.
+- Walking nudges NPC and creature corpses according to their mass. Kicks and slides retain their own strength.
+- Improved how overlapping bodies separate and settle in piles. Resting bodies skip redundant movement and mesh updates.
+- Limited the push out of walls and floors that could send large creatures such as bull netches flying.
+
+## NPC combat
+
+- When one opponent starts a kick, nearby fighters can keep attacking or bash with a shield. Flanking NPCs no longer dodge in unison when the player aims elsewhere.
+- NPCs track the player during a melee block. Warhammers and battleaxes now follow the same two-handed grip constraints as greatswords.
+- During shield bashes and block attacks, the moving shield can intercept melee strikes. Hits to an exposed body part now get through.
+
+## Water
+
+- With physical projectiles enabled, players and NPCs can fire arrows, bolts and thrown weapons underwater. Water slows projectiles and reduces impact damage. NPCs account for drag when aiming underwater.
+- Ordinary spent missiles can sink and be recovered. Enchanted missiles are consumed when they lose momentum underwater.
+- Recognizable wooden objects such as wooden cups and bowls can float. Metal equipment sinks.
 
 ## Updating
 
-Replace the Linux package, run the Windows installer, or drag the updated macOS app (experimental; Apple Silicon, macOS 15 or newer) to Applications.
+Replace the Linux package, run the Windows installer, or drag the updated macOS app (experimental, Apple Silicon, macOS 15 or newer) to Applications.
 
-Dark Messiah import recipe remains **51**, unchanged from **0.5.0**. Updating from **0.5.0** requires **no reimport**. Saves and settings carry over.
+Dark Messiah import recipe **51** is unchanged. Updating from **0.5.1** requires **no reimport**. Existing saves and settings carry over. Some creature corpses may settle into a different pose on first load. Keep a separate save if you plan to return to 0.5.1.

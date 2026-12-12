@@ -117,6 +117,7 @@ namespace MWMechanics
         bool mDmRecoveryAttack = false;
         bool mDmSawTargetAttack = false;
         bool mDmSawTargetKick = false;
+        bool mDmWatchingFlank = false;
         bool mDmSawTargetCharge = false;
         bool mDmChargeGuard = false;
         bool mDmBackstep = false; // owns the timed melee retreat, not a ranged actor's backing up

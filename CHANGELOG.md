@@ -1,9 +1,14 @@
-Unreleased
+Brutal Morrowind 0.5.2
 ----------------------------
 
-    Creature Ragdolls (#123): Corrected quadruped shoulder attachment, limb bend axes and lateral joint limits. Reduced redundant compound hulls while preserving aquatic tentacle detail.
-    Corpse Contacts (#123): Reduced mass-scaled walking nudges without weakening dedicated kicks or slides. Deep overlaps between different corpses now separate connected fragments together, preserving joints and respecting world support before settling.
-    Rendering (#123): Reuse unchanged skinned meshes in both render buffers even without blood decals; bone motion and source mesh edits still refresh the geometry.
+    Creature Ragdolls (#123, #125): Corrected quadruped shoulders and joint limits. Fixed rigid creature geometry coming apart and Bonelords staying upright after death. Reduced violent rebounds when large creatures overlap nearby scenery.
+    Group Combat: NPCs avoid starting kicks together against the player. Flanking attackers keep pressing while those in danger can dodge in different directions.
+    Two-handed Guards: Fixed stale facing during melee blocks and improved how NPCs move both hands into a parry with warhammers and battleaxes.
+    NPC Shields: During shield bashes and block attacks, NPCs can still block with the moving shield. Strikes that go around it can hit the exposed body.
+    Corpse Contacts (#123): Walking nudges NPC and creature corpses according to mass. Kicks and slides retain their strength. Overlapping bodies separate in connected groups and can settle even when wedged against a wall.
+    Performance: Reuse unchanged skinned meshes in both render buffers. Skip redundant movement of sleeping corpses and repeated joint searches and wall checks during pile separation.
+    Water (#124): Physical arrows, bolts and thrown weapons can enter and leave water. Water drag reduces impact damage and affects underwater NPC aim. Spent enchanted missiles are consumed. Clearly identified wooden props can float while metal equipment sinks.
+    Updating: Dark Messiah import recipe remains 51. Existing saves and settings carry over from 0.5.1 without reimporting. Some creature corpses may settle into a different pose on first load.
 
 Brutal Morrowind 0.5.1
 ----------------------------

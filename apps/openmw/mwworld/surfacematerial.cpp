@@ -71,6 +71,28 @@ namespace MWWorld
         return "unknown";
     }
 
+    float propWaterDensity(std::string_view model, std::string_view recordId)
+    {
+        const auto mesh = byName(model);
+        const auto record = byName(recordId);
+        if (mesh == SurfaceMaterial::Metal || record == SurfaceMaterial::Metal)
+            return 7.8f;
+        // The impact classifier also calls mushrooms, roots and bark wood.
+        // Require an explicit construction material or a familiar wooden prop.
+        const auto wooden = [](std::string_view name) {
+            const auto file = Misc::StringUtils::lowerCase(name.substr(name.find_last_of("/\\") + 1));
+            for (const auto word : { "wood", "wd_", "plank", "timber", "crate", "barrel", "basket", "wicker" })
+                if (file.find(word) != std::string::npos)
+                    return true;
+            return false;
+        };
+        if ((mesh == SurfaceMaterial::Wood || mesh == SurfaceMaterial::Unknown)
+            && (record == SurfaceMaterial::Wood || record == SurfaceMaterial::Unknown)
+            && (wooden(model) || wooden(recordId)))
+            return 0.65f;
+        return 1.45f;
+    }
+
     bool takesMissiles(SurfaceMaterial material)
     {
         return material == SurfaceMaterial::Wood || material == SurfaceMaterial::Earth

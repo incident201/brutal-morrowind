@@ -46,6 +46,14 @@ namespace MWPhysics
         float mDropSpeed = 320.f;
     };
 
+    struct UnderwaterAim
+    {
+        float mFlightTime;
+        float mDrop;
+    };
+
+    UnderwaterAim predictUnderwaterAim(float distance, float launchSpeed, float airGravity, bool thrown);
+
     struct ProjectileMediumStep
     {
         osg::Vec3f mVelocity;

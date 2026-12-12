@@ -117,14 +117,36 @@ namespace
             // belong to ragdoll parts. Preserve each corpse's own self contacts.
             differentRagdolls = holderA && holderB && holderA->getPtr() != holderB->getPtr();
         }
-        if (!pair.m_algorithm || (!actorContact && !differentRagdolls))
+        const auto scenery = [](int group) {
+            return !(group & MWPhysics::CollisionType_Dynamic)
+                && (group & (MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
+                    | MWPhysics::CollisionType_Door));
+        };
+        const bool sceneryContact = (a == MWPhysics::CollisionType_Dynamic && scenery(b))
+            || (b == MWPhysics::CollisionType_Dynamic && scenery(a));
+        if (!pair.m_algorithm || (!actorContact && !differentRagdolls && !sceneryContact))
             return;
+        if (sceneryContact)
+        {
+            const auto* part = a == MWPhysics::CollisionType_Dynamic ? pair.m_pProxy0 : pair.m_pProxy1;
+            if (!static_cast<const btCollisionObject*>(part->m_clientObject)->isActive())
+                return;
+        }
         btManifoldArray manifolds;
         pair.m_algorithm->getAllContactManifolds(manifolds);
         for (int m = 0; m < manifolds.size(); ++m)
             for (int i = 0; i < manifolds[m]->getNumContacts(); ++i)
             {
                 auto& point = manifolds[m]->getContactPoint(i);
+                if (sceneryContact)
+                {
+                    // A large hull spawned inside scenery can gain thousands
+                    // of units/s from penetration alone at 240 Hz. Bound only
+                    // the correction speed, preserving impact and gravity.
+                    point.m_contactPointFlags |= BT_CONTACT_FLAG_HAS_CONTACT_ERP;
+                    point.m_contactERP = MWPhysics::ragdollSceneryErp(-point.getDistance(), info.m_timeStep);
+                    continue;
+                }
                 // Character hulls move in discrete steps. Do not turn their
                 // overlap into an unbounded depenetration launch. The solver
                 // still stops incoming ragdolls; walking uses bounded foot nudges.
@@ -1108,8 +1130,10 @@ namespace MWPhysics
 
     void PhysicsSystem::createNpcRagdoll(const MWWorld::Ptr& ptr,
         const std::map<std::string, osg::Matrixf, std::less<>>& bones, const osg::Vec3f& kick,
-        const std::optional<osg::Vec3f>& contact, bool fromSave, bool skipSanitize)
+        const std::optional<osg::Vec3f>& contact, RagdollSpawn spawn)
     {
+        const bool fromSave = spawn != RagdollSpawn::Death;
+        const bool skipSanitize = spawn == RagdollSpawn::SavedPose;
         if (mRagdolls.contains(ptr.mRef))
             throw std::runtime_error("NPC already has a ragdoll");
         Actor* actor = getActor(ptr);
@@ -1135,17 +1159,20 @@ namespace MWPhysics
             : Ragdoll::ExtremityVertices{};
         const auto* rig = findCreatureRig(ptr);
         const auto* baseNode = ptr.getRefData().getBaseNode();
+        const bool startAsleep = fromSave && !(rig && spawn == RagdollSpawn::RejectedPose);
         const auto physicalKick = rig && effectiveContact
             ? effectiveKick * rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f) : effectiveKick;
         auto ragdoll = rig
             ? std::make_unique<Ragdoll>(ptr, *rig, bones, inherited, physicalKick, mTaskScheduler.get(),
-                effectiveContact, motion, Ragdoll::KickProfile::Chest, skipSanitize)
+                effectiveContact, motion, Ragdoll::KickProfile::Chest, skipSanitize, startAsleep)
             : std::make_unique<Ragdoll>(ptr, bones, inherited, effectiveKick, mTaskScheduler.get(),
                 effectiveContact, motion, surfaceVertices, unsupportedBones,
                 Ragdoll::KickProfile::Chest, skipSanitize);
         ragdoll->setWater(mWaterEnabled, mWaterHeight);
         ragdoll->configureEnhancement();
-        if (fromSave)
+        // An older rig can leave the replacement pose standing above the
+        // floor. Let gravity settle it without replaying the lethal impact.
+        if (startAsleep)
             ragdoll->sleep();
         mRagdollAnimation.erase(ptr.mRef);
         actor->setRagdoll(true);
@@ -2302,6 +2329,10 @@ namespace MWPhysics
                 continue;
             }
             auto poses = ragdoll->getBonePoses(std::nullopt, true);
+            // The sleeping pose was already published. Avoid computing every
+            // hull's support point and moving an unchanged reference each frame.
+            if (poses.empty() && ragdoll->speed() == 0.f && !mPushRagdolls.contains(ptr.mRef))
+                continue;
             auto position = ragdoll->getActorPosition();
             if (position && ptr.getClass().getCreatureStats(ptr).isDead())
             {

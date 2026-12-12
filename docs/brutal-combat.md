@@ -2,9 +2,18 @@
 
 This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
-clinch, and AI pursuit) introduced from 0.3.4 through 0.5.1. For the current
-Dark Messiah import recipe version (51 in 0.5.1), see `CHANGELOG.md` and
+clinch, and AI pursuit) introduced from 0.3.4 through 0.5.2. For the current
+Dark Messiah import recipe version (51 in 0.5.2), see `CHANGELOG.md` and
 `tools/dm-import/dm_import.py`.
+
+## NPC shield contact during attacks
+
+During the braced part of a shield bash or block attack, the NPC can block
+with the moving shield. The melee test uses the shield triangles from the
+animation update, including the transition out of a held guard. The usual
+four-unit contact margin applies. A frontal hit outside that margin can
+reach the body. Stamina, guard breaks and the timing of the counterattack
+still follow the existing combat rules.
 
 ## Bloodmoon werewolf form
 
@@ -179,6 +188,22 @@ Melee passivity and dodge-threat decisions use actual native attack activity,
 including weak attacks, a held charge and recovery, rather than raw Use input.
 Ranged and spell attack cadence retains its existing rules. Shield responses to
 player missiles use the aim and reaction rules below.
+
+## Group responses to the player
+
+A committed melee or bow kick reserves the first 0.9 seconds of its motion
+against the player. Other NPCs exclude the kick from their choices during this
+window. They can still attack, bash or reposition. No kick is queued and a
+rejected attempt spends no fatigue or personal cooldown.
+
+In a group, NPCs outside the threatened arc continue fighting and can react
+if the player turns towards them during the windup. The arc includes a margin
+for turning and is wider for weapon swings than for kicks. For each dodge the
+AI checks the available routes first. It gives less weight to moves just used
+by nearby attackers and to its own last move. A sole safe route stays available.
+Group dodges vary their initial pace and recover over the original clip length.
+Foot travel and hit events follow the same animation clock. Duels keep their
+original dodge selection and timing.
 
 ## Shield response to aimed player missiles
 

@@ -696,6 +696,12 @@ namespace MWWorld
             dir.set(0.f, 1.f, 0.f);
 
         MWWorld::ManualRef ref(*MWBase::Environment::get().getESMStore(), state.mIdArrow, 1);
+        if (!ref.getPtr().getClass().getEnchantment(ref.getPtr()).empty())
+        {
+            MWBase::Environment::get().getLuaManager()->missileLanded(
+                state.getCaster(), {}, {}, state.mIdArrow, "spent", "water", position);
+            return {};
+        }
         const auto model = ref.getPtr().getClass().getCorrectedModel(ref.getPtr());
         const bool backward = MWRender::projectileModelFacesBackward(model);
         ESM::Position esmPos;

@@ -304,8 +304,11 @@ namespace MWRender
                 const float heightLimit = std::max(4.f, wideHeadElbowHeight(rigs[side], previous.arms[side]));
                 const float palmLimit
                     = std::max(45.f, wideHeadPalmAngle(rigs[side], previous.arms[side], style.palmMcp[side]));
-                for (float offset = -12.f; offset <= 12.f; offset += 1.f)
+                // Try the previous elbow angle first. A stationary guard often
+                // already has a zero-cost solution for both arms.
+                for (int step = 0; step <= 24; ++step)
                 {
+                    const int offset = step % 2 == 0 ? step / 2 : -(step + 1) / 2;
                     const float swivel = previous.swivel[side] + offset;
                     const auto zero = solveGuardJoint(rigs[side], goal, swivel, 0.f);
                     ++calls;
@@ -329,6 +332,12 @@ namespace MWRender
                         speedOk = speedOk && change <= (joint ? 360.f : 240.f) * duration + .05f;
                         cost += change * change;
                     }
+                    // Leave the wrist a little room for torso motion. Hugging
+                    // the hard limit can strand the next step outside it even
+                    // when the final two-handed pose is reachable.
+                    const float margin = std::min(40.f - pose.metrics.wristSwing, 60.f - std::abs(pose.metrics.palmFlex));
+                    const float excess = std::max(0.f, 3.f - margin);
+                    cost += excess * excess;
                     if (speedOk && cost < best)
                     {
                         best = cost;
@@ -336,6 +345,8 @@ namespace MWRender
                         result.arms[side] = pose;
                         result.swivel[side] = swivel;
                         result.pronation[side] = pronation;
+                        if (cost < .001f)
+                            break;
                     }
                 }
                 both = both && selected;
@@ -759,6 +770,14 @@ namespace MWRender
         for (const auto& arm : original)
             for (auto* bone : arm.bones)
                 inspectBlend(bone);
+        // When the previous solve failed, the renderer used the authored
+        // arms. Continuing from the rejected item transform can trap both
+        // wrists outside the limits for the remainder of this guard.
+        if (pose.enabled && !pose.published && pose.referenceReady)
+        {
+            pose.referenceReady = pose.cache = pose.refining = pose.refinementFinished = false;
+            pose.cachedExplicitPronation = false;
+        }
         if (!pose.referenceReady)
             for (const auto& arm : original)
                 for (osg::Node* parent = arm.bones[0]->getNumParents() ? arm.bones[0]->getParent(0) : nullptr;
@@ -802,6 +821,14 @@ namespace MWRender
             pose.referenceReady = true;
             pose.currentSwivel = { 0.f, 0.f };
             pose.currentPronation = { 0.f, 0.f };
+        }
+        else if (pose.published && !pose.releasing && audit.sourceGroupMatches && audit.sourceHoldReached
+            && !audit.sourceBlendActive)
+        {
+            // Carry the rigid grip with the animated torso before applying
+            // this frame's joint-limited correction in actor space.
+            pose.currentItemActor = pose.currentItemActor * osg::Matrixf::inverse(pose.lastSourceItemActor)
+                * sourceItemActor;
         }
         audit.referenceReady = pose.referenceReady;
         if (mNpcGuardRigAuditRequested)
@@ -911,16 +938,16 @@ namespace MWRender
         osg::Vec3f targetActor = pose.target * actorInverse;
         osg::Vec3f directionActor = osg::Matrixf::transform3x3(pose.incoming, actorInverse);
         directionActor.normalize();
-        int weaponType = ESM::Weapon::None;
-        MWMechanics::getActiveWeapon(mPtr, &weaponType);
-        const bool closeBlade = weaponType == ESM::Weapon::LongBladeTwoHand;
+        // The hammer and axe share the compact guard with the greatsword.
+        // Both elbows must be free to continue along the rigid grip path.
+        const bool closeGrip = group == "brutal_weapon_guard_2c";
         const float targetHeight = pairedHeadStyle(rigs, targetActor);
-        // On a compact blade guard the low-elbow head preference starts above
+        // On a compact guard the low-elbow head preference starts above
         // shoulder height. A chest interception may require a raised elbow.
-        const float headStyle = closeBlade && targetHeight <= .5f ? 0.f : targetHeight;
+        const float headStyle = closeGrip && targetHeight <= .5f ? 0.f : targetHeight;
         const WideHeadStyle wideStyle{ group == "brutal_weapon_guard_2w" && headStyle > 0.f,
             { pose.reference[0].palmMcp, pose.reference[1].palmMcp } };
-        const bool useElbowContinuation = wideStyle.active || closeBlade;
+        const bool useElbowContinuation = wideStyle.active || closeGrip;
         if (!pose.releasing && pose.wideHeadMode != wideStyle.active)
         {
             // A low goal is not a seed for the supported high-shaft stance.

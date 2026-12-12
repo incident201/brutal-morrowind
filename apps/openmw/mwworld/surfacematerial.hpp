@@ -20,6 +20,9 @@ namespace MWWorld
 
     std::string_view getSurfaceMaterialName(SurfaceMaterial material);
 
+    /// Relative to water. Only clearly identified wooden props can float.
+    float propWaterDensity(std::string_view model, std::string_view recordId);
+
     /// Arrows and bolts stick in wood, earth, cloth and flesh, and glance off the rest.
     bool takesMissiles(SurfaceMaterial material);
 

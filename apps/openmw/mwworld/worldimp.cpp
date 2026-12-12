@@ -1282,6 +1282,15 @@ namespace MWWorld
             return;
         }
 
+        // A moved creature corpse is anchored at the bottom of its ragdoll.
+        // Adjusting the standing capsule before pose restore can raise it by
+        // another 20 units on every load. Still place authored corpses and
+        // honour explicit ground placement.
+        if (!force && ptr.getType() == ESM::REC_CREA && Settings::game().mBrutalRagdoll
+            && ptr.getClass().getCreatureStats(ptr).isDead() && pos != ptr.getCellRef().getPosition().asVec3()
+            && MWPhysics::findCreatureRig(ptr))
+            return;
+
         const float terrainHeight = ptr.getCell()->isExterior()
             ? getTerrainHeightAt(pos, ptr.getCell()->getCell()->getWorldSpace())
             : -std::numeric_limits<float>::max();
@@ -1483,7 +1492,8 @@ namespace MWWorld
         auto* animation = getAnimation(ptr);
         std::vector<std::string> boneNames;
         std::map<std::string, osg::Matrixf, std::less<>> bones;
-        if (const auto* rig = MWPhysics::findCreatureRig(ptr))
+        const auto* rig = MWPhysics::findCreatureRig(ptr);
+        if (rig)
         {
             boneNames.reserve(rig->mParts.size());
             for (const auto& part : rig->mParts)
@@ -1500,8 +1510,37 @@ namespace MWWorld
         }
         const bool poseRestored = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
             && MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones);
+        using Spawn = MWPhysics::PhysicsSystem::RagdollSpawn;
+        auto spawn = Spawn::Death;
+        if (fromSave)
+            spawn = poseRestored ? Spawn::SavedPose : savedPose.empty() ? Spawn::MissingPose : Spawn::RejectedPose;
+        if (rig && spawn == Spawn::RejectedPose)
+        {
+            // The reference now denotes the old hull bottom. The replacement
+            // animation can put a whole hull below a thin floor, where a ray
+            // starting at its center would miss the floor during spawn cleanup.
+            const auto pos = ptr.getRefData().getPosition().asVec3();
+            const osg::Vec3f up(0, 0, 20);
+            const auto floor = mPhysics->castRay(pos + up, pos - up,
+                MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap);
+            if (floor.mHit)
+            {
+                float bottom = std::numeric_limits<float>::max();
+                for (const auto& part : rig->mParts)
+                {
+                    const auto& bone = bones.at(part.mBone);
+                    for (const auto& hull : part.mHulls)
+                        for (const auto& vertex : hull.mVertices)
+                            bottom = std::min(bottom, (vertex * bone).z());
+                }
+                const float lift = floor.mHitPos.z() + 1.f - bottom;
+                if (lift > 0.f)
+                    for (auto& [name, bone] : bones)
+                        bone.setTrans(bone.getTrans() + osg::Vec3f(0, 0, lift));
+            }
+        }
         animation->beginRagdollPose();
-        try { mPhysics->createNpcRagdoll(ptr, bones, kick, contact, fromSave, poseRestored); }
+        try { mPhysics->createNpcRagdoll(ptr, bones, kick, contact, spawn); }
         catch (...) { animation->endRagdollPose(); throw; }
         if (poseRestored)
             // Cut restores queued in this same update must see the saved body pose,
@@ -1532,7 +1571,7 @@ namespace MWWorld
         if (!animation->setHeadSevered(true))
         {
             // Unsupported cut geometry must not postpone the normal death handoff.
-            if (mPhysics->getNpcRagdollState(ptr).empty())
+            if (!mPhysics->hasRagdoll(ptr))
                 startNpcRagdoll(ptr, kick, std::nullopt, {}, fromSave);
             return false;
         }
@@ -1542,7 +1581,7 @@ namespace MWWorld
             const auto existing = mPhysics->getNpcRagdollDynamics(ptr);
             if (existing.size() > 11 && existing[11].x() != 0.f)
                 return true; // No second launch, spin, or random draw on scene retries.
-            if (mPhysics->getNpcRagdollState(ptr).empty()
+            if (!mPhysics->hasRagdoll(ptr)
                 && !startNpcRagdoll(ptr, kick, std::nullopt, {}, fromSave))
             {
                 animation->setHeadSevered(false);
@@ -1628,7 +1667,7 @@ namespace MWWorld
         if (!caps.allowed || !caps.canBisect) return false;
         if (!animation->setTorsoSevered(true))
         {
-            if (mPhysics->getNpcRagdollState(ptr).empty())
+            if (!mPhysics->hasRagdoll(ptr))
                 startNpcRagdoll(ptr, initialKick, std::nullopt, {}, !freshCut);
             return false;
         }
@@ -1639,7 +1678,7 @@ namespace MWWorld
             surfaces = animation->getBisectionSurfacesForAudit();
             const auto existing = mPhysics->getNpcRagdollEnhancementState(ptr);
             if (!existing.empty() && existing.at("torsoDetached") != 0) return true;
-            if (mPhysics->getNpcRagdollState(ptr).empty()
+            if (!mPhysics->hasRagdoll(ptr)
                 && !startNpcRagdoll(ptr, initialKick, std::nullopt, {}, !freshCut))
             { animation->setTorsoSevered(false); return false; }
             osg::Vec3f separation;
@@ -1683,7 +1722,7 @@ namespace MWWorld
 
     std::string World::getNpcRagdollPoseData(const Ptr& ptr) const
     {
-        if (!mPhysics || mPhysics->getNpcRagdollState(ptr).empty())
+        if (!mPhysics || !mPhysics->hasRagdoll(ptr))
             return {};
         const auto* animation = getAnimation(ptr);
         if (!animation || !animation->isRagdollPose())
@@ -1732,14 +1771,14 @@ namespace MWWorld
         const osg::Vec3f initialKick = savedPose.empty() ? kick : osg::Vec3f();
         if (!animation->setLimbsSevered(mask))
         {
-            if (mPhysics->getNpcRagdollState(ptr).empty())
+            if (!mPhysics->hasRagdoll(ptr))
                 startNpcRagdoll(ptr, initialKick, std::nullopt, {}, !fresh);
             return false;
         }
         osg::Vec3f velocity;
         try
         {
-            if (mPhysics->getNpcRagdollState(ptr).empty()
+            if (!mPhysics->hasRagdoll(ptr)
                 && !startNpcRagdoll(ptr, initialKick, std::nullopt, {}, !fresh))
             { animation->setLimbsSevered(previousMask); return false; }
             if (fresh)

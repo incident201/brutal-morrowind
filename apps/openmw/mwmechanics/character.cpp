@@ -5024,6 +5024,8 @@ namespace MWMechanics
         const float rushFrom = mBrutalCombo == BrutalCombo::Rush ? mAnimation->getCurrentTime("brutal_rush") : -1.f;
         const float npcActionFrom = mBrutalNpcAction != BrutalNpcAction::None
             ? mAnimation->getCurrentTime(mBrutalNpcActionGroup) : -1.f;
+        if (npcActionFrom >= 0.f && !mSkipAnim && mBrutalNpcActionTiming.active())
+            mAnimation->adjustSpeedMult(mBrutalNpcActionGroup, mBrutalNpcActionTiming.advance(duration));
         osg::Vec3f movementFromAnimation
             = mAnimation->runAnimation(mSkipAnim && !isScriptedAnimPlaying() ? 0.f : duration);
         if (playerKnockdownRecovering)
@@ -5184,7 +5186,6 @@ namespace MWMechanics
                         movement.x() = delta.x() / duration;
                         movement.y() = delta.y() / duration;
                     }
-                    mBrutalNpcActionPrevTime = npcActionTo;
                 }
             }
             world->queueMovement(mPtr, movement);
@@ -5794,7 +5795,11 @@ namespace MWMechanics
         auto fatigue = stats.getFatigue();
         const float cost = std::max(1.f, fatigue.getBase() * .15f);
         const float minimumFatigue = std::max(cost, fatigue.getModified() * .30f);
-        if (fatigue.getCurrent() < minimumFatigue || !bowKickDirection(mPtr, target, 28.f) || !stagger(sBowKick))
+        if (fatigue.getCurrent() < minimumFatigue || !bowKickDirection(mPtr, target, 28.f))
+            return false;
+        const double now = brutalSimulationTime();
+        auto& pressure = target.getClass().getCreatureStats(target).mBrutalNpcCombat;
+        if ((target == getPlayer() && pressure.kickInProgress(now)) || !stagger(sBowKick))
             return false;
         if (mWeaponType == ESM::Weapon::MarksmanBow)
             mAnimation->detachArrow();
@@ -5802,7 +5807,9 @@ namespace MWMechanics
         stats.setFatigue(fatigue);
         mBrutalBowKickTarget = MWWorld::SafePtr(target);
         mBrutalBowKickWeapon = mWeapon.getCellRef().getRefNum();
-        mBrutalBowKickReadyAt = brutalSimulationTime() + 10.;
+        mBrutalBowKickReadyAt = now + 10.;
+        if (target == getPlayer())
+            pressure.mLastIncomingKick = now;
         ++stats.mBrutalKickAttempt;
         return true;
     }
@@ -5926,7 +5933,7 @@ namespace MWMechanics
         mBrutalNpcActionHit1Done = false;
         mBrutalNpcActionHit2Done = false;
         mBrutalNpcActionBraceEnded = false;
-        mBrutalNpcActionPrevTime = 0.f;
+        mBrutalNpcActionTiming = {};
     }
 
     bool CharacterController::readyToDodgeBrutalKick() const
@@ -5951,8 +5958,37 @@ namespace MWMechanics
         return start >= 0.f && time >= start && time - start <= .60f;
     }
 
+    BrutalNpcCombat::Group CharacterController::getBrutalNpcGroup(const MWWorld::Ptr& target) const
+    {
+        BrutalNpcCombat::Group group;
+        if (target != getPlayer())
+            return group;
+
+        // Only sample at a decision, never while advancing an animation.
+        const double now = brutalSimulationTime();
+        const auto& own = mPtr.getClass().getCreatureStats(mPtr).mBrutalNpcCombat;
+        if (now >= own.mLastActionAt && now - own.mLastActionAt <= 4.)
+            group.previous = own.mLastAction;
+        std::vector<MWWorld::Ptr> nearby;
+        MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
+            target.getRefData().getPosition().asVec3(), 360.f, nearby);
+        for (const auto& other : nearby)
+        {
+            if (other == mPtr || other == target || !other.getClass().isNpc())
+                continue;
+            const auto& stats = other.getClass().getCreatureStats(other);
+            MWWorld::Ptr opponent;
+            if (stats.isDead() || !stats.getAiSequence().getCombatTarget(opponent) || opponent != target)
+                continue;
+            const auto& policy = stats.mBrutalNpcCombat;
+            group.observe(policy.mLastAction, now - policy.mLastActionAt,
+                other.getCellRef().getRefNum() < mPtr.getCellRef().getRefNum());
+        }
+        return group;
+    }
+
     bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
-        BrutalNpcCombat::Intent intent)
+        BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers)
     {
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
             || !mPtr.getClass().isNpc() || mPtr == getPlayer()
@@ -5968,6 +6004,9 @@ namespace MWMechanics
         if (group.empty() || !mAnimation->hasAnimation(group))
             return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (action == BrutalNpcAction::MeleeKick && target == getPlayer()
+            && target.getClass().getCreatureStats(target).mBrutalNpcCombat.kickInProgress(brutalSimulationTime()))
+            return false;
         const bool blockCounter = action == BrutalNpcAction::BlockAttack;
         const bool dodge = action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
             || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium;
@@ -6087,7 +6126,25 @@ namespace MWMechanics
         mBrutalNpcActionHit1Done = false;
         mBrutalNpcActionHit2Done = false;
         mBrutalNpcActionBraceEnded = false;
-        mBrutalNpcActionPrevTime = 0.f;
+        mBrutalNpcActionTiming = {};
+        if (target == getPlayer() && isBrutalNpcDodging())
+        {
+            const auto groupInfo = attackers ? *attackers : getBrutalNpcGroup(target);
+            if (groupInfo.count > 1)
+            {
+                const float length = mAnimation->getTextKeyTime(group, "stop")
+                    - mAnimation->getTextKeyTime(group, "start");
+                mBrutalNpcActionTiming = BrutalNpcCombat::ActionTiming(length, groupInfo.rank, groupInfo.count);
+            }
+        }
+        if (target == getPlayer())
+        {
+            stats.mBrutalNpcCombat.mLastAction = action;
+            stats.mBrutalNpcCombat.mLastActionAt = brutalSimulationTime();
+            if (action == BrutalNpcAction::MeleeKick)
+                target.getClass().getCreatureStats(target).mBrutalNpcCombat.mLastIncomingKick
+                    = stats.mBrutalNpcCombat.mLastActionAt;
+        }
         stats.mBrutalBlockAttackBracing = hasShield
             && (action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::ShieldBash);
         stats.mBrutalNpcCombat.mFreeIdle = 0.f;

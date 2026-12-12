@@ -9,6 +9,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -38,6 +39,7 @@
 #include "../mwrender/bulletdebugdraw.hpp"
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/surfacematerial.hpp"
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/luamanager.hpp"
@@ -879,7 +881,7 @@ namespace MWPhysics
                     | CollisionType_Actor | CollisionType_Projectile | CollisionType_CameraOnly);
             mCollisionObjects.insert(body);
             mDynamicObjects.emplace_back(object);
-            mDynamicTransforms.emplace(body, DynamicTransformHistory(body->getWorldTransform()));
+            trackDynamicProp(*object, body);
         }
         auto* body = btRigidBody::upcast(object->getCollisionObject());
         std::vector<btVector3> wallNormals;
@@ -1405,6 +1407,16 @@ namespace MWPhysics
         mWaterEnabled.store(enabled, std::memory_order_release);
     }
 
+    void PhysicsTaskScheduler::trackDynamicProp(const Object& object, const btRigidBody* body)
+    {
+        // Resolve record data at registration, outside the substep loop.
+        const auto& ptr = object.getPtr();
+        const float density = MWWorld::propWaterDensity(
+            ptr.getClass().getModel(ptr), ptr.getCellRef().getRefId().toString());
+        mDynamicTransforms.insert_or_assign(
+            body, DynamicProp{ DynamicTransformHistory(body->getWorldTransform()), density });
+    }
+
     void PhysicsTaskScheduler::applyWaterToDynamicPropsUnsafe(btScalar dt)
     {
         if (!mWaterEnabled.load(std::memory_order_acquire) || mDynamicTransforms.empty() || dt <= btScalar(0))
@@ -1416,11 +1428,10 @@ namespace MWPhysics
             heldBody = mHeldState.body;
         }
         constexpr btScalar gravity = btScalar(627.2);
-        constexpr btScalar density = btScalar(1.45);
         constexpr btScalar quadDrag = btScalar(0.0055);
         constexpr btScalar linearDrag = btScalar(2.6);
         constexpr btScalar angularDrag = btScalar(3.5);
-        for (const auto& [constBody, history] : mDynamicTransforms)
+        for (const auto& [constBody, prop] : mDynamicTransforms)
         {
             auto* body = const_cast<btRigidBody*>(constBody);
             if (!body || body == heldBody || !body->isActive() || body->isStaticOrKinematicObject())
@@ -1436,13 +1447,14 @@ namespace MWPhysics
                 : (body->getWorldTransform().getOrigin().z() < waterHeight ? btScalar(1) : btScalar(0));
             if (submerged <= btScalar(0))
                 continue;
-            body->applyCentralImpulse(btVector3(0, 0, gravity * dt * submerged / (density * invMass)));
             btVector3 linVel = body->getLinearVelocity();
             const btScalar speed = linVel.length();
             const btScalar quadScale = btScalar(1) / (btScalar(1) + quadDrag * speed * submerged * dt);
             linVel *= quadScale * btExp(-linearDrag * submerged * dt);
             body->setLinearVelocity(linVel);
             body->setAngularVelocity(body->getAngularVelocity() * btExp(-angularDrag * submerged * dt));
+            // Apply buoyancy after drag so it balances Bullet gravity at rest.
+            body->applyCentralImpulse(btVector3(0, 0, gravity * dt * submerged / (prop.waterDensity * invMass)));
         }
     }
 
@@ -1637,91 +1649,112 @@ namespace MWPhysics
         std::sort(
             contacts.begin(), contacts.end(), [](const Contact& a, const Contact& b) { return a.depth > b.depth; });
 
+        // A pile can have many contact points for the same two fragments.
+        // Index surviving joints once, then visit each involved island once.
+        // Keep this local to the substep so cuts never leave stale links.
+        std::unordered_multimap<btRigidBody*, btRigidBody*> neighbours;
+        neighbours.reserve(2 * mRagdollConstraints.size());
+        for (auto* joint : mRagdollConstraints)
+        {
+            auto* a = &joint->getRigidBodyA();
+            auto* b = &joint->getRigidBodyB();
+            neighbours.emplace(a, b);
+            neighbours.emplace(b, a);
+        }
         struct Island
         {
             std::vector<btRigidBody*> bodies;
+            std::vector<btVector3> surfaces;
             btScalar inverseMass = 0;
             btVector3 center{ 0, 0, 0 };
             btVector3 velocity{ 0, 0, 0 };
+            bool moved = false;
+
+            bool blocked(const btVector3& direction) const
+            {
+                return inverseMass == 0 || std::any_of(surfaces.begin(), surfaces.end(),
+                    [&](const btVector3& normal) { return direction.dot(normal) < btScalar(-.05); });
+            }
         };
-        const auto islandOf = [&](btRigidBody* seed) {
-            Island result;
-            result.bodies.push_back(seed);
+        std::unordered_map<const btCollisionObject*, Island*> owners;
+        std::deque<Island> islands; // owners keeps pointers across emplace_back
+        const auto collect = [&](btRigidBody* seed) {
+            if (owners.contains(seed))
+                return;
+            auto& island = islands.emplace_back();
+            owners.emplace(seed, &island);
+            island.bodies.push_back(seed);
             btScalar mass = 0;
             bool held = false;
-            for (std::size_t next = 0; next < result.bodies.size(); ++next)
+            for (std::size_t next = 0; next < island.bodies.size(); ++next)
             {
-                auto* body = result.bodies[next];
+                auto* body = island.bodies[next];
                 held |= body->isStaticOrKinematicObject() || body->getInvMass() <= 0;
                 if (body->getInvMass() > 0)
                 {
                     const btScalar bodyMass = btScalar(1) / body->getInvMass();
                     mass += bodyMass;
-                    result.center += body->getCenterOfMassPosition() * bodyMass;
-                    result.velocity += body->getLinearVelocity() * bodyMass;
+                    island.center += body->getCenterOfMassPosition() * bodyMass;
+                    island.velocity += body->getLinearVelocity() * bodyMass;
                 }
-                // Follow actual surviving constraints, so a detached hand/head
-                // never drags the rest of its former owner through the scene.
-                for (auto* joint : mRagdollConstraints)
-                {
-                    auto* a = &joint->getRigidBodyA();
-                    auto* b = &joint->getRigidBodyB();
-                    auto* other = a == body ? b : b == body ? a : nullptr;
-                    if (other && mRagdollTransforms.contains(other)
-                        && std::find(result.bodies.begin(), result.bodies.end(), other) == result.bodies.end())
-                        result.bodies.push_back(other);
-                }
+                const auto [first, last] = neighbours.equal_range(body);
+                for (auto it = first; it != last; ++it)
+                    if (owners.emplace(it->second, &island).second)
+                        island.bodies.push_back(it->second);
             }
-            result.inverseMass = held || mass <= 0 ? btScalar(0) : btScalar(1) / mass;
+            if (!held && mass > 0)
+                island.inverseMass = btScalar(1) / mass;
             if (mass > 0)
             {
-                result.center /= mass;
-                result.velocity /= mass;
+                island.center /= mass;
+                island.velocity /= mass;
             }
-            return result;
         };
-        const auto blocked = [&](const Island& island, const btVector3& direction) {
-            if (island.inverseMass == 0)
-                return true;
-            for (int i = 0; i < dispatcher->getNumManifolds(); ++i)
+        for (const auto& contact : contacts)
+        {
+            collect(contact.a);
+            collect(contact.b);
+        }
+
+        // Confirm static normals once. Triangle edges can produce a
+        // horizontal ghost normal on flat floors. Each island moves at most
+        // once, so its original normals remain valid until then.
+        for (int i = 0; i < dispatcher->getNumManifolds(); ++i)
+        {
+            const auto* manifold = dispatcher->getManifoldByIndexInternal(i);
+            const auto* a = manifold->getBody0();
+            const auto* b = manifold->getBody1();
+            const bool ownsA = b->isStaticOrKinematicObject();
+            const auto* other = ownsA ? b : a;
+            const auto* proxy = other->getBroadphaseHandle();
+            if (!a->hasContactResponse() || !b->hasContactResponse() || !other->isStaticOrKinematicObject()
+                || !proxy || !(proxy->m_collisionFilterGroup
+                    & (CollisionType_World | CollisionType_HeightMap | CollisionType_Door))
+                || !(proxy->m_collisionFilterMask & CollisionType_Dynamic))
+                continue;
+            const auto* body = ownsA ? a : b;
+            const auto owner = owners.find(body);
+            if (owner == owners.end() || owner->second->inverseMass == 0)
+                continue;
+            for (int c = 0; c < manifold->getNumContacts(); ++c)
             {
-                const auto* manifold = dispatcher->getManifoldByIndexInternal(i);
-                const auto* a = manifold->getBody0();
-                const auto* b = manifold->getBody1();
-                const bool ownsA = std::find(island.bodies.begin(), island.bodies.end(), a) != island.bodies.end();
-                const bool ownsB = std::find(island.bodies.begin(), island.bodies.end(), b) != island.bodies.end();
-                const auto* other = ownsA ? b : a;
-                const auto* proxy = other->getBroadphaseHandle();
-                if (ownsA == ownsB || !a->hasContactResponse() || !b->hasContactResponse()
-                    || !other->isStaticOrKinematicObject() || !proxy
-                    || !(proxy->m_collisionFilterGroup
-                        & (CollisionType_World | CollisionType_HeightMap | CollisionType_Door))
-                    || !(proxy->m_collisionFilterMask & CollisionType_Dynamic))
+                const auto& point = manifold->getContactPoint(c);
+                if (point.getDistance() > btScalar(.5))
                     continue;
-                for (int c = 0; c < manifold->getNumContacts(); ++c)
-                {
-                    const auto& point = manifold->getContactPoint(c);
-                    if (point.getDistance() > btScalar(.5))
-                        continue;
-                    const auto from = (ownsA ? a : b)->getWorldTransform().getOrigin();
-                    const auto surface = ownsA ? point.getPositionWorldOnB() : point.getPositionWorldOnA();
-                    btVector3 travel = surface - from;
-                    if (travel.length2() < btScalar(1e-6))
-                        continue;
-                    travel += travel.normalized() * btScalar(2);
-                    StaticWorldRay ray(from, from + travel);
-                    mCollisionWorld->rayTest(from, from + travel, ray);
-                    // Convex-vs-triangle edge contacts can report a horizontal
-                    // ghost normal on a flat floor. Confirm the actual static
-                    // surface before treating it as a wall that blocks escape.
-                    if (ray.hasHit() && direction.dot(outwardRayNormal(ray.m_hitNormalWorld, travel)) < btScalar(-.05))
-                        return true;
-                }
+                const auto from = body->getWorldTransform().getOrigin();
+                const auto surface = ownsA ? point.getPositionWorldOnB() : point.getPositionWorldOnA();
+                btVector3 travel = surface - from;
+                if (travel.length2() < btScalar(1e-6))
+                    continue;
+                travel += travel.normalized() * btScalar(2);
+                StaticWorldRay ray(from, from + travel);
+                mCollisionWorld->rayTest(from, from + travel, ray);
+                if (ray.hasHit())
+                    owner->second->surfaces.push_back(outwardRayNormal(ray.m_hitNormalWorld, travel));
             }
-            return false;
-        };
-        std::unordered_set<const btRigidBody*> moved;
-        const auto shift = [&](const Island& island, const btVector3& delta, const btVector3& velocityChange) {
+        }
+        const auto shift = [&](Island& island, const btVector3& delta, const btVector3& velocityChange) {
+            island.moved = true;
             for (auto* body : island.bodies)
             {
                 auto transform = body->getWorldTransform();
@@ -1731,16 +1764,16 @@ namespace MWPhysics
                 body->setLinearVelocity(body->getLinearVelocity() + velocityChange);
                 body->activate(true);
                 mCollisionWorld->updateSingleAabb(body);
-                moved.insert(body);
             }
         };
         for (const auto& contact : contacts)
         {
-            if (moved.contains(contact.a) || moved.contains(contact.b))
+            auto& a = *owners.at(contact.a);
+            auto& b = *owners.at(contact.b);
+            if (a.moved || b.moved)
                 continue;
-            const auto a = islandOf(contact.a), b = islandOf(contact.b);
             btVector3 normal = contact.normal;
-            if (blocked(a, btVector3(0, 0, -1)) && blocked(b, btVector3(0, 0, -1)))
+            if (a.blocked(btVector3(0, 0, -1)) && b.blocked(btVector3(0, 0, -1)))
             {
                 // Two interleaved bodies already on the floor cannot unhook by
                 // lifting alternating limbs. Clear them along the floor using
@@ -1753,8 +1786,8 @@ namespace MWPhysics
                 else
                     normal.normalize();
             }
-            const btScalar wa = blocked(a, normal) ? btScalar(0) : a.inverseMass;
-            const btScalar wb = blocked(b, -normal) ? btScalar(0) : b.inverseMass;
+            const btScalar wa = a.blocked(normal) ? btScalar(0) : a.inverseMass;
+            const btScalar wb = b.blocked(-normal) ? btScalar(0) : b.inverseMass;
             if (audit)
                 Log(Debug::Info) << "RagdollProjection depth=" << contact.depth << " parts=" << a.bodies.size() << "/"
                                  << b.bodies.size() << " weights=" << wa << "/" << wb << " normal=" << normal.x() << ","
@@ -1764,12 +1797,14 @@ namespace MWPhysics
                                  << b.velocity.length();
             if (wa + wb <= 0)
                 continue;
-            // Correct at most 60 units/s as coherent translation. Joint offsets,
+            // Severe spawn overlaps need faster separation before more bodies
+            // land on the pile. Keep ordinary corrections at 60 units/s. Joint offsets,
             // orientation and spin are preserved. Cancel only inward relative
             // COM velocity with one mass-weighted, inelastic normal impulse so
             // gravity cannot accumulate unseen speed during upward correction.
             // Floor/wall support receives the blocked half of that impulse.
-            const btScalar distance = btMin(contact.depth - btScalar(.5), dt * btScalar(60));
+            const btScalar rate = btClamped(contact.depth * btScalar(6), btScalar(60), btScalar(180));
+            const btScalar distance = btMin(contact.depth - btScalar(.5), dt * rate);
             const btScalar approach = btMin(btScalar(0), (a.velocity - b.velocity).dot(normal));
             if (wa > 0)
                 shift(a, normal * (distance * wa / (wa + wb)), normal * (-approach * wa / (wa + wb)));
@@ -2114,7 +2149,7 @@ namespace MWPhysics
                 | CollisionType_Projectile | CollisionType_CameraOnly);
         mCollisionObjects.insert(body);
         mDynamicObjects.emplace_back(object);
-        mDynamicTransforms.emplace(body, DynamicTransformHistory(body->getWorldTransform()));
+        trackDynamicProp(*object, body);
     }
 
     void PhysicsTaskScheduler::setReleasedObjectMotion(const std::shared_ptr<Object>& object,
@@ -2361,7 +2396,7 @@ namespace MWPhysics
         });
         if (!tracked)
             mDynamicObjects.push_back(object);
-        mDynamicTransforms.insert_or_assign(body, DynamicTransformHistory(body->getWorldTransform()));
+        trackDynamicProp(*object, body);
     }
 
     void PhysicsTaskScheduler::wakeDynamicProp(const std::shared_ptr<Object>& object)
@@ -2547,7 +2582,7 @@ namespace MWPhysics
         });
         if (!tracked)
             mDynamicObjects.push_back(object);
-        mDynamicTransforms.insert_or_assign(body, DynamicTransformHistory(body->getWorldTransform()));
+        trackDynamicProp(*object, body);
         resetDynamicObjectHistory(*object);
     }
 
@@ -4270,7 +4305,7 @@ namespace MWPhysics
             if (rendered)
             {
                 const auto history = mRagdollTransforms.find(body);
-                if (history == mRagdollTransforms.end())
+                if (history == mRagdollTransforms.end() || history->second.previous == history->second.current)
                     rendered->push_back(transforms.back());
                 else
                 {
@@ -4323,7 +4358,7 @@ namespace MWPhysics
     {
         if (const auto* body = btRigidBody::upcast(object.getCollisionObject()))
             if (const auto history = mDynamicTransforms.find(body); history != mDynamicTransforms.end())
-                history->second.reset(body->getWorldTransform());
+                history->second.history.reset(body->getWorldTransform());
     }
 
     std::vector<PhysicsTaskScheduler::DynamicObjectTransform> PhysicsTaskScheduler::readDynamicObjectTransforms()
@@ -4351,7 +4386,7 @@ namespace MWPhysics
                     const bool settled = isMissile && !body->isStaticOrKinematicObject()
                         && body->getActivationState() == ISLAND_SLEEPING;
                     DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, isMissile, settled };
-                    if (object->takeDynamicTransforms(history->second.rendered(mRagdollInterpolation),
+                    if (object->takeDynamicTransforms(history->second.history.rendered(mRagdollInterpolation),
                             snapshot.authoritative, snapshot.rendered, snapshot.authoritativeChanged))
                         result.push_back(std::move(snapshot));
                 }
@@ -4662,8 +4697,8 @@ namespace MWPhysics
             for (auto& [body, history] : mRagdollTransforms)
                 history.current = body->getWorldTransform();
             settleDynamicPropsUnsafe(mPhysicsDt);
-            for (auto& [body, history] : mDynamicTransforms)
-                history.advance(body->getWorldTransform());
+            for (auto& [body, prop] : mDynamicTransforms)
+                prop.history.advance(body->getWorldTransform());
             mRagdollInterpolation = std::clamp(mTimeAccum / mPhysicsDt + float(mRemainingSteps), 0.f, 1.f);
         }
         mNextJob.store(0, std::memory_order_release);

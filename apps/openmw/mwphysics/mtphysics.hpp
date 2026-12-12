@@ -315,7 +315,13 @@ namespace MWPhysics
         float mRagdollInterpolation = 1.f;
         std::vector<std::weak_ptr<Object>> mDynamicObjects;
         // Separate registry: loose items must not alter ragdoll substep policy.
-        std::unordered_map<const btRigidBody*, DynamicTransformHistory> mDynamicTransforms;
+        struct DynamicProp
+        {
+            DynamicTransformHistory history;
+            float waterDensity;
+        };
+        std::unordered_map<const btRigidBody*, DynamicProp> mDynamicTransforms;
+        void trackDynamicProp(const Object& object, const btRigidBody* body);
         // Loose missiles retired back to static once Bullet naturally puts them to sleep.
         std::unordered_set<const btRigidBody*> mSettlingMissiles;
         struct AuthoredWallAnchor

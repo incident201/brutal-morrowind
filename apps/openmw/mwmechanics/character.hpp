@@ -130,22 +130,6 @@ namespace MWMechanics
     struct WeaponInfo;
     struct MeleeFollowThrough;
 
-    enum class BrutalNpcAction
-    {
-        None,
-        DodgeLeft,
-        DodgeRight,
-        DodgeBackSmall,
-        DodgeBackMedium,
-        DodgeStrikeLeft,
-        DodgeStrikeRight,
-        ShieldBash,
-        MeleeKick,
-        BlockAttack,
-        AttackRight,
-        AttackFast
-    };
-
     class CharacterController : public MWRender::Animation::TextKeyListener
     {
         MWWorld::Ptr mPtr;
@@ -194,7 +178,7 @@ namespace MWMechanics
         bool mBrutalNpcActionHit1Done{ false };
         bool mBrutalNpcActionHit2Done{ false };
         bool mBrutalNpcActionBraceEnded{ false };
-        float mBrutalNpcActionPrevTime{ 0.f };
+        BrutalNpcCombat::ActionTiming mBrutalNpcActionTiming;
         float mBrutalStepPhase{ 0.f }; // player footstep clock, a fraction of the leg cycle
         int mBrutalStepGait{ 0 }; // BrutalFootsteps::Gait of the last player step
         bool mMovementAnimationHasMovement{ false };
@@ -521,8 +505,10 @@ namespace MWMechanics
         bool startBrutalBowKick(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
+        BrutalNpcCombat::Group getBrutalNpcGroup(const MWWorld::Ptr& target) const;
         bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
-            BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary);
+            BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary,
+            const BrutalNpcCombat::Group* attackers = nullptr);
         bool readyToDodgeBrutalKick() const;
         void cancelBrutalNpcAction();
         bool isBrutalNpcActionActive() const { return mBrutalNpcAction != BrutalNpcAction::None; }

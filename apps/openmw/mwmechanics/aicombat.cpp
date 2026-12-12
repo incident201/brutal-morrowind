@@ -291,6 +291,12 @@ namespace MWMechanics
             return true;
         }
 
+        bool anotherNpcKicking(const MWWorld::Ptr& target, double now)
+        {
+            return target == getPlayer()
+                && target.getClass().getCreatureStats(target).mBrutalNpcCombat.kickInProgress(now);
+        }
+
         bool tryStartBrutalNpcDodge(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
             CharacterController& characterController, bool berserk, bool kickThreat, bool allowBackstep,
             BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary)
@@ -342,9 +348,13 @@ namespace MWMechanics
             }
             if (candidates.empty())
                 return false;
+            const auto group = characterController.getBrutalNpcGroup(target);
             float total = 0.f;
-            for (const auto& c : candidates)
+            for (auto& c : candidates)
+            {
+                c.weight *= group.weight(c.action);
                 total += c.weight;
+            }
             float roll = Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng()) * total;
             BrutalNpcAction chosen = candidates.back().action;
             for (const auto& c : candidates)
@@ -356,7 +366,16 @@ namespace MWMechanics
                     break;
                 }
             }
-            return characterController.startBrutalNpcAction(chosen, target, intent);
+            if (characterController.startBrutalNpcAction(chosen, target, intent, &group))
+                return true;
+            // A dodge-strike can cost more stamina than the plain escape.
+            // Only retry a direction already cleared by the same floor checks.
+            if (group.count < 2 || (chosen != BrutalNpcAction::DodgeStrikeLeft
+                    && chosen != BrutalNpcAction::DodgeStrikeRight))
+                return false;
+            const auto escape = chosen == BrutalNpcAction::DodgeStrikeLeft
+                ? BrutalNpcAction::DodgeLeft : BrutalNpcAction::DodgeRight;
+            return characterController.startBrutalNpcAction(escape, target, intent, &group);
         }
 
         bool aimsMissileAt(const MWWorld::Ptr& shooter, const MWWorld::Ptr& defender)
@@ -729,7 +748,8 @@ namespace MWMechanics
                 const int recentBlocked = (simNow - actorStats.mBrutalLastBlockedByTargetAt <= 10.0)
                     ? actorStats.mBrutalBlockedByTarget : 0;
                 const bool breakerReady = storage.mDmGuardBreakerCooldown <= 0.f
-                    && (hasBashClip || (hasKickClip && storage.mDmMeleeKickCooldown <= 0.f));
+                    && (hasBashClip || (hasKickClip && storage.mDmMeleeKickCooldown <= 0.f
+                        && !anotherNpcKicking(target, simNow)));
                 storage.mDmClosingForGuardBreak = brutalMelee && !isBrutalWoundedNpc(actor) && breakerReady
                     && (storage.mDmTargetGuardTime >= 1.6f || recentBlocked >= 3)
                     && storage.mDmTargetGuardTime < 5.0f;
@@ -765,8 +785,15 @@ namespace MWMechanics
             else
                 clearDefence();
             // A missile guard covers the advance; it must not replace the navigator with a stationary wait.
-            const bool tacticalMove = (actorStats.mBrutalNpcGuardRequested && !storage.mDmMissileGuard)
-                || (brutalMelee && storage.mCombatMove);
+            const bool meleeGuard = actorStats.mBrutalNpcGuardRequested && !storage.mDmMissileGuard;
+            if (meleeGuard)
+            {
+                // A guard can start between attack decisions. Turning towards the
+                // previous decision's heading sweeps both hands off the incoming ray.
+                storage.mMovement.mRotation[2] = getZAngleToDir(
+                    target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3());
+            }
+            const bool tacticalMove = meleeGuard || (brutalMelee && storage.mCombatMove);
             if (tacticalMove)
                 storage.mDmPursuing = false;
             if (storage.mDmPursuing && (storage.mDmTargetWithdrawing || storage.mBrutalSpreadSide != 0.f)
@@ -1034,6 +1061,7 @@ namespace MWMechanics
                 const bool canBash = hasShield && distToBounds <= 88.f
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash);
                 const bool canKick = distToBounds <= 82.f && storage.mDmMeleeKickCooldown <= 0.f
+                    && !anotherNpcKicking(target, now)
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
                 const bool canUseGuardBreaker = canBash || canKick;
                 const int recentBlocked = (now - actorStats.mBrutalLastBlockedByTargetAt <= 10.0)
@@ -2254,6 +2282,7 @@ namespace MWMechanics
             mDmChargeReactThreshold = 0.f;
             mDmTargetAttackHoldTime = mDmTargetGuardTime = 0.f;
             mDmSawTargetAttack = mDmSawTargetKick = mDmSawTargetCharge = mDmSawEarlyCharge = false;
+            mDmWatchingFlank = false;
             mDmHaveTargetPosition = false;
         }
         if (mDmPressureTarget.ptrOrEmpty() != target)
@@ -2332,6 +2361,9 @@ namespace MWMechanics
         mDmMeleeKickCooldown = std::max(0.f, mDmMeleeKickCooldown - duration);
         mDmKickDodgeCooldown = std::max(0.f, mDmKickDodgeCooldown - duration);
         mDmChargeInterruptCooldown = std::max(0.f, mDmChargeInterruptCooldown - duration);
+        // Filter before rolling, so a nearby kick leaves every other legal
+        // counter, bash or swing available without spending a cooldown.
+        const bool kickReady = mDmMeleeKickCooldown <= 0.f && !anotherNpcKicking(target, now);
         auto& policy = stats.mBrutalNpcCombat;
         const bool combatStamina = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat;
         const float maximumFatigue = std::max(1.f, stats.getFatigue().getBase());
@@ -2427,7 +2459,7 @@ namespace MWMechanics
                         if (mDmGuardBreakerCooldown <= 0.f && distToBounds <= 86.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash))
                             opts.push_back({ BrutalNpcAction::ShieldBash, 6, 1.1f * spamBoost });
-                        if (mDmGuardBreakerCooldown <= 0.f && mDmMeleeKickCooldown <= 0.f && distToBounds <= 78.f
+                        if (mDmGuardBreakerCooldown <= 0.f && kickReady && distToBounds <= 78.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick))
                             opts.push_back({ BrutalNpcAction::MeleeKick, 7, 0.7f * spamBoost });
                     }
@@ -2443,14 +2475,14 @@ namespace MWMechanics
                                 || characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeRight)
                                 || characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeBackSmall)))
                             opts.push_back({ BrutalNpcAction::None, 10, 0.9f });
-                        if (mDmGuardBreakerCooldown <= 0.f && mDmMeleeKickCooldown <= 0.f
+                        if (mDmGuardBreakerCooldown <= 0.f && kickReady
                             && mDmLastMove != 7 && distToBounds <= 74.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick))
                             opts.push_back({ BrutalNpcAction::MeleeKick, 7, 0.65f });
                     }
                     else
                     {
-                        if (mDmGuardBreakerCooldown <= 0.f && mDmMeleeKickCooldown <= 0.f && distToBounds <= 78.f
+                        if (mDmGuardBreakerCooldown <= 0.f && kickReady && distToBounds <= 78.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick))
                             opts.push_back({ BrutalNpcAction::MeleeKick, 7, 0.85f * spamBoost });
                         if (!incomingAttack && distToBounds <= 95.f
@@ -2619,6 +2651,23 @@ namespace MWMechanics
             mDmChargeReactThreshold *= chargeThresholdScale;
         }
 
+        // In a group, keep pressing from the flank until the player turns
+        // towards us. Do not consume the reaction roll while outside the arc.
+        if (!targetKick && !meleeAttack)
+            mDmWatchingFlank = false;
+        const auto threatened = [&](float minimumDot) {
+            if (target != getPlayer())
+                return true;
+            const auto& playerPos = target.getRefData().getPosition();
+            auto dir = actor.getRefData().getPosition().asVec3() - playerPos.asVec3();
+            dir.z() = 0.f;
+            const osg::Vec3f forward(std::sin(playerPos.rot[2]), std::cos(playerPos.rot[2]), 0.f);
+            if (dir.normalize() < .001f || dir * forward >= minimumDot)
+                return true;
+            if (!mDmWatchingFlank)
+                mDmWatchingFlank = characterController.getBrutalNpcGroup(target).count > 1;
+            return !mDmWatchingFlank;
+        };
         const bool hasDodgeClips = characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeLeft)
             || characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeRight);
         if (targetKick && mobile && distToBounds <= 165.f && policy.observeKick(targetStats.mBrutalKickAttempt))
@@ -2652,7 +2701,7 @@ namespace MWMechanics
             const bool earlyShield = carriesShield(actor) && !holdsTwoHanded(actor);
             const auto action = earlyShield
                 ? BrutalNpcAction::ShieldBash
-                : ((mDmMeleeKickCooldown <= 0.f && mDmLastMove != 7)
+                : ((kickReady && mDmLastMove != 7)
                     ? BrutalNpcAction::MeleeKick : BrutalNpcAction::None);
             if (action != BrutalNpcAction::None && Misc::Rng::rollClosedProbability(prng) < std::min(1.f, chance)
                 && characterController.startBrutalNpcAction(action, target, BrutalNpcCombat::Intent::Counter))
@@ -2667,7 +2716,8 @@ namespace MWMechanics
                 stopCombatMove();
             }
         }
-        if (targetKick && !mDmSawTargetKick && canKickDodge && mDmKickDodgeCooldown <= 0.f && distToBounds <= 165.f)
+        if (targetKick && !mDmSawTargetKick && canKickDodge && mDmKickDodgeCooldown <= 0.f
+            && distToBounds <= 165.f && threatened(.55f))
         {
             mDmSawTargetKick = true;
             // Observe each attempt once, even when the previous boot missed. Short retreats still need safe floor.
@@ -2737,7 +2787,7 @@ namespace MWMechanics
                         if (hasShield && distToBounds <= 86.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash))
                             resps.push_back({ BrutalNpcAction::ShieldBash, 6, 1.2f });
-                        if (distToBounds <= 78.f && mDmMeleeKickCooldown <= 0.f && mDmLastMove != 7
+                        if (distToBounds <= 78.f && kickReady && mDmLastMove != 7
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick))
                             resps.push_back({ BrutalNpcAction::MeleeKick, 7, unarmed ? 1.05f : (twoHanded ? 0.65f : 0.9f) });
                         if (!twoHanded && !unarmed && !policy.mRecovering && distToBounds <= 95.f
@@ -2799,8 +2849,8 @@ namespace MWMechanics
                 }
             }
         }
-        else if (canMeleeDodge && meleeAttack && !mDmSawTargetAttack && mDmDodgeCooldown <= 0.f
-            && distToBounds <= targetMeleeRange + 64.f)
+        else if (!targetKick && canMeleeDodge && meleeAttack && !mDmSawTargetAttack && mDmDodgeCooldown <= 0.f
+            && distToBounds <= targetMeleeRange + 64.f && threatened(.15f))
         {
             const float skillScale = npcDodgeSkillScale(actor);
             mDmSawTargetAttack = true;
@@ -2835,7 +2885,7 @@ namespace MWMechanics
         {
             const bool hasShield = carriesShield(actor) && !holdsTwoHanded(actor);
             const bool canBashNow = hasShield && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash);
-            const bool canKickNow = mDmMeleeKickCooldown <= 0.f && mDmLastMove != 7
+            const bool canKickNow = kickReady && mDmLastMove != 7
                 && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
             BrutalNpcAction action = BrutalNpcAction::None;
             if (canBashNow && canKickNow)
@@ -2978,6 +3028,7 @@ namespace MWMechanics
                     const bool canBash = hasShield && distToBounds <= 88.f
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash);
                     const bool canKick = distToBounds <= 82.f && mDmMeleeKickCooldown <= 0.f
+                        && !anotherNpcKicking(target, now)
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
                     canUseGuardBreaker = canBash || canKick;
                     const int recentBlocked = (now - stats.mBrutalLastBlockedByTargetAt <= 10.0)
@@ -2986,7 +3037,8 @@ namespace MWMechanics
                         && (mDmTargetGuardTime >= 2.0f || recentBlocked >= 3);
                     // While stepping inside kick/bash reach to break a turtle guard, do not
                     // freeze at outer weapon reach by starting another blocked sword/spear swing.
-                    if (guardBreakNeeded && mDmClosingForGuardBreak && mDmPursuing && !canBash && !canKick)
+                    if (guardBreakNeeded && mDmClosingForGuardBreak && mDmPursuing && !canBash && !canKick
+                        && !anotherNpcKicking(target, now))
                         return;
                     const bool wantGuardBreak = guardBreakNeeded && (canBash || canKick);
                     const bool canMixupKick = canKick && mDmLastMove != 7;
@@ -3356,6 +3408,23 @@ namespace
 
         osg::Vec3f vTargetMoveDir = vTargetPos - vLastTargetPos;
         vTargetMoveDir /= duration; // |vTargetMoveDir| is target real speed in units/sec now
+
+        if (underwaterMissile
+            && MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(target), 0.75f))
+        {
+            const float gravity = MWMechanics::getProjectileGravity();
+            // The first AI tick has no previous target sample.
+            if (vLastTargetPos.length2() == 0.f)
+                vTargetMoveDir.set(0.f, 0.f, 0.f);
+            auto aim = vDirToTarget;
+            for (int i = 0; i < 2; ++i)
+            {
+                const auto prediction = MWPhysics::predictUnderwaterAim(aim.length(), projSpeed, gravity, thrown);
+                aim = vDirToTarget + vTargetMoveDir * prediction.mFlightTime;
+                aim.z() += prediction.mDrop;
+            }
+            return aim;
+        }
 
         osg::Vec3f vPerpToDir = vDirToTarget ^ osg::Vec3f(0, 0, 1); // cross product
 

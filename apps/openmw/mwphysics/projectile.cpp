@@ -37,6 +37,21 @@ namespace MWPhysics
         return { 0.60f, 0.0060f, 0.25f, 320.f };
     }
 
+    UnderwaterAim predictUnderwaterAim(float distance, float launchSpeed, float airGravity, bool thrown)
+    {
+        const auto profile = getProjectileWaterProfile(thrown);
+        if (launchSpeed <= profile.mDropSpeed || distance <= 0.f)
+            return {};
+        // Invert the same straight-line quadratic drag integral as the
+        // simulation. Stop prediction when the missile becomes a loose prop.
+        const float k = profile.mQuadraticDrag;
+        const float kd = std::min(k * distance, std::log(launchSpeed / profile.mDropSpeed));
+        const float kv = k * launchSpeed;
+        // First-order gravity deflection, including drag on vertical speed.
+        const float drop = airGravity * profile.mGravityScale * (std::expm1(2 * kd) - 2 * kd) / (4 * kv * kv);
+        return { std::expm1(kd) / kv, drop };
+    }
+
     ProjectileMediumStep stepProjectileInMedium(const osg::Vec3f& position, const osg::Vec3f& velocity,
         float duration, float airGravity, std::optional<float> waterHeight, bool thrown)
     {

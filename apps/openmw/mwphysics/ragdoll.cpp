@@ -143,6 +143,27 @@ namespace MWPhysics
             return world;
         }
 
+        // A count alone cannot identify a generated rig. For example, both
+        // guar layouts have 18 parts but assign transforms to different bones.
+        // Leave the fixed NPC and humanoid cut payloads unchanged.
+        std::string creaturePoseTag(const MWWorld::Ptr& actor)
+        {
+            const auto* rig = findCreatureRig(actor);
+            if (!rig || rig->mArchetype == CreatureArchetype::Biped)
+                return {};
+            // Stable FNV-1a over the ordered bone names and their parent indices.
+            std::uint32_t hash = 2166136261u;
+            for (const auto& part : rig->mParts)
+            {
+                for (unsigned char c : part.mBone)
+                    hash = (hash ^ c) * 16777619u;
+                hash = (hash ^ static_cast<std::uint32_t>(part.mParent + 1)) * 16777619u;
+            }
+            std::string tag;
+            LimbSevering::appendUnsigned(tag, hash);
+            return tag;
+        }
+
         std::string encodeBonePoseImpl(
             const std::vector<std::string>& boneNames, const Ragdoll::BoneMatrices& bones, const btTransform& actorFrame)
         {
@@ -325,13 +346,22 @@ namespace MWPhysics
         const BoneMatrices& bones)
     {
         const auto frame = bisectionActorFrame(actor);
-        return frame ? encodeBonePoseImpl(boneNames, bones, *frame) : std::string();
+        if (!frame)
+            return {};
+        auto bytes = encodeBonePoseImpl(boneNames, bones, *frame);
+        if (!bytes.empty())
+            bytes += creaturePoseTag(actor);
+        return bytes;
     }
 
     bool Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
         std::string_view savedPose, BoneMatrices& bones)
     {
         const auto frame = bisectionActorFrame(actor);
+        const std::string tag = creaturePoseTag(actor);
+        if (!savedPose.ends_with(tag))
+            return false;
+        savedPose.remove_suffix(tag.size());
         return frame && decodeBonePoseImpl(savedPose, boneNames, *frame, bones);
     }
 
@@ -542,7 +572,7 @@ namespace MWPhysics
                 }
                 mImpulse = Misc::Convert::toOsg(trip) * totalMass;
             }
-            const btScalar maxSpin = kickProfile == KickProfile::LowTrip ? 4.f : 4.f; // rad/s
+            constexpr btScalar maxSpin = 4.f; // rad/s
             if (spin.length() > maxSpin)
                 spin *= maxSpin / spin.length();
             for (std::size_t i = 0; i < mParts.size(); ++i)
@@ -638,7 +668,8 @@ namespace MWPhysics
 
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
         const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
-        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, bool skipSanitize)
+        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, bool skipSanitize,
+        bool startAsleep)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(true)
     {
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
@@ -1003,7 +1034,10 @@ namespace MWPhysics
                 const bool floatingGasbag = (flags & ESM::Creature::Flies) != 0;
                 // Buoyant floating gas-bags (netches) drift down cleanly onto their side
                 // while loose tentacles fold flat beneath the dome without rolling endlessly.
-                part->mBody->setDamping(floatingGasbag ? 0.30f : 0.16f, partIdx == 0 ? 0.55f : 0.32f);
+                if (floatingGasbag)
+                    part->mBody->setDamping(0.65f, partIdx == 0 ? 0.78f : 0.64f);
+                else
+                    part->mBody->setDamping(0.16f, partIdx == 0 ? 0.55f : 0.32f);
                 part->mBody->setFriction(partIdx == 0 ? 0.65f : 0.18f);
                 part->mBody->setRollingFriction(partIdx == 0 ? 0.25f : 0.04f);
                 part->mBody->setSpinningFriction(partIdx == 0 ? 0.16f : 0.03f);
@@ -1282,7 +1316,7 @@ namespace MWPhysics
                 body->setAngularVelocity(body->getAngularVelocity() + spin);
             }
         }
-        else if (tallUprightColumn && !skipSanitize)
+        else if (tallUprightColumn && !startAsleep)
         {
             btVector3 com(0, 0, 0);
             for (std::size_t i = 0; i < mParts.size(); ++i)
@@ -1294,8 +1328,7 @@ namespace MWPhysics
                 com /= totalMass;
             const float yaw = actor.getRefData().getPosition().rot[2];
             const btVector3 backward(-std::sin(yaw), -std::cos(yaw), 0);
-            static std::atomic<unsigned> sideToggle{ 0 };
-            const btScalar rollSign = (sideToggle++ & 1) ? btScalar(1) : btScalar(-1);
+            const btScalar rollSign = (actor.getCellRef().getRefNum().mIndex & 1u) ? btScalar(1) : btScalar(-1);
             const btVector3 pitchAxis = btVector3(0, 0, 1).cross(backward);
             const btVector3 spin = pitchAxis * btScalar(2.6) + backward * (rollSign * btScalar(0.35));
             const btVector3 basePivot(com.x(), com.y(), totalMin.z());

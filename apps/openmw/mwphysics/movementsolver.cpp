@@ -797,10 +797,27 @@ namespace MWPhysics
             if (std::abs(positionDelta.z()) > contactCallback.mMaxZ)
                 positionDelta *= contactCallback.mMaxZ / std::abs(positionDelta.z());
 
+            // The center of a large flying creature can already be above
+            // the ceiling in a low room. A smaller overlap there can mean
+            // moving the whole actor outside the cell. Keep its reference
+            // on the room side when trying each unstuck displacement.
+            const auto improves = [&](const ContactCollectionCallback& candidate) {
+                if (candidate.mDistance <= contactCallback.mDistance)
+                    return false;
+                if (!actor.mFlying || actor.mIsPlayer)
+                    return true;
+                const auto from = Misc::Convert::toBullet(actor.mPosition) + btVector3(0, 0, 1);
+                const auto to = from + Misc::Convert::toBullet(goodPosition - refPosition);
+                btCollisionWorld::ClosestRayResultCallback path(from, to);
+                path.m_collisionFilterGroup = CollisionType_Actor;
+                path.m_collisionFilterMask = CollisionType_World | CollisionType_HeightMap | CollisionType_Door;
+                collisionWorld->rayTest(from, to, path);
+                return !path.hasHit();
+            };
             auto contactCallback2 = gatherContacts(positionDelta);
             // successfully moved further out from contact (does not have to be in open space, just less inside of
             // things)
-            if (contactCallback2.mDistance > contactCallback.mDistance)
+            if (improves(contactCallback2))
                 tempPosition = goodPosition - verticalHalfExtent;
             // try again but only upwards (fixes some bad coc floors)
             else
@@ -808,14 +825,14 @@ namespace MWPhysics
                 // upwards-only offset
                 auto contactCallback3 = gatherContacts({ 0.0, 0.0, std::abs(positionDelta.z()) });
                 // success
-                if (contactCallback3.mDistance > contactCallback.mDistance)
+                if (improves(contactCallback3))
                     tempPosition = goodPosition - verticalHalfExtent;
                 else
                 // try again but fixed distance up
                 {
                     auto contactCallback4 = gatherContacts({ 0.0, 0.0, 10.0 });
                     // success
-                    if (contactCallback4.mDistance > contactCallback.mDistance)
+                    if (improves(contactCallback4))
                         tempPosition = goodPosition - verticalHalfExtent;
                 }
             }
