@@ -3,6 +3,7 @@ Brutal Morrowind nextgen (unreleased)
 
     Updated the engine to OpenMW 0.52 RC2. Import recipe 51 is unchanged.
     Saves from Brutal Morrowind 0.5.2 can be loaded. Keep a separate slot for use with 0.5.2.
+    Restored combined head and limb cuts on reload when the saved shoulder pose obstructs the neck on seamless models.
 
 Brutal Morrowind 0.5.2
 ----------------------------

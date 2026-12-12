@@ -127,9 +127,14 @@ return {
                     -- clearance. Recheck early without changing any geometry guard.
                     entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2
                     local state = world.getNpcRagdollState(actor)
+                    -- A saved limb pose includes every body, even the detached head. Build
+                    -- the neck surfaces first, while the shoulders are still in their
+                    -- joined pose. Publishing the floor pose here can fold a shoulder
+                    -- across the neck and prevent reconstruction on seamless bodies.
+                    local limbPose = entry.limbs and type(entry.limbSavedPose)=='string'
+                        and entry.limbSavedPose:match('^LSP[12]')
                     if not state and entry.fromSave and entry.decapitate and entry.ragdollPose
-                        and (entry.headCutPoseData or not entry.limbs) then
-                        -- Queue pose publication before clipping or detaching restored cuts.
+                        and (not entry.limbs or (entry.headCutPoseData and not limbPose)) then
                         world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true,entry.limbs)
                     end
                     if entry.bisect and bisect then
