@@ -28,6 +28,15 @@ namespace MWPhysics
     {
     }
 
+    bool Stepper::withinStepOfGround(const osg::Vec3f& top, int collisionMask) const
+    {
+        ActorTracer ground;
+        ground.doTrace(mColObj, top + osg::Vec3f(0, 0, sGroundOffset),
+            top - osg::Vec3f(0, 0, Constants::sStepSizeUp + sCollisionMargin), mColWorld,
+            collisionMask & ~Layers::ACTOR);
+        return canStepDown(ground);
+    }
+
     bool Stepper::step(osg::Vec3f& position, osg::Vec3f& velocity, float& remainingTime, const bool& onGround,
         bool firstIteration, const int collisionMask)
     {
@@ -152,6 +161,15 @@ namespace MWPhysics
             }
         }
 
+        // Measure the height of a fallen body from the ground under the
+        // destination. Measuring from the last link allows walking up a
+        // whole animal one joint at a time. This only limits stair climbing,
+        // never the normal ground test after jumping or falling.
+        if (mDownStepper.mHitObjectLayer == Layers::RAGDOLL
+            && mDownStepper.mEndPos.z() > position.z() - sGroundOffset
+            && !withinStepOfGround(mDownStepper.mEndPos, collisionMask))
+            return false;
+
         // note: can't downstep onto actors so no need to pick safety margin
         float downDistance = 0;
         if (mDownStepper.mFraction * downStepSize > sCollisionMargin)
@@ -168,14 +186,16 @@ namespace MWPhysics
         if (mTracer.mHitObject)
         {
             auto planeNormal = mTracer.mPlaneNormal;
-            if (onGround && !isWalkableSlope(planeNormal) && planeNormal.z() != 0)
+            if ((mTracer.mHitObjectLayer == Layers::RAGDOLL || (onGround && !isWalkableSlope(planeNormal)))
+                && planeNormal.z() != 0)
             {
                 planeNormal.z() = 0;
                 planeNormal.normalize();
             }
             velocity = reject(velocity, planeNormal);
         }
-        velocity = reject(velocity, mDownStepper.mPlaneNormal);
+        if (mDownStepper.mHitObjectLayer != Layers::RAGDOLL)
+            velocity = reject(velocity, mDownStepper.mPlaneNormal);
 
         position = newpos;
 

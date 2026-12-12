@@ -112,6 +112,7 @@ namespace MWPhysics
         double actorPenetration = 0;
         unsigned footContacts = 0;
         unsigned slideContacts = 0;
+        unsigned bodyPushes = 0;
         unsigned contacts = 0;
         double sceneryPenetration = 0;
         unsigned supports = 0, walls = 0;
@@ -136,6 +137,7 @@ namespace MWPhysics
             {
                 footContacts += it->second.steps;
                 slideContacts += it->second.slides;
+                bodyPushes += it->second.pushes;
             }
             hits.Reset();
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
@@ -184,6 +186,7 @@ namespace MWPhysics
         result["actorPenetration"] = actorPenetration;
         result["footNudgeCount"] = footContacts;
         result["slideCorpseHitCount"] = slideContacts;
+        result["bodyPushCount"] = bodyPushes;
         result["otherRagdollPenetration"] = penetration;
         result["otherRagdollContacts"] = contacts;
         return result;
@@ -198,7 +201,17 @@ namespace MWPhysics
         // actor and translate the whole rig, preserving every joint anchor.
         const auto& query = mWorld.GetNarrowPhaseQuery();
         const auto scale = JPH::Vec3::sReplicate(1);
-        const MaskedObjectLayerFilter scenery(Layers::SCENERY, Layers::RAGDOLL);
+        // Loose items (including equipment just dropped on death) yield
+        // in the solver. A helmet must not block lifting a foot clear of
+        // the floor, or count as the floor under a large creature.
+        struct FixedScenery final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return layer == Layers::RIGID_SURFACE || layer == Layers::WORLD
+                    || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
+            }
+        } scenery;
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         settings.mReturnDeepestPoint = true;

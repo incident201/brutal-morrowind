@@ -21,6 +21,7 @@ namespace MWPhysics
     public:
         Stepper(const JPH::PhysicsSystem* colWorld, JPH::BodyID colObj);
 
+        bool withinStepOfGround(const osg::Vec3f& top, int collisionMask) const;
         bool step(osg::Vec3f& position, osg::Vec3f& velocity, float& remainingTime, const bool& onGround,
             bool firstIteration, const int collisionMask);
     };

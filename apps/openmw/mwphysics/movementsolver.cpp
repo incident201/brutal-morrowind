@@ -151,6 +151,7 @@ namespace MWPhysics
         actor.mSimulationVelocity=osg::Vec3f();
         // Reset per-frame data
         actor.mWalkingOnWater = false;
+        actor.mBodyPush = {};
         actor.mBrutalSlideDownhill = false;
         actor.mBrutalSlideGroundNormal = osg::Vec3f();
         actor.mBrutalSlideGroundPoint = osg::Vec3f();
@@ -400,13 +401,25 @@ namespace MWPhysics
                 // pretend that its collision normal is pointing horizontally
                 // (fixes snagging on slightly downward-facing walls, and crawling up the bases of very steep walls
                 // because of the collision margin)
-                if (seenGround && !isWalkableSlope(planeNormal) && planeNormal.z() != 0)
+                const bool bodyInWay = tracer.mHitObjectLayer == Layers::RAGDOLL && !actor.mFlying
+                    && !underwater && actor.mInertia.z() <= 0.f && actor.mIsOnGround;
+                if ((bodyInWay || (seenGround && !isWalkableSlope(planeNormal))) && planeNormal.z() != 0)
                 {
                     planeNormal.z() = 0;
                     planeNormal.normalize();
                 }
 
-                if (actor.mKineticMovement && !isWalkableSlope(origPlaneNormal))
+                // Keep one contact per actor, even at a junction of several
+                // links. The parallel sweep only records a request. Jolt
+                // resolves it with the joints and the floor in the next step.
+                if (bodyInWay && !actor.mInert && !actor.mBrutalSliding && actor.mMovement.length2() > 0.f)
+                {
+                    const float speed = -((origVelocity - actor.mExternalVelocity) * planeNormal);
+                    if (speed > actor.mBodyPush.speed)
+                        actor.mBodyPush = { tracer.mHitObject, tracer.mHitPoint, -planeNormal, speed };
+                }
+
+                if (actor.mKineticMovement && (bodyInWay || !isWalkableSlope(origPlaneNormal)))
                 {
                     // Clip only into the blocking wall. Never store attempted motion
                     // behind walls, and never turn a ceiling hit into horizontal braking.
@@ -458,8 +471,9 @@ namespace MWPhysics
                 // snag
                 if (numTimesSlid > 0)
                 {
-                    auto dotA = lastSlideNormal * origPlaneNormal;
-                    auto dotB = lastSlideNormalFallback * origPlaneNormal;
+                    const auto seamNormal = bodyInWay ? planeNormal : origPlaneNormal;
+                    auto dotA = lastSlideNormal * seamNormal;
+                    auto dotB = lastSlideNormalFallback * seamNormal;
                     if (numTimesSlid <= 1) // ignore fallback normal if this is only the first or second slide
                         dotB = 1.0;
                     if (dotA <= 0.0 || dotB <= 0.0)
@@ -473,14 +487,14 @@ namespace MWPhysics
                             lastSlideNormal = lastSlideNormalFallback;
                         }
 
-                        auto constraintVector = bestNormal ^ origPlaneNormal; // cross product
+                        auto constraintVector = bestNormal ^ seamNormal; // cross product
                         if (constraintVector.length2() > 0) // only if it's not zero length
                         {
                             constraintVector.normalize();
                             newVelocity = project(velocity, constraintVector);
 
                             // version of surface rejection for acute crevices/seams
-                            auto averageNormal = bestNormal + origPlaneNormal;
+                            auto averageNormal = bestNormal + seamNormal;
                             averageNormal.normalize();
                             tracer.doTrace(actor.mCollisionObject->GetID(), newPosition,
                                 newPosition + averageNormal * (sCollisionMargin * 2.0), collisionWorld, actor.mCollisionMask);
@@ -521,12 +535,12 @@ namespace MWPhysics
                 // usedSeamLogic) and doing so would actually break air control in some situations where vanilla allows
                 // air control. Vanilla actually allows you to slide up slopes as long as you're in the "walking"
                 // animation, which can be true even in the air, so allowing this for seams isn't a compatibility break.
-                if (newPosition.z() >= swimlevel && !actor.mFlying && !isWalkableSlope(planeNormal) && !usedSeamLogic)
+                if (bodyInWay || (newPosition.z() >= swimlevel && !actor.mFlying && !isWalkableSlope(planeNormal) && !usedSeamLogic))
                     newVelocity.z() = std::min(newVelocity.z(), velocity.z());
 
                 numTimesSlid += 1;
                 lastSlideNormalFallback = lastSlideNormal;
-                lastSlideNormal = origPlaneNormal;
+                lastSlideNormal = bodyInWay ? planeNormal : origPlaneNormal;
                 velocity = newVelocity;
             }
         }
@@ -561,6 +575,8 @@ namespace MWPhysics
                         // Save this before the clearance trace overwrites the ground hit.
                         groundNormal = tracer.mPlaneNormal;
                         groundPoint = tracer.mHitPoint;
+                        const bool onBody = tracer.mHitObjectLayer == Layers::RAGDOLL;
+                        const auto support = tracer.mEndPos;
                         closeSlideSupport = tracer.mFraction * dropDistance <= 2.f * sGroundOffset;
                         continuousWalkableGround = actor.mIsOnGround && !actor.mIsOnSlope;
                         if (tracer.mFraction * dropDistance > sGroundOffset)
@@ -572,6 +588,13 @@ namespace MWPhysics
                                 newPosition + osg::Vec3f(0, 0, 2 * sGroundOffset), collisionWorld, actor.mCollisionMask);
                             newPosition = (newPosition + tracer.mEndPos) / 2.0;
                         }
+                        // On a rounded body the clearance correction alone can
+                        // raise the walker a little every frame, even after a
+                        // rejected step. Don't let that turn into a climb.
+                        if (onBody && actor.mIsOnGround && actor.mInertia.z() <= 0.f
+                            && newPosition.z() > actor.mPosition.z()
+                            && !stepper.withinStepOfGround(support, actor.mCollisionMask))
+                            newPosition.z() = std::max(actor.mPosition.z(), support.z());
                     }
                 }
                 else

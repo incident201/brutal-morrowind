@@ -109,6 +109,13 @@ namespace MWPhysics
         osg::Vec3f mExternalImpactPosition;
         osg::Vec3f mExternalImpactNormal;
         const JPH::Body* mExternalImpactObject = nullptr;
+        struct BodyPush
+        {
+            const JPH::Body* body = nullptr;
+            osg::Vec3f point;
+            osg::Vec3f direction;
+            float speed = 0.f;
+        } mBodyPush;
         const JPH::Body* mStandingOn;
         bool mIsOnGround;
         bool mIsOnSlope;

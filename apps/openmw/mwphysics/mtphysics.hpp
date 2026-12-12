@@ -224,6 +224,7 @@ namespace MWPhysics
             using DynamicTransformHistory::DynamicTransformHistory;
             unsigned steps = 0;
             unsigned slides = 0;
+            unsigned pushes = 0;
         };
         std::unordered_map<const JPH::Body*, RagdollBodyState> mRagdollTransforms;
         std::vector<RagdollStepAction*> mRagdollActions;

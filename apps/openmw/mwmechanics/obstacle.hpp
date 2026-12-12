@@ -50,7 +50,7 @@ namespace MWMechanics
 
         WalkState mWalkState = WalkState::Initial;
         float mStateDuration = 0;
-        float mEvadeDuration = 0;
+        float mEvadeDistance = 0;
         float mInitialDistance = 0;
         std::size_t mEvadeDirectionIndex;
         osg::Vec3f mPrev;

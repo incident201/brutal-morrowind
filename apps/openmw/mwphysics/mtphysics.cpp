@@ -1,4 +1,5 @@
 #include "mtphysics.hpp"
+#include "bodypush.hpp"
 #include "joltfilters.hpp"
 #include "joltlisteners.hpp"
 
@@ -229,10 +230,15 @@ namespace
 
         struct UpdatePosition
         {
+            MWPhysics::BodyPushes& mPushes;
             void operator()(const LockedActorSimulation& sim) const
             {
                 auto& [actor, frameDataRef] = sim;
                 auto& frameData = frameDataRef.get();
+                const auto& push = frameData.mBodyPush;
+                if (push.body)
+                    mPushes.add(push.body->GetID(), Misc::Convert::toJolt<JPH::RVec3>(push.point),
+                        Misc::Convert::toJolt<JPH::Vec3>(push.direction), push.speed, frameData.mHalfExtentsZ);
                 if (actor->setPosition(frameData.mPosition))
                 {
                     frameData.mPosition = actor->getPosition(); // account for potential position change made by script
@@ -534,16 +540,22 @@ namespace MWPhysics
             const WorldFrameData worldData;
             const Visitors::PreStep prepare{ &mWorld };
             const Visitors::Move move{ dt, &mWorld, worldData };
-            const Visitors::UpdatePosition update;
             for (unsigned step = 0; step < numSteps; ++step)
             {
                 parallelFor(*mJobs, simulations.size(), [&](std::size_t i) {
                     std::visit(Visitors::WithLockedPtr{ prepare }, simulations[i]);
                     std::visit(Visitors::WithLockedPtr{ move }, simulations[i]);
                 });
+                BodyPushes pushes(mWorld);
+                const Visitors::UpdatePosition update{ pushes };
                 for (auto& sim : simulations)
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
                 simulateDynamics(dt);
+                for (const auto& motor : pushes.motors())
+                {
+                    if (motor->GetTotalLambdaMotorTranslation().GetX() > 0.f)
+                        ++mRagdollTransforms.at(motor->GetBody2()).pushes;
+                }
             }
             for (const auto& [body, prop] : mDynamicTransforms)
                 static_cast<Object*>(getUserPointer(body))->captureDynamicTransform();

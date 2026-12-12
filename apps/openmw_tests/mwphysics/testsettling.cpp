@@ -3,6 +3,7 @@
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
+#include <apps/openmw/mwphysics/bodypush.hpp>
 #include <apps/openmw/mwphysics/heightfield.hpp>
 #include <apps/openmw/mwphysics/joltfilters.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
@@ -11,6 +12,7 @@
 #include <apps/openmw/mwphysics/water.hpp>
 #include <apps/openmw/mwphysics/walkingfeet.hpp>
 #include <apps/openmw/mwphysics/trace.h>
+#include <apps/openmw/mwphysics/stepper.hpp>
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -123,7 +125,58 @@ namespace
         EXPECT_TRUE(feet.boots[0]);
     }
 
-    TEST_F(JoltWorld, WalkingSweepsStopAtRestingBodiesButIgnoreFastOrCarriedLinks)
+    TEST_F(JoltWorld, OnlyTheUnderlyingFloorCountsTowardTheStepHeight)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), Layers::ACTOR);
+        add(new JPH::BoxShape(Vec3(12, 12, 10)), RVec3(0, 0, 10), Layers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(12, 12, 10)), RVec3(0, 0, 30), Layers::RAGDOLL);
+        Stepper stepper(&mWorld, actor->GetID());
+        EXPECT_TRUE(stepper.withinStepOfGround({ 0, 0, 42 + 34 }, CollisionMask_Default));
+        EXPECT_FALSE(stepper.withinStepOfGround({ 0, 0, 42 + 40 }, CollisionMask_Default));
+    }
+
+    TEST_F(JoltWorld, WalkingPushHasFiniteTractionAndNeverPulls)
+    {
+        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
+        body->GetMotionProperties()->SetGravityFactor(0.f);
+        body->GetMotionProperties()->SetLinearDamping(0.f);
+        mScheduler.bodies().DeactivateBody(body->GetID());
+        const auto count = mWorld.GetConstraints().size();
+        const auto push = [&](float speed) {
+            BodyPushes pushes(mWorld);
+            pushes.add(body->GetID(), body->GetCenterOfMassPosition(), Vec3::sAxisX(), speed, 64.f);
+            EXPECT_TRUE(body->IsActive());
+            EXPECT_EQ(mWorld.GetConstraints().size(), count + 1);
+            step();
+        };
+        push(1000.f);
+        const auto speed = body->GetLinearVelocity().GetX();
+        EXPECT_GT(speed, 0.f);
+        EXPECT_LE(speed, 64.f * .65f * mWorld.GetGravity().Length() / 120.f + .01f);
+        EXPECT_EQ(mWorld.GetConstraints().size(), count);
+        push(speed * .5f);
+        EXPECT_NEAR(body->GetLinearVelocity().GetX(), speed, .01f);
+    }
+
+    TEST_F(JoltWorld, ABodyPushMovesAnObstacleUntilItReachesTheWall)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(4, 100, 50)), RVec3(60, 0, 50), Layers::WORLD);
+        auto* body = add(new JPH::BoxShape(Vec3(10, 12, 12)), RVec3(0, 0, 12), Layers::RAGDOLL);
+        step(120);
+        for (int i = 0; i < 180; ++i)
+        {
+            BodyPushes pushes(mWorld);
+            pushes.add(body->GetID(), body->GetCenterOfMassPosition(), Vec3::sAxisX(), 130.f, 64.f);
+            step();
+            EXPECT_GT(body->GetPosition().GetZ(), 11.f);
+            EXPECT_LT(body->GetPosition().GetX(), 47.f);
+        }
+        EXPECT_NEAR(body->GetPosition().GetX(), 46.f, .5f);
+    }
+
+    TEST_F(JoltWorld, WalkingSweepsBlockMovingLinksWithoutRidingRisingOrCarriedOnes)
     {
         auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), Layers::ACTOR);
         auto* link = add(new JPH::SphereShape(40), RVec3(0, 0, 40), Layers::RAGDOLL);
@@ -140,7 +193,12 @@ namespace
         EXPECT_NEAR(sweep.mEndPos.z(), 122.f, .2f);
         EXPECT_FALSE(MaskedObjectLayerFilter(Layers::WORLD, Layers::ACTOR).ShouldCollide(Layers::RAGDOLL));
         mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3(0, -600, 0));
-        EXPECT_EQ(move(), nullptr);
+        EXPECT_EQ(move(), link);
+        mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3(0, 105, 0));
+        EXPECT_EQ(move(), link);
+        mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3(0, 0, 250));
+        sweep.doTrace(actor->GetID(), { 0, 0, 160 }, { 0, 0, 42 }, &mWorld, Layers::WORLD | Layers::ACTOR);
+        EXPECT_EQ(sweep.mHitObject, nullptr);
         mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3::sZero());
         mScheduler.bodies().SetObjectLayer(link->GetID(), Layers::RAGDOLL | Layers::HELD);
         EXPECT_EQ(move(), nullptr);
@@ -214,6 +272,22 @@ namespace
         EXPECT_GT(joint.relativeRotation().GetRotationAngle(Vec3::sAxisZ()), .05f);
         EXPECT_NEAR(head->GetPosition().GetZ(), 0., .1);
         mWorld.RemoveConstraint(joint.constraint());
+    }
+
+    TEST_F(JoltWorld, DroppedEquipmentCannotBlockPlacementAboveTheFloor)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        // A loose prop overhead is on the other side of the floor from
+        // the submerged limb. Only fixed scenery can block its placement.
+        add(new JPH::BoxShape(Vec3(10, 10, 3)), RVec3(0, 0, 6), Layers::PROP | Layers::RELEASED);
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(8), RVec3(0, 0, -30),
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, 60), RagdollStart::Active);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 8.5, .01);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
     }
 
     TEST_F(JoltWorld, NewRigsClearLongTipsWhileSavedPosesKeepTheirOffsets)

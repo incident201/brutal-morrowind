@@ -64,13 +64,13 @@ namespace MWPhysics
 
             const JPH::ObjectLayer collisionGroup = Layers::group(body->GetObjectLayer());
 
-            if (collisionGroup == Layers::RAGDOLL)
-            {
-                // A moving link must be able to hit an actor, not act as
-                // a lift that carries the actor away with the projectile.
-                if (body->IsActive() && body->GetLinearVelocity().LengthSq() > 100.f * 100.f)
-                    return;
-            }
+            // A fast-moving obstacle still blocks a horizontal sweep.
+            // Ignoring it for one step lets the walker overtake a body
+            // being pushed, then overlap it as soon as it slows down.
+            // Only a rising projectile is unsuitable as ground.
+            if (collisionGroup == Layers::RAGDOLL && mMotion.GetZ() < 0.f
+                && body->IsActive() && body->GetLinearVelocity().GetZ() > 100.f)
+                return;
 
             JPH::Vec3 hitNormalWorld = -inResult.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
 

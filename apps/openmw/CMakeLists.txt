@@ -87,7 +87,7 @@ add_openmw_dir (mwworld
     )
 
 add_openmw_dir (mwphysics
-    physicssystem trace joltlayers joltfilters joltlisteners walkingfeet actor object heightfield dynamicprops dynamics heldobjects ragdollsimulation superkick
+    physicssystem trace joltlayers joltfilters joltlisteners bodypush walkingfeet actor object heightfield dynamicprops dynamics heldobjects ragdollsimulation superkick
     stepper movementsolver projectile actorconvexcallback raycasting mtphysics water ragdoll creaturerig
     )
 

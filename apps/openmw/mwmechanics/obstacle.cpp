@@ -13,6 +13,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 #include "../mwphysics/raycasting.hpp"
+#include "../mwphysics/constants.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 
@@ -45,9 +46,9 @@ namespace MWMechanics
         };
 
         // A fallen creature is not a permanent obstacle in the navmesh. When
-        // progress stops, probe the portion above a normal stair step. Prefer
-        // the nearer end of the body, but never sidestep through a wall or
-        // off a ledge. Let the ordinary obstacle check handle closed passages.
+        // progress stops, probe both the torso and lower links. A low
+        // obstruction isn't always climbable (a steep shin, for example).
+        // Prefer a clear route around the body without crossing a ledge.
         float avoidBody(const MWWorld::Ptr& actor, MWWorld::MovementDirectionFlags directions, std::size_t& index)
         {
             using namespace MWPhysics;
@@ -62,37 +63,44 @@ namespace MWMechanics
             const osg::Vec3f right(forward.y(), -forward.x(), 0);
             const float height = Constants::sStepSizeUp + radius;
             const auto start = position.asVec3() + osg::Vec3f(0, 0, height);
-            const auto target = start + forward * (radius * 1.5f);
-            const auto hit = query->castSphere(start, target, radius, Layers::RAGDOLL);
+            const osg::Vec3f lower(0, 0, Constants::sStepSizeUp - sGroundOffset);
+            const auto probe = [&](const osg::Vec3f& from, const osg::Vec3f& to) {
+                auto hit = query->castSphere(from, to, radius, Layers::RAGDOLL);
+                if (hit.mCollisionGroup != Layers::RAGDOLL)
+                    hit = query->castSphere(from - lower, to - lower, radius, Layers::RAGDOLL);
+                return hit;
+            };
+            const auto hit = probe(start, start + forward * (2.f * radius));
             if (hit.mCollisionGroup != Layers::RAGDOLL)
                 return 0.f;
 
-            const float speed = std::max(actor.getClass().getCurrentSpeed(actor), 1.f);
             const float betterSide = hit.mHitNormal * right < 0.f ? -1.f : 1.f;
+            float best = 0.f;
             for (float sign : { betterSide, -betterSide })
             {
                 const std::size_t side = sign > 0 ? 1 : 5;
                 if (!(directions & evadeDirections[side].mRequiredAnimation))
                     continue;
-                float distance = 0;
-                for (int step = 1; step <= 6; ++step)
+                for (int step = 1; step <= 7; ++step)
                 {
-                    const auto next = start + right * (sign * step * radius);
-                    if (query->castSphere(start, next, radius, Layers::SCENERY).mHit
-                        || !query->castRay(next, next - osg::Vec3f(0, 0, height + Constants::sStepSizeUp),
+                    const float distance = step * radius;
+                    if (best > 0 && distance >= best)
+                        break;
+                    const auto next = start + right * (sign * distance);
+                    const float drop = height + Constants::sStepSizeUp + sGroundOffset + sCollisionMargin;
+                    if (query->castSphere(start, next, radius, Layers::SCENERY, Layers::ACTOR).mHit
+                        || !query->castRay(next, next - osg::Vec3f(0, 0, drop),
                             {}, {}, Layers::SCENERY, Layers::ACTOR).mHit)
                         break;
-                    distance = step * radius;
-                    if (!query->castSphere(next, next + forward * (2.f * radius), radius, Layers::RAGDOLL).mHit)
+                    if (probe(next, next + forward * (3.f * radius)).mCollisionGroup != Layers::RAGDOLL)
+                    {
+                        index = side;
+                        best = distance;
                         break;
-                }
-                if (distance > 0.f)
-                {
-                    index = side;
-                    return std::min(distance / speed, durationToEvade);
+                    }
                 }
             }
-            return 0.f;
+            return best;
         }
     }
 
@@ -235,17 +243,16 @@ namespace MWMechanics
             if (mWalkState == WalkState::Norm)
             {
                 mWalkState = WalkState::CheckStuck;
-                mStateDuration = duration;
+                mStateDuration = 0;
                 mInitialDistance = (destination - position).length();
-                return;
             }
 
             mStateDuration += duration;
             constexpr float bodyReaction = .22f;
             if (mStateDuration >= bodyReaction && mStateDuration - duration < bodyReaction)
             {
-                mEvadeDuration = avoidBody(actor, supportedMovementDirection, mEvadeDirectionIndex);
-                if (mEvadeDuration > 0.f)
+                mEvadeDistance = avoidBody(actor, supportedMovementDirection, mEvadeDirectionIndex);
+                if (mEvadeDistance > 0.f)
                 {
                     mWalkState = WalkState::Evade;
                     mStateDuration = 0.f;
@@ -259,7 +266,7 @@ namespace MWMechanics
 
             mWalkState = WalkState::Evade;
             mStateDuration = 0;
-            mEvadeDuration = durationToEvade;
+            mEvadeDistance = 0.f;
             std::size_t newEvadeDirectionIndex = mEvadeDirectionIndex;
             do
             {
@@ -274,7 +281,12 @@ namespace MWMechanics
         }
 
         mStateDuration += duration;
-        if (mStateDuration >= mEvadeDuration)
+        // Walking sideways can be slower than walking forward. End the
+        // sidestep on actual progress and keep the usual timeout if pinned.
+        osg::Vec3f offset = position - mPrev;
+        offset.z() = 0.f;
+        if (mStateDuration >= durationToEvade
+            || (mEvadeDistance > 0.f && offset.length2() >= mEvadeDistance * mEvadeDistance))
         {
             // tried to evade, assume all is ok and start again
             mWalkState = WalkState::Norm;

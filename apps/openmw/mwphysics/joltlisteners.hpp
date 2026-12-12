@@ -124,23 +124,19 @@ namespace MWPhysics
         void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
             JPH::ContactSettings& settings, bool added)
         {
-            // A movement hull has infinite mass. Its lower half must not
-            // crush a resting body against the ground or push it a second
-            // time on top of the animated, motor-driven feet.
+            // The standing hull is kinematic. Let the solver resist an
+            // incoming link, including below the waist. Only the motorized
+            // feet should bear down on a body trapped under the walker.
             if ((a.GetObjectLayer() == Layers::ACTOR && b.GetObjectLayer() == Layers::RAGDOLL)
                 || (b.GetObjectLayer() == Layers::ACTOR && a.GetObjectLayer() == Layers::RAGDOLL))
             {
                 const auto& actor = a.GetObjectLayer() == Layers::ACTOR ? a : b;
-                // Let incoming impacts hit a standing torso. A kinematic
-                // actor may already be inside a link after a step, a turn
-                // or a teleport. Such a deep overlap is not an impact.
+                const auto towardsActor = &actor == &a ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
                 const auto point = manifold.GetWorldSpaceContactPointOn1(0);
                 const auto& link = &actor == &a ? b : a;
-                const auto towardsActor = &actor == &a ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
-                settings.mIsSensor |= manifold.mPenetrationDepth > mSpeculativeContactDistance
-                    || (point.GetZ() < actor.GetCenterOfMassPosition().GetZ()
+                settings.mIsSensor |= (towardsActor.GetZ() > .5f && point.GetZ() < actor.GetCenterOfMassPosition().GetZ())
+                    || (manifold.mPenetrationDepth > mSpeculativeContactDistance
                         && link.GetPointVelocity(point).Dot(towardsActor) <= 0.f);
-                // Still report thrown fragments hitting the legs.
             }
             const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;
             if (foot && (!added || (a.GetObjectLayer() != Layers::RAGDOLL && b.GetObjectLayer() != Layers::RAGDOLL)))
