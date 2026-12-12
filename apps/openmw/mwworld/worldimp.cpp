@@ -3511,6 +3511,13 @@ namespace MWWorld
         res.mHitPart = rayRes.mHitPart;
         if (res.mHitObject.isEmpty() && rayRes.mHitRefnum.isSet())
             res.mHitObject = MWBase::Environment::get().getWorldModel()->getPtr(rayRes.mHitRefnum);
+        // Keep the triangle witness for effects, but also report whether the
+        // NIF supplies solid collision. Decorative statics can carry NCO/NCC.
+        res.mCollisionGroup = 0;
+        if (!res.mHitObject.isEmpty())
+            if (const auto* object = mPhysics->getObject(res.mHitObject))
+                if (const auto* body = object->getCollisionObject())
+                    res.mCollisionGroup = MWPhysics::Layers::group(body->GetObjectLayer());
         return res.mHit;
     }
 
