@@ -63,6 +63,7 @@ namespace MWPhysics
     class Ragdoll;
     class PhysicsTaskScheduler;
     class Projectile;
+    class ProjectileMedium;
     struct ProjectileShield;
     enum ScriptedCollisionType : char;
 
@@ -268,6 +269,7 @@ namespace MWPhysics
         const Object* getObject(const MWWorld::ConstPtr& ptr) const;
 
         Projectile* getProjectile(int projectileId) const;
+        const ProjectileMedium& projectileMedium() const { return *mProjectileMedium; }
         void setProjectileShields(std::shared_ptr<const std::vector<ProjectileShield>> shields)
         {
             mProjectileShields = std::move(shields);
@@ -485,6 +487,7 @@ namespace MWPhysics
         void prepareSimulation(bool willSimulate, std::vector<Simulation>& simulations);
 
         std::unique_ptr<PhysicsTaskScheduler> mTaskScheduler;
+        std::unique_ptr<ProjectileMedium> mProjectileMedium;
 
         std::unique_ptr<Resource::PhysicsShapeManager> mShapeManager;
         Resource::ResourceSystem* mResourceSystem;

@@ -174,6 +174,7 @@ namespace MWPhysics
         }
 
         mTaskScheduler = std::make_unique<PhysicsTaskScheduler>(mPhysicsDt);
+        mProjectileMedium = std::make_unique<ProjectileMedium>(mTaskScheduler->bodies());
         mDebugDrawer = std::make_unique<MWRender::JoltDebugDrawer>(std::move(parentNode),
             &mTaskScheduler->world(), mDebugDrawEnabled);
         mResourceSystem->addResourceManager(mShapeManager.get());

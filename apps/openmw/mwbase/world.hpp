@@ -76,6 +76,7 @@ namespace MWPhysics
     class RayCastingResult;
     class RayCastingInterface;
     struct HeldObjectInfo;
+    struct UnderwaterAim;
 }
 
 namespace MWRender
@@ -634,6 +635,9 @@ namespace MWBase
         virtual void resetActors() = 0;
 
         virtual bool isWalkingOnWater(const MWWorld::ConstPtr& actor) const = 0;
+
+        virtual MWPhysics::UnderwaterAim predictProjectileInWater(const MWWorld::ConstPtr& actor,
+            const osg::Vec3f& aim, float speed, float gravity, bool thrown) const = 0;
 
         /// Return a vector aiming the actor's weapon towards a target.
         /// @note The length of the vector is the distance between actor and target.

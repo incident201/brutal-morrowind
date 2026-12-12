@@ -3,6 +3,8 @@
 #include <memory>
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 #include <components/misc/convert.hpp>
@@ -33,91 +35,139 @@ namespace MWPhysics
 
     ProjectileWaterProfile getProjectileWaterProfile(bool thrown)
     {
-        if (thrown)
-            return { 0.60f, 0.0081f, 0.60f, 320.f };
-        return { 0.60f, 0.0060f, 0.25f, 320.f };
+        // Shorter, denser thrown missiles shed speed faster than arrows.
+        return thrown ? ProjectileWaterProfile{ .60f, 12.f, .4f, 320.f } : ProjectileWaterProfile{};
     }
 
-    UnderwaterAim predictUnderwaterAim(float distance, float launchSpeed, float airGravity, bool thrown)
+    ProjectileMedium::ProjectileMedium(const JPH::BodyInterface& bodies)
+    {
+        for (const bool thrown : { false, true })
+        {
+            const float length = getProjectileWaterProfile(thrown).mLength;
+            JPH::BodyCreationSettings settings(new JPH::BoxShape(JPH::Vec3(.5f, length * .5f, .5f), 0.f),
+                JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::PROJECTILE);
+            settings.mMaxLinearVelocity = 100000.f;
+            mSamples[thrown] = { bodies.CreateBodyWithoutID(settings), Deleter{ &bodies } };
+        }
+    }
+
+    void ProjectileMedium::Deleter::operator()(JPH::Body* body) const
+    {
+        bodies->DestroyBodyWithoutID(body);
+    }
+
+    UnderwaterAim ProjectileMedium::predict(const osg::Vec3f& start, const osg::Vec3f& aim, float speed,
+        float gravity, float waterHeight, bool thrown) const
+    {
+        auto forward = aim;
+        const float distance = forward.normalize();
+        if (speed <= 0.f || distance <= 0.f
+            || (start.z() < waterHeight && speed <= getProjectileWaterProfile(thrown).mDropSpeed))
+            return {};
+        // Predict actual air/water transitions and stop leading the target
+        // once the missile is no longer in flight. Work in a local space to
+        // keep substeps accurate in distant exterior cells.
+        osg::Vec3f pos;
+        osg::Vec3f velocity = forward * speed;
+        const float plane = waterHeight - start.z();
+        osg::Vec3f projection(forward.x(), forward.y(), 0.f);
+        // Lead to the target's horizontal range, even when gravity bends
+        // the trajectory away from the initial aim line.
+        const bool nearVertical = projection.length2() < 1e-4f;
+        projection = nearVertical ? forward : projection / projection.length2();
+        constexpr float dt = 1.f / 120.f;
+        float time = 0.f;
+        for (unsigned i = 0; i < 240; ++i)
+        {
+            const auto flight = step(pos, velocity, dt, gravity, plane, thrown);
+            const auto displacement = flight.mSweepVelocity * dt;
+            const float travel = displacement * projection;
+            if (travel <= 0.f)
+                break;
+            const float fraction = std::clamp((distance - pos * projection) / travel, 0.f, 1.f);
+            pos += displacement * fraction;
+            time += dt * fraction;
+            if (fraction < 1.f || flight.mShouldDrop)
+                break;
+            velocity = flight.mVelocity;
+        }
+        return { time, nearVertical ? 0.f : forward.z() * (pos * projection) - pos.z() };
+    }
+
+    ProjectileMediumStep ProjectileMedium::step(const osg::Vec3f& position, const osg::Vec3f& velocity,
+        float duration, float gravity, std::optional<float> waterHeight, bool thrown) const
     {
         const auto profile = getProjectileWaterProfile(thrown);
-        if (launchSpeed <= profile.mDropSpeed || distance <= 0.f)
-            return {};
-        // Invert the same straight-line quadratic drag integral as the
-        // simulation. Stop prediction when the missile becomes a loose prop.
-        const float k = profile.mQuadraticDrag;
-        const float kd = std::min(k * distance, std::log(launchSpeed / profile.mDropSpeed));
-        const float kv = k * launchSpeed;
-        // First-order gravity deflection, including drag on vertical speed.
-        const float drop = airGravity * profile.mGravityScale * (std::expm1(2 * kd) - 2 * kd) / (4 * kv * kv);
-        return { std::expm1(kd) / kv, drop };
-    }
-
-    ProjectileMediumStep stepProjectileInMedium(const osg::Vec3f& position, const osg::Vec3f& velocity,
-        float duration, float airGravity, std::optional<float> waterHeight, bool thrown)
-    {
-        const ProjectileWaterProfile profile = getProjectileWaterProfile(thrown);
+        const bool startWet = waterHeight && position.z() < *waterHeight;
         if (duration <= 0.f)
+            return { velocity, velocity, startWet, startWet,
+                startWet && velocity.length2() <= profile.mDropSpeed * profile.mDropSpeed };
+
+        const auto acceleration = osg::Vec3f(0, 0, -gravity);
+        const auto airEnd = velocity + acceleration * duration;
+        if (!waterHeight || (!startWet && position.z() + airEnd.z() * duration >= *waterHeight))
+            return { airEnd, airEnd };
+
+        // Split at the surface. Keep displacements local so subtracting large
+        // world coordinates cannot quantise the sweep or affect hit detection.
+        osg::Vec3f displacement;
+        osg::Vec3f speed = velocity;
+        float remaining = duration;
+        const float plane = *waterHeight - position.z();
+        if (!startWet)
         {
-            const bool inWater = waterHeight && position.z() < *waterHeight;
-            return { velocity, velocity, inWater, inWater,
-                inWater && velocity.length2() <= profile.mDropSpeed * profile.mDropSpeed };
+            const float dryTime = std::clamp(plane / airEnd.z(), 0.f, duration);
+            speed += acceleration * dryTime;
+            displacement = speed * dryTime;
+            displacement.z() = plane;
+            remaining -= dryTime;
         }
 
-        struct SegmentResult
-        {
-            osg::Vec3f mEndPos;
-            osg::Vec3f mEndVel;
+        // Fast, slender projectiles stay aligned with their flight direction.
+        // Evaluate drag and buoyancy in that frame. The sample is fully wet
+        // for the submerged portion of the path, with no second world step.
+        const std::lock_guard lock(mMutex);
+        auto& body = *mSamples[thrown];
+        const float volume = body.GetShape()->GetVolume();
+        const auto impulse = [&](const osg::Vec3f& v, float dt) {
+            const auto motion = Misc::Convert::toJolt<JPH::Vec3>(v);
+            const auto orientation = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),
+                motion.NormalizedOr(JPH::Vec3::sAxisY()));
+            const auto localGravity = orientation.InverseRotate(JPH::Vec3(0, 0, -gravity));
+            const JPH::Vec3 input(0, motion.Length(), 0);
+            body.SetLinearVelocity(input);
+            body.ApplyBuoyancyImpulse(volume, volume, JPH::Vec3::sZero(), profile.mBuoyancy, .5f, 0.f,
+                JPH::Vec3::sZero(), localGravity, dt);
+            return Misc::Convert::toOsg(orientation * (body.GetLinearVelocity() - input + localGravity * dt));
         };
-
-        const auto integrateSegment = [&](const osg::Vec3f& pos, const osg::Vec3f& vel, float dt,
-                                          bool inWater) -> SegmentResult {
-            if (dt <= 0.f)
-                return { pos, vel };
-            if (!inWater)
+        const auto advance = [&](const osg::Vec3f& v, float dt) {
+            // Evaluate the fluid impulse at the midpoint. The AI and the
+            // flying projectile may run at different frame rates.
+            return v + impulse(v + impulse(v, dt * .5f), dt);
+        };
+        // Short substeps keep a high entry speed from collapsing to zero in
+        // one long frame. Interpolate the last step if it crosses back to air.
+        const int steps = std::clamp(static_cast<int>(std::ceil(remaining * 480.f)), 1, 256);
+        const float dt = remaining / steps;
+        for (int i = 0; i < steps; ++i)
+        {
+            const auto next = advance(speed, dt);
+            const auto delta = (speed + next) * (.5f * dt);
+            if (delta.z() > 0.f && displacement.z() + delta.z() >= plane)
             {
-                const osg::Vec3f endVel = vel - osg::Vec3f(0.f, 0.f, airGravity * dt);
-                return { pos + endVel * dt, endVel };
+                const float f = std::clamp((plane - displacement.z()) / delta.z(), 0.f, 1.f);
+                displacement += delta * f;
+                const float dryTime = dt * (steps - i - f);
+                speed = advance(speed, dt * f) + acceleration * dryTime;
+                displacement += speed * dryTime;
+                break;
             }
-            const float speed = vel.length();
-            const float u = profile.mQuadraticDrag * speed * dt;
-            const float endScale = 1.f / (1.f + u);
-            const float avgScale = u > 1e-4f ? std::log1p(u) / u : (1.f - 0.5f * u + (u * u) / 3.f);
-            const float waterGravity = airGravity * profile.mGravityScale;
-            const osg::Vec3f endVel = vel * endScale - osg::Vec3f(0.f, 0.f, waterGravity * dt);
-            const osg::Vec3f avgVel = vel * avgScale - osg::Vec3f(0.f, 0.f, 0.5f * waterGravity * dt);
-            return { pos + avgVel * dt, endVel };
-        };
-
-        if (!waterHeight)
-        {
-            const SegmentResult air = integrateSegment(position, velocity, duration, false);
-            return { air.mEndVel, air.mEndVel, false, false, false };
+            displacement += delta;
+            speed = next;
         }
-
-        const float wh = *waterHeight;
-        const bool startInWater = position.z() < wh;
-        const SegmentResult probe = integrateSegment(position, velocity, duration, startInWater);
-        const bool endInWater = probe.mEndPos.z() < wh;
-
-        SegmentResult finalResult = probe;
-        bool touchedWater = startInWater || endInWater;
-        if (startInWater != endInWater)
-        {
-            const float dz = probe.mEndPos.z() - position.z();
-            const float fraction = std::abs(dz) > 1e-6f ? std::clamp((wh - position.z()) / dz, 0.f, 1.f) : 0.f;
-            const float dt1 = duration * fraction;
-            const float dt2 = duration - dt1;
-            const SegmentResult mid = integrateSegment(position, velocity, dt1, startInWater);
-            finalResult = integrateSegment(mid.mEndPos, mid.mEndVel, dt2, !startInWater);
-            touchedWater = true;
-        }
-
-        const osg::Vec3f sweepVel = (finalResult.mEndPos - position) / duration;
-        const bool finalInWater = finalResult.mEndPos.z() < wh;
-        const bool shouldDrop
-            = finalInWater && finalResult.mEndVel.length2() <= profile.mDropSpeed * profile.mDropSpeed;
-        return { finalResult.mEndVel, sweepVel, finalInWater, touchedWater, shouldDrop };
+        const bool wet = displacement.z() < plane;
+        return { speed, displacement / duration, wet, true,
+            wet && speed.length2() <= profile.mDropSpeed * profile.mDropSpeed };
     }
 
     float projectileKineticEnergyScale(float currentSpeed, float airLaunchSpeed, bool touchedWater)

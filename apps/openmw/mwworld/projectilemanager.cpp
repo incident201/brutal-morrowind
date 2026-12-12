@@ -1365,23 +1365,24 @@ namespace MWWorld
             return false;
         }
         const osg::Vec3f position(state.mNode->getPosition());
-        if (const auto waterHeight = mPhysics->getWaterHeight(); waterHeight && position.z() < *waterHeight)
-        {
-            state.mTouchedWater = true;
-            const auto profile = MWPhysics::getProjectileWaterProfile(state.mThrown);
-            finisher.mSpeed /= (1.f + profile.mQuadraticDrag * finisher.mSpeed * duration);
-            if (finisher.mSpeed <= profile.mDropSpeed)
-            {
-                state.mFinisher.reset();
-                return false;
-            }
-        }
         osg::Vec3f direction = *head - position;
         const float distance = direction.normalize();
         if (distance <= 1e-4f)
         {
             state.mFinisher.reset();
             return false;
+        }
+        if (const auto waterHeight = mPhysics->getWaterHeight())
+        {
+            const auto flight = mPhysics->projectileMedium().step(position, direction * finisher.mSpeed,
+                duration, 0.f, waterHeight, state.mThrown);
+            state.mTouchedWater |= flight.mTouchedWater;
+            if (flight.mShouldDrop)
+            {
+                state.mFinisher.reset();
+                return false;
+            }
+            finisher.mSpeed = flight.mVelocity.length();
         }
         state.mVelocity = direction * finisher.mSpeed;
 
@@ -1420,7 +1421,7 @@ namespace MWWorld
             {
                 if (physical)
                 {
-                    const auto step = MWPhysics::stepProjectileInMedium(projectile->getSimulationPosition(),
+                    const auto step = mPhysics->projectileMedium().step(projectile->getSimulationPosition(),
                         projectileState.mVelocity, duration, MWMechanics::getProjectileGravity(), waterHeight,
                         projectileState.mThrown);
                     projectileState.mVelocity = step.mVelocity;

@@ -155,7 +155,7 @@ local function canAct()
     if not types.Player.getControlSwitch(self, switches.Controls)
         or not types.Player.getControlSwitch(self, switches.Fighting)
         or I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
-        or types.Actor.isSwimming(self) or camera.getMode() ~= camera.MODE.FirstPerson then
+        or camera.getMode() ~= camera.MODE.FirstPerson then
         return false
     end
     if I.BrutalSlide and I.BrutalSlide.status().phase ~= 0 then return false end

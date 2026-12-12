@@ -3419,8 +3419,8 @@ namespace
         osg::Vec3f vTargetMoveDir = vTargetPos - vLastTargetPos;
         vTargetMoveDir /= duration; // |vTargetMoveDir| is target real speed in units/sec now
 
-        if (underwaterMissile
-            && MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(target), 0.75f))
+        if (missile && MWMechanics::physicalProjectiles()
+            && (underwaterMissile || MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(target), 0.75f)))
         {
             const float gravity = MWMechanics::getProjectileGravity();
             // The first AI tick has no previous target sample.
@@ -3429,7 +3429,8 @@ namespace
             auto aim = vDirToTarget;
             for (int i = 0; i < 2; ++i)
             {
-                const auto prediction = MWPhysics::predictUnderwaterAim(aim.length(), projSpeed, gravity, thrown);
+                const auto prediction = MWBase::Environment::get().getWorld()->predictProjectileInWater(
+                    actor, aim, projSpeed, gravity, thrown);
                 aim = vDirToTarget + vTargetMoveDir * prediction.mFlightTime;
                 aim.z() += prediction.mDrop;
             }
@@ -3469,8 +3470,7 @@ namespace
             // Aim above the target by the drop over the flight. The flight time is taken along the aim line,
             // which is close enough at the angles a bow is used at.
             const float flight = aim.length() / projSpeed;
-            const float gravity = MWMechanics::getProjectileGravity()
-                * (underwaterMissile ? MWPhysics::getProjectileWaterProfile(thrown).mGravityScale : 1.f);
+            const float gravity = MWMechanics::getProjectileGravity();
             aim.z() += 0.5f * gravity * flight * flight;
         }
         return aim;

@@ -12,6 +12,11 @@
 
 #include "ptrholder.hpp"
 
+namespace JPH
+{
+    class BodyInterface;
+}
+
 namespace osg
 {
     class Vec3f;
@@ -36,8 +41,8 @@ namespace MWPhysics
     struct ProjectileWaterProfile
     {
         float mLaunchSpeedScale = 0.60f;
-        float mQuadraticDrag = 0.0060f;
-        float mGravityScale = 0.25f;
+        float mLength = 32.f;
+        float mBuoyancy = .75f;
         float mDropSpeed = 320.f;
     };
 
@@ -46,8 +51,6 @@ namespace MWPhysics
         float mFlightTime;
         float mDrop;
     };
-
-    UnderwaterAim predictUnderwaterAim(float distance, float launchSpeed, float airGravity, bool thrown);
 
     struct ProjectileMediumStep
     {
@@ -60,8 +63,26 @@ namespace MWPhysics
 
     ProjectileWaterProfile getProjectileWaterProfile(bool thrown);
 
-    ProjectileMediumStep stepProjectileInMedium(const osg::Vec3f& position, const osg::Vec3f& velocity,
-        float duration, float airGravity, std::optional<float> waterHeight, bool thrown);
+    // The flight solver and AI use the same submerged shape. These samples
+    // are not broad-phase bodies. Projectile hits use the normal swept query.
+    class ProjectileMedium
+    {
+    public:
+        explicit ProjectileMedium(const JPH::BodyInterface& bodies);
+        ProjectileMediumStep step(const osg::Vec3f& position, const osg::Vec3f& velocity,
+            float duration, float gravity, std::optional<float> waterHeight, bool thrown) const;
+        UnderwaterAim predict(const osg::Vec3f& start, const osg::Vec3f& aim, float speed,
+            float gravity, float waterHeight, bool thrown) const;
+
+    private:
+        struct Deleter
+        {
+            const JPH::BodyInterface* bodies;
+            void operator()(JPH::Body* body) const;
+        };
+        std::array<std::unique_ptr<JPH::Body, Deleter>, 2> mSamples;
+        mutable std::mutex mMutex;
+    };
 
     float projectileKineticEnergyScale(float currentSpeed, float airLaunchSpeed, bool touchedWater);
 

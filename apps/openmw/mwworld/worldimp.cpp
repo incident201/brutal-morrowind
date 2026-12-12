@@ -3266,7 +3266,7 @@ namespace MWWorld
         if (!node || !item.getRefData().isEnabled() || !item.isInCell() || !player.isInCell()
             || item.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace()
             || !isFirstPerson() || nodes.empty() || !grabControlsEnabled() || !Settings::game().mBrutalObjectGrab
-            || player.getClass().getCreatureStats(player).isDead() || isSwimming(player))
+            || player.getClass().getCreatureStats(player).isDead())
         {
             clearHeldVisual();
             resolveHeldThrow(false);
@@ -5573,6 +5573,16 @@ namespace MWWorld
         if (physicActor && physicActor->isWalkingOnWater())
             return true;
         return false;
+    }
+
+    MWPhysics::UnderwaterAim World::predictProjectileInWater(const ConstPtr& actor, const osg::Vec3f& aim,
+        float speed, float gravity, bool thrown) const
+    {
+        auto start = actor.getRefData().getPosition().asVec3();
+        start.z() += mPhysics->getHalfExtents(actor).z() * 2.f * Constants::TorsoHeight;
+        if (const auto plane = mPhysics->getWaterHeight())
+            return mPhysics->projectileMedium().predict(start, aim, speed, gravity, *plane, thrown);
+        return {};
     }
 
     osg::Vec3f World::aimToTarget(const ConstPtr& actor, const ConstPtr& target, bool isRangedCombat)
