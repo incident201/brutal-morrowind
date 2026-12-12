@@ -8,6 +8,8 @@
 #include <components/esm3/loadcrea.hpp>
 #include "../mwworld/livecellref.hpp"
 #include "ragdollcontrol.hpp"
+#include <Jolt/Physics/Ragdoll/Ragdoll.h>
+#include <Jolt/Skeleton/Skeleton.h>
 #include "ragdollneutral.hpp"
 #include "ragdollmotion.hpp"
 #include "limbsevering.hpp"
@@ -23,22 +25,18 @@
 #include <stdexcept>
 #include <string_view>
 
-#include <BulletCollision/CollisionShapes/btBoxShape.h>
-#include <BulletCollision/CollisionShapes/btCapsuleShape.h>
-#include <BulletCollision/CollisionShapes/btCompoundShape.h>
-#include <BulletCollision/CollisionShapes/btConvexHullShape.h>
-#include <BulletCollision/CollisionShapes/btSphereShape.h>
-#include <BulletDynamics/ConstraintSolver/btConeTwistConstraint.h>
-#include <BulletDynamics/Dynamics/btActionInterface.h>
-#include <BulletDynamics/Dynamics/btRigidBody.h>
-#include <LinearMath/btMotionState.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 
 #include <osg/Quat>
 
 #include <components/misc/convert.hpp>
 #include <components/misc/strings/algorithm.hpp>
 
-#include "collisiontype.hpp"
+#include "joltfilters.hpp"
+#include "dynamics.hpp"
 #include "mtphysics.hpp"
 
 namespace MWPhysics
@@ -59,23 +57,30 @@ namespace MWPhysics
         const std::atomic<bool>* mLivingRagdoll = nullptr;
         std::string mBone;
         int mParent = -1;
-        // Declared before mShape so child convex hulls outlive any btCompoundShape referencing them.
-        std::vector<std::unique_ptr<btCollisionShape>> mChildShapes;
-        std::unique_ptr<btCollisionShape> mShape;
-        std::unique_ptr<btCollisionShape> mEnhancedShape;
-        std::vector<btVector3> mExtremityVertices;
-        btRigidBody* mBody = nullptr; // owned by mCollisionObject
+        JPH::ShapeRefC mShape;
+        JPH::ShapeRefC mEnhancedShape;
+        std::vector<JPH::Vec3> mExtremityVertices;
+        JPH::Body* mBody = nullptr;
+        PhysicsTaskScheduler* mScheduler = nullptr;
 
-        void setBody(std::unique_ptr<btRigidBody> body)
+        void create(PhysicsTaskScheduler& scheduler, JPH::BodyCreationSettings& settings)
         {
-            mBody = body.get();
-            mCollisionObject = std::move(body);
+            mScheduler = &scheduler;
+            settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
+            mBody = mPhysicsBody = scheduler.createPhysicsBody(settings);
+        }
+
+        void setDamping(float linear, float angular)
+        {
+            // Profile coefficients specify the fraction lost per second.
+            auto* motion = mBody->GetMotionProperties();
+            motion->SetLinearDamping(-std::log1p(-linear));
+            motion->SetAngularDamping(-std::log1p(-angular));
         }
         osg::Matrixf mRenderFromBody; // full affine bone offset, including stretch/shear
-        osg::Vec3f mBoxHalfExtents; // for a single box body
         float mRelativeDensity = 1.05f; // to water: a creature's body sinks slowly (people's: see sPartDefs)
 
-        ~Part() override { mCollisionObject.reset(); }
+        ~Part() override { if (mScheduler) mScheduler->destroyCollisionObject(mBody); }
     };
 
     namespace
@@ -85,29 +90,29 @@ namespace MWPhysics
         // its pelvis pose does not, so pelvis-relative offsets would turn a
         // horizontal gap into a vertical one when the lower half is rebuilt.
         constexpr std::size_t BisectionPoseBytes = 4 + 14 * sizeof(float);
-        constexpr btScalar BisectionPoseMaximumOffset = 131072;
+        constexpr float BisectionPoseMaximumOffset = 131072;
 
-        std::optional<btTransform> bisectionActorFrame(const MWWorld::Ptr& ptr)
+        std::optional<JPH::RMat44> bisectionActorFrame(const MWWorld::Ptr& ptr)
         {
             const auto* root = ptr.getRefData().getBaseNode();
             if (!root) return {};
-            const auto& p = root->getPosition();
-            auto q = Misc::Convert::toBullet(root->getAttitude());
-            if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z())
-                || !std::isfinite(q.x()) || !std::isfinite(q.y()) || !std::isfinite(q.z())
-                || !std::isfinite(q.w()) || !std::isfinite(q.length2()) || q.length2() < btScalar(1e-12))
+            const auto p = Misc::Convert::toJolt<JPH::RVec3>(root->getPosition());
+            auto q = Misc::Convert::toJolt(root->getAttitude());
+            if (!std::isfinite(p.GetX()) || !std::isfinite(p.GetY()) || !std::isfinite(p.GetZ())
+                || !std::isfinite(q.GetX()) || !std::isfinite(q.GetY()) || !std::isfinite(q.GetZ())
+                || !std::isfinite(q.GetW()) || !std::isfinite(q.LengthSq()) || q.LengthSq() < float(1e-12))
                 return {};
-            q.normalize();
-            return btTransform(q, Misc::Convert::toBullet(p));
+            q = q.Normalized();
+            return JPH::RMat44::sRotationTranslation(q, p);
         }
 
-        bool validBisectionAnchor(const btVector3& p, const btQuaternion& q)
+        bool validBisectionAnchor(const JPH::Vec3& p, const JPH::Quat& q)
         {
-            return std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z())
-                && btFabs(p.x()) <= BisectionPoseMaximumOffset && btFabs(p.y()) <= BisectionPoseMaximumOffset
-                && btFabs(p.z()) <= BisectionPoseMaximumOffset && std::isfinite(q.x()) && std::isfinite(q.y())
-                && std::isfinite(q.z()) && std::isfinite(q.w()) && std::isfinite(q.length2())
-                && btFabs(q.length2() - 1) <= btScalar(.001);
+            return std::isfinite(p.GetX()) && std::isfinite(p.GetY()) && std::isfinite(p.GetZ())
+                && std::abs(p.GetX()) <= BisectionPoseMaximumOffset && std::abs(p.GetY()) <= BisectionPoseMaximumOffset
+                && std::abs(p.GetZ()) <= BisectionPoseMaximumOffset && std::isfinite(q.GetX()) && std::isfinite(q.GetY())
+                && std::isfinite(q.GetZ()) && std::isfinite(q.GetW()) && std::isfinite(q.LengthSq())
+                && std::abs(q.LengthSq() - 1) <= float(.001);
         }
 
         void appendBisectionFloat(std::string& out, float value)
@@ -117,8 +122,8 @@ namespace MWPhysics
                 out.push_back(static_cast<char>((bits >> shift) & 0xff));
         }
 
-        std::optional<std::array<btTransform, 2>> readBisectionPose(
-            std::string_view bytes, const btTransform& actorFrame)
+        std::optional<std::array<JPH::RMat44, 2>> readBisectionPose(
+            std::string_view bytes, const JPH::RMat44& actorFrame)
         {
             if (bytes.size() != BisectionPoseBytes || bytes.substr(0, 4) != "BSP1") return {};
             std::size_t cursor = 4;
@@ -128,17 +133,17 @@ namespace MWPhysics
                     bits |= std::uint32_t(static_cast<unsigned char>(bytes[cursor++])) << shift;
                 return std::bit_cast<float>(bits);
             };
-            std::array<btTransform, 2> world;
+            std::array<JPH::RMat44, 2> world;
             for (auto& anchor : world)
             {
                 // Explicit ordering: argument evaluation order is unspecified.
                 const float x = read(), y = read(), z = read();
                 const float qx = read(), qy = read(), qz = read(), qw = read();
-                const btVector3 position(x, y, z);
-                btQuaternion rotation(qx, qy, qz, qw);
+                const JPH::Vec3 position(x, y, z);
+                JPH::Quat rotation(qx, qy, qz, qw);
                 if (!validBisectionAnchor(position, rotation)) return {};
-                rotation.normalize();
-                anchor = actorFrame * btTransform(rotation, position);
+                rotation = rotation.Normalized();
+                anchor = actorFrame * JPH::RMat44::sRotationTranslation(rotation, JPH::RVec3(position));
             }
             return world;
         }
@@ -165,14 +170,14 @@ namespace MWPhysics
         }
 
         std::string encodeBonePoseImpl(
-            const std::vector<std::string>& boneNames, const Ragdoll::BoneMatrices& bones, const btTransform& actorFrame)
+            const std::vector<std::string>& boneNames, const Ragdoll::BoneMatrices& bones, const JPH::RMat44& actorFrame)
         {
             if (boneNames.empty() || boneNames.size() > 64 || !LimbSevering::finiteRigid(actorFrame))
                 return {};
             std::string bytes("RGB1");
             bytes.reserve(8 + boneNames.size() * 7 * sizeof(float));
             LimbSevering::appendUnsigned(bytes, static_cast<std::uint32_t>(boneNames.size()));
-            const btTransform invFrame = actorFrame.inverse();
+            const JPH::RMat44 invFrame = actorFrame.InversedRotationTranslation();
             for (const auto& name : boneNames)
             {
                 const auto it = bones.find(name);
@@ -181,27 +186,27 @@ namespace MWPhysics
                 osg::Vec3f p, scale;
                 osg::Quat rot, so;
                 it->second.decompose(p, rot, scale, so);
-                btQuaternion bq = Misc::Convert::toBullet(rot);
-                if (!std::isfinite(bq.length2()) || bq.length2() < btScalar(1e-12))
+                JPH::Quat bq = Misc::Convert::toJolt(rot);
+                if (!std::isfinite(bq.LengthSq()) || bq.LengthSq() < float(1e-12))
                     return {};
-                bq.normalize();
-                const btTransform world(bq, Misc::Convert::toBullet(p));
+                bq = bq.Normalized();
+                const auto world = JPH::RMat44::sRotationTranslation(bq, Misc::Convert::toJolt<JPH::RVec3>(p));
                 if (!LimbSevering::finiteRigid(world))
                     return {};
-                const btTransform relative = invFrame * world;
-                const auto& rp = relative.getOrigin();
-                auto rq = relative.getRotation();
+                const JPH::RMat44 relative = invFrame * world;
+                const JPH::Vec3 rp(relative.GetTranslation());
+                auto rq = relative.GetQuaternion();
                 if (!validBisectionAnchor(rp, rq))
                     return {};
-                rq.normalize();
-                for (btScalar value : { rp.x(), rp.y(), rp.z(), rq.x(), rq.y(), rq.z(), rq.w() })
+                rq = rq.Normalized();
+                for (float value : { rp.GetX(), rp.GetY(), rp.GetZ(), rq.GetX(), rq.GetY(), rq.GetZ(), rq.GetW() })
                     appendBisectionFloat(bytes, static_cast<float>(value));
             }
             return bytes;
         }
 
         bool decodeBonePoseImpl(std::string_view bytes, const std::vector<std::string>& boneNames,
-            const btTransform& actorFrame, Ragdoll::BoneMatrices& bones)
+            const JPH::RMat44& actorFrame, Ragdoll::BoneMatrices& bones)
         {
             const std::size_t expected = boneNames.size();
             if (expected == 0 || expected > 64 || !LimbSevering::finiteRigid(actorFrame)
@@ -217,18 +222,18 @@ namespace MWPhysics
             if (readU32() != expected)
                 return false;
             const auto readFloat = [&]() { return std::bit_cast<float>(readU32()); };
-            std::vector<btTransform> decoded;
+            std::vector<JPH::RMat44> decoded;
             decoded.reserve(expected);
             for (std::size_t i = 0; i < expected; ++i)
             {
                 const float x = readFloat(), y = readFloat(), z = readFloat();
                 const float qx = readFloat(), qy = readFloat(), qz = readFloat(), qw = readFloat();
-                const btVector3 p(x, y, z);
-                btQuaternion q(qx, qy, qz, qw);
+                const JPH::Vec3 p(x, y, z);
+                JPH::Quat q(qx, qy, qz, qw);
                 if (!validBisectionAnchor(p, q))
                     return false;
-                q.normalize();
-                const btTransform transform = actorFrame * btTransform(q, p);
+                q = q.Normalized();
+                const JPH::RMat44 transform = actorFrame * JPH::RMat44::sRotationTranslation(q, JPH::RVec3(p));
                 if (!LimbSevering::finiteRigid(transform))
                     return false;
                 decoded.push_back(transform);
@@ -245,8 +250,8 @@ namespace MWPhysics
                     || scale.x() <= 1e-4f || scale.y() <= 1e-4f || scale.z() <= 1e-4f)
                     scale.set(1.f, 1.f, 1.f);
                 it->second = osg::Matrixf::scale(scale)
-                    * osg::Matrixf::rotate(Misc::Convert::toOsg(decoded[i].getRotation()))
-                    * osg::Matrixf::translate(Misc::Convert::toOsg(decoded[i].getOrigin()));
+                    * osg::Matrixf::rotate(Misc::Convert::toOsg(decoded[i].GetQuaternion()))
+                    * osg::Matrixf::translate(Misc::Convert::toOsg(decoded[i].GetTranslation()));
             }
             return true;
         }
@@ -290,54 +295,88 @@ namespace MWPhysics
         static_assert(std::size(sChestKickShare) == std::size(sPartDefs));
         static_assert(sPartDefs[sHeadPart].mBone == "Bip01 Head");
 
-        std::unique_ptr<btConvexHullShape> makeExtremityShape(const btCapsuleShape& capsule,
-            const btTransform& bodyWorld, const std::vector<osg::Vec3f>& worldVertices,
-            std::vector<btVector3>& surfaceVertices)
+        // Save records and skeleton offsets use the authored bone centre.
+        // Keep this frame even for an asymmetric hull or compound. Jolt
+        // applies the parallel-axis correction to its mass properties.
+        JPH::ShapeRefC alignWithBone(const JPH::Shape* shape)
+        {
+            return new JPH::OffsetCenterOfMassShape(shape, -shape->GetCenterOfMass());
+        }
+
+        JPH::ShapeRefC makeHeadShape(float radius)
+        {
+            // A sphere rolls almost indefinitely on a level floor after a
+            // cut. Use a faceted skull with a narrower jaw and rounded edges.
+            // Keep the neck attachment and the saved bone frame unchanged.
+            JPH::Array<JPH::Vec3> points;
+            constexpr int segments = 12;
+            for (int ring = -2; ring <= 2; ++ring)
+            {
+                const float latitude = ring * (JPH::JPH_PI / 6);
+                const float width = radius * std::cos(latitude) * (ring == -2 ? .82f : 1.f);
+                for (int j = 0; j < segments; ++j)
+                {
+                    const float angle = j * (2 * JPH::JPH_PI / segments);
+                    points.emplace_back(width * std::cos(angle), radius * std::sin(latitude),
+                        width * std::sin(angle));
+                }
+            }
+            points.emplace_back(0, -radius, 0);
+            points.emplace_back(0, radius, 0);
+            const auto shape = JPH::ConvexHullShapeSettings(points, .3f).Create();
+            if (shape.HasError())
+                throw std::runtime_error("Invalid head collision shape");
+            return alignWithBone(shape.Get());
+        }
+
+        JPH::ShapeRefC makeExtremityShape(const JPH::CapsuleShape& capsule,
+            const JPH::RMat44& bodyWorld, const std::vector<osg::Vec3f>& worldVertices,
+            std::vector<JPH::Vec3>& surfaceVertices)
         {
             if (worldVertices.empty())
                 return {};
-            std::vector<btVector3> local;
+            std::vector<JPH::Vec3> local;
             local.reserve(worldVertices.size());
-            const btTransform worldToBody = bodyWorld.inverse();
+            const JPH::RMat44 worldToBody = bodyWorld.InversedRotationTranslation();
             for (const auto& world : worldVertices)
             {
-                const btVector3 vertex = worldToBody * Misc::Convert::toBullet(world);
-                if (!std::isfinite(vertex.x()) || !std::isfinite(vertex.y()) || !std::isfinite(vertex.z()))
+                const JPH::Vec3 vertex(worldToBody * Misc::Convert::toJolt<JPH::RVec3>(world));
+                if (!std::isfinite(vertex.GetX()) || !std::isfinite(vertex.GetY()) || !std::isfinite(vertex.GetZ()))
                     return {};
                 local.push_back(vertex);
             }
-            auto hull = std::make_unique<btConvexHullShape>();
-            hull->setMargin(btScalar(.15)); // Native game units, outside the sampled hand surface.
+            JPH::Array<JPH::Vec3> points;
+            points.reserve(local.size() + 228);
             constexpr int longitudes = 16, latitudes = 8;
             // A nearest grid vertex has directional support at least
             // cos(pi/longitudes)*cos(pi/(2*latitudes)). Inflating by its inverse
             // makes the polytope contain the sphere, rather than cut into it.
             // Translating its copies to both cap centres also contains the full
             // original capsule. At radii 4/5 the excess is at most .159/.198 units.
-            const btScalar radius = capsule.getRadius()
-                / (btCos(SIMD_PI / longitudes) * btCos(SIMD_PI / (2 * latitudes)));
+            const float radius = capsule.GetRadius()
+                / (std::cos(JPH::JPH_PI / longitudes) * std::cos(JPH::JPH_PI / (2 * latitudes)));
             for (int endpoint : { -1, 1 })
                 for (int latitude = 0; latitude <= latitudes; ++latitude)
                 {
-                    const btScalar angle = SIMD_PI * latitude / latitudes;
-                    const btScalar y = latitude == 0 ? btScalar(1)
-                        : latitude == latitudes ? btScalar(-1) : btCos(angle);
-                    const btScalar ring = latitude == 0 || latitude == latitudes ? btScalar(0) : btSin(angle);
+                    const float angle = JPH::JPH_PI * latitude / latitudes;
+                    const float y = latitude == 0 ? float(1)
+                        : latitude == latitudes ? float(-1) : std::cos(angle);
+                    const float ring = latitude == 0 || latitude == latitudes ? float(0) : std::sin(angle);
                     const int count = ring == 0 ? 1 : longitudes;
                     for (int longitude = 0; longitude < count; ++longitude)
                     {
-                        const btScalar around = SIMD_2_PI * longitude / longitudes;
-                        hull->addPoint(btVector3(radius * ring * btCos(around),
-                            endpoint * capsule.getHalfHeight() + radius * y,
-                            radius * ring * btSin(around)), false);
+                        const float around = (2 * JPH::JPH_PI) * longitude / longitudes;
+                        points.emplace_back(radius * ring * std::cos(around),
+                            endpoint * capsule.GetHalfHeightOfCylinder() + radius * y,
+                            radius * ring * std::sin(around));
                     }
                 }
-            for (const auto& vertex : local)
-                hull->addPoint(vertex, false);
-            hull->optimizeConvexHull();
-            hull->recalcLocalAabb();
+            points.insert(points.end(), local.begin(), local.end());
+            auto hull = JPH::ConvexHullShapeSettings(points, .15f).Create();
+            if (hull.HasError())
+                return {};
             surfaceVertices = std::move(local);
-            return hull;
+            return alignWithBone(hull.Get());
         }
 
     }
@@ -389,9 +428,9 @@ namespace MWPhysics
             osg::Vec3f p, scale; osg::Quat oldRotation, rotation, stretch;
             previous.at(std::string(def.mBone)).decompose(p, oldRotation, scale, stretch);
             current.at(std::string(def.mBone)).decompose(p, rotation, scale, stretch);
-            const auto motion = RagdollEnhancement::animationMotion(Misc::Convert::toBullet(center(previous, def)),
-                Misc::Convert::toBullet(center(current, def)), Misc::Convert::toBullet(oldRotation),
-                Misc::Convert::toBullet(rotation), Misc::Convert::toBullet(actorTranslation), duration);
+            const auto motion = RagdollEnhancement::animationMotion(Misc::Convert::toJolt<JPH::Vec3>(center(previous, def)),
+                Misc::Convert::toJolt<JPH::Vec3>(center(current, def)), Misc::Convert::toJolt(oldRotation),
+                Misc::Convert::toJolt(rotation), Misc::Convert::toJolt<JPH::Vec3>(actorTranslation), duration);
             result[std::string(def.mBone)] = std::pair(Misc::Convert::toOsg(motion.linear), Misc::Convert::toOsg(motion.angular));
         }
         return result;
@@ -412,9 +451,9 @@ namespace MWPhysics
             osg::Quat oldRotation, rotation, stretch;
             prevIt->second.decompose(p, oldRotation, scale, stretch);
             curIt->second.decompose(p, rotation, scale, stretch);
-            const auto motion = RagdollEnhancement::animationMotion(Misc::Convert::toBullet(prevCenter),
-                Misc::Convert::toBullet(curCenter), Misc::Convert::toBullet(oldRotation),
-                Misc::Convert::toBullet(rotation), Misc::Convert::toBullet(actorTranslation), duration);
+            const auto motion = RagdollEnhancement::animationMotion(Misc::Convert::toJolt<JPH::Vec3>(prevCenter),
+                Misc::Convert::toJolt<JPH::Vec3>(curCenter), Misc::Convert::toJolt(oldRotation),
+                Misc::Convert::toJolt(rotation), Misc::Convert::toJolt<JPH::Vec3>(actorTranslation), duration);
             result[def.mBone] = std::pair(Misc::Convert::toOsg(motion.linear), Misc::Convert::toOsg(motion.angular));
         }
         return result;
@@ -423,7 +462,7 @@ namespace MWPhysics
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
         const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler, const std::optional<osg::Vec3f>& contact,
         const BoneMotion& motion, const ExtremityVertices& surfaceVertices,
-        const UnsupportedExtremityBones& unsupportedBones, KickProfile kickProfile, bool skipSanitize)
+        const UnsupportedExtremityBones& unsupportedBones, KickProfile kickProfile, RagdollStart placement)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity),
           mUnsupportedExtremityBones(unsupportedBones)
     {
@@ -459,41 +498,43 @@ namespace MWPhysics
                     up = osg::Vec3f(0, 0, 1);
                 end = start + up * 14.f;
             }
-            btVector3 axis = Misc::Convert::toBullet(end - start);
-            const btScalar length = axis.length();
-            axis = length > 1e-3f ? axis / length : btVector3(0, 0, 1);
+            JPH::Vec3 axis = Misc::Convert::toJolt<JPH::Vec3>(end - start);
+            const float length = axis.Length();
+            axis = length > 1e-3f ? axis / length : JPH::Vec3(0, 0, 1);
 
             // A capsule along the bone (capsules lie along their Y axis).
-            const btTransform bodyWorld(
-                shortestArcQuat(btVector3(0, 1, 0), axis), Misc::Convert::toBullet((start + end) * 0.5f));
-            part->mShape = std::make_unique<btCapsuleShape>(
-                def.mRadius, std::max(length - 2 * def.mRadius, btScalar(0.1)));
+            const auto bodyWorld = JPH::RMat44::sRotationTranslation(
+                JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), axis), Misc::Convert::toJolt<JPH::RVec3>((start + end) * 0.5f));
+            if (def.mBone == "Bip01 Head")
+                part->mShape = makeHeadShape(def.mRadius);
+            else
+                part->mShape = new JPH::CapsuleShape(std::max(.5f * length - def.mRadius, .05f), def.mRadius);
             if (def.mBone == "Bip01 L Forearm" || def.mBone == "Bip01 R Forearm"
                 || def.mBone == "Bip01 L Calf" || def.mBone == "Bip01 R Calf")
                 if (const auto found = surfaceVertices.find(def.mEnd); found != surfaceVertices.end())
-                    part->mEnhancedShape = makeExtremityShape(*static_cast<btCapsuleShape*>(part->mShape.get()),
+                    part->mEnhancedShape = makeExtremityShape(*static_cast<const JPH::CapsuleShape*>(part->mShape.GetPtr()),
                         bodyWorld, found->second, part->mExtremityVertices);
-            const osg::Matrixf bodyMatrix=osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.getRotation()))
-                *osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.getOrigin()));
+            const osg::Matrixf bodyMatrix=osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.GetQuaternion()))
+                *osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.GetTranslation()));
             part->mRenderFromBody=bones.find(def.mBone)->second*osg::Matrixf::inverse(bodyMatrix);
 
             part->mRelativeDensity = def.mDensity;
-            makeBody(*part, bodyWorld, def.mMass, def.mRadius);
+            makeBody(*part, bodyWorld, def.mMass);
 
             // Falling as it was moving, the upper body thrown back by the killing blow.
-            btVector3 partVelocity = Misc::Convert::toBullet(velocity);
+            JPH::Vec3 partVelocity = Misc::Convert::toJolt<JPH::Vec3>(velocity);
             if (const auto it = motion.find(part->mBone); it != motion.end())
             {
-                partVelocity += Misc::Convert::toBullet(it->second.first);
-                part->mBody->setAngularVelocity(Misc::Convert::toBullet(it->second.second));
+                partVelocity += Misc::Convert::toJolt<JPH::Vec3>(it->second.first);
+                part->mBody->SetAngularVelocityClamped(Misc::Convert::toJolt<JPH::Vec3>(it->second.second));
                 animatedMomentum += it->second.first * def.mMass;
             }
             totalAnimatedMass += def.mMass;
             if (!contact && (def.mBone == "Bip01 Spine1" || def.mBone == "Bip01 Head"))
-                partVelocity += Misc::Convert::toBullet(kick);
+                partVelocity += Misc::Convert::toJolt<JPH::Vec3>(kick);
             else if (!contact && def.mBone == "Bip01 Pelvis")
-                partVelocity += Misc::Convert::toBullet(kick) * 0.6f;
-            part->mBody->setLinearVelocity(partVelocity);
+                partVelocity += Misc::Convert::toJolt<JPH::Vec3>(kick) * 0.6f;
+            part->mBody->SetLinearVelocityClamped(partVelocity);
 
             mParts.push_back(std::move(part));
         }
@@ -503,7 +544,7 @@ namespace MWPhysics
             // Apply one physical kick at contact without changing the initial
             // pose or actor reference. Its total linear impulse is mass * kick.
             float totalMass = 0.f;
-            for (const auto& part : mParts) totalMass += 1.f / part->mBody->getInvMass();
+            for (const auto& part : mParts) totalMass += 1.f / inverseMass(*part->mBody);
             mImpulse = kick * totalMass;
             mContact = *contact;
             // The whole impulse on the light chest alone (about 5x the kick and 60 rad/s in one
@@ -516,31 +557,21 @@ namespace MWPhysics
             const auto kickShare = [&](std::size_t i) {
                 return kickProfile == KickProfile::LowTrip ? 1.f : sChestKickShare[i];
             };
-            btScalar weighted = 0;
+            float weighted = 0;
             for (std::size_t i = 0; i < mParts.size(); ++i)
-                weighted += kickShare(i) / mParts[i]->mBody->getInvMass();
-            const btVector3 lead = Misc::Convert::toBullet(mImpulse) / weighted;
+                weighted += kickShare(i) / inverseMass(*mParts[i]->mBody);
+            const JPH::Vec3 lead = Misc::Convert::toJolt<JPH::Vec3>(mImpulse) / weighted;
             // The off-centre contact tips the body over as a whole, at a tumble's pace.
-            btVector3 com(0, 0, 0);
+            JPH::Vec3 com(0, 0, 0);
             for (const auto& part : mParts)
-                com += part->mBody->getCenterOfMassPosition() / part->mBody->getInvMass();
+                com += centerOfMass(*part->mBody) / inverseMass(*part->mBody);
             com /= totalMass;
-            btMatrix3x3 inertia(0, 0, 0, 0, 0, 0, 0, 0, 0);
+            JPH::Mat44 inertia = JPH::Mat44::sZero();
             for (const auto& part : mParts)
-            {
-                const btRigidBody* body = part->mBody;
-                const btVector3 local = body->getInvInertiaDiagLocal();
-                const btMatrix3x3 diag(1 / local.x(), 0, 0, 0, 1 / local.y(), 0, 0, 0, 1 / local.z());
-                const btMatrix3x3& basis = body->getWorldTransform().getBasis();
-                const btVector3 d = body->getCenterOfMassPosition() - com;
-                const btScalar m = 1 / body->getInvMass(), dd = d.dot(d);
-                inertia = inertia + basis * diag * basis.transpose()
-                    + btMatrix3x3(dd - d.x() * d.x(), -d.x() * d.y(), -d.x() * d.z(), -d.y() * d.x(),
-                          dd - d.y() * d.y(), -d.y() * d.z(), -d.z() * d.x(), -d.z() * d.y(), dd - d.z() * d.z())
-                        * m;
-            }
-            btVector3 spin = inertia.inverse() * (Misc::Convert::toBullet(*contact) - com).cross(Misc::Convert::toBullet(mImpulse));
-            btVector3 trip = lead;
+                inertia = inertia + inertiaAbout(*part->mBody, com);
+            JPH::Vec3 spin = inertia.Inversed3x3().Multiply3x3(
+                (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Cross(Misc::Convert::toJolt<JPH::Vec3>(mImpulse)));
+            JPH::Vec3 trip = lead;
             if (kickProfile == KickProfile::LowTrip)
             {
                 // A sliding kick at the shins: the whole body is thrown forward,
@@ -548,39 +579,39 @@ namespace MWPhysics
                 // camera and lands in front of the player. The feet are swept a
                 // little faster than the torso, tipping the airborne body onto its
                 // back; a small side roll varies the landing.
-                constexpr btScalar comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f; // rad/s
-                const btVector3 kickVelocity = Misc::Convert::toBullet(kick);
-                btVector3 along(kickVelocity.x(), kickVelocity.y(), 0);
-                const btScalar speed = along.length();
-                spin.setZero();
+                constexpr float comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f; // rad/s
+                const JPH::Vec3 kickVelocity = Misc::Convert::toJolt<JPH::Vec3>(kick);
+                JPH::Vec3 along(kickVelocity.GetX(), kickVelocity.GetY(), 0);
+                const float speed = along.Length();
+                spin = JPH::Vec3::sZero();
                 if (speed > 1.f)
                 {
                     along /= speed;
-                    const btVector3 axis = (Misc::Convert::toBullet(*contact) - com).cross(along);
-                    const btScalar arm = axis.length(); // contact height below the centre of mass
+                    const JPH::Vec3 axis = (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Cross(along);
+                    const float arm = axis.Length(); // contact height below the centre of mass
                     if (arm > 5.f)
                     {
-                        const btScalar pitch = std::min(maxTripSpin, speed * sweep / arm);
-                        const btVector3 side = btVector3(0, 0, 1).cross(along);
-                        btScalar offset = (Misc::Convert::toBullet(*contact) - com).dot(side);
+                        const float pitch = std::min(maxTripSpin, speed * sweep / arm);
+                        const JPH::Vec3 side = JPH::Vec3(0, 0, 1).Cross(along);
+                        float offset = (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Dot(side);
                         static std::atomic<unsigned> alternate{ 0 };
                         if (std::abs(offset) < 1.f)
                             offset = (alternate++ & 1) ? 1.f : -1.f;
                         spin = axis / arm * pitch + along * (offset > 0 ? .4f : -.4f) * pitch;
                     }
-                    trip = along * (speed * comGain) + btVector3(0, 0, kickVelocity.z());
+                    trip = along * (speed * comGain) + JPH::Vec3(0, 0, kickVelocity.GetZ());
                 }
                 mImpulse = Misc::Convert::toOsg(trip) * totalMass;
             }
-            constexpr btScalar maxSpin = 4.f; // rad/s
-            if (spin.length() > maxSpin)
-                spin *= maxSpin / spin.length();
+            constexpr float maxSpin = 4.f; // rad/s
+            if (spin.Length() > maxSpin)
+                spin *= maxSpin / spin.Length();
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
-                btRigidBody* body = mParts[i]->mBody;
-                body->setLinearVelocity(body->getLinearVelocity() + trip * kickShare(i)
-                    + spin.cross(body->getCenterOfMassPosition() - com));
-                body->setAngularVelocity(body->getAngularVelocity() + spin);
+                JPH::Body* body = mParts[i]->mBody;
+                body->SetLinearVelocityClamped(body->GetLinearVelocity() + trip * kickShare(i)
+                    + spin.Cross(centerOfMass(*body) - com));
+                body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
             }
 
         }
@@ -590,15 +621,15 @@ namespace MWPhysics
         {
             osg::Vec3f bonePosition, scale; osg::Quat rotation, stretch;
             bones.at(mParts[i]->mBone).decompose(bonePosition, rotation, scale, stretch);
-            mBoneInBody[i] = mParts[i]->mBody->getWorldTransform().getRotation().inverse()
-                * Misc::Convert::toBullet(rotation);
-            mBoneInBody[i].normalize();
+            mBoneInBody[i] = mParts[i]->mBody->GetRotation().Conjugated()
+                * Misc::Convert::toJolt(rotation);
+            mBoneInBody[i] = mBoneInBody[i].Normalized();
             if (!RagdollEnhancement::validRotation(mBoneInBody[i]))
                 throw std::runtime_error("Invalid ragdoll anatomical bone frame");
         }
-        mJointFriction = std::make_unique<JointFriction>();
+        mController = std::make_unique<RagdollController>();
         static std::atomic<std::uint64_t> generation{ 0 };
-        static_cast<JointFriction*>(mJointFriction.get())->mGeneration = ++generation;
+        static_cast<RagdollController*>(mController.get())->mGeneration = ++generation;
         // Joints where each part meets its parent, twisting around the part's own bone.
         for (size_t i = 0; i < mParts.size(); ++i)
         {
@@ -606,15 +637,15 @@ namespace MWPhysics
             if (def.mParent >= 0)
                 addJoint(def.mParent, i, position(def.mBone), def.mSwing1, def.mSwing2, def.mTwist);
         }
-        addJointFriction();
-        addToWorld(skipSanitize);
+        setupController();
+        addToWorld(placement);
         try { configureEnhancement(); }
-        catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mJointFriction.get()); mRegistered = false; throw; }
+        catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0)
         {
             // Compatibility start/ledge paths already own their velocity change.
             // Inform the controller once, adding only its bounded limb response.
-            const osg::Vec3f point = contact.value_or(Misc::Convert::toOsg(mParts[1]->mBody->getCenterOfMassPosition()));
+            const osg::Vec3f point = contact.value_or(Misc::Convert::toOsg(centerOfMass(*mParts[1]->mBody)));
             const std::size_t part = kickProfile == KickProfile::LowTrip
                 ? std::numeric_limits<std::size_t>::max() : 1;
             applyImpact(part, point, contact ? mImpulse : kick * 27.2f, 0, true);
@@ -652,7 +683,7 @@ namespace MWPhysics
     void Ragdoll::recordInitialPose(const BoneMatrices& bones)
     {
         getBonePoses(1.f);
-        mInitialCOMVelocity=getDynamics()[1]; // measured from all Bullet masses, before their first step
+        mInitialCOMVelocity=getDynamics()[1]; // measured from all part masses, before their first step
         mInitialMaxAngularSpeed = mMaxAngularSpeed;
         for (const auto& [bone, pose] : mLastPoses)
         {
@@ -668,8 +699,7 @@ namespace MWPhysics
 
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
         const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
-        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, bool skipSanitize,
-        bool startAsleep)
+        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, RagdollStart placement)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(true)
     {
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
@@ -683,6 +713,7 @@ namespace MWPhysics
                     throw std::runtime_error("Ragdoll bone matrix is not finite");
         }
         const auto boneAt = [&](const CreatureRigPart& def) -> const osg::Matrixf& { return bones.find(def.mBone)->second; };
+        mRootPoseIndex = rig.mRootPoseIndex;
         mActorOffset = actor.getRefData().getPosition().asVec3() - boneAt(rig.mParts.front()).getTrans();
         float totalMass = 0.f;
         // What a dead body of this kind does in water: metal and bare bone go down,
@@ -751,28 +782,28 @@ namespace MWPhysics
         bool humanoidAnatomical = uprightBiped && idxPelvis && idxSpine && idxHead && idxLSh && idxRSh && idxLTh && idxRTh
             && findRole(HumanoidRole::LForearm) && findRole(HumanoidRole::RForearm)
             && findRole(HumanoidRole::LCalf) && findRole(HumanoidRole::RCalf);
-        btVector3 torsoR(1, 0, 0), torsoF(0, 1, 0), torsoU(0, 0, 1);
+        JPH::Vec3 torsoR(1, 0, 0), torsoF(0, 1, 0), torsoU(0, 0, 1);
         float humanScale = 1.f;
         if (humanoidAnatomical)
         {
-            const btVector3 midHip = (Misc::Convert::toBullet(boneAt(rig.mParts[*idxLTh]).getTrans())
-                + Misc::Convert::toBullet(boneAt(rig.mParts[*idxRTh]).getTrans())) * btScalar(0.5);
-            const btVector3 headPos = Misc::Convert::toBullet(boneAt(rig.mParts[*idxHead]).getTrans());
-            const btVector3 lShPos = Misc::Convert::toBullet(boneAt(rig.mParts[*idxLSh]).getTrans());
-            const btVector3 rShPos = Misc::Convert::toBullet(boneAt(rig.mParts[*idxRSh]).getTrans());
-            const btVector3 midSh = (lShPos + rShPos) * btScalar(0.5);
-            const btVector3 upVec = (midSh - midHip).length2() > btScalar(100) ? (midSh - midHip) : (headPos - midHip);
-            const btScalar upLen = upVec.length();
-            btVector3 rVec = rShPos - lShPos;
-            if (upLen > btScalar(10) && rVec.length2() > btScalar(4))
+            const JPH::Vec3 midHip = (Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxLTh]).getTrans())
+                + Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxRTh]).getTrans())) * float(0.5);
+            const JPH::Vec3 headPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxHead]).getTrans());
+            const JPH::Vec3 lShPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxLSh]).getTrans());
+            const JPH::Vec3 rShPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxRSh]).getTrans());
+            const JPH::Vec3 midSh = (lShPos + rShPos) * float(0.5);
+            const JPH::Vec3 upVec = (midSh - midHip).LengthSq() > float(100) ? (midSh - midHip) : (headPos - midHip);
+            const float upLen = upVec.Length();
+            JPH::Vec3 rVec = rShPos - lShPos;
+            if (upLen > float(10) && rVec.LengthSq() > float(4))
             {
                 torsoU = upVec / upLen;
-                rVec -= torsoU * rVec.dot(torsoU);
-                if (rVec.length2() > btScalar(4))
+                rVec -= torsoU * rVec.Dot(torsoU);
+                if (rVec.LengthSq() > float(4))
                 {
-                    torsoR = rVec.normalized();
-                    torsoF = torsoU.cross(torsoR).normalized();
-                    humanScale = std::clamp(static_cast<float>((headPos - midHip).length()) / 58.f, 0.35f, 4.f);
+                    torsoR = rVec.Normalized();
+                    torsoF = torsoU.Cross(torsoR).Normalized();
+                    humanScale = std::clamp(static_cast<float>((headPos - midHip).Length()) / 58.f, 0.35f, 4.f);
                 }
                 else
                     humanoidAnatomical = false;
@@ -780,34 +811,28 @@ namespace MWPhysics
             else
                 humanoidAnatomical = false;
         }
-        mHumanoidEnhancement = humanoidAnatomical;
-        // Enable graph-filtered self-collision for all creatures except hanging-tentacle
-        // aquatics (e.g. Bull Netch) where dense underside tentacles should drape freely.
-        mCreatureSelfCollision = (rig.mArchetype != CreatureArchetype::Aquatic);
 
-        auto extractMatrixQuat = [](const osg::Matrixf& m) -> btQuaternion {
-            btVector3 x(m(0, 0), m(0, 1), m(0, 2));
-            btVector3 y(m(1, 0), m(1, 1), m(1, 2));
-            if (x.length2() < btScalar(1e-10))
-                x.setValue(1, 0, 0);
+        auto extractMatrixQuat = [](const osg::Matrixf& m) -> JPH::Quat {
+            JPH::Vec3 x(m(0, 0), m(0, 1), m(0, 2));
+            JPH::Vec3 y(m(1, 0), m(1, 1), m(1, 2));
+            if (x.LengthSq() < float(1e-10))
+                x = JPH::Vec3::sAxisX();
             else
-                x.normalize();
-            y -= x * y.dot(x);
-            if (y.length2() < btScalar(1e-10))
+                x = x.Normalized();
+            y -= x * y.Dot(x);
+            if (y.LengthSq() < float(1e-10))
             {
-                const btVector3 fallback = std::abs(x.z()) < btScalar(0.9) ? btVector3(0, 0, 1) : btVector3(0, 1, 0);
-                y = fallback.cross(x).normalized();
+                const JPH::Vec3 fallback = std::abs(x.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
+                y = fallback.Cross(x).Normalized();
             }
             else
-                y.normalize();
-            const btVector3 z = x.cross(y).normalized();
-            btQuaternion q;
-            btMatrix3x3(
-                x.x(), y.x(), z.x(),
-                x.y(), y.y(), z.y(),
-                x.z(), y.z(), z.z()).getRotation(q);
-            q.normalize();
-            return q;
+                y = y.Normalized();
+            const JPH::Vec3 z = x.Cross(y).Normalized();
+            auto basis = JPH::Mat44::sIdentity();
+            basis.SetAxisX(x);
+            basis.SetAxisY(y);
+            basis.SetAxisZ(z);
+            return basis.GetQuaternion().Normalized();
         };
 
         osg::Vec3f animatedMomentum;
@@ -832,180 +857,132 @@ namespace MWPhysics
             part->mBone = def.mBone;
             part->mParent = def.mParent;
 
-            const btTransform bodyWorld(shortestArcQuat(btVector3(0, 1, 0), Misc::Convert::toBullet(axisWorld)),
-                Misc::Convert::toBullet(center));
-            const btTransform worldToBody = bodyWorld.inverse();
-            const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.getRotation()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.getOrigin()));
+            const auto bodyWorld = JPH::RMat44::sRotationTranslation(JPH::Quat::sFromTo(JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld)),
+                Misc::Convert::toJolt<JPH::RVec3>(center));
+            const JPH::RMat44 worldToBody = bodyWorld.InversedRotationTranslation();
+            const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.GetQuaternion()))
+                * osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.GetTranslation()));
             part->mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
 
-            // Build exact visible-geometry collision shape(s) directly in bodyWorld space.
-            float minThickness = std::max(def.mRadius * size, 1.2f);
-            auto makeHullShape = [&](const CreatureHull& hull) -> std::unique_ptr<btConvexHullShape> {
-                auto convex = std::make_unique<btConvexHullShape>();
-                convex->setMargin(btScalar(0.12));
+            // Keep each fitted convex piece. Concave creature parts then
+            // participate in sweeps, contacts and buoyancy with the same shape.
+            JPH::StaticCompoundShapeSettings compound;
+            JPH::ShapeRefC single;
+            for (const auto& hull : def.mHulls)
+            {
+                if (hull.mVertices.size() < 4)
+                    continue;
+                JPH::Array<JPH::Vec3> points;
+                points.reserve(hull.mVertices.size());
                 for (const auto& vLocal : hull.mVertices)
                 {
                     const osg::Vec3f vWorld = vLocal * bone;
-                    const btVector3 vBody = worldToBody * Misc::Convert::toBullet(vWorld);
-                    if (std::isfinite(vBody.x()) && std::isfinite(vBody.y()) && std::isfinite(vBody.z()))
-                        convex->addPoint(vBody, false);
+                    const JPH::Vec3 vertex(worldToBody * Misc::Convert::toJolt<JPH::RVec3>(vWorld));
+                    if (RagdollEnhancement::finite(vertex))
+                        points.push_back(vertex);
                 }
-                if (convex->getNumPoints() < 4)
-                    throw std::runtime_error("Invalid creature collision hull: " + def.mBone);
-                convex->recalcLocalAabb();
-                minThickness = std::min(minThickness, std::max(hull.mMinThickness * size, 0.8f));
-                return convex;
-            };
-
-            if (def.mHulls.size() == 1 && def.mHulls[0].mVertices.size() >= 4)
-            {
-                part->mShape = makeHullShape(def.mHulls[0]);
+                if (points.size() < 4)
+                    continue;
+                auto convex = JPH::ConvexHullShapeSettings(points, .12f).Create();
+                if (convex.HasError() || convex.Get()->GetInnerRadius() <= 0.f || convex.Get()->GetVolume() <= 0.f)
+                    continue;
+                single = convex.Get();
+                compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), single);
             }
-            else if (def.mHulls.size() >= 2)
+            if (compound.mSubShapes.size() > 1)
             {
-                auto compound = std::make_unique<btCompoundShape>(true, static_cast<int>(def.mHulls.size()));
-                for (const auto& hull : def.mHulls)
-                {
-                    if (hull.mVertices.size() < 4)
-                        continue;
-                    auto child = makeHullShape(hull);
-                    compound->addChildShape(btTransform::getIdentity(), child.get());
-                    part->mChildShapes.push_back(std::move(child));
-                }
-                if (part->mChildShapes.size() == 1)
-                {
-                    part->mShape = std::move(part->mChildShapes[0]);
-                    part->mChildShapes.clear();
-                }
-                else if (!part->mChildShapes.empty())
-                    part->mShape = std::move(compound);
+                auto result = compound.Create();
+                if (result.HasError())
+                    throw std::runtime_error("Invalid creature compound: " + def.mBone);
+                part->mShape = alignWithBone(result.Get());
             }
-            if (!part->mShape)
-            {
-                const float r = std::max(def.mRadius * size, 1.5f);
-                part->mShape = std::make_unique<btCapsuleShape>(r, std::max(2.f * def.mHalfLength * size, 0.1f));
-                minThickness = r;
-            }
+            else if (single)
+                part->mShape = alignWithBone(single);
+            else
+                part->mShape = new JPH::CapsuleShape(std::max(def.mHalfLength * size, .05f),
+                    std::max(def.mRadius * size, 1.5f));
 
             const float mass = std::max(0.25f, def.mMass * std::pow(size, 2.25f));
             part->mRelativeDensity = density;
-            auto inscribedRadiusOfConvex = [](const btConvexShape* cvx) -> float {
-                float minSupport = 1e30f;
-                for (int dx = -1; dx <= 1; ++dx)
-                    for (int dy = -1; dy <= 1; ++dy)
-                        for (int dz = -1; dz <= 1; ++dz)
-                        {
-                            if (dx == 0 && dy == 0 && dz == 0)
-                                continue;
-                            btVector3 dir{ static_cast<btScalar>(dx), static_cast<btScalar>(dy), static_cast<btScalar>(dz) };
-                            dir.normalize();
-                            const float s = static_cast<float>(cvx->localGetSupportingVertex(dir).dot(dir));
-                            minSupport = std::min(minSupport, s);
-                        }
-                return minSupport > 0.f ? minSupport : 0.f;
-            };
-            float inscribedRadius = 0.f;
-            if (part->mShape->isConvex())
-                inscribedRadius = inscribedRadiusOfConvex(static_cast<const btConvexShape*>(part->mShape.get()));
-            else if (part->mShape->isCompound())
+            makeBody(*part, bodyWorld, mass);
+            // CCD follows linear travel. Limit rotation of thin wings so
+            // their outer edge cannot fold through the floor in one step.
+            if (def.mIsWing)
+                part->mBody->GetMotionProperties()->SetMaxAngularVelocity(20.f);
+            // Give long chains and wide wings a larger solver budget only
+            // in the Jolt islands they touch. Ordinary props and NPCs keep
+            // the cheaper profile.
+            if (rig.mParts.size() >= 16 || rig.mBodyExtent > 320.f
+                || (rig.mArchetype == CreatureArchetype::Aquatic && rig.mParts.size() >= 10))
             {
-                const auto* comp = static_cast<const btCompoundShape*>(part->mShape.get());
-                for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
-                    if (const auto* ch = comp->getChildShape(ci); ch && ch->isConvex())
-                        inscribedRadius = std::max(inscribedRadius,
-                            inscribedRadiusOfConvex(static_cast<const btConvexShape*>(ch)));
-            }
-            // Bullet's CCD swept sphere MUST lie strictly inside the collision shape.
-            // A protruding sphere on flat flippers/paws or curved compound hulls overlaps
-            // the floor on contact and clamps Bullet CCD motion to fraction=0, pinning the
-            // limb to the ground and clotheslining the whole creature backward.
-            const float safeCcdRadius = std::min(inscribedRadius * 0.65f, minThickness * 0.65f);
-            makeBody(*part, bodyWorld, mass, 0.f);
-            if (safeCcdRadius >= 0.8f)
-            {
-                part->mBody->setCcdSweptSphereRadius(safeCcdRadius);
-                part->mBody->setCcdMotionThreshold(std::max(safeCcdRadius * 1.25f, 1.5f));
+                auto* motionProperties = part->mBody->GetMotionProperties();
+                motionProperties->SetNumVelocityStepsOverride(22);
+                motionProperties->SetNumPositionStepsOverride(10);
             }
 
             // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
             // so keep angular damping moderate enough for natural collapse while still
             // dissipating floor-contact micro-jitter cleanly into sleep.
-            part->mBody->setRestitution(0.02f);
-            part->mBody->setDamping(0.18f, 0.42f);
-            part->mBody->setFriction(0.78f);
-            part->mBody->setRollingFriction(0.08f);
-            part->mBody->setSpinningFriction(0.05f);
-            part->mBody->setSleepingThresholds(3.5f, 0.75f);
+            part->mBody->SetRestitution(0.02f);
+            part->setDamping(0.18f, 0.42f);
+            part->mBody->SetFriction(0.78f);
 
             if (humanoidAnatomical)
             {
                 const HumanoidRole role = partRoles[partIdx];
                 if (role == HumanoidRole::Head)
                 {
-                    part->mBody->setDamping(0.15f, 0.35f);
-                    part->mBody->setFriction(0.62f);
-                    part->mBody->setRollingFriction(0.06f);
-                    part->mBody->setSpinningFriction(0.04f);
-                    part->mBody->setSleepingThresholds(2.5f, 0.55f);
+                    part->setDamping(0.15f, 0.35f);
+                    part->mBody->SetFriction(0.62f);
                 }
                 else if (role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm)
                 {
-                    part->mBody->setDamping(0.16f, 0.32f);
-                    part->mBody->setFriction(0.62f);
-                    part->mBody->setRollingFriction(0.05f);
+                    part->setDamping(0.16f, 0.32f);
+                    part->mBody->SetFriction(0.62f);
                 }
                 else if (role == HumanoidRole::LForearm || role == HumanoidRole::RForearm)
                 {
-                    part->mBody->setDamping(0.16f, 0.30f);
-                    part->mBody->setFriction(0.54f);
-                    part->mBody->setRollingFriction(0.05f);
+                    part->setDamping(0.16f, 0.30f);
+                    part->mBody->SetFriction(0.54f);
                 }
                 else if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf)
                 {
                     // Moderate boot friction lets legs buckle cleanly without ice-skating.
-                    part->mBody->setDamping(0.16f, 0.34f);
-                    part->mBody->setFriction(0.46f);
-                    part->mBody->setRollingFriction(0.05f);
+                    part->setDamping(0.16f, 0.34f);
+                    part->mBody->SetFriction(0.46f);
                 }
                 else if (def.mIsWing || def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.15f, 0.28f);
-                    part->mBody->setFriction(0.38f);
-                    part->mBody->setRollingFriction(0.03f);
+                    part->setDamping(0.15f, 0.28f);
+                    part->mBody->SetFriction(0.38f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Arthropod)
             {
                 if (partIdx == 0 || !def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.16f, 0.45f);
-                    part->mBody->setFriction(0.60f);
-                    part->mBody->setRollingFriction(0.08f);
+                    part->setDamping(0.16f, 0.45f);
+                    part->mBody->SetFriction(0.60f);
                 }
                 else
                 {
                     // Multi-legged arthropods: low-friction legs still fold under the carapace,
                     // with enough angular damping to stop perpetual floor jitter.
-                    part->mBody->setDamping(0.12f, 0.28f);
-                    part->mBody->setFriction(0.18f);
-                    part->mBody->setRollingFriction(0.03f);
-                    part->mBody->setSpinningFriction(0.03f);
+                    part->setDamping(0.12f, 0.28f);
+                    part->mBody->SetFriction(0.18f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Flyer)
             {
                 if (def.mIsWing || def.mIsAppendage)
                 {
-                    part->mBody->setDamping(0.12f, 0.28f);
-                    part->mBody->setFriction(0.22f);
-                    part->mBody->setRollingFriction(0.03f);
+                    part->setDamping(0.12f, 0.28f);
+                    part->mBody->SetFriction(0.22f);
                 }
                 else
                 {
-                    part->mBody->setDamping(0.14f, 0.42f);
-                    part->mBody->setFriction(0.55f);
-                    part->mBody->setRollingFriction(0.06f);
+                    part->setDamping(0.14f, 0.42f);
+                    part->mBody->SetFriction(0.55f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Quadruped)
@@ -1018,15 +995,13 @@ namespace MWPhysics
                     || lb.find("hand") != std::string::npos;
                 if (limbOrTail)
                 {
-                    part->mBody->setDamping(0.14f, 0.34f);
-                    part->mBody->setFriction(def.mIsThin ? 0.30f : 0.55f);
-                    part->mBody->setRollingFriction(def.mIsThin ? 0.04f : 0.12f);
+                    part->setDamping(0.14f, 0.34f);
+                    part->mBody->SetFriction(def.mIsThin ? 0.30f : 0.55f);
                 }
                 else
                 {
-                    part->mBody->setDamping(0.18f, 0.48f);
-                    part->mBody->setFriction(0.78f);
-                    part->mBody->setRollingFriction(0.25f);
+                    part->setDamping(0.18f, 0.48f);
+                    part->mBody->SetFriction(0.78f);
                 }
             }
             else if (rig.mArchetype == CreatureArchetype::Aquatic)
@@ -1035,42 +1010,79 @@ namespace MWPhysics
                 // Buoyant floating gas-bags (netches) drift down cleanly onto their side
                 // while loose tentacles fold flat beneath the dome without rolling endlessly.
                 if (floatingGasbag)
-                    part->mBody->setDamping(0.65f, partIdx == 0 ? 0.78f : 0.64f);
+                    part->setDamping(0.65f, partIdx == 0 ? 0.78f : 0.64f);
                 else
-                    part->mBody->setDamping(0.16f, partIdx == 0 ? 0.55f : 0.32f);
-                part->mBody->setFriction(partIdx == 0 ? 0.65f : 0.18f);
-                part->mBody->setRollingFriction(partIdx == 0 ? 0.25f : 0.04f);
-                part->mBody->setSpinningFriction(partIdx == 0 ? 0.16f : 0.03f);
+                    part->setDamping(0.16f, partIdx == 0 ? 0.55f : 0.32f);
+                part->mBody->SetFriction(partIdx == 0 ? 0.65f : 0.18f);
             }
             else
             {
-                part->mBody->setDamping(0.16f, 0.44f);
-                part->mBody->setFriction(0.55f);
-                part->mBody->setRollingFriction(0.06f);
+                part->setDamping(0.16f, 0.44f);
+                part->mBody->SetFriction(0.55f);
             }
 
             if (def.mIsThin)
             {
                 // Long thin tentacles/whip-tails slide out cleanly without propping the body up,
                 // while retaining mild friction/damping so they come to rest instead of whipping.
-                part->mBody->setFriction(0.09f);
-                part->mBody->setRollingFriction(0.02f);
-                part->mBody->setSpinningFriction(0.02f);
+                part->mBody->SetFriction(0.09f);
             }
 
-            btVector3 partVelocity = Misc::Convert::toBullet(velocity);
+            JPH::Vec3 partVelocity = Misc::Convert::toJolt<JPH::Vec3>(velocity);
             if (const auto it = motion.find(part->mBone); it != motion.end())
             {
-                partVelocity += Misc::Convert::toBullet(it->second.first);
-                part->mBody->setAngularVelocity(Misc::Convert::toBullet(it->second.second));
-                animatedMomentum += it->second.first * mass;
+                partVelocity += Misc::Convert::toJolt<JPH::Vec3>(it->second.first);
+                part->mBody->SetAngularVelocityClamped(Misc::Convert::toJolt<JPH::Vec3>(it->second.second));
             }
-            part->mBody->setLinearVelocity(partVelocity);
-            totalMass += mass;
+            part->mBody->SetLinearVelocityClamped(partVelocity);
             mParts.push_back(std::move(part));
         }
+        // Stabilize the complete hierarchy before computing momentum. Jolt
+        // redistributes mass along the chain while retaining its total.
+        {
+            JPH::RagdollSettings settings;
+            settings.mSkeleton = new JPH::Skeleton;
+            settings.mParts.resize(mParts.size());
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                const auto& part = mParts[i];
+                settings.mSkeleton->AddJoint(part->mBone.c_str(), part->mParent);
+                static_cast<JPH::BodyCreationSettings&>(settings.mParts[i]) = part->mBody->GetBodyCreationSettings();
+            }
+            std::vector<float> armSq(mParts.size(), 0.f);
+            for (std::size_t i = 1; i < mParts.size(); ++i)
+            {
+                const auto joint = Misc::Convert::toJolt<JPH::RVec3>(boneAt(rig.mParts[i]).getTrans());
+                for (std::size_t j : {i, static_cast<std::size_t>(mParts[i]->mParent)})
+                    armSq[j] = std::max(armSq[j], JPH::Vec3(mParts[j]->mBody->GetCenterOfMassPosition() - joint).LengthSq());
+            }
+            if (settings.Stabilize())
+                for (std::size_t i = 0; i < mParts.size(); ++i)
+                {
+                    auto& properties = settings.mParts[i].mMassPropertiesOverride;
+                    JPH::Mat44 rotation;
+                    JPH::Vec3 principal;
+                    if (properties.DecomposePrincipalMomentsOfInertia(rotation, principal))
+                    {
+                        // Thin skin patches can be far from their bone pivots.
+                        // Bound the lever/inertia ratio, including for parts
+                        // whose collision shape covers only the tip of a limb.
+                        const float minI = properties.mMass * armSq[i] * .2f;
+                        principal = JPH::Vec3::sMax(principal, JPH::Vec3::sReplicate(minI));
+                        properties.mInertia = rotation * JPH::Mat44::sScale(principal) * rotation.Inversed3x3();
+                    }
+                    mParts[i]->mBody->GetMotionProperties()->SetMassProperties(
+                        JPH::EAllowedDOFs::All, properties);
+                }
+        }
+        for (const auto& part : mParts)
+        {
+            const float mass = 1.f / inverseMass(*part->mBody);
+            animatedMomentum += Misc::Convert::toOsg(part->mBody->GetLinearVelocity()) * mass;
+            totalMass += mass;
+        }
         if (totalMass > 0.f)
-            mInheritedVelocity += animatedMomentum / totalMass;
+            mInheritedVelocity = animatedMomentum / totalMass;
         mKickScale = std::clamp(std::pow(64.f / std::max(totalMass, 1.f), 0.85f), .16f, 1.f);
 
         // Find the struck body part (chest/spine for humanoid chest kicks, or closest part to contact)
@@ -1078,13 +1090,13 @@ namespace MWPhysics
         std::size_t hitPart = (humanoidAnatomical && idxSpine) ? *idxSpine : 0;
         if (contact && (!humanoidAnatomical || kickProfile == KickProfile::LowTrip))
         {
-            const btVector3 contactBt = Misc::Convert::toBullet(*contact);
-            btScalar bestDist2 = BT_LARGE_FLOAT;
+            const JPH::Vec3 contactPoint = Misc::Convert::toJolt<JPH::Vec3>(*contact);
+            float bestDist2 = std::numeric_limits<float>::max();
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
                 if (rig.mParts[i].mIsThin)
                     continue;
-                const btScalar d2 = (mParts[i]->mBody->getCenterOfMassPosition() - contactBt).length2();
+                const float d2 = (centerOfMass(*mParts[i]->mBody) - contactPoint).LengthSq();
                 if (d2 < bestDist2)
                 {
                     bestDist2 = d2;
@@ -1161,45 +1173,45 @@ namespace MWPhysics
             if (hopDist[i] == 2) return peripheral ? 0.42f : 0.52f;
             return 0.42f;
         };
-        btVector3 rootMin(0, 0, 0), rootMax(0, 0, 0);
-        btVector3 totalMin(BT_LARGE_FLOAT, BT_LARGE_FLOAT, BT_LARGE_FLOAT);
-        btVector3 totalMax(-BT_LARGE_FLOAT, -BT_LARGE_FLOAT, -BT_LARGE_FLOAT);
+        JPH::Vec3 rootMin(0, 0, 0), rootMax(0, 0, 0);
+        JPH::Vec3 totalMin(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+        JPH::Vec3 totalMax(-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max());
         for (std::size_t i = 0; i < mParts.size(); ++i)
         {
-            btVector3 bMin, bMax;
-            mParts[i]->mBody->getAabb(bMin, bMax);
+            const auto& bMin = mParts[i]->mBody->GetWorldSpaceBounds().mMin;
+            const auto& bMax = mParts[i]->mBody->GetWorldSpaceBounds().mMax;
             if (i == 0)
             {
                 rootMin = bMin;
                 rootMax = bMax;
             }
-            totalMin.setMin(bMin);
-            totalMax.setMax(bMax);
+            totalMin = JPH::Vec3::sMin(totalMin, bMin);
+            totalMax = JPH::Vec3::sMax(totalMax, bMax);
         }
-        const btVector3 rootSpan = rootMax - rootMin;
-        const btVector3 totalSpan = totalMax - totalMin;
+        const JPH::Vec3 rootSpan = rootMax - rootMin;
+        const JPH::Vec3 totalSpan = totalMax - totalMin;
         // A tall upright legless column (e.g. Bonelord in a full-length rigid robe) has a wide flat
         // bottom hem on its root body and no leg joints to buckle, so it would balance upright like a
         // statue unless given enough pitch angular velocity to clear its base stability angle.
         const bool tallUprightColumn = !uprightBiped && !isQuadrupedRig
             && rig.mArchetype == CreatureArchetype::Generic
-            && totalSpan.z() > btMax(totalSpan.x(), totalSpan.y()) * btScalar(1.15)
-            && rootSpan.z() > btMax(rootSpan.x(), rootSpan.y()) * btScalar(1.35)
-            && rootSpan.z() > totalSpan.z() * btScalar(0.50);
+            && totalSpan.GetZ() > std::max(totalSpan.GetX(), totalSpan.GetY()) * float(1.15)
+            && rootSpan.GetZ() > std::max(rootSpan.GetX(), rootSpan.GetY()) * float(1.35)
+            && rootSpan.GetZ() > totalSpan.GetZ() * float(0.50);
 
         if (kick.length2() > 0.f)
         {
-            btScalar weighted = 0;
-            btVector3 com(0, 0, 0);
+            float weighted = 0;
+            JPH::Vec3 com(0, 0, 0);
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
-                const btScalar mass = 1 / mParts[i]->mBody->getInvMass();
+                const float mass = 1 / inverseMass(*mParts[i]->mBody);
                 weighted += kickShare(i) * mass;
-                com += mParts[i]->mBody->getCenterOfMassPosition() * mass;
+                com += centerOfMass(*mParts[i]->mBody) * mass;
             }
             com /= totalMass;
-            btVector3 trip = Misc::Convert::toBullet(kick) * totalMass / weighted;
-            btVector3 spin(0, 0, 0);
+            JPH::Vec3 trip = Misc::Convert::toJolt<JPH::Vec3>(kick) * totalMass / weighted;
+            JPH::Vec3 spin(0, 0, 0);
             const bool needsTipOver = uprightBiped || isQuadrupedRig || tallUprightColumn
                 || rig.mArchetype == CreatureArchetype::Flyer
                 || (rig.mArchetype == CreatureArchetype::Aquatic && (flags & ESM::Creature::Flies));
@@ -1207,30 +1219,30 @@ namespace MWPhysics
             {
                 mImpulse = kick * totalMass;
                 mContact = *contact;
-                const btVector3 contactBt = Misc::Convert::toBullet(*contact);
-                const btVector3 lever = contactBt - com;
+                const JPH::Vec3 contactPoint = Misc::Convert::toJolt<JPH::Vec3>(*contact);
+                const JPH::Vec3 lever = contactPoint - com;
                 if (kickProfile == KickProfile::LowTrip)
                 {
-                    constexpr btScalar comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f;
-                    const btVector3 kickVelocity = Misc::Convert::toBullet(kick);
-                    btVector3 along(kickVelocity.x(), kickVelocity.y(), 0);
-                    const btScalar speed = along.length();
+                    constexpr float comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f;
+                    const JPH::Vec3 kickVelocity = Misc::Convert::toJolt<JPH::Vec3>(kick);
+                    JPH::Vec3 along(kickVelocity.GetX(), kickVelocity.GetY(), 0);
+                    const float speed = along.Length();
                     if (speed > 1.f)
                     {
                         along /= speed;
-                        const btVector3 axis = lever.cross(along);
-                        const btScalar arm = axis.length();
+                        const JPH::Vec3 axis = lever.Cross(along);
+                        const float arm = axis.Length();
                         if (arm > 5.f)
                         {
-                            const btScalar pitch = std::min(maxTripSpin, speed * sweep / arm);
-                            const btVector3 side = btVector3(0, 0, 1).cross(along);
-                            btScalar offset = lever.dot(side);
+                            const float pitch = std::min(maxTripSpin, speed * sweep / arm);
+                            const JPH::Vec3 side = JPH::Vec3(0, 0, 1).Cross(along);
+                            float offset = lever.Dot(side);
                             static std::atomic<unsigned> alternate{ 0 };
                             if (std::abs(offset) < 1.f)
                                 offset = (alternate++ & 1) ? 1.f : -1.f;
                             spin = axis / arm * pitch + along * (offset > 0 ? .4f : -.4f) * pitch;
                         }
-                        trip = along * (speed * comGain) + btVector3(0, 0, kickVelocity.z());
+                        trip = along * (speed * comGain) + JPH::Vec3(0, 0, kickVelocity.GetZ());
                     }
                     mImpulse = Misc::Convert::toOsg(trip) * totalMass;
                 }
@@ -1238,140 +1250,125 @@ namespace MWPhysics
                 {
                     // Match NPC composite inertia tensor spin so an off-centre chest hit tips the
                     // torso backward with physically scaled tumble instead of zero-lever translation.
-                    btMatrix3x3 inertia(0, 0, 0, 0, 0, 0, 0, 0, 0);
+                    JPH::Mat44 inertia = JPH::Mat44::sZero();
                     for (const auto& part : mParts)
-                    {
-                        const btRigidBody* body = part->mBody;
-                        const btVector3 local = body->getInvInertiaDiagLocal();
-                        if (local.x() <= btScalar(1e-8) || local.y() <= btScalar(1e-8) || local.z() <= btScalar(1e-8))
-                            continue;
-                        const btMatrix3x3 diag(1 / local.x(), 0, 0, 0, 1 / local.y(), 0, 0, 0, 1 / local.z());
-                        const btMatrix3x3& basis = body->getWorldTransform().getBasis();
-                        const btVector3 d = body->getCenterOfMassPosition() - com;
-                        const btScalar m = 1 / body->getInvMass(), dd = d.dot(d);
-                        inertia = inertia + basis * diag * basis.transpose()
-                            + btMatrix3x3(dd - d.x() * d.x(), -d.x() * d.y(), -d.x() * d.z(),
-                                          -d.y() * d.x(), dd - d.y() * d.y(), -d.y() * d.z(),
-                                          -d.z() * d.x(), -d.z() * d.y(), dd - d.z() * d.z()) * m;
-                    }
-                    const btScalar det = inertia.determinant();
-                    if (std::isfinite(det) && det > btScalar(1e-6))
+                        inertia = inertia + inertiaAbout(*part->mBody, com);
+                    const auto det = inertia.GetDeterminant3x3();
+                    if (std::isfinite(det) && det > float(1e-6))
                     {
                         // On low horizontal non-bipeds (e.g. horkers, quadrupeds, arthropods), crossing a
                         // long horizontal lever with the synthetic upward kick loft slams the hind end
                         // straight down into the floor and bounces the body backward. Use only the
                         // horizontal kick impulse for torque on non-bipeds.
-                        const btVector3 impBt = Misc::Convert::toBullet(mImpulse);
-                        const btVector3 torqueImpulse = (uprightBiped || tallUprightColumn)
-                            ? impBt : btVector3(impBt.x(), impBt.y(), 0);
-                        spin = inertia.inverse() * lever.cross(torqueImpulse);
+                        const JPH::Vec3 kickImpulse = Misc::Convert::toJolt<JPH::Vec3>(mImpulse);
+                        const JPH::Vec3 torqueImpulse = (uprightBiped || tallUprightColumn)
+                            ? kickImpulse : JPH::Vec3(kickImpulse.GetX(), kickImpulse.GetY(), 0);
+                        spin = inertia.Inversed3x3().Multiply3x3(lever.Cross(torqueImpulse));
                     }
-                    btVector3 along(kick.x(), kick.y(), 0);
-                    const btScalar speed = along.length();
+                    JPH::Vec3 along(kick.x(), kick.y(), 0);
+                    const float speed = along.Length();
                     if (speed > 1.f)
                     {
                         along /= speed;
-                        if (spin.length2() < btScalar(1e-4))
+                        if (spin.LengthSq() < float(1e-4))
                         {
-                            const btVector3 axis = lever.cross(along);
-                            if (axis.length() > 1.f)
-                                spin = axis.normalized() * btMin(btScalar(3.5), speed * btScalar(.35) / btMax(lever.length(), btScalar(5)));
+                            const JPH::Vec3 axis = lever.Cross(along);
+                            if (axis.Length() > 1.f)
+                                spin = axis.Normalized() * std::min(float(3.5), speed * float(.35) / std::max(lever.Length(), float(5)));
                         }
                         if (tallUprightColumn)
                         {
-                            const btVector3 pitchAxis = btVector3(0, 0, 1).cross(along);
-                            const btScalar currentPitch = spin.dot(pitchAxis);
-                            constexpr btScalar minToppleSpin = btScalar(2.6);
+                            const JPH::Vec3 pitchAxis = JPH::Vec3(0, 0, 1).Cross(along);
+                            const float currentPitch = spin.Dot(pitchAxis);
+                            constexpr float minToppleSpin = float(2.6);
                             if (currentPitch < minToppleSpin)
                                 spin += pitchAxis * (minToppleSpin - currentPitch);
                         }
                         if (needsTipOver)
-                            spin -= along * btScalar(0.25);
+                            spin -= along * float(0.25);
                     }
                 }
-                const btScalar maxSpin = (isQuadrupedRig || rig.mArchetype == CreatureArchetype::Arthropod)
-                    ? btScalar(2.0) : btScalar(4.0);
-                if (spin.length() > maxSpin)
-                    spin *= maxSpin / spin.length();
+                const float maxSpin = (isQuadrupedRig || rig.mArchetype == CreatureArchetype::Arthropod)
+                    ? float(2.0) : float(4.0);
+                if (spin.Length() > maxSpin)
+                    spin *= maxSpin / spin.Length();
             }
             else if (needsTipOver)
             {
-                btVector3 along(kick.x(), kick.y(), 0);
-                const btScalar speed = along.length();
+                JPH::Vec3 along(kick.x(), kick.y(), 0);
+                const float speed = along.Length();
                 if (speed > 1.f)
                 {
                     along /= speed;
-                    const btVector3 axis = btVector3(0, 0, 1).cross(along);
-                    const btScalar minPitch = tallUprightColumn ? btScalar(2.6) : btScalar(1.4);
-                    const btScalar maxPitch = tallUprightColumn ? btScalar(3.2) : btScalar(2.4);
-                    spin = axis * btMin(maxPitch, btMax(minPitch, speed * btScalar(0.015)))
-                        + along * btScalar(0.35);
+                    const JPH::Vec3 axis = JPH::Vec3(0, 0, 1).Cross(along);
+                    const float minPitch = tallUprightColumn ? float(2.6) : float(1.4);
+                    const float maxPitch = tallUprightColumn ? float(3.2) : float(2.4);
+                    spin = axis * std::min(maxPitch, std::max(minPitch, speed * float(0.015)))
+                        + along * float(0.35);
                 }
             }
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
-                btRigidBody* body = mParts[i]->mBody;
-                body->setLinearVelocity(body->getLinearVelocity() + trip * kickShare(i)
-                    + spin.cross(body->getCenterOfMassPosition() - com));
-                body->setAngularVelocity(body->getAngularVelocity() + spin);
+                JPH::Body* body = mParts[i]->mBody;
+                body->SetLinearVelocityClamped(body->GetLinearVelocity() + trip * kickShare(i)
+                    + spin.Cross(centerOfMass(*body) - com));
+                body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
             }
         }
-        else if (tallUprightColumn && !startAsleep)
+        else if (tallUprightColumn && placement == RagdollStart::Active)
         {
-            btVector3 com(0, 0, 0);
+            JPH::Vec3 com(0, 0, 0);
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
-                const btScalar mass = 1 / mParts[i]->mBody->getInvMass();
-                com += mParts[i]->mBody->getCenterOfMassPosition() * mass;
+                const float mass = 1 / inverseMass(*mParts[i]->mBody);
+                com += centerOfMass(*mParts[i]->mBody) * mass;
             }
             if (totalMass > 0)
                 com /= totalMass;
             const float yaw = actor.getRefData().getPosition().rot[2];
-            const btVector3 backward(-std::sin(yaw), -std::cos(yaw), 0);
-            const btScalar rollSign = (actor.getCellRef().getRefNum().mIndex & 1u) ? btScalar(1) : btScalar(-1);
-            const btVector3 pitchAxis = btVector3(0, 0, 1).cross(backward);
-            const btVector3 spin = pitchAxis * btScalar(2.6) + backward * (rollSign * btScalar(0.35));
-            const btVector3 basePivot(com.x(), com.y(), totalMin.z());
+            const JPH::Vec3 backward(-std::sin(yaw), -std::cos(yaw), 0);
+            const float rollSign = (actor.getCellRef().getRefNum().mIndex & 1u) ? float(1) : float(-1);
+            const JPH::Vec3 pitchAxis = JPH::Vec3(0, 0, 1).Cross(backward);
+            const JPH::Vec3 spin = pitchAxis * float(2.6) + backward * (rollSign * float(0.35));
+            const JPH::Vec3 basePivot(com.GetX(), com.GetY(), totalMin.GetZ());
             for (std::size_t i = 0; i < mParts.size(); ++i)
             {
-                btRigidBody* body = mParts[i]->mBody;
-                body->setLinearVelocity(body->getLinearVelocity()
-                    + spin.cross(body->getCenterOfMassPosition() - basePivot));
-                body->setAngularVelocity(body->getAngularVelocity() + spin);
+                JPH::Body* body = mParts[i]->mBody;
+                body->SetLinearVelocityClamped(body->GetLinearVelocity()
+                    + spin.Cross(centerOfMass(*body) - basePivot));
+                body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
             }
         }
-        mJointFriction = std::make_unique<JointFriction>();
+        mController = std::make_unique<RagdollController>();
         static std::atomic<std::uint64_t> generation{ 0 };
-        auto* creatureControl = static_cast<JointFriction*>(mJointFriction.get());
+        auto* creatureControl = static_cast<RagdollController*>(mController.get());
         creatureControl->mGeneration = (std::uint64_t(1) << 62) | ++generation;
         creatureControl->mCreature = true;
-        const auto makeJointQuat = [](btVector3 xAxis, btVector3 zHint) {
-            if (xAxis.length2() < btScalar(1e-8))
-                xAxis.setValue(1, 0, 0);
+        const auto makeJointQuat = [](JPH::Vec3 xAxis, JPH::Vec3 zHint) {
+            if (xAxis.LengthSq() < float(1e-8))
+                xAxis = JPH::Vec3::sAxisX();
             else
-                xAxis.normalize();
-            btVector3 zAxis = zHint - xAxis * zHint.dot(xAxis);
-            if (zAxis.length2() < btScalar(1e-6))
+                xAxis = xAxis.Normalized();
+            JPH::Vec3 zAxis = zHint - xAxis * zHint.Dot(xAxis);
+            if (zAxis.LengthSq() < float(1e-6))
             {
-                const btVector3 fallback = std::abs(xAxis.z()) < btScalar(0.9) ? btVector3(0, 0, 1) : btVector3(0, 1, 0);
-                zAxis = fallback - xAxis * fallback.dot(xAxis);
+                const JPH::Vec3 fallback = std::abs(xAxis.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
+                zAxis = fallback - xAxis * fallback.Dot(xAxis);
             }
-            zAxis.normalize();
-            const btVector3 yAxis = zAxis.cross(xAxis).normalized();
-            zAxis = xAxis.cross(yAxis).normalized();
-            btQuaternion q;
-            btMatrix3x3(
-                xAxis.x(), yAxis.x(), zAxis.x(),
-                xAxis.y(), yAxis.y(), zAxis.y(),
-                xAxis.z(), yAxis.z(), zAxis.z()).getRotation(q);
-            q.normalize();
-            return q;
+            zAxis = zAxis.Normalized();
+            const JPH::Vec3 yAxis = zAxis.Cross(xAxis).Normalized();
+            zAxis = xAxis.Cross(yAxis).Normalized();
+            auto basis = JPH::Mat44::sIdentity();
+            basis.SetAxisX(xAxis);
+            basis.SetAxisY(yAxis);
+            basis.SetAxisZ(zAxis);
+            return basis.GetQuaternion().Normalized();
         };
-        const auto distalAxisOf = [](const btTransform& bodyWorld, const btVector3& jointPos) {
-            btVector3 axis = bodyWorld.getBasis() * btVector3(0, 1, 0);
-            if (axis.dot(bodyWorld.getOrigin() - jointPos) < 0)
+        const auto distalAxisOf = [](const JPH::RMat44& bodyWorld, const JPH::Vec3& jointPos) {
+            JPH::Vec3 axis = bodyWorld.GetRotation() * JPH::Vec3(0, 1, 0);
+            if (axis.Dot(JPH::Vec3(bodyWorld.GetTranslation()) - jointPos) < 0)
                 axis = -axis;
-            return axis.length2() > btScalar(1e-8) ? axis.normalized() : btVector3(0, 0, -1);
+            return axis.LengthSq() > float(1e-8) ? axis.Normalized() : JPH::Vec3(0, 0, -1);
         };
         for (std::size_t i = 0; i < mParts.size(); ++i)
         {
@@ -1379,65 +1376,63 @@ namespace MWPhysics
             if (def.mParent < 0)
                 continue;
             const auto& parentDef = rig.mParts[def.mParent];
-            btRigidBody& parent = *mParts[def.mParent]->mBody;
-            btRigidBody& child = *mParts[i]->mBody;
-            const btTransform& parentWorld = parent.getWorldTransform();
-            const btTransform& childWorld = child.getWorldTransform();
-            btVector3 jointPos = Misc::Convert::toBullet(boneAt(def).getTrans());
+            JPH::Body& parent = *mParts[def.mParent]->mBody;
+            JPH::Body& child = *mParts[i]->mBody;
+            const JPH::RMat44& parentWorld = parent.GetCenterOfMassTransform();
+            const JPH::RMat44& childWorld = child.GetCenterOfMassTransform();
+            JPH::Vec3 jointPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(def).getTrans());
             if (humanoidAnatomical && partRoles[i] == HumanoidRole::Spine)
             {
-                const btVector3 parentBonePos = Misc::Convert::toBullet(boneAt(parentDef).getTrans());
-                if ((jointPos - parentBonePos).length() < btScalar(3.f * humanScale))
-                    jointPos = (parentWorld.getOrigin() + childWorld.getOrigin()) * btScalar(0.5);
+                const JPH::Vec3 parentBonePos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(parentDef).getTrans());
+                if ((jointPos - parentBonePos).Length() < float(3.f * humanScale))
+                    jointPos = JPH::Vec3((parentWorld.GetTranslation() + childWorld.GetTranslation()) * .5);
             }
-            const btVector3 childAxis = childWorld.getBasis() * btVector3(0, 1, 0);
-            const btTransform jointWorld(shortestArcQuat(btVector3(1, 0, 0), childAxis), jointPos);
-            auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
-                parent, child, parentWorld.inverse() * jointWorld, childWorld.inverse() * jointWorld);
-            joint->setLimit(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist), .9f, .6f, 1.f);
-            // Use the scheduler's shared contact/joint iteration budget.
-            for (int axis = 0; axis < 3; ++axis)
-            {
-                joint->setParam(BT_CONSTRAINT_ERP, .9f, axis);
-                joint->setParam(BT_CONSTRAINT_CFM, 0.f, axis);
-            }
+            const JPH::Vec3 childAxis = childWorld.GetAxisY();
+            const auto jointWorld = JPH::RMat44::sRotationTranslation(
+                JPH::Quat::sFromTo(JPH::Vec3::sAxisX(), childAxis), JPH::RVec3(jointPos));
+            auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(parent, child,
+                (parent.GetInverseCenterOfMassTransform() * jointWorld).ToMat44(),
+                (child.GetInverseCenterOfMassTransform() * jointWorld).ToMat44());
 
             RagdollJointControl control;
             control.joint = joint.get();
+            // Dry joint friction from the constraint damps long levers
+            // and small dangling bones even when the pose drive has faded.
+            control.jointFriction = 1.25f;
             control.parent = static_cast<std::size_t>(def.mParent);
             control.child = i;
-            control.baselineA = joint->getAFrame();
-            control.baselineB = joint->getBFrame();
-            control.baselineSpans = btVector3(btRadians(def.mSwing1), btRadians(def.mSwing2), btRadians(def.mTwist));
+            control.baselineA = joint->parentFrame();
+            control.baselineB = joint->childFrame();
+            control.baselineSpans = JPH::Vec3(JPH::DegreesToRadians(def.mSwing1), JPH::DegreesToRadians(def.mSwing2), JPH::DegreesToRadians(def.mTwist));
             control.enhancedA = control.baselineA;
             control.enhancedB = control.baselineB;
             control.enhancedSpans = control.baselineSpans;
-            control.neutral = btQuaternion(0, 0, 0, 1);
+            control.neutral = JPH::Quat(0, 0, 0, 1);
 
             const HumanoidRole role = humanoidAnatomical ? partRoles[i] : HumanoidRole::None;
-            const btVector3 childDistal = distalAxisOf(childWorld, jointPos);
-            const btVector3 parentJointPos = Misc::Convert::toBullet(boneAt(parentDef).getTrans());
-            const btVector3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
-            btScalar gradientBound = btScalar(13);
+            const JPH::Vec3 childDistal = distalAxisOf(childWorld, jointPos);
+            const JPH::Vec3 parentJointPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(parentDef).getTrans());
+            const JPH::Vec3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
+            float gradientBound = float(13);
 
-            auto setAnatomical = [&](btVector3 xLim, btVector3 xNeut, const btVector3& zHint,
-                float s1Deg, float s2Deg, float twDeg, btScalar gBound, bool hinge) {
-                xLim.normalize();
-                xNeut.normalize();
-                const btQuaternion qLim = makeJointQuat(xLim, zHint);
+            auto setAnatomical = [&](JPH::Vec3 xLim, JPH::Vec3 xNeut, const JPH::Vec3& zHint,
+                float s1Deg, float s2Deg, float twDeg, float gBound, bool hinge) {
+                xLim = xLim.Normalized();
+                xNeut = xNeut.Normalized();
+                const JPH::Quat qLim = makeJointQuat(xLim, zHint);
                 // Build qNeut using qLim's already-orthonormalized Z axis so an extreme
                 // bind/live axis (e.g. wide Minotaur horns) can never trigger a different
                 // fallback Z branch and inject a spurious ~90 deg twist violation.
-                const btVector3 zLim = btMatrix3x3(qLim).getColumn(2);
-                const btQuaternion qNeut = makeJointQuat(xNeut, zLim);
-                const btQuaternion qChild = hinge
+                const JPH::Vec3 zLim = JPH::Mat44::sRotation(qLim).GetColumn3(2);
+                const JPH::Quat qNeut = makeJointQuat(xNeut, zLim);
+                const JPH::Quat qChild = hinge
                     ? makeJointQuat(childDistal, zLim)
-                    : (shortestArcQuat(xLim, childDistal) * qLim).normalized();
-                control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qLim, control.baselineA.getOrigin());
-                control.enhancedB = btTransform(childWorld.getRotation().inverse() * qChild, control.baselineB.getOrigin());
-                control.neutral = qLim.inverse() * qNeut;
-                control.neutral.normalize();
-                control.enhancedSpans = btVector3(btRadians(s1Deg), btRadians(s2Deg), btRadians(twDeg));
+                    : (JPH::Quat::sFromTo(xLim, childDistal) * qLim).Normalized();
+                control.enhancedA = JPH::Mat44::sRotationTranslation(parentWorld.GetQuaternion().Conjugated() * qLim, control.baselineA.GetTranslation());
+                control.enhancedB = JPH::Mat44::sRotationTranslation(childWorld.GetQuaternion().Conjugated() * qChild, control.baselineB.GetTranslation());
+                control.neutral = qLim.Conjugated() * qNeut;
+                control.neutral = control.neutral.Normalized();
+                control.enhancedSpans = JPH::Vec3(JPH::DegreesToRadians(s1Deg), JPH::DegreesToRadians(s2Deg), JPH::DegreesToRadians(twDeg));
                 gradientBound = gBound;
             };
 
@@ -1447,85 +1442,89 @@ namespace MWPhysics
                 {
                     case HumanoidRole::Spine:
                     {
-                        const btVector3 xNeut = (torsoU + btScalar(0.09) * torsoF).normalized();
-                        setAnatomical(torsoU, xNeut, torsoR, 25.f, 25.f, 15.f, btScalar(13), false);
+                        const JPH::Vec3 xNeut = (torsoU + float(0.09) * torsoF).Normalized();
+                        setAnatomical(torsoU, xNeut, torsoR, 25.f, 25.f, 15.f, float(13), false);
                         break;
                     }
                     case HumanoidRole::Head:
                     {
+                        // A free skull can keep orbiting a loaded neck at its
+                        // swing limit. Let the solver dissipate relative motion
+                        // without braking translation or the rest of the rig.
+                        control.jointFriction = 8.f;
                         // Ignore sideways PCA axes on horned/antlered skulls (e.g. Minotaur);
                         // only follow childDistal when it points genuinely upward/forward.
-                        const btVector3 headLim = childDistal.dot(torsoU) > btScalar(0.35)
-                            ? (btScalar(0.5) * torsoU + btScalar(0.5) * childDistal).normalized()
+                        const JPH::Vec3 headLim = childDistal.Dot(torsoU) > float(0.35)
+                            ? (float(0.5) * torsoU + float(0.5) * childDistal).Normalized()
                             : torsoU;
-                        const btMatrix3x3 limBasis(makeJointQuat(headLim, torsoR));
-                        const btVector3 yLim = limBasis.getColumn(1);
-                        const btScalar fwdSign = yLim.dot(torsoF) >= btScalar(0) ? btScalar(1) : btScalar(-1);
-                        const btVector3 headNeut = (btCos(btRadians(12.f)) * headLim
-                            + btSin(btRadians(12.f)) * fwdSign * yLim).normalized();
-                        setAnatomical(headLim, headNeut, torsoR, 40.f, 40.f, 40.f, btScalar(12), false);
+                        const auto limBasis = JPH::Mat44::sRotation(makeJointQuat(headLim, torsoR));
+                        const JPH::Vec3 yLim = limBasis.GetColumn3(1);
+                        const float fwdSign = yLim.Dot(torsoF) >= float(0) ? float(1) : float(-1);
+                        const JPH::Vec3 headNeut = (std::cos(JPH::DegreesToRadians(12.f)) * headLim
+                            + std::sin(JPH::DegreesToRadians(12.f)) * fwdSign * yLim).Normalized();
+                        setAnatomical(headLim, headNeut, torsoR, 40.f, 40.f, 40.f, float(12), false);
                         break;
                     }
                     case HumanoidRole::LUpperArm:
                     case HumanoidRole::RUpperArm:
                     {
-                        const btScalar side = role == HumanoidRole::LUpperArm ? btScalar(-1) : btScalar(1);
-                        const btVector3 xLim = (-btScalar(0.90) * torsoU + btScalar(0.22) * side * torsoR
-                            + btScalar(0.32) * torsoF).normalized();
-                        const btVector3 xNeut = (-btScalar(0.92) * torsoU + btScalar(0.18) * side * torsoR
-                            + btScalar(0.28) * torsoF).normalized();
-                        setAnatomical(xLim, xNeut, torsoF, 88.f, 88.f, 85.f, btScalar(13), false);
+                        const float side = role == HumanoidRole::LUpperArm ? float(-1) : float(1);
+                        const JPH::Vec3 xLim = (-float(0.90) * torsoU + float(0.22) * side * torsoR
+                            + float(0.32) * torsoF).Normalized();
+                        const JPH::Vec3 xNeut = (-float(0.92) * torsoU + float(0.18) * side * torsoR
+                            + float(0.28) * torsoF).Normalized();
+                        setAnatomical(xLim, xNeut, torsoF, 88.f, 88.f, 85.f, float(13), false);
                         control.limbRoot = true;
                         break;
                     }
                     case HumanoidRole::LForearm:
                     case HumanoidRole::RForearm:
                     {
-                        const btVector3 bend = parentDistal.cross(childDistal);
-                        btVector3 zHinge;
-                        if (bend.length() > btScalar(0.25)
-                            && (bend.dot(torsoR) > btScalar(0) || parentDistal.dot(-torsoU) <= btScalar(0.35)))
-                            zHinge = bend.normalized();
+                        const JPH::Vec3 bend = parentDistal.Cross(childDistal);
+                        JPH::Vec3 zHinge;
+                        if (bend.Length() > float(0.25)
+                            && (bend.Dot(torsoR) > float(0) || parentDistal.Dot(-torsoU) <= float(0.35)))
+                            zHinge = bend.Normalized();
                         else
                         {
-                            const btVector3 fallback = std::abs(parentDistal.dot(torsoR)) < btScalar(0.8) ? torsoR : torsoF;
-                            zHinge = btMatrix3x3(makeJointQuat(parentDistal, fallback)).getColumn(2);
+                            const JPH::Vec3 fallback = std::abs(parentDistal.Dot(torsoR)) < float(0.8) ? torsoR : torsoF;
+                            zHinge = JPH::Mat44::sRotation(makeJointQuat(parentDistal, fallback)).GetColumn3(2);
                         }
-                        const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
-                        const btVector3 xLim = (btCos(btRadians(65.f)) * parentDistal + btSin(btRadians(65.f)) * yFlex).normalized();
-                        const btVector3 xNeut = (btCos(btRadians(5.f)) * parentDistal + btSin(btRadians(5.f)) * yFlex).normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 22.f, 22.f, btScalar(20), true);
+                        const JPH::Vec3 yFlex = zHinge.Cross(parentDistal).Normalized();
+                        const JPH::Vec3 xLim = (std::cos(JPH::DegreesToRadians(65.f)) * parentDistal + std::sin(JPH::DegreesToRadians(65.f)) * yFlex).Normalized();
+                        const JPH::Vec3 xNeut = (std::cos(JPH::DegreesToRadians(5.f)) * parentDistal + std::sin(JPH::DegreesToRadians(5.f)) * yFlex).Normalized();
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 22.f, 22.f, float(20), true);
                         break;
                     }
                     case HumanoidRole::LThigh:
                     case HumanoidRole::RThigh:
                     {
-                        const btScalar side = role == HumanoidRole::LThigh ? btScalar(-1) : btScalar(1);
+                        const float side = role == HumanoidRole::LThigh ? float(-1) : float(1);
                         // Keep maximum forward hip flexion below 80 deg (< 90 deg) so legs on a
                         // supine corpse can never cross vertical and pin against the hip hard stop.
-                        const btVector3 xLim = (-btScalar(0.97) * torsoU + btScalar(0.18) * side * torsoR
-                            + btScalar(0.14) * torsoF).normalized();
-                        const btVector3 xNeut = (-btScalar(0.97) * torsoU + btScalar(0.16) * side * torsoR
-                            + btScalar(0.10) * torsoF).normalized();
-                        setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, btScalar(14), false);
+                        const JPH::Vec3 xLim = (-float(0.97) * torsoU + float(0.18) * side * torsoR
+                            + float(0.14) * torsoF).Normalized();
+                        const JPH::Vec3 xNeut = (-float(0.97) * torsoU + float(0.16) * side * torsoR
+                            + float(0.10) * torsoF).Normalized();
+                        setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, float(14), false);
                         control.limbRoot = true;
                         break;
                     }
                     case HumanoidRole::LCalf:
                     case HumanoidRole::RCalf:
                     {
-                        const btVector3 bend = parentDistal.cross(childDistal);
-                        btVector3 zHinge;
-                        if (bend.length() > btScalar(0.25) && bend.dot(-torsoR) > btScalar(0))
-                            zHinge = bend.normalized();
+                        const JPH::Vec3 bend = parentDistal.Cross(childDistal);
+                        JPH::Vec3 zHinge;
+                        if (bend.Length() > float(0.25) && bend.Dot(-torsoR) > float(0))
+                            zHinge = bend.Normalized();
                         else
-                            zHinge = btMatrix3x3(makeJointQuat(parentDistal, -torsoR)).getColumn(2);
-                        const btVector3 yFlex = zHinge.cross(parentDistal).normalized();
+                            zHinge = JPH::Mat44::sRotation(makeJointQuat(parentDistal, -torsoR)).GetColumn3(2);
+                        const JPH::Vec3 yFlex = zHinge.Cross(parentDistal).Normalized();
                         // Relaxed bent knee neutral (~35 deg): bends naturally in flight and
                         // buckles standing legs instead of propping them straight.
-                        const btVector3 xLim = (btCos(btRadians(65.f)) * parentDistal + btSin(btRadians(65.f)) * yFlex).normalized();
-                        const btVector3 xNeut = (btCos(btRadians(35.f)) * parentDistal + btSin(btRadians(35.f)) * yFlex).normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 12.f, btScalar(20), true);
+                        const JPH::Vec3 xLim = (std::cos(JPH::DegreesToRadians(65.f)) * parentDistal + std::sin(JPH::DegreesToRadians(65.f)) * yFlex).Normalized();
+                        const JPH::Vec3 xNeut = (std::cos(JPH::DegreesToRadians(35.f)) * parentDistal + std::sin(JPH::DegreesToRadians(35.f)) * yFlex).Normalized();
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 12.f, float(20), true);
                         break;
                     }
                     case HumanoidRole::Pelvis:
@@ -1539,28 +1538,28 @@ namespace MWPhysics
                 // arthropods, flyers, swimmers, netches, centurions) and extra biped appendages
                 // (tails, wings, ponytails): centers limits on the anatomical bind pose instead
                 // of freezing mid-attack death frames!
-                const btQuaternion parentBindQ = extractMatrixQuat(parentDef.mBindWorld);
-                const btQuaternion childBindQ = extractMatrixQuat(def.mBindWorld);
-                const btQuaternion parentLiveQ = extractMatrixQuat(boneAt(parentDef));
-                const btQuaternion childLiveQ = extractMatrixQuat(boneAt(def));
+                const JPH::Quat parentBindQ = extractMatrixQuat(parentDef.mBindWorld);
+                const JPH::Quat childBindQ = extractMatrixQuat(def.mBindWorld);
+                const JPH::Quat parentLiveQ = extractMatrixQuat(boneAt(parentDef));
+                const JPH::Quat childLiveQ = extractMatrixQuat(boneAt(def));
 
-                const btVector3 xBindModel = btMatrix3x3(childBindQ) * Misc::Convert::toBullet(def.mAxis);
-                const btVector3 zBindModel = def.mHasBendAxis
-                    ? (btMatrix3x3(parentBindQ) * Misc::Convert::toBullet(def.mBindBendAxisParent))
-                    : btVector3(0, 0, 1);
-                const btQuaternion qJointBind = makeJointQuat(xBindModel, zBindModel);
+                const JPH::Vec3 xBindModel = JPH::Mat44::sRotation(childBindQ) * Misc::Convert::toJolt<JPH::Vec3>(def.mAxis);
+                const JPH::Vec3 zBindModel = def.mHasBendAxis
+                    ? (JPH::Mat44::sRotation(parentBindQ) * Misc::Convert::toJolt<JPH::Vec3>(def.mBindBendAxisParent))
+                    : JPH::Vec3(0, 0, 1);
+                const JPH::Quat qJointBind = makeJointQuat(xBindModel, zBindModel);
 
-                const btQuaternion qJointInParentBone = parentBindQ.inverse() * qJointBind;
-                const btQuaternion qJointInChildBone = childBindQ.inverse() * qJointBind;
+                const JPH::Quat qJointInParentBone = parentBindQ.Conjugated() * qJointBind;
+                const JPH::Quat qJointInChildBone = childBindQ.Conjugated() * qJointBind;
 
-                const btQuaternion qAWorld = (parentLiveQ * qJointInParentBone).normalized();
-                const btQuaternion qBWorld = (childLiveQ * qJointInChildBone).normalized();
+                const JPH::Quat qAWorld = (parentLiveQ * qJointInParentBone).Normalized();
+                const JPH::Quat qBWorld = (childLiveQ * qJointInChildBone).Normalized();
 
                 // If a creature's animated pose sits far outside its static NIF bind pose
                 // (e.g. unrolled Dwarven Sphere Centurion), widen spans minimally instead of
                 // shifting the bind center so limbs start snap-free and still collapse flat.
-                const btQuaternion qDiff = RagdollEnhancement::canonicalRotation(qAWorld.inverse() * qBWorld);
-                const float diffDeg = std::isfinite(qDiff.getAngle()) ? static_cast<float>(btDegrees(qDiff.getAngle())) : 0.f;
+                const JPH::Quat qDiff = RagdollEnhancement::canonicalRotation(qAWorld.Conjugated() * qBWorld);
+                const float diffDeg = std::isfinite(RagdollEnhancement::rotationVector(qDiff).Length()) ? static_cast<float>(JPH::RadiansToDegrees(RagdollEnhancement::rotationVector(qDiff).Length())) : 0.f;
                 float effS1 = diffDeg > def.mSwing1 ? std::min(135.f, diffDeg + 4.f) : def.mSwing1;
                 float effS2 = diffDeg > def.mSwing2 ? std::min(135.f, diffDeg + 4.f) : def.mSwing2;
                 float effTw = diffDeg > def.mTwist ? std::min(120.f, diffDeg + 4.f) : def.mTwist;
@@ -1573,35 +1572,35 @@ namespace MWPhysics
                     // A forward-bent animated hip may need extra flexion, but
                     // that must not also unlock lateral swing and axial twist.
                     // Fit the cone in the starting swing direction only.
-                    const btVector3 direction = quatRotate(qDiff.inverse(), btVector3(1, 0, 0));
-                    const btScalar sine = btSqrt(direction.y() * direction.y() + direction.z() * direction.z());
-                    const btScalar angle = btAtan2(sine, direction.x()) + btRadians(btScalar(4));
-                    const btScalar w1 = sine > SIMD_EPSILON ? direction.y() / sine : btScalar(0);
-                    const btScalar w2 = sine > SIMD_EPSILON ? direction.z() / sine : btScalar(0);
-                    const btScalar s1 = btRadians(def.mSwing1), s2 = btRadians(def.mSwing2);
-                    btScalar lo = 0, hi = SIMD_PI * SIMD_PI;
+                    const JPH::Vec3 direction = (qDiff.Conjugated() * JPH::Vec3(1, 0, 0));
+                    const float sine = std::sqrt(direction.GetY() * direction.GetY() + direction.GetZ() * direction.GetZ());
+                    const float angle = std::atan2(sine, direction.GetX()) + JPH::DegreesToRadians(float(4));
+                    const float w1 = sine > std::numeric_limits<float>::epsilon() ? direction.GetY() / sine : float(0);
+                    const float w2 = sine > std::numeric_limits<float>::epsilon() ? direction.GetZ() / sine : float(0);
+                    const float s1 = JPH::DegreesToRadians(def.mSwing1), s2 = JPH::DegreesToRadians(def.mSwing2);
+                    float lo = 0, hi = JPH::JPH_PI * JPH::JPH_PI;
                     for (int step = 0; step < 24; ++step)
                     {
-                        const btScalar extra = (lo + hi) * btScalar(.5);
-                        const btScalar inverseLimitSq
+                        const float extra = (lo + hi) * float(.5);
+                        const float inverseLimitSq
                             = w1 * w1 / (s1 * s1 + extra * w1 * w1) + w2 * w2 / (s2 * s2 + extra * w2 * w2);
-                        if (inverseLimitSq * angle * angle > btScalar(1))
+                        if (inverseLimitSq * angle * angle > float(1))
                             lo = extra;
                         else
                             hi = extra;
                     }
-                    effS1 = std::min(135.f, float(btDegrees(btSqrt(s1 * s1 + hi * w1 * w1))));
-                    effS2 = std::min(135.f, float(btDegrees(btSqrt(s2 * s2 + hi * w2 * w2))));
+                    effS1 = std::min(135.f, float(JPH::RadiansToDegrees(std::sqrt(s1 * s1 + hi * w1 * w1))));
+                    effS2 = std::min(135.f, float(JPH::RadiansToDegrees(std::sqrt(s2 * s2 + hi * w2 * w2))));
                     const float twistDeg
-                        = float(btDegrees(btScalar(2) * btAtan2(btFabs(qDiff.x()), btFabs(qDiff.w()))));
+                        = float(JPH::RadiansToDegrees(float(2) * std::atan2(std::abs(qDiff.GetX()), std::abs(qDiff.GetW()))));
                     effTw = std::max(def.mTwist, std::min(120.f, twistDeg + 4.f));
                 }
 
-                control.enhancedA = btTransform(parentWorld.getRotation().inverse() * qAWorld, control.baselineA.getOrigin());
-                control.enhancedB = btTransform(childWorld.getRotation().inverse() * qBWorld, control.baselineB.getOrigin());
-                control.neutral = btQuaternion(0, 0, 0, 1);
-                control.enhancedSpans = btVector3(btRadians(effS1), btRadians(effS2), btRadians(effTw));
-                gradientBound = def.mHasBendAxis ? btScalar(18) : btScalar(13);
+                control.enhancedA = JPH::Mat44::sRotationTranslation(parentWorld.GetQuaternion().Conjugated() * qAWorld, control.baselineA.GetTranslation());
+                control.enhancedB = JPH::Mat44::sRotationTranslation(childWorld.GetQuaternion().Conjugated() * qBWorld, control.baselineB.GetTranslation());
+                control.neutral = JPH::Quat(0, 0, 0, 1);
+                control.enhancedSpans = JPH::Vec3(JPH::DegreesToRadians(effS1), JPH::DegreesToRadians(effS2), JPH::DegreesToRadians(effTw));
+                gradientBound = def.mHasBendAxis ? float(18) : float(13);
                 const bool parentIsPeripheral = parentDef.mIsWing || parentDef.mIsAppendage || parentDef.mIsThin;
                 if ((def.mIsWing || def.mIsAppendage) && !parentIsPeripheral)
                     control.limbRoot = true;
@@ -1615,37 +1614,37 @@ namespace MWPhysics
                 }
             }
 
-            const btVector3 inertiaAxis = childWorld.getBasis().getColumn(2);
-            const btScalar inertia = RagdollEnhancement::effectiveInertia(parent, child, inertiaAxis);
-            const btScalar mass = btScalar(1) / child.getInvMass();
-            const btScalar lever = btMax(btScalar(8), (child.getCenterOfMassPosition() - jointPos).length());
-            const btScalar gravityTorque = mass * btScalar(627.2) * lever;
+            const JPH::Vec3 inertiaAxis = childWorld.GetColumn3(2);
+            const float inertia = RagdollEnhancement::effectiveInertia(parent, child, inertiaAxis);
+            const float mass = float(1) / inverseMass(child);
+            const float lever = std::max(float(8), (centerOfMass(child) - jointPos).Length());
+            const float gravityTorque = mass * float(627.2) * lever;
             // Proportional soft-stop & light natural joint viscosity so joints cushion real stops
             // without ever holding bulky convex-hull arms, legs, wings, or severed halves off the floor.
-            control.soft = { btRadians(5), gravityTorque * btScalar(.25) / gradientBound, inertia * 8,
-                gravityTorque * btScalar(.22), false };
-            const btScalar frequency = btScalar(.35) * SIMD_2_PI;
+            control.soft = { JPH::DegreesToRadians(5), gravityTorque * float(.25) / gradientBound, inertia * 8,
+                gravityTorque * float(.22), false };
+            const float frequency = float(.35) * (2 * JPH::JPH_PI);
             const bool armJoint = role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm
                 || role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
             const bool elbowHinge = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
-            const btScalar springCap = elbowHinge ? btScalar(.03) : btScalar(0);
-            const btScalar springK = springCap > 0 ? (inertia * frequency * frequency) : btScalar(0);
-            const btScalar dampGain = (armJoint || role == HumanoidRole::None) ? btScalar(0.12) : btScalar(0.22);
-            const btScalar dampCap = (armJoint || role == HumanoidRole::None) ? btScalar(.02) : btScalar(.035);
+            const float springCap = elbowHinge ? float(.03) : float(0);
+            const float springK = springCap > 0 ? (inertia * frequency * frequency) : float(0);
+            const float dampGain = (armJoint || role == HumanoidRole::None) ? float(0.12) : float(0.22);
+            const float dampCap = (armJoint || role == HumanoidRole::None) ? float(.02) : float(.035);
             control.tone = { springK, dampGain * inertia * frequency,
                 gravityTorque * springCap, gravityTorque * dampCap };
             creatureControl->mLinks.push_back(control);
             mJoints.push_back(std::move(joint));
         }
-        addJointFriction();
-        addToWorld(skipSanitize);
+        setupController();
+        addToWorld(placement);
         try { configureEnhancement(); }
-        catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mJointFriction.get()); mRegistered = false; throw; }
+        catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0.f)
         {
             const std::size_t chestIdx = (humanoidAnatomical && idxSpine) ? *idxSpine : hitPart;
             const osg::Vec3f point = contact.value_or(
-                Misc::Convert::toOsg(mParts[chestIdx]->mBody->getCenterOfMassPosition()));
+                Misc::Convert::toOsg(centerOfMass(*mParts[chestIdx]->mBody)));
             const std::size_t part = kickProfile == KickProfile::LowTrip
                 ? std::numeric_limits<std::size_t>::max() : chestIdx;
             const osg::Vec3f impactImpulse = contact ? mImpulse : (kick * (totalMass * 0.45f));
@@ -1660,60 +1659,37 @@ namespace MWPhysics
         recordInitialPose(bones);
     }
 
-    void Ragdoll::makeBody(Part& part, const btTransform& bodyWorld, float mass, float thickness)
+    void Ragdoll::makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass)
     {
         mTotalMass += mass;
-        // Choose the activation shape before computing any off-centre impulse.
-        auto* shape = Settings::game().mRagdollEnhancement && part.mEnhancedShape
-            ? part.mEnhancedShape.get() : part.mShape.get();
-        btVector3 inertia(0, 0, 0);
-        shape->calculateLocalInertia(mass, inertia);
-        btRigidBody::btRigidBodyConstructionInfo info(mass, nullptr, shape, inertia);
-        info.m_friction = 0.8f;
-        info.m_restitution = 0.05f;
-        info.m_linearDamping = 0.15f;
-        info.m_angularDamping = 0.7f;
-        // In game units (~70 per meter), like the other simulated objects.
-        info.m_linearSleepingThreshold = 4.f;
-        info.m_angularSleepingThreshold = 1.f;
-        auto body = std::make_unique<btRigidBody>(info);
-        body->setWorldTransform(bodyWorld);
-        body->setInterpolationWorldTransform(bodyWorld);
-        if (thickness > 0)
-        {
-            body->setCcdMotionThreshold(thickness * 0.25f);
-            body->setCcdSweptSphereRadius(thickness * 0.75f);
-            // Round parts would roll away down any slope. Rolling resistance has to grow with the size (holding
-            // still takes a torque of weight x radius), so this holds them on slopes up to about 30 degrees.
-            body->setRollingFriction(thickness);
-            body->setSpinningFriction(thickness * 0.3f);
-        }
-        body->setUserPointer(&part);
-        part.setBody(std::move(body));
+        const auto* shape = Settings::game().mRagdollEnhancement && part.mEnhancedShape
+            ? part.mEnhancedShape.GetPtr() : part.mShape.GetPtr();
+        JPH::BodyCreationSettings settings(shape, bodyWorld.GetTranslation(), bodyWorld.GetQuaternion(),
+            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        settings.mFriction = .8f;
+        settings.mRestitution = .05f;
+        configureDynamicBody(settings, mass);
+        settings.mMaxAngularVelocity = 20 * JPH::JPH_PI;
+        settings.mEnhancedInternalEdgeRemoval = true;
+        part.create(*mTaskScheduler, settings);
+        part.setDamping(.15f, .7f);
     }
 
-    void Ragdoll::addToWorld(bool skipSanitize)
+    void Ragdoll::addToWorld(RagdollStart placement)
     {
-        // The parts don't collide with each other: they overlap at the joints.
-        for (size_t i = 0; i < mParts.size(); ++i)
-            for (size_t j = i + 1; j < mParts.size(); ++j)
-            {
-                mParts[i]->mBody->setIgnoreCollisionCheck(mParts[j]->mBody, true);
-                mParts[j]->mBody->setIgnoreCollisionCheck(mParts[i]->mBody, true);
-            }
         for (const auto& part : mParts)
             mBodies.push_back(part->mBody);
         for (const auto& joint : mJoints)
             mConstraints.push_back(joint.get());
-        std::optional<btVector3> safeAnchor;
-        if (!skipSanitize && !mParts.empty())
+        JPH::Vec3 safeAnchor = JPH::Vec3::sZero();
+        if (placement != RagdollStart::Saved && !mParts.empty())
         {
             const osg::Vec3f actorPos = mParts.front()->getPtr().getRefData().getPosition().asVec3();
-            const btVector3 rootOrigin = mParts.front()->mBody->getWorldTransform().getOrigin();
-            const btScalar anchorZ = btClamped(rootOrigin.z(), btScalar(actorPos.z() + 20.f), btScalar(actorPos.z() + 100.f));
-            safeAnchor = btVector3(actorPos.x(), actorPos.y(), anchorZ);
+            const auto rootOrigin = centerOfMass(*mParts.front()->mBody);
+            const float anchorZ = std::clamp(rootOrigin.GetZ(), float(actorPos.z() + 20.f), float(actorPos.z() + 100.f));
+            safeAnchor = JPH::Vec3(actorPos.x(), actorPos.y(), anchorZ);
         }
-        mTaskScheduler->addRagdollBodies(mBodies, mConstraints, mJointFriction.get(), safeAnchor);
+        mTaskScheduler->addRagdollBodies(mBodies, mConstraints, mController.get(), safeAnchor, placement);
         mRegistered = true;
     }
 
@@ -1721,67 +1697,58 @@ namespace MWPhysics
         float swing2, float twist)
     {
         // Twisting around the child part's own length.
-        btRigidBody& parent = *mParts[parentIndex]->mBody;
-        btRigidBody& child = *mParts[childIndex]->mBody;
-        const btTransform& childWorld = child.getWorldTransform();
-        btVector3 childAxis = childWorld.getBasis() * btVector3(0, 1, 0);
-        const btTransform jointWorld(
-            shortestArcQuat(btVector3(1, 0, 0), childAxis), Misc::Convert::toBullet(position));
-        auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(
-            parent, child, parent.getWorldTransform().inverse() * jointWorld, childWorld.inverse() * jointWorld);
-        // Firm limits (little give, quickly corrected), so joints don't stretch.
-        joint->setLimit(btRadians(swing1), btRadians(swing2), btRadians(twist), 0.9f, 0.6f, 1.f);
-        // The scheduler raises a shared contact/joint budget for hard impacts.
-        // A joint-only override would keep solving after support contacts stop,
-        // reintroducing floor jitter and defeating the adaptive settling budget.
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            joint->setParam(BT_CONSTRAINT_ERP, 0.9f, axis);
-            joint->setParam(BT_CONSTRAINT_CFM, 0.f, axis);
-        }
+        JPH::Body& parent = *mParts[parentIndex]->mBody;
+        JPH::Body& child = *mParts[childIndex]->mBody;
+        const JPH::RMat44& childWorld = child.GetCenterOfMassTransform();
+        JPH::Vec3 childAxis = childWorld.GetAxisY();
+        const auto jointWorld = JPH::RMat44::sRotationTranslation(
+            JPH::Quat::sFromTo(JPH::Vec3::sAxisX(), childAxis), Misc::Convert::toJolt<JPH::RVec3>(position));
+        auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(parent, child,
+            (parent.GetInverseCenterOfMassTransform() * jointWorld).ToMat44(),
+            (child.GetInverseCenterOfMassTransform() * jointWorld).ToMat44());
         RagdollJointControl control;
         control.joint = joint.get(); control.parent = parentIndex; control.child = childIndex;
         control.limbRoot = (childIndex == 3 || childIndex == 5 || childIndex == 7 || childIndex == 9);
-        control.baselineA = joint->getAFrame(); control.baselineB = joint->getBFrame();
-        control.baselineSpans = btVector3(btRadians(swing1), btRadians(swing2), btRadians(twist));
+        control.baselineA = joint->parentFrame(); control.baselineB = joint->childFrame();
+        control.baselineSpans = JPH::Vec3(JPH::DegreesToRadians(swing1), JPH::DegreesToRadians(swing2), JPH::DegreesToRadians(twist));
         control.enhancedSpans = control.baselineSpans;
-        if (childIndex == 3 || childIndex == 5) control.enhancedSpans.setY(btRadians(55));
+        if (childIndex == 3 || childIndex == 5) control.enhancedSpans.SetY(JPH::DegreesToRadians(55));
         const RagdollNeutralProfile pose;
-        const btQuaternion neutralParent = pose.neutral[parentIndex] * mBoneInBody[parentIndex].inverse();
-        control.enhancedA = btTransform(neutralParent.inverse() * pose.limitCenter[childIndex],
-            control.baselineA.getOrigin());
-        control.enhancedB = btTransform(mBoneInBody[childIndex], control.baselineB.getOrigin());
-        control.neutral = pose.limitCenter[childIndex].inverse() * pose.neutral[childIndex];
-        const btVector3 axis = child.getWorldTransform().getBasis().getColumn(2);
-        const btScalar inertia = RagdollEnhancement::effectiveInertia(parent, child, axis);
-        const btScalar mass = 1 / child.getInvMass();
-        const btScalar lever = btMax(btScalar(8), (child.getCenterOfMassPosition()
-            - Misc::Convert::toBullet(position)).length());
-        const btScalar gravityTorque = mass * btScalar(627.2) * lever;
+        const JPH::Quat neutralParent = pose.neutral[parentIndex] * mBoneInBody[parentIndex].Conjugated();
+        control.enhancedA = JPH::Mat44::sRotationTranslation(neutralParent.Conjugated() * pose.limitCenter[childIndex],
+            control.baselineA.GetTranslation());
+        control.enhancedB = JPH::Mat44::sRotationTranslation(mBoneInBody[childIndex], control.baselineB.GetTranslation());
+        control.neutral = pose.limitCenter[childIndex].Conjugated() * pose.neutral[childIndex];
+        const JPH::Vec3 axis = child.GetCenterOfMassTransform().GetColumn3(2);
+        const float inertia = RagdollEnhancement::effectiveInertia(parent, child, axis);
+        const float mass = 1 / inverseMass(child);
+        const float lever = std::max(float(8), (centerOfMass(child)
+            - Misc::Convert::toJolt<JPH::Vec3>(position)).Length());
+        const float gravityTorque = mass * float(627.2) * lever;
         // Near-critical boundary damping, still smoothly gated by penetration
         // and independently capped. A 12*I setting stored too much rebound.
         // Bounds for the SUM of cone/twist potential world gradients and guard.
         // Update these with profile spans, soft width or guard changes; the fixed
         // normalization preserves a conservative potential and caps |spring| at .5*mgL.
-        constexpr btScalar gradientBounds[] = { 0, 13, 12, 13, 20, 13, 20, 14, 20, 14, 20 };
-        control.soft = { btRadians(12), gravityTorque * btScalar(.5) / gradientBounds[childIndex], inertia * 60,
+        constexpr float gradientBounds[] = { 0, 13, 12, 13, 20, 13, 20, 14, 20, 14, 20 };
+        control.soft = { JPH::DegreesToRadians(12), gravityTorque * float(.5) / gradientBounds[childIndex], inertia * 60,
             gravityTorque, false };
-        const btScalar frequency = btScalar(.55) * SIMD_2_PI;
+        const float frequency = float(.55) * (2 * JPH::JPH_PI);
         control.tone = { inertia * frequency * frequency, 4 * inertia * frequency,
-            gravityTorque * btScalar(.06), gravityTorque * btScalar(.30) };
-        static_cast<JointFriction*>(mJointFriction.get())->mLinks.push_back(control);
+            gravityTorque * float(.06), gravityTorque * float(.30) };
+        static_cast<RagdollController*>(mController.get())->mLinks.push_back(control);
         mJoints.push_back(std::move(joint));
     }
 
-    void Ragdoll::addJointFriction()
+    void Ragdoll::setupController()
     {
-        auto* friction = static_cast<JointFriction*>(mJointFriction.get());
-        friction->mBodies = mBodies;
+        auto* controller = static_cast<RagdollController*>(mController.get());
+        controller->mBodies = mBodies;
         // mBodies is populated on registration; parts are already available here.
         for (const auto& part : mParts)
         {
-            friction->mBodies.push_back(part->mBody);
-            friction->mWaterBodies.emplace_back(part->mBody, part->mRelativeDensity);
+            controller->mBodies.push_back(part->mBody);
+            controller->mWaterBodies.emplace_back(part->mBody, part->mRelativeDensity);
         }
         for (std::size_t i = 0; i < mParts.size(); ++i)
             if (const auto& part = mParts[i]; part->mEnhancedShape)
@@ -1790,23 +1757,25 @@ namespace MWPhysics
                 shape.body = part->mBody;
                 shape.part = i;
                 shape.kind = i == 8 || i == 10 ? RagdollShapeControl::Kind::Foot : RagdollShapeControl::Kind::Hand;
-                shape.baseline = part->mShape.get();
-                shape.enhanced = part->mEnhancedShape.get();
-                shape.mass = 1 / part->mBody->getInvMass();
-                shape.baseline->calculateLocalInertia(shape.mass, shape.baselineInertia);
-                shape.enhanced->calculateLocalInertia(shape.mass, shape.enhancedInertia);
+                shape.baseline = part->mShape.GetPtr();
+                shape.enhanced = part->mEnhancedShape.GetPtr();
+                shape.mass = 1 / inverseMass(*part->mBody);
                 shape.surfaceVertices = part->mExtremityVertices;
-                shape.hullVertices = static_cast<btConvexHullShape*>(shape.enhanced)->getNumPoints();
-                friction->mShapes.push_back(std::move(shape));
+                const auto* offset = static_cast<const JPH::OffsetCenterOfMassShape*>(shape.enhanced);
+                shape.hullVertices = static_cast<const JPH::ConvexHullShape*>(offset->GetInnerShape())->GetNumPoints();
+                controller->mShapes.push_back(std::move(shape));
             }
-        for (const auto& joint : mJoints)
-            friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
+        const bool enhanced = Settings::game().mRagdollEnhancement;
+        for (const auto& link : controller->mLinks)
+            link.joint->configure(enhanced ? link.enhancedA : link.baselineA,
+                enhanced ? link.enhancedB : link.baselineB,
+                enhanced ? link.enhancedSpans : link.baselineSpans);
     }
 
     Ragdoll::~Ragdoll()
     {
         if (mRegistered)
-            mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mJointFriction.get());
+            mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get());
     }
 
     bool Ragdoll::detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut)
@@ -1822,15 +1791,15 @@ namespace MWPhysics
         const int parentIdx = mParts[mHeadPart]->mParent;
         if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= mParts.size())
             return false;
-        btRigidBody* head = mParts[mHeadPart]->mBody;
-        btRigidBody* parent = mParts[parentIdx]->mBody;
+        JPH::Body* head = mParts[mHeadPart]->mBody;
+        JPH::Body* parent = mParts[parentIdx]->mBody;
         const auto found = std::find_if(mJoints.begin(), mJoints.end(), [head, parent](const auto& joint) {
-            return (&joint->getRigidBodyA() == parent && &joint->getRigidBodyB() == head)
-                || (&joint->getRigidBodyB() == parent && &joint->getRigidBodyA() == head);
+            return (&joint->parent() == parent && &joint->child() == head)
+                || (&joint->child() == parent && &joint->parent() == head);
         });
         if (found == mJoints.end())
             return false;
-        btTypedConstraint* removed = found->get();
+        RagdollEnhancement::ConeTwist* removed = found->get();
         std::vector<bool> headMask(mParts.size(), false);
         std::vector<unsigned> partFragments = mPartFragment;
         partFragments.resize(mParts.size(), 0u);
@@ -1840,19 +1809,16 @@ namespace MWPhysics
                 headMask[i] = true;
                 partFragments[i] = 6u;
             }
-        auto friction = std::make_unique<JointFriction>();
-        for (const auto& joint : mJoints)
-            if (joint.get() != removed)
-                friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
-        friction->mDetachedHead = head;
-        friction->mSeveredLimbsMask = mSeveredLimbsMask;
-        friction->mPartFragment = partFragments;
+        auto controller = std::make_unique<RagdollController>();
+        controller->mDetachedHead = head;
+        controller->mSeveredLimbsMask = mSeveredLimbsMask;
+        controller->mPartFragment = partFragments;
         if (!mSeveredLimbsMask)
             for (std::size_t a = 0; a < mBodies.size(); ++a)
                 if (headMask[a])
                     for (std::size_t b = 0; b < mBodies.size(); ++b)
                         if (!headMask[b])
-                            friction->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
+                            controller->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
 
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         // Scale creature cut launch velocity by mass-based momentum (mKickScale) so heavy
@@ -1860,11 +1826,11 @@ namespace MWPhysics
         // flying across the room at light-human NPC velocity.
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollConstraint(
-            removed, mJointFriction.get(), friction.get(), head, mBodies, headMask, partFragments,
-            Misc::Convert::toBullet(effectiveCutVelocity), Misc::Convert::toBullet(headAngularImpulse), corpseCut);
+            removed, mController.get(), controller.get(), head, mBodies, headMask, partFragments,
+            Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity), Misc::Convert::toJolt<JPH::Vec3>(headAngularImpulse), corpseCut);
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
-        mJointFriction = std::move(friction);
+        mController = std::move(controller);
         mPartFragment = std::move(partFragments);
         mHeadDetached = true;
         mAppliedConfig.reset();
@@ -1872,18 +1838,18 @@ namespace MWPhysics
         mLastPublishedTransforms.clear();
         configureEnhancement();
 
-        const auto renderMatrix = [&](const btTransform& body) {
+        const auto renderMatrix = [&](const JPH::RMat44& body) {
             return mParts[mHeadPart]->mRenderFromBody
-                * osg::Matrixf::rotate(Misc::Convert::toOsg(body.getRotation()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(body.getOrigin()));
+                * osg::Matrixf::rotate(Misc::Convert::toOsg(body.GetQuaternion()))
+                * osg::Matrixf::translate(Misc::Convert::toOsg(body.GetTranslation()));
         };
         const osg::Matrixf before = renderMatrix(snapshot.before);
         const osg::Matrixf after = renderMatrix(snapshot.after);
         for (int i = 0; i < 16; ++i)
             mHeadDetachTransformError = std::max(mHeadDetachTransformError, std::abs(before.ptr()[i] - after.ptr()[i]));
         mHeadDetachLinearVelocityError = (snapshot.linearAfter
-            - (snapshot.launched ? snapshot.requestedVelocity + btVector3(0, 0, Misc::BrutalHeadSeparationSpeed) : snapshot.linearBefore)).length();
-        mHeadDetachAngularVelocityError = (snapshot.angularAfter - snapshot.headAngularExpected).length();
+            - (snapshot.launched ? snapshot.requestedVelocity + JPH::Vec3(0, 0, Misc::BrutalHeadSeparationSpeed) : snapshot.linearBefore)).Length();
+        mHeadDetachAngularVelocityError = (snapshot.angularAfter - snapshot.headAngularExpected).Length();
         mHeadDetachLinearVelocity = Misc::Convert::toOsg(snapshot.linearBefore);
         mHeadDetachAngularVelocity = Misc::Convert::toOsg(snapshot.angularBefore);
         const auto& retainedBefore = snapshot.retainedBefore;
@@ -1896,8 +1862,8 @@ namespace MWPhysics
                 snapshot.retainedAngularVelocityError),
             Misc::Convert::toOsg(retainedBefore.linear), Misc::Convert::toOsg(retainedAfter.linear),
             Misc::Convert::toOsg(retainedBefore.angular), Misc::Convert::toOsg(retainedAfter.angular),
-            osg::Vec3f(retainedBefore.mass, (retainedAfter.linear - retainedBefore.linear).length(),
-                (retainedAfter.angular - retainedBefore.angular).length()),
+            osg::Vec3f(retainedBefore.mass, (retainedAfter.linear - retainedBefore.linear).Length(),
+                (retainedAfter.angular - retainedBefore.angular).Length()),
             Misc::Convert::toOsg(retainedBefore.center), Misc::Convert::toOsg(retainedAfter.center) };
         mHeadDetachAppliedState = { cutVelocity, Misc::Convert::toOsg(snapshot.linearAfter),
             Misc::Convert::toOsg(snapshot.angularAfter), headAngularImpulse,
@@ -1926,13 +1892,13 @@ namespace MWPhysics
         bytes.reserve(BisectionPoseBytes);
         for (const auto& world : anchors)
         {
-            const auto relative = actorFrame->inverse() * world;
-            const auto position = relative.getOrigin();
-            auto rotation = relative.getRotation();
+            const auto relative = actorFrame->InversedRotationTranslation() * world;
+            const JPH::Vec3 position(relative.GetTranslation());
+            auto rotation = relative.GetQuaternion();
             if (!validBisectionAnchor(position, rotation)) return {};
-            rotation.normalize();
-            for (btScalar value : { position.x(), position.y(), position.z(),
-                     rotation.x(), rotation.y(), rotation.z(), rotation.w() })
+            rotation = rotation.Normalized();
+            for (float value : { position.GetX(), position.GetY(), position.GetZ(),
+                     rotation.GetX(), rotation.GetY(), rotation.GetZ(), rotation.GetW() })
                 appendBisectionFloat(bytes, static_cast<float>(value));
         }
         return bytes;
@@ -1953,8 +1919,8 @@ namespace MWPhysics
         auto* parentBody = mBodies[parentIdx];
         auto* torso = mBodies[*torsoIdx];
         const auto found = std::find_if(mJoints.begin(), mJoints.end(), [&](const auto& joint) {
-            return (&joint->getRigidBodyA() == parentBody && &joint->getRigidBodyB() == torso)
-                || (&joint->getRigidBodyB() == parentBody && &joint->getRigidBodyA() == torso);
+            return (&joint->parent() == parentBody && &joint->child() == torso)
+                || (&joint->child() == parentBody && &joint->parent() == torso);
         });
         if (found == mJoints.end()) return false;
         std::vector<bool> upperMask(mParts.size(), false);
@@ -1965,27 +1931,24 @@ namespace MWPhysics
                 upperMask[i] = true;
                 partFragments[i] = 5u;
             }
-        std::optional<std::array<btTransform, 2>> desiredAnchors;
+        std::optional<std::array<JPH::RMat44, 2>> desiredAnchors;
         if (!savedPose.empty())
             if (const auto actorFrame = bisectionActorFrame(getPtr()))
                 desiredAnchors = readBisectionPose(savedPose, *actorFrame);
         mTorsoPosePayloadRejected = !savedPose.empty() && !desiredAnchors;
         auto* removed = found->get();
-        auto friction = std::make_unique<JointFriction>();
-        friction->mTorsoDetached = true;
-        friction->mPartFragment = partFragments;
-        for (const auto& joint : mJoints)
-            if (joint.get() != removed)
-                friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
+        auto controller = std::make_unique<RagdollController>();
+        controller->mTorsoDetached = true;
+        controller->mPartFragment = partFragments;
         // A nonempty payload denotes restoration, including a rejected payload
         // from an older/corrupt save. It must never replay a fresh cut launch.
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const osg::Vec3f effectiveSeparation = mCreature ? upperSeparation * (mKickScale * 0.70f) : upperSeparation;
-        const auto snapshot = mTaskScheduler->detachRagdollTorso(removed, mJointFriction.get(),
-            friction.get(), mBodies, *pelvisIdx, *torsoIdx, upperMask,
-            savedPose.empty() ? Misc::Convert::toBullet(effectiveCutVelocity) : btVector3(0, 0, 0),
-            savedPose.empty() ? Misc::Convert::toBullet(effectiveSeparation) : btVector3(0, 0, 0),
+        const auto snapshot = mTaskScheduler->detachRagdollTorso(removed, mController.get(),
+            controller.get(), mBodies, *pelvisIdx, *torsoIdx, upperMask,
+            savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity) : JPH::Vec3(0, 0, 0),
+            savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveSeparation) : JPH::Vec3(0, 0, 0),
             desiredAnchors, corpseCut);
         mTorsoDetachErrors = snapshot.errors;
         mTorsoPoseRestored = snapshot.poseRestored;
@@ -1996,7 +1959,7 @@ namespace MWPhysics
         mTorsoPoseAnchorDistance = snapshot.poseAnchorDistance;
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
-        mJointFriction = std::move(friction);
+        mController = std::move(controller);
         mPartFragment = std::move(partFragments);
         mTorsoDetached = true;
         mAppliedConfig.reset();
@@ -2018,7 +1981,7 @@ namespace MWPhysics
             return false;
         for (int axis = 0; axis < 3; ++axis)
             if (!std::isfinite(cutVelocity[axis])) return false;
-        std::vector<btTypedConstraint*> removed;
+        std::vector<RagdollEnhancement::ConeTwist*> removed;
         std::vector<unsigned> partFragments = mPartFragment;
         partFragments.resize(mParts.size(), 0u);
         for (std::size_t bit = 0; bit < LimbSevering::RootBones.size(); ++bit)
@@ -2031,8 +1994,8 @@ namespace MWPhysics
             auto* child = mBodies[*rootIdx];
             auto* parent = mBodies[parentIdx];
             const auto found = std::find_if(mJoints.begin(), mJoints.end(), [&](const auto& joint) {
-                return (&joint->getRigidBodyA() == parent && &joint->getRigidBodyB() == child)
-                    || (&joint->getRigidBodyB() == parent && &joint->getRigidBodyA() == child);
+                return (&joint->parent() == parent && &joint->child() == child)
+                    || (&joint->child() == parent && &joint->parent() == child);
             });
             if (found == mJoints.end()) return false;
             removed.push_back(found->get());
@@ -2040,24 +2003,21 @@ namespace MWPhysics
                 if (isDescendantOf(i, *rootIdx))
                     partFragments[i] = static_cast<unsigned>(bit + 1);
         }
-        auto friction = std::make_unique<JointFriction>();
+        auto controller = std::make_unique<RagdollController>();
         if (mHeadDetached && mHasHeadPart && mHeadPart < mBodies.size())
-            friction->mDetachedHead = mBodies[mHeadPart];
-        friction->mSeveredLimbsMask = mask;
-        friction->mPartFragment = partFragments;
-        friction->mRemovedConstraints = removed;
-        for (const auto& joint : mJoints)
-            if (std::find(removed.begin(), removed.end(), joint.get()) == removed.end())
-                friction->mPairs.emplace_back(&joint->getRigidBodyA(), &joint->getRigidBodyB());
-        std::optional<std::vector<btTransform>> desiredPose;
+            controller->mDetachedHead = mBodies[mHeadPart];
+        controller->mSeveredLimbsMask = mask;
+        controller->mPartFragment = partFragments;
+        controller->mRemovedConstraints = removed;
+        std::optional<std::vector<JPH::RMat44>> desiredPose;
         if (!savedPose.empty())
             if (const auto frame = bisectionActorFrame(getPtr()))
                 desiredPose = LimbSevering::decodePose(savedPose, mask, mBodies.size(), *frame);
         mLimbPosePayloadRejected = !savedPose.empty() && !desiredPose;
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
-        const auto snapshot = mTaskScheduler->detachRagdollLimbs(removed, mJointFriction.get(), friction.get(),
-            mBodies, partFragments, savedPose.empty() ? Misc::Convert::toBullet(effectiveCutVelocity) : btVector3(0, 0, 0),
+        const auto snapshot = mTaskScheduler->detachRagdollLimbs(removed, mController.get(), controller.get(),
+            mBodies, partFragments, savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity) : JPH::Vec3(0, 0, 0),
             desiredPose, newMask);
         mLimbDetachErrors = snapshot.errors;
         mLimbPoseRestored = snapshot.poseRestored;
@@ -2069,7 +2029,7 @@ namespace MWPhysics
         std::erase_if(mJoints, [&](const auto& joint) {
             return std::find(removed.begin(), removed.end(), joint.get()) != removed.end();
         });
-        mJointFriction = std::move(friction);
+        mController = std::move(controller);
         mPartFragment = std::move(partFragments);
         mSeveredLimbsMask = mask;
         mAppliedConfig.reset();
@@ -2117,8 +2077,8 @@ namespace MWPhysics
             if (mHasHeadPart && !mHeadDetached && spine && part == *spine && mHeadPart < mLastTransforms.size()
                 && *spine < mLastTransforms.size())
             {
-                const osg::Vec3f headPos = Misc::Convert::toOsg(mLastTransforms[mHeadPart].getOrigin());
-                const osg::Vec3f spinePos = Misc::Convert::toOsg(mLastTransforms[*spine].getOrigin());
+                const osg::Vec3f headPos = Misc::Convert::toOsg(mLastTransforms[mHeadPart].GetTranslation());
+                const osg::Vec3f spinePos = Misc::Convert::toOsg(mLastTransforms[*spine].GetTranslation());
                 if ((hitPoint - headPos).length2() < (hitPoint - spinePos).length2())
                     return "head";
             }
@@ -2140,16 +2100,16 @@ namespace MWPhysics
         {
             const auto& body = mLastTransforms[mHeadPart];
             position = (mParts[mHeadPart]->mRenderFromBody
-                * osg::Matrixf::rotate(Misc::Convert::toOsg(body.getRotation()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(body.getOrigin()))).getTrans();
+                * osg::Matrixf::rotate(Misc::Convert::toOsg(body.GetQuaternion()))
+                * osg::Matrixf::translate(Misc::Convert::toOsg(body.GetTranslation()))).getTrans();
         }
         if (mHasHeadPart && mLinearVelocities.size() > mHeadPart)
             linear = Misc::Convert::toOsg(mLinearVelocities[mHeadPart]);
         if (mHasHeadPart && mAngularVelocities.size() > mHeadPart)
             angular = Misc::Convert::toOsg(mAngularVelocities[mHeadPart]);
-        const auto* friction = static_cast<const JointFriction*>(mJointFriction.get());
+        const auto* controller = static_cast<const RagdollController*>(mController.get());
         std::vector<osg::Vec3f> state{ osg::Vec3f(mHeadDetached, mJoints.size(),
-                     friction ? friction->mHeadCollisionPairsEnabled.load(std::memory_order_relaxed) : 0),
+                     controller ? controller->mHeadCollisionPairsEnabled.load(std::memory_order_relaxed) : 0),
             osg::Vec3f(mHeadDetachTransformError, mHeadDetachLinearVelocityError, mHeadDetachAngularVelocityError),
             position, linear, angular, mHeadDetachLinearVelocity, mHeadDetachAngularVelocity };
         state.insert(state.end(), mHeadDetachRetainedState.begin(), mHeadDetachRetainedState.end());
@@ -2162,14 +2122,14 @@ namespace MWPhysics
         std::optional<float> interpolation, bool onlyChanged) const
     {
         // One lock spans the entire articulated body, so joints cannot mix physics steps.
-        std::vector<btTransform> rendered;
+        std::vector<JPH::RMat44> rendered;
         mLastTransforms = mTaskScheduler->readRigidBodyTransforms(
             mBodies, &mLinearVelocities, &mAngularVelocities, &rendered, interpolation);
         mMaxSpeed = mMaxAngularSpeed = 0.f;
         for (size_t i=0; i<mBodies.size(); ++i)
         {
-            mMaxSpeed = std::max(mMaxSpeed, float(mLinearVelocities[i].length()));
-            mMaxAngularSpeed = std::max(mMaxAngularSpeed, float(mAngularVelocities[i].length()));
+            mMaxSpeed = std::max(mMaxSpeed, float(mLinearVelocities[i].Length()));
+            mMaxAngularSpeed = std::max(mMaxAngularSpeed, float(mAngularVelocities[i].Length()));
         }
         // Sleeping bodies retain their evaluated matrices. Avoid dirtying every
         // bone and its bounds merely because another render frame has elapsed.
@@ -2188,45 +2148,21 @@ namespace MWPhysics
             const auto& part = mParts[i];
             const auto& body=mLastRenderedTransforms[i];
             mLastPoses.emplace_back(part->mBone,part->mRenderFromBody
-                *osg::Matrixf::rotate(Misc::Convert::toOsg(body.getRotation()))
-                *osg::Matrixf::translate(Misc::Convert::toOsg(body.getOrigin())));
+                *osg::Matrixf::rotate(Misc::Convert::toOsg(body.GetQuaternion()))
+                *osg::Matrixf::translate(Misc::Convert::toOsg(body.GetTranslation())));
         }
+        // Preserve the saved body indices and the physical hierarchy. Only
+        // the matrices published to the scene graph need NIF parent order.
+        if (mRootPoseIndex > 0 && mRootPoseIndex < mLastPoses.size())
+            std::rotate(mLastPoses.begin(), mLastPoses.begin() + 1, mLastPoses.begin() + mRootPoseIndex + 1);
         return mLastPoses;
     }
 
     namespace
     {
-        float partSupportBottomZ(const btRigidBody* body, const btTransform& transform)
+        float partSupportBottomZ(const JPH::Body* body, const JPH::RMat44& transform)
         {
-            const auto* shape = body->getCollisionShape();
-            if (shape->isConvex())
-            {
-                const btVector3 localDown = transform.getBasis().transpose() * btVector3(0, 0, -1);
-                const btVector3 support
-                    = transform * static_cast<const btConvexShape*>(shape)->localGetSupportingVertex(localDown);
-                return float(support.z());
-            }
-            if (shape->isCompound())
-            {
-                const auto* comp = static_cast<const btCompoundShape*>(shape);
-                float minZ = std::numeric_limits<float>::max();
-                for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
-                {
-                    const auto* child = comp->getChildShape(ci);
-                    if (!child || !child->isConvex())
-                        continue;
-                    const btTransform childTr = transform * comp->getChildTransform(ci);
-                    const btVector3 localDown = childTr.getBasis().transpose() * btVector3(0, 0, -1);
-                    const btVector3 support
-                        = childTr * static_cast<const btConvexShape*>(child)->localGetSupportingVertex(localDown);
-                    minZ = std::min(minZ, float(support.z()));
-                }
-                if (minZ < std::numeric_limits<float>::max())
-                    return minZ;
-            }
-            btVector3 lo, hi;
-            shape->getAabb(transform, lo, hi);
-            return float(lo.z());
+            return shapeBottom(*body->GetShape(), transform);
         }
     }
 
@@ -2259,50 +2195,32 @@ namespace MWPhysics
         // Render interpolation intentionally trails physics. Target the latest
         // completed physical pose, then measure reach to its collision surface.
         const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
-        const btVector3 from = Misc::Convert::toBullet(origin);
+        const auto from = Misc::Convert::toJolt<JPH::RVec3>(origin);
+        const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
         for (std::size_t i = 0; i < mParts.size() && i < transforms.size(); ++i)
         {
-            const osg::Vec3f offset = Misc::Convert::toOsg(transforms[i].getOrigin()) - origin;
+            const osg::Vec3f offset = Misc::Convert::toOsg(transforms[i].GetTranslation()) - origin;
             osg::Vec3f flat(offset.x(), offset.y(), 0.f);
             if (flat.normalize() < 1e-3f || flat * forward < minimumDot) continue;
-            btTransform source = btTransform::getIdentity();
-            source.setOrigin(from);
-            auto contact = mTaskScheduler->getHitPoint(source, mParts[i]->mBody);
-            if (!contact && mCreature)
-            {
-                // The player can walk into a corpse. A boot starting inside a big creature's
-                // shape finds no surface to cross, yet it plainly touches that part.
-                const btCollisionShape* shape = mParts[i]->mShape.get();
-                if (shape->getShapeType() == CAPSULE_SHAPE_PROXYTYPE)
-                {
-                    const auto* capsule = static_cast<const btCapsuleShape*>(shape);
-                    const btVector3 local = transforms[i].invXform(from);
-                    const btScalar along = btClamped(local.y(), -capsule->getHalfHeight(), capsule->getHalfHeight());
-                    if ((local - btVector3(0, along, 0)).length() <= capsule->getRadius())
-                        contact = from;
-                }
-                else
-                {
-                    btVector3 lo, hi;
-                    shape->getAabb(transforms[i], lo, hi);
-                    if (from.x() >= lo.x() && from.x() <= hi.x() && from.y() >= lo.y() && from.y() <= hi.y()
-                        && from.z() >= lo.z() && from.z() <= hi.z())
-                        contact = from;
-                }
-            }
-            if (!contact) continue;
-            const float distance = (*contact - from).length();
+            const auto& body = *mBodies[i];
+            const JPH::RRayCast ray(from, JPH::Vec3(transforms[i].GetTranslation() - from));
+            JPH::RayCastResult hit;
+            // A solid cast also finds a boot already inside the limb, with
+            // fraction zero. Compound hulls retain their empty spaces.
+            if (!body.GetTransformedShape().CastRay(ray, hit))
+                continue;
+            const auto contact = ray.GetPointOnRay(hit.mFraction);
+            const float distance = JPH::Vec3(contact - from).Length();
             if (distance > reach || (best >= 0.f && distance >= best)) continue;
             // Ragdolls are dynamic bodies; only solid world geometry blocks the
             // boot-to-surface ray. A reachable corpse behind a wall is not a hit.
-            btCollisionWorld::ClosestRayResultCallback obstruction(from, *contact);
-            obstruction.m_collisionFilterGroup = CollisionType_Actor;
-            obstruction.m_collisionFilterMask = CollisionType_World | CollisionType_Door | CollisionType_HeightMap;
-            mTaskScheduler->rayTest(from, *contact, obstruction);
-            if (obstruction.hasHit() && obstruction.m_closestHitFraction < btScalar(.999)) continue;
+            JPH::RayCastResult obstruction;
+            if (distance > 0 && query.CastRay(JPH::RRayCast(from, JPH::Vec3(contact - from)), obstruction, {},
+                    MaskedObjectLayerFilter(Layers::SCENERY, Layers::ACTOR)) && obstruction.mFraction < .999f)
+                continue;
             best = distance;
             part = i;
-            point = Misc::Convert::toOsg(*contact);
+            point = Misc::Convert::toOsg(contact);
         }
         return best;
     }
@@ -2317,7 +2235,7 @@ namespace MWPhysics
         return part < mPartFragment.size() ? mPartFragment[part] : 0u;
     }
 
-    unsigned Ragdoll::detachedFragment(const btCollisionObject* body) const
+    unsigned Ragdoll::detachedFragment(const JPH::Body* body) const
     {
         const auto found = std::find(mBodies.begin(), mBodies.end(), body);
         if (found == mBodies.end())
@@ -2329,9 +2247,9 @@ namespace MWPhysics
         return frag == 6 ? HeadFragment : 0;
     }
 
-    std::vector<btRigidBody*> Ragdoll::detachedBodies(unsigned fragment) const
+    std::vector<JPH::Body*> Ragdoll::detachedBodies(unsigned fragment) const
     {
-        std::vector<btRigidBody*> bodies;
+        std::vector<JPH::Body*> bodies;
         if (fragment)
             for (auto* body : mBodies)
                 if (detachedFragment(body) == fragment)
@@ -2339,13 +2257,13 @@ namespace MWPhysics
         return bodies;
     }
 
-    std::vector<btTypedConstraint*> Ragdoll::detachedJoints(unsigned fragment) const
+    std::vector<RagdollEnhancement::ConeTwist*> Ragdoll::detachedJoints(unsigned fragment) const
     {
-        std::vector<btTypedConstraint*> result;
+        std::vector<RagdollEnhancement::ConeTwist*> result;
         if (fragment)
             for (auto* joint : mConstraints)
-                if (detachedFragment(&joint->getRigidBodyA()) == fragment
-                    && detachedFragment(&joint->getRigidBodyB()) == fragment)
+                if (detachedFragment(&joint->parent()) == fragment
+                    && detachedFragment(&joint->child()) == fragment)
                     result.push_back(joint);
         return result;
     }
@@ -2362,8 +2280,8 @@ namespace MWPhysics
             if (static_cast<std::size_t>(part) < mLastTransforms.size())
                 mLastTransforms[part] = pose;
             poses.emplace_back(mParts[part]->mBone, mParts[part]->mRenderFromBody
-                * osg::Matrixf::rotate(Misc::Convert::toOsg(pose.getRotation()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(pose.getOrigin())));
+                * osg::Matrixf::rotate(Misc::Convert::toOsg(pose.GetQuaternion()))
+                * osg::Matrixf::translate(Misc::Convert::toOsg(pose.GetTranslation())));
         }
         return poses;
     }
@@ -2395,7 +2313,7 @@ namespace MWPhysics
         {
             if (mPartFragment[i] == 0u)
                 continue;
-            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].getOrigin()) - from).length2();
+            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].GetTranslation()) - from).length2();
             if (distSq < bestSq)
                 bestSq = distSq;
         }
@@ -2422,7 +2340,7 @@ namespace MWPhysics
                 fragId = HeadFragment;
             else
                 continue;
-            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].getOrigin()) - from).length2();
+            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].GetTranslation()) - from).length2();
             auto it = std::find_if(result.begin(), result.end(),
                 [fragId](const auto& entry) { return entry.fragment == fragId; });
             if (it == result.end())
@@ -2452,23 +2370,23 @@ namespace MWPhysics
         const auto transforms = mTaskScheduler->readRigidBodyTransforms(bodies);
         if (transforms.size() != bodies.size())
             return false;
-        const btTransform rootInverse = transforms.front().inverse();
-        btVector3 lower(BT_LARGE_FLOAT, BT_LARGE_FLOAT, BT_LARGE_FLOAT), upper = -lower;
+        const JPH::RMat44 rootInverse = transforms.front().InversedRotationTranslation();
+        JPH::Vec3 lower(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()), upper = -lower;
         float mass = 0.f;
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
-            const btScalar invMass = bodies[i]->getInvMass();
+            const float invMass = inverseMass(*bodies[i]);
             if (invMass <= 0)
                 return false;
-            mass += float(btScalar(1) / invMass);
-            btVector3 lo, hi;
-            bodies[i]->getCollisionShape()->getAabb(rootInverse * transforms[i], lo, hi);
-            lower.setMin(lo);
-            upper.setMax(hi);
+            mass += float(float(1) / invMass);
+            const auto bounds = bodies[i]->GetShape()->GetWorldSpaceBounds(rootInverse * transforms[i],
+                JPH::Vec3::sReplicate(1));
+            lower = JPH::Vec3::sMin(lower, bounds.mMin);
+            upper = JPH::Vec3::sMax(upper, bounds.mMax);
         }
-        const btVector3 ext = upper - lower;
-        const float maxExtent = float(btMax(ext.x(), btMax(ext.y(), ext.z())));
-        const float radius = float(ext.length() * btScalar(0.5));
+        const JPH::Vec3 ext = upper - lower;
+        const float maxExtent = float(std::max(ext.GetX(), std::max(ext.GetY(), ext.GetZ())));
+        const float radius = float(ext.Length() * float(0.5));
         if (outMass)
             *outMass = mass;
         if (outMaxExtent)
@@ -2484,9 +2402,9 @@ namespace MWPhysics
     bool Ragdoll::applyKick(std::size_t part, const osg::Vec3f& velocity, const osg::Vec3f& point)
     {
         if (!mRegistered || part >= mParts.size()) return false;
-        auto* control = static_cast<JointFriction*>(mJointFriction.get());
-        if (!mTaskScheduler->applyRagdollKick(mJointFriction.get(), part, Misc::Convert::toBullet(point),
-                Misc::Convert::toBullet(velocity * mKickScale), (std::uint64_t(1) << 63) | ++control->mSerial)) return false;
+        auto* control = static_cast<RagdollController*>(mController.get());
+        if (!mTaskScheduler->applyRagdollKick(mController.get(), part, Misc::Convert::toJolt<JPH::Vec3>(point),
+                Misc::Convert::toJolt<JPH::Vec3>(velocity * mKickScale), (std::uint64_t(1) << 63) | ++control->mSerial)) return false;
         ++mKickCount;
         return true;
     }
@@ -2495,9 +2413,9 @@ namespace MWPhysics
         const osg::Vec3f& localDeltaV, const osg::Vec3f& carryDeltaV, bool isMelee)
     {
         if (!mRegistered || part >= mParts.size()) return false;
-        return mTaskScheduler->applyRagdollCorpseImpulse(mJointFriction.get(), part,
-            Misc::Convert::toBullet(point), Misc::Convert::toBullet(localDeltaV * mKickScale),
-            Misc::Convert::toBullet(carryDeltaV * mKickScale), isMelee);
+        return mTaskScheduler->applyRagdollCorpseImpulse(mController.get(), part,
+            Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(localDeltaV * mKickScale),
+            Misc::Convert::toJolt<JPH::Vec3>(carryDeltaV * mKickScale), isMelee);
     }
 
     bool Ragdoll::applyCorpseImpulseAtPoint(const osg::Vec3f& point,
@@ -2505,20 +2423,20 @@ namespace MWPhysics
         unsigned ignoredFragmentMask)
     {
         if (!mRegistered || mParts.empty()) return false;
-        return mTaskScheduler->applyRagdollCorpseImpulseAtPoint(mJointFriction.get(),
-            Misc::Convert::toBullet(point), Misc::Convert::toBullet(localDeltaV * mKickScale),
-            Misc::Convert::toBullet(carryDeltaV * mKickScale), isMelee, ignoredFragmentMask);
+        return mTaskScheduler->applyRagdollCorpseImpulseAtPoint(mController.get(),
+            Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(localDeltaV * mKickScale),
+            Misc::Convert::toJolt<JPH::Vec3>(carryDeltaV * mKickScale), isMelee, ignoredFragmentMask);
     }
 
     bool Ragdoll::applyGroundFinisherImpulse(const osg::Vec3f& point, float strength, bool pullOut)
     {
         if (!mRegistered || mParts.empty()) return false;
-        return mTaskScheduler->applyRagdollGroundFinisherImpulse(mJointFriction.get(),
-            Misc::Convert::toBullet(point), btScalar(strength * mKickScale), pullOut);
+        return mTaskScheduler->applyRagdollGroundFinisherImpulse(mController.get(),
+            Misc::Convert::toJolt<JPH::Vec3>(point), float(strength * mKickScale), pullOut);
     }
 
     bool Ragdoll::startSuperKick(std::uint64_t token, std::uint64_t kickId, const osg::Vec3f& velocity,
-        const btCollisionObject* attacker)
+        const JPH::Body* attacker)
     {
         if (!mRegistered || mHeadDetached || mTorsoDetached || mSeveredLimbsMask
             || (!mCreature && mBodies.size() != 11)) return false;
@@ -2531,7 +2449,7 @@ namespace MWPhysics
             const float totalMass = mTotalMass;
             const std::size_t chestIdx = findPartByCanonicalBone("Bip01 Spine1").value_or(mParts.size() > 1 ? 1 : 0);
             const osg::Vec3f point = Misc::Convert::toOsg(
-                mTaskScheduler->readRigidBodyTransforms({ mBodies[chestIdx] }).front().getOrigin());
+                mTaskScheduler->readRigidBodyTransforms({ mBodies[chestIdx] }).front().GetTranslation());
             applyImpact(chestIdx, point, (velocity * mKickScale) * totalMass, 0, true);
         }
         getBonePoses(1.f);
@@ -2558,7 +2476,7 @@ namespace MWPhysics
         config.enabled = game.mRagdollEnhancement;
         config.softStops = game.mRagdollSoftStops; config.neutralPose = game.mRagdollNeutralPose;
         config.limbResponse = game.mRagdollLimbResponse;
-        config.selfCollision = game.mRagdollSelfCollision && (!mCreature || mHumanoidEnhancement || mCreatureSelfCollision);
+        config.selfCollision = game.mRagdollSelfCollision;
         config.softStrength = game.mRagdollSoftStrength; config.toneStrength = game.mRagdollToneStrength;
         config.impactStrength = game.mRagdollImpactStrength;
         config.waterEnabled = mWaterEnabled;
@@ -2568,13 +2486,13 @@ namespace MWPhysics
             throw std::runtime_error("Non-finite ragdoll profile strength");
         if (mAppliedConfig && *mAppliedConfig == config)
             return;
-        mTaskScheduler->configureRagdoll(mJointFriction.get(), config);
+        mTaskScheduler->configureRagdoll(mController.get(), config);
         mAppliedConfig = config;
     }
 
     std::map<std::string, double> Ragdoll::getEnhancementState() const
     {
-        auto state = mTaskScheduler->readRagdollControl(mJointFriction.get(), mBodies);
+        auto state = mTaskScheduler->readRagdollControl(mController.get(), mBodies);
         state["limbsMask"] = mSeveredLimbsMask;
         state["limbConstraintCount"] = mJoints.size();
         state["limbDetachTransformError"] = mLimbDetachErrors[0];
@@ -2619,25 +2537,25 @@ namespace MWPhysics
         if (part == std::numeric_limits<std::size_t>::max())
         {
             const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
-            btScalar distance = BT_LARGE_FLOAT;
+            float distance = std::numeric_limits<float>::max();
             for (std::size_t i = 0; i < transforms.size(); ++i)
             {
-                const auto delta = transforms[i].getOrigin() - Misc::Convert::toBullet(point);
-                if (delta.length2() < distance) { distance = delta.length2(); part = i; }
+                const auto delta = transforms[i].GetTranslation() - Misc::Convert::toJolt<JPH::Vec3>(point);
+                if (delta.LengthSq() < distance) { distance = delta.LengthSq(); part = i; }
             }
         }
         if (!id)
-            id = (std::uint64_t(1) << 62) | ++static_cast<JointFriction*>(mJointFriction.get())->mSerial;
+            id = (std::uint64_t(1) << 62) | ++static_cast<RagdollController*>(mController.get())->mSerial;
         if (mCreature)
         {
             if (part >= mParts.size()) return false;
             if (!Settings::game().mRagdollEnhancement)
             {
                 if (alreadyApplied) return false;
-                const btScalar mass = mTotalMass;
+                const float mass = mTotalMass;
                 if (!std::isfinite(mass) || mass <= 0) return false;
-                const bool applied = mTaskScheduler->applyRagdollKick(mJointFriction.get(), part,
-                    Misc::Convert::toBullet(point), Misc::Convert::toBullet(impulse) / mass, id);
+                const bool applied = mTaskScheduler->applyRagdollKick(mController.get(), part,
+                    Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(impulse) / mass, id);
                 if (applied && !mImpulse.length2())
                 {
                     mImpulse = impulse;
@@ -2650,13 +2568,13 @@ namespace MWPhysics
             osg::Vec3f effectiveImpulse = impulse;
             if (!alreadyApplied)
             {
-                const btScalar mass = mTotalMass;
+                const float mass = mTotalMass;
                 if (!std::isfinite(mass) || mass <= 0) return false;
                 const float lightScale = std::clamp(static_cast<float>(mass) / 64.f, 0.12f, 1.f);
                 effectiveImpulse *= lightScale;
             }
-            const bool applied = mTaskScheduler->applyRagdollImpact(mJointFriction.get(),
-                { id, part, Misc::Convert::toBullet(point), Misc::Convert::toBullet(effectiveImpulse), alreadyApplied });
+            const bool applied = mTaskScheduler->applyRagdollImpact(mController.get(),
+                { id, part, Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(effectiveImpulse), alreadyApplied });
             if (applied && !alreadyApplied && getEnhancementState().at("simulatedAge") == 0)
             {
                 mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies, &mLinearVelocities, &mAngularVelocities);
@@ -2666,8 +2584,8 @@ namespace MWPhysics
             }
             return applied;
         }
-        const bool applied = mTaskScheduler->applyRagdollImpact(mJointFriction.get(),
-            { id, part, Misc::Convert::toBullet(point), Misc::Convert::toBullet(impulse), alreadyApplied });
+        const bool applied = mTaskScheduler->applyRagdollImpact(mController.get(),
+            { id, part, Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(impulse), alreadyApplied });
         if (applied && !alreadyApplied && getEnhancementState().at("simulatedAge") == 0)
         {
             // Native lethal hits create the pose with zero kick, then deliver J.
@@ -2693,21 +2611,21 @@ namespace MWPhysics
         }
         if (mBodies.size() <= index)
             return false;
-        std::vector<btVector3> velocities, spins;
+        std::vector<JPH::Vec3> velocities, spins;
         const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies, &velocities, &spins);
         const auto& transform = transforms[index];
-        frame = osg::Matrixf::rotate(Misc::Convert::toOsg(transform.getRotation()))
-            * osg::Matrixf::translate(Misc::Convert::toOsg(transform.getOrigin()));
+        frame = osg::Matrixf::rotate(Misc::Convert::toOsg(transform.GetQuaternion()))
+            * osg::Matrixf::translate(Misc::Convert::toOsg(transform.GetTranslation()));
         linear = Misc::Convert::toOsg(velocities[index]);
         angular = Misc::Convert::toOsg(spins[index]);
         return true;
     }
 
-    std::vector<btRigidBody*> Ragdoll::getEquipmentGripBodies() const
+    std::vector<JPH::Body*> Ragdoll::getEquipmentGripBodies() const
     {
         if (mCreature)
         {
-            std::vector<btRigidBody*> bodies;
+            std::vector<JPH::Body*> bodies;
             if (const auto l = findPartByCanonicalBone("Bip01 L Forearm"); l && *l < mBodies.size())
                 bodies.push_back(mBodies[*l]);
             if (const auto r = findPartByCanonicalBone("Bip01 R Forearm"); r && *r < mBodies.size())
@@ -2725,12 +2643,12 @@ namespace MWPhysics
         for (size_t i=0; i<mParts.size(); ++i)
         {
             const auto* body = mParts[i]->mBody;
-            const float inverseMass = body->getInvMass();
-            if (inverseMass <= 0.f || body->isStaticOrKinematicObject())
+            const float invMass = inverseMass(*body);
+            if (invMass <= 0.f || !body->IsDynamic())
                 continue;
-            const float m = 1.f / inverseMass;
+            const float m = 1.f / invMass;
             mass += m;
-            center += Misc::Convert::toOsg(mLastTransforms[i].getOrigin())*m;
+            center += Misc::Convert::toOsg(mLastTransforms[i].GetTranslation())*m;
             velocity += Misc::Convert::toOsg(mLinearVelocities[i])*m;
         }
         if (mass > 0.f)
@@ -2749,12 +2667,11 @@ namespace MWPhysics
         float result = 0.f;
         for (const auto& joint : mJoints)
         {
-            const auto* cone = static_cast<const btConeTwistConstraint*>(joint.get());
-            const auto a = std::find(mBodies.begin(), mBodies.end(), &joint->getRigidBodyA());
-            const auto b = std::find(mBodies.begin(), mBodies.end(), &joint->getRigidBodyB());
-            const btVector3 anchorA = mLastTransforms[a - mBodies.begin()] * cone->getAFrame().getOrigin();
-            const btVector3 anchorB = mLastTransforms[b - mBodies.begin()] * cone->getBFrame().getOrigin();
-            result = std::max(result, static_cast<float>((anchorA - anchorB).length()));
+            const auto a = std::find(mBodies.begin(), mBodies.end(), &joint->parent());
+            const auto b = std::find(mBodies.begin(), mBodies.end(), &joint->child());
+            const auto anchorA = mLastTransforms[a - mBodies.begin()] * joint->parentFrame().GetTranslation();
+            const auto anchorB = mLastTransforms[b - mBodies.begin()] * joint->childFrame().GetTranslation();
+            result = std::max(result, static_cast<float>((anchorA - anchorB).Length()));
         }
         return result;
     }
@@ -2765,8 +2682,8 @@ namespace MWPhysics
             return std::nullopt;
         const auto& body = mLastTransforms.front();
         return (mParts.front()->mRenderFromBody
-            * osg::Matrixf::rotate(Misc::Convert::toOsg(body.getRotation()))
-            * osg::Matrixf::translate(Misc::Convert::toOsg(body.getOrigin()))).getTrans() + mActorOffset;
+            * osg::Matrixf::rotate(Misc::Convert::toOsg(body.GetQuaternion()))
+            * osg::Matrixf::translate(Misc::Convert::toOsg(body.GetTranslation()))).getTrans() + mActorOffset;
     }
 
     MWWorld::Ptr Ragdoll::getPtr() const

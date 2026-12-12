@@ -5,22 +5,33 @@
 #include "objecttransform.hpp"
 #include <memory>
 
-#include <components/resource/bulletshape.hpp>
+#include <components/resource/physicsshape.hpp>
 
-#include <LinearMath/btTransform.h>
+#include <Jolt/Physics/Collision/Shape/CompoundShape.h>
+
+#include <osg/Matrixd>
+#include <osg/ref_ptr>
 
 #include <functional>
 #include <vector>
 
-class btCollisionShape;
-class btCompoundShape;
-
 namespace DetourNavigator
 {
+    static inline osg::Matrixd getSubShapeTransform(const JPH::CompoundShape& parent, const JPH::CompoundShape::SubShape& subShape)
+    {
+        auto subRot = subShape.GetRotation();
+        auto comPos = parent.GetCenterOfMass() + subShape.GetPositionCOM();
+        auto subPos = comPos - subRot * subShape.mShape->GetCenterOfMass();
+        osg::Matrixd trans;
+        trans.makeRotate(osg::Quat(subRot.GetX(), subRot.GetY(), subRot.GetZ(), subRot.GetW()));
+        trans.setTrans(osg::Vec3f(subPos.GetX(), subPos.GetY(), subPos.GetZ()));
+        return trans;
+    }
+
     class CollisionShape
     {
     public:
-        CollisionShape(std::shared_ptr<const Resource::BulletShapeInstance> instance, const btCollisionShape& shape,
+        CollisionShape(std::shared_ptr<const Resource::PhysicsShapeInstance> instance, const JPH::Shape& shape,
             const ObjectTransform& transform)
             : mInstance(std::move(instance))
             , mShape(shape)
@@ -28,58 +39,64 @@ namespace DetourNavigator
         {
         }
 
-        const std::shared_ptr<const Resource::BulletShapeInstance>& getInstance() const { return mInstance; }
-        const btCollisionShape& getShape() const { return mShape; }
+        const std::shared_ptr<const Resource::PhysicsShapeInstance>& getInstance() const { return mInstance; }
+        const JPH::Shape& getShape() const { return mShape; }
         const ObjectTransform& getObjectTransform() const { return mObjectTransform; }
 
     private:
-        std::shared_ptr<const Resource::BulletShapeInstance> mInstance;
-        std::reference_wrapper<const btCollisionShape> mShape;
+        std::shared_ptr<const Resource::PhysicsShapeInstance> mInstance;
+        const JPH::Shape& mShape;
         ObjectTransform mObjectTransform;
     };
 
     class ChildRecastMeshObject
     {
     public:
-        ChildRecastMeshObject(const btCollisionShape& shape, const btTransform& transform, const AreaType areaType);
+        ChildRecastMeshObject(
+            const JPH::CompoundShape::SubShape& shape, const osg::Matrixd& transform, const AreaType areaType);
 
-        bool update(const btTransform& transform, const AreaType areaType);
+        bool update(const osg::Matrixd& transform, const AreaType areaType);
 
-        const btCollisionShape& getShape() const { return mShape; }
+        const JPH::RefConst<JPH::Shape> getShape() const { return mShape.get().mShape; }
 
-        const btTransform& getTransform() const { return mTransform; }
+        const osg::Matrixd& getTransform() const { return mTransform; }
 
         AreaType getAreaType() const { return mAreaType; }
 
     private:
-        std::reference_wrapper<const btCollisionShape> mShape;
-        btTransform mTransform;
+        std::reference_wrapper<const JPH::CompoundShape::SubShape> mShape;
+        osg::Matrixd mTransform;
         AreaType mAreaType;
-        btVector3 mLocalScaling;
+        JPH::Vec3 mLocalScaling;
         std::vector<ChildRecastMeshObject> mChildren;
     };
 
     class RecastMeshObject
     {
     public:
-        RecastMeshObject(const CollisionShape& shape, const btTransform& transform, const AreaType areaType);
+        RecastMeshObject(const CollisionShape& shape, const osg::Matrixd& transform, const AreaType areaType);
 
-        bool update(const btTransform& transform, const AreaType areaType) { return mImpl.update(transform, areaType); }
+        bool update(const osg::Matrixd& transform, const AreaType areaType);
 
-        const std::shared_ptr<const Resource::BulletShapeInstance>& getInstance() const { return mInstance; }
+        const std::shared_ptr<const Resource::PhysicsShapeInstance>& getInstance() const { return mInstance; }
 
-        const btCollisionShape& getShape() const { return mImpl.getShape(); }
+        const JPH::Shape& getShape() const { return mShape; }
 
-        const btTransform& getTransform() const { return mImpl.getTransform(); }
+        const osg::Matrixd& getTransform() const { return mTransform; }
 
-        AreaType getAreaType() const { return mImpl.getAreaType(); }
+        AreaType getAreaType() const { return mAreaType; }
 
         const ObjectTransform& getObjectTransform() const { return mObjectTransform; }
 
     private:
-        std::shared_ptr<const Resource::BulletShapeInstance> mInstance;
+        std::shared_ptr<const Resource::PhysicsShapeInstance> mInstance;
         ObjectTransform mObjectTransform;
-        ChildRecastMeshObject mImpl;
+
+        const JPH::Shape& mShape;
+        osg::Matrixd mTransform;
+        AreaType mAreaType;
+        JPH::Vec3 mLocalScaling;
+        std::vector<ChildRecastMeshObject> mChildren;
     };
 }
 

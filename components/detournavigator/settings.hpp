@@ -56,7 +56,8 @@ namespace DetourNavigator
         std::uint64_t mMaxDbFileSize = 0;
     };
 
-    inline constexpr std::int64_t navMeshFormatVersion = 2;
+    // Rebuild cached tiles with the LAND diamond pattern and Jolt collision meshes.
+    inline constexpr std::int64_t navMeshFormatVersion = 3;
 
     Settings makeSettingsFromSettingsManager(Debug::Level maxLogLevel);
 }

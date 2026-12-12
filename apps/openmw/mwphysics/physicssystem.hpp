@@ -23,7 +23,7 @@
 
 #include "../mwworld/ptr.hpp"
 
-#include "collisiontype.hpp"
+#include "joltlayers.hpp"
 #include "raycasting.hpp"
 
 namespace osg
@@ -35,23 +35,19 @@ namespace osg
 namespace MWRender
 {
     class Animation;
+    class JoltDebugDrawer;
 }
 
 namespace Resource
 {
-    class BulletShapeManager;
+    class PhysicsShapeManager;
     class ResourceSystem;
 }
 
-class btCollisionWorld;
-class btSequentialImpulseConstraintSolver;
-class btIDebugDraw;
-class btBroadphaseInterface;
-class btDefaultCollisionConfiguration;
-class btCollisionDispatcher;
-class btCollisionObject;
-class btCollisionShape;
-class btVector3;
+namespace JPH
+{
+    class Body;
+}
 
 namespace ESMTerrain
 {
@@ -61,6 +57,7 @@ namespace ESMTerrain
 namespace MWPhysics
 {
     class HeightField;
+    class MWWater;
     class Object;
     class Actor;
     class Ragdoll;
@@ -109,13 +106,14 @@ namespace MWPhysics
         float mExternalImpactSpeed = 0.f;
         osg::Vec3f mExternalImpactPosition;
         osg::Vec3f mExternalImpactNormal;
-        const btCollisionObject* mExternalImpactObject = nullptr;
-        const btCollisionObject* mStandingOn;
+        const JPH::Body* mExternalImpactObject = nullptr;
+        const JPH::Body* mStandingOn;
         bool mIsOnGround;
         bool mIsOnSlope;
         bool mWalkingOnWater;
         const bool mInert;
-        btCollisionObject* mCollisionObject;
+        JPH::Body* mCollisionObject;
+        const int mCollisionMask;
         const float mSwimLevel;
         const float mSlowFall;
         osg::Vec2f mRotation;
@@ -138,8 +136,8 @@ namespace MWPhysics
         ProjectileFrameData(Projectile& projectile, std::shared_ptr<const std::vector<ProjectileShield>> shields);
         osg::Vec3f mPosition;
         osg::Vec3f mMovement;
-        const btCollisionObject* mCaster;
-        const btCollisionObject* mCollisionObject;
+        const JPH::Body* mCaster;
+        const JPH::Body* mCollisionObject;
         Projectile* mProjectile;
         std::shared_ptr<const std::vector<ProjectileShield>> mShields;
     };
@@ -239,11 +237,12 @@ namespace MWPhysics
     class PhysicsSystem : public RayCastingInterface
     {
     public:
-        PhysicsSystem(Resource::ResourceSystem* resourceSystem, std::unique_ptr<btIDebugDraw> debugDrawer);
+        PhysicsSystem(Resource::ResourceSystem* resourceSystem, osg::ref_ptr<osg::Group> parentNode);
         virtual ~PhysicsSystem();
 
-        Resource::BulletShapeManager* getShapeManager();
+        Resource::PhysicsShapeManager* getShapeManager();
 
+        void optimize();
         void enableWater(float height);
         void setWaterHeight(float height);
         void disableWater();
@@ -253,7 +252,7 @@ namespace MWPhysics
         }
 
         void addObject(const MWWorld::Ptr& ptr, VFS::Path::NormalizedView mesh, osg::Quat rotation,
-            int collisionType = CollisionType_World);
+            int collisionType = Layers::WORLD);
         void addActor(const MWWorld::Ptr& ptr, VFS::Path::NormalizedView mesh);
 
         int addProjectile(
@@ -307,8 +306,7 @@ namespace MWPhysics
         void updateRotation(const MWWorld::Ptr& ptr, osg::Quat rotate);
         void updatePosition(const MWWorld::Ptr& ptr);
 
-        void addHeightField(const float* heights, int x, int y, int size, int verts, float minH, float maxH,
-            std::shared_ptr<const ESMTerrain::LandObject> holdObject);
+        void addHeightField(const float* heights, int x, int y, int size, int verts, float minH, float maxH);
 
         void removeHeightField(int x, int y);
 
@@ -390,11 +388,11 @@ namespace MWPhysics
         /// ignoring all other actors.
         RayCastingResult castRay(const osg::Vec3f& from, const osg::Vec3f& to,
             const std::vector<MWWorld::ConstPtr>& ignore = {}, const std::vector<MWWorld::Ptr>& targets = {},
-            int mask = CollisionType_Default, int group = 0xff) const override;
+            int mask = CollisionMask_Default, int group = 0xff) const override;
         using RayCastingInterface::castRay;
 
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
-            int mask = CollisionType_Default, int group = 0xff) const override;
+            int mask = CollisionMask_Default, int group = 0xff) const override;
         // Something below the shoulders right behind a kicked actor that it trips over.
         bool tripObstacleBehind(
             const osg::Vec3f& position, const osg::Vec3f& direction, const osg::Vec3f& half, float units) const;
@@ -468,7 +466,7 @@ namespace MWPhysics
             const MWWorld::LiveCellRefBase* actor, const osg::Vec3f& position, float radius) const;
 
         void reportStats(unsigned int frameNumber, Misc::FrameStats& stats) const;
-        void reportCollision(const btVector3& position, const btVector3& normal);
+        void reportCollision(const osg::Vec3f& position, const osg::Vec3f& normal);
 
         float mPhysicsDt;
 
@@ -485,14 +483,9 @@ namespace MWPhysics
 
         void prepareSimulation(bool willSimulate, std::vector<Simulation>& simulations);
 
-        std::unique_ptr<btBroadphaseInterface> mBroadphase;
-        std::unique_ptr<btDefaultCollisionConfiguration> mCollisionConfiguration;
-        std::unique_ptr<btCollisionDispatcher> mDispatcher;
-        std::unique_ptr<btSequentialImpulseConstraintSolver> mDynamicsSolver;
-        std::unique_ptr<btCollisionWorld> mCollisionWorld;
         std::unique_ptr<PhysicsTaskScheduler> mTaskScheduler;
 
-        std::unique_ptr<Resource::BulletShapeManager> mShapeManager;
+        std::unique_ptr<Resource::PhysicsShapeManager> mShapeManager;
         Resource::ResourceSystem* mResourceSystem;
 
         using ObjectMap = std::unordered_map<const MWWorld::LiveCellRefBase*, std::shared_ptr<Object>>;
@@ -568,10 +561,8 @@ namespace MWPhysics
         float mWaterHeight;
         bool mWaterEnabled;
 
-        std::unique_ptr<btCollisionObject> mWaterCollisionObject;
-        std::unique_ptr<btCollisionShape> mWaterCollisionShape;
-
-        std::unique_ptr<btIDebugDraw> mDebugDrawer;
+        std::unique_ptr<MWWater> mWater;
+        std::unique_ptr<MWRender::JoltDebugDrawer> mDebugDrawer;
 
         std::size_t mSimulationsCounter = 0;
         std::array<std::vector<Simulation>, 2> mSimulations;

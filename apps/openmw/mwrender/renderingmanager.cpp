@@ -357,7 +357,7 @@ namespace MWRender
             -> std::optional<BrutalBlood::Surface> {
             const auto world = MWBase::Environment::get().getWorld();
             const auto hit = world->getRayCasting()->castRay(
-                origin, end, MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap);
+                origin, end, MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP);
             if (!hit.mHit || (!hit.mHitObject.isEmpty() && hit.mHitObject.getType() != ESM::Static::sRecordId))
                 return std::nullopt;
             const auto player = world->getPlayerPtr();

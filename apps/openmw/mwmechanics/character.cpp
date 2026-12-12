@@ -206,9 +206,9 @@ namespace
         }
     }
 
-    constexpr int sFinisherGround = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-        | MWPhysics::CollisionType_HeightMap;
-    constexpr int sBackstabObstruction = sFinisherGround | MWPhysics::CollisionType_Dynamic;
+    constexpr int sFinisherGround = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+        | MWPhysics::Layers::HEIGHTMAP;
+    constexpr int sBackstabObstruction = sFinisherGround | MWPhysics::Layers::DYNAMIC_WORLD;
 
     float backstabBlend(float fraction)
     {
@@ -2177,8 +2177,8 @@ namespace MWMechanics
             || torso.z() > origin.z() || torso.z() < playerPose.pos[2] - radius)
             return std::nullopt;
 
-        constexpr int mask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-            | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Dynamic | MWPhysics::CollisionType_Actor;
+        constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::ACTOR;
         if (world->getRayCasting()->castRay(origin, torso, { mPtr, target }, {}, mask).mHit)
             return std::nullopt;
         MWPhysics::RayCastingResult surface;
@@ -2488,7 +2488,7 @@ namespace MWMechanics
         if (towardTorso.normalize() > .01f && aim * towardTorso < aimCos)
             return false;
         if (world->getRayCasting()->castRay(origin, torso, { mPtr, target }, {},
-                sBackstabObstruction | MWPhysics::CollisionType_Actor).mHit)
+                sBackstabObstruction | MWPhysics::Layers::ACTOR).mHit)
             return false;
 
         return true;
@@ -7711,8 +7711,8 @@ namespace MWMechanics
         point = front + right * lateral
             + osg::Vec3f(0, 0, std::clamp(point.z(), base.z() + 6.f, top) - base.z());
 
-        constexpr int mask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-            | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Dynamic | MWPhysics::CollisionType_Actor;
+        constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::ACTOR;
         const auto cover = world->getRayCasting()->castRay(origin, point, { opponent, mPtr }, {}, mask);
         if (cover.mHit && (cover.mHitPos - origin).length() + .5f < (point - origin).length())
         {

@@ -1,5 +1,5 @@
 # Build environment for the Brutal Morrowind Linux package: Debian 13 with its
-# GCC and Qt 6.8, plus SDL2, OpenAL, Bullet, MyGUI, the OpenMW OpenSceneGraph
+# GCC and Qt 6.8, plus SDL2, OpenAL, MyGUI, the OpenMW OpenSceneGraph
 # fork and FFmpeg built at pinned versions (build-deps.sh, into /opt/deps).
 # Used locally with podman and by GitHub Actions.
 FROM docker.io/library/debian:13

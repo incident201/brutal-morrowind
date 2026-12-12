@@ -15,13 +15,8 @@
 #include <vector>
 #include <osg/Matrixf>
 #include <osg/Vec3f>
-#include <LinearMath/btTransform.h>
 #include "ptrholder.hpp"
 #include "ragdollstep.hpp"
-class btRigidBody;
-class btCollisionObject;
-class btTypedConstraint;
-class btActionInterface;
 namespace MWPhysics
 {
     class PhysicsTaskScheduler;
@@ -47,23 +42,23 @@ namespace MWPhysics
             const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
             const ExtremityVertices& surfaceVertices = {}, const UnsupportedExtremityBones& unsupportedBones = {},
-            KickProfile kickProfile = KickProfile::Chest, bool skipSanitize = false);
+            KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active);
         // A creature's body from its planned rig.
         Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
             const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
-            KickProfile kickProfile = KickProfile::Chest, bool skipSanitize = false, bool startAsleep = false);
+            KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active);
         ~Ragdoll();
         // Render-only interpolation; omitted alpha uses the scheduler's coherent residual clock.
-        // Physical transforms and velocities remain the exact latest completed Bullet step.
+        // Physical transforms and velocities remain the exact latest completed Jolt step.
         std::vector<std::pair<std::string, osg::Matrixf>> getBonePoses(
             std::optional<float> interpolation = std::nullopt, bool onlyChanged = false) const;
         std::optional<osg::Vec3f> getActorPosition();
         const std::vector<std::pair<std::string, osg::Matrixf>>& getLastBonePoses() const { return mLastPoses; }
         void updatePtr(const MWWorld::Ptr& updated);
         MWWorld::Ptr getPtr() const;
-        const std::vector<btRigidBody*>& getCollisionBodies() const { return mBodies; }
-        btActionInterface* getStepAction() const { return mRegistered ? mJointFriction.get() : nullptr; }
+        const std::vector<JPH::Body*>& getCollisionBodies() const { return mBodies; }
+        RagdollStepAction* getStepAction() const { return mRegistered ? mController.get() : nullptr; }
         std::size_t partCount() const { return mParts.size(); }
         float maxJointError() const;
         std::vector<osg::Vec3f> getDynamics() const;
@@ -100,9 +95,9 @@ namespace MWPhysics
         static constexpr unsigned HeadFragment = 16;
         static constexpr unsigned BisectionFragment = 32;
         MWWorld::DetachedFragmentValues detachedFragmentDistances(const osg::Vec3f& from) const;
-        unsigned detachedFragment(const btCollisionObject* body) const;
-        std::vector<btRigidBody*> detachedBodies(unsigned fragment) const;
-        std::vector<btTypedConstraint*> detachedJoints(unsigned fragment) const;
+        unsigned detachedFragment(const JPH::Body* body) const;
+        std::vector<JPH::Body*> detachedBodies(unsigned fragment) const;
+        std::vector<RagdollEnhancement::ConeTwist*> detachedJoints(unsigned fragment) const;
         std::vector<std::pair<std::string, osg::Matrixf>> detachedBonePoses(unsigned fragment) const;
         const osg::Matrixf& getHeadBoneFromBody() const;
         bool isCreature() const { return mCreature; }
@@ -124,37 +119,38 @@ namespace MWPhysics
         void configureEnhancement();
         void setWater(bool enabled, float height) { mWaterEnabled = enabled; mWaterHeight = height; }
         bool getEquipmentFrame(bool left, osg::Matrixf& frame, osg::Vec3f& linear, osg::Vec3f& angular) const;
-        std::vector<btRigidBody*> getEquipmentGripBodies() const;
+        std::vector<JPH::Body*> getEquipmentGripBodies() const;
         bool startSuperKick(std::uint64_t token, std::uint64_t kickId, const osg::Vec3f& velocity,
-            const btCollisionObject* attacker);
+            const JPH::Body* attacker);
         std::map<std::string, double> getSuperKickState() const;
         void guardSuperKickSpawn();
     private:
         struct Part;
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
         bool isDescendantOf(std::size_t part, std::size_t root) const;
-        void makeBody(Part& part, const btTransform& bodyWorld, float mass, float thickness);
-        void addToWorld(bool skipSanitize = false);
-        void addJointFriction();
+        void makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass);
+        void addToWorld(RagdollStart start);
+        void setupController();
         void recordInitialPose(const BoneMatrices& bones);
         void addJoint(size_t parentIndex, size_t childIndex, const osg::Vec3f& position,
             float swing1, float swing2, float twist);
         PhysicsTaskScheduler* mTaskScheduler;
         std::atomic<bool> mLivingRagdoll{ false };
         std::vector<std::unique_ptr<Part>> mParts;
-        std::vector<std::unique_ptr<btTypedConstraint>> mJoints;
-        std::unique_ptr<btActionInterface> mJointFriction;
-        std::vector<btRigidBody*> mBodies;
-        std::vector<btTypedConstraint*> mConstraints;
-        std::array<btQuaternion, 11> mBoneInBody;
-        mutable std::vector<btTransform> mLastTransforms;
-        mutable std::vector<btTransform> mLastRenderedTransforms;
-        mutable std::vector<btTransform> mLastPublishedTransforms;
+        std::size_t mRootPoseIndex = 0;
+        std::vector<std::unique_ptr<RagdollEnhancement::ConeTwist>> mJoints;
+        std::unique_ptr<RagdollStepAction> mController;
+        std::vector<JPH::Body*> mBodies;
+        std::vector<RagdollEnhancement::ConeTwist*> mConstraints;
+        std::array<JPH::Quat, 11> mBoneInBody;
+        mutable std::vector<JPH::RMat44> mLastTransforms;
+        mutable std::vector<JPH::RMat44> mLastRenderedTransforms;
+        mutable std::vector<JPH::RMat44> mLastPublishedTransforms;
         std::optional<RagdollControlConfig> mAppliedConfig;
         mutable std::vector<std::pair<std::string, osg::Matrixf>> mLastPoses;
         osg::Vec3f mActorOffset;
         osg::Vec3f mInitialRootVelocity, mInheritedVelocity, mImpulse, mContact, mCOM, mCOMVelocity, mInitialCOMVelocity;
-        mutable std::vector<btVector3> mLinearVelocities, mAngularVelocities;
+        mutable std::vector<JPH::Vec3> mLinearVelocities, mAngularVelocities;
         mutable float mMaxSpeed = 0.f, mMaxAngularSpeed = 0.f;
         float mInitialMaxAngularSpeed = 0.f;
         float mInitialPoseError = 0.f, mInitialRotationError=0.f, mInitialMatrixError=0.f;
@@ -165,12 +161,12 @@ namespace MWPhysics
         std::size_t mHeadPart = 0;
         bool mHasHeadPart = false;
         std::vector<unsigned> mPartFragment;
-        std::array<btScalar, 3> mLimbDetachErrors{};
+        std::array<float, 3> mLimbDetachErrors{};
         bool mLimbPoseRestored = false, mLimbPosePayloadRejected = false;
-        btScalar mLimbPoseRestoreError = 0;
-        std::array<btScalar, 3> mTorsoDetachErrors{};
+        float mLimbPoseRestoreError = 0;
+        std::array<float, 3> mTorsoDetachErrors{};
         bool mTorsoPoseRestored = false, mTorsoPosePayloadRejected = false;
-        btScalar mTorsoPoseRestoreError = 0, mTorsoPoseRestoreDisplacement = 0,
+        float mTorsoPoseRestoreError = 0, mTorsoPoseRestoreDisplacement = 0,
             mTorsoPoseRestoreRotation = 0, mTorsoPoseAnchorDistance = 0;
         int mKickCount = 0;
         float mHeadDetachTransformError = 0.f;
@@ -184,8 +180,6 @@ namespace MWPhysics
         bool mRegistered = false;
         bool mCreature = false;
         float mTotalMass = 0.f; // Immutable dynamic mass; held fragments temporarily have zero inverse mass.
-        bool mHumanoidEnhancement = false;
-        bool mCreatureSelfCollision = false;
         float mKickScale = 1.f;
         bool mWaterEnabled = false;
         float mWaterHeight = 0.f;

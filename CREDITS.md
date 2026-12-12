@@ -2,8 +2,14 @@
 
 ## OpenMW
 
-Brutal Morrowind is a fork of [OpenMW](https://gitlab.com/OpenMW/openmw) 0.51.0, GPLv3.
+Brutal Morrowind is a fork of [OpenMW](https://gitlab.com/OpenMW/openmw) 0.52.0 RC2, GPLv3.
 Its authors are listed in `AUTHORS.md`.
+
+## Jolt Physics
+
+The engine uses [Jolt Physics 5.7.0](https://github.com/jrouwe/JoltPhysics/releases/tag/v5.7.0)
+by Jorrit Rouwe, distributed under the MIT license (see `JoltPhysics-LICENSE.txt`).
+The integration builds on [OpenMW merge request !5153](https://gitlab.com/OpenMW/openmw/-/merge_requests/5153).
 
 ## Morrowind Modern Physics
 
@@ -13,7 +19,7 @@ commit `eb50a40`, GPLv3. The derived files and functions are marked in the sourc
 
 * `apps/openmw/mwphysics/ragdoll.cpp`, `apps/openmw/mwphysics/ragdoll.hpp`
 * `apps/openmw/mwphysics/object.cpp`: dynamic bodies
-* `apps/openmw/mwphysics/mtphysics.cpp`: dynamic object bodies
+* `apps/openmw/mwphysics/dynamicprops.cpp`: dynamic object bodies
 * `apps/openmw/mwphysics/physicssystem.cpp`: `moveDynamicObjects`
 * `apps/openmw/mwrender/animation.cpp`: `getBoneWorldMatrix`, `setBoneWorldMatrix`, `stopAllAnimations`,
   `attachStuckProjectile` (missiles stuck in bodies)

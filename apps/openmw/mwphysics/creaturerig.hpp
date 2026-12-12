@@ -56,6 +56,7 @@ namespace MWPhysics
     struct CreatureRig
     {
         std::vector<CreatureRigPart> mParts;
+        std::size_t mRootPoseIndex = 0; // original position of the physical root in NIF traversal order
         CreatureArchetype mArchetype = CreatureArchetype::Generic;
         float mTotalMass = 0.f;
         float mBodyExtent = 100.f;

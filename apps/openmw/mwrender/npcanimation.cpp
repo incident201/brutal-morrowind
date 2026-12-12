@@ -2023,8 +2023,8 @@ namespace MWRender
         MWPhysics::RayCastingResult center{};
         if (groundedLow)
             center = rays->castRay(osg::Vec3f(origin + osg::Vec3d(0., 0., 16.)),
-                osg::Vec3f(origin - osg::Vec3d(0., 0., 48.)), MWPhysics::CollisionType_World
-                    | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door);
+                osg::Vec3f(origin - osg::Vec3d(0., 0., 48.)), MWPhysics::Layers::WORLD
+                    | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR);
         bool supportedLow = groundedLow && center.mHit && center.mHitNormal.z() > .694f;
         if (supportedLow && support * center.mHitNormal > .999f)
         {
@@ -2068,8 +2068,8 @@ namespace MWRender
                     const osg::Vec3d xy = origin + reach * fraction;
                     const double z = planeZ - grade * reach * fraction;
                     return rays->castRay(osg::Vec3f(xy.x(), xy.y(), z + 48.),
-                        osg::Vec3f(xy.x(), xy.y(), z - 48.), MWPhysics::CollisionType_World
-                            | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door);
+                        osg::Vec3f(xy.x(), xy.y(), z - 48.), MWPhysics::Layers::WORLD
+                            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR);
                 };
                 const auto foot = floorAt(1.);
                 if (foot.mHit && foot.mHitNormal.z() > .694f)

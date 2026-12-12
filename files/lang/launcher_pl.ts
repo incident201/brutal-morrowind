@@ -1060,8 +1060,8 @@ Logi i ustawienia zmienione za pomocą programu uruchamiającego i w grze zostan
         <translation>Nie dotyczy wilkołaków</translation>
     </message>
     <message>
-        <source>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;How many threads will be spawned to compute physics update in the background. A value of 0 means that the update will be performed in the main thread.&lt;/p&gt;&lt;p&gt;A value greater than 1 requires the Bullet library be compiled with multithreading support.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</source>
-        <translation>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Ile wątków zostanie utworzonych do obliczania aktualizacji fizyki w tle. Wartość 0 oznacza, że aktualizacja będzie wykonywana w głównym wątku.&lt;/p&gt;&lt;p&gt;Wartość większa niż 1 wymaga, aby biblioteka Bullet była skompilowana z obsługą wielowątkowości.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</translation>
+        <source>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;How many threads will be spawned to compute physics update in the background. A value of 0 means that the update will be performed in the main thread.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</source>
+        <translation>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Ile wątków zostanie utworzonych do obliczania aktualizacji fizyki w tle. Wartość 0 oznacza, że aktualizacja będzie wykonywana w głównym wątku.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</translation>
     </message>
     <message>
         <source>Background Physics Threads</source>

@@ -11,7 +11,7 @@ MOUNT="$(mktemp -d)"
 hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -readonly > /dev/null
 trap 'hdiutil detach "$MOUNT" > /dev/null || true' EXIT
 
-EXPECTED_PACKAGE_FILES=('AUTHORS.md' 'Applications' 'BrutalMorrowind.app' 'CHANGELOG.md' 'LICENSE' 'README.md')
+EXPECTED_PACKAGE_FILES=('AUTHORS.md' 'Applications' 'BrutalMorrowind.app' 'CHANGELOG.md' 'JoltPhysics-LICENSE.txt' 'LICENSE' 'README.md')
 PACKAGE_FILES=$(ls "$MOUNT" | LC_ALL=C sort)
 
 if ! DIFF=$(diff <(printf "%s\n" "${EXPECTED_PACKAGE_FILES[@]}") <(printf "%s\n" "${PACKAGE_FILES[@]}")); then

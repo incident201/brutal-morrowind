@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <apps/openmw/mwphysics/collisiontype.hpp>
+#include <apps/openmw/mwphysics/joltlayers.hpp>
 #include <apps/openmw/mwphysics/projectile.hpp>
 
 namespace
@@ -55,10 +55,10 @@ namespace
     TEST(ProjectileImpact, SeparatesProjectileCollisionsFromTerrain)
     {
         using namespace MWPhysics;
-        EXPECT_EQ(getProjectileHitType(CollisionType_Projectile), ProjectileHitType::Projectile);
-        EXPECT_EQ(getProjectileHitType(CollisionType_HeightMap), ProjectileHitType::Terrain);
-        EXPECT_EQ(getProjectileHitType(CollisionType_Water), ProjectileHitType::Water);
-        EXPECT_EQ(getProjectileHitType(CollisionType_World | CollisionType_Dynamic), ProjectileHitType::World);
+        EXPECT_EQ(getProjectileHitType(Layers::PROJECTILE), ProjectileHitType::Projectile);
+        EXPECT_EQ(getProjectileHitType(Layers::HEIGHTMAP), ProjectileHitType::Terrain);
+        EXPECT_EQ(getProjectileHitType(Layers::WATER), ProjectileHitType::Water);
+        EXPECT_EQ(getProjectileHitType(Layers::WORLD | Layers::DYNAMIC_WORLD), ProjectileHitType::World);
     }
 
     TEST(ProjectileWaterBallistics, UnderwaterAimMatchesSimulatedFlightAndStopsAtDrop)

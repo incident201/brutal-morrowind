@@ -56,7 +56,7 @@ namespace MWMechanics
         }
 
         constexpr int terrainMask
-            = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door;
+            = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
 
         bool clinchGround(const osg::Vec3f& position)
         {

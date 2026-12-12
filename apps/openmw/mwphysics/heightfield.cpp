@@ -1,110 +1,51 @@
 #include "heightfield.hpp"
+
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+
+#include <components/terrain/landgrid.hpp>
+
 #include "mtphysics.hpp"
 
-#include <components/bullethelpers/heightfield.hpp>
-
-#include <BulletCollision/CollisionDispatch/btCollisionObject.h>
-#include <BulletCollision/CollisionShapes/btHeightfieldTerrainShape.h>
-
-#include <LinearMath/btTransform.h>
-
-#include <type_traits>
-
-#if BT_BULLET_VERSION < 310
-// Older Bullet versions only support `btScalar` heightfields.
-// Our heightfield data is `float`.
-//
-// These functions handle conversion from `float` to `double` when
-// `btScalar` is `double` (`BT_USE_DOUBLE_PRECISION`).
-namespace
-{
-    template <class T>
-    auto makeHeights(const T* heights, int verts)
-        -> std::enable_if_t<std::is_same<btScalar, T>::value, std::vector<btScalar>>
-    {
-        return {};
-    }
-
-    template <class T>
-    auto makeHeights(const T* heights, int verts)
-        -> std::enable_if_t<!std::is_same<btScalar, T>::value, std::vector<btScalar>>
-    {
-        return std::vector<btScalar>(heights, heights + static_cast<std::ptrdiff_t>(verts * verts));
-    }
-
-    template <class T>
-    auto getHeights(const T* floatHeights, const std::vector<btScalar>&)
-        -> std::enable_if_t<std::is_same<btScalar, T>::value, const btScalar*>
-    {
-        return floatHeights;
-    }
-
-    template <class T>
-    auto getHeights(const T*, const std::vector<btScalar>& btScalarHeights)
-        -> std::enable_if_t<!std::is_same<btScalar, T>::value, const btScalar*>
-    {
-        return btScalarHeights.data();
-    }
-}
-#endif
+#include <stdexcept>
 
 namespace MWPhysics
 {
     HeightField::HeightField(const float* heights, int x, int y, int size, int verts, float minH, float maxH,
-        std::shared_ptr<const ESMTerrain::LandObject> holdObject, PhysicsTaskScheduler* scheduler)
-        : mHoldObject(std::move(holdObject))
-#if BT_BULLET_VERSION < 310
-        , mHeights(makeHeights(heights, verts))
-#endif
-        , mTaskScheduler(scheduler)
+        PhysicsTaskScheduler* scheduler)
+        : mTaskScheduler(scheduler)
     {
-#if BT_BULLET_VERSION < 310
-        mShape = std::make_unique<btHeightfieldTerrainShape>(
-            verts, verts, getHeights(heights, mHeights), 1, minH, maxH, 2, PHY_FLOAT, false);
-#else
-        mShape = std::make_unique<btHeightfieldTerrainShape>(verts, verts, heights, minH, maxH, 2, false);
-#endif
-        mShape->setUseDiamondSubdivision(true);
+        if (verts < 2 || size <= 0 || !heights)
+            throw std::invalid_argument("Invalid terrain grid");
+        // HeightFieldShape always splits quads along the same diagonal. LAND
+        // alternates them. Use a static Jolt mesh so slopes, contacts, rays
+        // and navigation follow the triangles the player actually sees.
+        const std::size_t width = minH == maxH ? 2 : static_cast<std::size_t>(verts);
+        const float spacing = static_cast<float>(size) / static_cast<float>(width - 1);
+        JPH::MeshShapeSettings settings;
+        settings.mTriangleVertices.reserve(width * width);
+        for (std::size_t row = 0; row < width; ++row)
+            for (std::size_t col = 0; col < width; ++col)
+                settings.mTriangleVertices.emplace_back(static_cast<float>(col) * spacing,
+                    static_cast<float>(row) * spacing, heights[col + row * width]);
+        settings.mIndexedTriangles.reserve(2 * (width - 1) * (width - 1));
+        Terrain::forEachLandTriangle(width, width, 0, 0, [&](std::size_t a, std::size_t b, std::size_t c) {
+            settings.mIndexedTriangles.emplace_back(
+                static_cast<JPH::uint32>(a), static_cast<JPH::uint32>(b), static_cast<JPH::uint32>(c));
+        });
+        const auto shape = settings.Create();
+        if (shape.HasError())
+            throw std::runtime_error("Invalid terrain collision: " + std::string(shape.GetError().c_str()));
 
-        const float scaling = static_cast<float>(size) / static_cast<float>(verts - 1);
-        mShape->setLocalScaling(btVector3(scaling, scaling, 1));
-
-#if BT_BULLET_VERSION >= 289
-        // Accelerates some collision tests.
-        //
-        // Note: The accelerator data structure in Bullet is only used
-        // in some operations. This could be improved, see:
-        // https://github.com/bulletphysics/bullet3/issues/3276
-        mShape->buildAccelerator();
-#endif
-
-        const btTransform transform(
-            btQuaternion::getIdentity(), BulletHelpers::getHeightfieldShift(x, y, size, minH, maxH));
-
-        mCollisionObject = std::make_unique<btCollisionObject>();
-        mCollisionObject->setCollisionShape(mShape.get());
-        mCollisionObject->setWorldTransform(transform);
-        mTaskScheduler->addCollisionObject(
-            mCollisionObject.get(), CollisionType_HeightMap, CollisionType_Actor | CollisionType_Projectile | CollisionType_Dynamic);
+        JPH::BodyCreationSettings body(shape.Get(), JPH::RVec3(x * size, y * size, 0), JPH::Quat::sIdentity(),
+            JPH::EMotionType::Static, Layers::HEIGHTMAP);
+        mPhysicsBody = mTaskScheduler->createPhysicsBody(body);
+        mTaskScheduler->addCollisionObject(mPhysicsBody);
     }
 
     HeightField::~HeightField()
     {
-        mTaskScheduler->removeCollisionObject(mCollisionObject.get());
-    }
-
-    btCollisionObject* HeightField::getCollisionObject()
-    {
-        return mCollisionObject.get();
-    }
-
-    const btCollisionObject* HeightField::getCollisionObject() const
-    {
-        return mCollisionObject.get();
-    }
-
-    const btHeightfieldTerrainShape* HeightField::getShape() const
-    {
-        return mShape.get();
+        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
 }

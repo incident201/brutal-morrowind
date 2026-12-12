@@ -2843,8 +2843,8 @@ namespace MWMechanics
         const MWWorld::Store<ESM::GameSetting>& store = world->getStore().get<ESM::GameSetting>();
 
         const auto [aimOrigin,aimDirection] = getMeleeAim(actor);
-        constexpr int coverMask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-            | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Dynamic;
+        constexpr int coverMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD;
         const auto clearContact = [&](const osg::Vec3f& point, const MWWorld::Ptr& target) {
             // A victim's own physical limb hulls may lie outside its rendered
             // skin. Ignore that victim, while retaining intervening cover.
@@ -3122,7 +3122,7 @@ namespace MWMechanics
                 // The FP torso is intentionally hidden. Its physical body still
                 // receives AI blows; a visible shield above was tested first,
                 // without the broader character capsule hiding its real surface.
-                const auto body=world->getRayCasting()->castRay(aimOrigin,end,{actor},{result},MWPhysics::CollisionType_Actor);
+                const auto body=world->getRayCasting()->castRay(aimOrigin,end,{actor},{result},MWPhysics::Layers::ACTOR);
                 if(body.mHit && body.mHitObject==result && clearContact(body.mHitPos,result)
                     && (!rendered || (contact.mHitPos-aimOrigin).length()+.05f>=(body.mHitPos-aimOrigin).length()))
                 {

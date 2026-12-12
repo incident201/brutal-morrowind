@@ -9,7 +9,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <LinearMath/btTransform.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Math/Real.h>
 
 namespace MWPhysics::LimbSevering
 {
@@ -17,8 +18,8 @@ namespace MWPhysics::LimbSevering
     inline constexpr std::size_t PartCount = 11;
     inline constexpr std::size_t MaxParts = 64;
     inline constexpr std::size_t PoseBytes = 8 + PartCount * 7 * sizeof(float);
-    inline constexpr btScalar MaximumOffset = 131072;
-    inline constexpr btScalar SeparationSpeed = 40;
+    inline constexpr float MaximumOffset = 131072;
+    inline constexpr float SeparationSpeed = 40;
     inline constexpr std::array<std::size_t, 4> Roots{ 8, 10, 3, 5 };
     inline constexpr std::array<std::string_view, 4> RootBones{
         "Bip01 L Calf", "Bip01 R Calf", "Bip01 L UpperArm", "Bip01 R UpperArm"
@@ -37,28 +38,28 @@ namespace MWPhysics::LimbSevering
         return 0;
     }
 
-    inline btVector3 separationVelocity(const btVector3& direction)
+    inline JPH::Vec3 separationVelocity(const JPH::Vec3& direction)
     {
-        if (!std::isfinite(direction.x()) || !std::isfinite(direction.y()) || !std::isfinite(direction.z())
-            || !std::isfinite(direction.length2()) || direction.length2() < btScalar(1e-12))
-            return btVector3(0, 0, 0);
-        return direction.normalized() * SeparationSpeed;
+        if (!std::isfinite(direction.GetX()) || !std::isfinite(direction.GetY()) || !std::isfinite(direction.GetZ())
+            || !std::isfinite(direction.LengthSq()) || direction.LengthSq() < float(1e-12))
+            return JPH::Vec3(0, 0, 0);
+        return direction.Normalized() * SeparationSpeed;
     }
 
-    inline bool finiteRigid(const btTransform& transform)
+    inline bool finiteRigid(const JPH::RMat44& transform)
     {
-        const auto& p = transform.getOrigin();
-        if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z())) return false;
-        const auto& basis = transform.getBasis();
+        const auto& p = transform.GetTranslation();
+        if (!std::isfinite(p.GetX()) || !std::isfinite(p.GetY()) || !std::isfinite(p.GetZ())) return false;
+        const auto& basis = transform.GetRotation();
         for (int row = 0; row < 3; ++row)
         {
             for (int column = 0; column < 3; ++column)
-                if (!std::isfinite(basis[row][column])) return false;
-            if (btFabs(basis[row].length2() - 1) > btScalar(.001)) return false;
+                if (!std::isfinite(basis.GetColumn3(row)[column])) return false;
+            if (std::abs(basis.GetColumn3(row).LengthSq() - 1) > float(.001)) return false;
             for (int other = 0; other < row; ++other)
-                if (btFabs(basis[row].dot(basis[other])) > btScalar(.001)) return false;
+                if (std::abs(basis.GetColumn3(row).Dot(basis.GetColumn3(other))) > float(.001)) return false;
         }
-        return btFabs(basis.determinant() - 1) <= btScalar(.001);
+        return std::abs(basis.GetDeterminant3x3() - 1) <= float(.001);
     }
 
     inline void appendUnsigned(std::string& out, std::uint32_t value)
@@ -67,8 +68,8 @@ namespace MWPhysics::LimbSevering
             out.push_back(static_cast<char>((value >> shift) & 0xff));
     }
 
-    inline std::string encodePose(unsigned mask, const std::vector<btTransform>& world,
-        const btTransform& actorFrame)
+    inline std::string encodePose(unsigned mask, const std::vector<JPH::RMat44>& world,
+        const JPH::RMat44& actorFrame)
     {
         if (!validMask(mask) || world.empty() || world.size() > MaxParts || !finiteRigid(actorFrame)) return {};
         const bool legacy = world.size() == PartCount;
@@ -80,20 +81,20 @@ namespace MWPhysics::LimbSevering
         for (const auto& transform : world)
         {
             if (!finiteRigid(transform)) return {};
-            const auto relative = actorFrame.inverse() * transform;
-            const auto& p = relative.getOrigin();
-            if (btFabs(p.x()) > MaximumOffset || btFabs(p.y()) > MaximumOffset || btFabs(p.z()) > MaximumOffset)
+            const auto relative = actorFrame.InversedRotationTranslation() * transform;
+            const JPH::Vec3 p(relative.GetTranslation());
+            if (std::abs(p.GetX()) > MaximumOffset || std::abs(p.GetY()) > MaximumOffset || std::abs(p.GetZ()) > MaximumOffset)
                 return {};
-            auto q = relative.getRotation();
-            q.normalize();
-            for (btScalar value : { p.x(), p.y(), p.z(), q.x(), q.y(), q.z(), q.w() })
+            auto q = relative.GetQuaternion();
+            q = q.Normalized();
+            for (float value : { p.GetX(), p.GetY(), p.GetZ(), q.GetX(), q.GetY(), q.GetZ(), q.GetW() })
                 appendUnsigned(bytes, std::bit_cast<std::uint32_t>(static_cast<float>(value)));
         }
         return bytes;
     }
 
-    inline std::optional<std::vector<btTransform>> decodePose(
-        std::string_view bytes, unsigned mask, std::size_t expectedParts, const btTransform& actorFrame)
+    inline std::optional<std::vector<JPH::RMat44>> decodePose(
+        std::string_view bytes, unsigned mask, std::size_t expectedParts, const JPH::RMat44& actorFrame)
     {
         if (!validMask(mask) || expectedParts == 0 || expectedParts > MaxParts || !finiteRigid(actorFrame)
             || bytes.size() < 8)
@@ -119,36 +120,36 @@ namespace MWPhysics::LimbSevering
         const std::size_t expectedBytes = (isV2 ? 12 : 8) + count * 7 * sizeof(float);
         if (bytes.size() != expectedBytes) return {};
         const auto read = [&]() { return std::bit_cast<float>(readUnsigned()); };
-        std::vector<btTransform> world(count);
+        std::vector<JPH::RMat44> world(count);
         for (auto& transform : world)
         {
             const float x = read(), y = read(), z = read();
             const float qx = read(), qy = read(), qz = read(), qw = read();
-            const btVector3 p(x, y, z);
-            btQuaternion q(qx, qy, qz, qw);
+            const JPH::Vec3 p(x, y, z);
+            JPH::Quat q(qx, qy, qz, qw);
             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)
-                || btFabs(p.x()) > MaximumOffset || btFabs(p.y()) > MaximumOffset || btFabs(p.z()) > MaximumOffset
+                || std::abs(p.GetX()) > MaximumOffset || std::abs(p.GetY()) > MaximumOffset || std::abs(p.GetZ()) > MaximumOffset
                 || !std::isfinite(qx) || !std::isfinite(qy) || !std::isfinite(qz) || !std::isfinite(qw)
-                || !std::isfinite(q.length2()) || btFabs(q.length2() - 1) > btScalar(.001)) return {};
-            q.normalize();
-            transform = actorFrame * btTransform(q, p);
+                || !std::isfinite(q.LengthSq()) || std::abs(q.LengthSq() - 1) > float(.001)) return {};
+            q = q.Normalized();
+            transform = actorFrame * JPH::RMat44::sRotationTranslation(q, JPH::RVec3(p));
             if (!finiteRigid(transform)) return {};
         }
         return world;
     }
 
-    inline std::string encodePose(unsigned mask, const std::array<btTransform, PartCount>& world,
-        const btTransform& actorFrame)
+    inline std::string encodePose(unsigned mask, const std::array<JPH::RMat44, PartCount>& world,
+        const JPH::RMat44& actorFrame)
     {
-        return encodePose(mask, std::vector<btTransform>(world.begin(), world.end()), actorFrame);
+        return encodePose(mask, std::vector<JPH::RMat44>(world.begin(), world.end()), actorFrame);
     }
 
-    inline std::optional<std::array<btTransform, PartCount>> decodePose(
-        std::string_view bytes, unsigned mask, const btTransform& actorFrame)
+    inline std::optional<std::array<JPH::RMat44, PartCount>> decodePose(
+        std::string_view bytes, unsigned mask, const JPH::RMat44& actorFrame)
     {
         const auto decoded = decodePose(bytes, mask, PartCount, actorFrame);
         if (!decoded || decoded->size() != PartCount) return {};
-        std::array<btTransform, PartCount> out;
+        std::array<JPH::RMat44, PartCount> out;
         std::copy(decoded->begin(), decoded->end(), out.begin());
         return out;
     }

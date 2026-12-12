@@ -267,17 +267,17 @@ namespace MWMechanics
             const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
             const osg::Vec3f source = pos + osg::Vec3f(0.f, 0.f, 0.75f * half.z());
             const auto* rays = world->getRayCasting();
-            constexpr int solidWallMask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-                | MWPhysics::CollisionType_Actor;
-            constexpr int floorMask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                | MWPhysics::CollisionType_Door;
+            constexpr int solidWallMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+                | MWPhysics::Layers::ACTOR;
+            constexpr int floorMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+                | MWPhysics::Layers::DOOR;
             const osg::Vec3f dest = source + dir * (radius + distance + 14.f);
             if (rays->castRay(source, dest, { actor }, {}, solidWallMask).mHit)
                 return false;
             // Allow modest walkable uphill terrain slopes when dodging instead of
             // letting a horizontal HeightMap ray reject every uphill sidestep.
             const osg::Vec3f slopeDest = dest + osg::Vec3f(0.f, 0.f, 28.f);
-            if (rays->castRay(source, slopeDest, { actor }, {}, MWPhysics::CollisionType_HeightMap).mHit)
+            if (rays->castRay(source, slopeDest, { actor }, {}, MWPhysics::Layers::HEIGHTMAP).mHit)
                 return false;
             const osg::Vec3f endFoot = source + dir * (radius + distance);
             if (!rays->castRay(endFoot, endFoot - osg::Vec3f(0.f, 0.f, 0.75f * half.z() + 96.f), floorMask).mHit)
@@ -405,8 +405,8 @@ namespace MWMechanics
             const float distance = (center - origin) * direction;
             if (distance <= 0.f)
                 return false;
-            constexpr int mask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                | MWPhysics::CollisionType_Door | MWPhysics::CollisionType_Actor | MWPhysics::CollisionType_Dynamic;
+            constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+                | MWPhysics::Layers::DOOR | MWPhysics::Layers::ACTOR | MWPhysics::Layers::DYNAMIC_WORLD;
             const auto hit = world->getRayCasting()->castRay(origin, origin + direction * distance, { shooter }, {}, mask);
             return !hit.mHit || hit.mHitObject == defender;
         }
@@ -1347,8 +1347,8 @@ namespace MWMechanics
             // Increasing the angle around the target is a step to the fighter's left.
             const float side = push > 0.f ? -1.f : 1.f;
             // Only step where there is room and floor.
-            const int mask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                | MWPhysics::CollisionType_Door | MWPhysics::CollisionType_Actor;
+            const int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+                | MWPhysics::Layers::DOOR | MWPhysics::Layers::ACTOR;
             const osg::Vec3f half = MWBase::Environment::get().getWorld()->getHalfExtents(actor);
             const osg::Vec2f facing = -mine / myDistance;
             const osg::Vec3f right(facing.y(), -facing.x(), 0.f);
@@ -2134,8 +2134,8 @@ namespace MWMechanics
             else if (!unarmed && distToTarget < DmRedZone && !mDmTargetWithdrawing && !mDmClosingForGuardBreak)
             {
                 // Inside the red zone: step back to the ideal distance if there is floor behind.
-                const int mask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                    | MWPhysics::CollisionType_Door;
+                const int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+                    | MWPhysics::Layers::DOOR;
                 const osg::Vec3f half = MWBase::Environment::get().getWorld()->getHalfExtents(actor);
                 const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
                 const osg::Vec3f back = actor.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, -1, 0);
@@ -2199,8 +2199,7 @@ namespace MWMechanics
             if (MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(actor), 0.5f))
                 return;
 
-            int mask
-                = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door;
+            int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
 
             // Actor can not back up if there is no free space behind
             // Currently we take the 35% of actor's height from the ground as vector height.
@@ -3376,10 +3375,10 @@ namespace
             int thrust = (weapon->mData.mThrust[0] + weapon->mData.mThrust[1]) / 2;
 
             auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-            float roll = Misc::Rng::rollClosedProbability(prng) * (slash + chop + thrust);
-            if (roll <= slash)
+            const float roll = Misc::Rng::rollClosedProbability(prng) * static_cast<float>(slash + chop + thrust);
+            if (roll <= static_cast<float>(slash))
                 return "slash";
-            else if (roll <= (slash + thrust))
+            else if (roll <= static_cast<float>(slash + thrust))
                 return "thrust";
             else
                 return "chop";

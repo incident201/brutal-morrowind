@@ -3,9 +3,20 @@
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
-#include <BulletCollision/BroadphaseCollision/btDbvtBroadphase.h>
-#include <BulletCollision/CollisionDispatch/btDefaultCollisionConfiguration.h>
-#include <BulletCollision/CollisionShapes/btBoxShape.h>
+#include <apps/openmw/mwphysics/heightfield.hpp>
+#include <apps/openmw/mwphysics/mtphysics.hpp>
+#include <components/terrain/landgrid.hpp>
+#include <apps/openmw/mwphysics/superkick.hpp>
+#include <apps/openmw/mwphysics/water.hpp>
+
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/PlaneShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 namespace
 {
@@ -23,58 +34,276 @@ namespace
         EXPECT_GT(propWaterDensity("iron_arrow.nif", ""), propWaterDensity("", ""));
     }
 
-    TEST(RagdollSleep, DeepSceneryContactCannotLaunchAnOverlappingHull)
+    using namespace MWPhysics;
+    using JPH::Vec3;
+    using JPH::RVec3;
+    using JPH::Quat;
+
+    class JoltWorld : public testing::Test
     {
-        for (const int hz : { 60, 120, 240 })
+    protected:
+        PhysicsTaskScheduler mScheduler{ 1.f / 60 };
+        JPH::PhysicsSystem& mWorld = mScheduler.world();
+        JPH::JobSystemSingleThreaded mJobs{ JPH::cMaxPhysicsJobs };
+        JPH::TempAllocatorMalloc mTemp;
+        std::vector<JPH::Body*> mBodies;
+
+        JPH::Body* add(const JPH::Shape* shape, RVec3 position, JPH::ObjectLayer layer)
         {
-            const btScalar dt = btScalar(1) / hz;
-            EXPECT_EQ(MWPhysics::ragdollSceneryErp(btScalar(.1), dt), btScalar(.2));
-            for (const int depth : { 5, 50, 150 })
+            const bool dynamic = (layer & Layers::DYNAMIC_WORLD) != 0;
+            const auto motion = dynamic ? JPH::EMotionType::Dynamic
+                : layer == Layers::ACTOR ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static;
+            JPH::BodyCreationSettings settings(shape, position, Quat::sIdentity(), motion, layer);
+            if (layer == Layers::PROP)
+                configureProp(settings, 2.f, false);
+            else if (dynamic)
+                configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mScheduler.addCollisionObject(body, dynamic);
+            mBodies.push_back(body);
+            return body;
+        }
+
+        void step(int count = 1, float dt = 1.f / 120)
+        {
+            for (int i = 0; i < count; ++i)
+                ASSERT_EQ(mWorld.Update(dt, 1, &mTemp, &mJobs), JPH::EPhysicsUpdateError::None);
+        }
+
+        void TearDown() override
+        {
+            for (auto* body : mBodies)
+                mScheduler.destroyCollisionObject(body);
+        }
+    };
+
+    TEST_F(JoltWorld, StaticCorpsesNeedFullClearanceWhileSavedPosesKeepTheirOffsets)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        JPH::BodyCreationSettings settings(new JPH::CapsuleShape(118, 2), RVec3(0, 0, 100),
+            Quat::sRotation(Vec3::sAxisX(), JPH::JPH_PI / 2), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        for (const auto placement : { RagdollStart::Active, RagdollStart::Placed, RagdollStart::Saved })
+        {
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, 100), placement);
+            if (placement == RagdollStart::Placed)
             {
-                const auto speed = MWPhysics::ragdollSceneryErp(depth, dt) * depth / dt;
-                EXPECT_NEAR(speed, 60, .001);
+                mScheduler.sleepRagdollBodies({ body });
+                EXPECT_FALSE(body->IsActive());
+                EXPECT_NEAR(body->GetPosition().GetZ(), 120.5, .01);
+            }
+            else if (placement == RagdollStart::Active)
+            {
+                EXPECT_NEAR(body->GetPosition().GetZ(), 112., .01);
+                step(12);
+                EXPECT_GE(shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()), -.2f);
+            }
+            else
+                EXPECT_DOUBLE_EQ(body->GetPosition().GetZ(), 100.);
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+        }
+    }
+
+    TEST_F(JoltWorld, BottleRollsDownhillAndComesToRestOnLevelGround)
+    {
+        JPH::ConvexHullShapeSettings hull;
+        for (const auto& [height, radius] : { std::pair{ -12.f, 4.f }, { 5.f, 4.f }, { 8.f, 1.5f }, { 12.f, 1.5f } })
+            for (int i = 0; i < 24; ++i)
+            {
+                const float angle = 2 * JPH::JPH_PI * i / 24;
+                hull.mPoints.emplace_back(radius * std::cos(angle), height, radius * std::sin(angle));
+            }
+        const auto shape = hull.Create();
+        ASSERT_FALSE(shape.HasError());
+        auto* floor = add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        floor->SetFriction(.75f);
+        auto* bottle = add(shape.Get(), RVec3(0, 0, 8), Layers::PROP);
+        for (bool slope : { true, false })
+        {
+            const auto rotation = Quat::sRotation(Vec3::sAxisY(), slope ? .16f : 0.f);
+            mScheduler.bodies().SetRotation(floor->GetID(), rotation, JPH::EActivation::DontActivate);
+            mScheduler.bodies().SetPositionRotationAndVelocity(bottle->GetID(), RVec3(0, 0, 8), Quat::sIdentity(),
+                Vec3(20, 0, 0), Vec3(0, 5, 0));
+            mScheduler.bodies().ActivateBody(bottle->GetID());
+            step(240, 1.f / 60);
+            const auto start = bottle->GetPosition();
+            float turn = 0;
+            for (int i = 0; i < 240; ++i)
+            {
+                step(1, 1.f / 60);
+                turn += std::abs(bottle->GetAngularVelocity().GetY()) / 60;
+            }
+            if (slope)
+            {
+                EXPECT_GT((bottle->GetPosition() - start).Length(), 30.);
+                EXPECT_GT(turn, 4.f);
+            }
+            else
+            {
+                step(1200, 1.f / 60);
+                EXPECT_FALSE(bottle->IsActive());
             }
         }
     }
 
-    TEST(RagdollSleep, WedgedFragmentSleepsOnlyWithSupportAndWakesOnMotion)
+    TEST_F(JoltWorld, DeepSceneryContactCannotLaunchAnOverlappingHull)
     {
-        using namespace MWPhysics;
-        btDefaultCollisionConfiguration config;
-        btCollisionDispatcher dispatcher(&config);
-        btDbvtBroadphase broadphase;
-        btCollisionWorld world(&dispatcher, &broadphase, &config);
-        btBoxShape box(btVector3(2, 2, 2));
-        btRigidBody body(1, nullptr, &box), other(1, nullptr, &box);
-        world.addCollisionObject(&body, CollisionType_Dynamic);
-        world.addCollisionObject(&other, CollisionType_Dynamic);
-        // Keep a deep contact unresolved as it would be in a confined pile.
-        auto* manifold = dispatcher.getNewManifold(&body, &other);
-        const auto contact = [&](btVector3 normal) {
-            manifold->clearManifold();
-            manifold->addManifoldPoint(btManifoldPoint(btVector3(0, 0, 0), btVector3(0, 0, 0), normal, -2));
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        auto* body = add(new JPH::BoxShape(Vec3::sReplicate(10)), RVec3::sZero(), Layers::RAGDOLL);
+        // Position correction should not impart a large upward velocity, even
+        // when an animation starts inside the floor on the first frame.
+        for (const int hz : { 60, 120, 240 })
+        {
+            for (const int depth : { 5, 50, 150 })
+            {
+                mScheduler.bodies().SetPositionRotationAndVelocity(body->GetID(), RVec3(0, 0, 10 - depth),
+                    Quat::sIdentity(), Vec3::sZero(), Vec3::sZero());
+                mScheduler.bodies().ActivateBody(body->GetID());
+                step(1, 1.f / hz);
+                EXPECT_LT(body->GetLinearVelocity().GetZ(), 60.f);
+                EXPECT_GT(body->GetPosition().GetZ(), 10 - depth);
+            }
+        }
+    }
+
+    TEST_F(JoltWorld, WedgedFragmentSleepsOnlyWithSupportAndWakesOnMotion)
+    {
+        auto* body = add(new JPH::BoxShape(Vec3::sReplicate(2)), RVec3(0, 0, 1600), Layers::RAGDOLL);
+        for (const int sign : { -1, 1 })
+            add(new JPH::BoxShape(Vec3(1, 50, 1200)), RVec3(sign * 3, 0, 1000), Layers::WORLD)->SetFriction(0);
+        add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), Layers::WORLD);
+        step(180);
+        EXPECT_TRUE(body->IsActive());
+        EXPECT_LT(body->GetLinearVelocity().GetZ(), -500);
+        step(480);
+        EXPECT_FALSE(body->IsActive());
+        EXPECT_NEAR(body->GetPosition().GetZ(), 2, .1);
+        mScheduler.bodies().AddImpulse(body->GetID(), Vec3(0, 0, 80));
+        EXPECT_TRUE(body->IsActive());
+        step();
+        EXPECT_GT(body->GetLinearVelocity().GetZ(), 70);
+    }
+
+    TEST_F(JoltWorld, DynamicPropsSweepThinSceneryInTheMovingTree)
+    {
+        auto* body = add(new JPH::BoxShape(Vec3(1, 2, 1)), RVec3(-10, 0, 2), Layers::PROP);
+        add(new JPH::BoxShape(Vec3(.2f, 20, 20)), RVec3(0, 0, 2), Layers::WORLD);
+        EXPECT_EQ(body->GetBroadPhaseLayer(), BroadPhaseLayers::MOVING);
+        body->SetLinearVelocity(Vec3(1800, 0, 0));
+        step(4, 1.f / 60);
+        EXPECT_LT(body->GetPosition().GetX(), -.9);
+        EXPECT_LE(body->GetLinearVelocity().GetX(), 1.f);
+    }
+
+    TEST_F(JoltWorld, WakingBooksClearOnlyTheAuthoredSideOfTheWall)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { 0, -100, -100 }, { 0, 100, -100 }, { 0, 0, 100 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        add(shape.Get(), RVec3(10, 0, 0), Layers::WORLD);
+        auto* book = add(new JPH::BoxShape(Vec3(2, 4, 6)), RVec3(9, 0, 0), Layers::PROP);
+        const auto shift = authoredWallOffset(mWorld, *book, osg::Vec3f(50, 0, 0));
+        EXPECT_NEAR(shift.GetX(), 3.05f, .01f);
+        EXPECT_NEAR(shift.GetY(), 0, .001f);
+        EXPECT_NEAR(shift.GetZ(), 0, .001f);
+        EXPECT_TRUE(authoredWallOffset(mWorld, *book, osg::Vec3f(-50, 0, 0)).IsNearZero());
+        mScheduler.bodies().SetPosition(book->GetID(), book->GetPosition() + shift, JPH::EActivation::Activate);
+        EXPECT_TRUE(authoredWallOffset(mWorld, *book, std::nullopt).IsNearZero());
+    }
+
+    TEST_F(JoltWorld, InvertedSpeculativeContactDoesNotDiscardOtherTriangles)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -20000, -20000, 0 }, { 20000, -20000, 0 }, { 0, 20000, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        auto* floor = add(shape.Get(), RVec3::sZero(), Layers::WORLD);
+        auto* limb = add(new JPH::BoxShape(Vec3(5, 6, 8)), RVec3(0, 420, 8.12), Layers::RAGDOLL);
+        JPH::RayCastResult ray;
+        ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(
+            JPH::RRayCast(limb->GetPosition(), Vec3(0, 0, -16)), ray, {}, MaskedObjectLayerFilter(Layers::WORLD)));
+        JPH::CollideShapeResult hit(Vec3(0, 0, -8), Vec3(0, 0, -8.12f), Vec3(.001f, -.001f, 1.f),
+            -.12f, JPH::SubShapeID(), ray.mSubShapeID2, floor->GetID());
+        for (const auto& vertex : mesh.mTriangleVertices)
+            hit.mShape2Face.push_back(Vec3(vertex.x, vertex.y, vertex.z) - Vec3(limb->GetPosition()));
+        const auto validate = [&] {
+            return mWorld.GetContactListener()->OnContactValidate(*limb, *floor, limb->GetPosition(), hit);
         };
-        JointFriction control;
-        control.mBodies = { &body };
-        const auto tick = [&](int steps) {
-            for (int i = 0; i < steps; ++i)
-                control.updateAction(&world, btScalar(1) / 120);
+        EXPECT_EQ(validate(), JPH::ValidateResult::RejectContact);
+        hit.mPenetrationAxis = -Vec3::sAxisZ();
+        EXPECT_EQ(validate(), JPH::ValidateResult::AcceptContact);
+        hit.mPenetrationAxis = Vec3::sAxisX();
+        EXPECT_EQ(validate(), JPH::ValidateResult::AcceptContact);
+        step(240);
+        EXPECT_FALSE(limb->IsActive());
+        EXPECT_NEAR(limb->GetPosition().GetZ(), 8, .2);
+    }
+
+    TEST_F(JoltWorld, LandContactsFollowBothRenderedDiagonals)
+    {
+        constexpr std::array<float, 9> heights{ 0, 0, 0, 0, 16, 0, 0, 0, 0 };
+        HeightField field(heights.data(), -2, 1, 128, 3, 0, 16, &mScheduler);
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 2; ++x)
+                for (float u : { .25f, .5f, .75f })
+                    for (float v : { .25f, .5f, .75f })
+                    {
+                        const JPH::RRayCast ray(RVec3(-256 + 64 * (x + u), 128 + 64 * (y + v), 32), Vec3(0, 0, -64));
+                        JPH::RayCastResult hit;
+                        ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(
+                            ray, hit, {}, MaskedObjectLayerFilter(Layers::HEIGHTMAP)));
+                        const auto i = x + 3 * y;
+                        const float sampled = Terrain::interpolateLandHeight(x, y, u, v,
+                            heights[i], heights[i + 1], heights[i + 3], heights[i + 4]);
+                        const float expected = 16 * std::min(x ? 1 - u : u, y ? 1 - v : v);
+                        EXPECT_FLOAT_EQ(sampled, expected);
+                        EXPECT_NEAR(ray.GetPointOnRay(hit.mFraction).GetZ(), expected, .005f);
+                    }
+    }
+
+    TEST_F(JoltWorld, WaterSurfaceFacesUpAndDoesNotStopSubmergingObjects)
+    {
+        MWWater water(&mScheduler, 25.f);
+        JPH::RayCastResult hit;
+        const JPH::RRayCast ray(RVec3(4000, -10000, 50), Vec3(0, 0, -50));
+        ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(ray, hit, {}, MaskedObjectLayerFilter(Layers::WATER)));
+        EXPECT_NEAR(hit.mFraction, .5f, .001f);
+        const auto* plane = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
+        ASSERT_NE(plane, nullptr);
+        EXPECT_GT(plane->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction)).GetZ(), .99f);
+        auto* stone = add(new JPH::SphereShape(2), RVec3(0, 0, 30), Layers::PROP);
+        step(24);
+        EXPECT_LT(stone->GetPosition().GetZ(), 24);
+        auto* wood = add(new JPH::SphereShape(2), RVec3(20, 0, 20), Layers::PROP);
+        applyWaterForces(*wood, 25.f, .5f, 1.f / 120, 2.f, 3.f, 0.f);
+        step();
+        EXPECT_GT(wood->GetLinearVelocity().GetZ(), 0);
+    }
+
+    TEST_F(JoltWorld, SweptLimbFindsTargetsInOrderButCannotReachThroughAWall)
+    {
+        auto* limb = add(new JPH::CapsuleShape(6, 4), RVec3(180, 0, 64), Layers::RAGDOLL);
+        auto* first = add(new JPH::SphereShape(16), RVec3(50, 0, 64), Layers::ACTOR);
+        auto* second = add(new JPH::SphereShape(16), RVec3(140, 0, 64), Layers::ACTOR);
+        auto* aside = add(new JPH::SphereShape(16), RVec3(80, 35, 64), Layers::ACTOR);
+        const auto sweep = [&] {
+            return SuperKick::trace(mWorld, *limb, JPH::RMat44::sTranslation(RVec3(0, 0, 64)),
+                limb->GetCenterOfMassTransform(), { first, second, aside });
         };
-        contact(btVector3(1, 0, 0));
-        tick(480);
-        EXPECT_TRUE(body.isActive());
-        contact(btVector3(0, 0, 1));
-        tick(120);
-        EXPECT_TRUE(body.isActive());
-        tick(360);
-        EXPECT_FALSE(body.isActive());
-        body.activate(true);
-        body.setLinearVelocity(btVector3(0, 0, 80));
-        tick(1);
-        EXPECT_TRUE(body.isActive());
-        EXPECT_EQ(body.getLinearVelocity().z(), 80);
-        dispatcher.releaseManifold(manifold);
-        world.removeCollisionObject(&body);
-        world.removeCollisionObject(&other);
+        auto trace = sweep();
+        EXPECT_EQ(trace.hits.size(), 2);
+        add(new JPH::BoxShape(Vec3(.5f, 40, 100)), RVec3(99, 0, 64), Layers::WORLD);
+        trace = sweep();
+        EXPECT_EQ(trace.blocked, 1);
+        ASSERT_EQ(trace.hits.size(), 1);
+        EXPECT_EQ(trace.hits.front().actor, first);
+        EXPECT_NEAR(trace.hits.front().point.GetX(), 34, .1f);
+        EXPECT_LT(trace.hits.front().normal.GetX(), -.9f);
+        EXPECT_NEAR(trace.hits.front().fraction, 30.f / 180.f, .001f);
     }
 }

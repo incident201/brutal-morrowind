@@ -7,29 +7,29 @@ namespace MWPhysics::RagdollEnhancement
 {
     struct AnimationMotion
     {
-        btVector3 linear{0, 0, 0}; // animation relative to actor translation
-        btVector3 angular{0, 0, 0}; // world angular velocity
+        JPH::Vec3 linear{0, 0, 0}; // animation relative to actor translation
+        JPH::Vec3 angular{0, 0, 0}; // world angular velocity
     };
 
     // Sample actual animated motion, then add the current physics actor velocity
     // at activation. Subtracting actor translation avoids inheriting it twice.
-    inline AnimationMotion animationMotion(const btVector3& previousCenter, const btVector3& center,
-        const btQuaternion& previousRotation, const btQuaternion& rotation,
-        const btVector3& actorTranslation, btScalar dt)
+    inline AnimationMotion animationMotion(const JPH::Vec3& previousCenter, const JPH::Vec3& center,
+        const JPH::Quat& previousRotation, const JPH::Quat& rotation,
+        const JPH::Vec3& actorTranslation, float dt)
     {
         if (!finite(previousCenter) || !finite(center) || !finite(actorTranslation)
             || !validRotation(previousRotation) || !validRotation(rotation)
             // Passive actors sample at 10 Hz, including a render frame's overshoot.
             // Keep the stale-history guard above that cadence, not on its boundary.
-            || !std::isfinite(dt) || dt < btScalar(1e-4) || dt > btScalar(.25)
-            || actorTranslation.length2() > btScalar(128 * 128))
+            || !std::isfinite(dt) || dt < float(1e-4) || dt > float(.25)
+            || actorTranslation.LengthSq() > float(128 * 128))
             return {};
-        const btVector3 displacement = center - previousCenter - actorTranslation;
+        const JPH::Vec3 displacement = center - previousCenter - actorTranslation;
         // Scene relocation or a replaced skeleton is not animation velocity.
-        if (displacement.length2() > btScalar(128 * 128))
+        if (displacement.LengthSq() > float(128 * 128))
             return {};
         return {clampMagnitude(displacement / dt, 600),
-            clampMagnitude(rotationVector(rotation * previousRotation.inverse()) / dt, 20)};
+            clampMagnitude(rotationVector(rotation * previousRotation.Conjugated()) / dt, 20)};
     }
 }
 #endif

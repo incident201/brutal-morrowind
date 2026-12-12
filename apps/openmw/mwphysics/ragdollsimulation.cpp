@@ -1,0 +1,857 @@
+#include "mtphysics.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+
+#include <components/misc/brutalconstants.hpp>
+
+#include "dynamics.hpp"
+#include "joltfilters.hpp"
+#include "limbsevering.hpp"
+#include "ragdollenhancement.hpp"
+
+namespace MWPhysics
+{
+    namespace
+    {
+        float transformError(const JPH::RMat44& actual, const JPH::RMat44& expected)
+        {
+            float error = JPH::Vec3(actual.GetTranslation() - expected.GetTranslation()).Abs().ReduceMax();
+            for (unsigned i = 0; i < 3; ++i)
+                error = std::max(error, (actual.GetColumn3(i) - expected.GetColumn3(i)).Abs().ReduceMax());
+            return error;
+        }
+
+        // Mutable order is required by Jolt's batch add/remove operations.
+        std::vector<JPH::BodyID> bodyIds(const std::vector<JPH::Body*>& parts)
+        {
+            std::vector<JPH::BodyID> ids;
+            ids.reserve(parts.size());
+            for (const auto* body : parts)
+                ids.push_back(body->GetID());
+            return ids;
+        }
+
+        std::vector<JPH::Constraint*> jointConstraints(const std::vector<RagdollEnhancement::ConeTwist*>& joints)
+        {
+            std::vector<JPH::Constraint*> result;
+            result.reserve(joints.size());
+            for (const auto* joint : joints)
+                result.push_back(joint->constraint());
+            return result;
+        }
+    }
+
+    void PhysicsTaskScheduler::changeRagdollVelocities(const std::vector<std::pair<JPH::Body*, JPH::Vec3>>& changes)
+    {
+        for (const auto& [body, change] : changes)
+            if (body->IsDynamic())
+                bodies().AddLinearVelocity(body->GetID(), change);
+    }
+
+    void PhysicsTaskScheduler::configureRagdoll(RagdollStepAction* action, const RagdollControlConfig& config)
+    {
+        action->configure(config, &mWorld);
+    }
+
+    bool PhysicsTaskScheduler::applyRagdollImpact(RagdollStepAction* action, const RagdollImpact& event)
+    {
+        return action->impact(event);
+    }
+
+    bool PhysicsTaskScheduler::applyRagdollKick(RagdollStepAction* action, std::size_t part,
+        const JPH::Vec3& point, const JPH::Vec3& velocity, std::uint64_t id)
+    {
+        return action->kick(part, point, velocity, id);
+    }
+
+    void PhysicsTaskScheduler::queryRagdollBodiesInAabbs(
+        const std::vector<std::pair<JPH::Vec3, JPH::Vec3>>& boxes,
+        std::vector<RagdollBroadphaseHit>& hits) const
+    {
+        hits.clear();
+        if (mRagdollTransforms.empty())
+            return;
+        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> collector;
+        for (std::size_t i = 0; i < boxes.size(); ++i)
+        {
+            collector.Reset();
+            mWorld.GetBroadPhaseQuery().CollideAABox(JPH::AABox(boxes[i].first, boxes[i].second), collector,
+                JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
+                MaskedObjectLayerFilter(Layers::DYNAMIC_WORLD));
+            for (auto id : collector.mHits)
+            {
+                const auto* body = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(id);
+                if (!body || body->GetObjectLayer() != Layers::RAGDOLL)
+                    continue;
+                if (const auto* holder = getUserPointer(body))
+                    if (const auto* ref = holder->getPtr().mRef)
+                        hits.push_back({ i, body, ref });
+            }
+        }
+    }
+
+    void PhysicsTaskScheduler::applyRagdollFootNudges(std::vector<RagdollFootQuery>& queries)
+    {
+        if (queries.empty())
+            return;
+        for (auto& query : queries)
+        {
+            if (query.action)
+                query.nudgedMask = query.action->footNudge(query.contact);
+        }
+    }
+
+    bool PhysicsTaskScheduler::applyRagdollCorpseImpulse(RagdollStepAction* action, std::size_t part,
+        const JPH::Vec3& point, const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee)
+    {
+        if (!action)
+            return false;
+        return action->corpseImpulse(part, point, localDeltaV, carryDeltaV, isMelee);
+    }
+
+    bool PhysicsTaskScheduler::applyRagdollCorpseImpulseAtPoint(RagdollStepAction* action,
+        const JPH::Vec3& point, const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee,
+        unsigned ignoredFragmentMask)
+    {
+        if (!action)
+            return false;
+        return action->corpseImpulseAtPoint(
+            point, localDeltaV, carryDeltaV, isMelee, ignoredFragmentMask);
+    }
+
+    bool PhysicsTaskScheduler::applyRagdollGroundFinisherImpulse(RagdollStepAction* action,
+        const JPH::Vec3& point, float strength, bool pullOut)
+    {
+        if (!action)
+            return false;
+        return action->groundFinisherImpulse(point, strength, pullOut);
+    }
+
+    std::map<std::string, double> PhysicsTaskScheduler::readRagdollControl(
+        RagdollStepAction* action, const std::vector<JPH::Body*>& bodies) const
+    {
+        auto result = action->snapshot();
+        double penetration = 0;
+        unsigned contacts = 0;
+        // A diagnostic query measures real overlap even for two sleeping
+        // islands, which no longer generate contact events each frame.
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        for (const auto* body : bodies)
+        {
+            hits.Reset();
+            mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
+                body->GetCenterOfMassTransform(), {}, body->GetCenterOfMassPosition(), hits,
+                JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
+                JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL), JPH::IgnoreSingleBodyFilter(body->GetID()));
+            for (const auto& hit : hits.mHits)
+            {
+                const auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+                if (hit.mPenetrationDepth <= 0.f || !other
+                    || other->GetCollisionGroup().GetGroupID() == body->GetCollisionGroup().GetGroupID())
+                    continue;
+                penetration = std::max(penetration, static_cast<double>(hit.mPenetrationDepth));
+                ++contacts;
+            }
+        }
+        result["otherRagdollPenetration"] = penetration;
+        result["otherRagdollContacts"] = contacts;
+        return result;
+    }
+
+    void PhysicsTaskScheduler::sanitizeRagdollSpawn(
+        const std::vector<JPH::Body*>& parts, JPH::Vec3Arg safeAnchor, RagdollStart placement)
+    {
+        // An animation can place a limb on the other side of a thin wall
+        // before its body exists. Continuous collision detection only covers
+        // motion after registration. Sweep the fitted shapes out from the
+        // actor and translate the whole rig, preserving every joint anchor.
+        const auto& query = mWorld.GetNarrowPhaseQuery();
+        const auto scale = JPH::Vec3::sReplicate(1);
+        const MaskedObjectLayerFilter scenery(Layers::SCENERY, Layers::ACTOR);
+        JPH::ShapeCastSettings settings;
+        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        const JPH::RVec3 anchor(safeAnchor);
+        JPH::Vec3 shift = JPH::Vec3::sZero();
+        for (const auto* body : parts)
+        {
+            const auto travel = JPH::Vec3(body->GetCenterOfMassPosition() - anchor) + shift;
+            if (travel.LengthSq() < 1.e-4f)
+                continue;
+            const auto start = JPH::RMat44::sRotationTranslation(body->GetRotation(), anchor);
+            JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+            query.CastShape(JPH::RShapeCast(body->GetShape(), scale, start, travel), settings,
+                anchor, hit, {}, scenery);
+            if (!hit.HadHit() || hit.mHit.mFraction <= 0.f)
+                continue;
+            const auto normal = hit.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+            const float distance = normal.Dot(travel) * (1.f - hit.mHit.mFraction);
+            if (distance > .04f)
+                shift -= normal * distance;
+        }
+        // A long limb can already span the floor at both ends of a
+        // sweep from the actor. Check below its actual support point too.
+        float lift = 0.f;
+        for (const auto* body : parts)
+        {
+            const auto pose = body->GetCenterOfMassTransform();
+            const auto lowest = shapeBottom(*body->GetShape(), pose);
+            const float distance = safeAnchor.GetZ() - lowest + .5f;
+            if (distance <= 0.f)
+                continue;
+            const auto center = pose.GetTranslation();
+            const JPH::RRayCast ray(JPH::RVec3(center.GetX(), center.GetY(), anchor.GetZ()),
+                JPH::Vec3(0, 0, -distance));
+            JPH::RayCastResult floor;
+            if (query.CastRay(ray, floor, {}, scenery))
+            {
+                const float overlap = distance * (1.f - floor.mFraction);
+                // Preserve the animated handoff for a protruding tip only
+                // if the solver can actually see a supporting contact. A thin
+                // child of a compound can be entirely behind a one-sided floor.
+                constexpr float maxPoseLift = 12.f;
+                const float height = static_cast<float>(center.GetZ()) - lowest;
+                if (placement == RagdollStart::Active && overlap > maxPoseLift && overlap <= .25f * height
+                    && overlap <= maxPoseLift * 2.5f)
+                {
+                    const auto trial = JPH::RMat44::sTranslation(JPH::RVec3(0, 0, maxPoseLift)) * pose;
+                    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                    query.CollideShape(body->GetShape(), scale, trial, {}, center, hits, {}, scenery);
+                    if (std::any_of(hits.mHits.begin(), hits.mHits.end(), [&](const auto& hit) {
+                            return hit.mBodyID2 == floor.mBodyID && hit.mPenetrationDepth >= 0.f
+                                && hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < -.5f;
+                        }))
+                    {
+                        lift = std::max(lift, maxPoseLift);
+                        continue;
+                    }
+                }
+                lift = std::max(lift, overlap);
+            }
+        }
+        shift.SetZ(std::max(shift.GetZ(), lift));
+
+        // Two animations can occupy the same space on the frame of death.
+        // Resolve deep overlaps once, before adding any links to the solver.
+        if (!mRagdollTransforms.empty())
+        {
+            const auto initial = shift;
+            for (int attempt = 0; attempt < 4; ++attempt)
+            {
+                JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> deepest;
+                for (const auto* body : parts)
+                {
+                    auto pose = body->GetCenterOfMassTransform();
+                    pose.SetTranslation(pose.GetTranslation() + shift);
+                    query.CollideShape(body->GetShape(), scale, pose, {}, anchor, deepest,
+                        JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
+                        JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL));
+                }
+                if (!deepest.HadHit() || deepest.mHit.mPenetrationDepth <= 1.f)
+                    break;
+                const auto n = deepest.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                shift -= n * (deepest.mHit.mPenetrationDepth - .2f);
+                shift.SetZ(std::max(shift.GetZ(), lift));
+                const auto correction = shift - initial;
+                if (correction.LengthSq() >= 64.f * 64.f)
+                {
+                    shift = initial + 64.f * correction.Normalized();
+                    break;
+                }
+            }
+        }
+        if (shift.LengthSq() < 1.e-4f)
+            return;
+
+        // Only restrict motion into an obstacle. A boot touching the ground
+        // must not prevent the entire rig moving away from that same ground.
+        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+        for (const auto* body : parts)
+        {
+            JPH::AllHitCollisionCollector<JPH::CastShapeCollector> obstacles;
+            const auto pose = body->GetCenterOfMassTransform();
+            const auto travel = shift;
+            query.CastShape(JPH::RShapeCast(body->GetShape(), scale, pose, travel), settings,
+                pose.GetTranslation(), obstacles, {}, scenery);
+            for (const auto& obstacle : obstacles.mHits)
+            {
+                const auto n = obstacle.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                const auto excess = n.Dot(shift - obstacle.mFraction * travel);
+                if (excess > .001f)
+                    shift -= n * excess;
+            }
+        }
+        for (auto* body : parts)
+            bodies().SetPosition(body->GetID(), body->GetPosition() + shift, JPH::EActivation::DontActivate);
+    }
+
+    void PhysicsTaskScheduler::addRagdollBodies(const std::vector<JPH::Body*>& bodies,
+        const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action,
+        JPH::Vec3Arg safeAnchor, RagdollStart placement)
+    {
+        if (bodies.empty())
+            return;
+        if (placement != RagdollStart::Saved)
+            sanitizeRagdollSpawn(bodies, safeAnchor, placement);
+        auto ids = bodyIds(bodies);
+        auto joints = jointConstraints(constraints);
+        for (auto* body : bodies)
+            mRagdollTransforms.try_emplace(body, body->GetCenterOfMassTransform());
+        if (action)
+            mRagdollActions.push_back(action);
+        auto& interface = mWorld.GetBodyInterface();
+        const auto count = static_cast<int>(ids.size());
+        const auto state = interface.AddBodiesPrepare(ids.data(), count);
+        interface.AddBodiesFinalize(ids.data(), count, state, JPH::EActivation::Activate);
+        if (!joints.empty())
+            mWorld.AddConstraints(joints.data(), static_cast<int>(joints.size()));
+    }
+
+    void PhysicsTaskScheduler::sleepRagdollBodies(const std::vector<JPH::Body*>& bodies)
+    {
+        if (bodies.empty())
+            return;
+        const auto ids = bodyIds(bodies);
+        mWorld.GetBodyInterface().DeactivateBodies(ids.data(), static_cast<int>(ids.size()));
+        for (auto* body : bodies)
+            mRagdollTransforms.at(body).reset(body->GetCenterOfMassTransform());
+    }
+
+    void PhysicsTaskScheduler::removeRagdollBodies(const std::vector<JPH::Body*>& bodies,
+        const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action)
+    {
+        std::erase(mRagdollActions, action);
+        auto joints = jointConstraints(constraints);
+        if (!joints.empty())
+            mWorld.RemoveConstraints(joints.data(), static_cast<int>(joints.size()));
+        auto ids = bodyIds(bodies);
+        if (!ids.empty())
+            mWorld.GetBodyInterface().RemoveBodies(ids.data(), static_cast<int>(ids.size()));
+        // Parts own the body IDs until their constraints have been released.
+        for (auto* body : bodies)
+            mRagdollTransforms.erase(body);
+    }
+
+    void PhysicsTaskScheduler::restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
+        const JPH::Vec3& linear, const JPH::Vec3& angular)
+    {
+        const auto rotation = transform.GetQuaternion().Normalized();
+        bodies().SetPositionRotationAndVelocity(body.GetID(),
+            transform.GetTranslation() - rotation * body.GetShape()->GetCenterOfMass(), rotation, linear, angular);
+        body.ResetForce();
+        body.ResetTorque();
+        bodies().InvalidateContactCache(body.GetID());
+        mRagdollTransforms.at(&body).reset(body.GetCenterOfMassTransform());
+    }
+
+    PhysicsTaskScheduler::RagdollDetachSnapshot PhysicsTaskScheduler::detachRagdollConstraint(
+        RagdollEnhancement::ConeTwist* constraint, RagdollStepAction* oldAction, RagdollStepAction* newAction,
+        JPH::Body* detachedBody, const std::vector<JPH::Body*>& bodies,
+        const std::vector<bool>& detachedMask, const std::vector<unsigned>& partFragments,
+        const JPH::Vec3& cutVelocity, const JPH::Vec3& headAngularImpulse, bool corpseCut)
+    {
+        RagdollDetachSnapshot result;
+        newAction->inherit(*oldAction, constraint, &mWorld);
+        const auto isDetached = [&](std::size_t idx, JPH::Body* body) {
+            return body == detachedBody || (idx < detachedMask.size() && detachedMask[idx]);
+        };
+        const auto isOtherFragment = [&](std::size_t idx, JPH::Body* body) {
+            return !isDetached(idx, body) && idx < partFragments.size() && partFragments[idx] != 0u;
+        };
+        result.before = detachedBody->GetCenterOfMassTransform();
+        result.linearBefore = detachedBody->GetLinearVelocity();
+        result.angularBefore = detachedBody->GetAngularVelocity();
+        result.requestedVelocity = cutVelocity;
+        result.requestedHeadImpulse = headAngularImpulse;
+        result.launched = cutVelocity.LengthSq() > 0;
+        struct PartSnapshot
+        {
+            JPH::Body* body;
+            JPH::RMat44 transform;
+            JPH::Vec3 linear, angular;
+        };
+        std::vector<PartSnapshot> retained;
+        const auto momentum = [&](bool before) {
+            RagdollDetachSnapshot::Momentum state;
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                JPH::Body* body = bodies[i];
+                if (isDetached(i, body) || inverseMass(*body) <= 0)
+                    continue;
+                const float mass = 1 / inverseMass(*body);
+                state.mass += mass;
+                state.center += centerOfMass(*body) * mass;
+                state.linear += body->GetLinearVelocity() * mass;
+                if (before)
+                    retained.push_back({ body, body->GetCenterOfMassTransform(), body->GetLinearVelocity(),
+                        body->GetAngularVelocity() });
+            }
+            if (state.mass > 0)
+                state.center /= state.mass;
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                JPH::Body* body = bodies[i];
+                if (isDetached(i, body) || inverseMass(*body) <= 0)
+                    continue;
+                // Spin plus orbital angular momentum about the retained body's COM.
+                state.angular += body->GetInverseInertia().Inversed3x3().Multiply3x3(body->GetAngularVelocity())
+                    + (centerOfMass(*body) - state.center)
+                        .Cross(body->GetLinearVelocity() / inverseMass(*body));
+            }
+            return state;
+        };
+        result.retainedBefore = momentum(true);
+        mWorld.RemoveConstraint(constraint->constraint());
+        std::replace(mRagdollActions.begin(), mRagdollActions.end(), oldAction, newAction);
+        // Dark Messiah's Cut assigns the same directed linear velocity to the
+        // retained body and fragment. Its separate fragment torque is additive.
+        // Keep this in the constraint transaction: no intermediate pose/step.
+        result.headAngularExpected = result.angularBefore;
+        if (result.launched)
+        {
+            const bool isCreature = newAction
+                && newAction->isCreature();
+            if (corpseCut)
+            {
+                // On an already-lying corpse, leave the resting torso and previously
+                // detached limbs alone; launch only the severed head cleanly off the neck.
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    JPH::Body* body = bodies[i];
+                    if (isOtherFragment(i, body))
+                        continue;
+                    if (body == detachedBody)
+                        body->SetLinearVelocityClamped(body->GetLinearVelocity() + cutVelocity);
+                    mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                }
+            }
+            else if (isCreature)
+            {
+                // On creatures with real flat-soled convex boots (e.g. Hircine, Giants, Draugr),
+                // assigning identical horizontal velocity to every body with zero spin slides the
+                // corpse upright on its feet like skis. Grade linear velocity by height (feet lag
+                // behind ground friction) and add a natural tip-over tumble about the retained COM.
+                JPH::Vec3 retCom(0, 0, 0);
+                float retMass = 0;
+                float zMin = std::numeric_limits<float>::max(), zMax = -std::numeric_limits<float>::max();
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    JPH::Body* b = bodies[i];
+                    if (isDetached(i, b) || isOtherFragment(i, b) || inverseMass(*b) <= 0)
+                        continue;
+                    const float m = float(1) / inverseMass(*b);
+                    const JPH::Vec3 p = centerOfMass(*b);
+                    retCom += p * m;
+                    retMass += m;
+                    zMin = std::min(zMin, p.GetZ());
+                    zMax = std::max(zMax, p.GetZ());
+                }
+                if (retMass > 0)
+                    retCom /= retMass;
+                JPH::Vec3 dir(cutVelocity.GetX(), cutVelocity.GetY(), 0);
+                if (dir.LengthSq() > float(1))
+                    dir = dir.Normalized();
+                else
+                    dir = JPH::Vec3(1, 0, 0);
+                const JPH::Vec3 pitchAxis = JPH::Vec3(0, 0, 1).Cross(dir);
+                const JPH::Vec3 tipSpin = pitchAxis * float(1.05) + dir * float(1.55);
+                const float zSpan = std::max(zMax - zMin, float(20));
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    JPH::Body* body = bodies[i];
+                    if (isOtherFragment(i, body))
+                        continue;
+                    if (isDetached(i, body))
+                        body->SetLinearVelocityClamped(cutVelocity);
+                    else
+                    {
+                        const JPH::Vec3 p = centerOfMass(*body);
+                        const float hFrac = std::clamp((p.GetZ() - zMin) / zSpan, float(0), float(1));
+                        const float velShare = float(0.30) + float(0.70) * hFrac;
+                        body->SetLinearVelocityClamped(cutVelocity * velShare + tipSpin.Cross(p - retCom));
+                        body->SetAngularVelocityClamped(tipSpin);
+                    }
+                    mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                }
+            }
+            else
+            {
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                {
+                    if (isOtherFragment(i, bodies[i]))
+                        continue;
+                    bodies[i]->SetLinearVelocityClamped(cutVelocity);
+                    mWorld.GetBodyInterface().ActivateBody(bodies[i]->GetID());
+                }
+            }
+            // User-requested separation: central impulse changes head velocity only,
+            // without another torque, transform write, or intermediate physics step.
+            const float headLift = corpseCut ? float(55) : float(Misc::BrutalHeadSeparationSpeed);
+            detachedBody->AddImpulse(JPH::Vec3(0, 0, headLift)
+                / inverseMass(*detachedBody));
+            result.headAngularExpected += detachedBody->GetInverseInertia().Multiply3x3(headAngularImpulse);
+            result.unclampedHeadAngularSpeed = result.headAngularExpected.Length();
+            result.headAngularExpected = RagdollEnhancement::clampMagnitude(
+                result.headAngularExpected, detachedBody->GetMotionProperties()->GetMaxAngularVelocity());
+            detachedBody->AddAngularImpulse(headAngularImpulse);
+            // Match rigid-body kinematics for any child parts attached to the head
+            // (e.g. scamp ears) so internal head joints experience zero tear on frame 0.
+            const JPH::Vec3 headOrigin = centerOfMass(*detachedBody);
+            const JPH::Vec3 headLin = detachedBody->GetLinearVelocity();
+            const JPH::Vec3 headAng = detachedBody->GetAngularVelocity();
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                JPH::Body* body = bodies[i];
+                if (body != detachedBody && isDetached(i, body))
+                {
+                    body->SetLinearVelocityClamped(headLin + headAng.Cross(centerOfMass(*body) - headOrigin));
+                    body->SetAngularVelocityClamped(headAng);
+                    mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                }
+            }
+        }
+        mWorld.GetBodyInterface().ActivateBody(detachedBody->GetID());
+        result.after = detachedBody->GetCenterOfMassTransform();
+        result.linearAfter = detachedBody->GetLinearVelocity();
+        result.angularAfter = detachedBody->GetAngularVelocity();
+        result.appliedHeadImpulse = detachedBody->GetInverseInertia().Inversed3x3().Multiply3x3(
+            result.angularAfter - result.angularBefore);
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            JPH::Body* body = bodies[i];
+            result.partLinearAfter.push_back(body->GetLinearVelocity());
+            if (result.launched && (!isDetached(i, body) || body == detachedBody))
+                result.targetLinearVelocityError = std::max(result.targetLinearVelocityError,
+                    (body->GetLinearVelocity() - cutVelocity
+                        - (body == detachedBody ? JPH::Vec3(0, 0, Misc::BrutalHeadSeparationSpeed) : JPH::Vec3(0, 0, 0))).Length());
+        }
+        result.retainedAfter = momentum(false);
+        for (const PartSnapshot& part : retained)
+        {
+            result.retainedTransformError = std::max(result.retainedTransformError,
+                transformError(part.body->GetCenterOfMassTransform(), part.transform));
+            result.retainedLinearVelocityError = std::max(result.retainedLinearVelocityError,
+                ((result.launched ? cutVelocity : part.linear) - part.body->GetLinearVelocity()).Length());
+            result.retainedAngularVelocityError = std::max(result.retainedAngularVelocityError,
+                (part.angular - part.body->GetAngularVelocity()).Length());
+        }
+        return result;
+    }
+
+    PhysicsTaskScheduler::RagdollTorsoDetachSnapshot PhysicsTaskScheduler::detachRagdollTorso(RagdollEnhancement::ConeTwist* constraint,
+        RagdollStepAction* oldAction, RagdollStepAction* newAction,
+        const std::vector<JPH::Body*>& bodies, std::size_t lowerAnchor, std::size_t upperAnchor,
+        const std::vector<bool>& upperMask, const JPH::Vec3& cutVelocity,
+        const JPH::Vec3& upperSeparation, const std::optional<std::array<JPH::RMat44, 2>>& desiredAnchors,
+        bool corpseCut)
+    {
+        RagdollTorsoDetachSnapshot result;
+        const auto isUpper = [&](std::size_t i) { return i < upperMask.size() && upperMask[i]; };
+        using LimbSevering::finiteRigid;
+        // Finish validation and allocation before changing the controller,
+        // constraints, contacts, or any body. A rejected pose still restores an
+        // ordinary boolean cut using the caller's zero restoration velocity.
+        std::vector<JPH::RMat44> restoredTransforms;
+        if (desiredAnchors && lowerAnchor < bodies.size() && upperAnchor < bodies.size()
+            && upperMask.size() == bodies.size() && finiteRigid((*desiredAnchors)[0])
+            && finiteRigid((*desiredAnchors)[1]) && finiteRigid(bodies[lowerAnchor]->GetCenterOfMassTransform())
+            && finiteRigid(bodies[upperAnchor]->GetCenterOfMassTransform()))
+        {
+            const std::array<JPH::RMat44, 2> delta{
+                (*desiredAnchors)[0] * bodies[lowerAnchor]->GetInverseCenterOfMassTransform(),
+                (*desiredAnchors)[1] * bodies[upperAnchor]->GetInverseCenterOfMassTransform() };
+            restoredTransforms.reserve(bodies.size());
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const auto target = delta[isUpper(i) ? 1 : 0] * bodies[i]->GetCenterOfMassTransform();
+                if (!finiteRigid(target) || !mRagdollTransforms.contains(bodies[i]))
+                { restoredTransforms.clear(); break; }
+                restoredTransforms.push_back(target);
+            }
+        }
+        result.poseRestored = restoredTransforms.size() == bodies.size() && !restoredTransforms.empty();
+        newAction->inherit(*oldAction, constraint, &mWorld);
+        mWorld.RemoveConstraint(constraint->constraint());
+        std::replace(mRagdollActions.begin(), mRagdollActions.end(), oldAction, newAction);
+        const bool launch = !result.poseRestored && cutVelocity.LengthSq() > 0;
+        const bool isCreature = newAction->isCreature();
+        JPH::Vec3 upperCom(0, 0, 0);
+        JPH::Vec3 lowerCom(0, 0, 0);
+        JPH::Vec3 upperSpin(0, 0, 0);
+        JPH::Vec3 lowerSpin(0, 0, 0);
+        JPH::Vec3 extraSeparation(0, 0, 0);
+        if (launch && isCreature)
+        {
+            float upperMass = 0;
+            float lowerMass = 0;
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                if (inverseMass(*bodies[i]) <= 0) continue;
+                const float m = float(1) / inverseMass(*bodies[i]);
+                if (isUpper(i))
+                {
+                    upperCom += centerOfMass(*bodies[i]) * m;
+                    upperMass += m;
+                }
+                else
+                {
+                    lowerCom += centerOfMass(*bodies[i]) * m;
+                    lowerMass += m;
+                }
+            }
+            if (upperMass > 0)
+                upperCom /= upperMass;
+            if (lowerMass > 0)
+                lowerCom /= lowerMass;
+            // Set consistent opposite roll+pitch tumbles on both severed creature halves so
+            // the upper half neither lands upright nor flips 180 deg onto its head, and the
+            // lower half collapses off its legs instead of sliding into a standing A-frame arch.
+            JPH::Vec3 dir(cutVelocity.GetX(), cutVelocity.GetY(), 0);
+            if (dir.LengthSq() > float(1))
+                dir = dir.Normalized();
+            else
+                dir = JPH::Vec3(1, 0, 0);
+            const JPH::Vec3 pitchAxis = JPH::Vec3(0, 0, 1).Cross(dir);
+            const JPH::Vec3 targetOmega = -pitchAxis * float(1.9) + dir * float(1.7);
+            const JPH::Vec3 currentOmega = upperAnchor < bodies.size()
+                ? bodies[upperAnchor]->GetAngularVelocity() : JPH::Vec3(0, 0, 0);
+            upperSpin = targetOmega - currentOmega;
+            const JPH::Vec3 lowerTargetOmega = pitchAxis * float(0.85) + dir * float(1.85);
+            const JPH::Vec3 lowerCurrentOmega = lowerAnchor < bodies.size()
+                ? bodies[lowerAnchor]->GetAngularVelocity() : JPH::Vec3(0, 0, 0);
+            lowerSpin = lowerTargetOmega - lowerCurrentOmega;
+            // Large creatures (e.g. minotaurs) have wide torsos/limbs that otherwise pile directly
+            // onto their own sliding lower half; add a modest lateral clearance perpendicular to the cut.
+            if (lowerAnchor < bodies.size())
+            {
+                const float torsoHeight = upperCom.GetZ() - centerOfMass(*bodies[lowerAnchor]).GetZ();
+                if (torsoHeight > float(28))
+                    extraSeparation = pitchAxis * std::min(float(38), (torsoHeight - float(28)) * float(1.2));
+            }
+        }
+        float lowerZMin = std::numeric_limits<float>::max(), lowerZMax = -std::numeric_limits<float>::max();
+        float upperMaxDist = float(20);
+        if (launch && isCreature)
+        {
+            const JPH::Vec3 upperOrigin = upperAnchor < bodies.size()
+                ? centerOfMass(*bodies[upperAnchor]) : upperCom;
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const JPH::Vec3 p = centerOfMass(*bodies[i]);
+                if (isUpper(i))
+                    upperMaxDist = std::max(upperMaxDist, (p - upperOrigin).Length());
+                else
+                {
+                    lowerZMin = std::min(lowerZMin, p.GetZ());
+                    lowerZMax = std::max(lowerZMax, p.GetZ());
+                }
+            }
+        }
+        const JPH::Vec3 upperOrigin = upperAnchor < bodies.size()
+            ? centerOfMass(*bodies[upperAnchor]) : upperCom;
+        const float lowerZSpan = std::max(lowerZMax - lowerZMin, float(15));
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            auto* body = bodies[i];
+            const auto before = body->GetCenterOfMassTransform();
+            const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
+            // Let the sliced torso/pelvis core lead while distal arms/forearms/head and lower
+            // boots lag behind by real inertia: arms immediately whip/flail in mid-air instead of
+            // flying as a rigid statue, and lower halves sweep out from over flat boots.
+            const float distFrac = isUpper(i)
+                ? std::clamp((centerOfMass(*body) - upperOrigin).Length() / upperMaxDist, float(0), float(1))
+                : std::clamp((centerOfMass(*body).GetZ() - lowerZMin) / lowerZSpan, float(0), float(1));
+            const float upperCutShare = (i == upperAnchor) ? float(1.0) : (float(0.66) - float(0.32) * distFrac);
+            const float upperSpinShare = (i == upperAnchor) ? float(1.0) : std::max(float(0), float(0.20) - float(0.20) * distFrac);
+            const float upperSepShare = (i == upperAnchor) ? float(1.0) : (float(0.40) - float(0.25) * distFrac);
+            const float lowerCutShare = (i == lowerAnchor) ? float(0.85) : (float(0.22) + float(0.55) * distFrac);
+            const float lowerSpinShare = (i == lowerAnchor) ? float(1.0) : float(0.65);
+            const auto desiredAngular = result.poseRestored ? JPH::Vec3(0, 0, 0)
+                : (launch && isCreature && !corpseCut)
+                    ? (body->GetAngularVelocity() + (isUpper(i) ? upperSpin * upperSpinShare : lowerSpin * lowerSpinShare))
+                    : body->GetAngularVelocity();
+            const auto desiredLinear = result.poseRestored ? JPH::Vec3(0, 0, 0)
+                : launch ? (corpseCut
+                        ? (body->GetLinearVelocity()
+                            + (isUpper(i) ? (cutVelocity + upperSeparation + JPH::Vec3(0, 0, 25)) : JPH::Vec3(0, 0, 0)))
+                        : isCreature
+                        ? (isUpper(i)
+                            ? cutVelocity * upperCutShare
+                                + (upperSeparation + extraSeparation) * upperSepShare
+                                + (upperSpin * upperSepShare).Cross(centerOfMass(*body) - upperCom)
+                            : cutVelocity * lowerCutShare
+                                + (lowerSpin * lowerSpinShare).Cross(centerOfMass(*body) - lowerCom))
+                        : (cutVelocity + (isUpper(i) ? (upperSeparation + extraSeparation) : JPH::Vec3(0, 0, 0))))
+                         : body->GetLinearVelocity();
+            if (result.poseRestored)
+            {
+                // Each fragment undergoes one rigid change of frame. Its joints
+                // and individual limb angles remain internally unchanged.
+                restoreRagdollPart(*body, desiredTransform, desiredLinear, desiredAngular);
+                result.poseRestoreDisplacement = std::max(result.poseRestoreDisplacement,
+                    static_cast<float>((desiredTransform.GetTranslation() - before.GetTranslation()).Length()));
+                const auto a = before.GetQuaternion(), b = desiredTransform.GetQuaternion();
+                const float cosine = std::clamp(std::abs(a.Dot(b)) / std::sqrt(a.LengthSq() * b.LengthSq()), float(0), float(1));
+                result.poseRestoreRotation = std::max(result.poseRestoreRotation, 2 * std::acos(cosine));
+            }
+            else if (launch)
+            {
+                body->SetLinearVelocityClamped(desiredLinear);
+                if (isCreature)
+                    body->SetAngularVelocityClamped(desiredAngular);
+            }
+            mWorld.GetBodyInterface().ActivateBody(body->GetID());
+            const auto& after = body->GetCenterOfMassTransform();
+            result.errors[0] = std::max(result.errors[0], transformError(after, desiredTransform));
+            result.errors[1] = std::max(result.errors[1], (body->GetLinearVelocity() - desiredLinear).Length());
+            result.errors[2] = std::max(result.errors[2], (body->GetAngularVelocity() - desiredAngular).Length());
+        }
+        if (result.poseRestored)
+        {
+            const std::array<std::size_t, 2> anchorIndices{ lowerAnchor, upperAnchor };
+            for (unsigned side = 0; side < 2; ++side)
+                result.poseRestoreError = std::max(result.poseRestoreError,
+                    transformError(bodies[anchorIndices[side]]->GetCenterOfMassTransform(), (*desiredAnchors)[side]));
+            result.poseAnchorDistance = (bodies[upperAnchor]->GetCenterOfMassTransform().GetTranslation()
+                - bodies[lowerAnchor]->GetCenterOfMassTransform().GetTranslation()).Length();
+        }
+        return result;
+    }
+
+    PhysicsTaskScheduler::RagdollLimbDetachSnapshot PhysicsTaskScheduler::detachRagdollLimbs(
+        const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* oldAction,
+        RagdollStepAction* newAction, const std::vector<JPH::Body*>& bodies,
+        const std::vector<unsigned>& partFragments,
+        const JPH::Vec3& cutVelocity, const std::optional<std::vector<JPH::RMat44>>& desiredPose,
+        unsigned newMask)
+    {
+        RagdollLimbDetachSnapshot result;
+        const auto isDetachedLimb = [&](std::size_t i) {
+            const auto fragment = i < partFragments.size() ? partFragments[i] : 0u;
+            return fragment >= 1 && fragment <= 4 && (newMask & (1u << (fragment - 1)));
+        };
+        result.poseRestored = desiredPose.has_value() && !bodies.empty() && desiredPose->size() == bodies.size();
+        if (result.poseRestored)
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+                if (!LimbSevering::finiteRigid((*desiredPose)[i]) || !mRagdollTransforms.contains(bodies[i]))
+                { result.poseRestored = false; break; }
+        // Controller links and collision fragment identities are prepared together.
+        // Removed constraints must never remain in the soft/tone/friction drives.
+        auto joints = jointConstraints(constraints);
+        newAction->inherit(*oldAction, nullptr, &mWorld);
+        if (!joints.empty())
+            mWorld.RemoveConstraints(joints.data(), static_cast<int>(joints.size()));
+        std::replace(mRagdollActions.begin(), mRagdollActions.end(), oldAction, newAction);
+        const JPH::Vec3 separation = result.poseRestored ? JPH::Vec3(0, 0, 0)
+            : LimbSevering::separationVelocity(cutVelocity);
+        const bool isCreature = newAction->isCreature();
+        const bool freshLimbCut = isCreature && !result.poseRestored && cutVelocity.LengthSq() > 0;
+        std::array<JPH::Vec3, 5> fragCom;
+        fragCom.fill(JPH::Vec3::sZero());
+        std::array<float, 5> fragMass{};
+        JPH::Vec3 bodySpin(0, 0, 0), limbSpin(0, 0, 0);
+        if (freshLimbCut)
+        {
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
+                if (frag >= fragCom.size() || inverseMass(*bodies[i]) <= 0) continue;
+                const float m = float(1) / inverseMass(*bodies[i]);
+                fragCom[frag] += centerOfMass(*bodies[i]) * m;
+                fragMass[frag] += m;
+            }
+            for (std::size_t f = 0; f < fragCom.size(); ++f)
+                if (fragMass[f] > 0)
+                    fragCom[f] /= fragMass[f];
+            // Tip the remaining body off-vertical (especially important for double-leg cuts and
+            // upright bipedal creatures) while giving each severed limb a natural tumble spin.
+            JPH::Vec3 dir(cutVelocity.GetX(), cutVelocity.GetY(), 0);
+            if (dir.LengthSq() > float(1e-4))
+                dir = dir.Normalized();
+            else
+                dir = JPH::Vec3(1, 0, 0);
+            const JPH::Vec3 toppleAxis = JPH::Vec3(0, 0, 1).Cross(dir);
+            bodySpin = toppleAxis * float(2.6) + dir * float(0.6);
+            limbSpin = -toppleAxis * float(3.8) + JPH::Vec3(0, 0, 2.2);
+        }
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            auto* body = bodies[i];
+            const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
+            // A later cut cannot kick, wake or move an already detached fragment.
+            if (!result.poseRestored && frag != 0 && !isDetachedLimb(i))
+                continue;
+            if (!body->IsDynamic())
+                continue;
+            const JPH::Vec3 spin = !freshLimbCut ? JPH::Vec3(0, 0, 0)
+                : isDetachedLimb(i) ? limbSpin : bodySpin;
+            const JPH::Vec3 lever = (freshLimbCut && frag < fragCom.size())
+                ? (centerOfMass(*body) - fragCom[frag])
+                : JPH::Vec3(0, 0, 0);
+            const auto before = body->GetCenterOfMassTransform();
+            const auto desiredTransform = result.poseRestored ? (*desiredPose)[i] : before;
+            const auto desiredAngular = result.poseRestored ? JPH::Vec3(0, 0, 0)
+                : (body->GetAngularVelocity() + spin);
+            const auto desiredLinear = result.poseRestored ? JPH::Vec3(0, 0, 0)
+                : body->GetLinearVelocity() + (isDetachedLimb(i) ? separation : JPH::Vec3(0, 0, 0))
+                    + spin.Cross(lever);
+            if (result.poseRestored)
+            {
+                restoreRagdollPart(*body, desiredTransform, desiredLinear, desiredAngular);
+            }
+            else if (freshLimbCut)
+            {
+                body->SetLinearVelocityClamped(desiredLinear);
+                body->SetAngularVelocityClamped(desiredAngular);
+            }
+            else if (separation.LengthSq() > 0 && isDetachedLimb(i))
+                body->SetLinearVelocityClamped(desiredLinear);
+            mWorld.GetBodyInterface().ActivateBody(body->GetID());
+            result.errors[0] = std::max(result.errors[0], transformError(body->GetCenterOfMassTransform(), desiredTransform));
+            result.errors[1] = std::max(result.errors[1], (body->GetLinearVelocity() - desiredLinear).Length());
+            result.errors[2] = std::max(result.errors[2], (body->GetAngularVelocity() - desiredAngular).Length());
+            if (result.poseRestored)
+                result.poseRestoreError = std::max(result.poseRestoreError,
+                    transformError(body->GetCenterOfMassTransform(), (*desiredPose)[i]));
+        }
+        return result;
+    }
+
+    std::vector<JPH::RMat44> PhysicsTaskScheduler::readRigidBodyTransforms(
+        const std::vector<JPH::Body*>& bodies, std::vector<JPH::Vec3>* linear, std::vector<JPH::Vec3>* angular,
+        std::vector<JPH::RMat44>* rendered, std::optional<float> interpolation) const
+    {
+        std::vector<JPH::RMat44> transforms;
+        transforms.reserve(bodies.size());
+        const auto prepare = [&](auto* out) {
+            if (out)
+            {
+                out->clear();
+                out->reserve(bodies.size());
+            }
+        };
+        prepare(linear);
+        prepare(angular);
+        prepare(rendered);
+        const float alpha = interpolation.value_or(mRagdollInterpolation);
+        for (auto* body : bodies)
+        {
+            transforms.push_back(body->GetCenterOfMassTransform());
+            if (rendered)
+            {
+                const auto history = mRagdollTransforms.find(body);
+                rendered->push_back(history == mRagdollTransforms.end()
+                    ? transforms.back() : history->second.rendered(alpha));
+            }
+            if (linear)
+                linear->push_back(body->GetLinearVelocity());
+            if (angular)
+                angular->push_back(body->GetAngularVelocity());
+        }
+        return transforms;
+    }
+}

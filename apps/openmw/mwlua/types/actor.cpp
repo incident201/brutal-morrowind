@@ -1004,8 +1004,8 @@ namespace MWLua
                     return;
                 const auto from = sourcePosition + osg::Vec3f(0, 0, 20);
                 const auto to = targetPosition + osg::Vec3f(0, 0, 20);
-                constexpr int coverMask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-                    | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Dynamic;
+                constexpr int coverMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+                    | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD;
                 const auto cover = world->getRayCasting()->castRay(from, to, {source, victim}, {}, coverMask);
                 if (cover.mHit && (cover.mHitPos - from).length() + .05f < (to - from).length())
                     return;

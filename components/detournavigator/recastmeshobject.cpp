@@ -1,6 +1,12 @@
 #include "recastmeshobject.hpp"
 
-#include <BulletCollision/CollisionShapes/btCompoundShape.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Collision/Shape/CompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
+
+#include <components/debug/debuglog.hpp>
+#include <components/misc/convert.hpp>
 
 #include <cassert>
 
@@ -9,45 +15,54 @@ namespace DetourNavigator
     namespace
     {
         bool updateCompoundObject(
-            const btCompoundShape& shape, const AreaType areaType, std::vector<ChildRecastMeshObject>& children)
+            const JPH::CompoundShape& shape, const AreaType areaType, std::vector<ChildRecastMeshObject>& children)
         {
-            assert(static_cast<std::size_t>(shape.getNumChildShapes()) == children.size());
+            assert(static_cast<std::size_t>(shape.GetNumSubShapes()) == children.size());
             bool result = false;
-            for (int i = 0, num = shape.getNumChildShapes(); i < num; ++i)
+            const JPH::uint num = shape.GetNumSubShapes();
+            for (JPH::uint i = 0; i < num; ++i)
             {
-                assert(shape.getChildShape(i) == std::addressof(children[static_cast<std::size_t>(i)].getShape()));
-                result = children[static_cast<std::size_t>(i)].update(shape.getChildTransform(i), areaType) || result;
+                assert(shape.GetSubShape(i).mShape
+                    == std::addressof(*children[static_cast<std::size_t>(i)].getShape().GetPtr()));
+                auto shapeTransform = getSubShapeTransform(shape, shape.GetSubShape(i));
+                result = children[static_cast<std::size_t>(i)].update(shapeTransform, areaType) || result;
             }
             return result;
         }
 
-        std::vector<ChildRecastMeshObject> makeChildrenObjects(const btCompoundShape& shape, const AreaType areaType)
+        std::vector<ChildRecastMeshObject> makeChildrenObjects(const JPH::CompoundShape& shape, const AreaType areaType)
         {
             std::vector<ChildRecastMeshObject> result;
-            for (int i = 0, num = shape.getNumChildShapes(); i < num; ++i)
-                result.emplace_back(*shape.getChildShape(i), shape.getChildTransform(i), areaType);
+            const JPH::uint num = shape.GetNumSubShapes();
+            for (JPH::uint i = 0; i < num; ++i)
+            {
+                auto shapeTransform = getSubShapeTransform(shape, shape.GetSubShape(i));
+                result.emplace_back(shape.GetSubShape(i), shapeTransform, areaType);
+            }
             return result;
         }
 
-        std::vector<ChildRecastMeshObject> makeChildrenObjects(const btCollisionShape& shape, const AreaType areaType)
+        std::vector<ChildRecastMeshObject> makeChildrenObjects(const JPH::Shape& shape, const AreaType areaType)
         {
-            if (shape.isCompound())
-                return makeChildrenObjects(static_cast<const btCompoundShape&>(shape), areaType);
+            if (dynamic_cast<const JPH::CompoundShape*>(&shape))
+                return makeChildrenObjects(static_cast<const JPH::CompoundShape&>(shape), areaType);
             return {};
         }
     }
 
     ChildRecastMeshObject::ChildRecastMeshObject(
-        const btCollisionShape& shape, const btTransform& transform, const AreaType areaType)
+        const JPH::CompoundShape::SubShape& shape, const osg::Matrixd& transform, const AreaType areaType)
         : mShape(shape)
         , mTransform(transform)
         , mAreaType(areaType)
-        , mLocalScaling(shape.getLocalScaling())
-        , mChildren(makeChildrenObjects(shape, mAreaType))
+        , mLocalScaling(Misc::Convert::toJolt<JPH::Vec3>(transform.getScale()))
+        , mChildren(makeChildrenObjects(*shape.mShape.GetPtr(), mAreaType))
     {
     }
 
-    bool ChildRecastMeshObject::update(const btTransform& transform, const AreaType areaType)
+    inline bool updateMeshObject(const JPH::Shape& actualShape, const osg::Matrixd& transform, const AreaType areaType,
+        osg::Matrixd& mTransform, AreaType& mAreaType, JPH::Vec3& mLocalScaling,
+        std::vector<ChildRecastMeshObject>& mChildren)
     {
         bool result = false;
         if (!(mTransform == transform))
@@ -60,22 +75,46 @@ namespace DetourNavigator
             mAreaType = areaType;
             result = true;
         }
-        if (!(mLocalScaling == mShape.get().getLocalScaling()))
+
+        const JPH::ScaledShape* scaledShape = dynamic_cast<const JPH::ScaledShape*>(&actualShape);
+        if (scaledShape)
         {
-            mLocalScaling = mShape.get().getLocalScaling();
-            result = true;
+            auto shapeScale = scaledShape->GetScale();
+            if (mLocalScaling != shapeScale)
+            {
+                mLocalScaling = shapeScale;
+                result = true;
+            }
         }
-        if (mShape.get().isCompound())
-            result = updateCompoundObject(static_cast<const btCompoundShape&>(mShape.get()), mAreaType, mChildren)
+
+        if (dynamic_cast<const JPH::CompoundShape*>(&actualShape))
+            result = updateCompoundObject(static_cast<const JPH::CompoundShape&>(actualShape), mAreaType, mChildren)
                 || result;
+
         return result;
     }
 
+    bool ChildRecastMeshObject::update(const osg::Matrixd& transform, const AreaType areaType)
+    {
+        const JPH::RefConst<JPH::Shape> actualShape = mShape.get().mShape;
+        return updateMeshObject(
+            *actualShape.GetPtr(), transform, areaType, mTransform, mAreaType, mLocalScaling, mChildren);
+    }
+
+    bool RecastMeshObject::update(const osg::Matrixd& transform, const AreaType areaType)
+    {
+        return updateMeshObject(mShape, transform, areaType, mTransform, mAreaType, mLocalScaling, mChildren);
+    }
+
     RecastMeshObject::RecastMeshObject(
-        const CollisionShape& shape, const btTransform& transform, const AreaType areaType)
+        const CollisionShape& shape, const osg::Matrixd& transform, const AreaType areaType)
         : mInstance(shape.getInstance())
         , mObjectTransform(shape.getObjectTransform())
-        , mImpl(shape.getShape(), transform, areaType)
+        , mShape(shape.getShape())
+        , mTransform(transform)
+        , mAreaType(areaType)
+        , mLocalScaling(Misc::Convert::toJolt<JPH::Vec3>(transform.getScale()))
+        , mChildren(makeChildrenObjects(mShape, mAreaType))
     {
     }
 }

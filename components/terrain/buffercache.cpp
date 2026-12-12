@@ -5,6 +5,7 @@
 #include <osg/PrimitiveSet>
 
 #include "defs.hpp"
+#include "landgrid.hpp"
 
 namespace
 {
@@ -44,7 +45,7 @@ namespace
             for (size_t col = colStart; col < colEnd; col += increment)
             {
                 // diamond pattern
-                if ((row + col % 2) % 2 == 1)
+                if (Terrain::hasNorthWestDiagonal(col, row))
                 {
                     indices->push_back(static_cast<IndexType>(verts * (col + increment) + row));
                     indices->push_back(static_cast<IndexType>(verts * (col + increment) + row + increment));

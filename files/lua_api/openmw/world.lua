@@ -48,7 +48,7 @@
 
 ---
 -- Brutal engine extension. Queues one world-space point impulse on an existing
--- native NPC ragdoll with enhancement enabled. Bullet applies the primary J and
+-- native NPC ragdoll with enhancement enabled. Jolt applies the primary J and
 -- its r-cross-J once; a small compensated procedural angular response is optional.
 -- Repeated event IDs are ignored within the controller's bounded 64-event cache.
 -- Queueing does not return an application receipt; inspect diagnostics later.

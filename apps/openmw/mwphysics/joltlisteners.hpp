@@ -1,0 +1,141 @@
+#ifndef OPENMW_MWPHYSICS_JOLTLISTENERS_H
+#define OPENMW_MWPHYSICS_JOLTLISTENERS_H
+
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+
+#include "joltlayers.hpp"
+
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace MWPhysics
+{
+    // Contact callbacks run inside Jolt jobs. All gameplay changes, including
+    // body removal, happen outside Update. Never call back into the world here.
+    class ContactEvents final : public JPH::ContactListener
+    {
+    public:
+        struct Contact
+        {
+            const JPH::Body* a;
+            const JPH::Body* b;
+            JPH::Vec3 point;
+            JPH::Vec3 normal;
+            JPH::Vec3 velocityA;
+            JPH::Vec3 velocityB;
+            float closingSpeed;
+            float depth;
+        };
+
+        struct Exclusion
+        {
+            const JPH::Body* a;
+            const JPH::Body* b;
+            float minimumTime;
+        };
+
+        // Read-only during Update. Ignore pairs only as long as needed for a
+        // released item to leave the hand or for newly separated parts to clear.
+        std::unordered_map<std::uint64_t, Exclusion> mExcluded;
+        bool mHasFlyingObjects = false;
+        bool excluded(const JPH::Body& a, const JPH::Body& b) const { return mExcluded.contains(key(a, b)); }
+        void exclude(const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.f)
+        {
+            if (&a != &b)
+                mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime });
+        }
+
+        JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b,
+            JPH::RVec3Arg, const JPH::CollideShapeResult& hit) override
+        {
+            if (!mExcluded.empty() && mExcluded.contains(key(a, b)))
+                return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+            // On large one-sided triangles a speculative contact near the
+            // GJK tolerance can report an inverted axis. Building a manifold
+            // on the opposite face would pull the entire convex part through
+            // the surface. Reject just that point, preserving valid neighbours.
+            if (!b.IsDynamic())
+            {
+                const auto& face = hit.mShape2Face;
+                if (face.size() == 3)
+                {
+                    const auto normal = (face[1] - face[0]).Cross(face[2] - face[0]);
+                    const auto dot = normal.Dot(hit.mPenetrationAxis);
+                    if (dot > 0.f && dot * dot > .25f * normal.LengthSq() * hit.mPenetrationAxis.LengthSq())
+                    {
+                        JPH::SubShapeID remainder;
+                        const auto* leaf = b.GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
+                        if (leaf && leaf->GetSubType() == JPH::EShapeSubType::Mesh)
+                            return JPH::ValidateResult::RejectContact;
+                    }
+                }
+                return JPH::ValidateResult::AcceptContact;
+            }
+            return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+        }
+
+        void OnContactAdded(const JPH::Body& a, const JPH::Body& b,
+            const JPH::ContactManifold& manifold, JPH::ContactSettings&) override
+        {
+            collect(a, b, manifold);
+        }
+
+        void OnContactPersisted(const JPH::Body& a, const JPH::Body& b,
+            const JPH::ContactManifold& manifold, JPH::ContactSettings&) override
+        {
+            collect(a, b, manifold);
+        }
+
+        template <class F>
+        void consume(F&& callback)
+        {
+            for (auto& queue : mQueues)
+            {
+                for (const auto& contact : queue.contacts)
+                    callback(contact);
+                queue.contacts.clear();
+            }
+        }
+
+    private:
+        // Partition by body pair so unrelated islands do not serialize on a
+        // single queue. Most contacts need no event (e.g. a resting pile).
+        struct Queue
+        {
+            std::mutex mutex;
+            std::vector<Contact> contacts;
+        };
+        std::array<Queue, 16> mQueues;
+
+        static std::uint64_t key(const JPH::Body& a, const JPH::Body& b)
+        {
+            const auto first = a.GetID().GetIndexAndSequenceNumber();
+            const auto second = b.GetID().GetIndexAndSequenceNumber();
+            return (std::uint64_t(std::min(first, second)) << 32) | std::max(first, second);
+        }
+
+        void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold)
+        {
+            if (!mHasFlyingObjects && Layers::group(a.GetObjectLayer()) != Layers::PROP
+                && Layers::group(b.GetObjectLayer()) != Layers::PROP)
+                return;
+            const auto point = manifold.GetWorldSpaceContactPointOn1(0);
+            const auto normal = manifold.mWorldSpaceNormal;
+            const auto speed = (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(normal);
+            if (!mHasFlyingObjects && speed < 20.f)
+                return;
+            auto& queue = mQueues[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size()];
+            std::lock_guard lock(queue.mutex);
+            queue.contacts.push_back({ &a, &b, JPH::Vec3(point), normal, a.GetLinearVelocity(),
+                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth });
+        }
+    };
+}
+
+#endif

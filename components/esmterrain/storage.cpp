@@ -5,9 +5,9 @@
 #include <stdexcept>
 
 #include <osg/Image>
-#include <osg/Plane>
 
 #include <components/debug/debuglog.hpp>
+#include <components/terrain/landgrid.hpp>
 #include <components/esm/esmterrain.hpp>
 #include <components/esm/util.hpp>
 #include <components/esm3/loadland.hpp>
@@ -577,73 +577,14 @@ namespace ESMTerrain
             return defaultHeight;
         const int landSize = data->getLandSize();
 
-        // Mostly lifted from Ogre::Terrain::getHeightAtTerrainPosition
-
-        // Normalized position in the cell
-        float nX = (worldPos.x() - (cellX * cellSize)) / cellSize;
-        float nY = (worldPos.y() - (cellY * cellSize)) / cellSize;
-
-        // get left / bottom points (rounded down)
-        float factor = landSize - 1.0f;
-        float invFactor = 1.0f / factor;
-
-        int startX = static_cast<int>(nX * factor);
-        int startY = static_cast<int>(nY * factor);
-        int endX = startX + 1;
-        int endY = startY + 1;
-
-        endX = std::min(endX, landSize - 1);
-        endY = std::min(endY, landSize - 1);
-
-        // now get points in terrain space (effectively rounding them to boundaries)
-        float startXTS = startX * invFactor;
-        float startYTS = startY * invFactor;
-        float endXTS = endX * invFactor;
-        float endYTS = endY * invFactor;
-
-        // get parametric from start coord to next point
-        float xParam = (nX - startXTS) * factor;
-        float yParam = (nY - startYTS) * factor;
-
-        /* For even / odd tri strip rows, triangles are this shape:
-        even     odd
-        3---2   3---2
-        | / |   | \ |
-        0---1   0---1
-        */
-
-        // Build all 4 positions in normalized cell space, using point-sampled height
-        osg::Vec3f v0(startXTS, startYTS, getVertexHeight(data, startX, startY) / cellSize);
-        osg::Vec3f v1(endXTS, startYTS, getVertexHeight(data, endX, startY) / cellSize);
-        osg::Vec3f v2(endXTS, endYTS, getVertexHeight(data, endX, endY) / cellSize);
-        osg::Vec3f v3(startXTS, endYTS, getVertexHeight(data, startX, endY) / cellSize);
-        // define this plane in terrain space
-        osg::Plane plane;
-        // FIXME: deal with differing triangle alignment
-        if (true)
-        {
-            // odd row
-            bool secondTri = ((1.0 - yParam) > xParam);
-            if (secondTri)
-                plane = osg::Plane(v0, v1, v3);
-            else
-                plane = osg::Plane(v1, v2, v3);
-        }
-        /*
-        else
-        {
-            // even row
-            bool secondTri = (yParam > xParam);
-            if (secondTri)
-                plane.redefine(v0, v2, v3);
-            else
-                plane.redefine(v0, v1, v2);
-        }
-        */
-
-        // Solve plane equation for z
-        return static_cast<float>(
-            (-plane.getNormal().x() * nX - plane.getNormal().y() * nY - plane[3]) / plane.getNormal().z() * cellSize);
+        const float scale = static_cast<float>(landSize - 1) / cellSize;
+        const float u = (worldPos.x() - cellX * cellSize) * scale;
+        const float v = (worldPos.y() - cellY * cellSize) * scale;
+        const int x = std::clamp(static_cast<int>(u), 0, landSize - 2);
+        const int y = std::clamp(static_cast<int>(v), 0, landSize - 2);
+        return Terrain::interpolateLandHeight(x, y, u - x, v - y,
+            getVertexHeight(data, x, y), getVertexHeight(data, x + 1, y),
+            getVertexHeight(data, x, y + 1), getVertexHeight(data, x + 1, y + 1));
     }
 
     const LandObject* Storage::getLand(ESM::ExteriorCellLocation cellLocation, LandCache& cache)

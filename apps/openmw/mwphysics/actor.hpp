@@ -12,13 +12,14 @@
 #include <osg/Quat>
 #include <osg/Vec3f>
 
-class btCollisionShape;
-class btCollisionWorld;
-class btConvexShape;
+namespace JPH
+{
+    class PhysicsSystem;
+}
 
 namespace Resource
 {
-    struct BulletShape;
+    struct PhysicsShape;
 }
 
 namespace MWPhysics
@@ -28,7 +29,7 @@ namespace MWPhysics
     class Actor final : public PtrHolder
     {
     public:
-        Actor(const MWWorld::Ptr& ptr, const Resource::BulletShape& shape, PhysicsTaskScheduler* scheduler,
+        Actor(const MWWorld::Ptr& ptr, const Resource::PhysicsShape& shape, PhysicsTaskScheduler* scheduler,
             bool canWaterWalk, DetourNavigator::CollisionShapeType collisionShapeType);
         ~Actor() override;
 
@@ -43,7 +44,7 @@ namespace MWPhysics
 
         bool getCollisionMode() const { return mInternalCollisionMode; }
 
-        btConvexShape* getConvexShape() const { return mConvexShape; }
+        int getCollisionMask() const;
 
         /**
          * Enables or disables the *external* collision body. If disabled, other actors will not collide with this
@@ -56,7 +57,7 @@ namespace MWPhysics
 
         // Main-thread prepare only, after joining the previous physics batch.
         // Returns true if standing clearance keeps the player hull shortened.
-        bool updateSlideCollision(bool low, btCollisionWorld* world);
+        bool updateSlideCollision(bool low, JPH::PhysicsSystem* world);
 
         /**
          * Return true if the collision shape looks the same no matter how its Z rotated.
@@ -174,7 +175,7 @@ namespace MWPhysics
         const osg::Vec3f& getLastStuckPosition() const { return mLastStuckPosition; }
         void setLastStuckPosition(osg::Vec3f position) { mLastStuckPosition = position; }
 
-        bool canMoveToWaterSurface(float waterlevel, const btCollisionWorld* world) const;
+        bool canMoveToWaterSurface(float waterlevel, const JPH::PhysicsSystem* world) const;
 
         bool isActive() const { return mActive; }
         bool isRagdoll() const { return mRagdoll; }
@@ -191,10 +192,7 @@ namespace MWPhysics
 
     private:
         MWWorld::Ptr mStandingOnPtr;
-        /// Removes then re-adds the collision object to the dynamics world
         void updateCollisionMask();
-        void addCollisionMask(int collisionMask);
-        int getCollisionMask() const;
 
         /// Returns the mesh translation, scaled and rotated as necessary
         osg::Vec3f getScaledMeshTranslation() const;
@@ -206,8 +204,8 @@ namespace MWPhysics
 
         DetourNavigator::CollisionShapeType mCollisionShapeType;
 
-        std::unique_ptr<btCollisionShape> mShape;
-        btConvexShape* mConvexShape;
+        JPH::ShapeRefC mStandingShape;
+        JPH::ShapeRefC mSlideShape;
 
         osg::Vec3f mMeshTranslation;
         osg::Vec3f mOriginalHalfExtents;

@@ -7,7 +7,8 @@
 
 #include <osg/Vec3d>
 
-#include <BulletCollision/CollisionDispatch/btCollisionObject.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
 
 #include "../mwworld/ptr.hpp"
 
@@ -32,7 +33,8 @@ namespace MWPhysics
 
         MWWorld::Ptr getPtr() const { return mPtr; }
 
-        btCollisionObject* getCollisionObject() const { return mCollisionObject.get(); }
+        JPH::Body* getCollisionObject() const { return mPhysicsBody; }
+        JPH::BodyID getPhysicsBody() const { return mPhysicsBody->GetID(); }
 
         void setVelocity(osg::Vec3f velocity) { mVelocity = velocity; }
 
@@ -54,7 +56,7 @@ namespace MWPhysics
 
     protected:
         MWWorld::Ptr mPtr;
-        std::unique_ptr<btCollisionObject> mCollisionObject;
+        JPH::Body* mPhysicsBody = nullptr; // Owned by the physics system.
         osg::Vec3f mVelocity;
         osg::Vec3f mSimulationPosition;
         osg::Vec3d mPosition;

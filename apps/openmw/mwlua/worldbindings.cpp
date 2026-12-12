@@ -723,7 +723,7 @@ namespace MWLua
             state["ragdollContacts"] = data[4].y();
             state["mass"] = data[4].z();
             // Actual scene-graph pose, distinct from authoritative item.position
-            // and Bullet COM; scripts may read this every rendered frame.
+            // and physics COM; scripts may read this every rendered frame.
             if (const auto* root = ptr.getRefData().getBaseNode())
             {
                 const auto rotation = root->getAttitude();

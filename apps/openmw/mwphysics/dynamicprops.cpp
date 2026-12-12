@@ -1,0 +1,316 @@
+#include "mtphysics.hpp"
+
+#include "dynamics.hpp"
+#include "joltfilters.hpp"
+#include "joltlisteners.hpp"
+#include "object.hpp"
+
+#include "../mwmechanics/combat.hpp"
+#include "../mwworld/class.hpp"
+#include "../mwworld/surfacematerial.hpp"
+
+#include <components/misc/convert.hpp>
+#include <stdexcept>
+
+namespace MWPhysics
+{
+    void PhysicsTaskScheduler::setWater(bool enabled, float height)
+    {
+        mWaterHeight = height;
+        mWaterEnabled = enabled;
+    }
+
+    void PhysicsTaskScheduler::applyWaterToDynamicProps(float dt)
+    {
+        if (mWaterEnabled)
+            for (const auto& [body, prop] : mDynamicTransforms)
+                applyWaterForces(*body, mWaterHeight, prop.waterDensity, dt, 2.6f, 3.5f, .0055f);
+    }
+
+    void PhysicsTaskScheduler::trackDynamicProp(const Object& object, JPH::Body* body)
+    {
+        const auto& ptr = object.getPtr();
+        const float density = MWWorld::propWaterDensity(
+            ptr.getClass().getModel(ptr).value(), ptr.getCellRef().getRefId().toString());
+        mDynamicTransforms.insert_or_assign(
+            body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density });
+    }
+
+    void PhysicsTaskScheduler::resetDynamicObjectHistory(const Object& object)
+    {
+        auto* body = object.getCollisionObject();
+        if (auto it = mDynamicTransforms.find(body); it != mDynamicTransforms.end())
+        {
+            it->second.history.reset(body->GetCenterOfMassTransform());
+            it->second.wallOffset = JPH::Vec3::sZero();
+        }
+    }
+
+    JPH::Vec3 authoredWallOffset(const JPH::PhysicsSystem& world, const JPH::Body& body,
+        const std::optional<osg::Vec3f>& roomHint)
+    {
+        // Some vanilla items straddle a single-sided wall even in their
+        // authored pose. A sweep starting behind that triangle cannot catch
+        // it. Use its original winding, not the closest exit of the overlap.
+        const auto origin = body.GetCenterOfMassPosition();
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        JPH::CollideShapeSettings settings;
+        settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+        world.GetNarrowPhaseQuery().CollideShape(body.GetShape(), JPH::Vec3::sReplicate(1),
+            body.GetCenterOfMassTransform(), settings, origin, hits,
+            JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD),
+            JPH::SpecifiedObjectLayerFilter(Layers::WORLD));
+
+        JPH::Vec3 shift = JPH::Vec3::sZero();
+        for (const auto& hit : hits.mHits)
+        {
+            const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+            if (!other || hit.mPenetrationDepth <= 0.f)
+                continue;
+            JPH::SubShapeID remainder;
+            const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
+            if (!leaf || leaf->GetSubType() != JPH::EShapeSubType::Mesh)
+                continue;
+            const auto point = origin + hit.mContactPointOn2;
+            const auto normal = other->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
+            if (std::abs(normal.GetZ()) > .3f)
+                continue;
+            if (roomHint && normal.Dot(JPH::Vec3(Misc::Convert::toJolt<JPH::RVec3>(*roomHint) - point)) < -1.f)
+                continue;
+            const auto rotation = JPH::Quat::sFromTo(normal, JPH::Vec3::sAxisZ()) * body.GetRotation();
+            const auto support = shapeBottom(*body.GetShape(),
+                JPH::RMat44::sRotationTranslation(rotation, JPH::RVec3::sZero()));
+            const float distance = normal.Dot(hit.mContactPointOn2 - shift) - support;
+            if (distance > 0.f)
+                shift += normal * (distance + .05f);
+        }
+        return shift;
+    }
+
+    void PhysicsTaskScheduler::placeWakingProp(JPH::Body& body, DynamicProp& prop)
+    {
+        if (prop.wallOffset.IsNearZero())
+            return;
+        const auto delta = JPH::Vec3(body.GetCenterOfMassPosition() - prop.history.current().GetTranslation());
+        const auto normal = prop.wallOffset.Normalized();
+        const float distance = normal.Dot(prop.wallOffset - delta);
+        if (distance > 0.f)
+            bodies().SetPosition(body.GetID(), body.GetPosition() + normal * distance, JPH::EActivation::DontActivate);
+        prop.history.reset(body.GetCenterOfMassTransform());
+        prop.wallOffset = JPH::Vec3::sZero();
+    }
+
+    void PhysicsTaskScheduler::applyObjectImpulse(const std::shared_ptr<Object>& object,
+        const osg::Vec3f& impulse, float mass, const std::optional<osg::Vec3f>& contactOrigin,
+        const std::vector<osg::Vec3f>& vertices)
+    {
+        if (object->commitPositionChange())
+            resetDynamicObjectHistory(*object);
+        if (!object->isDynamic())
+        {
+            if (vertices.empty())
+                object->makeDynamic(mass);
+            else
+                object->makeGrabbableDynamic(mass, vertices);
+            auto* body = object->getCollisionObject();
+            trackDynamicProp(*object, body);
+            mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, contactOrigin);
+        }
+        auto* body = object->getCollisionObject();
+        placeWakingProp(*body, mDynamicTransforms.at(body));
+        wakePropsAbove(*body);
+        object->applyDynamicImpulse(impulse, mass, contactOrigin);
+        const auto& item = object->getPtr();
+        if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
+            mSettlingMissiles.insert(body);
+    }
+
+    void PhysicsTaskScheduler::addReleasedObject(
+        const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass)
+    {
+        object->commitPositionChange();
+        object->makeReleasedDynamic(mass, vertices, {}, {});
+        trackDynamicProp(*object, object->getCollisionObject());
+    }
+
+    void PhysicsTaskScheduler::setReleasedObjectMotion(const std::shared_ptr<Object>& object,
+        const osg::Vec3f& linear, const osg::Vec3f& angular, const std::vector<JPH::Body*>& gripBodies)
+    {
+        if (!object->isDynamic())
+            throw std::runtime_error("Released equipment has no rigid body");
+        if (object->commitPositionChange())
+            resetDynamicObjectHistory(*object);
+        auto* body = object->getCollisionObject();
+        auto spin = Misc::Convert::toJolt<JPH::Vec3>(angular);
+        const auto offset = body->GetRotation() * body->GetShape()->GetCenterOfMass();
+        const auto movement = Misc::Convert::toJolt<JPH::Vec3>(linear);
+        const auto velocity = movement + spin.Cross(offset);
+        if (velocity.IsNaN() || spin.IsNaN() || velocity.LengthSq() > 2000.f * 2000.f || spin.LengthSq() > 200.f * 200.f)
+            throw std::runtime_error("Invalid released equipment motion");
+        if (spin.LengthSq() > 12.f * 12.f)
+            spin = spin.Normalized() * 12.f;
+        auto launch = movement + spin.Cross(offset);
+        if (launch.LengthSq() > 400.f * 400.f)
+            launch = launch.Normalized() * 400.f;
+        bodies().SetLinearAndAngularVelocity(body->GetID(), launch, spin);
+        for (auto* grip : gripBodies)
+            if (grip && bodiesOverlap(*body, *grip, .05f))
+                mContacts->exclude(*body, *grip);
+        bodies().InvalidateContactCache(body->GetID());
+    }
+
+    std::vector<osg::Vec3f> PhysicsTaskScheduler::readReleasedObject(const std::shared_ptr<Object>& object) const
+    {
+        if (!object->isDynamic())
+            return {};
+        const auto* body = object->getCollisionObject();
+        int ignored = 0, worldContacts = 0, ragdollContacts = 0;
+        for (const auto& [key, pair] : mContacts->mExcluded)
+            ignored += pair.a == body || pair.b == body;
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        JPH::CollideShapeSettings settings;
+        settings.mMaxSeparationDistance = .05f;
+        mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
+            body->GetCenterOfMassTransform(), settings, body->GetCenterOfMassPosition(), hits, {},
+            MaskedObjectLayerFilter(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD),
+            JPH::IgnoreSingleBodyFilter(body->GetID()));
+        for (const auto& hit : hits.mHits)
+        {
+            auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+            if (other && !mContacts->excluded(*body, *other))
+                ++(mRagdollTransforms.contains(other) ? ragdollContacts : worldContacts);
+        }
+        return { Misc::Convert::toOsg(body->GetCenterOfMassPosition()),
+            Misc::Convert::toOsg(body->GetLinearVelocity()), Misc::Convert::toOsg(body->GetAngularVelocity()),
+            osg::Vec3f(body->IsActive() ? 1.f : 0.f, worldContacts + ragdollContacts, ignored),
+            osg::Vec3f(worldContacts, ragdollContacts, object->getDynamicMass()) };
+    }
+
+    void PhysicsTaskScheduler::addSleepingProp(const std::shared_ptr<Object>& object,
+        const std::vector<osg::Vec3f>& vertices, float mass, const std::optional<osg::Vec3f>& roomHint)
+    {
+        if (!object || object->isDynamic())
+            return;
+        object->commitPositionChange();
+        object->makeGrabbableDynamic(mass, vertices);
+        auto* body = object->getCollisionObject();
+        bodies().DeactivateBody(body->GetID());
+        trackDynamicProp(*object, body);
+        // Keep the original display and picking pose until the item is hit.
+        mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, roomHint);
+    }
+
+    void PhysicsTaskScheduler::wakeDynamicProp(const std::shared_ptr<Object>& object)
+    {
+        if (object && object->isDynamic() && object->getCollisionObject()->IsDynamic())
+            bodies().ActivateBody(object->getPhysicsBody());
+    }
+
+    void PhysicsTaskScheduler::wakePropsAbove(const JPH::Body& body)
+    {
+        // A sleeping pile loses support when the player removes its bottom item.
+        // Query only the footprint of that support, never every sleeping body.
+        if (mDynamicTransforms.size() < 2)
+            return;
+        auto box = body.GetWorldSpaceBounds();
+        box.mMin.SetZ(box.GetCenter().GetZ());
+        box.mMax.SetZ(box.mMax.GetZ() + 1.f);
+        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+        mWorld.GetBroadPhaseQuery().CollideAABox(box, hits, {}, MaskedObjectLayerFilter(Layers::DYNAMIC_WORLD));
+        for (const auto id : hits.mHits)
+        {
+            const auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(id);
+            if (other && other != &body && other->IsDynamic() && !other->IsActive())
+                bodies().ActivateBody(id);
+        }
+    }
+
+    std::vector<std::pair<osg::Vec3f, osg::Vec3f>> PhysicsTaskScheduler::getActiveDynamicPropBoxes(float dt) const
+    {
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> boxes;
+        if (mHeldState.body)
+        {
+            auto bounds = mHeldState.body->GetWorldSpaceBounds();
+            for (const auto& part : mHeldState.fragment)
+                bounds.Encapsulate(part.body->GetWorldSpaceBounds());
+            bounds.ExpandBy(JPH::Vec3::sReplicate(24.f));
+            boxes.emplace_back(Misc::Convert::toOsg(bounds.mMin), Misc::Convert::toOsg(bounds.mMax));
+        }
+        const float step = std::clamp(dt, mDefaultPhysicsDt, std::max(mDefaultPhysicsDt, .1f));
+        for (const auto& [body, prop] : mDynamicTransforms)
+        {
+            if (!body->IsActive() || !body->IsDynamic())
+                continue;
+            const auto sweep = JPH::Vec3::sClamp(body->GetLinearVelocity() * step,
+                JPH::Vec3::sReplicate(-120), JPH::Vec3::sReplicate(120));
+            auto bounds = body->GetWorldSpaceBounds();
+            auto future = bounds;
+            future.Translate(sweep);
+            bounds.Encapsulate(future);
+            bounds.ExpandBy(JPH::Vec3::sReplicate(16.f));
+            boxes.emplace_back(Misc::Convert::toOsg(bounds.mMin), Misc::Convert::toOsg(bounds.mMax));
+        }
+        return boxes;
+    }
+
+    std::vector<PhysicsTaskScheduler::DynamicObjectTransform> PhysicsTaskScheduler::readDynamicObjectTransforms()
+    {
+        std::vector<DynamicObjectTransform> result;
+        result.reserve(mDynamicTransforms.size());
+        for (const auto& [body, prop] : mDynamicTransforms)
+        {
+            auto* object = static_cast<Object*>(getUserPointer(body));
+            const bool missile = mSettlingMissiles.contains(body);
+            const bool settled = missile && body->IsDynamic() && !body->IsActive();
+            DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, missile, settled };
+            if (object->takeDynamicTransforms(prop.history.rendered(mRagdollInterpolation),
+                    snapshot.authoritative, snapshot.rendered, snapshot.authoritativeChanged))
+                result.push_back(std::move(snapshot));
+        }
+        return result;
+    }
+
+    void PhysicsTaskScheduler::disableDynamicObjects(bool props, bool equipment)
+    {
+        for (auto it = mDynamicTransforms.begin(); it != mDynamicTransforms.end();)
+        {
+            auto* object = static_cast<Object*>(getUserPointer((it++)->first));
+            if (object->getPtr().getRefData().getReleasedEquipment() ? equipment : props)
+                object->makeStatic();
+        }
+    }
+
+    void PhysicsTaskScheduler::forgetBody(JPH::Body* body)
+    {
+        if (mHeldState.body == body || std::any_of(mHeldState.fragment.begin(), mHeldState.fragment.end(),
+                [body](const auto& part) { return part.body == body; }))
+            mHeldState = {};
+        if (mHeldState.owner == body)
+            mHeldState.owner = nullptr;
+        std::erase_if(mContacts->mExcluded, [body](const auto& p) {
+            return p.second.a == body || p.second.b == body;
+        });
+        std::erase_if(mFlyingObjects, [body](const auto& f) {
+            return f.body == body || f.owner == body || std::find(f.parts.begin(), f.parts.end(), body) != f.parts.end();
+        });
+        std::erase_if(mFlyingHits, [body](const auto& hit) {
+            return hit.item == body || hit.actor == body || hit.owner == body;
+        });
+        std::erase_if(mDynamicImpacts, [body](const auto& impact) { return impact.item == body; });
+        mSettlingMissiles.erase(body);
+        mImpactSoundCooldowns.erase(body);
+        mDynamicTransforms.erase(body);
+        mRagdollTransforms.erase(body);
+        forgetSuperKickObject(body);
+    }
+
+    std::vector<PhysicsTaskScheduler::FlyingObjectHit> PhysicsTaskScheduler::takeFlyingObjectHits()
+    {
+        return std::exchange(mFlyingHits, {});
+    }
+
+    std::vector<PhysicsTaskScheduler::DynamicObjectImpact> PhysicsTaskScheduler::takeDynamicImpacts()
+    {
+        return std::exchange(mDynamicImpacts, {});
+    }
+}

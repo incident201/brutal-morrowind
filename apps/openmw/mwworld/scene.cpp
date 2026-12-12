@@ -4,7 +4,7 @@
 #include <chrono>
 #include <limits>
 
-#include <BulletCollision/CollisionDispatch/btCollisionObject.h>
+#include <components/physicshelpers/aabb.hpp>
 
 #include <osg/ref_ptr>
 
@@ -155,11 +155,9 @@ namespace
             // this point is used to determine the infinite fall cutoff from lowest point in the cell
             if (isInterior)
             {
-                btVector3 aabbMin;
-                btVector3 aabbMax;
-                const auto transform = object->getTransform();
-                object->getShapeInstance()->mCollisionShape->getAabb(transform, aabbMin, aabbMax);
-                lowestPoint = std::min(lowestPoint, static_cast<float>(aabbMin.z()));
+                const auto bounds = PhysicsSystemHelpers::getAabb(
+                    *object->getShapeInstance()->mCollisionShape, object->getTransform());
+                lowestPoint = std::min(lowestPoint, bounds.mMin.GetZ());
             }
 
             const DetourNavigator::ObjectTransform objectTransform{ ptr.getRefData().getPosition(),
@@ -167,32 +165,26 @@ namespace
 
             if (ptr.getClass().isDoor() && !ptr.getCellRef().getTeleport())
             {
-                btVector3 aabbMin;
-                btVector3 aabbMax;
-                object->getShapeInstance()->mCollisionShape->getAabb(btTransform::getIdentity(), aabbMin, aabbMax);
-
-                const auto center = (aabbMax + aabbMin) * 0.5f;
-
-                const auto distanceFromDoor = world.getMaxActivationDistance() * 0.5f;
-                const auto toPoint = aabbMax.x() - aabbMin.x() < aabbMax.y() - aabbMin.y()
-                    ? btVector3(distanceFromDoor, 0, 0)
-                    : btVector3(0, distanceFromDoor, 0);
-
-                const auto transform = object->getTransform();
-                const btTransform closedDoorTransform(
-                    Misc::Convert::makeBulletQuaternion(ptr.getCellRef().getPosition()), transform.getOrigin());
-
-                const auto start = Misc::Convert::makeOsgVec3f(closedDoorTransform(center + toPoint));
-                const auto startPoint = physics.castRay(start, start - osg::Vec3f(0, 0, 1000), { ptr }, {},
-                    MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                        | MWPhysics::CollisionType_Water);
-                const auto connectionStart = startPoint.mHit ? startPoint.mHitPos : start;
-
-                const auto end = Misc::Convert::makeOsgVec3f(closedDoorTransform(center - toPoint));
-                const auto endPoint = physics.castRay(end, end - osg::Vec3f(0, 0, 1000), { ptr }, {},
-                    MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
-                        | MWPhysics::CollisionType_Water);
-                const auto connectionEnd = endPoint.mHit ? endPoint.mHitPos : end;
+                const auto& shape = *object->getShapeInstance()->mCollisionShape;
+                auto bounds = shape.GetLocalBounds();
+                const auto scale = ptr.getCellRef().getScale();
+                const auto center = Misc::Convert::toOsg(bounds.GetCenter() + shape.GetCenterOfMass()) * scale;
+                const auto extents = bounds.GetExtent();
+                const float distanceFromDoor = world.getMaxActivationDistance() * 0.5f;
+                const auto toPoint = extents.GetX() < extents.GetY()
+                    ? osg::Vec3f(distanceFromDoor, 0, 0) : osg::Vec3f(0, distanceFromDoor, 0);
+                const auto rotation = Misc::Convert::makeOsgQuat(ptr.getCellRef().getPosition());
+                const auto origin = object->getTransform().getTrans();
+                const auto transform = osg::Matrixd::scale(scale, scale, scale) * osg::Matrixd::rotate(rotation)
+                    * osg::Matrixd::translate(origin);
+                const auto connection = [&](const osg::Vec3f& local) {
+                    const osg::Vec3f start = origin + rotation * local;
+                    const auto hit = physics.castRay(start, start - osg::Vec3f(0, 0, 1000), { ptr }, {},
+                        MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::WATER);
+                    return hit.mHit ? hit.mHitPos : start;
+                };
+                const auto connectionStart = connection(center + toPoint);
+                const auto connectionEnd = connection(center - toPoint);
 
                 navigator.addObject(DetourNavigator::ObjectId(object),
                     DetourNavigator::DoorShapes(
@@ -453,13 +445,13 @@ namespace MWWorld
             if (data)
             {
                 mPhysics->addHeightField(data->getHeights().data(), cellX, cellY, worldsize, verts,
-                    data->getMinHeight(), data->getMaxHeight(), std::move(land));
+                    data->getMinHeight(), data->getMaxHeight());
             }
             else if (!ESM::isEsm4Ext(worldspace))
             {
                 static const std::vector<float> defaultHeight(verts * verts, ESM::Land::DEFAULT_HEIGHT);
                 mPhysics->addHeightField(defaultHeight.data(), cellX, cellY, worldsize, verts,
-                    ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT, std::move(land));
+                    ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
             }
             if (mPhysics->getHeightField(cellX, cellY))
             {
@@ -863,6 +855,9 @@ namespace MWWorld
         MWWorld::Ptr player = mWorld.getPlayerPtr();
         mRendering.updatePlayerPtr(player);
 
+        if (!cell.isExterior())
+            mPhysics->optimize();
+
         // The player is loaded before the scene and by default it is grounded, with the scene fully loaded,
         // we validate and correct this. Only run once, during initial cell load.
         if (old.mCell == &cell)
@@ -1017,6 +1012,7 @@ namespace MWWorld
             MWBase::Environment::get().getWindowManager()->fadeScreenIn(0.5);
 
         MWBase::Environment::get().getWorld()->getPostProcessor()->setExteriorFlag(true);
+        mPhysics->optimize();
     }
 
     CellStore* Scene::getCurrentCell()

@@ -8,14 +8,9 @@
 #include <optional>
 #include <vector>
 
-#include <LinearMath/btVector3.h>
 #include <osg/BoundingBox>
 
 #include "ptrholder.hpp"
-
-class btCollisionObject;
-class btCollisionShape;
-class btConvexShape;
 
 namespace osg
 {
@@ -82,7 +77,7 @@ namespace MWPhysics
         };
 
         ESM::RefNum mActor;
-        const btCollisionObject* mCollider;
+        const JPH::Body* mCollider;
         osg::Vec3f mForward;
         osg::BoundingBox mBounds;
         std::vector<std::array<osg::Vec3f, 3>> mTriangles;
@@ -97,8 +92,6 @@ namespace MWPhysics
             PhysicsTaskScheduler* scheduler, PhysicsSystem* physicssystem);
         ~Projectile() override;
 
-        btConvexShape* getConvexShape() const { return mConvexShape; }
-
         void updateCollisionObjectPosition();
 
         bool isActive() const { return mActive.load(std::memory_order_acquire); }
@@ -109,35 +102,32 @@ namespace MWPhysics
 
         MWWorld::Ptr getCaster() const;
         void setCaster(const MWWorld::Ptr& caster);
-        const btCollisionObject* getCasterCollisionObject() const { return mCasterColObj; }
+        const JPH::Body* getCasterCollisionObject() const { return mCasterColObj; }
 
         ProjectileHitType getHitType() const { return mHitType; }
 
-        void hit(const btCollisionObject* target, btVector3 pos, btVector3 normal, ProjectileHitType type);
-        void hit(ESM::RefNum target, btVector3 pos, btVector3 normal, ProjectileHitType type);
+        void hit(const JPH::Body* target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type);
+        void hit(ESM::RefNum target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type);
 
         void setValidTargets(const std::vector<MWWorld::Ptr>& targets);
-        bool isValidTarget(const btCollisionObject* target) const;
+        bool isValidTarget(const JPH::Body* target) const;
         bool isValidTargetPtr(const MWWorld::Ptr& target) const;
 
-        btVector3 getHitPosition() const { return mHitPosition; }
-        btVector3 getHitNormal() const { return mHitNormal; }
+        osg::Vec3f getHitPosition() const { return mHitPosition; }
+        osg::Vec3f getHitNormal() const { return mHitNormal; }
 
     private:
-        std::unique_ptr<btCollisionShape> mShape;
-        btConvexShape* mConvexShape;
-
         const bool mMagic;
         const bool mCollideWithWater;
         std::atomic<bool> mActive;
         MWWorld::Ptr mCaster;
-        const btCollisionObject* mCasterColObj;
+        const JPH::Body* mCasterColObj;
         ESM::RefNum mHitTarget;
         ProjectileHitType mHitType = ProjectileHitType::World;
-        btVector3 mHitPosition;
-        btVector3 mHitNormal;
+        osg::Vec3f mHitPosition;
+        osg::Vec3f mHitNormal;
 
-        std::vector<const btCollisionObject*> mValidTargets;
+        std::vector<const JPH::Body*> mValidTargets;
         std::vector<ESM::RefNum> mValidTargetRefs;
 
         mutable std::mutex mMutex;

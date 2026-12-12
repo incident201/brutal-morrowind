@@ -1,17 +1,21 @@
 #include "actor.hpp"
 
-#include <BulletCollision/CollisionShapes/btCylinderShape.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/PhysicsSystem.h>
 
 #include <components/debug/debuglog.hpp>
 #include <components/misc/convert.hpp>
-#include <components/resource/bulletshape.hpp>
+#include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwworld/class.hpp"
 
-#include "collisiontype.hpp"
-#include "contacttestwrapper.h"
+#include "joltlayers.hpp"
+#include "joltfilters.hpp"
 #include "mtphysics.hpp"
 #include "playerkinetics.hpp"
 #include "trace.h"
@@ -22,39 +26,29 @@ namespace MWPhysics
 {
     namespace
     {
-        class StandingClearanceCallback final : public btCollisionWorld::ContactResultCallback
+        JPH::ShapeRefC makeActorShape(DetourNavigator::CollisionShapeType type, osg::Vec3f extents)
+        {
+            const JPH::Vec3 size = JPH::Vec3::sMax(Misc::Convert::toJolt<JPH::Vec3>(extents), JPH::Vec3::sReplicate(0.01f));
+            constexpr float radius = 0.001f;
+            if (type == DetourNavigator::CollisionShapeType::Cylinder)
+                return new JPH::RotatedTranslatedShape(JPH::Vec3::sZero(),
+                    JPH::Quat::sRotation(JPH::Vec3::sAxisX(), JPH::JPH_PI / 2),
+                    new JPH::CylinderShape(size.GetZ(), size.GetX(), radius));
+            return new JPH::BoxShape(size, radius);
+        }
+
+        class StandingClearanceCallback final : public JPH::CollideShapeCollector
         {
         public:
-            explicit StandingClearanceCallback(const btCollisionObject* actor)
-                : mActor(actor)
+            void AddHit(const JPH::CollideShapeResult& hit) override
             {
-                m_collisionFilterGroup = CollisionType_Actor;
-                m_collisionFilterMask = actor->getBroadphaseHandle()->m_collisionFilterMask
-                    & ~CollisionType_Projectile;
+                if (hit.mPenetrationDepth > 0.01f)
+                    ForceEarlyOut();
             }
-
-            bool needsCollision(btBroadphaseProxy* proxy) const override
-            {
-                return proxy->m_clientObject != mActor && ContactResultCallback::needsCollision(proxy);
-            }
-
-            btScalar addSingleResult(btManifoldPoint& contact, const btCollisionObjectWrapper*, int, int,
-                const btCollisionObjectWrapper*, int, int) override
-            {
-                // Resting contact and round-off are not an obstruction. Check the
-                // complete standing volume so overhangs and thin ceilings count.
-                mBlocked |= contact.getDistance() < -0.01f;
-                return 0;
-            }
-
-            bool mBlocked = false;
-
-        private:
-            const btCollisionObject* mActor;
         };
     }
 
-    Actor::Actor(const MWWorld::Ptr& ptr, const Resource::BulletShape& shape, PhysicsTaskScheduler* scheduler,
+    Actor::Actor(const MWWorld::Ptr& ptr, const Resource::PhysicsShape& shape, PhysicsTaskScheduler* scheduler,
         bool canWaterWalk, DetourNavigator::CollisionShapeType collisionShapeType)
         : PtrHolder(ptr, ptr.getRefData().getPosition().asVec3())
         , mStandingOnPtr(nullptr)
@@ -79,16 +73,7 @@ namespace MWPhysics
         {
             if (shape.mCollisionShape)
             {
-                btTransform transform;
-                transform.setIdentity();
-                btVector3 min;
-                btVector3 max;
-
-                shape.mCollisionShape->getAabb(transform, min, max);
-                mOriginalHalfExtents.x() = static_cast<float>((max[0] - min[0]) / 2.f);
-                mOriginalHalfExtents.y() = static_cast<float>((max[1] - min[1]) / 2.f);
-                mOriginalHalfExtents.z() = static_cast<float>((max[2] - min[2]) / 2.f);
-
+                mOriginalHalfExtents = Misc::Convert::toOsg(shape.mCollisionShape->GetLocalBounds().GetExtent());
                 mMeshTranslation = osg::Vec3f(0.f, 0.f, mOriginalHalfExtents.z());
             }
 
@@ -97,49 +82,18 @@ namespace MWPhysics
                                   << ptr.getCellRef().getRefId() << "\".";
         }
 
-        const btVector3 halfExtents = Misc::Convert::toBullet(mOriginalHalfExtents);
         float extRatio = 0.f;
         if (mOriginalHalfExtents.y() != 0.f)
             extRatio = mOriginalHalfExtents.x() / mOriginalHalfExtents.y();
 
         if (mMeshTranslation.x() == 0.0 && mMeshTranslation.y() == 0.0 && extRatio >= 1.f / 1.1f && extRatio <= 1.1f)
         {
-            switch (collisionShapeType)
-            {
-                case DetourNavigator::CollisionShapeType::Aabb:
-                    mShape = std::make_unique<btBoxShape>(halfExtents);
-                    mRotationallyInvariant = true;
-                    break;
-                case DetourNavigator::CollisionShapeType::RotatingBox:
-                    mShape = std::make_unique<btBoxShape>(halfExtents);
-                    mRotationallyInvariant = false;
-                    break;
-                case DetourNavigator::CollisionShapeType::Cylinder:
-                    mShape = std::make_unique<btCylinderShapeZ>(halfExtents);
-                    mRotationallyInvariant = true;
-                    break;
-            }
             mCollisionShapeType = collisionShapeType;
         }
         else
-        {
-            mShape = std::make_unique<btBoxShape>(halfExtents);
-            mRotationallyInvariant = false;
             mCollisionShapeType = DetourNavigator::CollisionShapeType::RotatingBox;
-        }
 
-        mConvexShape = static_cast<btConvexShape*>(mShape.get());
-        mConvexShape->setMargin(0.001); // make sure bullet isn't using the huge default convex shape margin of 0.04
-
-        mCollisionObject = std::make_unique<btCollisionObject>();
-        mCollisionObject->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
-        // MovementSolver owns character motion. A permanently awake kinematic
-        // hull would keep every touching corpse awake too. Incoming rigid bodies
-        // still collide with it; moving feet explicitly wake resting ragdolls.
-        mCollisionObject->setActivationState(ISLAND_SLEEPING);
-        mCollisionObject->setCollisionShape(mShape.get());
-        mCollisionObject->setUserPointer(this);
-
+        mRotationallyInvariant = mCollisionShapeType != DetourNavigator::CollisionShapeType::RotatingBox;
         updateScaleUnsafe();
 
         if (!mRotationallyInvariant)
@@ -149,13 +103,17 @@ namespace MWPhysics
                 mRotation = baseNode->getAttitude();
         }
 
-        addCollisionMask(getCollisionMask());
-        updateCollisionObjectPositionUnsafe();
+        JPH::BodyCreationSettings settings(mStandingShape,
+            Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition),
+            Misc::Convert::toJolt(mRotation), JPH::EMotionType::Kinematic, Layers::ACTOR);
+        settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
+        mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);
+        mTaskScheduler->addCollisionObject(mPhysicsBody);
     }
 
     Actor::~Actor()
     {
-        mTaskScheduler->removeCollisionObject(mCollisionObject.get());
+        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
 
     void Actor::enableCollisionMode(bool collision)
@@ -172,14 +130,10 @@ namespace MWPhysics
         }
     }
 
-    void Actor::addCollisionMask(int collisionMask)
-    {
-        mTaskScheduler->addCollisionObject(mCollisionObject.get(), CollisionType_Actor, collisionMask);
-    }
-
     void Actor::updateCollisionMask()
     {
-        mTaskScheduler->setCollisionFilterMask(mCollisionObject.get(), getCollisionMask());
+        mTaskScheduler->bodies().SetObjectLayer(getPhysicsBody(),
+            mRagdoll || !mExternalCollisionMode ? Layers::INACTIVE : Layers::ACTOR);
     }
 
     void Actor::setRagdoll(bool value)
@@ -192,11 +146,11 @@ namespace MWPhysics
     {
         if (mRagdoll)
             return 0;
-        int collisionMask = CollisionType_World | CollisionType_HeightMap;
+        int collisionMask = Layers::WORLD | Layers::HEIGHTMAP;
         if (mExternalCollisionMode)
-            collisionMask |= CollisionType_Actor | CollisionType_Projectile | CollisionType_Door | CollisionType_Dynamic;
+            collisionMask |= Layers::ACTOR | Layers::PROJECTILE | Layers::DOOR;
         if (mCanWaterWalk)
-            collisionMask |= CollisionType_Water;
+            collisionMask |= Layers::WATER;
         return collisionMask;
     }
 
@@ -231,7 +185,7 @@ namespace MWPhysics
         return mRotation * translation;
     }
 
-    bool Actor::updateSlideCollision(bool low, btCollisionWorld* world)
+    bool Actor::updateSlideCollision(bool low, JPH::PhysicsSystem* world)
     {
         std::scoped_lock lock(mPositionMutex);
         if (!mSlideCollisionLow && !low)
@@ -242,27 +196,14 @@ namespace MWPhysics
         {
             // Probe a separate standing shape. Never temporarily enlarge the
             // live body: other queries must only see a shape we can occupy.
-            std::unique_ptr<btConvexShape> standingShape;
-            const btVector3 extents = Misc::Convert::toBullet(mOriginalHalfExtents);
-            if (mCollisionShapeType == DetourNavigator::CollisionShapeType::Cylinder)
-                standingShape = std::make_unique<btCylinderShapeZ>(extents);
-            else
-                standingShape = std::make_unique<btBoxShape>(extents);
-            standingShape->setMargin(mConvexShape->getMargin());
-            standingShape->setLocalScaling(Misc::Convert::toBullet(mScale));
-
-            btCollisionObject probe;
-            probe.setCollisionShape(standingShape.get());
-            btTransform transform;
-            transform.setIdentity();
-            transform.setRotation(Misc::Convert::toBullet(mRotation));
-            const osg::Vec3f center
-                = mPosition + mRotation * osg::componentMultiply(mMeshTranslation, mScale);
-            transform.setOrigin(Misc::Convert::toBullet(center));
-            probe.setWorldTransform(transform);
-            StandingClearanceCallback callback(mCollisionObject.get());
-            ContactTestWrapper::contactTest(world, &probe, callback);
-            blocked = callback.mBlocked;
+            const auto center = Misc::Convert::toJolt<JPH::RVec3>(
+                mPosition + mRotation * osg::componentMultiply(mMeshTranslation, mScale));
+            StandingClearanceCallback callback;
+            world->GetNarrowPhaseQuery().CollideShape(mStandingShape, JPH::Vec3::sReplicate(1.f),
+                JPH::RMat44::sRotationTranslation(Misc::Convert::toJolt(mRotation), center), {}, center,
+                callback, {}, MaskedObjectLayerFilter(getCollisionMask() & ~Layers::PROJECTILE, Layers::ACTOR),
+                JPH::IgnoreSingleBodyFilter(getPhysicsBody()));
+            blocked = callback.ShouldEarlyOut();
             if (blocked && !low)
                 return true;
         }
@@ -277,7 +218,6 @@ namespace MWPhysics
         mHalfExtents.z() = mOriginalHalfExtents.z() * mScale.z()
             * (low ? PlayerKinetics::SlideHeightFraction : 1.f);
         updateCollisionObjectPositionUnsafe();
-        world->updateSingleAabb(mCollisionObject.get());
         return blocked;
     }
 
@@ -289,16 +229,13 @@ namespace MWPhysics
 
     void Actor::updateCollisionObjectPositionUnsafe()
     {
-        osg::Vec3f collisionScale = mScale;
-        if (mSlideCollisionLow)
-            collisionScale.z() *= PlayerKinetics::SlideHeightFraction;
-        mShape->setLocalScaling(Misc::Convert::toBullet(collisionScale));
-        osg::Vec3f newPosition = getScaledMeshTranslation() + mPosition;
-
-        auto& trans = mCollisionObject->getWorldTransform();
-        trans.setOrigin(Misc::Convert::toBullet(newPosition));
-        trans.setRotation(Misc::Convert::toBullet(mRotation));
-        mCollisionObject->setWorldTransform(trans);
+        const JPH::Shape* shape = mSlideCollisionLow ? mSlideShape : mStandingShape;
+        auto& bodies = mTaskScheduler->bodies();
+        if (mPhysicsBody->GetShape() != shape)
+            bodies.SetShape(getPhysicsBody(), shape, false, JPH::EActivation::DontActivate);
+        bodies.SetPositionAndRotationWhenChanged(getPhysicsBody(),
+            Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition),
+            Misc::Convert::toJolt(mRotation), JPH::EActivation::DontActivate);
     }
 
     osg::Vec3f Actor::getCollisionObjectPosition() const
@@ -360,6 +297,13 @@ namespace MWPhysics
         osg::Vec3f scaleVec(scale, scale, scale);
 
         mPtr.getClass().adjustScale(mPtr, scaleVec, false);
+        if (!mStandingShape || mScale != scaleVec)
+        {
+            osg::Vec3f extents = osg::componentMultiply(mOriginalHalfExtents, scaleVec);
+            mStandingShape = makeActorShape(mCollisionShapeType, extents);
+            extents.z() *= PlayerKinetics::SlideHeightFraction;
+            mSlideShape = makeActorShape(mCollisionShapeType, extents);
+        }
         mScale = scaleVec;
         mHalfExtents = osg::componentMultiply(mOriginalHalfExtents, scaleVec);
         if (mSlideCollisionLow)
@@ -437,11 +381,7 @@ namespace MWPhysics
 
     void Actor::setCanWaterWalk(bool waterWalk)
     {
-        if (waterWalk != mCanWaterWalk)
-        {
-            mCanWaterWalk = waterWalk;
-            updateCollisionMask();
-        }
+        mCanWaterWalk = waterWalk;
     }
 
     MWWorld::Ptr Actor::getStandingOnPtr() const
@@ -456,14 +396,14 @@ namespace MWPhysics
         mStandingOnPtr = ptr;
     }
 
-    bool Actor::canMoveToWaterSurface(float waterlevel, const btCollisionWorld* world) const
+    bool Actor::canMoveToWaterSurface(float waterlevel, const JPH::PhysicsSystem* world) const
     {
         const float halfZ = getHalfExtents().z();
         const osg::Vec3f actorPosition = getPosition();
         const osg::Vec3f startingPosition(actorPosition.x(), actorPosition.y(), actorPosition.z() + halfZ);
         const osg::Vec3f destinationPosition(actorPosition.x(), actorPosition.y(), waterlevel + halfZ);
         MWPhysics::ActorTracer tracer;
-        tracer.doTrace(getCollisionObject(), startingPosition, destinationPosition, world);
+        tracer.doTrace(getPhysicsBody(), startingPosition, destinationPosition, world, getCollisionMask());
         return (tracer.mFraction >= 1.0f);
     }
 

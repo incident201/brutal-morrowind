@@ -13,7 +13,7 @@ namespace Resource
         using namespace ::testing;
 
         // A value type that derives from nothing, which is the point of the value
-        // type parameter; BulletShapeInstance is the real user.
+        // type parameter; PhysicsShapeInstance is the real user.
         using Cache = MultiObjectCache<std::shared_ptr<const std::string>>;
 
         constexpr VFS::Path::NormalizedView path("meshes/a.nif");

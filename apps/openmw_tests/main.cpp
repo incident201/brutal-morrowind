@@ -1,3 +1,4 @@
+#include <components/physicshelpers/runtime.hpp>
 #include <components/debug/debugging.hpp>
 #include <components/misc/strings/conversion.hpp>
 #include <components/settings/parser.hpp>
@@ -11,6 +12,7 @@
 int main(int argc, char* argv[])
 {
     Log::sMinDebugLevel = Debug::getDebugLevel();
+    const PhysicsSystemHelpers::Runtime physicsRuntime;
 
     const std::filesystem::path settingsDefaultPath = std::filesystem::path{ OPENMW_PROJECT_SOURCE_DIR } / "files"
         / Misc::StringUtils::stringToU8String("settings-default.cfg");

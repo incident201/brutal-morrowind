@@ -34,14 +34,6 @@ tar -xzf openal.tar.gz
 cmake_build openal-soft-1.23.0 -DALSOFT_EXAMPLES=OFF -DALSOFT_UTILS=OFF -DALSOFT_INSTALL_EXAMPLES=OFF \
     -DALSOFT_INSTALL_UTILS=OFF -DALSOFT_BACKEND_PIPEWIRE=OFF
 
-# Bullet 3.25, double precision, as OpenMW requires.
-fetch https://github.com/bulletphysics/bullet3/archive/refs/tags/3.25.tar.gz \
-    bullet.tar.gz c45afb6399e3f68036ddb641c6bf6f552bf332d5ab6be62f7e6c54eda05ceb77
-tar -xzf bullet.tar.gz
-cmake_build bullet3-3.25 -DBUILD_SHARED_LIBS=ON -DUSE_DOUBLE_PRECISION=ON -DBULLET2_MULTITHREADING=ON \
-    -DBUILD_CPU_DEMOS=OFF -DBUILD_OPENGL3_DEMOS=OFF -DBUILD_BULLET2_DEMOS=OFF -DBUILD_EXTRAS=OFF \
-    -DBUILD_UNIT_TESTS=OFF -DBUILD_EGL=OFF -DINSTALL_LIBS=ON
-
 # MyGUI 3.4.3 (same archive and hash as extern/CMakeLists.txt).
 fetch https://github.com/MyGUI/mygui/archive/refs/tags/MyGUI3.4.3.zip \
     mygui.zip 5dd90e8d2c069377f1690db075c9838086e540572e4d8ebdcddb6d76a25309c3

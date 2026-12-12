@@ -500,7 +500,7 @@ local function update(dt)
                     fallbackProp = propTarget})
                 if propTarget then return end
             elseif propTarget then
-                -- The global engine API lazily creates a native Bullet body.
+                -- The global engine API lazily creates a native Jolt body.
                 payKick(C.kickStaminaOther)
                 core.sendGlobalEvent('BrutalPropImpulse', {item = propTarget, attacker = self, direction = direction})
                 if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end

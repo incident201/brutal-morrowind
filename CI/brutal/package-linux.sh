@@ -65,6 +65,7 @@ cp "$WORK/build/openmw.cfg" "$WORK/build/defaults.bin" "$WORK/build/gamecontroll
 cp -r "$WORK/build/resources" "$PKG/"
 cp "$SRC/files/launcher/images/openmw.png" "$PKG/brutalmorrowind.png"
 cp "$WORK/build/brutalmorrowind.desktop" "$PKG/desktop files/"
+cp "$WORK/build/JoltPhysics-LICENSE.txt" "$PKG/"
 cp "$SRC/README.md" "$SRC/LICENSE" "$SRC/CHANGELOG.md" "$SRC/AUTHORS.md" "$PKG/"
 [[ -f "$SRC/CREDITS.md" ]] && cp "$SRC/CREDITS.md" "$PKG/"
 cp "$SRC/CI/brutal/README.packagecontents.txt" "$PKG/"

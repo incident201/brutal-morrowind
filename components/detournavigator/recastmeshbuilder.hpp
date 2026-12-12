@@ -4,23 +4,25 @@
 #include "recastmesh.hpp"
 #include "tilebounds.hpp"
 
-#include <components/resource/bulletshape.hpp>
+#include <components/resource/physicsshape.hpp>
 
 #include <osg/Vec3f>
 
-#include <LinearMath/btTransform.h>
-
 #include <array>
+#include <functional>
 #include <memory>
 #include <tuple>
 #include <vector>
 
-class btBoxShape;
-class btCollisionShape;
-class btCompoundShape;
-class btConcaveShape;
-class btHeightfieldTerrainShape;
-class btTriangleCallback;
+namespace JPH
+{
+    class Shape;
+    class ConvexShape;
+    class MeshShape;
+    class CompoundShape;
+    class HeightFieldShape;
+    class RotatedTranslatedShape;
+}
 
 namespace DetourNavigator
 {
@@ -35,21 +37,16 @@ namespace DetourNavigator
         }
     };
 
+    using TriangleProcessFunc = std::function<void(JPH::Float3* triangle, int partId, int triangleIndex)>;
+    using TriangleWalkerFunc = std::function<void(JPH::Float3& v1, JPH::Float3& v2, JPH::Float3& v3, int)>;
+
     class RecastMeshBuilder
     {
     public:
         explicit RecastMeshBuilder(const TileBounds& bounds) noexcept;
 
-        void addObject(const btCollisionShape& shape, const btTransform& transform, const AreaType areaType,
-            std::shared_ptr<const Resource::BulletShape> source, const ObjectTransform& objectTransform);
-
-        void addObject(const btCompoundShape& shape, const btTransform& transform, const AreaType areaType);
-
-        void addObject(const btConcaveShape& shape, const btTransform& transform, const AreaType areaType);
-
-        void addObject(const btHeightfieldTerrainShape& shape, const btTransform& transform, const AreaType areaType);
-
-        void addObject(const btBoxShape& shape, const btTransform& transform, const AreaType areaType);
+        void addObject(const JPH::Shape& shape, const osg::Matrixd& transform, const AreaType areaType,
+            std::shared_ptr<const Resource::PhysicsShape> source, const ObjectTransform& objectTransform);
 
         void addWater(const osg::Vec2i& cellPosition, const Water& water);
 
@@ -68,12 +65,19 @@ namespace DetourNavigator
         std::vector<FlatHeightfield> mFlatHeightfields;
         std::vector<MeshSource> mSources;
 
-        inline void addObject(const btCollisionShape& shape, const btTransform& transform, const AreaType areaType);
+        inline void addObject(const JPH::Shape& shape, const osg::Matrixd& transform, const AreaType areaType);
 
-        void addObject(const btConcaveShape& shape, const btTransform& transform, btTriangleCallback&& callback);
+        void addObject(const JPH::Shape& shape, const osg::Matrixd& transform, TriangleProcessFunc& processTriangle);
 
         void addObject(
-            const btHeightfieldTerrainShape& shape, const btTransform& transform, btTriangleCallback&& callback);
+            const JPH::HeightFieldShape& shape, const osg::Matrixd& transform, TriangleProcessFunc& processTriangle);
+
+        void addObject(
+            const JPH::RotatedTranslatedShape& shape, const osg::Matrixd& transform, const AreaType areaType);
+
+        void addObject(const JPH::CompoundShape& shape, const osg::Matrixd& transform, const AreaType areaType);
+
+        void addObject(const JPH::HeightFieldShape& shape, const osg::Matrixd& transform, const AreaType areaType);
     };
 
     Mesh makeMesh(std::vector<RecastMeshTriangle>&& triangles, const osg::Vec3f& shift = osg::Vec3f());

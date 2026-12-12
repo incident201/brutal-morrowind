@@ -284,6 +284,7 @@ namespace MWRender
         float mRagdollRecoveryDuration=0.f;
         float mRagdollRecoveryExtensionBudget = 0.f;
         ActiveControllersVector mRagdollRecoveryControllers;
+        ActiveControllersVector mRagdollEmbeddedControllers;
         int mRequestedActive = 2;
         std::vector<std::pair<osg::ref_ptr<osg::MatrixTransform>, osg::Matrixf>> mRagdollLocalPose;
         std::shared_ptr<bool> mRagdollActive = std::make_shared<bool>(false);
@@ -605,7 +606,7 @@ namespace MWRender
             std::string_view group, std::string_view bone, float time) const;
         void setBoneWorldMatrix(std::string_view bone, const osg::Matrixf& world);
         void stopAllAnimations();
-        // Explicit ownership keeps animation callbacks from replacing Bullet's pose.
+        // Explicit ownership keeps animation callbacks from replacing the physical pose.
         void beginRagdollPose();
         void endRagdollPose(float recoveryDuration=0.f);
         bool isRagdollPose() const { return mRagdollPose; }

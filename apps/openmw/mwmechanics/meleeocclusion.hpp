@@ -35,7 +35,7 @@ namespace MWMechanics
         {
             // Actor-only geometry supplements the existing rendered contact and
             // world-cover checks; the target's shield may extend outside its hull.
-            const auto hit = rays->castRay(origin, endpoint, ignore, {}, MWPhysics::CollisionType_Actor);
+            const auto hit = rays->castRay(origin, endpoint, ignore, {}, MWPhysics::Layers::ACTOR);
             if (!hit.mHit || (hit.mHitPos - origin).length() + .05f >= (endpoint - origin).length())
                 return false;
             if (hit.mHitObject.isEmpty() || !hit.mHitObject.getClass().isActor())

@@ -3,48 +3,43 @@
 set_directory_properties(PROPERTIES EXCLUDE_FROM_ALL on)
 set(CMAKE_CXX_CLANG_TIDY "")
 
-if(NOT OPENMW_USE_SYSTEM_BULLET)
-
-    set(BUILD_BULLET3 OFF CACHE BOOL "")
-    set(BUILD_EXTRAS OFF CACHE BOOL "")
-    set(BUILD_OPENGL3_DEMOS OFF CACHE BOOL "")
-    set(BUILD_UNIT_TESTS OFF CACHE BOOL "")
-    set(BUILD_BULLET2_DEMOS OFF CACHE BOOL "")
-    set(BUILD_CLSOCKET OFF CACHE BOOL "")
-    set(BUILD_ENET OFF CACHE BOOL "")
-    set(BUILD_CPU_DEMOS OFF CACHE BOOL "")
-    set(BUILD_EGL OFF CACHE BOOL "")
-
-    set(USE_DOUBLE_PRECISION ON CACHE BOOL "")
-    set(BULLET2_MULTITHREADING ON CACHE BOOL "")
-
-    if(BULLET_STATIC)
-        set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    else()
-        set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
-    endif()
-
-    if(MSVC)
-        # this setting is badly named - having it off forces the static runtime library,
-        # but having it on does nothing, letting the defaults get used.
-        # OpenMW uses the defaults, and you can't mix and match.
-        set(USE_MSVC_RUNTIME_LIBRARY_DLL ON CACHE BOOL "" FORCE)
-    endif()
+# Use one pinned Jolt build for the engine, tools and tests. World positions
+# need doubles at distant exterior cells. Keep the CRT and RTTI in sync with OpenMW.
+option(OPENMW_JOLT_AVX2 "Require AVX2, FMA, F16C, BMI and LZCNT on x86" OFF)
+function(openmw_fetch_jolt)
+    # Jolt exports its CPU features to every consumer. Build distributable
+    # binaries for the existing x86-64 baseline unless explicitly requested.
+    foreach(feature SSE4_1 SSE4_2 AVX AVX2 F16C FMADD LZCNT TZCNT)
+        set(USE_${feature} ${OPENMW_JOLT_AVX2})
+    endforeach()
+    set(USE_AVX512 OFF)
+    set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF)
+    set(CPP_RTTI_ENABLED ON)
+    set(DOUBLE_PRECISION ON)
+    set(JPH_BUILD_SHARED_LIBS OFF)
+    set(INTERPROCEDURAL_OPTIMIZATION OFF)
+    set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF)
+    set(ENABLE_ALL_WARNINGS OFF)
+    set(GENERATE_DEBUG_SYMBOLS OFF)
+    set(ENABLE_INSTALL OFF)
+    set(DEBUG_RENDERER_IN_DISTRIBUTION ON)
+    set(PROFILER_IN_DEBUG_AND_RELEASE OFF)
+    set(JPH_USE_DX12 OFF)
+    set(JPH_USE_MTL OFF)
+    set(JPH_USE_VK OFF)
+    set(JPH_USE_CPU_COMPUTE OFF)
 
     include(FetchContent)
-    FetchContent_Declare(bullet
-        URL https://github.com/bulletphysics/bullet3/archive/refs/tags/3.25.tar.gz
-        URL_HASH SHA512=7086e5fcf69635801bb311261173cb8d173b712ca1bd78be03df48fad884674e85512861190e45a1a62d5627aaad65cde08c175c44a3be9afa410d3dfd5358d4
-        SOURCE_DIR fetched/bullet
+    FetchContent_Declare(joltphysics
+        URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz
+        URL_HASH SHA256=9a0a405f2375dc4bd9f72486c56e1cbc7794c6a62e42fc48fadea45dfc93dacc
+        SOURCE_SUBDIR Build
     )
-    FetchContent_MakeAvailable(bullet)
+    FetchContent_MakeAvailable(joltphysics)
+    configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${OpenMW_BINARY_DIR}/JoltPhysics-LICENSE.txt" COPYONLY)
+endfunction()
 
-    set(BULLET_INCLUDE_DIRS ${bullet_SOURCE_DIR}/src PARENT_SCOPE)
-
-    # The order here is important to work around a bug in Bullet:
-    # https://github.com/bulletphysics/bullet3/issues/3233
-    set(BULLET_LIBRARIES BulletDynamics BulletCollision LinearMath PARENT_SCOPE)
-endif()
+openmw_fetch_jolt()
 
 if(NOT OPENMW_USE_SYSTEM_MYGUI)
 

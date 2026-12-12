@@ -127,8 +127,7 @@ namespace MWRender
     Camera::Camera(osg::Camera* camera)
         : mHeightScale(1.f)
         , mCollisionType(
-              (MWPhysics::CollisionType::CollisionType_Default & ~MWPhysics::CollisionType::CollisionType_Actor)
-              | MWPhysics::CollisionType_CameraOnly)
+              (MWPhysics::CollisionMask_Default & ~MWPhysics::Layers::ACTOR) | MWPhysics::Layers::CAMERA_ONLY)
         , mCamera(camera)
         , mAnimation(nullptr)
         , mFirstPersonView(true)
@@ -267,7 +266,7 @@ namespace MWRender
             else if (fromHead.length2() > 24. * 24.)
                 eye = osg::Vec3d(head->getTrans()) + fromHead * (24. / fromHead.length());
             // Convert the existing eye, including its gameplay offsets, to the
-            // full-body rig before Bullet advances it. The anchor moves with the head.
+            // full-body rig before Jolt advances it. The anchor moves with the head.
             eyeInHead = eye * osg::Matrixd::inverse(*head);
             orientationInHead = orientation * boneRotation(*head).inverse();
             headAnchored = true;
@@ -398,8 +397,8 @@ namespace MWRender
 
             const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
             constexpr float radius = 3.f;
-            constexpr int worldGeometry = (MWPhysics::CollisionType_Default & ~MWPhysics::CollisionType_Actor)
-                | MWPhysics::CollisionType_CameraOnly;
+            constexpr int worldGeometry = (MWPhysics::CollisionMask_Default & ~MWPhysics::Layers::ACTOR)
+                | MWPhysics::Layers::CAMERA_ONLY;
             const auto findFloor = [&](const osg::Vec3d& point) {
                 return rays->castRay(point + up * 12., point - up * 36., worldGeometry);
             };

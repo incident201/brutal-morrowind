@@ -2,43 +2,38 @@
 #define OPENMW_MWPHYSICS_OBJECTKICK_H
 
 #include <optional>
-#include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
-#include <BulletCollision/CollisionShapes/btSphereShape.h>
-#include <BulletCollision/NarrowPhaseCollision/btGjkPairDetector.h>
-#include <BulletCollision/NarrowPhaseCollision/btGjkEpaPenetrationDepthSolver.h>
-#include <BulletCollision/NarrowPhaseCollision/btPointCollector.h>
-#include <BulletCollision/NarrowPhaseCollision/btVoronoiSimplexSolver.h>
-#include <BulletDynamics/Dynamics/btRigidBody.h>
+
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 namespace MWPhysics::ObjectKick
 {
-    inline void apply(btRigidBody& body, const btVector3& impulse, const std::optional<btVector3>& origin)
+    inline void apply(JPH::Body& body, JPH::Vec3 impulse, const std::optional<JPH::RVec3>& origin)
     {
-        body.applyCentralImpulse(impulse);
-        if (!origin) return;
-        // Query the actual current collision surface after lazy promotion to a
-        // dynamic body. The inventory item's visual root need not be its COM.
-        const auto center = body.getCenterOfMassPosition();
-        // A ray to COM redirects a kick at a long blade's end to its middle.
-        // Find the surface nearest the boot instead; all dynamic item proxies
-        // are convex boxes/hulls. The result point is on shape B (the item).
-        if (!body.getCollisionShape()->isConvex()) return;
-        btSphereShape bootPoint(btScalar(.01));
-        btVoronoiSimplexSolver simplex;
-        btGjkEpaPenetrationDepthSolver penetration;
-        btGjkPairDetector detector(&bootPoint,
-            static_cast<const btConvexShape*>(body.getCollisionShape()), &simplex, &penetration);
-        btDiscreteCollisionDetectorInterface::ClosestPointInput input;
-        input.m_transformA = btTransform(btQuaternion::getIdentity(), *origin);
-        input.m_transformB = body.getWorldTransform();
-        btPointCollector hit;
-        detector.getClosestPoints(input, hit, nullptr);
-        if (!hit.m_hasResult) return;
-        auto torque = (hit.m_pointInWorld - center).cross(impulse);
-        const auto angular = (body.getInvInertiaTensorWorld() * torque) * body.getAngularFactor();
-        // Limit the added spin without overwriting existing angular momentum.
-        if (angular.length2() > 100) torque *= 10 / angular.length();
-        body.applyTorqueImpulse(torque);
+        body.AddImpulse(impulse);
+        if (!origin)
+            return;
+
+        // A ray to the COM redirects hits near the tip of a long object to
+        // its middle. Ask the narrow phase for the closest point instead.
+        const auto center = body.GetCenterOfMassPosition();
+        JPH::SphereShape point(.01f);
+        point.SetEmbedded();
+        JPH::CollideShapeSettings settings;
+        settings.mMaxSeparationDistance = static_cast<float>((*origin - center).Length()) + 1.f;
+        JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        body.GetTransformedShape().CollideShape(&point, JPH::Vec3::sReplicate(1.f),
+            JPH::RMat44::sTranslation(*origin), settings, center, hits);
+        if (!hits.HadHit())
+            return;
+        auto torque = hits.mHit.mContactPointOn2.Cross(impulse);
+        const auto angular = body.GetInverseInertia().Multiply3x3(torque);
+        if (angular.LengthSq() > 100)
+            torque *= 10.f / angular.Length();
+        body.AddAngularImpulse(torque);
     }
 }
 #endif

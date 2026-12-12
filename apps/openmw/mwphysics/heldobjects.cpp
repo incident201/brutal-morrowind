@@ -1,0 +1,284 @@
+#include "mtphysics.hpp"
+
+#include "dynamics.hpp"
+#include "joltfilters.hpp"
+#include "joltlisteners.hpp"
+#include "object.hpp"
+#include "ragdollenhancement.hpp"
+
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+
+#include <components/misc/convert.hpp>
+
+namespace MWPhysics
+{
+    namespace
+    {
+        class GripObstacles final : public JPH::ObjectLayerFilter
+        {
+        public:
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return !(layer & Layers::DYNAMIC_WORLD) && (layer & (Layers::SCENERY | Layers::CAMERA_ONLY));
+            }
+        };
+
+        JPH::RMat44 gripTransform(const osg::Vec3f& center, const osg::Quat& rotation)
+        {
+            return JPH::RMat44::sRotationTranslation(Misc::Convert::toJolt(rotation).Normalized(),
+                Misc::Convert::toJolt<JPH::RVec3>(center));
+        }
+    }
+
+    void PhysicsTaskScheduler::makeKinematic(JPH::Body* body)
+    {
+        wakePropsAbove(*body);
+        const auto id = body->GetID();
+        bodies().SetObjectLayer(id, body->GetObjectLayer() | Layers::HELD);
+        bodies().SetMotionType(id, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
+        body->ResetMotion();
+        bodies().DeactivateBody(id);
+        std::erase_if(mFlyingObjects, [body](const auto& flight) {
+            return std::find(flight.parts.begin(), flight.parts.end(), body) != flight.parts.end();
+        });
+        std::erase_if(mContacts->mExcluded, [body](const auto& entry) {
+            return entry.second.a == body || entry.second.b == body;
+        });
+    }
+
+    void PhysicsTaskScheduler::holdObject(const std::shared_ptr<Object>& object,
+        const std::vector<osg::Vec3f>& vertices, float mass, const JPH::Body* owner)
+    {
+        object->commitPositionChange();
+        object->makeGrabbableDynamic(mass, vertices);
+        auto* body = object->getCollisionObject();
+        makeKinematic(body);
+        trackDynamicProp(*object, body);
+        mHeldState = { body, owner, {}, {} };
+    }
+
+    float PhysicsTaskScheduler::holdDetachedFragment(const std::vector<JPH::Body*>& parts,
+        const std::vector<RagdollEnhancement::ConeTwist*>& joints, const JPH::Body* owner,
+        osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform)
+    {
+        if (hasHeldObject() || parts.empty() || std::any_of(parts.begin(), parts.end(), [&](const auto* body) {
+            return !body || !body->IsDynamic() || inverseMass(*body) <= 0.f;
+        }))
+            return 0.f;
+        auto* root = parts.front();
+        pickupTransform.makeRotate(Misc::Convert::toOsg(root->GetRotation()));
+        pickupTransform.setTrans(Misc::Convert::toOsg(root->GetCenterOfMassPosition()));
+        const auto inverse = root->GetInverseCenterOfMassTransform();
+        std::vector<HeldState::Part> fragment;
+        JPH::AABox bounds;
+        float mass = 0.f;
+        for (auto* body : parts)
+        {
+            const auto relative = inverse * body->GetCenterOfMassTransform();
+            bounds.Encapsulate(body->GetShape()->GetWorldSpaceBounds(relative, JPH::Vec3::sReplicate(1)));
+            fragment.push_back({ body, relative });
+            mass += 1.f / inverseMass(*body);
+        }
+        minimum = Misc::Convert::toOsg(bounds.mMin);
+        maximum = Misc::Convert::toOsg(bounds.mMax);
+        for (auto* joint : joints)
+            joint->constraint()->SetEnabled(false);
+        for (auto* body : parts)
+            makeKinematic(body);
+        mHeldState = { root, owner, std::move(fragment), joints };
+        return mass;
+    }
+
+    void PhysicsTaskScheduler::setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object)
+    {
+        if (!mHeldState.body)
+            return;
+        const auto pose = gripTransform(center, rotation);
+        const auto place = [&](JPH::Body* part, const JPH::RMat44& target) {
+            const auto origin = target * -part->GetShape()->GetCenterOfMass();
+            bodies().SetPositionAndRotation(part->GetID(), origin, target.GetQuaternion(), JPH::EActivation::DontActivate);
+        };
+        if (object)
+        {
+            place(mHeldState.body, pose);
+            resetDynamicObjectHistory(*object);
+        }
+        for (const auto& part : mHeldState.fragment)
+        {
+            const auto target = pose * part.relative;
+            place(part.body, target);
+            mRagdollTransforms.at(part.body).reset(target);
+        }
+    }
+
+    float PhysicsTaskScheduler::sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
+        const osg::Quat& rotation) const
+    {
+        if (!mHeldState.body || from == to)
+            return 1.f;
+        const auto pose = gripTransform(from, rotation);
+        const auto direction = Misc::Convert::toJolt<JPH::Vec3>(to - from);
+        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
+        JPH::ShapeCastSettings settings;
+        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        const auto sweep = [&](const JPH::Body* body, const JPH::RMat44& transform) {
+            JPH::RShapeCast cast(body->GetShape(), JPH::Vec3::sReplicate(1), transform, direction);
+            mWorld.GetNarrowPhaseQuery().CastShape(cast, settings, pose.GetTranslation(), hits, {}, GripObstacles{});
+        };
+        if (mHeldState.fragment.empty())
+            sweep(mHeldState.body, pose);
+        for (const auto& part : mHeldState.fragment)
+            sweep(part.body, pose * part.relative);
+        return hits.HadHit() ? hits.mHit.mFraction : 1.f;
+    }
+
+    bool PhysicsTaskScheduler::heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation,
+        const osg::Vec3f& eye) const
+    {
+        if (!mHeldState.body)
+            return false;
+        JPH::SphereShape cameraShape(6.f);
+        cameraShape.SetEmbedded();
+        const JPH::TransformedShape camera(Misc::Convert::toJolt<JPH::RVec3>(eye), JPH::Quat::sIdentity(),
+            &cameraShape, JPH::BodyID());
+        const auto pose = gripTransform(center, rotation);
+        const auto clear = [&](const JPH::Body* body, const JPH::RMat44& transform) {
+            JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            JPH::CollideShapeSettings settings;
+            settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+            const auto scale = JPH::Vec3::sReplicate(1);
+            mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), scale, transform, settings,
+                pose.GetTranslation(), hits, {}, GripObstacles{});
+            camera.CollideShape(body->GetShape(), scale, transform, settings, pose.GetTranslation(), hits);
+            return !hits.HadHit() || hits.mHit.mPenetrationDepth <= .1f;
+        };
+        if (mHeldState.fragment.empty())
+            return clear(mHeldState.body, pose);
+        return std::all_of(mHeldState.fragment.begin(), mHeldState.fragment.end(),
+            [&](const auto& part) { return clear(part.body, pose * part.relative); });
+    }
+
+    bool PhysicsTaskScheduler::releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
+        const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass)
+    {
+        auto held = std::exchange(mHeldState, {});
+        if (!held.body || !held.body->IsInBroadPhase())
+            return false;
+
+        const auto* actor = held.owner ? held.owner : owner;
+        const auto root = held.body->GetCenterOfMassPosition();
+        const auto angular = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
+        const auto velocity = Misc::Convert::toJolt<JPH::Vec3>(linearVelocity);
+        FlyingObjectState flight{ held.body, actor, 0.f, mass, adrenaline, {} };
+        const auto launch = [&](JPH::Body* body) {
+            const auto id = body->GetID();
+            bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
+            bodies().SetObjectLayer(id, body->GetObjectLayer() & ~Layers::HELD);
+            bodies().SetLinearAndAngularVelocity(id,
+                velocity + angular.Cross(JPH::Vec3(body->GetCenterOfMassPosition() - root)), angular);
+            bodies().InvalidateContactCache(id);
+            if (actor)
+                mContacts->exclude(*body, *actor, thrown ? 4.2f : .35f);
+            if (thrown)
+                flight.parts.push_back(body);
+        };
+        if (held.fragment.empty())
+            launch(held.body);
+        for (const auto& part : held.fragment)
+            launch(part.body);
+        for (auto* joint : held.joints)
+        {
+            joint->constraint()->ResetWarmStart();
+            joint->constraint()->SetEnabled(true);
+        }
+        if (thrown)
+            mFlyingObjects.push_back(std::move(flight));
+        return true;
+    }
+
+    void PhysicsTaskScheduler::clearHeldState()
+    {
+        if (mHeldState.body)
+            releaseHeldObject(nullptr, {}, {}, false, false, 0.f);
+    }
+
+    bool PhysicsTaskScheduler::hasHeldObject() const
+    {
+        return mHeldState.body != nullptr;
+    }
+
+    osg::Vec3f PhysicsTaskScheduler::getHeldCenter() const
+    {
+        return mHeldState.body ? Misc::Convert::toOsg(mHeldState.body->GetCenterOfMassPosition()) : osg::Vec3f();
+    }
+
+    osg::Quat PhysicsTaskScheduler::getHeldRotation() const
+    {
+        return mHeldState.body ? Misc::Convert::toOsg(mHeldState.body->GetRotation()) : osg::Quat();
+    }
+
+    void PhysicsTaskScheduler::processContacts(float dt)
+    {
+        for (auto& [item, cooldown] : mImpactSoundCooldowns)
+            cooldown -= dt;
+        std::erase_if(mImpactSoundCooldowns, [](const auto& e) { return e.second <= 0.f; });
+
+        for (auto& [key, pair] : mContacts->mExcluded)
+            pair.minimumTime -= dt;
+        std::erase_if(mContacts->mExcluded, [](const auto& entry) {
+            const auto& pair = entry.second;
+            return pair.minimumTime <= 0.f && !bodiesOverlap(*pair.a, *pair.b, .05f);
+        });
+
+        // Use the velocities at first contact, before the solver has dissipated
+        // the impact. LinearCast reports contacts on the actual compound hull.
+        const auto impact = [&](const ContactEvents::Contact& contact, bool reverse) {
+            const auto* item = reverse ? contact.b : contact.a;
+            const auto* target = reverse ? contact.a : contact.b;
+            const auto normal = reverse ? contact.normal : -contact.normal;
+            const auto targetLayer = Layers::group(target->GetObjectLayer());
+            if (Layers::group(item->GetObjectLayer()) == Layers::PROP && targetLayer != Layers::ACTOR
+                && contact.closingSpeed >= 45.f && !mImpactSoundCooldowns.contains(item))
+            {
+                mDynamicImpacts.push_back({ item, Misc::Convert::toOsg(contact.point),
+                    Misc::Convert::toOsg(normal), contact.closingSpeed });
+                mImpactSoundCooldowns[item] = .12f;
+            }
+            if (targetLayer != Layers::ACTOR && targetLayer != Layers::RAGDOLL)
+                return;
+            for (auto& flight : mFlyingObjects)
+            {
+                if (!flight.body || target == flight.owner
+                    || std::find(flight.parts.begin(), flight.parts.end(), item) == flight.parts.end()
+                    || std::find(flight.parts.begin(), flight.parts.end(), target) != flight.parts.end())
+                    continue;
+                const auto velocity = reverse ? contact.velocityB : contact.velocityA;
+                mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
+                    Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline });
+                // Keep the familiar low-energy bounce after a gameplay hit.
+                const auto bounce = velocity * .02f + normal * 28.f + JPH::Vec3(0, 0, 18);
+                for (auto* part : flight.parts)
+                    bodies().SetLinearAndAngularVelocity(part->GetID(), bounce,
+                        part->GetAngularVelocity() * .25f + JPH::Vec3(1.5f, -1.2f, 1));
+                flight.body = nullptr;
+            }
+        };
+        mContacts->consume([&](const auto& contact) {
+            impact(contact, false);
+            impact(contact, true);
+        });
+        for (auto& flight : mFlyingObjects)
+        {
+            flight.age += dt;
+            if (flight.body && flight.age <= 4.f && flight.body->IsActive()
+                && (flight.age <= .18f || flight.body->GetLinearVelocity().LengthSq() >= 65.f * 65.f))
+                continue;
+            for (auto* part : flight.parts)
+                if (flight.owner)
+                    mContacts->exclude(*part, *flight.owner, flight.body ? .1f : .25f);
+            flight.body = nullptr;
+        }
+        std::erase_if(mFlyingObjects, [](const auto& flight) { return !flight.body; });
+    }
+}

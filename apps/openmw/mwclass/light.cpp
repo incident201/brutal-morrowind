@@ -65,7 +65,7 @@ namespace MWClass
         if (ptr.getRefData().getReleasedEquipment())
             physics.addReleasedEquipment(ptr);
         else if ((ptr.get<ESM::Light>()->mBase->mData.mFlags & ESM::Light::Carry) == 0)
-            physics.addObject(ptr, VFS::Path::toNormalized(model), rotation, MWPhysics::CollisionType_World);
+            physics.addObject(ptr, VFS::Path::toNormalized(model), rotation, MWPhysics::Layers::WORLD);
     }
 
     bool Light::useAnim() const

@@ -1,3 +1,4 @@
+#include <components/physicshelpers/runtime.hpp>
 #include <components/debug/debugging.hpp>
 #include <components/fallback/fallback.hpp>
 #include <components/fallback/validate.hpp>
@@ -230,6 +231,7 @@ namespace
 int runApplication(int argc, char* argv[])
 {
     Platform::init();
+    const PhysicsSystemHelpers::Runtime physicsRuntime;
 
 #ifdef __APPLE__
     setenv("OSG_GL_TEXTURE_STORAGE", "OFF", 0);

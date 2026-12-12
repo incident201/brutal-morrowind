@@ -2187,6 +2187,25 @@ namespace MWRender
         mRagdollPose = true;
         *mRagdollActive = true;
         stopAllAnimations();
+
+        // A creature can include an independently animated skeleton (for
+        // example a rider). Its embedded NIF tracks survive stopAllAnimations
+        // and would overwrite our world poses during OSG update traversal.
+        // Leave visibility, particles and other non-transform callbacks alone.
+        for (const auto& entry : mRagdollLocalPose)
+        {
+            auto* node = entry.first.get();
+            for (auto* callback = node->getUpdateCallback(); callback;)
+            {
+                auto* next = callback->getNestedCallback();
+                if (dynamic_cast<NifOsg::KeyframeController*>(callback))
+                {
+                    mRagdollEmbeddedControllers.emplace_back(node, callback);
+                    node->removeUpdateCallback(callback);
+                }
+                callback = next;
+            }
+        }
         setActive(mRequestedActive);
     }
 
@@ -2208,6 +2227,9 @@ namespace MWRender
         for (const auto& [node, local] : mRagdollLocalPose)
             node->setMatrix(local);
         mRagdollLocalPose.clear();
+        for (const auto& [node, controller] : mRagdollEmbeddedControllers)
+            node->addUpdateCallback(controller);
+        mRagdollEmbeddedControllers.clear();
         mRagdollPose = false;
         *mRagdollActive = false;
         // RagdollRecovery owns the transition out of the physical pose; discard stale pre-ragdoll

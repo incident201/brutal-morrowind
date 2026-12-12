@@ -2,7 +2,8 @@
 #include <cmath>
 #include <memory>
 
-#include <BulletCollision/CollisionShapes/btSphereShape.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 #include <components/misc/convert.hpp>
 
@@ -12,7 +13,7 @@
 #include "../mwworld/worldmodel.hpp"
 
 #include "actor.hpp"
-#include "collisiontype.hpp"
+#include "joltlayers.hpp"
 #include "mtphysics.hpp"
 #include "object.hpp"
 #include "projectile.hpp"
@@ -21,11 +22,11 @@ namespace MWPhysics
 {
     ProjectileHitType getProjectileHitType(int collisionGroup)
     {
-        if (collisionGroup == CollisionType_Water)
+        if (collisionGroup == Layers::WATER)
             return ProjectileHitType::Water;
-        if (collisionGroup == CollisionType_HeightMap)
+        if (collisionGroup == Layers::HEIGHTMAP)
             return ProjectileHitType::Terrain;
-        if (collisionGroup == CollisionType_Projectile)
+        if (collisionGroup == Layers::PROJECTILE)
             return ProjectileHitType::Projectile;
         return ProjectileHitType::World;
     }
@@ -196,53 +197,40 @@ namespace MWPhysics
         , mPhysics(physicssystem)
         , mTaskScheduler(scheduler)
     {
-        mShape = std::make_unique<btSphereShape>(radius);
-        mConvexShape = static_cast<btConvexShape*>(mShape.get());
-
-        mCollisionObject = std::make_unique<btCollisionObject>();
-        mCollisionObject->setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
-        mCollisionObject->setActivationState(DISABLE_DEACTIVATION);
-        mCollisionObject->setCollisionShape(mShape.get());
-        mCollisionObject->setUserPointer(this);
-
-        mPosition = position;
-        mPreviousPosition = position;
-        mSimulationPosition = position;
+        // Trajectories are integrated by ProjectileManager (including water drag).
+        // Keep a query body for crossing actors and other missiles. The swept cast
+        // below is the only integration of this path in the collision world.
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(std::max(0.01f, radius)),
+            Misc::Convert::toJolt<JPH::RVec3>(position), JPH::Quat::sIdentity(),
+            JPH::EMotionType::Kinematic, Layers::PROJECTILE);
+        settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
         setCaster(caster);
-
-        int collisionMask = CollisionType_World | CollisionType_HeightMap | CollisionType_Actor
-            | CollisionType_Door | CollisionType_Projectile;
-        if (mCollideWithWater)
-            collisionMask |= CollisionType_Water;
-        mTaskScheduler->addCollisionObject(mCollisionObject.get(), CollisionType_Projectile, collisionMask);
-
-        updateCollisionObjectPosition();
+        mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);
+        mTaskScheduler->addCollisionObject(mPhysicsBody);
     }
 
     Projectile::~Projectile()
     {
         if (!mActive)
             mPhysics->reportCollision(mHitPosition, mHitNormal);
-        mTaskScheduler->removeCollisionObject(mCollisionObject.get());
+        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
 
     void Projectile::updateCollisionObjectPosition()
     {
-        std::scoped_lock lock(mMutex);
-        auto& trans = mCollisionObject->getWorldTransform();
-        trans.setOrigin(Misc::Convert::toBullet(mPosition));
-        mCollisionObject->setWorldTransform(trans);
+        mTaskScheduler->bodies().SetPosition(getPhysicsBody(),
+            Misc::Convert::toJolt<JPH::RVec3>(mPosition), JPH::EActivation::DontActivate);
     }
 
-    void Projectile::hit(const btCollisionObject* target, btVector3 pos, btVector3 normal, ProjectileHitType type)
+    void Projectile::hit(const JPH::Body* target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type)
     {
         // Earlier impacts in this batch can replace the collider or remove its owner.
-        const auto* holder = static_cast<const PtrHolder*>(target->getUserPointer());
+        const auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(target->GetUserData());
         const auto ptr = holder ? holder->getPtr() : MWWorld::Ptr();
         hit(ptr.isEmpty() ? ESM::RefNum{} : ptr.getCellRef().getRefNum(), pos, normal, type);
     }
 
-    void Projectile::hit(ESM::RefNum target, btVector3 pos, btVector3 normal, ProjectileHitType type)
+    void Projectile::hit(ESM::RefNum target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type)
     {
         std::scoped_lock lock(mMutex);
         if (!mActive.load(std::memory_order_relaxed))
@@ -271,7 +259,7 @@ namespace MWPhysics
     void Projectile::setCaster(const MWWorld::Ptr& caster)
     {
         mCaster = caster;
-        mCasterColObj = [this, &caster]() -> const btCollisionObject* {
+        mCasterColObj = [this, &caster]() -> const JPH::Body* {
             const Actor* actor = mPhysics->getActor(caster);
             if (actor)
                 return actor->getCollisionObject();
@@ -297,7 +285,7 @@ namespace MWPhysics
         }
     }
 
-    bool Projectile::isValidTarget(const btCollisionObject* target) const
+    bool Projectile::isValidTarget(const JPH::Body* target) const
     {
         assert(target);
         std::scoped_lock lock(mMutex);
@@ -308,7 +296,7 @@ namespace MWPhysics
             return true;
 
         return std::any_of(mValidTargets.begin(), mValidTargets.end(),
-            [target](const btCollisionObject* actor) { return target == actor; });
+            [target](const JPH::Body* actor) { return target == actor; });
     }
 
     bool Projectile::isValidTargetPtr(const MWWorld::Ptr& target) const

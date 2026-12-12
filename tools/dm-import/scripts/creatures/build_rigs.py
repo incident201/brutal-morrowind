@@ -201,7 +201,7 @@ def build(skeleton):
         mass = float(np.clip(total_mass * volume / total_volume, 1., 120.)) / scale ** 2.25
         if parent is not None:
             parent_mass = parts[index[parent]]['mass']
-            # Bullet's joints stay stable only for moderate mass ratios along a chain.
+            # Physics joints stay stable only for moderate mass ratios along a chain.
             mass = float(np.clip(mass, parent_mass / 6, parent_mass * 3))
         index[name] = len(parts)
         swing1, swing2, twist = limits(name)

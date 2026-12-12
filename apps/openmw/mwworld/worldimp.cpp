@@ -9,7 +9,8 @@
 
 #include <MyGUI_TextIterator.h>
 
-#include <LinearMath/btAabbUtil2.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Geometry/RayAABox.h>
 
 #include <components/debug/debuglog.hpp>
 
@@ -39,7 +40,7 @@
 
 #include <components/files/collections.hpp>
 
-#include <components/resource/bulletshape.hpp>
+#include <components/resource/physicsshape.hpp>
 #include <components/resource/resourcesystem.hpp>
 
 #include <components/sceneutil/lightmanager.hpp>
@@ -79,7 +80,6 @@
 #include "../mwmechanics/weapontype.hpp"
 
 #include "../mwrender/animation.hpp"
-#include "../mwrender/bulletdebugdraw.hpp"
 #include "../mwrender/camera.hpp"
 #include "../mwrender/npcanimation.hpp"
 #include "../mwrender/postprocessor.hpp"
@@ -92,7 +92,7 @@
 #include "../mwclass/door.hpp"
 
 #include "../mwphysics/actor.hpp"
-#include "../mwphysics/collisiontype.hpp"
+#include "../mwphysics/joltlayers.hpp"
 #include "../mwphysics/object.hpp"
 #include "../mwphysics/physicssystem.hpp"
 #include "../mwphysics/projectile.hpp"
@@ -274,7 +274,7 @@ namespace MWWorld
         const std::shared_ptr<SceneUtil::WorkQueue>& workQueue, SceneUtil::UnrefQueue& unrefQueue)
     {
         mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(
-            mResourceSystem, std::make_unique<MWRender::DebugDrawer>(rootNode));
+            mResourceSystem, rootNode);
 
         if (Settings::navigator().mEnable)
         {
@@ -1348,7 +1348,7 @@ namespace MWWorld
                 targetPos = pos + (orientation * osg::Vec3f(1, 0, 0)) * distance;
 
             // destination is free
-            if (!mPhysics->castRay(pos, targetPos, MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door).mHit)
+            if (!mPhysics->castRay(pos, targetPos, MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR).mHit)
                 break;
         }
         targetPos.z() += distance / 2.f; // move up a bit to get out from geometry, will snap down later
@@ -1415,7 +1415,7 @@ namespace MWWorld
 
             if (!mPhysics
                      ->castRay(spawnPoint, osg::Vec3f(pos.x(), pos.y(), pos.z() + 20),
-                         MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door)
+                         MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR)
                      .mHit)
             {
                 // safe
@@ -1535,7 +1535,7 @@ namespace MWWorld
             const auto pos = ptr.getRefData().getPosition().asVec3();
             const osg::Vec3f up(0, 0, 20);
             const auto floor = mPhysics->castRay(pos + up, pos - up,
-                MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap);
+                MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP);
             if (floor.mHit)
             {
                 float bottom = std::numeric_limits<float>::max();
@@ -2299,8 +2299,8 @@ namespace MWWorld
         }
 
         // Static-world LOS test: never strike props through walls, closed doors, or solid furniture.
-        constexpr int staticMask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
-            | MWPhysics::CollisionType_HeightMap;
+        constexpr int staticMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+            | MWPhysics::Layers::HEIGHTMAP;
         const auto hasStaticLos = [&](const Ptr& item, const osg::Vec3f& point) {
             if (item == visualTarget)
                 return true;
@@ -2694,7 +2694,7 @@ namespace MWWorld
         if (!updated.getRefData().getBaseNode())
             return;
         // Interpolate only the visible root, including frames with no new
-        // physics step. Never feed this transform into RefData or Bullet.
+        // physics step. Never feed this transform into RefData or Jolt.
         mRendering->moveObject(updated, renderedPosition);
         mRendering->rotateObject(updated, renderedRotation);
         auto& links = updated.getRefData().getAnimationState().mShieldProjectiles;
@@ -3001,7 +3001,7 @@ namespace MWWorld
         /// \todo should use convexSweepTest here
         bool collisionWithActor = false;
         for (auto& [ptr, point, normal] :
-            mPhysics->getCollisionsPoints(door, MWPhysics::CollisionType_Door, MWPhysics::CollisionType_Actor))
+            mPhysics->getCollisionsPoints(door, MWPhysics::Layers::DOOR, MWPhysics::Layers::ACTOR))
         {
 
             if (ptr.getClass().isActor())
@@ -3009,7 +3009,7 @@ namespace MWWorld
                 auto localPoint = objPos.asVec3() - point;
                 osg::Vec3f direction = osg::Quat(diff, osg::Vec3f(0, 0, 1)) * localPoint - localPoint;
                 direction.normalize();
-                mPhysics->reportCollision(Misc::Convert::toBullet(point), Misc::Convert::toBullet(normal));
+                mPhysics->reportCollision(point, normal);
                 if (direction * normal < 0) // door is turning away from actor
                     continue;
 
@@ -4330,10 +4330,10 @@ namespace MWWorld
         to = from + (to * maxDist);
 
         int collisionTypes
-            = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door;
+            = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
         if (includeWater)
         {
-            collisionTypes |= MWPhysics::CollisionType_Water;
+            collisionTypes |= MWPhysics::Layers::WATER;
         }
         MWPhysics::RayCastingResult result
             = mPhysics->castRay(from, to, { MWWorld::Ptr() }, std::vector<MWWorld::Ptr>(), collisionTypes);
@@ -4820,10 +4820,10 @@ namespace MWWorld
 
         // Check for impact, if yes, handle hit
         const int launchMask = physical
-            ? ((0xff & ~MWPhysics::CollisionType_Water) | MWPhysics::CollisionType_Dynamic)
+            ? ((0xff & ~MWPhysics::Layers::WATER) | MWPhysics::Layers::DYNAMIC_WORLD)
             : 0xff;
         MWPhysics::RayCastingResult result = mPhysics->castRay(
-            sourcePos, worldPos, { actor }, targetActors, launchMask, MWPhysics::CollisionType_Projectile);
+            sourcePos, worldPos, { actor }, targetActors, launchMask, MWPhysics::Layers::PROJECTILE);
         const bool shieldHit = mProjectileManager->checkLaunchShield(actor, sourcePos, worldPos, targetActors, result);
 
         bool crossedWater = false;
@@ -4958,7 +4958,7 @@ namespace MWWorld
 
     float World::getPhysicsFrameRateDt() const
     {
-        return mPhysics->mPhysicsDt;
+        return mPhysics->getPhysicsDt();
     }
 
     bool World::findInteriorPositionInWorldSpace(const MWWorld::CellStore* cell, osg::Vec3f& result)
@@ -5625,17 +5625,12 @@ namespace MWWorld
         if (!object)
             return false;
 
-        btVector3 aabbMin;
-        btVector3 aabbMax;
-        object->getShapeInstance()->mCollisionShape->getAabb(btTransform::getIdentity(), aabbMin, aabbMax);
-
-        const auto toLocal = object->getTransform().inverse();
-        const auto localFrom = toLocal(Misc::Convert::toBullet(position));
-        const auto localTo = toLocal(Misc::Convert::toBullet(destination));
-
-        btScalar hitDistance = 1;
-        btVector3 hitNormal;
-        return btRayAabb(localFrom, localTo, aabbMin, aabbMax, hitDistance, hitNormal);
+        const auto& shape = *object->getShapeInstance()->mCollisionShape;
+        const auto bounds = shape.GetLocalBounds();
+        const auto toLocal = osg::Matrixd::inverse(object->getTransform());
+        const auto from = Misc::Convert::toJolt<JPH::Vec3>(position * toLocal) - shape.GetCenterOfMass();
+        const auto to = Misc::Convert::toJolt<JPH::Vec3>(destination * toLocal) - shape.GetCenterOfMass();
+        return JPH::RayAABoxHits(from, JPH::RayInvDirection(to - from), bounds.mMin, bounds.mMax, 1.f);
     }
 
     bool World::isAreaOccupiedByOtherActor(const MWWorld::ConstPtr& actor, const osg::Vec3f& position) const

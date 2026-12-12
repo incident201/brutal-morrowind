@@ -34,7 +34,7 @@
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/world.hpp"
 
-#include "../mwphysics/collisiontype.hpp"
+#include "../mwphysics/joltlayers.hpp"
 #include "../mwphysics/raycasting.hpp"
 
 #include "../mwworld/cellstore.hpp"
@@ -266,7 +266,7 @@ namespace MWMechanics::BrutalFootsteps
                 return cell->getWaterLevel() - position.z() < 25.f ? "water" : "wade";
             const MWPhysics::RayCastingResult ray = world->getRayCasting()->castRay(position + osg::Vec3f(0, 0, 10),
                 position - osg::Vec3f(0, 0, 60), { actor },
-                {}, MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door);
+                {}, MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR);
             if (!ray.mHit)
                 return "concrete";
             if (ray.mHitObject.isEmpty())

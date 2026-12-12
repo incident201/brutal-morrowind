@@ -1,53 +1,65 @@
 #include "object.hpp"
-#include "objectkick.hpp"
+#include "dynamics.hpp"
 #include "mtphysics.hpp"
-#include <memory>
 
-#include <components/bullethelpers/collisionobject.hpp>
 #include <components/debug/debuglog.hpp>
 #include <components/misc/convert.hpp>
+#include <components/nifosg/nifloader.hpp>
 #include <components/nifosg/particle.hpp>
-#include <components/resource/bulletshape.hpp>
+#include "objectkick.hpp"
+#include "dynamictransform.hpp"
+#include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
-#include <BulletCollision/CollisionShapes/btCompoundShape.h>
-#include <BulletCollision/CollisionShapes/btBoxShape.h>
-#include <BulletCollision/CollisionShapes/btConvexHullShape.h>
-#include <BulletDynamics/Dynamics/btRigidBody.h>
-#include <algorithm>
+#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/EmptyShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+
 #include <cmath>
 #include <stdexcept>
 
-#include <LinearMath/btTransform.h>
-
-#include "dynamictransform.hpp"
-
 namespace MWPhysics
 {
-    Object::Object(const MWWorld::Ptr& ptr, std::shared_ptr<Resource::BulletShapeInstance> shapeInstance,
+    Object::Object(const MWWorld::Ptr& ptr, std::shared_ptr<Resource::PhysicsShapeInstance> shapeInstance,
         osg::Quat rotation, int collisionType, PhysicsTaskScheduler* scheduler)
         : PtrHolder(ptr, osg::Vec3f())
         , mShapeInstance(std::move(shapeInstance))
         , mSolid(true)
-        , mScale(ptr.getCellRef().getScale(), ptr.getCellRef().getScale(), ptr.getCellRef().getScale())
+        , mScale(ptr.getCellRef().getScale())
+        , mStaticLayer(static_cast<JPH::ObjectLayer>(collisionType))
         , mPosition(ptr.getRefData().getPosition().asVec3())
         , mRotation(rotation)
         , mTaskScheduler(scheduler)
         , mCollidedWith(ScriptedCollisionType_None)
     {
-        mCollisionObject = BulletHelpers::makeCollisionObject(mShapeInstance->mCollisionShape.get(),
-            Misc::Convert::toBullet(mPosition), Misc::Convert::toBullet(rotation));
-        mCollisionObject->setUserPointer(this);
-        mShapeInstance->setLocalScaling(mScale);
-        mTaskScheduler->addCollisionObject(mCollisionObject.get(), collisionType,
-            CollisionType_Actor | CollisionType_HeightMap | CollisionType_Projectile | CollisionType_Dynamic);
+        createStatic();
     }
 
     Object::~Object()
     {
-        mTaskScheduler->removeCollisionObject(mCollisionObject.get());
-        // Destroy the rigid body before its collision shape (base owns the body).
-        mCollisionObject.reset();
+        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
+    }
+
+    JPH::ShapeRefC Object::scaledShape() const
+    {
+        const auto scale = isDynamic() ? mScale / mDynamicInitialScale : mScale;
+        const JPH::Shape* shape = isDynamic() ? mDynamicShape.GetPtr() : mShapeInstance->mCollisionShape.GetPtr();
+        if (scale == 1.f)
+            return shape;
+        return new JPH::ScaledShape(shape, JPH::Vec3::sReplicate(scale));
+    }
+
+    void Object::createStatic()
+    {
+        JPH::BodyCreationSettings settings(scaledShape(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
+            Misc::Convert::toJolt(mRotation).Normalized(), JPH::EMotionType::Static, mStaticLayer);
+        settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
+        mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);
+        mTaskScheduler->addCollisionObject(mPhysicsBody);
     }
 
     // Dynamic bodies (makeStatic, makeDynamic, applyDynamicImpulse) are
@@ -55,334 +67,179 @@ namespace MWPhysics
     // (https://github.com/sunspotdark/morrowind-modern-physics, commit eb50a40), GPLv3.
     void Object::makeStatic()
     {
-        if (!btRigidBody::upcast(mCollisionObject.get())) return;
-        const auto ptr = getPtr();
-        const auto& position = ptr.getRefData().getPosition();
-        const auto rotation = Misc::Convert::makeOsgQuat(position);
-        mCollisionObject = BulletHelpers::makeCollisionObject(mShapeInstance->mCollisionShape.get(),
-            Misc::Convert::toBullet(position.asVec3()), Misc::Convert::toBullet(rotation));
-        mCollisionObject->setUserPointer(this);
-        mDynamicShape.reset();
+        if (!isDynamic())
+            return;
+        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
+        mDynamicShape = nullptr;
         mDynamicMass = 0.f;
         mDynamicTransformReady = false;
+        createStatic();
     }
 
-    namespace
+    void Object::createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
+        const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release)
     {
-        void stabilizeInertia(btVector3& inertia, float mass)
+        if (!std::isfinite(mass) || mass <= 0.f || mass > 500.f || (release && mass < 0.05f))
+            throw std::runtime_error("Invalid dynamic item mass");
+
+        JPH::ShapeRefC shape;
+        JPH::AABox bounds;
+        if (vertices.size() >= 4 && vertices.size() <= 262144)
         {
-            for (int axis = 0; axis < 3; ++axis)
-                if (!std::isfinite(inertia[axis]) || inertia[axis] <= btScalar(0))
-                    inertia[axis] = mass;
+            JPH::ConvexHullShapeSettings hull;
+            hull.mPoints.reserve(vertices.size());
+            hull.mMaxConvexRadius = release ? .15f : .05f;
+            for (const auto& vertex : vertices)
+            {
+                const auto point = Misc::Convert::toJolt<JPH::Vec3>(vertex);
+                if (point.IsNaN() || point.Abs().ReduceMax() > 4096.f)
+                    throw std::runtime_error("Invalid dynamic item vertex");
+                hull.mPoints.push_back(point * mScale);
+                bounds.Encapsulate(hull.mPoints.back());
+            }
+            const auto result = hull.Create();
+            if (result.IsValid() && result.Get()->GetVolume() > 0.0001f && result.Get()->GetInnerRadius() > 0.001f)
+                shape = result.Get();
+        }
+        else
+        {
+            if (release)
+                throw std::runtime_error("Invalid released equipment geometry");
+            const auto* original = mPhysicsBody->GetShape();
+            bounds = original->GetLocalBounds();
+            bounds.Translate(original->GetCenterOfMass());
+            if (original->GetType() == JPH::EShapeType::Convex)
+                shape = original;
         }
 
-        // Bullet's rolling/spinning friction limits carry length units (torque = mu * normalImpulse),
-        // and OpenMW runs at ~70 units/m with gravity = -627.2 u/s^2. Every dynamic item obeys
-        // the same physical contact laws; whether it rolls, slides, or stops follows from its
-        // actual convex hull geometry and surface contact friction.
-        void configureDynamicBody(btRigidBody& body, const btVector3& halfExtent, btScalar restitution)
+        if (!shape)
         {
-            const btScalar radius = std::clamp<btScalar>(halfExtent[halfExtent.minAxis()], btScalar(.5), btScalar(12));
-            body.setFriction(btScalar(.75));
-            body.setRollingFriction(std::clamp<btScalar>(radius * btScalar(.03), btScalar(.015), btScalar(.24)));
-            body.setSpinningFriction(std::clamp<btScalar>(radius * btScalar(.015), btScalar(.01), btScalar(.12)));
-            body.setRestitution(restitution);
-            body.setDamping(btScalar(.08), btScalar(.08));
-            body.setSleepingThresholds(btScalar(6), btScalar(.35));
+            // Flat or degenerate meshes need a non-zero moment of inertia and
+            // an inner radius for the continuous collision sweep.
+            const auto extent = JPH::Vec3::sClamp(bounds.GetExtent(), JPH::Vec3::sReplicate(0.5f),
+                JPH::Vec3::sReplicate(256.f));
+            shape = new JPH::RotatedTranslatedShape(bounds.GetCenter(), JPH::Quat::sIdentity(),
+                new JPH::BoxShape(extent, 0.05f));
         }
+
+        // Jolt takes the model origin in creation settings. Velocities and
+        // interpolation, on the other hand, are defined at the center of mass.
+        const auto rotation = mPhysicsBody->GetRotation();
+        JPH::BodyCreationSettings settings(shape, mPhysicsBody->GetPosition(), rotation,
+            JPH::EMotionType::Dynamic, release ? Layers::PROP | Layers::RELEASED : Layers::PROP);
+        settings.mAngularVelocity = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
+        settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(frameLinearVelocity)
+            + settings.mAngularVelocity.Cross(rotation * shape->GetCenterOfMass());
+        if (settings.mLinearVelocity.IsNaN() || settings.mAngularVelocity.IsNaN()
+            || settings.mLinearVelocity.LengthSq() > 2000.f * 2000.f
+            || settings.mAngularVelocity.LengthSq() > 200.f * 200.f)
+            throw std::runtime_error("Invalid dynamic item motion");
+        configureProp(settings, mass, release);
+        settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
+
+        JPH::Body* body = mTaskScheduler->createPhysicsBody(settings);
+        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
+        mPhysicsBody = body;
+        mDynamicMass = mass;
+        mDynamicInitialScale = mScale;
+        mDynamicShape = shape;
+        mDynamicTransform = body->GetWorldTransform();
+        mDynamicTransformReady = false;
+        mTaskScheduler->addCollisionObject(body, true);
     }
 
     void Object::makeDynamic(float mass)
     {
-        if (btRigidBody::upcast(mCollisionObject.get()))
-            return;
-        btVector3 minimum, maximum;
-        mCollisionObject->getCollisionShape()->getAabb(btTransform::getIdentity(), minimum, maximum);
-        btVector3 extent = (maximum - minimum) * 0.5f;
-        for (int axis = 0; axis < 3; ++axis)
-            extent[axis] = std::clamp(extent[axis], btScalar(0.5), btScalar(256));
-        mDynamicCenter = (maximum + minimum) * 0.5f;
-        mDynamicInitialScale = mScale.x();
-        mDynamicMass = mass;
-        mDynamicShape = std::make_unique<btBoxShape>(extent);
-        mDynamicShape->setMargin(0.05f);
-        btVector3 inertia;
-        mDynamicShape->calculateLocalInertia(mass, inertia);
-        stabilizeInertia(inertia, mass);
-        auto body = std::make_unique<btRigidBody>(mass, nullptr, mDynamicShape.get(), inertia);
-        btTransform transform = mCollisionObject->getWorldTransform();
-        transform.setOrigin(transform * mDynamicCenter);
-        body->setWorldTransform(transform);
-        body->setInterpolationWorldTransform(transform);
-        body->setUserPointer(this);
-        configureDynamicBody(*body, extent, btScalar(0.08));
-        body->setCcdMotionThreshold(std::max(btScalar(0.5), extent[extent.minAxis()]));
-        body->setCcdSweptSphereRadius(std::max(btScalar(0.25), std::min(btScalar(1.5), extent[extent.minAxis()] * btScalar(0.5))));
-        mCollisionObject = std::move(body);
+        if (!isDynamic())
+            createDynamic(mass, {}, {}, {}, false);
     }
 
     void Object::makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
         const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity)
     {
-        if (btRigidBody::upcast(mCollisionObject.get()))
+        if (isDynamic())
             throw std::runtime_error("Released equipment already has a rigid body");
-        if (!std::isfinite(mass) || mass < .05f || mass > 500.f || vertices.size() < 4
-            || vertices.size() > 262144)
-            throw std::runtime_error("Invalid released equipment mass or geometry");
-        btVector3 minimum(BT_LARGE_FLOAT, BT_LARGE_FLOAT, BT_LARGE_FLOAT), maximum = -minimum;
-        for (const auto& vertex : vertices)
-        {
-            for (int axis = 0; axis < 3; ++axis)
-                if (!std::isfinite(vertex[axis]) || std::abs(vertex[axis]) > 4096.f)
-                    throw std::runtime_error("Invalid released equipment vertex");
-            const auto point = Misc::Convert::toBullet(vertex) * mScale.x();
-            minimum.setMin(point);
-            maximum.setMax(point);
-        }
-        const btVector3 center = (minimum + maximum) * .5f;
-        auto hull = std::make_unique<btConvexHullShape>();
-        // Keep a modest contact margin so thin blades keep valid floor normals without rounding
-        // into rolling cylinders on uneven stone floors.
-        hull->setMargin(.15f);
-        for (const auto& vertex : vertices)
-            hull->addPoint(Misc::Convert::toBullet(vertex) * mScale.x() - center, false);
-        hull->recalcLocalAabb();
-        hull->optimizeConvexHull();
-        btVector3 inertia;
-        hull->calculateLocalInertia(mass, inertia);
-        std::unique_ptr<btCollisionShape> shape = std::move(hull);
-        if (!std::isfinite(inertia[0]) || !std::isfinite(inertia[1]) || !std::isfinite(inertia[2])
-            || inertia[0] <= 0.f || inertia[1] <= 0.f || inertia[2] <= 0.f)
-            throw std::runtime_error("Invalid released equipment motion or inertia");
-        stabilizeInertia(inertia, mass);
-        btTransform transform = mCollisionObject->getWorldTransform();
-        const auto offset = transform.getBasis() * center;
-        const auto angular = Misc::Convert::toBullet(angularVelocity);
-        const auto linear = Misc::Convert::toBullet(frameLinearVelocity) + angular.cross(offset);
-        for (int axis = 0; axis < 3; ++axis)
-            if (!std::isfinite(linear[axis]) || !std::isfinite(angular[axis]))
-                throw std::runtime_error("Invalid released equipment motion or inertia");
-        if (linear.length2() > 2000.f * 2000.f || angular.length2() > 200.f * 200.f)
-            throw std::runtime_error("Released equipment motion exceeds numeric bound");
-        transform.setOrigin(transform.getOrigin() + offset);
-        auto body = std::make_unique<btRigidBody>(mass, nullptr, shape.get(), inertia);
-        body->setWorldTransform(transform);
-        body->setInterpolationWorldTransform(transform);
-        body->setLinearVelocity(linear);
-        body->setInterpolationLinearVelocity(linear);
-        body->setAngularVelocity(angular);
-        body->setInterpolationAngularVelocity(angular);
-        body->setUserPointer(this);
-        const auto halfExtent = (maximum - minimum) * .5f;
-        configureDynamicBody(*body, halfExtent, btScalar(0));
-        const float inscribedRadius = std::max(.01f, float(halfExtent[halfExtent.minAxis()]));
-        body->setCcdMotionThreshold(std::max(.05f, inscribedRadius));
-        body->setCcdSweptSphereRadius(std::min(.5f, inscribedRadius * .5f));
-        mDynamicCenter = center;
-        mDynamicInitialScale = mScale.x();
-        mDynamicMass = mass;
-        mDynamicTransform = dynamicItemRoot(body->getWorldTransform(), mDynamicCenter, 1.f);
-        mDynamicTransformReady = false;
-        mDynamicShape = std::move(shape);
-        mCollisionObject = std::move(body);
+        createDynamic(mass, vertices, frameLinearVelocity, angularVelocity, true);
     }
 
     void Object::makeGrabbableDynamic(float mass, const std::vector<osg::Vec3f>& vertices)
     {
         mass = std::clamp(mass, .1f, 500.f);
-        if (auto* existing = btRigidBody::upcast(mCollisionObject.get()))
+        if (!isDynamic())
+            createDynamic(mass, vertices, {}, {}, false);
+        else
         {
-            if (mDynamicShape && mass != mDynamicMass)
-            {
-                btVector3 inertia;
-                mDynamicShape->calculateLocalInertia(mass, inertia);
-                stabilizeInertia(inertia, mass);
-                existing->setMassProps(mass, inertia);
-                existing->updateInertiaTensor();
-                mDynamicMass = mass;
-            }
-            existing->setLinearVelocity(btVector3(0, 0, 0));
-            existing->setAngularVelocity(btVector3(0, 0, 0));
-            existing->clearForces();
-            existing->activate(true);
-            return;
+            restoreDynamicProperties(mass);
+            mPhysicsBody->ResetMotion();
+            mTaskScheduler->bodies().ActivateBody(getPhysicsBody());
         }
-        btVector3 minimum(BT_LARGE_FLOAT, BT_LARGE_FLOAT, BT_LARGE_FLOAT), maximum = -minimum;
-        bool validVerts = vertices.size() >= 4 && vertices.size() <= 262144;
-        if (validVerts)
-        {
-            for (const auto& vertex : vertices)
-            {
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    if (!std::isfinite(vertex[axis]) || std::abs(vertex[axis]) > 4096.f)
-                    {
-                        validVerts = false;
-                        break;
-                    }
-                }
-                if (!validVerts)
-                    break;
-                const auto point = Misc::Convert::toBullet(vertex) * mScale.x();
-                minimum.setMin(point);
-                maximum.setMax(point);
-            }
-        }
-        btVector3 center(0, 0, 0);
-        std::unique_ptr<btCollisionShape> shape;
-        btVector3 halfExtent(4.f, 4.f, 4.f);
-        if (validVerts)
-        {
-            center = (minimum + maximum) * .5f;
-            halfExtent = (maximum - minimum) * .5f;
-            auto hull = std::make_unique<btConvexHullShape>();
-            hull->setMargin(.05f);
-            for (const auto& vertex : vertices)
-                hull->addPoint(Misc::Convert::toBullet(vertex) * mScale.x() - center, false);
-            hull->recalcLocalAabb();
-            hull->optimizeConvexHull();
-            btVector3 inertia(0, 0, 0);
-            hull->calculateLocalInertia(mass, inertia);
-            if (std::isfinite(inertia[0]) && std::isfinite(inertia[1]) && std::isfinite(inertia[2])
-                && inertia[0] > 1e-4f && inertia[1] > 1e-4f && inertia[2] > 1e-4f)
-                shape = std::move(hull);
-        }
-        if (!shape)
-        {
-            if (!validVerts && mShapeInstance && mShapeInstance->mCollisionShape)
-            {
-                btVector3 aabbMin, aabbMax;
-                mShapeInstance->mCollisionShape->getAabb(btTransform::getIdentity(), aabbMin, aabbMax);
-                center = (aabbMin + aabbMax) * .5f;
-                halfExtent = (aabbMax - aabbMin) * .5f;
-            }
-            btVector3 clampedHalf(std::max<btScalar>(halfExtent.x(), 1.5f),
-                std::max<btScalar>(halfExtent.y(), 1.5f), std::max<btScalar>(halfExtent.z(), 1.5f));
-            shape = std::make_unique<btBoxShape>(clampedHalf);
-        }
-        btVector3 inertia(0, 0, 0);
-        shape->calculateLocalInertia(mass, inertia);
-        stabilizeInertia(inertia, mass);
-        btTransform transform = mCollisionObject->getWorldTransform();
-        transform.setOrigin(transform.getOrigin() + transform.getBasis() * center);
-        auto body = std::make_unique<btRigidBody>(mass, nullptr, shape.get(), inertia);
-        body->setWorldTransform(transform);
-        body->setInterpolationWorldTransform(transform);
-        body->setUserPointer(this);
-        configureDynamicBody(*body, halfExtent, btScalar(0.08));
-        const float inscribedRadius = std::max(.5f, float(halfExtent[halfExtent.minAxis()]));
-        body->setCcdMotionThreshold(std::max(.5f, inscribedRadius));
-        body->setCcdSweptSphereRadius(std::min(2.f, inscribedRadius * .5f));
-        mDynamicCenter = center;
-        mDynamicInitialScale = mScale.x();
-        mDynamicMass = mass;
-        mDynamicTransform = dynamicItemRoot(body->getWorldTransform(), mDynamicCenter, 1.f);
-        mDynamicTransformReady = false;
-        mDynamicShape = std::move(shape);
-        mCollisionObject = std::move(body);
     }
 
     void Object::restoreDynamicProperties(float mass)
     {
-        auto* body = btRigidBody::upcast(mCollisionObject.get());
-        if (!body || !body->getCollisionShape())
+        if (!isDynamic())
             return;
-        mass = std::clamp(mass, .1f, 500.f);
-        btVector3 inertia(0, 0, 0);
-        body->getCollisionShape()->calculateLocalInertia(mass, inertia);
-        stabilizeInertia(inertia, mass);
-        body->setMassProps(mass, inertia);
-        body->updateInertiaTensor();
+        mass = std::clamp(mass, .05f, 500.f);
+        auto properties = mPhysicsBody->GetShape()->GetMassProperties();
+        properties.ScaleToMass(mass);
+        mPhysicsBody->GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
         mDynamicMass = mass;
-        btVector3 minAabb, maxAabb;
-        body->getCollisionShape()->getAabb(btTransform::getIdentity(), minAabb, maxAabb);
-        const btVector3 halfExtent = (maxAabb - minAabb) * btScalar(.5);
-        configureDynamicBody(*body, halfExtent, body->getRestitution());
     }
 
     osg::Vec3f Object::getDynamicHalfExtents() const
     {
-        const btCollisionShape* shape = mDynamicShape
-            ? mDynamicShape.get()
-            : (mShapeInstance ? mShapeInstance->mCollisionShape.get() : nullptr);
-        if (!shape)
-            return osg::Vec3f(4.f, 4.f, 4.f);
-        btVector3 aabbMin, aabbMax;
-        shape->getAabb(btTransform::getIdentity(), aabbMin, aabbMax);
-        return Misc::Convert::toOsg((aabbMax - aabbMin) * .5f);
+        return Misc::Convert::toOsg(mPhysicsBody->GetShape()->GetLocalBounds().GetExtent());
     }
 
-    btTransform Object::getDynamicBodyTransform(const osg::Vec3f& centerWorld, const btQuaternion& rotation) const
+    JPH::Vec3 Object::getDynamicCenterWorldOffset(const osg::Quat& rotation) const
     {
-        return btTransform(rotation, Misc::Convert::toBullet(centerWorld));
-    }
-
-    btVector3 Object::getDynamicCenterWorldOffset(const osg::Quat& rotation) const
-    {
-        const btScalar ratio = mDynamicInitialScale > 0.f ? btScalar(mScale.x() / mDynamicInitialScale) : btScalar(1);
-        return quatRotate(Misc::Convert::toBullet(rotation), mDynamicCenter * ratio);
+        return Misc::Convert::toJolt(rotation) * mPhysicsBody->GetShape()->GetCenterOfMass();
     }
 
     void Object::applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
         const std::optional<osg::Vec3f>& contactOrigin)
     {
-        auto* body = btRigidBody::upcast(mCollisionObject.get());
-        if (!body)
+        if (!isDynamic() || !mPhysicsBody->IsDynamic())
             return;
         if (mass != mDynamicMass)
-        {
-            btVector3 inertia;
-            mDynamicShape->calculateLocalInertia(mass, inertia);
-            stabilizeInertia(inertia, mass);
-            body->setMassProps(mass, inertia);
-            body->updateInertiaTensor();
-            mDynamicMass = mass;
-        }
-        body->activate(true);
-        const btVector3 btImpulse = Misc::Convert::toBullet(impulse);
-        ObjectKick::apply(*body, btImpulse, contactOrigin
-            ? std::optional(Misc::Convert::toBullet(*contactOrigin)) : std::nullopt);
-        btVector3 velocity = body->getLinearVelocity();
-        if (velocity.length2() > 1400.f * 1400.f)
-            body->setLinearVelocity(velocity.normalized() * 1400.f);
+            restoreDynamicProperties(mass);
+        mTaskScheduler->bodies().ActivateBody(getPhysicsBody());
+        ObjectKick::apply(*mPhysicsBody, Misc::Convert::toJolt<JPH::Vec3>(impulse), contactOrigin
+            ? std::optional(Misc::Convert::toJolt<JPH::RVec3>(*contactOrigin)) : std::nullopt);
+        const auto velocity = mPhysicsBody->GetLinearVelocity();
+        if (velocity.LengthSq() > 1400.f * 1400.f)
+            mPhysicsBody->SetLinearVelocity(velocity.Normalized() * 1400.f);
     }
 
     void Object::captureDynamicTransform()
     {
-        const auto* body = btRigidBody::upcast(mCollisionObject.get());
-        if (!body)
+        std::lock_guard lock(mPositionMutex);
+        if (!isDynamic() || mTransformUpdatePending || mScaleUpdatePending)
             return;
-        std::lock_guard<std::mutex> lock(mPositionMutex);
-        // A script teleport takes precedence over a completed older simulation.
-        if (mTransformUpdatePending || mScaleUpdatePending)
-            return;
-        btTransform transform = body->getWorldTransform();
-        transform = dynamicItemRoot(transform, mDynamicCenter, mScale.x() / mDynamicInitialScale);
-        mDynamicTransformReady = mDynamicTransformReady || !(transform == mDynamicTransform);
+        const auto transform = mPhysicsBody->GetWorldTransform();
+        mDynamicTransformReady |= transform != mDynamicTransform;
         mDynamicTransform = transform;
-        mPosition = Misc::Convert::toOsg(transform.getOrigin());
-        mRotation = Misc::Convert::toOsg(transform.getRotation());
+        mPosition = Misc::Convert::toOsg(transform.GetTranslation());
+        mRotation = Misc::Convert::toOsg(transform.GetQuaternion());
     }
 
-    bool Object::takeDynamicTransforms(const btTransform& renderedCenterOfMass,
-        btTransform& authoritative, btTransform& rendered, bool& authoritativeChanged)
+    bool Object::takeDynamicTransforms(const JPH::RMat44& renderedCenterOfMass,
+        JPH::RMat44& authoritative, JPH::RMat44& rendered, bool& authoritativeChanged)
     {
-        std::lock_guard<std::mutex> lock(mPositionMutex);
-        const auto* body = btRigidBody::upcast(mCollisionObject.get());
-        if (!body || mTransformUpdatePending || mScaleUpdatePending)
+        std::lock_guard lock(mPositionMutex);
+        if (!isDynamic() || mTransformUpdatePending || mScaleUpdatePending)
             return false;
-        const auto ratio = mScale.x() / mDynamicInitialScale;
-        authoritative = dynamicItemRoot(body->getWorldTransform(), mDynamicCenter, ratio);
-        rendered = dynamicItemRoot(renderedCenterOfMass, mDynamicCenter, ratio);
-        authoritativeChanged = mDynamicTransformReady || !(authoritative == mDynamicTransform);
+        authoritative = mPhysicsBody->GetWorldTransform();
+        rendered = dynamicItemRoot(renderedCenterOfMass, mPhysicsBody->GetShape()->GetCenterOfMass(), 1.f);
+        authoritativeChanged = mDynamicTransformReady || authoritative != mDynamicTransform;
         mDynamicTransform = authoritative;
         mDynamicTransformReady = false;
-        mPosition = Misc::Convert::toOsg(authoritative.getOrigin());
-        mRotation = Misc::Convert::toOsg(authoritative.getRotation());
+        mPosition = Misc::Convert::toOsg(authoritative.GetTranslation());
+        mRotation = Misc::Convert::toOsg(authoritative.GetQuaternion());
         return true;
     }
 
-    const std::shared_ptr<Resource::BulletShapeInstance>& Object::getShapeInstance() const
+    const std::shared_ptr<Resource::PhysicsShapeInstance>& Object::getShapeInstance() const
     {
         return mShapeInstance;
     }
@@ -390,7 +247,7 @@ namespace MWPhysics
     void Object::setScale(float scale)
     {
         std::unique_lock<std::mutex> lock(mPositionMutex);
-        mScale = { scale, scale, scale };
+        mScale = scale;
         mScaleUpdatePending = true;
     }
 
@@ -410,51 +267,31 @@ namespace MWPhysics
 
     bool Object::commitPositionChange()
     {
-        std::unique_lock<std::mutex> lock(mPositionMutex);
-        bool changed = false;
+        std::lock_guard lock(mPositionMutex);
+        if (!mScaleUpdatePending && !mTransformUpdatePending)
+            return false;
+        auto& bodies = mTaskScheduler->bodies();
+        const auto activation = isDynamic() ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         if (mScaleUpdatePending)
         {
-            mShapeInstance->setLocalScaling(mScale);
-            if (auto* body = btRigidBody::upcast(mCollisionObject.get()))
-            {
-                mDynamicShape->setLocalScaling(mScale / mDynamicInitialScale);
-                btVector3 inertia;
-                mDynamicShape->calculateLocalInertia(mDynamicMass, inertia);
-                body->setMassProps(mDynamicMass, inertia);
-                body->updateInertiaTensor();
-                body->activate(true);
-                mTransformUpdatePending = true;
-            }
+            bodies.SetShape(getPhysicsBody(), scaledShape(), false, activation);
+            if (isDynamic())
+                restoreDynamicProperties(mDynamicMass);
             mScaleUpdatePending = false;
         }
-        if (mTransformUpdatePending)
-        {
-            changed = true;
-            btTransform trans;
-            trans.setOrigin(Misc::Convert::toBullet(mPosition));
-            trans.setRotation(Misc::Convert::toBullet(mRotation));
-            if (auto* body = btRigidBody::upcast(mCollisionObject.get()))
-            {
-                trans.setOrigin(trans * (mDynamicCenter * (mScale.x() / mDynamicInitialScale)));
-                body->setLinearVelocity(btVector3(0, 0, 0));
-                body->setAngularVelocity(btVector3(0, 0, 0));
-                body->clearForces();
-                body->setInterpolationWorldTransform(trans);
-                body->activate(true);
-            }
-            mCollisionObject->setWorldTransform(trans);
-            mTransformUpdatePending = false;
-        }
-        return changed;
+        if (isDynamic())
+            mPhysicsBody->ResetMotion();
+        bodies.SetPositionAndRotation(getPhysicsBody(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
+            Misc::Convert::toJolt(mRotation).Normalized(), activation);
+        mTransformUpdatePending = false;
+        return true;
     }
 
-    btTransform Object::getTransform() const
+    osg::Matrixd Object::getTransform() const
     {
-        std::unique_lock<std::mutex> lock(mPositionMutex);
-        btTransform trans;
-        trans.setOrigin(Misc::Convert::toBullet(mPosition));
-        trans.setRotation(Misc::Convert::toBullet(mRotation));
-        return trans;
+        std::lock_guard lock(mPositionMutex);
+        return osg::Matrixd::scale(mScale, mScale, mScale) * osg::Matrixd::rotate(mRotation)
+            * osg::Matrixd::translate(mPosition);
     }
 
     bool Object::isSolid() const
@@ -477,60 +314,100 @@ namespace MWPhysics
         if (mShapeInstance->mAnimatedShapes.empty())
             return false;
 
-        if (!getPtr().getRefData().getBaseNode())
+        if (!mPtr.getRefData().getBaseNode())
             return false;
 
-        assert(mShapeInstance->mCollisionShape->isCompound());
+        auto* compound = static_cast<JPH::MutableCompoundShape*>(mShapeInstance->mCollisionShape.GetPtr());
+        const auto* source = static_cast<const JPH::MutableCompoundShape*>(
+            mShapeInstance->getSource()->mCollisionShape.GetPtr());
 
-        btCompoundShape* compound = static_cast<btCompoundShape*>(mShapeInstance->mCollisionShape.get());
-        bool result = false;
-        for (const auto& [recordIndex, shapeIndex] : mShapeInstance->mAnimatedShapes)
-        {
+        const auto getNodePathByRecordIndex = [this](int recordIndex) -> osg::NodePath* {
             auto nodePathFound = mRecordIndexToNodePath.find(recordIndex);
             if (nodePathFound == mRecordIndexToNodePath.end())
             {
-                NifOsg::FindGroupByRecordIndex visitor(recordIndex);
-                getPtr().getRefData().getBaseNode()->accept(visitor);
+                NifOsg::FindGroupByRecordIndex visitor(static_cast<unsigned int>(recordIndex));
+                mPtr.getRefData().getBaseNode()->accept(visitor);
                 if (!visitor.mFound)
-                {
-                    Log(Debug::Warning) << "Warning: animateCollisionShapes can't find node " << recordIndex << " for "
-                                        << mPtr.getCellRef().getRefId();
+                    return nullptr;
 
-                    // Remove nonexistent nodes from animated shapes map and early out
-                    mShapeInstance->mAnimatedShapes.erase(recordIndex);
-                    return false;
-                }
                 osg::NodePath nodePath = visitor.mFoundPath;
                 nodePath.erase(nodePath.begin());
-                nodePathFound = mRecordIndexToNodePath.emplace(recordIndex, nodePath).first;
+                nodePathFound = mRecordIndexToNodePath.emplace(recordIndex, std::move(nodePath)).first;
             }
 
-            osg::NodePath& nodePath = nodePathFound->second;
-            osg::Matrixf matrix = osg::computeLocalToWorld(nodePath);
-            btVector3 scale = Misc::Convert::toBullet(matrix.getScale());
+            return &nodePathFound->second;
+        };
+
+        bool result = false;
+        for (const auto& [recordIndex, shapeIndex] : mShapeInstance->mAnimatedShapes)
+        {
+            osg::NodePath* nodePath = getNodePathByRecordIndex(recordIndex);
+            if (!nodePath)
+            {
+                Log(Debug::Warning) << "Warning: animateCollisionShapes can't find node " << recordIndex << " for "
+                                    << mPtr.getCellRef().getRefId();
+
+                // Remove nonexistent nodes from animated shapes map and early out
+                mShapeInstance->mAnimatedShapes.erase(recordIndex);
+                break;
+            }
+
+            assert(static_cast<int>(compound->GetNumSubShapes()) > shapeIndex);
+
+            const JPH::uint shapeIndexUnsigned = static_cast<JPH::uint>(shapeIndex);
+            const JPH::CompoundShape::SubShape& subShape = compound->GetSubShape(shapeIndexUnsigned);
+            JPH::RefConst<JPH::Shape> childShape = subShape.mShape;
+            auto subShapePosition = subShape.GetPositionCOM();
+            auto subShapeRotation = subShape.GetRotation();
+
+            if (const auto collisionSwitch = mShapeInstance->mCollisionSwitches.find(recordIndex);
+                collisionSwitch != mShapeInstance->mCollisionSwitches.end())
+            {
+                osg::NodePath* switchNodePath = getNodePathByRecordIndex(collisionSwitch->second);
+                if (switchNodePath && !switchNodePath->empty()
+                    && switchNodePath->back()->getNodeMask() == NifOsg::Loader::getIntersectionDisabledNodeMask())
+                {
+                    if (childShape->GetSubType() != JPH::EShapeSubType::Empty)
+                    {
+                        // A disabled switch has no triangles. Keep its index and
+                        // original resource so it can be re-enabled in place.
+                        compound->ModifyShape(shapeIndexUnsigned, JPH::Vec3::sZero(), JPH::Quat::sIdentity(),
+                            new JPH::EmptyShape());
+                        result = true;
+                    }
+                    continue;
+                }
+            }
+
+            osg::Matrixf matrix = osg::computeLocalToWorld(*nodePath);
+            osg::Vec3f scale = matrix.getScale();
             matrix.orthoNormalize(matrix);
 
-            btTransform transform;
-            transform.setOrigin(Misc::Convert::toBullet(matrix.getTrans()) * compound->getLocalScaling());
-            for (int i = 0; i < 3; ++i)
-                for (int j = 0; j < 3; ++j)
-                    transform.getBasis()[i][j] = matrix(j, i); // NB column/row major difference
-
-            btCollisionShape* childShape = compound->getChildShape(shapeIndex);
-            btVector3 newScale = compound->getLocalScaling() * scale;
-
-            if (childShape->getLocalScaling() != newScale)
+            auto origin = Misc::Convert::toJolt<JPH::Vec3>(matrix.getTrans());
+            auto rotation = Misc::Convert::toJolt(matrix.getRotate()).Normalized();
+            const auto newScale = Misc::Convert::toJolt<JPH::Vec3>(scale);
+            if (newScale.Abs().ReduceMin() < 1.e-6f)
+                continue;
+            const auto* scaled = dynamic_cast<const JPH::ScaledShape*>(childShape.GetPtr());
+            const auto currentScale = scaled ? scaled->GetScale() : JPH::Vec3::sReplicate(1);
+            if (childShape->GetSubType() == JPH::EShapeSubType::Empty || currentScale != newScale)
             {
-                childShape->setLocalScaling(newScale);
+                const auto* base = source->GetSubShape(shapeIndexUnsigned).mShape.GetPtr();
+                if (const auto* originalScale = dynamic_cast<const JPH::ScaledShape*>(base))
+                    base = originalScale->GetInnerShape();
+                compound->ModifyShape(shapeIndexUnsigned, origin, rotation, new JPH::ScaledShape(base, newScale));
                 result = true;
             }
-
-            if (!(transform == compound->getChildTransform(shapeIndex)))
+            else if (!subShapeRotation.IsClose(rotation)
+                || !subShapePosition.IsClose(origin - compound->GetCenterOfMass() + rotation * childShape->GetCenterOfMass()))
             {
-                compound->updateChildTransform(shapeIndex, transform);
+                compound->ModifyShape(shapeIndexUnsigned, origin, rotation);
                 result = true;
             }
         }
+        if (result && !isDynamic())
+            mTaskScheduler->bodies().NotifyShapeChanged(getPhysicsBody(), mPhysicsBody->GetShape()->GetCenterOfMass(),
+                false, JPH::EActivation::DontActivate);
         return result;
     }
 

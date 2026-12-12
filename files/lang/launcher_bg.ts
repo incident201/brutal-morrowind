@@ -1056,8 +1056,8 @@ Logs and settings changed through the launcher and in-game will be saved here.</
         <translation>Не засяга върколаците</translation>
     </message>
     <message>
-        <source>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;How many threads will be spawned to compute physics update in the background. A value of 0 means that the update will be performed in the main thread.&lt;/p&gt;&lt;p&gt;A value greater than 1 requires the Bullet library be compiled with multithreading support.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</source>
-        <translation>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Колко нишки ще бъдат създадени за изчисляване на физиката във фонов режим. Стойност 0 означава, че обновяването ще се извършва в главната нишка.&lt;/p&gt;&lt;p&gt;Стойност по-голяма от 1 изисква библиотеката Bullet да е компилирана с многонишкова поддръжка.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</translation>
+        <source>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;How many threads will be spawned to compute physics update in the background. A value of 0 means that the update will be performed in the main thread.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</source>
+        <translation>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Колко нишки ще бъдат създадени за изчисляване на физиката във фонов режим. Стойност 0 означава, че обновяването ще се извършва в главната нишка.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</translation>
     </message>
     <message>
         <source>Background Physics Threads</source>

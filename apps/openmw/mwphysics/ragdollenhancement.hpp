@@ -6,45 +6,48 @@
 #include <cmath>
 #include <vector>
 
-#include <BulletDynamics/ConstraintSolver/btConeTwistConstraint.h>
-#include <BulletDynamics/Dynamics/btRigidBody.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+
+#include "dynamics.hpp"
 
 namespace MWPhysics::RagdollEnhancement
 {
-    // All dimensional parameters use Bullet's existing game-length/mass/second units.
-    // These are moments, not impulses: applyTorque() must not receive another dt factor.
+    // All dimensional parameters use the existing game-length/mass/second units.
+    // These are moments, not impulses: AddTorque() must not receive another dt factor.
     struct SoftStopSettings
     {
-        btScalar widthRad = btScalar(0.2);
+        float widthRad = float(0.2);
         // Cap on dU/d(radial angle); SO(3) geometry can make the world moment
         // larger. Clamping that vector would destroy the potential gradient.
-        btScalar springAtLimit = 0;
-        btScalar damping = 0;
-        btScalar maxDamping = 0;
+        float springAtLimit = 0;
+        float damping = 0;
+        float maxDamping = 0;
         bool approachOnly = false;
     };
 
     struct ToneSettings
     {
-        btScalar stiffness = 0;
-        btScalar damping = 0;
-        btScalar maxSpring = 0;
-        btScalar maxDamping = 0;
+        float stiffness = 0;
+        float damping = 0;
+        float maxSpring = 0;
+        float maxDamping = 0;
     };
 
-    inline bool finite(btScalar value) { return std::isfinite(value); }
-    inline bool finite(const btVector3& value)
+    inline bool finite(float value) { return std::isfinite(value); }
+    inline bool finite(const JPH::Vec3& value)
     {
-        return finite(value.x()) && finite(value.y()) && finite(value.z());
+        return finite(value.GetX()) && finite(value.GetY()) && finite(value.GetZ());
     }
-    inline bool finite(const btQuaternion& value)
+    inline bool finite(const JPH::Quat& value)
     {
-        return finite(value.x()) && finite(value.y()) && finite(value.z()) && finite(value.w());
+        return finite(value.GetX()) && finite(value.GetY()) && finite(value.GetZ()) && finite(value.GetW());
     }
 
-    inline bool validRotation(const btQuaternion& value)
+    inline bool validRotation(const JPH::Quat& value)
     {
-        return finite(value) && finite(value.length2()) && value.length2() > btScalar(1e-12);
+        return finite(value) && finite(value.LengthSq()) && value.LengthSq() > float(1e-12);
     }
 
     inline bool valid(const SoftStopSettings& settings)
@@ -60,54 +63,54 @@ namespace MWPhysics::RagdollEnhancement
             && finite(settings.maxDamping) && settings.maxDamping >= 0;
     }
 
-    inline btVector3 clampMagnitude(const btVector3& value, btScalar maximum)
+    inline JPH::Vec3 clampMagnitude(const JPH::Vec3& value, float maximum)
     {
         if (!finite(value) || !finite(maximum) || maximum <= 0)
-            return btVector3(0, 0, 0);
+            return JPH::Vec3(0, 0, 0);
         // Scale first so finite but unusually large input cannot overflow length2().
-        const btScalar largest = std::max({ btFabs(value.x()), btFabs(value.y()), btFabs(value.z()) });
+        const float largest = std::max({ std::abs(value.GetX()), std::abs(value.GetY()), std::abs(value.GetZ()) });
         if (largest <= 0)
-            return btVector3(0, 0, 0);
-        const btVector3 scaled = value / largest;
-        const btScalar scaledLength = scaled.length();
+            return JPH::Vec3(0, 0, 0);
+        const JPH::Vec3 scaled = value / largest;
+        const float scaledLength = scaled.Length();
         if (largest <= maximum / scaledLength)
             return value;
         return scaled * (maximum / scaledLength);
     }
 
-    inline btQuaternion canonicalRotation(btQuaternion value)
+    inline JPH::Quat canonicalRotation(JPH::Quat value)
     {
-        value.normalize();
-        bool negate = value.w() < 0;
+        value = value.Normalized();
+        bool negate = value.GetW() < 0;
         // Resolve the exact half-turn q/-q ambiguity identically, without normalizing xyz.
-        if (value.w() == 0)
+        if (value.GetW() == 0)
         {
             int axis = 0;
             for (int i = 1; i < 3; ++i)
-                if (btFabs(value[i]) > btFabs(value[axis]))
+                if (std::abs(value.GetXYZ()[i]) > std::abs(value.GetXYZ()[axis]))
                     axis = i;
-            negate = value[axis] < 0;
+            negate = value.GetXYZ()[axis] < 0;
         }
         return negate ? -value : value;
     }
 
-    inline btVector3 rotationVector(const btQuaternion& rotation)
+    inline JPH::Vec3 rotationVector(const JPH::Quat& rotation)
     {
         if (!validRotation(rotation))
-            return btVector3(0, 0, 0);
-        const btQuaternion q = canonicalRotation(rotation);
-        const btVector3 vector(q.x(), q.y(), q.z());
-        const btScalar sine = vector.length();
-        if (sine < btScalar(1e-6))
+            return JPH::Vec3(0, 0, 0);
+        const JPH::Quat q = canonicalRotation(rotation);
+        const JPH::Vec3 vector(q.GetX(), q.GetY(), q.GetZ());
+        const float sine = vector.Length();
+        if (sine < float(1e-6))
             return vector * 2;
-        return vector * (2 * btAtan2(sine, q.w()) / sine);
+        return vector * (2 * std::atan2(sine, q.GetW()) / sine);
     }
 
     struct TorqueComponents
     {
-        btVector3 spring = btVector3(0, 0, 0);
-        btVector3 damping = btVector3(0, 0, 0);
-        btVector3 total() const { return spring + damping; }
+        JPH::Vec3 spring = JPH::Vec3(0, 0, 0);
+        JPH::Vec3 damping = JPH::Vec3(0, 0, 0);
+        JPH::Vec3 total() const { return spring + damping; }
     };
 
     struct SoftWidth
@@ -138,90 +141,133 @@ namespace MWPhysics::RagdollEnhancement
     // A quarter of the local work budget also covers this profile's maximum
     // graph degree of four: summing all pairs cannot add free-body angular energy.
     // Only damping is scaled; keep the spring components separate at the caller.
-    inline btVector3 boundedDampingTorqueWorld(const btVector3& damping, const btVector3& relativeAngularVelocity,
-        const btMatrix3x3& inverseInertiaSumWorld, btScalar dt, btScalar* scaleOut = nullptr)
+    inline JPH::Vec3 boundedDampingTorqueWorld(const JPH::Vec3& damping, const JPH::Vec3& relativeAngularVelocity,
+        const JPH::Mat44& inverseInertiaSumWorld, float dt, float* scaleOut = nullptr)
     {
-        const btVector3 response = inverseInertiaSumWorld * damping;
-        const auto dotDouble = [](const btVector3& a, const btVector3& b) {
-            return double(a.x()) * b.x() + double(a.y()) * b.y() + double(a.z()) * b.z();
+        const JPH::Vec3 response = inverseInertiaSumWorld.Multiply3x3(damping);
+        const auto dotDouble = [](const JPH::Vec3& a, const JPH::Vec3& b) {
+            return double(a.GetX()) * b.GetX() + double(a.GetY()) * b.GetY() + double(a.GetZ()) * b.GetZ();
         };
         const double work = dotDouble(damping, relativeAngularVelocity);
         const double quadratic = dotDouble(damping, response);
-        btScalar scale = 0;
+        float scale = 0;
         if (finite(damping) && finite(relativeAngularVelocity) && finite(response) && finite(dt) && dt > 0
             && std::isfinite(work) && std::isfinite(quadratic))
         {
-            if (damping == btVector3(0, 0, 0)) scale = 1;
+            if (damping == JPH::Vec3(0, 0, 0)) scale = 1;
             else if (work < 0 && quadratic > 0)
-                scale = btScalar(std::min(1., -work / (4. * double(dt) * quadratic)));
+                scale = float(std::min(1., -work / (4. * double(dt) * quadratic)));
         }
         if (scaleOut) *scaleOut = scale;
-        return scale > 0 ? damping * scale : btVector3(0, 0, 0);
+        return scale > 0 ? damping * scale : JPH::Vec3(0, 0, 0);
     }
 
-    inline TorqueComponents softStop(btScalar penetration, btScalar width, btScalar outwardSpeed,
-        const btVector3& outwardAxisWorld, const SoftStopSettings& settings)
+    inline TorqueComponents softStop(float penetration, float width, float outwardSpeed,
+        const JPH::Vec3& outwardAxisWorld, const SoftStopSettings& settings)
     {
         TorqueComponents result;
         if (!valid(settings) || !finite(penetration) || !finite(width) || width <= 0
             || !finite(outwardSpeed) || !finite(outwardAxisWorld) || penetration <= 0)
             return result;
-        const btScalar x = std::clamp(penetration / width, btScalar(0), btScalar(1));
-        const btScalar activation = x * x * (3 - 2 * x);
+        const float x = std::clamp(penetration / width, float(0), float(1));
+        const float activation = x * x * (3 - 2 * x);
         result.spring = -outwardAxisWorld * (settings.springAtLimit * x * x);
-        const btScalar speed = settings.approachOnly ? btMax(btScalar(0), outwardSpeed) : outwardSpeed;
-        const btScalar damping = std::clamp(settings.damping * activation * speed,
+        const float speed = settings.approachOnly ? std::max(float(0), outwardSpeed) : outwardSpeed;
+        const float damping = std::clamp(settings.damping * activation * speed,
             -settings.maxDamping, settings.maxDamping);
         result.damping = -outwardAxisWorld * damping;
         return result;
     }
 
-    // The only extension of Bullet's joint: expose its existing cone/twist geometry
-    // before the hard limit is active. The stock constraint remains the hard stop.
-    // All returned world moments act ON CHILD B; apply their negative to parent A.
-    class ConeTwist final : public btConeTwistConstraint
+    // The solver owns the hard limits and friction. The anatomical profile
+    // provides soft stops and the neutral-pose potential in the same frame.
+    class ConeTwist final
     {
     public:
-        using btConeTwistConstraint::btConeTwistConstraint;
-
-        btQuaternion relativeRotation() const
+        ConeTwist(JPH::Body& a, JPH::Body& b, const JPH::Mat44& frameA, const JPH::Mat44& frameB)
+            : mParent(a), mChild(b), mParentFrame(frameA), mChildFrame(frameB)
         {
-            const btQuaternion a = getRigidBodyA().getWorldTransform().getRotation() * getAFrame().getRotation();
-            const btQuaternion b = getRigidBodyB().getWorldTransform().getRotation() * getBFrame().getRotation();
-            return a.inverse() * b;
         }
 
-        btVector3 allowedTorqueWorld(const btVector3& torque) const
+        void configure(const JPH::Mat44& frameA, const JPH::Mat44& frameB, JPH::Vec3 spans,
+            JPH::PhysicsSystem* world = nullptr)
+        {
+            JPH::SwingTwistConstraintSettings settings;
+            settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+            settings.mPosition1 = JPH::RVec3(frameA.GetTranslation());
+            settings.mPosition2 = JPH::RVec3(frameB.GetTranslation());
+            settings.mTwistAxis1 = frameA.GetAxisX().Normalized();
+            settings.mTwistAxis2 = frameB.GetAxisX().Normalized();
+            settings.mPlaneAxis1 = frameA.GetAxisZ().Normalized();
+            settings.mPlaneAxis2 = frameB.GetAxisZ().Normalized();
+            // The profile stores rotation around Z, Y, X respectively. Jolt's
+            // plane axis becomes local Z, its normal becomes local Y.
+            const auto swing = [](float angle) { return angle < sLockedAngle ? 0.f : std::min(angle, JPH::JPH_PI); };
+            settings.mNormalHalfConeAngle = swing(spans.GetX());
+            settings.mPlaneHalfConeAngle = swing(spans.GetY());
+            settings.mTwistMaxAngle = std::clamp(spans.GetZ(), 0.f, JPH::JPH_PI);
+            settings.mTwistMinAngle = -settings.mTwistMaxAngle;
+            settings.mNumVelocityStepsOverride = 14;
+            settings.mNumPositionStepsOverride = 6;
+            JPH::Ref<JPH::SwingTwistConstraint> next = new JPH::SwingTwistConstraint(mParent, mChild, settings);
+            if (mConstraint)
+            {
+                next->SetEnabled(mConstraint->GetEnabled());
+                next->SetMaxFrictionTorque(mConstraint->GetMaxFrictionTorque());
+                if (world)
+                    world->RemoveConstraint(mConstraint);
+            }
+            mParentFrame = frameA;
+            mChildFrame = frameB;
+            mSpans = spans;
+            mConstraint = next;
+            if (world)
+                world->AddConstraint(mConstraint);
+        }
+
+        JPH::SwingTwistConstraint* constraint() const { return mConstraint.GetPtr(); }
+        JPH::Body& parent() const { return mParent; }
+        JPH::Body& child() const { return mChild; }
+        const JPH::Mat44& parentFrame() const { return mParentFrame; }
+        const JPH::Mat44& childFrame() const { return mChildFrame; }
+        JPH::Vec3 spans() const { return mSpans; }
+
+        JPH::Quat relativeRotation() const
+        {
+            return mConstraint->GetRotationInConstraintSpace();
+        }
+
+        JPH::Vec3 allowedTorqueWorld(const JPH::Vec3& torque) const
         {
             if (!finite(torque))
-                return btVector3(0, 0, 0);
-            const btQuaternion a = getRigidBodyA().getWorldTransform().getRotation() * getAFrame().getRotation();
+                return JPH::Vec3(0, 0, 0);
+            const JPH::Quat a = parent().GetRotation() * parentFrame().GetQuaternion();
             if (!validRotation(a))
-                return btVector3(0, 0, 0);
-            btVector3 local = quatRotate(a.inverse(), torque);
-            if (getTwistSpan() == 0)
-                local.setX(0);
-            // Bullet treats swing spans below fixThresh as locked hinge coordinates.
-            if (getSwingSpan2() < getFixThreshValue())
-                local.setY(0);
-            if (getSwingSpan1() < getFixThreshValue())
-                local.setZ(0);
-            const btVector3 result = quatRotate(a, local);
-            return finite(result) ? result : btVector3(0, 0, 0);
+                return JPH::Vec3(0, 0, 0);
+            JPH::Vec3 local = (a.Conjugated() * torque);
+            if (mSpans.GetZ() == 0)
+                local.SetX(0);
+            // Locked hinge coordinates cannot accept an applied moment.
+            if (mSpans.GetY() < sLockedAngle)
+                local.SetY(0);
+            if (mSpans.GetX() < sLockedAngle)
+                local.SetZ(0);
+            const JPH::Vec3 result = (a * local);
+            return finite(result) ? result : JPH::Vec3(0, 0, 0);
         }
 
-        btVector3 neutralTorqueWorld(const btQuaternion& neutralInParentJointFrame,
+        JPH::Vec3 neutralTorqueWorld(const JPH::Quat& neutralInParentJointFrame,
             const ToneSettings& settings, TorqueComponents* components = nullptr) const
         {
             TorqueComponents result;
-            const btQuaternion relative = relativeRotation();
-            const btVector3 relativeOmega = getRigidBodyB().getAngularVelocity() - getRigidBodyA().getAngularVelocity();
+            const JPH::Quat relative = relativeRotation();
+            const JPH::Vec3 relativeOmega = child().GetAngularVelocity() - parent().GetAngularVelocity();
             if (valid(settings) && validRotation(neutralInParentJointFrame) && validRotation(relative)
                 && finite(relativeOmega))
             {
-                const btQuaternion a = getRigidBodyA().getWorldTransform().getRotation() * getAFrame().getRotation();
-                const btVector3 error = rotationVector(neutralInParentJointFrame.normalized() * relative.inverse());
-                result.spring = allowedTorqueWorld(quatRotate(a, clampMagnitude(error * settings.stiffness,
+                const JPH::Quat a = parent().GetRotation() * parentFrame().GetQuaternion();
+                const JPH::Vec3 error = rotationVector(neutralInParentJointFrame.Normalized() * relative.Conjugated());
+                result.spring = allowedTorqueWorld((a * clampMagnitude(error * settings.stiffness,
                     settings.maxSpring)));
                 result.damping = allowedTorqueWorld(clampMagnitude(-relativeOmega * settings.damping,
                     settings.maxDamping));
@@ -231,76 +277,73 @@ namespace MWPhysics::RagdollEnhancement
             return result.total();
         }
 
-        btVector3 softStopTorqueWorld(const SoftStopSettings& settings, TorqueComponents* components = nullptr)
+        JPH::Vec3 softStopTorqueWorld(const SoftStopSettings& settings, TorqueComponents* components = nullptr)
         {
             TorqueComponents result;
-            const btQuaternion a = getRigidBodyA().getWorldTransform().getRotation() * getAFrame().getRotation();
-            const btQuaternion b = getRigidBodyB().getWorldTransform().getRotation() * getBFrame().getRotation();
-            const btVector3 omega = getRigidBodyB().getAngularVelocity() - getRigidBodyA().getAngularVelocity();
+            const JPH::Quat a = parent().GetRotation() * parentFrame().GetQuaternion();
+            const JPH::Quat b = child().GetRotation() * childFrame().GetQuaternion();
+            const JPH::Vec3 omega = child().GetAngularVelocity() - parent().GetAngularVelocity();
             if (!valid(settings) || settings.widthRad <= 0 || !validRotation(a) || !validRotation(b) || !finite(omega))
             {
                 if (components)
                     *components = result;
                 return result.total();
             }
-            btQuaternion cone, twist;
-            split(b.inverse() * a, cone, twist);
-            const auto add = [&](btScalar angle, btScalar limit, const btVector3& outwardAxis) {
-                if (!finite(angle) || !finite(limit) || limit <= 0 || limit >= SIMD_PI
-                    || !finite(outwardAxis) || outwardAxis.length2() < btScalar(0.5))
+            JPH::Quat cone, twist;
+            split(b.Conjugated() * a, cone, twist);
+            const auto add = [&](float angle, float limit, const JPH::Vec3& outwardAxis) {
+                if (!finite(angle) || !finite(limit) || limit <= 0 || limit >= JPH::JPH_PI
+                    || !finite(outwardAxis) || outwardAxis.LengthSq() < float(0.5))
                     return;
                 // Keep the opposite zones disjoint even for the narrowest valid span.
-                const btScalar width = btScalar(softWidth(settings.widthRad, limit).value);
-                const TorqueComponents stop = softStop(width + angle - limit, width, outwardAxis.dot(omega),
+                const float width = float(softWidth(settings.widthRad, limit).value);
+                const TorqueComponents stop = softStop(width + angle - limit, width, outwardAxis.Dot(omega),
                     outwardAxis, settings);
                 result.damping += stop.damping;
             };
-            if (getSwingSpan1() >= getFixThreshValue() && getSwingSpan2() >= getFixThreshValue())
+            if (mSpans.GetX() >= sLockedAngle && mSpans.GetY() >= sLockedAngle)
             {
-                btScalar angle = 0, limit = 0;
-                btVector3 axis(0, 0, 0);
+                float angle = 0, limit = 0;
+                JPH::Vec3 axis(0, 0, 0);
                 computeConeLimitInfo(cone, angle, axis, limit);
-                if (angle > SIMD_EPSILON)
+                if (angle > std::numeric_limits<float>::epsilon())
                 {
-                    adjustSwingAxisToUseEllipseNormal(axis);
-                    // Bullet's positive limit Jacobian is on A; the negative moment
-                    // on B points inward, so the same axis is outward for child B.
-                    add(angle, limit, quatRotate(b, -axis));
+                    axis = JPH::Vec3(0, axis.GetY() / (mSpans.GetY() * mSpans.GetY()),
+                        axis.GetZ() / (mSpans.GetX() * mSpans.GetX())).NormalizedOr(axis);
+                    add(angle, limit, (b * -axis));
                 }
             }
             else
             {
-                // Use Bullet's hinge coordinates, not arbitrary Euler components.
-                const btVector3 childX = quatRotate(b, btVector3(1, 0, 0));
-                const btVector3 parentX = quatRotate(a, btVector3(1, 0, 0));
-                if (getSwingSpan1() >= getFixThreshValue())
+                // Evaluate a hinge in its local plane.
+                const JPH::Vec3 childX = (b * JPH::Vec3(1, 0, 0));
+                const JPH::Vec3 parentX = (a * JPH::Vec3(1, 0, 0));
+                if (mSpans.GetX() >= sLockedAngle)
                 {
-                    const btVector3 parentY = quatRotate(a, btVector3(0, 1, 0));
-                    const btScalar angle = btAtan2(childX.dot(parentY), childX.dot(parentX));
-                    add(btFabs(angle), getSwingSpan1(), quatRotate(a, btVector3(0, 0, angle < 0 ? -1 : 1)));
+                    const JPH::Vec3 parentY = (a * JPH::Vec3(0, 1, 0));
+                    const float angle = std::atan2(childX.Dot(parentY), childX.Dot(parentX));
+                    add(std::abs(angle), mSpans.GetX(), (a * JPH::Vec3(0, 0, angle < 0 ? -1 : 1)));
                 }
-                else if (getSwingSpan2() >= getFixThreshValue())
+                else if (mSpans.GetY() >= sLockedAngle)
                 {
-                    const btVector3 parentZ = quatRotate(a, btVector3(0, 0, 1));
-                    const btScalar angle = btAtan2(-childX.dot(parentZ), childX.dot(parentX));
-                    add(btFabs(angle), getSwingSpan2(), quatRotate(a, btVector3(0, angle < 0 ? -1 : 1, 0)));
+                    const JPH::Vec3 parentZ = (a * JPH::Vec3(0, 0, 1));
+                    const float angle = std::atan2(-childX.Dot(parentZ), childX.Dot(parentX));
+                    add(std::abs(angle), mSpans.GetY(), (a * JPH::Vec3(0, angle < 0 ? -1 : 1, 0)));
                 }
             }
-            if (getTwistSpan() > 0)
+            if (mSpans.GetZ() > 0)
             {
-                btScalar angle = 0;
-                btVector3 axis(0, 0, 0);
+                float angle = 0;
+                JPH::Vec3 axis(0, 0, 0);
                 computeTwistLimitInfo(twist, angle, axis);
-                if (angle > SIMD_EPSILON)
-                    add(angle, getTwistSpan(), quatRotate(b, -axis));
+                if (angle > std::numeric_limits<float>::epsilon())
+                    add(angle, mSpans.GetZ(), (b * -axis));
             }
-            // Bullet's ellipse-normal and twist Jacobians are appropriate for
-            // its hard rows, but using them as spring directions creates a
-            // nonconservative follower force. Differentiate the scalar soft
-            // potential in SO(3), including its direction-dependent width.
-            const PotentialSample potential = sampleSoftPotential(a.inverse() * b, settings);
-            result.spring = allowedTorqueWorld(quatRotate(a, btVector3(-btScalar(potential.gradient[0]),
-                -btScalar(potential.gradient[1]), -btScalar(potential.gradient[2]))));
+            // Differentiate the soft potential in SO(3), including its
+            // direction-dependent width, to avoid a follower force.
+            const PotentialSample potential = sampleSoftPotential(a.Conjugated() * b, settings);
+            result.spring = allowedTorqueWorld((a * JPH::Vec3(-float(potential.gradient[0]),
+                -float(potential.gradient[1]), -float(potential.gradient[2]))));
             result.damping = allowedTorqueWorld(result.damping);
             if (components)
                 *components = result;
@@ -309,48 +352,47 @@ namespace MWPhysics::RagdollEnhancement
 
         // Energy in the same native units as torque * radians. This read-only
         // query also permits an independent finite-difference gradient oracle.
-        double softStopPotential(const btQuaternion& relativeInParentJointFrame, const SoftStopSettings& settings) const
+        double softStopPotential(const JPH::Quat& relativeInParentJointFrame, const SoftStopSettings& settings) const
         {
             return sampleSoftPotential(relativeInParentJointFrame, settings).value;
         }
 
-        // Input uses the same A^-1*B convention as relativeRotation(), not Bullet's
-        // reversed motor target convention. A positive result rejects an NBP target.
-        btScalar limitViolation(const btQuaternion& relativeInParentJointFrame)
+        // A positive result rejects an out-of-range neutral target.
+        float limitViolation(const JPH::Quat& relativeInParentJointFrame)
         {
             if (!validRotation(relativeInParentJointFrame))
-                return BT_LARGE_FLOAT;
-            btQuaternion cone, twist;
-            split(relativeInParentJointFrame.inverse(), cone, twist);
-            btScalar violation = 0;
-            if (getSwingSpan1() >= getFixThreshValue() && getSwingSpan2() >= getFixThreshValue())
+                return std::numeric_limits<float>::max();
+            JPH::Quat cone, twist;
+            split(relativeInParentJointFrame.Conjugated(), cone, twist);
+            float violation = 0;
+            if (mSpans.GetX() >= sLockedAngle && mSpans.GetY() >= sLockedAngle)
             {
-                btScalar angle = 0, limit = 0;
-                btVector3 axis(0, 0, 0);
+                float angle = 0, limit = 0;
+                JPH::Vec3 axis(0, 0, 0);
                 computeConeLimitInfo(cone, angle, axis, limit);
                 if (!finite(angle) || !finite(limit))
-                    return BT_LARGE_FLOAT;
-                if (angle > SIMD_EPSILON)
-                    violation = btMax(violation, angle - limit);
+                    return std::numeric_limits<float>::max();
+                if (angle > std::numeric_limits<float>::epsilon())
+                    violation = std::max(violation, angle - limit);
             }
             else
             {
-                const btVector3 direction = quatRotate(relativeInParentJointFrame.normalized(), btVector3(1, 0, 0));
-                const btScalar swing1 = btAtan2(direction.y(), direction.x());
-                const btScalar swing2 = btAtan2(-direction.z(), direction.x());
-                violation = btMax(violation, btFabs(swing1) - btMax(btScalar(0), getSwingSpan1()));
-                violation = btMax(violation, btFabs(swing2) - btMax(btScalar(0), getSwingSpan2()));
+                const JPH::Vec3 direction = (relativeInParentJointFrame.Normalized() * JPH::Vec3(1, 0, 0));
+                const float swing1 = std::atan2(direction.GetY(), direction.GetX());
+                const float swing2 = std::atan2(-direction.GetZ(), direction.GetX());
+                violation = std::max(violation, std::abs(swing1) - std::max(float(0), mSpans.GetX()));
+                violation = std::max(violation, std::abs(swing2) - std::max(float(0), mSpans.GetY()));
             }
-            if (getTwistSpan() >= 0)
+            if (mSpans.GetZ() >= 0)
             {
-                btScalar angle = 0;
-                btVector3 axis(0, 0, 0);
+                float angle = 0;
+                JPH::Vec3 axis(0, 0, 0);
                 computeTwistLimitInfo(twist, angle, axis);
                 if (!finite(angle))
-                    return BT_LARGE_FLOAT;
-                violation = btMax(violation, angle - getTwistSpan());
+                    return std::numeric_limits<float>::max();
+                violation = std::max(violation, angle - mSpans.GetZ());
             }
-            return btMax(btScalar(0), violation);
+            return std::max(float(0), violation);
         }
 
     private:
@@ -360,11 +402,11 @@ namespace MWPhysics::RagdollEnhancement
             std::array<double, 3> gradient{ 0, 0, 0 }; // parent joint frame, world-left SO(3) derivative
         };
 
-        PotentialSample sampleSoftPotential(const btQuaternion& rotation, const SoftStopSettings& settings) const
+        PotentialSample sampleSoftPotential(const JPH::Quat& rotation, const SoftStopSettings& settings) const
         {
             PotentialSample result;
             if (!valid(settings) || settings.widthRad <= 0 || settings.springAtLimit <= 0 || !validRotation(rotation)
-                || !finite(getSwingSpan1()) || !finite(getSwingSpan2()) || !finite(getTwistSpan()))
+                || !finite(mSpans.GetX()) || !finite(mSpans.GetY()) || !finite(mSpans.GetZ()))
                 return result;
             using Vector = std::array<double, 3>;
             const auto cross = [](const Vector& u, const Vector& v) -> Vector {
@@ -373,13 +415,13 @@ namespace MWPhysics::RagdollEnhancement
             const auto add = [](Vector& u, const Vector& v, double scale) {
                 for (int i = 0; i < 3; ++i) u[i] += scale * v[i];
             };
-            double x = rotation.x(), y = rotation.y(), z = rotation.z(), w = rotation.w();
+            double x = rotation.GetX(), y = rotation.GetY(), z = rotation.GetZ(), w = rotation.GetW();
             const double length = std::sqrt(x * x + y * y + z * z + w * w);
             x /= length; y /= length; z /= length; w /= length;
             const double pi = std::acos(-1.);
             const double spring = settings.springAtLimit;
-            const double span1 = getSwingSpan1(), span2 = getSwingSpan2(), twistSpan = getTwistSpan();
-            const bool swing1 = span1 >= getFixThreshValue(), swing2 = span2 >= getFixThreshValue();
+            const double span1 = mSpans.GetX(), span2 = mSpans.GetY(), twistSpan = mSpans.GetZ();
+            const bool swing1 = span1 >= sLockedAngle, swing2 = span2 >= sLockedAngle;
             const Vector direction{ 1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y) };
             const Vector childX{ direction[0], 2 * (x * y + w * z), 2 * (x * z - w * y) };
             const double sine = std::hypot(direction[1], direction[2]);
@@ -466,7 +508,7 @@ namespace MWPhysics::RagdollEnhancement
             };
             if (swing1 && swing2 && sine > 0)
             {
-                // Exactly Bullet's elliptical cone angle/limit, evaluated in
+                // Elliptical soft limit, evaluated in
                 // double precision so the potential is a useful FD oracle.
                 const double limit = sine / std::hypot(direction[1] / span1, direction[2] / span2);
                 const auto derivatives = radial(angle, limit);
@@ -511,32 +553,41 @@ namespace MWPhysics::RagdollEnhancement
             return result;
         }
 
-        btScalar getFixThreshValue() const
+        static constexpr float sLockedAngle = .05f;
+        JPH::Body& mParent;
+        JPH::Body& mChild;
+        JPH::Mat44 mParentFrame, mChildFrame;
+        JPH::Vec3 mSpans = JPH::Vec3::sZero();
+        JPH::Ref<JPH::SwingTwistConstraint> mConstraint;
+
+        static void split(const JPH::Quat& relative, JPH::Quat& cone, JPH::Quat& twist)
         {
-            // Bullet 3.24 exposes a non-const getter although it does not mutate.
-            return const_cast<ConeTwist*>(this)->getFixThresh();
+            canonicalRotation(relative).GetSwingTwist(cone, twist);
         }
 
-        static void split(const btQuaternion& relativeBullet, btQuaternion& cone, btQuaternion& twist)
+        void computeConeLimitInfo(const JPH::Quat& cone, float& angle, JPH::Vec3& axis, float& limit) const
         {
-            const btQuaternion q = canonicalRotation(relativeBullet);
-            const btVector3 axis(1, 0, 0);
-            btVector3 direction = quatRotate(q, axis);
-            direction.normalize();
-            cone = shortestArcQuat(axis, direction).normalized();
-            twist = canonicalRotation(cone.inverse() * q);
+            cone.GetAxisAngle(axis, angle);
+            limit = angle > 0.f ? 1.f / std::hypot(axis.GetY() / mSpans.GetY(), axis.GetZ() / mSpans.GetX()) : 0.f;
+        }
+
+        static void computeTwistLimitInfo(const JPH::Quat& twist, float& angle, JPH::Vec3& axis)
+        {
+            angle = twist.GetRotationAngle(JPH::Vec3::sAxisX());
+            axis = angle < 0.f ? -JPH::Vec3::sAxisX() : JPH::Vec3::sAxisX();
+            angle = std::abs(angle);
         }
     };
 
     struct AngularImpulse
     {
-        btRigidBody* body = nullptr;
-        btVector3 impulse = btVector3(0, 0, 0);
-        btScalar maxAddedAngularSpeed = 0;
+        JPH::Body* body = nullptr;
+        JPH::Vec3 impulse = JPH::Vec3(0, 0, 0);
+        float maxAddedAngularSpeed = 0;
     };
 
-    inline bool accumulateAngularImpulse(std::vector<AngularImpulse>& accumulated, btRigidBody* body,
-        const btVector3& impulse, btScalar maxAddedAngularSpeed)
+    inline bool accumulateAngularImpulse(std::vector<AngularImpulse>& accumulated, JPH::Body* body,
+        const JPH::Vec3& impulse, float maxAddedAngularSpeed)
     {
         if (!body || !finite(impulse) || !finite(maxAddedAngularSpeed) || maxAddedAngularSpeed < 0)
             return false;
@@ -544,40 +595,40 @@ namespace MWPhysics::RagdollEnhancement
             [&](const AngularImpulse& entry) { return entry.body == body; });
         if (found != accumulated.end())
         {
-            const btVector3 sum = found->impulse + impulse;
+            const JPH::Vec3 sum = found->impulse + impulse;
             if (!finite(sum))
                 return false;
             found->impulse = sum;
-            found->maxAddedAngularSpeed = btMin(found->maxAddedAngularSpeed, maxAddedAngularSpeed);
+            found->maxAddedAngularSpeed = std::min(found->maxAddedAngularSpeed, maxAddedAngularSpeed);
         }
         else
             accumulated.push_back({ body, impulse, maxAddedAngularSpeed });
         return true;
     }
 
-    inline btScalar commonImpulseScale(const std::vector<AngularImpulse>& accumulated)
+    inline float commonImpulseScale(const std::vector<AngularImpulse>& accumulated)
     {
-        btScalar scale = 1;
+        float scale = 1;
         for (const AngularImpulse& entry : accumulated)
         {
             if (!entry.body || !finite(entry.impulse) || !finite(entry.maxAddedAngularSpeed)
                 || entry.maxAddedAngularSpeed < 0)
                 return 0;
-            const btVector3 delta = entry.body->getInvInertiaTensorWorld() * entry.impulse;
-            if (!finite(delta) || !finite(delta.length2()))
+            const JPH::Vec3 delta = entry.body->GetInverseInertia().Multiply3x3(entry.impulse);
+            if (!finite(delta) || !finite(delta.LengthSq()))
                 return 0;
-            const btScalar magnitude = delta.length();
+            const float magnitude = delta.Length();
             if (magnitude > entry.maxAddedAngularSpeed && magnitude > 0)
-                scale = btMin(scale, entry.maxAddedAngularSpeed / magnitude);
+                scale = std::min(scale, entry.maxAddedAngularSpeed / magnitude);
         }
         return scale;
     }
 
-    inline btScalar effectiveInertia(const btRigidBody& a, const btRigidBody& b, const btVector3& unitAxisWorld)
+    inline float effectiveInertia(const JPH::Body& a, const JPH::Body& b, const JPH::Vec3& unitAxisWorld)
     {
-        const btScalar inverse = unitAxisWorld.dot(
-            (a.getInvInertiaTensorWorld() + b.getInvInertiaTensorWorld()) * unitAxisWorld);
-        return finite(inverse) && inverse > SIMD_EPSILON ? 1 / inverse : 0;
+        const float inverse = unitAxisWorld.Dot(
+            (a.GetInverseInertia() + b.GetInverseInertia()).Multiply3x3(unitAxisWorld));
+        return finite(inverse) && inverse > std::numeric_limits<float>::epsilon() ? 1 / inverse : 0;
     }
 }
 

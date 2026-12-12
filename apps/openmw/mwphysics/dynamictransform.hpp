@@ -1,7 +1,8 @@
 #ifndef OPENMW_MWPHYSICS_DYNAMICTRANSFORM_H
 #define OPENMW_MWPHYSICS_DYNAMICTRANSFORM_H
 
-#include <LinearMath/btTransform.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Math/Real.h>
 
 #include <algorithm>
 #include <cmath>
@@ -13,34 +14,33 @@ namespace MWPhysics
     class DynamicTransformHistory
     {
     public:
-        explicit DynamicTransformHistory(const btTransform& transform)
+        explicit DynamicTransformHistory(const JPH::RMat44& transform)
             : mPrevious(transform), mCurrent(transform) {}
 
-        void reset(const btTransform& transform) { mPrevious = mCurrent = transform; }
-        void advance(const btTransform& transform) { mPrevious = mCurrent; mCurrent = transform; }
-        const btTransform& current() const { return mCurrent; }
+        void reset(const JPH::RMat44& transform) { mPrevious = mCurrent = transform; }
+        void advance(const JPH::RMat44& transform) { mPrevious = mCurrent; mCurrent = transform; }
+        const JPH::RMat44& current() const { return mCurrent; }
 
-        btTransform rendered(btScalar alpha) const
+        JPH::RMat44 rendered(float alpha) const
         {
-            if (!std::isfinite(alpha))
+            if (mPrevious == mCurrent || !std::isfinite(alpha) || alpha >= 1.f)
                 return mCurrent;
-            alpha = std::clamp(alpha, btScalar(0), btScalar(1));
-            const auto from = mPrevious.getRotation();
-            auto to = mCurrent.getRotation();
-            if (from.dot(to) < 0)
-                to = btQuaternion(-to.x(), -to.y(), -to.z(), -to.w());
-            return btTransform(from.slerp(to, alpha), mPrevious.getOrigin().lerp(mCurrent.getOrigin(), alpha));
+            if (alpha <= 0.f)
+                return mPrevious;
+            const auto rotation = mPrevious.GetQuaternion().SLERP(mCurrent.GetQuaternion(), alpha);
+            const auto from = mPrevious.GetTranslation();
+            return JPH::RMat44::sRotationTranslation(rotation, from + (mCurrent.GetTranslation() - from) * alpha);
         }
 
     private:
-        btTransform mPrevious, mCurrent;
+        JPH::RMat44 mPrevious, mCurrent;
     };
 
     // Interpolate the center of mass first: a rotating offset root follows an
     // arc around it, rather than a straight line between two offset endpoints.
-    inline btTransform dynamicItemRoot(btTransform centerOfMass, const btVector3& localCenter, btScalar scaleRatio)
+    inline JPH::RMat44 dynamicItemRoot(JPH::RMat44 centerOfMass, const JPH::Vec3& localCenter, float scaleRatio)
     {
-        centerOfMass.setOrigin(centerOfMass * (-localCenter * scaleRatio));
+        centerOfMass.SetTranslation(centerOfMass * (-localCenter * scaleRatio));
         return centerOfMass;
     }
 }

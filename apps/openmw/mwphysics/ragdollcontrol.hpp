@@ -5,25 +5,15 @@
 #include "ragdollkick.hpp"
 #include "ragdollenhancement.hpp"
 #include "limbsevering.hpp"
-#include "collisiontype.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
-#include <LinearMath/btIDebugDraw.h>
-#include <BulletCollision/BroadphaseCollision/btBroadphaseInterface.h>
-#include <BulletCollision/BroadphaseCollision/btOverlappingPairCache.h>
-#include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
-#include <BulletCollision/CollisionShapes/btCompoundShape.h>
-#include <BulletCollision/CollisionShapes/btConvexShape.h>
-#include <BulletCollision/CollisionShapes/btCylinderShape.h>
-#include <BulletCollision/NarrowPhaseCollision/btGjkPairDetector.h>
-#include <BulletCollision/NarrowPhaseCollision/btGjkEpaPenetrationDepthSolver.h>
-#include <BulletCollision/NarrowPhaseCollision/btPointCollector.h>
-#include <BulletCollision/NarrowPhaseCollision/btVoronoiSimplexSolver.h>
-#include <BulletDynamics/Dynamics/btRigidBody.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 
 namespace MWPhysics
 {
@@ -31,48 +21,49 @@ namespace MWPhysics
     {
         RagdollEnhancement::ConeTwist* joint = nullptr;
         std::size_t parent = 0, child = 0;
-        btTransform baselineA, baselineB, enhancedA, enhancedB;
-        btQuaternion neutral{ 0, 0, 0, 1 };
-        btVector3 baselineSpans{ 0, 0, 0 }, enhancedSpans{ 0, 0, 0 };
+        JPH::Mat44 baselineA, baselineB, enhancedA, enhancedB;
+        JPH::Quat neutral{ 0, 0, 0, 1 };
+        JPH::Vec3 baselineSpans{ 0, 0, 0 }, enhancedSpans{ 0, 0, 0 };
         RagdollEnhancement::SoftStopSettings soft;
         RagdollEnhancement::ToneSettings tone;
+        float jointFriction = 0.f;
         bool limbRoot = false;
     };
 
     struct RagdollShapeControl
     {
         enum class Kind { Hand, Foot };
-        btRigidBody* body = nullptr;
+        JPH::Body* body = nullptr;
         std::size_t part = 0;
         Kind kind = Kind::Hand;
-        btCollisionShape* baseline = nullptr;
-        btCollisionShape* enhanced = nullptr;
-        btScalar mass = 0;
-        btVector3 baselineInertia{ 0, 0, 0 }, enhancedInertia{ 0, 0, 0 };
-        std::vector<btVector3> surfaceVertices;
+        const JPH::Shape* baseline = nullptr;
+        const JPH::Shape* enhanced = nullptr;
+        float mass = 0;
+        std::vector<JPH::Vec3> surfaceVertices;
         std::size_t hullVertices = 0;
     };
 
-    // Post-step action retains the original friction/head-separation duties.
-    // The scheduler explicitly calls beforeStep while owning its world lock.
-    class JointFriction final : public RagdollStepAction
+    // A single controller follows the connected parts and any severed fragments.
+    // The scheduler calls these hooks outside Jolt's parallel update.
+    class RagdollController final : public RagdollStepAction
     {
     public:
-        std::vector<std::pair<btRigidBody*, btRigidBody*>> mPairs;
-        std::vector<btRigidBody*> mBodies;
+        JPH::Ref<JPH::GroupFilterTable> mFilter;
+        JPH::PhysicsSystem* mWorld = nullptr;
+        std::vector<JPH::Body*> mBodies;
         std::vector<RagdollJointControl> mLinks;
         std::vector<RagdollShapeControl> mShapes;
-        std::vector<std::pair<btRigidBody*, btScalar>> mWaterBodies; // body, density relative to water
-        std::vector<btVector3> mStepTorques;
-        btRigidBody* mDetachedHead = nullptr;
-        std::vector<std::pair<btRigidBody*, btRigidBody*>> mHeadCollisionPending;
+        std::vector<std::pair<JPH::Body*, float>> mWaterBodies; // body, density relative to water
+        std::vector<JPH::Vec3> mStepTorques;
+        JPH::Body* mDetachedHead = nullptr;
+        std::vector<std::pair<JPH::Body*, JPH::Body*>> mHeadCollisionPending;
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
         bool mTorsoDetached = false;
         bool mCreature = false;
         unsigned mSeveredLimbsMask = 0;
         std::vector<unsigned> mPartFragment;
         // Populated only before the locked controller handoff, cleared by inherit.
-        std::vector<btTypedConstraint*> mRemovedConstraints;
+        std::vector<RagdollEnhancement::ConeTwist*> mRemovedConstraints;
         std::vector<std::pair<std::size_t, std::size_t>> mFragmentCollisionPending;
         std::atomic<unsigned int> mFragmentCollisionPairsEnabled{ 0 };
         RagdollControlConfig mConfig;
@@ -81,30 +72,24 @@ namespace MWPhysics
         std::uint64_t mImpactCount = 0, mDuplicateCount = 0;
         std::uint64_t mInvalidCount = 0, mImpactCapHits = 0;
         std::uint64_t mDampingCapHits = 0;
-        btScalar mMinDampingScale = 1;
+        float mMinDampingScale = 1;
         double mSimulatedAge = 0;
-        btVector3 mLastImpulse{ 0, 0, 0 }, mLastPrimaryAngularImpulse{ 0, 0, 0 };
-        btScalar mLastProceduralH = 0, mLastImpactScale = 1;
+        JPH::Vec3 mLastImpulse{ 0, 0, 0 }, mLastPrimaryAngularImpulse{ 0, 0, 0 };
+        float mLastProceduralH = 0, mLastImpactScale = 1;
         std::uint64_t mFragmentKickCount = 0;
         std::uint64_t mFootNudgeCount = 0;
         std::uint64_t mSlideCorpseHitCount = 0;
         std::uint64_t mMeleeCorpseHitCount = 0;
         std::uint64_t mThrownCorpseHitCount = 0;
-        std::array<btScalar, 7> mFootWakeTime{ -1, -1, -1, -1, -1, -1, -1 };
-        std::array<btScalar, 7> mFootQuietTime{};
-        std::array<bool, 7> mFragmentSettled{};
-        std::array<btScalar, 7> mUnsupportedTime{};
-        std::array<btScalar, 7> mFragInPlaceTime{};
-        std::array<btVector3, 7> mFragAnchorPos{};
-        std::array<bool, 7> mFragAnchorValid{};
-        std::array<bool, 7> mFragResting{};
-        btScalar mPendingCheckAccum = btScalar(0.05);
-        btScalar mLastKickMass = 0, mLastKickLocalSpeed = 0;
-        btVector3 mLastKickVelocity{ 0, 0, 0 }, mLastKickPoint{ 0, 0, 0 };
+        std::array<bool, 7> mFootWoken{};
+        std::array<float, 7> mQuietTime{};
+        float mPendingCheckAccum = float(0.05);
+        float mLastKickMass = 0, mLastKickLocalSpeed = 0;
+        JPH::Vec3 mLastKickVelocity{ 0, 0, 0 }, mLastKickPoint{ 0, 0, 0 };
         std::size_t mLastKickPart = 0;
-        btScalar mMaxSoftTorque = 0, mMaxToneTorque = 0, mMaxAddedAngularSpeed = 0;
-        btScalar mMaxSelfPenetration = 0, mCurrentSelfPenetration = 0;
-        btScalar mInitialAngularViolation = 0;
+        float mMaxSoftTorque = 0, mMaxToneTorque = 0, mMaxAddedAngularSpeed = 0;
+        float mMaxSelfPenetration = 0, mCurrentSelfPenetration = 0;
+        float mInitialAngularViolation = 0;
         std::array<std::uint64_t, 64> mSeen{};
         std::size_t mSeenCursor = 0;
         bool mConfigured = false;
@@ -125,102 +110,67 @@ namespace MWPhysics
             return fragmentIndex(a) == fragmentIndex(b);
         }
 
-        void allowCollision(btRigidBody* a, btRigidBody* b, bool enabled)
+        void activate(JPH::Body* body) const
         {
-            // Bullet's ignore list is not a set; don't insert duplicate exclusions.
-            if (a->checkCollideWith(b) != enabled)
-            { a->setIgnoreCollisionCheck(b, !enabled); mCollisionFiltersDirty = true; }
-            if (b->checkCollideWith(a) != enabled)
-            { b->setIgnoreCollisionCheck(a, !enabled); mCollisionFiltersDirty = true; }
+            if (body->IsDynamic() && !body->IsActive())
+                mWorld->GetBodyInterface().ActivateBody(body->GetID());
         }
 
-        void flushCollisionFilters(btCollisionWorld* world)
+        void allowCollision(const JPH::Body* a, const JPH::Body* b, bool enabled)
         {
-            if (!world || !mCollisionFiltersDirty) return;
-            // Changing an ignore flag does not remove Bullet's cached contact
-            // manifold. Without this cleanup the solver can keep applying its
-            // old contacts even after the pair has been disabled.
-            auto* cache = world->getBroadphase()->getOverlappingPairCache();
-            for (auto* body : mBodies)
-                if (auto* proxy = body->getBroadphaseHandle())
-                    cache->cleanProxyFromPairs(proxy, world->getDispatcher());
+            const auto i = a->GetCollisionGroup().GetSubGroupID();
+            const auto j = b->GetCollisionGroup().GetSubGroupID();
+            if (mFilter->IsCollisionEnabled(i, j) == enabled)
+                return;
+            if (enabled)
+                mFilter->EnableCollision(i, j);
+            else
+                mFilter->DisableCollision(i, j);
+            mCollisionFiltersDirty = true;
+        }
+
+        void flushCollisionFilters(JPH::PhysicsSystem* world)
+        {
+            if (!world || !mCollisionFiltersDirty)
+                return;
+            for (const auto* body : mBodies)
+                world->GetBodyInterface().InvalidateContactCache(body->GetID());
             mCollisionFiltersDirty = false;
         }
 
-        static btScalar convexPairSeparation(const btConvexShape* shapeA, const btTransform& trA,
-            const btConvexShape* shapeB, const btTransform& trB)
+        static bool aabbClear(const JPH::Body* a, const JPH::Body* b, float pad)
         {
-            btVoronoiSimplexSolver simplex;
-            btGjkEpaPenetrationDepthSolver penetration;
-            btGjkPairDetector detector(shapeA, shapeB, &simplex, &penetration);
-            btDiscreteCollisionDetectorInterface::ClosestPointInput input;
-            input.m_transformA = trA;
-            input.m_transformB = trB;
-            btPointCollector result;
-            detector.getClosestPoints(input, result, nullptr);
-            return result.m_hasResult ? result.m_distance : BT_LARGE_FLOAT;
-        }
-
-        static bool aabbClear(btRigidBody* a, btRigidBody* b, btScalar pad)
-        {
-            btVector3 aMin, aMax, bMin, bMax;
-            a->getAabb(aMin, aMax);
-            b->getAabb(bMin, bMax);
-            return aMin.x() > bMax.x() + pad || bMin.x() > aMax.x() + pad
-                || aMin.y() > bMax.y() + pad || bMin.y() > aMax.y() + pad
-                || aMin.z() > bMax.z() + pad || bMin.z() > aMax.z() + pad;
+            auto bounds = a->GetWorldSpaceBounds();
+            bounds.ExpandBy(JPH::Vec3::sReplicate(pad));
+            return !bounds.Overlaps(b->GetWorldSpaceBounds());
         }
 
         void resetFragmentSettle(unsigned frag, bool footWake)
         {
-            if (frag >= mFootWakeTime.size())
+            if (frag >= mFootWoken.size())
                 return;
-            mFootWakeTime[frag] = footWake ? btScalar(0) : btScalar(-1);
-            mFootQuietTime[frag] = btScalar(0);
-            mUnsupportedTime[frag] = btScalar(0);
-            mFragInPlaceTime[frag] = btScalar(0);
-            mFragAnchorValid[frag] = false;
-            mFragResting[frag] = false;
-            if (!footWake)
-                mFragmentSettled[frag] = false;
+            mFootWoken[frag] = footWake;
+            mQuietTime[frag] = 0.f;
         }
 
         void resetAllFragmentSettle()
         {
-            for (unsigned f = 0; f < mFootWakeTime.size(); ++f)
-                resetFragmentSettle(f, false);
+            mFootWoken.fill(false);
+            mQuietTime.fill(0.f);
         }
 
-        static btScalar separation(btRigidBody* a, btRigidBody* b)
+        // Only small positive separations matter for rearming contacts.
+        static float separation(const JPH::Body* a, const JPH::Body* b)
         {
-            const btCollisionShape* shapeA = a->getCollisionShape();
-            const btCollisionShape* shapeB = b->getCollisionShape();
-            const btTransform& trA = a->getWorldTransform();
-            const btTransform& trB = b->getWorldTransform();
-            if (shapeA->isConvex() && shapeB->isConvex())
-                return convexPairSeparation(static_cast<const btConvexShape*>(shapeA), trA,
-                    static_cast<const btConvexShape*>(shapeB), trB);
-            btScalar best = BT_LARGE_FLOAT;
-            const auto forEachConvex = [](const btCollisionShape* s, const btTransform& tr, auto&& fn) {
-                if (s->isConvex())
-                    fn(static_cast<const btConvexShape*>(s), tr);
-                else if (s->isCompound())
-                {
-                    const auto* comp = static_cast<const btCompoundShape*>(s);
-                    for (int i = 0; i < comp->getNumChildShapes(); ++i)
-                        if (const auto* child = comp->getChildShape(i); child && child->isConvex())
-                            fn(static_cast<const btConvexShape*>(child), tr * comp->getChildTransform(i));
-                }
-            };
-            forEachConvex(shapeA, trA, [&](const btConvexShape* cA, const btTransform& tA) {
-                forEachConvex(shapeB, trB, [&](const btConvexShape* cB, const btTransform& tB) {
-                    best = btMin(best, convexPairSeparation(cA, tA, cB, tB));
-                });
-            });
-            return best;
+            JPH::CollideShapeSettings settings;
+            settings.mMaxSeparationDistance = .2f;
+            JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            b->GetTransformedShape().CollideShape(a->GetShape(), JPH::Vec3::sReplicate(1),
+                a->GetCenterOfMassTransform(), settings, b->GetCenterOfMassPosition(), hits);
+            return hits.HadHit() ? -hits.mHit.mPenetrationDepth : 1.f;
         }
 
-        void configure(const RagdollControlConfig& config, btCollisionWorld* world) override
+        void configure(const RagdollControlConfig& config, JPH::PhysicsSystem* world) override
         {
             if (!std::isfinite(config.softStrength) || !std::isfinite(config.toneStrength)
                 || !std::isfinite(config.impactStrength) || config.softStrength < 0
@@ -228,6 +178,14 @@ namespace MWPhysics
             {
                 ++mInvalidCount;
                 throw std::runtime_error("Ragdoll strengths must be finite and nonnegative");
+            }
+            mWorld = world;
+            if (!mFilter && !mBodies.empty())
+            {
+                mFilter = new JPH::GroupFilterTable(static_cast<unsigned>(mBodies.size()));
+                const auto group = mBodies.front()->GetID().GetIndexAndSequenceNumber();
+                for (unsigned i = 0; i < mBodies.size(); ++i)
+                    mBodies[i]->SetCollisionGroup(JPH::CollisionGroup(mFilter, group, i));
             }
             const bool shapesChanged = !mConfigured || config.enabled != mConfig.enabled;
             const bool changed = !mConfigured || config.enabled != mConfig.enabled
@@ -240,47 +198,40 @@ namespace MWPhysics
             if (!changed)
             {
                 flushCollisionFilters(world);
-                if (wake) for (auto* body : mBodies) body->activate(true);
+                if (wake) for (auto* body : mBodies) activate(body);
                 return;
             }
             if (shapesChanged)
                 for (const auto& shape : mShapes)
                 {
                     auto* selected = config.enabled ? shape.enhanced : shape.baseline;
-                    if (shape.body->getCollisionShape() == selected)
+                    if (shape.body->GetShape() == selected)
                         continue;
-                    shape.body->setCollisionShape(selected);
-                    shape.body->setMassProps(shape.mass,
-                        config.enabled ? shape.enhancedInertia : shape.baselineInertia);
-                    shape.body->updateInertiaTensor();
-                    if (world && shape.body->getBroadphaseHandle())
-                        world->updateSingleAabb(shape.body);
-                    // The existing cleanup also drops cached algorithms/manifolds
-                    // using the old shape. configure owns the scheduler's world lock.
-                    mCollisionFiltersDirty = true;
+                    world->GetBodyInterface().SetShape(shape.body->GetID(), selected, false,
+                        JPH::EActivation::DontActivate);
+                    auto properties = selected->GetMassProperties();
+                    properties.ScaleToMass(shape.mass);
+                    shape.body->GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
                 }
             for (auto& link : mLinks)
             {
                 const auto& spans = config.enabled ? link.enhancedSpans : link.baselineSpans;
-                link.joint->setFrames(config.enabled ? link.enhancedA : link.baselineA,
-                    config.enabled ? link.enhancedB : link.baselineB);
-                link.joint->setLimit(spans.x(), spans.y(), spans.z(),
-                    config.enabled && config.softStops ? btScalar(1) : btScalar(.9),
-                    config.enabled ? btScalar(.15) : btScalar(.6), btScalar(1));
-                // Positional joint recovery is a real velocity bias in Bullet.
-                // Correct supported anchor drift over several substeps instead
-                // of turning a small floor correction into a launch velocity.
-                // Heavy multi-part creatures use firmer linear ERP so limbs/tails
-                // stay pinned to their sockets under kicks without stretching.
-                const btScalar linearErp = config.enabled ? (mCreature ? btScalar(.55) : btScalar(.25)) : btScalar(.9);
-                for (int axis = 0; axis < 3; ++axis)
-                    link.joint->setParam(BT_CONSTRAINT_ERP, linearErp, axis);
-                if (config.enabled && link.joint->limitViolation(link.neutral) > btScalar(1e-3))
+                if (shapesChanged && mConfigured)
+                    link.joint->configure(config.enabled ? link.enhancedA : link.baselineA,
+                        config.enabled ? link.enhancedB : link.baselineB, spans, world);
+                // Baseline friction belongs to the joint, so the solver can
+                // account for it together with limits and ground contacts.
+                const float inertia = RagdollEnhancement::effectiveInertia(link.joint->parent(),
+                    link.joint->child(), link.joint->parent().GetRotation() * link.joint->parentFrame().GetAxisX());
+                const float friction = link.jointFriction;
+                link.joint->constraint()->SetMaxFrictionTorque(inertia *
+                    (config.enabled ? friction : std::max(friction, mCreature ? 2.2f : 14.f)));
+                if (config.enabled && link.joint->limitViolation(link.neutral) > float(1e-3))
                     throw std::runtime_error("Ragdoll neutral target is outside its anatomical joint limits");
-                mInitialAngularViolation = btMax(mInitialAngularViolation, link.joint->limitViolation(link.joint->relativeRotation()));
+                mInitialAngularViolation = std::max(mInitialAngularViolation, link.joint->limitViolation(link.joint->relativeRotation()));
             }
             for (auto* body : mBodies)
-                body->setRestitution(config.enabled ? btScalar(0) : btScalar(.05));
+                body->SetRestitution(config.enabled ? float(0) : float(.05));
             mCollisionPairs.clear();
             mPendingCollisionPairs.clear();
             for (std::size_t a = 0; a < mBodies.size(); ++a)
@@ -292,7 +243,7 @@ namespace MWPhysics
                     if (!config.enabled || !config.selfCollision || !collisionCandidate(a, b)) continue;
                     // Start contacts only from non-overlapping proxies. Already-folded
                     // animation poses are handled by anatomical limits, not ejection.
-                    if (separation(mBodies[a], mBodies[b]) >= btScalar(-.15))
+                    if (separation(mBodies[a], mBodies[b]) >= float(-.15))
                     {
                         allowCollision(mBodies[a], mBodies[b], true);
                         mCollisionPairs.emplace_back(a, b);
@@ -301,82 +252,40 @@ namespace MWPhysics
                 }
             mConfigured = true;
             resetAllFragmentSettle();
-            mPendingCheckAccum = btScalar(0.05);
+            mPendingCheckAccum = float(0.05);
             flushCollisionFilters(world);
             // A deliberate toggle can wake an island once; error at rest never does.
-            for (auto* body : mBodies) body->activate(true);
+            for (auto* body : mBodies) activate(body);
         }
 
-        int solverIterations() const override
-        {
-            bool anyActive = false;
-            bool anyFast = false;
-            for (const auto* body : mBodies)
-            {
-                if (!body || !body->isActive() || body->isStaticOrKinematicObject())
-                    continue;
-                anyActive = true;
-                if (body->getLinearVelocity().length2() > btScalar(30 * 30)
-                    || body->getAngularVelocity().length2() > btScalar(3 * 3))
-                {
-                    anyFast = true;
-                    break;
-                }
-            }
-            if (!anyActive)
-                return 20;
-            // Joints inherit the same world budget as contacts. Keep the full
-            // convergence budget for impacts in either enhancement mode.
-            if (anyFast)
-                return mCreature ? 80 : 120;
-            if (!mConfig.enabled)
-                return 20;
-            if (mCreature)
-                return 36;
-            return 48;
-        }
         bool isCreature() const override { return mCreature; }
         bool needsFastSubsteps() const override
         {
-            if (mSimulatedAge < 0.35)
-            {
-                for (const auto* body : mBodies)
-                    if (body && body->isActive() && !body->isStaticOrKinematicObject())
-                        return true;
-                return false;
-            }
-            for (const auto* body : mBodies)
-            {
-                if (!body || !body->isActive() || body->isStaticOrKinematicObject())
-                    continue;
-                if (body->getLinearVelocity().length2() > btScalar(28 * 28)
-                    || body->getAngularVelocity().length2() > btScalar(2.8 * 2.8))
-                    return true;
-            }
-            return false;
+            return std::any_of(mBodies.begin(), mBodies.end(),
+                [](const auto* body) { return body->IsActive() && body->IsDynamic(); });
         }
 
-        void beforeStep(btScalar dt) override
+        void beforeStep(float dt) override
         {
             if (!std::isfinite(dt) || dt <= 0) { ++mInvalidCount; return; }
             // The physical clock also advances with the enhancement disabled or
             // asleep. Render updates and configuration changes do not advance it.
             mSimulatedAge += dt;
-            if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->isActive(); }))
+            if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->IsActive(); }))
                 return;
             applyWater(dt);
             if (!mConfig.enabled) return;
             // Evaluate every link from the same pre-step velocities, preserving
             // the degree-four damping bound and independence of link order.
-            mStepTorques.assign(mBodies.size(), btVector3(0, 0, 0));
+            mStepTorques.assign(mBodies.size(), JPH::Vec3(0, 0, 0));
             for (auto& link : mLinks)
             {
                 auto& a = *mBodies[link.parent];
                 auto& b = *mBodies[link.child];
-                if (!a.isActive() && !b.isActive()) continue;
+                if (!a.IsDynamic() || !b.IsDynamic() || (!a.IsActive() && !b.IsActive())) continue;
                 const unsigned frag = fragmentIndex(link.child);
-                const bool footWoken = frag < mFootWakeTime.size() && mFootWakeTime[frag] >= btScalar(0);
-                const bool resting = frag < mFragResting.size() && mFragResting[frag];
+                const bool footWoken = frag < mFootWoken.size() && mFootWoken[frag];
+                const bool resting = frag < mQuietTime.size() && mQuietTime[frag] >= .3f;
                 RagdollEnhancement::TorqueComponents softParts, toneParts;
                 if (mConfig.softStops && !resting)
                 {
@@ -384,47 +293,43 @@ namespace MWPhysics
                     soft.springAtLimit *= mConfig.softStrength;
                     soft.damping *= mConfig.softStrength;
                     soft.maxDamping *= mConfig.softStrength;
-                    link.joint->softStopTorqueWorld(soft, &softParts);
+                    (void)link.joint->softStopTorqueWorld(soft, &softParts);
                 }
                 if (mConfig.neutralPose)
                 {
                     auto tone = link.tone;
                     // A settled or resting corpse keeps joint damping, but drops
                     // neutral-pose spring torque so resting limbs do not creep on the floor.
-                    const btScalar springScale = (footWoken || resting) ? btScalar(0) : btScalar(mConfig.toneStrength);
+                    const float springScale = (footWoken || resting) ? float(0) : float(mConfig.toneStrength);
                     tone.stiffness *= springScale;
                     tone.maxSpring *= springScale;
                     tone.damping *= mConfig.toneStrength;
                     tone.maxDamping *= mConfig.toneStrength;
-                    link.joint->neutralTorqueWorld(link.neutral, tone, &toneParts);
+                    (void)link.joint->neutralTorqueWorld(link.neutral, tone, &toneParts);
                 }
                 const auto spring = softParts.spring + toneParts.spring;
                 const auto requestedDamping = softParts.damping + toneParts.damping;
                 if (!RagdollEnhancement::finite(spring) || !RagdollEnhancement::finite(requestedDamping))
                 { ++mInvalidCount; continue; }
-                btScalar dampingScale;
+                float dampingScale;
                 const auto damping = RagdollEnhancement::boundedDampingTorqueWorld(requestedDamping,
-                    b.getAngularVelocity() - a.getAngularVelocity(),
-                    a.getInvInertiaTensorWorld() + b.getInvInertiaTensorWorld(), dt, &dampingScale);
+                    b.GetAngularVelocity() - a.GetAngularVelocity(),
+                    a.GetInverseInertia() + b.GetInverseInertia(), dt, &dampingScale);
                 if (dampingScale < 1)
                 {
                     ++mDampingCapHits;
-                    mMinDampingScale = btMin(mMinDampingScale, dampingScale);
+                    mMinDampingScale = std::min(mMinDampingScale, dampingScale);
                 }
-                mMaxSoftTorque = btMax(mMaxSoftTorque, (softParts.spring + softParts.damping * dampingScale).length());
-                mMaxToneTorque = btMax(mMaxToneTorque, (toneParts.spring + toneParts.damping * dampingScale).length());
+                mMaxSoftTorque = std::max(mMaxSoftTorque, (softParts.spring + softParts.damping * dampingScale).Length());
+                mMaxToneTorque = std::max(mMaxToneTorque, (toneParts.spring + toneParts.damping * dampingScale).Length());
                 const auto torque = spring + damping;
                 if (!RagdollEnhancement::finite(torque)) { ++mInvalidCount; continue; }
                 mStepTorques[link.child] += torque;
                 mStepTorques[link.parent] -= torque;
             }
-            // Bullet 3.24 omits external torque from friction-row RHS setup.
-            // applyTorque would therefore leave a tau*dt/I slip even when the
-            // contact has enough static friction to hold. Integrate the paired
-            // moments exactly once here, so all contact rows see their velocity.
-            // Subsequent native body damping also damps this increment.
             for (std::size_t i = 0; i < mBodies.size(); ++i)
-                mBodies[i]->applyTorqueImpulse(mStepTorques[i] * dt);
+                if (mBodies[i]->IsActive() && mBodies[i]->IsDynamic())
+                    mBodies[i]->AddTorque(mStepTorques[i]);
         }
 
         bool impact(const RagdollImpact& event) override
@@ -432,24 +337,25 @@ namespace MWPhysics
             using namespace RagdollEnhancement;
             if (!mConfig.enabled) return false;
             if (event.part >= mBodies.size() || !event.id || !finite(event.point)
-                || !finite(event.impulse) || event.impulse.length2() > btScalar(200000) * 200000)
+                || !finite(event.impulse) || event.impulse.LengthSq() > float(200000) * 200000)
             { ++mInvalidCount; return false; }
             if (std::find(mSeen.begin(), mSeen.end(), event.id) != mSeen.end())
             { ++mDuplicateCount; return false; }
-            btRigidBody* hit = mBodies[event.part];
-            const btVector3 arm = event.point - hit->getCenterOfMassPosition();
-            // Match Bullet's point-impulse factors, but validate before mutating
+            JPH::Body* hit = mBodies[event.part];
+            if (!hit->IsDynamic()) return false;
+            const JPH::Vec3 arm = event.point - centerOfMass(*hit);
+            // Validate the full point impulse before mutating
             // either velocity. Finite inputs alone do not prevent cross-product
             // overflow for a malformed point far outside the struck body.
-            const btVector3 primaryH = arm.cross(event.impulse * hit->getLinearFactor());
-            const btVector3 deltaLinear = event.impulse * hit->getLinearFactor() * hit->getInvMass();
-            const btVector3 deltaAngular = (hit->getInvInertiaTensorWorld() * primaryH) * hit->getAngularFactor();
-            const btVector3 nextLinear = hit->getLinearVelocity() + deltaLinear;
-            const btVector3 nextAngular = hit->getAngularVelocity() + deltaAngular;
-            if (!finite(arm) || !finite(primaryH) || !finite(primaryH.length2())
+            const JPH::Vec3 primaryH = arm.Cross(event.impulse);
+            const JPH::Vec3 deltaLinear = event.impulse * inverseMass(*hit);
+            const JPH::Vec3 deltaAngular = (hit->GetInverseInertia().Multiply3x3(primaryH));
+            const JPH::Vec3 nextLinear = hit->GetLinearVelocity() + deltaLinear;
+            const JPH::Vec3 nextAngular = hit->GetAngularVelocity() + deltaAngular;
+            if (!finite(arm) || !finite(primaryH) || !finite(primaryH.LengthSq())
                 || (!event.alreadyApplied && (!finite(deltaLinear) || !finite(deltaAngular)
                     || !finite(nextLinear) || !finite(nextAngular)
-                    || !finite(nextLinear.length2()) || !finite(nextAngular.length2()))))
+                    || !finite(nextLinear.LengthSq()) || !finite(nextAngular.LengthSq()))))
             { ++mInvalidCount; return false; }
             mSeen[mSeenCursor++ % mSeen.size()] = event.id;
             mLastImpulse = event.impulse;
@@ -457,9 +363,9 @@ namespace MWPhysics
             mLastProceduralH = 0;
             mLastImpactScale = 1;
             if (!event.alreadyApplied)
-                hit->applyImpulse(event.impulse, arm);
+                hit->AddImpulse(event.impulse, JPH::RVec3(event.point));
             for (std::size_t i = 0; i < mBodies.size(); ++i)
-                if (sameFragment(event.part, i)) mBodies[i]->activate(true);
+                if (sameFragment(event.part, i)) activate(mBodies[i]);
             resetFragmentSettle(fragmentIndex(event.part), false);
             ++mImpactCount;
             if (!mConfig.limbResponse || fragmentIndex(event.part) == 6) return true;
@@ -472,44 +378,44 @@ namespace MWPhysics
                 if (!sameFragment(event.part, link.child)) continue;
                 auto* child = mBodies[link.child];
                 auto* parent = mBodies[link.parent];
-                const auto pivot = child->getWorldTransform() * link.joint->getBFrame().getOrigin();
-                btVector3 lever = child->getCenterOfMassPosition() - pivot;
+                if (!parent->IsDynamic() || !child->IsDynamic()) continue;
+                const auto lever = -(child->GetRotation() * link.joint->childFrame().GetTranslation());
                 if (!finite(lever)) { ++mInvalidCount; continue; }
-                if (lever.length2() < btScalar(.01)) continue;
+                if (lever.LengthSq() < float(.01)) continue;
                 random ^= random >> 12; random ^= random << 25; random ^= random >> 27;
-                const btScalar variation = btScalar(.9) + btScalar(.2) * btScalar(random & 0xffff) / 65535;
-                const btScalar gain = btScalar(.012) * mConfig.impactStrength * variation;
-                const btVector3 candidate = lever.cross(-event.impulse) * gain;
+                const float variation = float(.9) + float(.2) * float(random & 0xffff) / 65535;
+                const float gain = float(.012) * mConfig.impactStrength * variation;
+                const JPH::Vec3 candidate = lever.Cross(-event.impulse) * gain;
                 if (!finite(candidate)) { ++mInvalidCount; continue; }
-                const btVector3 raw = link.joint->allowedTorqueWorld(candidate);
-                if (!finite(raw.length2())) { ++mInvalidCount; continue; }
-                const btScalar childMass = child->getInvMass() > 0 ? btScalar(1) / child->getInvMass() : btScalar(0);
-                const btScalar rawCap = mCreature ? btMax(btScalar(1800), childMass * btScalar(300)) : btScalar(1800);
-                if (raw.length2() > rawCap * rawCap) ++mImpactCapHits;
-                const btVector3 h = clampMagnitude(raw, rawCap);
-                mLastProceduralH += h.length();
-                accumulateAngularImpulse(impulses, child, h, btScalar(.8));
-                accumulateAngularImpulse(impulses, parent, -h, btScalar(.5));
+                const JPH::Vec3 raw = link.joint->allowedTorqueWorld(candidate);
+                if (!finite(raw.LengthSq())) { ++mInvalidCount; continue; }
+                const float childMass = inverseMass(*child) > 0 ? float(1) / inverseMass(*child) : float(0);
+                const float rawCap = mCreature ? std::max(float(1800), childMass * float(300)) : float(1800);
+                if (raw.LengthSq() > rawCap * rawCap) ++mImpactCapHits;
+                const JPH::Vec3 h = clampMagnitude(raw, rawCap);
+                mLastProceduralH += h.Length();
+                accumulateAngularImpulse(impulses, child, h, float(.8));
+                accumulateAngularImpulse(impulses, parent, -h, float(.5));
             }
-            const btScalar scale = commonImpulseScale(impulses);
+            const float scale = commonImpulseScale(impulses);
             mLastImpactScale = scale;
             mLastProceduralH *= scale; // Sum of joint |H|, before cancelling parent pairs.
-            if (scale < btScalar(1)) ++mImpactCapHits;
+            if (scale < float(1)) ++mImpactCapHits;
             for (const auto& entry : impulses)
             {
                 const auto h = entry.impulse * scale;
-                mMaxAddedAngularSpeed = btMax(mMaxAddedAngularSpeed,
-                    (entry.body->getInvInertiaTensorWorld() * h).length());
-                entry.body->applyTorqueImpulse(h);
+                mMaxAddedAngularSpeed = std::max(mMaxAddedAngularSpeed,
+                    (entry.body->GetInverseInertia().Multiply3x3(h)).Length());
+                entry.body->AddAngularImpulse(h);
             }
             return true;
         }
 
-        bool kick(std::size_t part, const btVector3& point, const btVector3& velocity,
+        bool kick(std::size_t part, const JPH::Vec3& point, const JPH::Vec3& velocity,
             std::uint64_t id) override
         {
             if (part >= mBodies.size() || !id) { ++mInvalidCount; return false; }
-            std::vector<btRigidBody*> component;
+            std::vector<JPH::Body*> component;
             for (std::size_t i = 0; i < mBodies.size(); ++i)
                 if (sameFragment(part, i)) component.push_back(mBodies[i]);
             const auto plan = RagdollKick::prepare(component, mBodies[part], point, velocity);
@@ -523,11 +429,11 @@ namespace MWPhysics
             mLastProceduralH = 0;
             mLastImpactScale = 1;
             if (mConfig.enabled) ++mImpactCount;
-            plan->apply();
+            plan->apply(mWorld->GetBodyInterface());
             resetFragmentSettle(fragmentIndex(part), false);
             mLastPrimaryAngularImpulse = plan->pointAngularImpulse;
             mLastKickMass = plan->mass;
-            mLastKickLocalSpeed = plan->totalImpulse.length() * mBodies[part]->getInvMass();
+            mLastKickLocalSpeed = plan->totalImpulse.Length() * inverseMass(*mBodies[part]);
             mLastKickVelocity = velocity; mLastKickPoint = point; mLastKickPart = part;
             ++mFragmentKickCount;
             return true;
@@ -541,25 +447,28 @@ namespace MWPhysics
                 || !std::isfinite(contact.zMin) || !std::isfinite(contact.zMax)
                 || contact.zMax < contact.zMin)
                 return 0;
-            const btScalar speedXY = btSqrt(contact.velocity.x() * contact.velocity.x()
-                + contact.velocity.y() * contact.velocity.y());
-            if (!std::isfinite(speedXY) || speedXY < btScalar(40))
+            const float speedXY = std::sqrt(contact.velocity.GetX() * contact.velocity.GetX()
+                + contact.velocity.GetY() * contact.velocity.GetY());
+            if (!std::isfinite(speedXY) || speedXY < float(40))
                 return 0;
-            const btVector3 moveDir(contact.velocity.x() / speedXY, contact.velocity.y() / speedXY, 0);
-            const btScalar radiusSq = contact.radius * contact.radius;
-            const btVector3 footRef(contact.position.x(), contact.position.y(), contact.position.z() + btScalar(10));
-            const btScalar footHalfHeight = btMax(btScalar(0.5) * (contact.zMax - contact.zMin), btScalar(0.01));
-            const btScalar footMidZ = btScalar(0.5) * (contact.zMin + contact.zMax);
-            btTransform footTransform = btTransform::getIdentity();
-            footTransform.setOrigin(btVector3(contact.position.x(), contact.position.y(), footMidZ));
+            const JPH::Vec3 moveDir(contact.velocity.GetX() / speedXY, contact.velocity.GetY() / speedXY, 0);
+            const float radiusSq = contact.radius * contact.radius;
+            const JPH::Vec3 footRef(contact.position.GetX(), contact.position.GetY(), contact.position.GetZ() + float(10));
+            const float footHalfHeight = std::max(float(0.5) * (contact.zMax - contact.zMin), float(0.01));
+            const float footMidZ = float(0.5) * (contact.zMin + contact.zMax);
+            JPH::CylinderShape footShape(footHalfHeight, contact.radius,
+                std::min({ .02f, .25f * footHalfHeight, .25f * contact.radius }));
+            footShape.SetEmbedded();
+            const auto footTransform = JPH::RMat44::sRotationTranslation(JPH::Quat::sRotation(
+                JPH::Vec3::sAxisX(), .5f * JPH::JPH_PI), JPH::RVec3(contact.position.GetX(), contact.position.GetY(), footMidZ));
 
             struct TouchedPart
             {
                 std::size_t part = 0;
-                btScalar distSq = BT_LARGE_FLOAT;
-                btScalar depth = 0;
-                btVector3 hitPoint{ 0, 0, 0 };
-                btVector3 outwardNormal{ 0, 0, 0 };
+                float distSq = std::numeric_limits<float>::max();
+                float depth = 0;
+                JPH::Vec3 hitPoint{ 0, 0, 0 };
+                JPH::Vec3 outwardNormal{ 0, 0, 0 };
             };
             std::array<TouchedPart, 7> best{};
             std::array<std::vector<TouchedPart>, 7> touchedParts{};
@@ -568,99 +477,50 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 auto* body = mBodies[i];
-                if (!body || !body->isInWorld() || body->isStaticOrKinematicObject()
-                    || !std::isfinite(body->getInvMass()) || body->getInvMass() <= 0
-                    || body->getLinearFactor() != btVector3(1, 1, 1))
+                if (!body || !body->IsInBroadPhase() || !body->IsDynamic()
+                    || !std::isfinite(inverseMass(*body)) || inverseMass(*body) <= 0)
                     continue;
                 const unsigned frag = fragmentIndex(i);
                 if (contact.ignoredFragmentMask & (1u << frag))
                     continue;
-                btVector3 bMin, bMax;
-                body->getAabb(bMin, bMax);
-                if (bMax.z() < contact.zMin || bMin.z() > contact.zMax)
+                const auto& bMin = body->GetWorldSpaceBounds().mMin;
+                const auto& bMax = body->GetWorldSpaceBounds().mMax;
+                if (bMax.GetZ() < contact.zMin || bMin.GetZ() > contact.zMax)
                     continue;
-                const btScalar cx = btClamped(contact.position.x(), bMin.x(), bMax.x());
-                const btScalar cy = btClamped(contact.position.y(), bMin.y(), bMax.y());
-                const btScalar dx = cx - contact.position.x();
-                const btScalar dy = cy - contact.position.y();
+                const float cx = std::clamp(contact.position.GetX(), bMin.GetX(), bMax.GetX());
+                const float cy = std::clamp(contact.position.GetY(), bMin.GetY(), bMax.GetY());
+                const float dx = cx - contact.position.GetX();
+                const float dy = cy - contact.position.GetY();
                 if (dx * dx + dy * dy > radiusSq)
                     continue;
 
                 // Do not pull a resting part backward into the actor's heels after stepping past it.
-                const btVector3 bodyOrigin = body->getCenterOfMassPosition();
-                const btVector3 toBodyXY(bodyOrigin.x() - contact.position.x(), bodyOrigin.y() - contact.position.y(), 0);
-                const btScalar toBodyLenSq = toBodyXY.length2();
-                if (toBodyLenSq > radiusSq * btScalar(0.36))
+                const JPH::Vec3 bodyOrigin = centerOfMass(*body);
+                const JPH::Vec3 toBodyXY(bodyOrigin.GetX() - contact.position.GetX(), bodyOrigin.GetY() - contact.position.GetY(), 0);
+                const float toBodyLenSq = toBodyXY.LengthSq();
+                if (toBodyLenSq > radiusSq * float(0.36))
                 {
-                    const btScalar approach = moveDir.dot(toBodyXY) / btSqrt(toBodyLenSq);
-                    if (approach < btScalar(-0.35))
+                    const float approach = moveDir.Dot(toBodyXY) / std::sqrt(toBodyLenSq);
+                    if (approach < float(-0.35))
                         continue;
                 }
 
-                btVector3 hitPoint(cx, cy, btClamped(footRef.z(), bMin.z(), bMax.z()));
-                btScalar penDepth = btScalar(0);
-                btVector3 outwardNormal(0, 0, 0);
-                const btCollisionShape* shape = body->getCollisionShape();
-                if (!shape)
+                // Resolve against the actual convex pieces, including feet
+                // and compound creature limbs at the edge of the cylinder.
+                JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                body->GetTransformedShape().CollideShape(&footShape, JPH::Vec3::sReplicate(1), footTransform,
+                    {}, footTransform.GetTranslation(), hits);
+                if (!hits.HadHit() || hits.mHit.mPenetrationDepth < 0.f)
                     continue;
-                if (shape->isConvex() || shape->isCompound())
-                {
-                    // AABB overlap alone overestimates tilted long limbs (empty AABB corners).
-                    // Verify actual surface contact against the actor's vertical body cylinder.
-                    btCylinderShapeZ footShape(btVector3(contact.radius, contact.radius, footHalfHeight));
-                    const btScalar maxMargin = btMin(contact.radius, footHalfHeight) * btScalar(0.25);
-                    if (footShape.getMargin() > maxMargin)
-                        footShape.setMargin(maxMargin);
-                    bool hitAny = false;
-                    btScalar bestDist = BT_LARGE_FLOAT;
-                    btVector3 bestPoint = hitPoint;
-                    btVector3 bestNormal(0, 0, 0);
-                    const auto probeConvex = [&](const btConvexShape* convex, const btTransform& tr) {
-                        btVoronoiSimplexSolver simplex;
-                        btGjkEpaPenetrationDepthSolver penetration;
-                        btGjkPairDetector detector(convex, &footShape, &simplex, &penetration);
-                        btDiscreteCollisionDetectorInterface::ClosestPointInput input;
-                        input.m_transformA = tr;
-                        input.m_transformB = footTransform;
-                        btPointCollector result;
-                        detector.getClosestPoints(input, result, nullptr);
-                        if (!result.m_hasResult || !std::isfinite(result.m_distance)
-                            || result.m_distance > btScalar(0))
-                            return;
-                        if (result.m_distance < bestDist)
-                        {
-                            const btVector3 contactOnBody
-                                = result.m_pointInWorld + result.m_normalOnBInWorld * result.m_distance;
-                            bestDist = result.m_distance;
-                            hitAny = true;
-                            if (RagdollEnhancement::finite(contactOnBody))
-                                bestPoint = contactOnBody;
-                            if (RagdollEnhancement::finite(result.m_normalOnBInWorld))
-                                bestNormal = result.m_normalOnBInWorld;
-                        }
-                    };
-                    if (shape->isConvex())
-                        probeConvex(static_cast<const btConvexShape*>(shape), body->getWorldTransform());
-                    else
-                    {
-                        const auto* comp = static_cast<const btCompoundShape*>(shape);
-                        for (int ci = 0; ci < comp->getNumChildShapes(); ++ci)
-                            if (const auto* child = comp->getChildShape(ci); child && child->isConvex())
-                                probeConvex(static_cast<const btConvexShape*>(child),
-                                    body->getWorldTransform() * comp->getChildTransform(ci));
-                    }
-                    if (!hitAny)
-                        continue;
-                    hitPoint = bestPoint;
-                    penDepth = btMax(btScalar(0), -bestDist);
-                    outwardNormal = bestNormal;
-                }
+                const auto hitPoint = JPH::Vec3(footTransform.GetTranslation()) + hits.mHit.mContactPointOn2;
+                const auto outwardNormal = hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                const auto penDepth = hits.mHit.mPenetrationDepth;
 
-                const btScalar distSq = (hitPoint - footRef).length2();
+                const float distSq = (hitPoint - footRef).LengthSq();
                 const TouchedPart tp{ i, distSq, penDepth, hitPoint, outwardNormal };
                 touchedParts[frag].push_back(tp);
-                if (!(touchedMask & (1u << frag)) || penDepth > best[frag].depth + btScalar(0.5)
-                    || (std::abs(penDepth - best[frag].depth) <= btScalar(0.5) && distSq < best[frag].distSq))
+                if (!(touchedMask & (1u << frag)) || penDepth > best[frag].depth + float(0.5)
+                    || (std::abs(penDepth - best[frag].depth) <= float(0.5) && distSq < best[frag].distSq))
                 {
                     best[frag] = tp;
                     touchedMask |= (1u << frag);
@@ -671,33 +531,33 @@ namespace MWPhysics
                 return 0;
 
             unsigned nudgedMask = 0;
-            const btScalar localTargetXY = contact.sliding
-                ? btClamped(speedXY * btScalar(1.30), btScalar(200), btScalar(380))
-                : btMin(speedXY * btScalar(0.45), btScalar(90));
-            const btScalar carryTargetXY = contact.sliding
-                ? btClamped(speedXY * btScalar(0.68), btScalar(130), btScalar(260))
-                : btMin(speedXY * btScalar(0.14), btScalar(32));
+            const float localTargetXY = contact.sliding
+                ? std::clamp(speedXY * float(1.30), float(200), float(380))
+                : std::min(speedXY * float(0.45), float(90));
+            const float carryTargetXY = contact.sliding
+                ? std::clamp(speedXY * float(0.68), float(130), float(260))
+                : std::min(speedXY * float(0.14), float(32));
             for (unsigned frag = 0; frag < 7; ++frag)
             {
                 if (!(touchedMask & (1u << frag)))
                     continue;
                 const auto& cand = best[frag];
                 auto* hit = mBodies[cand.part];
-                const btVector3 bodyPos = hit->getCenterOfMassPosition();
-                btVector3 awayXY(bodyPos.x() - contact.position.x(), bodyPos.y() - contact.position.y(), 0);
-                const btScalar awayLenSq = awayXY.length2();
-                if (awayLenSq > btScalar(1e-4))
-                    awayXY /= btSqrt(awayLenSq);
+                const JPH::Vec3 bodyPos = centerOfMass(*hit);
+                JPH::Vec3 awayXY(bodyPos.GetX() - contact.position.GetX(), bodyPos.GetY() - contact.position.GetY(), 0);
+                const float awayLenSq = awayXY.LengthSq();
+                if (awayLenSq > float(1e-4))
+                    awayXY /= std::sqrt(awayLenSq);
                 else
                     awayXY = moveDir;
 
                 // Use the true GJK/EPA outward horizontal normal when available so the corpse
                 // clears the walking actor's capsule cleanly instead of being walked through.
-                btVector3 normalXY(cand.outwardNormal.x(), cand.outwardNormal.y(), 0);
-                if (normalXY.length2() > btScalar(1e-4))
+                JPH::Vec3 normalXY(cand.outwardNormal.GetX(), cand.outwardNormal.GetY(), 0);
+                if (normalXY.LengthSq() > float(1e-4))
                 {
-                    normalXY.normalize();
-                    if (normalXY.dot(awayXY) < btScalar(0))
+                    normalXY = normalXY.Normalized();
+                    if (normalXY.Dot(awayXY) < float(0))
                         normalXY = -normalXY;
                 }
                 else
@@ -706,116 +566,115 @@ namespace MWPhysics
                 // For large creature corpses, combine the true capsule-outward normal with a
                 // lateral deflection out of the walking NPC's lane so the corpse visibly parts
                 // around the passer-by without blocking narrow corridors.
-                btVector3 lateralDir = (normalXY * btScalar(0.65) + awayXY * btScalar(0.35));
-                if (lateralDir.length2() > btScalar(1e-4))
-                    lateralDir.normalize();
+                JPH::Vec3 lateralDir = (normalXY * float(0.65) + awayXY * float(0.35));
+                if (lateralDir.LengthSq() > float(1e-4))
+                    lateralDir = lateralDir.Normalized();
                 else
                     lateralDir = awayXY;
                 if (mCreature && !contact.sliding)
                 {
-                    const btVector3 side(-moveDir.y(), moveDir.x(), 0);
-                    const btScalar sideSign = lateralDir.dot(side) >= btScalar(0) ? btScalar(1) : btScalar(-1);
-                    lateralDir = (lateralDir * btScalar(0.60) + side * (sideSign * btScalar(0.40))).normalized();
+                    const JPH::Vec3 side(-moveDir.GetY(), moveDir.GetX(), 0);
+                    const float sideSign = lateralDir.Dot(side) >= float(0) ? float(1) : float(-1);
+                    lateralDir = (lateralDir * float(0.60) + side * (sideSign * float(0.40))).Normalized();
                 }
 
-                btVector3 pushDir = contact.sliding
-                    ? (moveDir * btScalar(0.82) + awayXY * btScalar(0.18))
+                JPH::Vec3 pushDir = contact.sliding
+                    ? (moveDir * float(0.82) + awayXY * float(0.18))
                     : (mCreature
-                        ? (moveDir * btScalar(0.35) + lateralDir * btScalar(0.65))
-                        : (moveDir * btScalar(0.65) + awayXY * btScalar(0.35)));
-                const btScalar pushLenSq = pushDir.length2();
-                if (pushLenSq > btScalar(1e-4))
-                    pushDir /= btSqrt(pushLenSq);
+                        ? (moveDir * float(0.35) + lateralDir * float(0.65))
+                        : (moveDir * float(0.65) + awayXY * float(0.35)));
+                const float pushLenSq = pushDir.LengthSq();
+                if (pushLenSq > float(1e-4))
+                    pushDir /= std::sqrt(pushLenSq);
                 else
                     pushDir = moveDir;
 
-                std::vector<btRigidBody*> fragmentBodies;
+                std::vector<JPH::Body*> fragmentBodies;
                 fragmentBodies.reserve(mBodies.size());
                 for (std::size_t i = 0; i < mBodies.size(); ++i)
                 {
                     auto* b = mBodies[i];
-                    if (sameFragment(cand.part, i) && b && b->isInWorld() && !b->isStaticOrKinematicObject()
-                        && std::isfinite(b->getInvMass()) && b->getInvMass() > 0
-                        && b->getLinearFactor() == btVector3(1, 1, 1))
+                    if (sameFragment(cand.part, i) && b && b->IsInBroadPhase() && !!b->IsDynamic()
+                        && std::isfinite(inverseMass(*b)) && inverseMass(*b) > 0)
                         fragmentBodies.push_back(b);
                 }
                 if (fragmentBodies.empty())
                     continue;
 
-                btScalar fragmentMass = 0;
+                float fragmentMass = 0;
                 for (const auto* body : fragmentBodies)
-                    fragmentMass += btScalar(1) / body->getInvMass();
+                    fragmentMass += float(1) / inverseMass(*body);
                 // Ordinary contact supplies a bounded impulse: a heavy carcass
                 // must not acquire the same clearance speed as a severed hand.
-                const btScalar walkScale = contact.sliding
-                    ? btScalar(1)
-                    : btClamped(btPow(btScalar(64) / fragmentMass, btScalar(0.75)), btScalar(0.12), btScalar(1));
+                const float walkScale = contact.sliding
+                    ? float(1)
+                    : std::clamp(std::pow(float(64) / fragmentMass, float(0.75)), float(0.12), float(1));
                 const bool singleBody = fragmentBodies.size() == 1;
-                const btScalar currentAlong = hit->getLinearVelocity().dot(pushDir);
+                const float currentAlong = hit->GetLinearVelocity().Dot(pushDir);
                 // Add bounded depth-proportional clearance speed so deep overlap resolves promptly.
-                const btScalar depthBoost = mCreature && !contact.sliding
-                    ? btClamped(cand.depth * btScalar(0.5), btScalar(0), btScalar(8))
-                    : btScalar(0);
-                const btScalar desiredLocalXY = singleBody
-                    ? (contact.sliding ? btClamped(speedXY * btScalar(1.15), btScalar(180), btScalar(360))
-                                       : btMin(speedXY * btScalar(0.35), btScalar(70)) * walkScale)
-                    : btMin(btScalar(340), (localTargetXY + depthBoost) * walkScale);
-                const btScalar neededLocalXY = desiredLocalXY - btMax(btScalar(0), currentAlong);
-                const btScalar minNeeded = contact.sliding ? btScalar(28) : btScalar(4);
+                const float depthBoost = mCreature && !contact.sliding
+                    ? std::clamp(cand.depth * float(0.5), float(0), float(8))
+                    : float(0);
+                const float desiredLocalXY = singleBody
+                    ? (contact.sliding ? std::clamp(speedXY * float(1.15), float(180), float(360))
+                                       : std::min(speedXY * float(0.35), float(70)) * walkScale)
+                    : std::min(float(340), (localTargetXY + depthBoost) * walkScale);
+                const float neededLocalXY = desiredLocalXY - std::max(float(0), currentAlong);
+                const float minNeeded = contact.sliding ? float(28) : float(4);
                 if (neededLocalXY < minNeeded)
                     continue;
 
-                const btScalar localDeltaZ = contact.sliding
-                    ? btClamped(neededLocalXY * btScalar(0.24), btScalar(25), btScalar(75))
-                    : btScalar(0);
-                const btVector3 localDeltaV = pushDir * neededLocalXY + btVector3(0, 0, localDeltaZ);
-                const btVector3 localTotalImpulse = localDeltaV / hit->getInvMass();
-                const btScalar maxImpulse = mCreature ? btScalar(180000) : btScalar(80000);
+                const float localDeltaZ = contact.sliding
+                    ? std::clamp(neededLocalXY * float(0.24), float(25), float(75))
+                    : float(0);
+                const JPH::Vec3 localDeltaV = pushDir * neededLocalXY + JPH::Vec3(0, 0, localDeltaZ);
+                const JPH::Vec3 localTotalImpulse = localDeltaV / inverseMass(*hit);
+                const float maxImpulse = mCreature ? float(180000) : float(80000);
                 if (!RagdollEnhancement::finite(localTotalImpulse)
-                    || localTotalImpulse.length2() > maxImpulse * maxImpulse)
+                    || localTotalImpulse.LengthSq() > maxImpulse * maxImpulse)
                     continue;
 
-                btVector3 pointImpulse = localTotalImpulse * btScalar(0.30);
-                const btVector3 arm = cand.hitPoint - bodyPos;
-                btVector3 angular = (hit->getInvInertiaTensorWorld() * arm.cross(pointImpulse)) * hit->getAngularFactor();
+                JPH::Vec3 pointImpulse = localTotalImpulse * float(0.30);
+                const JPH::Vec3 arm = cand.hitPoint - bodyPos;
+                JPH::Vec3 angular = (hit->GetInverseInertia().Multiply3x3(arm.Cross(pointImpulse)));
                 if (!RagdollEnhancement::finite(arm) || !RagdollEnhancement::finite(angular)
-                    || !RagdollEnhancement::finite(angular.length2()))
+                    || !RagdollEnhancement::finite(angular.LengthSq()))
                     continue;
-                const btScalar maxSpin = contact.sliding ? btScalar(6) : walkScale;
-                if (angular.length2() > maxSpin * maxSpin)
+                const float maxSpin = contact.sliding ? float(6) : walkScale;
+                if (angular.LengthSq() > maxSpin * maxSpin)
                 {
-                    const btScalar scale = maxSpin / angular.length();
+                    const float scale = maxSpin / angular.Length();
                     pointImpulse *= scale;
                 }
-                const btVector3 centralImpulse = localTotalImpulse - pointImpulse;
+                const JPH::Vec3 centralImpulse = localTotalImpulse - pointImpulse;
 
                 // Wake only the struck connected fragment so unrelated resting parts stay asleep.
                 const bool wasAsleep = std::none_of(fragmentBodies.begin(), fragmentBodies.end(),
-                    [](const btRigidBody* b) { return b->isActive(); });
+                    [](const JPH::Body* b) { return b->IsActive(); });
                 for (auto* b : fragmentBodies)
-                    b->activate(true);
-                if (wasAsleep || mFootWakeTime[frag] >= btScalar(0))
+                    activate(b);
+                if (wasAsleep || mFootWoken[frag])
                     resetFragmentSettle(frag, true);
 
                 // For multi-body fragments (e.g. a full corpse), add a shared carry so
                 // brushing a creature/limb smoothly shifts the connected body out of the actor's lane.
                 if (!singleBody)
                 {
-                    btScalar avgAlong = 0;
+                    float avgAlong = 0;
                     for (auto* b : fragmentBodies)
-                        avgAlong += b->getLinearVelocity().dot(pushDir);
-                    avgAlong /= btScalar(fragmentBodies.size());
-                    const btScalar carryGoal = btMin(btScalar(210), carryTargetXY * walkScale);
-                    const btScalar neededCarryXY = carryGoal - btMax(btScalar(0), avgAlong);
-                    if (neededCarryXY > btScalar(6))
+                        avgAlong += b->GetLinearVelocity().Dot(pushDir);
+                    avgAlong /= float(fragmentBodies.size());
+                    const float carryGoal = std::min(float(210), carryTargetXY * walkScale);
+                    const float neededCarryXY = carryGoal - std::max(float(0), avgAlong);
+                    if (neededCarryXY > float(6))
                     {
-                        const btScalar carryDeltaZ = contact.sliding
-                            ? btClamped(neededCarryXY * btScalar(0.28), btScalar(25), btScalar(70))
-                            : btScalar(0);
-                        const btVector3 carryDeltaV = pushDir * neededCarryXY + btVector3(0, 0, carryDeltaZ);
+                        const float carryDeltaZ = contact.sliding
+                            ? std::clamp(neededCarryXY * float(0.28), float(25), float(70))
+                            : float(0);
+                        const JPH::Vec3 carryDeltaV = pushDir * neededCarryXY + JPH::Vec3(0, 0, carryDeltaZ);
                         for (auto* b : fragmentBodies)
                             if (b != hit)
-                                b->applyCentralImpulse(carryDeltaV / b->getInvMass());
+                                b->AddImpulse(carryDeltaV / inverseMass(*b));
                     }
                     // Also nudge any secondary parts directly overlapping the actor's capsule.
                     if (mCreature && contact.sliding && touchedParts[frag].size() > 1)
@@ -825,17 +684,17 @@ namespace MWPhysics
                             if (tp.part == cand.part)
                                 continue;
                             auto* other = mBodies[tp.part];
-                            const btScalar cur = other->getLinearVelocity().dot(pushDir);
-                            const btScalar need = btMin(btScalar(220), speedXY * btScalar(1.10) + tp.depth * btScalar(3.5))
-                                - btMax(btScalar(0), cur);
-                            if (need > btScalar(12))
-                                other->applyCentralImpulse((pushDir * (need * btScalar(0.65))) / other->getInvMass());
+                            const float cur = other->GetLinearVelocity().Dot(pushDir);
+                            const float need = std::min(float(220), speedXY * float(1.10) + tp.depth * float(3.5))
+                                - std::max(float(0), cur);
+                            if (need > float(12))
+                                other->AddImpulse((pushDir * (need * float(0.65))) / inverseMass(*other));
                         }
                     }
                 }
 
-                hit->applyCentralImpulse(centralImpulse);
-                hit->applyImpulse(pointImpulse, arm);
+                hit->AddImpulse(centralImpulse);
+                hit->AddImpulse(pointImpulse, hit->GetCenterOfMassPosition() + arm);
                 nudgedMask |= (1u << frag);
                 ++mFootNudgeCount;
                 if (contact.sliding)
@@ -844,64 +703,62 @@ namespace MWPhysics
             return nudgedMask;
         }
 
-        bool corpseImpulse(std::size_t part, const btVector3& point,
-            const btVector3& localDeltaV, const btVector3& carryDeltaV, bool isMelee) override
+        bool corpseImpulse(std::size_t part, const JPH::Vec3& point,
+            const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee) override
         {
             if (part >= mBodies.size() || !RagdollEnhancement::finite(point)
                 || !RagdollEnhancement::finite(localDeltaV) || !RagdollEnhancement::finite(carryDeltaV)
-                || localDeltaV.length2() > btScalar(800) * 800 || carryDeltaV.length2() > btScalar(500) * 500)
+                || localDeltaV.LengthSq() > float(800) * 800 || carryDeltaV.LengthSq() > float(500) * 500)
                 return false;
             auto* hit = mBodies[part];
-            if (!hit || !hit->isInWorld() || hit->isStaticOrKinematicObject()
-                || !std::isfinite(hit->getInvMass()) || hit->getInvMass() <= 0
-                || hit->getLinearFactor() != btVector3(1, 1, 1))
+            if (!hit || !hit->IsInBroadPhase() || !hit->IsDynamic()
+                || !std::isfinite(inverseMass(*hit)) || inverseMass(*hit) <= 0)
                 return false;
 
-            std::vector<btRigidBody*> fragmentBodies;
+            std::vector<JPH::Body*> fragmentBodies;
             fragmentBodies.reserve(mBodies.size());
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 auto* b = mBodies[i];
-                if (sameFragment(part, i) && b && b->isInWorld() && !b->isStaticOrKinematicObject()
-                    && std::isfinite(b->getInvMass()) && b->getInvMass() > 0
-                    && b->getLinearFactor() == btVector3(1, 1, 1))
+                if (sameFragment(part, i) && b && b->IsInBroadPhase() && !!b->IsDynamic()
+                    && std::isfinite(inverseMass(*b)) && inverseMass(*b) > 0)
                     fragmentBodies.push_back(b);
             }
             if (fragmentBodies.empty())
                 return false;
 
-            const btVector3 localTotalImpulse = localDeltaV / hit->getInvMass();
+            const JPH::Vec3 localTotalImpulse = localDeltaV / inverseMass(*hit);
             if (!RagdollEnhancement::finite(localTotalImpulse)
-                || localTotalImpulse.length2() > btScalar(120000) * 120000)
+                || localTotalImpulse.LengthSq() > float(120000) * 120000)
                 return false;
 
-            btVector3 pointImpulse = localTotalImpulse * btScalar(0.35);
-            const btVector3 arm = point - hit->getCenterOfMassPosition();
-            btVector3 angular = (hit->getInvInertiaTensorWorld() * arm.cross(pointImpulse)) * hit->getAngularFactor();
+            JPH::Vec3 pointImpulse = localTotalImpulse * float(0.35);
+            const JPH::Vec3 arm = point - centerOfMass(*hit);
+            JPH::Vec3 angular = (hit->GetInverseInertia().Multiply3x3(arm.Cross(pointImpulse)));
             if (!RagdollEnhancement::finite(arm) || !RagdollEnhancement::finite(angular)
-                || !RagdollEnhancement::finite(angular.length2()))
+                || !RagdollEnhancement::finite(angular.LengthSq()))
                 return false;
-            constexpr btScalar maxSpin = btScalar(6);
-            if (angular.length2() > maxSpin * maxSpin)
-                pointImpulse *= maxSpin / angular.length();
-            const btVector3 centralImpulse = localTotalImpulse - pointImpulse;
+            constexpr float maxSpin = float(6);
+            if (angular.LengthSq() > maxSpin * maxSpin)
+                pointImpulse *= maxSpin / angular.Length();
+            const JPH::Vec3 centralImpulse = localTotalImpulse - pointImpulse;
 
             const unsigned frag = fragmentIndex(part);
             const bool wasAsleep = std::none_of(fragmentBodies.begin(), fragmentBodies.end(),
-                [](const btRigidBody* b) { return b->isActive(); });
+                [](const JPH::Body* b) { return b->IsActive(); });
             for (auto* b : fragmentBodies)
-                b->activate(true);
-            if (frag < mFootWakeTime.size() && (wasAsleep || mFootWakeTime[frag] >= btScalar(0)))
+                activate(b);
+            if (frag < mFootWoken.size() && (wasAsleep || mFootWoken[frag]))
                 resetFragmentSettle(frag, true);
 
-            if (fragmentBodies.size() > 1 && carryDeltaV.length2() > btScalar(1e-4))
+            if (fragmentBodies.size() > 1 && carryDeltaV.LengthSq() > float(1e-4))
             {
                 for (auto* b : fragmentBodies)
                     if (b != hit)
-                        b->applyCentralImpulse(carryDeltaV / b->getInvMass());
+                        b->AddImpulse(carryDeltaV / inverseMass(*b));
             }
-            hit->applyCentralImpulse(centralImpulse);
-            hit->applyImpulse(pointImpulse, arm);
+            hit->AddImpulse(centralImpulse);
+            hit->AddImpulse(pointImpulse, hit->GetCenterOfMassPosition() + arm);
             if (isMelee)
                 ++mMeleeCorpseHitCount;
             else
@@ -909,20 +766,20 @@ namespace MWPhysics
             return true;
         }
 
-        bool corpseImpulseAtPoint(const btVector3& point,
-            const btVector3& localDeltaV, const btVector3& carryDeltaV, bool isMelee,
+        bool corpseImpulseAtPoint(const JPH::Vec3& point,
+            const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee,
             unsigned ignoredFragmentMask = 0) override
         {
             if (mBodies.empty() || !RagdollEnhancement::finite(point))
                 return false;
             std::size_t bestPart = mBodies.size();
-            btScalar bestDist2 = BT_LARGE_FLOAT;
+            float bestDist2 = std::numeric_limits<float>::max();
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
-                const btRigidBody* body = mBodies[i];
-                if (!body || !body->isInWorld())
+                const JPH::Body* body = mBodies[i];
+                if (!body || !body->IsInBroadPhase())
                     continue;
-                const btScalar d2 = (body->getWorldTransform().getOrigin() - point).length2();
+                const float d2 = (centerOfMass(*body) - point).LengthSq();
                 if (std::isfinite(d2) && d2 < bestDist2)
                 {
                     bestDist2 = d2;
@@ -936,20 +793,19 @@ namespace MWPhysics
             return corpseImpulse(bestPart, point, localDeltaV, carryDeltaV, isMelee);
         }
 
-        bool groundFinisherImpulse(const btVector3& point, btScalar strength, bool pullOut) override
+        bool groundFinisherImpulse(const JPH::Vec3& point, float strength, bool pullOut) override
         {
             if (mBodies.empty() || !RagdollEnhancement::finite(point) || !std::isfinite(strength))
                 return false;
             std::size_t bestPart = mBodies.size();
-            btScalar bestDist2 = BT_LARGE_FLOAT;
+            float bestDist2 = std::numeric_limits<float>::max();
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
-                const btRigidBody* body = mBodies[i];
-                if (!body || !body->isInWorld() || body->isStaticOrKinematicObject()
-                    || !std::isfinite(body->getInvMass()) || body->getInvMass() <= 0
-                    || body->getLinearFactor() != btVector3(1, 1, 1))
+                const JPH::Body* body = mBodies[i];
+                if (!body || !body->IsInBroadPhase() || !body->IsDynamic()
+                    || !std::isfinite(inverseMass(*body)) || inverseMass(*body) <= 0)
                     continue;
-                const btScalar d2 = (body->getWorldTransform().getOrigin() - point).length2();
+                const float d2 = (centerOfMass(*body) - point).LengthSq();
                 if (std::isfinite(d2) && d2 < bestDist2)
                 {
                     bestDist2 = d2;
@@ -965,43 +821,40 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 auto* b = mBodies[i];
-                if (sameFragment(bestPart, i) && b && b->isInWorld() && !b->isStaticOrKinematicObject()
-                    && std::isfinite(b->getInvMass()) && b->getInvMass() > 0
-                    && b->getLinearFactor() == btVector3(1, 1, 1))
+                if (sameFragment(bestPart, i) && b && b->IsInBroadPhase() && !!b->IsDynamic()
+                    && std::isfinite(inverseMass(*b)) && inverseMass(*b) > 0)
                     activeParts.push_back(i);
             }
             if (activeParts.empty())
                 return false;
 
             for (std::size_t i : activeParts)
-                mBodies[i]->activate(true);
+                activate(mBodies[i]);
             resetFragmentSettle(frag, true);
-            if (frag < mFragmentSettled.size())
-                mFragmentSettled[frag] = false;
 
-            const btScalar s = btClamped(strength, btScalar(0.5), btScalar(1.6));
+            const float s = std::clamp(strength, float(0.5), float(1.6));
             std::uint64_t rng = mGeneration * 0x9e3779b97f4a7c15ULL
                 ^ (static_cast<std::uint64_t>(++mImpactCount) * 0xbf58476d1ce4e5b9ULL)
                 ^ (pullOut ? 0x94d049bb133111ebULL : 0ULL);
-            const auto nextUnit = [&]() -> btScalar {
+            const auto nextUnit = [&]() -> float {
                 rng ^= rng >> 12;
                 rng ^= rng << 25;
                 rng ^= rng >> 27;
-                return btScalar(rng & 0xffff) / btScalar(65535);
+                return float(rng & 0xffff) / float(65535);
             };
-            const auto signedUnit = [&]() -> btScalar { return nextUnit() * btScalar(2) - btScalar(1); };
+            const auto signedUnit = [&]() -> float { return nextUnit() * float(2) - float(1); };
 
-            const btVector3 anchor = mBodies[bestPart]->getCenterOfMassPosition();
+            const JPH::Vec3 anchor = centerOfMass(*mBodies[bestPart]);
             const bool humanoid = !mCreature && mBodies.size() == 11;
 
-            const auto applyBodyJolt = [&](btRigidBody* b, const btVector3& deltaV, const btVector3& deltaW) {
-                if (deltaV.length2() > btScalar(1e-6))
-                    b->applyCentralImpulse(deltaV / b->getInvMass());
-                if (deltaW.length2() > btScalar(1e-6))
+            const auto applyBodyJolt = [&](JPH::Body* b, const JPH::Vec3& deltaV, const JPH::Vec3& deltaW) {
+                if (deltaV.LengthSq() > float(1e-6))
+                    b->AddImpulse(deltaV / inverseMass(*b));
+                if (deltaW.LengthSq() > float(1e-6))
                 {
-                    const btVector3 nextW = b->getAngularVelocity() + deltaW;
-                    if (RagdollEnhancement::finite(nextW) && nextW.length2() <= btScalar(144))
-                        b->setAngularVelocity(nextW);
+                    const JPH::Vec3 nextW = b->GetAngularVelocity() + deltaW;
+                    if (RagdollEnhancement::finite(nextW) && nextW.LengthSq() <= float(144))
+                        b->SetAngularVelocityClamped(nextW);
                 }
             };
 
@@ -1012,27 +865,27 @@ namespace MWPhysics
                 for (std::size_t i : activeParts)
                 {
                     auto* b = mBodies[i];
-                    btScalar lift = 0;
-                    btScalar spin = 0;
+                    float lift = 0;
+                    float spin = 0;
                     if (humanoid)
                     {
-                        if (i == 1) { lift = btScalar(85); spin = btScalar(2.0); }
-                        else if (i == 0 || i == 2) { lift = btScalar(48); spin = btScalar(1.5); }
-                        else if (i == 3 || i == 5) { lift = btScalar(44); spin = btScalar(1.2); }
-                        else if (i == 4 || i == 6) { lift = btScalar(28); spin = btScalar(1.0); }
+                        if (i == 1) { lift = float(85); spin = float(2.0); }
+                        else if (i == 0 || i == 2) { lift = float(48); spin = float(1.5); }
+                        else if (i == 3 || i == 5) { lift = float(44); spin = float(1.2); }
+                        else if (i == 4 || i == 6) { lift = float(28); spin = float(1.0); }
                     }
                     else
                     {
-                        lift = (i == bestPart) ? btScalar(55) : btScalar(22);
-                        spin = (i == bestPart) ? btScalar(1.4) : btScalar(0.6);
+                        lift = (i == bestPart) ? float(55) : float(22);
+                        spin = (i == bestPart) ? float(1.4) : float(0.6);
                     }
                     if (lift <= 0)
                         continue;
-                    const btScalar jitter = btScalar(0.88) + btScalar(0.24) * nextUnit();
-                    const btVector3 deltaV(signedUnit() * btScalar(6) * s, signedUnit() * btScalar(6) * s,
+                    const float jitter = float(0.88) + float(0.24) * nextUnit();
+                    const JPH::Vec3 deltaV(signedUnit() * float(6) * s, signedUnit() * float(6) * s,
                         lift * s * jitter);
-                    const btVector3 deltaW(signedUnit() * spin * s, signedUnit() * spin * s,
-                        signedUnit() * spin * btScalar(0.5) * s);
+                    const JPH::Vec3 deltaW(signedUnit() * spin * s, signedUnit() * spin * s,
+                        signedUnit() * spin * float(0.5) * s);
                     applyBodyJolt(b, deltaV, deltaW);
                 }
                 return true;
@@ -1044,67 +897,67 @@ namespace MWPhysics
             for (std::size_t i : activeParts)
             {
                 auto* b = mBodies[i];
-                btVector3 radial = b->getCenterOfMassPosition() - anchor;
-                radial.setZ(0);
-                const btScalar rlen = radial.length();
-                if (rlen > btScalar(1e-3))
+                JPH::Vec3 radial = centerOfMass(*b) - anchor;
+                radial.SetZ(0);
+                const float rlen = radial.Length();
+                if (rlen > float(1e-3))
                     radial /= rlen;
                 else
-                    radial.setValue(signedUnit(), signedUnit(), 0);
+                    radial = JPH::Vec3(signedUnit(), signedUnit(), 0);
 
-                const btScalar jitter = btScalar(0.85) + btScalar(0.30) * nextUnit();
-                btVector3 deltaV(0, 0, 0);
-                btVector3 deltaW(0, 0, 0);
+                const float jitter = float(0.85) + float(0.30) * nextUnit();
+                JPH::Vec3 deltaV(0, 0, 0);
+                JPH::Vec3 deltaW(0, 0, 0);
 
                 if (humanoid)
                 {
                     switch (i)
                     {
                         case 1: // Spine1 / Chest: pinned down beneath the strike
-                            deltaV = btVector3(signedUnit() * btScalar(10) * s, signedUnit() * btScalar(10) * s,
-                                btScalar(-60) * s);
-                            deltaW = btVector3(signedUnit() * btScalar(2.2) * s, signedUnit() * btScalar(2.2) * s,
-                                signedUnit() * btScalar(1.0) * s);
+                            deltaV = JPH::Vec3(signedUnit() * float(10) * s, signedUnit() * float(10) * s,
+                                float(-60) * s);
+                            deltaW = JPH::Vec3(signedUnit() * float(2.2) * s, signedUnit() * float(2.2) * s,
+                                signedUnit() * float(1.0) * s);
                             break;
                         case 0: // Pelvis: braced down, minimal planar drift
-                            deltaV = btVector3(signedUnit() * btScalar(8) * s, signedUnit() * btScalar(8) * s,
-                                btScalar(-30) * s);
-                            deltaW = btVector3(signedUnit() * btScalar(1.5) * s, signedUnit() * btScalar(1.5) * s,
-                                signedUnit() * btScalar(0.7) * s);
+                            deltaV = JPH::Vec3(signedUnit() * float(8) * s, signedUnit() * float(8) * s,
+                                float(-30) * s);
+                            deltaW = JPH::Vec3(signedUnit() * float(1.5) * s, signedUnit() * float(1.5) * s,
+                                signedUnit() * float(0.7) * s);
                             break;
                         case 2: // Head: sharp jolt up and back off the floor
-                            deltaV = radial * (btScalar(34) * s * jitter)
-                                + btVector3(0, 0, btScalar(130) * s * jitter);
-                            deltaW = btVector3(signedUnit() * btScalar(4.8) * s, signedUnit() * btScalar(4.8) * s,
-                                signedUnit() * btScalar(3.2) * s);
+                            deltaV = radial * (float(34) * s * jitter)
+                                + JPH::Vec3(0, 0, float(130) * s * jitter);
+                            deltaW = JPH::Vec3(signedUnit() * float(4.8) * s, signedUnit() * float(4.8) * s,
+                                signedUnit() * float(3.2) * s);
                             break;
                         case 3:
                         case 5: // Upper arms
-                            deltaV = radial * (btScalar(24) * s * jitter)
-                                + btVector3(0, 0, btScalar(72) * s * jitter);
-                            deltaW = btVector3(signedUnit() * btScalar(2.8) * s, signedUnit() * btScalar(2.8) * s,
-                                signedUnit() * btScalar(1.8) * s);
+                            deltaV = radial * (float(24) * s * jitter)
+                                + JPH::Vec3(0, 0, float(72) * s * jitter);
+                            deltaW = JPH::Vec3(signedUnit() * float(2.8) * s, signedUnit() * float(2.8) * s,
+                                signedUnit() * float(1.8) * s);
                             break;
                         case 4:
                         case 6: // Forearms / hands: strongest visible recoil spasm
-                            deltaV = radial * (btScalar(40) * s * jitter)
-                                + btVector3(0, 0, btScalar(110) * s * jitter);
-                            deltaW = btVector3(signedUnit() * btScalar(4.0) * s, signedUnit() * btScalar(4.0) * s,
-                                signedUnit() * btScalar(2.5) * s);
+                            deltaV = radial * (float(40) * s * jitter)
+                                + JPH::Vec3(0, 0, float(110) * s * jitter);
+                            deltaW = JPH::Vec3(signedUnit() * float(4.0) * s, signedUnit() * float(4.0) * s,
+                                signedUnit() * float(2.5) * s);
                             break;
                         case 7:
                         case 9: // Thighs
-                            deltaV = radial * (btScalar(16) * s * jitter)
-                                + btVector3(0, 0, btScalar(52) * s * jitter);
-                            deltaW = btVector3(signedUnit() * btScalar(2.0) * s, signedUnit() * btScalar(2.0) * s,
-                                signedUnit() * btScalar(1.2) * s);
+                            deltaV = radial * (float(16) * s * jitter)
+                                + JPH::Vec3(0, 0, float(52) * s * jitter);
+                            deltaW = JPH::Vec3(signedUnit() * float(2.0) * s, signedUnit() * float(2.0) * s,
+                                signedUnit() * float(1.2) * s);
                             break;
                         case 8:
                         case 10: // Calves / feet
-                            deltaV = radial * (btScalar(30) * s * jitter)
-                                + btVector3(0, 0, btScalar(88) * s * jitter);
-                            deltaW = btVector3(signedUnit() * btScalar(3.2) * s, signedUnit() * btScalar(3.2) * s,
-                                signedUnit() * btScalar(2.0) * s);
+                            deltaV = radial * (float(30) * s * jitter)
+                                + JPH::Vec3(0, 0, float(88) * s * jitter);
+                            deltaW = JPH::Vec3(signedUnit() * float(3.2) * s, signedUnit() * float(3.2) * s,
+                                signedUnit() * float(2.0) * s);
                             break;
                     }
                 }
@@ -1112,17 +965,17 @@ namespace MWPhysics
                 {
                     if (i == bestPart)
                     {
-                        deltaV = btVector3(signedUnit() * btScalar(10) * s, signedUnit() * btScalar(10) * s,
-                            btScalar(-55) * s);
-                        deltaW = btVector3(signedUnit() * btScalar(2.0) * s, signedUnit() * btScalar(2.0) * s,
-                            signedUnit() * btScalar(1.0) * s);
+                        deltaV = JPH::Vec3(signedUnit() * float(10) * s, signedUnit() * float(10) * s,
+                            float(-55) * s);
+                        deltaW = JPH::Vec3(signedUnit() * float(2.0) * s, signedUnit() * float(2.0) * s,
+                            signedUnit() * float(1.0) * s);
                     }
                     else
                     {
-                        deltaV = radial * (btScalar(26) * s * jitter)
-                            + btVector3(0, 0, btScalar(75) * s * jitter);
-                        deltaW = btVector3(signedUnit() * btScalar(2.8) * s, signedUnit() * btScalar(2.8) * s,
-                            signedUnit() * btScalar(1.5) * s);
+                        deltaV = radial * (float(26) * s * jitter)
+                            + JPH::Vec3(0, 0, float(75) * s * jitter);
+                        deltaW = JPH::Vec3(signedUnit() * float(2.8) * s, signedUnit() * float(2.8) * s,
+                            signedUnit() * float(1.5) * s);
                     }
                 }
                 applyBodyJolt(b, deltaV, deltaW);
@@ -1130,11 +983,13 @@ namespace MWPhysics
             return true;
         }
 
-        void inherit(const RagdollStepAction& previous, btTypedConstraint* removed,
-            btCollisionWorld* world = nullptr) override
+        void inherit(const RagdollStepAction& previous, RagdollEnhancement::ConeTwist* removed,
+            JPH::PhysicsSystem* world = nullptr) override
         {
             // Called exclusively inside the scheduler's detach transaction.
-            const auto& old = static_cast<const JointFriction&>(previous);
+            const auto& old = static_cast<const RagdollController&>(previous);
+            mFilter = old.mFilter;
+            mWorld = world;
             mBodies = old.mBodies; mConfig = old.mConfig; mGeneration = old.mGeneration;
             mCreature = old.mCreature;
             mWaterBodies = old.mWaterBodies;
@@ -1154,7 +1009,7 @@ namespace MWPhysics
             // Fresh dismemberment (live or corpse cut) must clear latched sleep timers so
             // newly detached heads/torsos/limbs and the recoiling stump simulate cleanly.
             resetAllFragmentSettle();
-            mPendingCheckAccum = btScalar(0.05);
+            mPendingCheckAccum = float(0.05);
             mLastKickMass = old.mLastKickMass; mLastKickLocalSpeed = old.mLastKickLocalSpeed;
             mLastKickVelocity = old.mLastKickVelocity; mLastKickPoint = old.mLastKickPoint;
             mLastKickPart = old.mLastKickPart;
@@ -1201,46 +1056,35 @@ namespace MWPhysics
             flushCollisionFilters(world);
         }
 
-        // Lift by the submerged share of each part, and the thick drag that stops a body in water.
-        void applyWater(btScalar dt)
+        void applyWater(float dt)
         {
-            if (!mConfig.waterEnabled || dt <= 0) return;
-            constexpr btScalar gravity = 627.2f, linearDrag = 2.2f, angularDrag = 3.f;
+            if (!mConfig.waterEnabled) return;
             for (const auto& [body, density] : mWaterBodies)
-            {
-                const btScalar inverseMass = body->getInvMass();
-                if (!body->isActive() || inverseMass <= 0 || body->isStaticOrKinematicObject()) continue;
-                btVector3 lo, hi;
-                body->getCollisionShape()->getAabb(body->getWorldTransform(), lo, hi);
-                const btScalar height = hi.z() - lo.z();
-                const btScalar submerged = height > 1e-3f
-                    ? btClamped((btScalar(mConfig.waterHeight) - lo.z()) / height, btScalar(0), btScalar(1)) : btScalar(0);
-                if (submerged <= 0) continue;
-                body->applyCentralImpulse(btVector3(0, 0, gravity * dt * submerged / (density * inverseMass)));
-                body->setLinearVelocity(body->getLinearVelocity() * btExp(-linearDrag * submerged * dt));
-                body->setAngularVelocity(body->getAngularVelocity() * btExp(-angularDrag * submerged * dt));
-            }
+                applyWaterForces(*body, mConfig.waterHeight, density, dt, 2.2f, 3.f, 0.f);
         }
 
-        void updateAction(btCollisionWorld* world, btScalar dt) override
+        void afterStep(JPH::PhysicsSystem* world, float dt) override
         {
-            // A sleeping pose cannot separate a pending collision pair. External
-            // kicks/configuration wake it; explicit filter changes still flush below.
-            if (!mCollisionFiltersDirty
-                && std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->isActive(); }))
+            // Let Jolt put each island to sleep. Only fade our own active
+            // muscle response when motion dies down, without overwriting
+            // velocities or deactivating bodies on a timer.
+            unsigned active = 0, moving = 0;
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
-                for (std::size_t i = 0; i < mBodies.size(); ++i)
-                    if (const unsigned frag = fragmentIndex(i); frag < mFragmentSettled.size())
-                        mFragmentSettled[frag] = true;
-                mFootWakeTime.fill(btScalar(-1));
-                mFootQuietTime.fill(btScalar(0));
-                mFragAnchorValid.fill(false);
-                mFragInPlaceTime.fill(btScalar(0));
-                mFragResting.fill(false);
-                mUnsupportedTime.fill(btScalar(0));
-                return;
+                const auto* body = mBodies[i];
+                if (!body->IsActive() || !body->IsDynamic()) continue;
+                const auto bit = 1u << fragmentIndex(i);
+                active |= bit;
+                if (body->GetLinearVelocity().LengthSq() > 25.f || body->GetAngularVelocity().LengthSq() > .25f)
+                    moving |= bit;
             }
-            settleFootWokenFragments(world, dt);
+            for (unsigned i = 0; i < mQuietTime.size(); ++i)
+            {
+                if (!(active & (1u << i))) mFootWoken[i] = false;
+                mQuietTime[i] = (moving & (1u << i)) ? 0.f : mQuietTime[i] + dt;
+            }
+            if (!active)
+                return;
             // Keep detached-fragment and severed-head clearance responsive every step
             // (guarded by O(1) AABB check first; only a few pairs exist briefly after a cut).
             if (!mFragmentCollisionPending.empty())
@@ -1248,10 +1092,10 @@ namespace MWPhysics
                 for (auto it = mFragmentCollisionPending.begin(); it != mFragmentCollisionPending.end();)
                 {
                     const auto [a, b] = *it;
-                    const bool clear = aabbClear(mBodies[a], mBodies[b], btScalar(.01))
+                    const bool clear = aabbClear(mBodies[a], mBodies[b], float(.01))
                         || [&]() {
                             const auto distance = separation(mBodies[a], mBodies[b]);
-                            return std::isfinite(distance) && distance < BT_LARGE_FLOAT && distance >= btScalar(.01);
+                            return std::isfinite(distance) && distance < std::numeric_limits<float>::max() && distance >= float(.01);
                         }();
                     if (!clear) { ++it; continue; }
                     allowCollision(mBodies[a], mBodies[b], true);
@@ -1265,18 +1109,18 @@ namespace MWPhysics
                 {
                     auto* headBody = it->first;
                     auto* otherBody = it->second;
-                    bool clear = aabbClear(headBody, otherBody, btScalar(.01));
+                    bool clear = aabbClear(headBody, otherBody, float(.01));
                     if (!clear && mConfig.enabled)
-                        clear = separation(headBody, otherBody) >= btScalar(.01);
+                        clear = separation(headBody, otherBody) >= float(.01);
                     if (!clear) { ++it; continue; }
                     allowCollision(headBody, otherBody, true);
                     mHeadCollisionPairsEnabled.fetch_add(1, std::memory_order_relaxed);
                     it = mHeadCollisionPending.erase(it);
                 }
             mPendingCheckAccum += dt;
-            const bool runPendingChecks = mPendingCheckAccum >= btScalar(0.04);
+            const bool runPendingChecks = mPendingCheckAccum >= float(0.04);
             if (runPendingChecks)
-                mPendingCheckAccum = btScalar(0);
+                mPendingCheckAccum = float(0);
             if (mConfig.enabled)
             {
                 if (runPendingChecks && !mPendingCollisionPairs.empty())
@@ -1284,8 +1128,8 @@ namespace MWPhysics
                     for (auto it = mPendingCollisionPairs.begin(); it != mPendingCollisionPairs.end();)
                     {
                         auto [a, b] = *it;
-                        if (!aabbClear(mBodies[a], mBodies[b], btScalar(.15))
-                            && separation(mBodies[a], mBodies[b]) < btScalar(.15))
+                        if (!aabbClear(mBodies[a], mBodies[b], float(.15))
+                            && separation(mBodies[a], mBodies[b]) < float(.15))
                         { ++it; continue; }
                         allowCollision(mBodies[a], mBodies[b], true);
                         mCollisionPairs.push_back(*it);
@@ -1296,41 +1140,26 @@ namespace MWPhysics
                 return;
             }
             flushCollisionFilters(world);
-            // Standard ragdoll friction, mass-weighted on the angular part.
-            // Creatures use plain joints without the anatomical NPC controller; keep creature
-            // damping gentle so raised arms fall under gravity and knees/spine fold naturally,
-            // while keeping NPC baseline behavior unchanged from main.
-            const btScalar fraction = 1 - std::exp((mCreature ? btScalar(-2.2) : btScalar(-14)) * dt);
-            for (const auto& [a, b] : mPairs)
-            {
-                if (!a->isActive() && !b->isActive()) continue;
-                const auto relative = b->getAngularVelocity() - a->getAngularVelocity();
-                if (relative.length2() < btScalar(1e-4)) continue;
-                const auto ma = a->getInvMass() > 0 ? 1 / a->getInvMass() : 0;
-                const auto mb = b->getInvMass() > 0 ? 1 / b->getInvMass() : 0;
-                if (ma + mb <= 0) continue;
-                const auto change = relative * fraction;
-                a->setAngularVelocity(a->getAngularVelocity() + change * (mb / (ma + mb)));
-                b->setAngularVelocity(b->getAngularVelocity() - change * (ma / (ma + mb)));
-            }
         }
 
         std::map<std::string, double> snapshot() const override
         {
             unsigned active = 0;
-            for (auto* body : mBodies) active += body->isActive();
-            btScalar liveSelfPen = mCurrentSelfPenetration;
+            for (auto* body : mBodies) active += body->IsActive();
+            float liveSelfPen = 0.f;
+            float pendingSelfPen = 0.f;
             if (mConfig.enabled && mConfig.selfCollision)
             {
                 liveSelfPen = 0;
                 for (auto [a, b] : mCollisionPairs)
-                    if (!aabbClear(mBodies[a], mBodies[b], btScalar(0)))
-                        liveSelfPen = btMax(liveSelfPen, -separation(mBodies[a], mBodies[b]));
+                    if (!aabbClear(mBodies[a], mBodies[b], float(0)))
+                        liveSelfPen = std::max(liveSelfPen, -separation(mBodies[a], mBodies[b]));
                 for (auto [a, b] : mPendingCollisionPairs)
-                    if (!aabbClear(mBodies[a], mBodies[b], btScalar(0)))
-                        liveSelfPen = btMax(liveSelfPen, -separation(mBodies[a], mBodies[b]));
+                    if (!aabbClear(mBodies[a], mBodies[b], float(0)))
+                        pendingSelfPen = std::max(pendingSelfPen, -separation(mBodies[a], mBodies[b]));
             }
-            const btScalar reportedMaxSelfPen = btMax(mMaxSelfPenetration, liveSelfPen);
+            const float combinedPenetration = std::max(pendingSelfPen, liveSelfPen);
+            const float reportedMaxSelfPen = std::max(mMaxSelfPenetration, combinedPenetration);
             std::map<std::string, double> result{ {"enabled", mConfig.enabled}, {"softStops", mConfig.enabled && mConfig.softStops},
                 {"neutralPose", mConfig.enabled && mConfig.neutralPose}, {"limbResponse", mConfig.enabled && mConfig.limbResponse},
                 {"selfCollision", mConfig.enabled && mConfig.selfCollision}, {"generation", double(mGeneration)},
@@ -1340,60 +1169,57 @@ namespace MWPhysics
                 {"slideCorpseHitCount", double(mSlideCorpseHitCount)}, {"meleeCorpseHitCount", double(mMeleeCorpseHitCount)},
                 {"thrownCorpseHitCount", double(mThrownCorpseHitCount)}, {"lastKickMass", mLastKickMass},
                 {"lastKickPart", double(mLastKickPart)}, {"lastKickLocalSpeed", mLastKickLocalSpeed},
-                {"lastKickVelocityX", mLastKickVelocity.x()}, {"lastKickVelocityY", mLastKickVelocity.y()},
-                {"lastKickVelocityZ", mLastKickVelocity.z()}, {"lastKickPointX", mLastKickPoint.x()},
-                {"lastKickPointY", mLastKickPoint.y()}, {"lastKickPointZ", mLastKickPoint.z()},
+                {"lastKickVelocityX", mLastKickVelocity.GetX()}, {"lastKickVelocityY", mLastKickVelocity.GetY()},
+                {"lastKickVelocityZ", mLastKickVelocity.GetZ()}, {"lastKickPointX", mLastKickPoint.GetX()},
+                {"lastKickPointY", mLastKickPoint.GetY()}, {"lastKickPointZ", mLastKickPoint.GetZ()},
                 {"fragmentCollisionPairsEnabled", mFragmentCollisionPairsEnabled.load(std::memory_order_relaxed)},
                 {"fragmentCollisionPairsPending", double(mFragmentCollisionPending.size())},
                 {"limbsMask", mSeveredLimbsMask},
                 {"invalidCount", double(mInvalidCount)}, {"impactCapHits", double(mImpactCapHits)},
                 {"dampingCapHits", double(mDampingCapHits)}, {"minDampingScale", mMinDampingScale},
-                {"lastImpulseX", mLastImpulse.x()}, {"lastImpulseY", mLastImpulse.y()},
-                {"lastImpulseZ", mLastImpulse.z()}, {"lastImpulseMagnitude", mLastImpulse.length()},
-                {"lastPrimaryAngularImpulseMagnitude", mLastPrimaryAngularImpulse.length()},
+                {"lastImpulseX", mLastImpulse.GetX()}, {"lastImpulseY", mLastImpulse.GetY()},
+                {"lastImpulseZ", mLastImpulse.GetZ()}, {"lastImpulseMagnitude", mLastImpulse.Length()},
+                {"lastPrimaryAngularImpulseMagnitude", mLastPrimaryAngularImpulse.Length()},
                 {"lastProceduralAngularImpulse", mLastProceduralH}, {"lastImpactScale", mLastImpactScale},
                 {"activeJoints", double(mLinks.size())}, {"collisionPairs", double(mCollisionPairs.size())},
                 {"pendingCollisionPairs", double(mPendingCollisionPairs.size())}, {"maxSoftTorque", mMaxSoftTorque},
                 {"maxToneTorque", mMaxToneTorque}, {"maxAddedAngularSpeed", mMaxAddedAngularSpeed},
-                {"maxSelfPenetration", reportedMaxSelfPen}, {"selfPenetration", liveSelfPen},
+                {"maxSelfPenetration", reportedMaxSelfPen}, {"selfPenetration", combinedPenetration},
+                {"enabledPairPenetration", liveSelfPen}, {"pendingPairPenetration", pendingSelfPen},
                 {"initialAngularViolation", mInitialAngularViolation}, {"activeBodies", active} };
             unsigned availableHandProxies = 0, activeHandProxies = 0;
             unsigned availableFootProxies = 0, activeFootProxies = 0;
             for (const auto& shape : mShapes)
             {
-                const bool enhanced = shape.body->getCollisionShape() == shape.enhanced;
+                const bool enhanced = shape.body->GetShape() == shape.enhanced;
                 const bool foot = shape.kind == RagdollShapeControl::Kind::Foot;
                 if (foot) { ++availableFootProxies; activeFootProxies += enhanced; }
                 else { ++availableHandProxies; activeHandProxies += enhanced; }
                 const std::string prefix = std::string(foot ? "foot" : "hand") + std::to_string(shape.part) + ".";
                 result[prefix + "active"] = enhanced;
-                result[prefix + "baselineShape"] = shape.body->getCollisionShape() == shape.baseline;
+                result[prefix + "baselineShape"] = shape.body->GetShape() == shape.baseline;
                 result[prefix + "sourceVertices"] = shape.surfaceVertices.size();
                 result[prefix + "hullVertices"] = shape.hullVertices;
                 // Project the frozen activation surface through the latest physical
                 // body pose. These are not interpolated render-vertex measurements.
-                btVector3 meshLowest(0, 0, BT_LARGE_FLOAT);
+                JPH::Vec3 meshLowest(0, 0, std::numeric_limits<float>::max());
                 for (const auto& vertex : shape.surfaceVertices)
                 {
-                    const auto world = shape.body->getWorldTransform() * vertex;
-                    if (world.z() < meshLowest.z())
+                    const JPH::Vec3 world(shape.body->GetWorldTransform() * vertex);
+                    if (world.GetZ() < meshLowest.GetZ())
                         meshLowest = world;
                 }
-                const auto& bodyWorld = shape.body->getWorldTransform();
-                const btVector3 localDown = bodyWorld.getBasis().transpose() * btVector3(0, 0, -1);
-                // A rotated cached local AABB can extend well below a convex
-                // surface. Query the actual support point, including its margin.
-                const auto support = bodyWorld * static_cast<const btConvexShape*>(
-                    shape.body->getCollisionShape())->localGetSupportingVertex(localDown);
-                result[prefix + "physicalMeshLowestX"] = meshLowest.x();
-                result[prefix + "physicalMeshLowestY"] = meshLowest.y();
-                result[prefix + "physicalMeshLowestZ"] = meshLowest.z();
-                result[prefix + "physicalProxyBottomZ"] = support.z();
-                const auto& expectedInertia = enhanced ? shape.enhancedInertia : shape.baselineInertia;
-                const btVector3 expectedInverse(1 / expectedInertia.x(), 1 / expectedInertia.y(),
-                    1 / expectedInertia.z());
-                result[prefix + "localInertiaError"]
-                    = (shape.body->getInvInertiaDiagLocal() - expectedInverse).length();
+                const auto* selected = shape.body->GetShape();
+                result[prefix + "physicalMeshLowestX"] = meshLowest.GetX();
+                result[prefix + "physicalMeshLowestY"] = meshLowest.GetY();
+                result[prefix + "physicalMeshLowestZ"] = meshLowest.GetZ();
+                result[prefix + "physicalProxyBottomZ"] = shapeBottom(*selected, shape.body->GetCenterOfMassTransform());
+                auto expected = selected->GetMassProperties();
+                expected.ScaleToMass(shape.mass);
+                const auto error = expected.mInertia.Inversed3x3()
+                    - shape.body->GetMotionProperties()->GetLocalSpaceInverseInertiaUnchecked();
+                result[prefix + "localInertiaError"] = std::sqrt(error.GetAxisX().LengthSq()
+                    + error.GetAxisY().LengthSq() + error.GetAxisZ().LengthSq());
             }
             result["availableHandProxies"] = availableHandProxies;
             result["activeHandProxies"] = activeHandProxies;
@@ -1405,273 +1231,23 @@ namespace MWPhysics
                 const auto current = link.joint->relativeRotation();
                 const auto rotation = RagdollEnhancement::rotationVector(current);
                 const auto neutral = RagdollEnhancement::rotationVector(link.neutral);
-                const auto frame = link.joint->getRigidBodyA().getWorldTransform() * link.joint->getAFrame();
-                result[prefix + "rotationX"] = rotation.x();
-                result[prefix + "rotationY"] = rotation.y();
-                result[prefix + "rotationZ"] = rotation.z();
-                result[prefix + "neutralX"] = neutral.x();
-                result[prefix + "neutralY"] = neutral.y();
-                result[prefix + "neutralZ"] = neutral.z();
-                result[prefix + "neutralError"] = RagdollEnhancement::rotationVector(link.neutral * current.inverse()).length();
-                result[prefix + "hardSwing1"] = link.joint->getSwingSpan1();
-                result[prefix + "hardSwing2"] = link.joint->getSwingSpan2();
-                result[prefix + "hardTwist"] = link.joint->getTwistSpan();
+                const auto frame = link.joint->parent().GetCenterOfMassTransform() * link.joint->parentFrame();
+                result[prefix + "rotationX"] = rotation.GetX();
+                result[prefix + "rotationY"] = rotation.GetY();
+                result[prefix + "rotationZ"] = rotation.GetZ();
+                result[prefix + "neutralX"] = neutral.GetX();
+                result[prefix + "neutralY"] = neutral.GetY();
+                result[prefix + "neutralZ"] = neutral.GetZ();
+                result[prefix + "neutralError"] = RagdollEnhancement::rotationVector(link.neutral * current.Conjugated()).Length();
+                result[prefix + "hardSwing1"] = link.joint->spans().GetX();
+                result[prefix + "hardSwing2"] = link.joint->spans().GetY();
+                result[prefix + "hardTwist"] = link.joint->spans().GetZ();
                 result[prefix + "softWidth"] = mConfig.enabled && mConfig.softStops ? link.soft.widthRad : 0;
                 for (int axis = 0; axis < 3; ++axis)
                     result[prefix + "allowedAxis" + std::to_string(axis)] =
-                        link.joint->allowedTorqueWorld(frame.getBasis().getColumn(axis)).length2() > btScalar(.5);
+                        link.joint->allowedTorqueWorld(frame.GetColumn3(axis)).LengthSq() > float(.5);
             }
             return result;
-        }
-
-        void debugDraw(btIDebugDraw* draw) override
-        {
-            if (!draw || !mConfig.enabled) return;
-            for (const auto& link : mLinks)
-            {
-                const auto frame = link.joint->getRigidBodyA().getWorldTransform() * link.joint->getAFrame();
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    btVector3 color(0, 0, 0); color[axis] = 1;
-                    draw->drawLine(frame.getOrigin(), frame.getOrigin() + frame.getBasis().getColumn(axis) * 8, color);
-                }
-            }
-        }
-
-    private:
-        unsigned supportedFragmentMask(btCollisionWorld* world, unsigned* penetrating = nullptr) const
-        {
-            if (!world || !world->getDispatcher())
-                return 0;
-            const auto partIndex = [this](const btCollisionObject* body) {
-                return std::find(mBodies.begin(), mBodies.end(), body) - mBodies.begin();
-            };
-            unsigned result = 0;
-            auto* dispatcher = world->getDispatcher();
-            for (int i = 0; i < dispatcher->getNumManifolds(); ++i)
-            {
-                const auto* manifold = dispatcher->getManifoldByIndexInternal(i);
-                const auto* a = manifold->getBody0();
-                const auto* b = manifold->getBody1();
-                if (!a->hasContactResponse() || !b->hasContactResponse())
-                    continue;
-                const std::size_t ia = partIndex(a), ib = partIndex(b);
-                const bool ownsA = ia < mBodies.size(), ownsB = ib < mBodies.size();
-                if ((!ownsA && !ownsB) || (ownsA && ownsB && sameFragment(ia, ib)))
-                    continue;
-                for (int c = 0; c < manifold->getNumContacts(); ++c)
-                {
-                    const auto& contact = manifold->getContactPoint(c);
-                    if (contact.getDistance() > btScalar(.25))
-                        continue;
-                    if (penetrating && ownsA != ownsB && contact.getDistance() < btScalar(-1)
-                        && a->getBroadphaseHandle() && b->getBroadphaseHandle()
-                        && a->getBroadphaseHandle()->m_collisionFilterGroup == CollisionType_Dynamic
-                        && b->getBroadphaseHandle()->m_collisionFilterGroup == CollisionType_Dynamic)
-                    {
-                        if (ownsA)
-                            *penetrating |= 1u << fragmentIndex(ia);
-                        if (ownsB)
-                            *penetrating |= 1u << fragmentIndex(ib);
-                    }
-                    if (ownsA && contact.m_normalWorldOnB.z() > btScalar(.45))
-                        result |= 1u << fragmentIndex(ia);
-                    if (ownsB && contact.m_normalWorldOnB.z() < btScalar(-.45))
-                        result |= 1u << fragmentIndex(ib);
-                }
-            }
-            return result;
-        }
-
-        void settleFootWokenFragments(btCollisionWorld* world, btScalar dt)
-        {
-            if (!std::isfinite(dt) || dt <= btScalar(0))
-                return;
-            // Reuse solved contact manifolds: no extra raycasts or GJK queries.
-            // Read them at most once per controller, and only for slow fragments.
-            std::optional<unsigned> supported;
-            unsigned penetrating = 0;
-            for (unsigned frag = 0; frag < mFootWakeTime.size(); ++frag)
-            {
-                bool hasBodies = false;
-                bool anyActive = false;
-                bool allQuiet = true;
-                bool allSlow = true;
-                btVector3 comSum(0, 0, 0);
-                btVector3 velSum(0, 0, 0);
-                btScalar massSum = 0;
-                for (std::size_t i = 0; i < mBodies.size(); ++i)
-                {
-                    if (fragmentIndex(i) != frag)
-                        continue;
-                    auto* body = mBodies[i];
-                    if (!body || !body->isInWorld() || body->isStaticOrKinematicObject())
-                        continue;
-                    hasBodies = true;
-                    const btScalar invM = body->getInvMass();
-                    if (invM > btScalar(0))
-                    {
-                        const btScalar m = btScalar(1) / invM;
-                        comSum += body->getCenterOfMassPosition() * m;
-                        velSum += body->getLinearVelocity() * m;
-                        massSum += m;
-                    }
-                    if (!body->isActive())
-                        continue;
-                    anyActive = true;
-                    const btScalar linSq = body->getLinearVelocity().length2();
-                    const btScalar angSq = body->getAngularVelocity().length2();
-                    if (linSq > btScalar(49) || angSq > btScalar(1.2))
-                        allQuiet = false;
-                    if (linSq > btScalar(225) || angSq > btScalar(6.25))
-                        allSlow = false;
-                }
-                if (!hasBodies)
-                    continue;
-                if (!anyActive)
-                {
-                    mFragmentSettled[frag] = true;
-                    mFootWakeTime[frag] = btScalar(-1);
-                    mFootQuietTime[frag] = btScalar(0);
-                    mUnsupportedTime[frag] = btScalar(0);
-                    mFragInPlaceTime[frag] = btScalar(0);
-                    mFragAnchorValid[frag] = false;
-                    mFragResting[frag] = false;
-                    continue;
-                }
-
-                const btVector3 com = massSum > btScalar(0) ? (comSum / massSum) : btVector3(0, 0, 0);
-                const btVector3 comVel = massSum > btScalar(0) ? (velSum / massSum) : btVector3(0, 0, 0);
-                const bool fallingOrFlying = std::abs(comVel.z()) > btScalar(22)
-                    || (comVel.x() * comVel.x() + comVel.y() * comVel.y()) > btScalar(35 * 35);
-
-                bool grounded = false;
-                if (std::abs(comVel.z()) <= btScalar(22))
-                {
-                    if (!supported)
-                        supported = supportedFragmentMask(world, &penetrating);
-                    grounded = (*supported & (1u << frag)) != 0;
-                }
-                if (!grounded)
-                {
-                    // Contact with another moving hull can flicker for a few
-                    // substeps. Preserve the anchor across that gap, but never
-                    // damp or sleep an unsupported fragment.
-                    mFootQuietTime[frag] = btScalar(0);
-                    mUnsupportedTime[frag] += dt;
-                    if (!fallingOrFlying && mUnsupportedTime[frag] < btScalar(.1))
-                        continue;
-                    mFragInPlaceTime[frag] = btScalar(0);
-                    mFragAnchorValid[frag] = false;
-                    mFragResting[frag] = false;
-                    continue;
-                }
-
-                mUnsupportedTime[frag] = btScalar(0);
-                if (!mFragAnchorValid[frag] || fallingOrFlying)
-                {
-                    mFragAnchorPos[frag] = com;
-                    mFragAnchorValid[frag] = true;
-                    mFragInPlaceTime[frag] = btScalar(0);
-                    mFragResting[frag] = false;
-                }
-                else
-                {
-                    const btScalar driftSq = (com - mFragAnchorPos[frag]).length2();
-                    const btScalar maxDrift = mCreature ? btScalar(8.0) : btScalar(3.0);
-                    if (driftSq > maxDrift * maxDrift)
-                    {
-                        mFragAnchorPos[frag] = com;
-                        mFragInPlaceTime[frag] = btScalar(0);
-                        mFragResting[frag] = false;
-                    }
-                    else
-                    {
-                        mFragInPlaceTime[frag] += dt;
-                    }
-                }
-
-                // Allow separation while the pile is moving. A wedged
-                // fragment must still accumulate in-place time, even if the
-                // solver cannot clear the last unit against a wall.
-                const bool overlapping = (penetrating & (1u << frag)) != 0;
-                if (overlapping)
-                    mFragResting[frag] = true;
-
-                // Track post-settle passive wakeups through the fast foot-wake settle path too.
-                if (mFootWakeTime[frag] < btScalar(0) && mFragmentSettled[frag])
-                {
-                    mFootWakeTime[frag] = btScalar(0);
-                    mFootQuietTime[frag] = btScalar(0);
-                }
-                if (mFootWakeTime[frag] >= btScalar(0))
-                    mFootWakeTime[frag] += dt;
-
-                // Progressive settling for BOTH initial death falls and later passive wakeups:
-                // once a corpse's COM has stopped translating on the floor, cut joint springs
-                // and smoothly damp micro-jitter so multi-hull creature corpses never tremble
-                // forever or lock the solver in 240 Hz.
-                const bool footSettle = mFootWakeTime[frag] > btScalar(0.5) && allSlow;
-                const bool inPlaceSettle = !fallingOrFlying
-                    && ((allSlow && mFragInPlaceTime[frag] >= btScalar(0.45))
-                        || (mCreature && mFragInPlaceTime[frag] >= btScalar(0.95))
-                        || (!mCreature && mFragInPlaceTime[frag] >= btScalar(1.6)));
-
-                if (footSettle || inPlaceSettle)
-                {
-                    mFragResting[frag] = true;
-                    const btScalar settleAge = btMax(mFragInPlaceTime[frag], mFootWakeTime[frag]);
-                    const btScalar ramp = btClamped((settleAge - btScalar(0.45)) / btScalar(0.9), btScalar(0), btScalar(1));
-                    const btScalar rate = btScalar(4.0) + btScalar(11.0) * ramp;
-                    const btScalar damp = btExp(-rate * dt);
-                    for (std::size_t i = 0; i < mBodies.size(); ++i)
-                    {
-                        if (fragmentIndex(i) != frag)
-                            continue;
-                        auto* body = mBodies[i];
-                        if (!body || !body->isActive() || body->isStaticOrKinematicObject())
-                            continue;
-                        body->setLinearVelocity(body->getLinearVelocity() * damp);
-                        body->setAngularVelocity(body->getAngularVelocity() * damp);
-                    }
-                }
-
-                if (allQuiet && !fallingOrFlying && !overlapping)
-                    mFootQuietTime[frag] += dt;
-                else if (!allSlow || fallingOrFlying || overlapping)
-                    mFootQuietTime[frag] = btScalar(0);
-
-                const btScalar quietThreshold = (mFootWakeTime[frag] >= btScalar(0) || mCreature)
-                    ? btScalar(0.45) : btScalar(0.8);
-                const btScalar forceThreshold = mCreature ? btScalar(1.85) : btScalar(3.0);
-                const bool forceSleepInPlace = (!fallingOrFlying
-                    && mFragInPlaceTime[frag] >= forceThreshold);
-                if (mFootQuietTime[frag] >= quietThreshold || forceSleepInPlace)
-                {
-                    for (std::size_t i = 0; i < mBodies.size(); ++i)
-                    {
-                        if (fragmentIndex(i) != frag)
-                            continue;
-                        auto* body = mBodies[i];
-                        if (!body || !body->isInWorld() || body->isStaticOrKinematicObject())
-                            continue;
-                        body->setLinearVelocity(btVector3(0, 0, 0));
-                        body->setAngularVelocity(btVector3(0, 0, 0));
-                        body->setInterpolationLinearVelocity(btVector3(0, 0, 0));
-                        body->setInterpolationAngularVelocity(btVector3(0, 0, 0));
-                        body->clearForces();
-                        body->setDeactivationTime(btScalar(0));
-                        body->setActivationState(ISLAND_SLEEPING);
-                    }
-                    mFragmentSettled[frag] = true;
-                    // Keep quiet/in-place timers latched so two touching corpses in a pile
-                    // cannot ping-pong each other awake across consecutive substeps; any real
-                    // impulse/kick/nudge or fast motion clears them via resetFragmentSettle().
-                    mFootQuietTime[frag] = quietThreshold;
-                    mFragInPlaceTime[frag] = btMax(mFragInPlaceTime[frag], forceThreshold);
-                    mFragResting[frag] = true;
-                }
-            }
         }
 
         bool collisionCandidate(std::size_t a, std::size_t b) const

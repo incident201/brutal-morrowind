@@ -5,7 +5,10 @@
 
 #include <components/misc/constants.hpp>
 
-class btCollisionWorld;
+namespace JPH
+{
+    class PhysicsSystem;
+}
 
 namespace MWWorld
 {
@@ -42,11 +45,11 @@ namespace MWPhysics
     {
     public:
         static osg::Vec3f traceDown(const MWWorld::Ptr& ptr, const osg::Vec3f& position, Actor* actor,
-            btCollisionWorld* collisionWorld, float maxHeight);
+            JPH::PhysicsSystem* collisionWorld, float maxHeight);
         static void move(
-            ActorFrameData& actor, float time, const btCollisionWorld* collisionWorld, const WorldFrameData& worldData);
-        static void move(ProjectileFrameData& projectile, float time, const btCollisionWorld* collisionWorld);
-        static void unstuck(ActorFrameData& actor, const btCollisionWorld* collisionWorld);
+            ActorFrameData& actor, float time, const JPH::PhysicsSystem* collisionWorld, const WorldFrameData& worldData);
+        static void move(ProjectileFrameData& projectile, float time, const JPH::PhysicsSystem* collisionWorld);
+        static void unstuck(ActorFrameData& actor, const JPH::PhysicsSystem* collisionWorld);
     };
 }
 

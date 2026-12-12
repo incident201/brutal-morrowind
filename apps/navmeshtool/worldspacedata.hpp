@@ -1,21 +1,22 @@
 ﻿#ifndef OPENMW_NAVMESHTOOL_WORLDSPACEDATA_H
 #define OPENMW_NAVMESHTOOL_WORLDSPACEDATA_H
 
-#include <components/bullethelpers/collisionobject.hpp>
-#include <components/detournavigator/settings.hpp>
-#include <components/detournavigator/tilecachedrecastmeshmanager.hpp>
-#include <components/esm3/loadland.hpp>
-#include <components/misc/convert.hpp>
-#include <components/resource/bulletshape.hpp>
-
-#include <BulletCollision/CollisionDispatch/btCollisionObject.h>
-#include <BulletCollision/Gimpact/btBoxCollision.h>
-#include <LinearMath/btVector3.h>
-
 #include <memory>
 #include <regex>
 #include <span>
 #include <vector>
+
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+
+#include <components/detournavigator/settings.hpp>
+#include <components/detournavigator/tilecachedrecastmeshmanager.hpp>
+#include <components/esm3/loadland.hpp>
+#include <components/misc/convert.hpp>
+#include <components/physicshelpers/collisionobject.hpp>
+#include <components/resource/physicsshape.hpp>
 
 namespace ESM
 {
@@ -30,7 +31,7 @@ namespace VFS
 
 namespace Resource
 {
-    class BulletShapeManager;
+    class PhysicsShapeManager;
 }
 
 namespace EsmLoader
@@ -44,38 +45,35 @@ namespace NavMeshTool
     using DetourNavigator::RecastSettings;
     using DetourNavigator::TileCachedRecastMeshManager;
 
-    class BulletObject
+    class PhysicsObject
     {
     public:
-        BulletObject(std::shared_ptr<Resource::BulletShapeInstance>&& shapeInstance, const ESM::Position& position,
+        PhysicsObject(std::shared_ptr<Resource::PhysicsShapeInstance>&& shapeInstance, const ESM::Position& position,
             float localScaling)
             : mShapeInstance(std::move(shapeInstance))
             , mObjectTransform{ position, localScaling }
-            , mCollisionObject(BulletHelpers::makeCollisionObject(mShapeInstance->mCollisionShape.get(),
-                  Misc::Convert::toBullet(position.asVec3()),
-                  Misc::Convert::toBullet(Misc::Convert::makeOsgQuat(position))))
         {
-            mShapeInstance->setLocalScaling(btVector3(localScaling, localScaling, localScaling));
+            worldTransform.setTrans(position.asVec3());
+            worldTransform.setRotate(Misc::Convert::makeOsgQuat(position));
+            worldTransform = osg::Matrixd::scale(osg::Vec3f(localScaling, localScaling, localScaling)) * worldTransform;
         }
 
-        const std::shared_ptr<Resource::BulletShapeInstance>& getShapeInstance() const noexcept
-        {
-            return mShapeInstance;
-        }
+        const std::shared_ptr<Resource::PhysicsShapeInstance>& getShapeInstance() const noexcept { return mShapeInstance; }
         const DetourNavigator::ObjectTransform& getObjectTransform() const noexcept { return mObjectTransform; }
-        btCollisionObject& getCollisionObject() const noexcept { return *mCollisionObject; }
+        JPH::Shape& getShape() const noexcept { return *mShapeInstance->mCollisionShape.GetPtr(); }
+        const osg::Matrixd& getWorldTransform() const noexcept { return worldTransform; }
 
     private:
-        std::shared_ptr<Resource::BulletShapeInstance> mShapeInstance;
+        std::shared_ptr<Resource::PhysicsShapeInstance> mShapeInstance;
         DetourNavigator::ObjectTransform mObjectTransform;
-        std::unique_ptr<btCollisionObject> mCollisionObject;
+        osg::Matrixd worldTransform;
     };
 
     struct TilesData
     {
         const RecastSettings mSettings;
         TileCachedRecastMeshManager mTileCachedRecastMeshManager;
-        std::vector<BulletObject> mObjects;
+        std::vector<PhysicsObject> mObjects;
         std::vector<std::unique_ptr<ESM::Land::LandData>> mLandData;
         std::vector<std::vector<float>> mHeightfields;
 
@@ -89,7 +87,7 @@ namespace NavMeshTool
     struct WorldspaceData
     {
         ESM::RefId mWorldspace;
-        btAABB mAabb;
+        JPH::AABox mAabb;
         bool mAabbInitialized = false;
         std::vector<DetourNavigator::TilePosition> mTiles;
         std::shared_ptr<TilesData> mTilesData;
@@ -101,7 +99,7 @@ namespace NavMeshTool
         const EsmLoader::EsmData& esmData, bool processInteriorCells, const std::regex& worldspaceFilter);
 
     WorldspaceData gatherWorldspaceData(const DetourNavigator::Settings& settings, ESM::ReadersCache& readers,
-        const VFS::Manager& vfs, Resource::BulletShapeManager& bulletShapeManager, const EsmLoader::EsmData& esmData,
+        const VFS::Manager& vfs, Resource::PhysicsShapeManager& physicsShapeManager, const EsmLoader::EsmData& esmData,
         bool writeBinaryLog, ESM::RefId worldspace, std::span<const std::size_t> cells);
 }
 

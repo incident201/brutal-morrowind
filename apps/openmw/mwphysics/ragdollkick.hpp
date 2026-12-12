@@ -4,32 +4,32 @@
 #include "ragdollenhancement.hpp"
 #include <optional>
 #include <vector>
-#include <BulletDynamics/Dynamics/btRigidBody.h>
+#include <Jolt/Physics/Body/BodyInterface.h>
 
 namespace MWPhysics::RagdollKick
 {
     // One point contact on the struck body. Connected bodies respond through
-    // Bullet's joints; never assign a shared launch or rotation to the fragment.
+    // Jolt's joints; never assign a shared launch or rotation to the fragment.
     struct Plan
     {
-        std::vector<btRigidBody*> bodies;
-        btRigidBody* hit = nullptr;
-        btVector3 totalImpulse{ 0, 0, 0 }, arm{ 0, 0, 0 }, pointAngularImpulse{ 0, 0, 0 };
-        btScalar mass = 0;
+        std::vector<JPH::Body*> bodies;
+        JPH::Body* hit = nullptr;
+        JPH::Vec3 totalImpulse{ 0, 0, 0 }, arm{ 0, 0, 0 }, pointAngularImpulse{ 0, 0, 0 };
+        float mass = 0;
 
-        void apply() const
+        void apply(JPH::BodyInterface& interface) const
         {
-            for (auto* body : bodies) body->activate(true);
-            hit->applyImpulse(totalImpulse, arm);
+            for (auto* body : bodies) interface.ActivateBody(body->GetID());
+            hit->AddImpulse(totalImpulse, hit->GetCenterOfMassPosition() + arm);
         }
     };
 
-    inline std::optional<Plan> prepare(const std::vector<btRigidBody*>& bodies,
-        btRigidBody* hit, const btVector3& point, const btVector3& deltaVelocity)
+    inline std::optional<Plan> prepare(const std::vector<JPH::Body*>& bodies,
+        JPH::Body* hit, const JPH::Vec3& point, const JPH::Vec3& deltaVelocity)
     {
         using RagdollEnhancement::finite;
         if (!hit || bodies.empty() || !finite(point) || !finite(deltaVelocity)
-            || !finite(deltaVelocity.length2()) || deltaVelocity.length2() > btScalar(2000) * 2000)
+            || !finite(deltaVelocity.LengthSq()) || deltaVelocity.LengthSq() > float(2000) * 2000)
             return {};
         Plan plan;
         plan.bodies = bodies;
@@ -37,48 +37,45 @@ namespace MWPhysics::RagdollKick
         bool containsHit = false;
         for (auto* body : bodies)
         {
-            if (!body || !std::isfinite(body->getInvMass()) || body->getInvMass() <= 0
-                || body->getLinearFactor() != btVector3(1, 1, 1)) return {};
+            if (!body || !std::isfinite(inverseMass(*body)) || inverseMass(*body) <= 0) return {};
             containsHit |= body == hit;
-            plan.mass += 1 / body->getInvMass();
+            plan.mass += 1 / inverseMass(*body);
         }
         if (!containsHit || !std::isfinite(plan.mass) || plan.mass <= 0) return {};
         // Use the fragment's contact effective mass to size the kick. At an
         // extremity some of the boot's motion turns the body rather than
         // translating its entire mass. This only sizes J: do not assign the
         // fragment a rigid velocity field; its joints transmit the contact.
-        const auto reference = hit->getCenterOfMassPosition();
-        btVector3 offset(0, 0, 0);
+        const auto reference = centerOfMass(*hit);
+        JPH::Vec3 offset(0, 0, 0);
         for (auto* body : bodies)
-            offset += (body->getCenterOfMassPosition() - reference) / body->getInvMass();
+            offset += (centerOfMass(*body) - reference) / inverseMass(*body);
         offset /= plan.mass;
-        btMatrix3x3 inertia(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        JPH::Mat44 inertia = JPH::Mat44::sZero();
         for (auto* body : bodies)
         {
-            const auto inverse = body->getInvInertiaTensorWorld();
-            if (!finite(inverse.determinant()) || inverse.determinant() <= 0) return {};
-            const auto r = body->getCenterOfMassPosition() - reference - offset;
-            inertia += inverse.inverse() + btMatrix3x3(
-                r.y() * r.y() + r.z() * r.z(), -r.x() * r.y(), -r.x() * r.z(),
-                -r.y() * r.x(), r.x() * r.x() + r.z() * r.z(), -r.y() * r.z(),
-                -r.z() * r.x(), -r.z() * r.y(), r.x() * r.x() + r.y() * r.y()) * (1 / body->getInvMass());
+            const auto inverse = body->GetInverseInertia();
+            if (!finite(inverse.GetDeterminant3x3()) || inverse.GetDeterminant3x3() <= 0) return {};
+            const auto r = centerOfMass(*body) - reference - offset;
+            inertia = inertia + inverse.Inversed3x3()
+                + (JPH::Mat44::sScale(r.LengthSq()) - JPH::Mat44::sOuterProduct(r, r)) * (1 / inverseMass(*body));
         }
-        if (!finite(inertia.determinant()) || inertia.determinant() <= 0) return {};
-        const auto speed = deltaVelocity.length();
-        const btVector3 direction = speed > btScalar(1e-6) ? deltaVelocity / speed : btVector3(0, 0, 0);
-        const auto lever = (point - reference - offset).cross(direction);
-        const btScalar inverseMass = 1 / plan.mass + lever.dot(inertia.inverse() * lever);
-        if (!finite(inverseMass) || inverseMass <= 0) return {};
-        plan.totalImpulse = deltaVelocity / inverseMass;
-        plan.arm = point - hit->getCenterOfMassPosition();
-        plan.pointAngularImpulse = plan.arm.cross(plan.totalImpulse);
-        const btVector3 linear = hit->getLinearVelocity() + plan.totalImpulse * hit->getInvMass();
-        const btVector3 angular = hit->getAngularVelocity()
-            + (hit->getInvInertiaTensorWorld() * plan.pointAngularImpulse) * hit->getAngularFactor();
-        if (!finite(plan.totalImpulse) || !finite(plan.totalImpulse.length2())
-            || plan.totalImpulse.length2() > btScalar(200000) * 200000 || !finite(plan.arm)
-            || !finite(plan.pointAngularImpulse) || !finite(plan.pointAngularImpulse.length2())
-            || !finite(linear) || !finite(linear.length2()) || !finite(angular) || !finite(angular.length2())) return {};
+        if (!finite(inertia.GetDeterminant3x3()) || inertia.GetDeterminant3x3() <= 0) return {};
+        const auto speed = deltaVelocity.Length();
+        const JPH::Vec3 direction = speed > float(1e-6) ? deltaVelocity / speed : JPH::Vec3(0, 0, 0);
+        const auto lever = (point - reference - offset).Cross(direction);
+        const float contactInverseMass = 1 / plan.mass + lever.Dot(inertia.Inversed3x3().Multiply3x3(lever));
+        if (!finite(contactInverseMass) || contactInverseMass <= 0) return {};
+        plan.totalImpulse = deltaVelocity / contactInverseMass;
+        plan.arm = point - centerOfMass(*hit);
+        plan.pointAngularImpulse = plan.arm.Cross(plan.totalImpulse);
+        const JPH::Vec3 linear = hit->GetLinearVelocity() + plan.totalImpulse * inverseMass(*hit);
+        const JPH::Vec3 angular = hit->GetAngularVelocity()
+            + (hit->GetInverseInertia().Multiply3x3(plan.pointAngularImpulse));
+        if (!finite(plan.totalImpulse) || !finite(plan.totalImpulse.LengthSq())
+            || plan.totalImpulse.LengthSq() > float(200000) * 200000 || !finite(plan.arm)
+            || !finite(plan.pointAngularImpulse) || !finite(plan.pointAngularImpulse.LengthSq())
+            || !finite(linear) || !finite(linear.LengthSq()) || !finite(angular) || !finite(angular.LengthSq())) return {};
         return plan;
     }
 }

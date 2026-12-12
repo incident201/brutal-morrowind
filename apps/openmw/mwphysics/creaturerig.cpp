@@ -15,7 +15,8 @@
 #include <utility>
 #include <vector>
 
-#include <LinearMath/btConvexHullComputer.h>
+#include <components/misc/convert.hpp>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <osg/Geometry>
 #include <osg/LightSource>
 #include <osg/MatrixTransform>
@@ -320,69 +321,33 @@ namespace MWPhysics
                 }
             }
 
-            btConvexHullComputer computer;
-            computer.compute(&pts[0].x(), static_cast<int>(sizeof(osg::Vec3f)), static_cast<int>(pts.size()), 0.f, 0.f);
-            if (computer.vertices.size() < 4 || computer.faces.size() < 4)
+            JPH::ConvexHullShapeSettings settings;
+            settings.mPoints.reserve(pts.size());
+            for (const auto& p : pts)
+                settings.mPoints.push_back(Misc::Convert::toJolt<JPH::Vec3>(p));
+            auto result = settings.Create();
+            if (result.HasError() || !std::isfinite(result.Get()->GetVolume()) || result.Get()->GetVolume() < 1e-3f)
             {
                 const osg::Vec3f half(std::max(0.5f * extents[0], 1.2f),
                     std::max(0.5f * extents[1], 1.2f), std::max(0.5f * extents[2], 1.2f));
                 return makeFallbackBoxHull(mean, half);
             }
 
-            // Compute exact convex polyhedron volume & volumetric centroid via signed tetrahedra.
-            btVector3 ref(0, 0, 0);
-            for (int i = 0; i < computer.vertices.size(); ++i)
-                ref += computer.vertices[i];
-            ref /= static_cast<btScalar>(computer.vertices.size());
-
-            double totalVol = 0.0;
-            double cx = 0.0, cy = 0.0, cz = 0.0;
-            for (int f = 0; f < computer.faces.size(); ++f)
-            {
-                const btConvexHullComputer::Edge* first = &computer.edges[computer.faces[f]];
-                const int v0 = first->getSourceVertex();
-                const btConvexHullComputer::Edge* edge = first->getNextEdgeOfFace();
-                int v1 = edge->getSourceVertex();
-                edge = edge->getNextEdgeOfFace();
-                while (edge != first)
-                {
-                    const int v2 = edge->getSourceVertex();
-                    const btVector3 p0 = computer.vertices[v0] - ref;
-                    const btVector3 p1 = computer.vertices[v1] - ref;
-                    const btVector3 p2 = computer.vertices[v2] - ref;
-                    const double tetVol = static_cast<double>(p0.dot(p1.cross(p2))) / 6.0;
-                    totalVol += tetVol;
-                    cx += tetVol * static_cast<double>(p0.x() + p1.x() + p2.x()) * 0.25;
-                    cy += tetVol * static_cast<double>(p0.y() + p1.y() + p2.y()) * 0.25;
-                    cz += tetVol * static_cast<double>(p0.z() + p1.z() + p2.z()) * 0.25;
-                    v1 = v2;
-                    edge = edge->getNextEdgeOfFace();
-                }
-            }
-
+            const auto& convex = static_cast<const JPH::ConvexHullShape&>(*result.Get());
             CreatureHull hull;
-            if (std::abs(totalVol) < 1e-3 || !std::isfinite(totalVol))
-            {
-                const osg::Vec3f half(std::max(0.5f * extents[0], 1.2f),
-                    std::max(0.5f * extents[1], 1.2f), std::max(0.5f * extents[2], 1.2f));
-                return makeFallbackBoxHull(mean, half);
-            }
-            hull.mVolume = static_cast<float>(std::abs(totalVol));
-            hull.mCenter = osg::Vec3f(
-                static_cast<float>(ref.x() + cx / totalVol),
-                static_cast<float>(ref.y() + cy / totalVol),
-                static_cast<float>(ref.z() + cz / totalVol));
+            hull.mVolume = convex.GetVolume();
+            hull.mCenter = Misc::Convert::toOsg(convex.GetCenterOfMass());
+            const auto point = [&](int index) {
+                return Misc::Convert::toOsg(convex.GetPoint(index) + convex.GetCenterOfMass());
+            };
             hull.mMinThickness = std::max(0.5f * std::min({ extents[0], extents[1], extents[2] }), 0.8f);
 
-            const int numHullVerts = computer.vertices.size();
+            const int numHullVerts = static_cast<int>(convex.GetNumPoints());
             if (static_cast<std::size_t>(numHullVerts) <= sMaxHullVertices)
             {
                 hull.mVertices.reserve(numHullVerts);
                 for (int i = 0; i < numHullVerts; ++i)
-                    hull.mVertices.emplace_back(
-                        static_cast<float>(computer.vertices[i].x()),
-                        static_cast<float>(computer.vertices[i].y()),
-                        static_cast<float>(computer.vertices[i].z()));
+                    hull.mVertices.push_back(point(i));
             }
             else
             {
@@ -394,19 +359,14 @@ namespace MWPhysics
                     float bestDot = -std::numeric_limits<float>::infinity();
                     for (int i = 0; i < numHullVerts; ++i)
                     {
-                        const float proj = static_cast<float>(computer.vertices[i].x()) * d.x()
-                            + static_cast<float>(computer.vertices[i].y()) * d.y()
-                            + static_cast<float>(computer.vertices[i].z()) * d.z();
+                        const float proj = point(i) * d;
                         if (proj > bestDot) { bestDot = proj; bestIdx = i; }
                     }
                     chosen.insert(bestIdx);
                 }
                 hull.mVertices.reserve(chosen.size());
                 for (int idx : chosen)
-                    hull.mVertices.emplace_back(
-                        static_cast<float>(computer.vertices[idx].x()),
-                        static_cast<float>(computer.vertices[idx].y()),
-                        static_cast<float>(computer.vertices[idx].z()));
+                    hull.mVertices.push_back(point(idx));
             }
             return hull;
         }
@@ -681,8 +641,8 @@ namespace MWPhysics
             }
 
             // Candidate C: Single 2-means spatial bisection (L-shapes, V-shapes, horns, snouts, bent wings).
-            // Cap at 2 child hulls per part so nearly-convex limbs remain single btConvexHullShapes
-            // instead of heavy multi-hull btCompoundShapes on triangle-mesh floors.
+            // Cap at 2 child hulls per part so nearly-convex limbs remain single convex hulls
+            // instead of heavy compound shapes on triangle-mesh floors.
             {
                 std::vector<osg::Vec3f> aPts, bPts;
                 if (splitTwoMeans(allPts, aPts, bPts))
@@ -914,7 +874,10 @@ namespace MWPhysics
                 // completely flat instead of locking into an umbrella tripod on the floor.
                 swing1 = (archetype == CreatureArchetype::Aquatic) ? 140.f : 95.f;
                 swing2 = (archetype == CreatureArchetype::Aquatic) ? 140.f : 95.f;
-                twist = 55.f;
+                // Axial twist is free on flexible aquatic appendages. A hard
+                // twist stop at the far end of this wide cone can rotate the
+                // entire chain when a curled tentacle changes direction.
+                twist = archetype == CreatureArchetype::Aquatic ? 180.f : 55.f;
                 return;
             }
             if (isWing)
@@ -935,7 +898,7 @@ namespace MWPhysics
                 if (containsAny(lowerBone, { "head", "body", "cowbody", "netch" }))
                 { swing1 = 35.f; swing2 = 35.f; twist = 20.f; }
                 else
-                { swing1 = 135.f; swing2 = 135.f; twist = 55.f; }
+                { swing1 = 95.f; swing2 = 95.f; twist = 55.f; }
                 return;
             }
             if (archetype == CreatureArchetype::Flyer)
@@ -1643,6 +1606,33 @@ namespace MWPhysics
                 }
             }
 
+            // Some models have a ground-level node with no skin or just
+            // a tiny marker mesh (e.g. a silt strider) as the lowest
+            // common ancestor of their torso and legs. It is an animation
+            // handle, not a physical part. Use the largest attached body as
+            // the hub and attach the other branches to it at their pivots.
+            if (!isUprightBiped && parts.size() > 1 && partDiag(parts.at(rootBone)) < .005f * bodyDiag)
+            {
+                std::string hub;
+                float largest = 0.f;
+                for (const auto& [name, part] : parts)
+                {
+                    if (name == rootBone || nearestPart(name) != rootBone)
+                        continue;
+                    const float size = partDiag(part);
+                    if (size > largest)
+                    {
+                        hub = name;
+                        largest = size;
+                    }
+                }
+                if (!hub.empty())
+                {
+                    parts.erase(rootBone);
+                    rootBone = hub;
+                }
+            }
+
             // Order parts root-first, parents before children.
             std::vector<std::string> ordered;
             ordered.reserve(parts.size());
@@ -1701,6 +1691,15 @@ namespace MWPhysics
             rig.mArchetype = archetype;
             rig.mBodyExtent = bodyDiag;
             rig.mParts.resize(ordered.size());
+            // Physics needs the hub first. To apply world-space matrices we
+            // must instead write every NIF ancestor before its descendants.
+            for (const auto& name : td.mOrder)
+            {
+                if (name == rootBone)
+                    break;
+                if (parts.contains(name))
+                    ++rig.mRootPoseIndex;
+            }
 
             float totalWorldVolume = 0.f;
             std::vector<float> partWorldVolumes(ordered.size(), 1.f);
@@ -1770,7 +1769,12 @@ namespace MWPhysics
                 part.mParent = parentIdx[i];
                 part.mBindWorld = bNode.mBindWorld;
                 const float partMinThickness = std::clamp(bodyDiag * 0.009f, sMinHullThickness, 4.5f) / meanScale;
-                part.mHulls = buildPartHulls(localGroups, (bodyDiag * 0.03f) / meanScale, partMinThickness,
+                const bool foot = containsAny(lower, {"foot", "hoof", "toe"});
+                // A flat foot bearing the entire chain can pivot across a
+                // one-sided triangle during the angular part of a step.
+                // Give only those thin soles a load-bearing contact patch.
+                part.mHulls = buildPartHulls(localGroups, (bodyDiag * 0.03f) / meanScale,
+                    foot ? 2.f * partMinThickness : partMinThickness,
                     archetype != CreatureArchetype::Aquatic);
 
                 // Volume-weighted COM, total volume, and bounding principal dimensions in bone-local space.
@@ -1922,7 +1926,7 @@ namespace MWPhysics
             }
 
             // Sublinear total mass from real polyhedron volume, smoothed along parent-child chains
-            // with healthy anatomical hierarchy (core heavier than distal extremities) so Bullet's
+            // with healthy anatomical hierarchy (core heavier than distal extremities) so the solver's
             // PGS solver stays rock-solid and heavy boots/horns/wings never prop corpses upright.
             float totalMass = std::clamp(
                 sHumanMass * std::pow(std::max(totalWorldVolume, 100.f) / sHumanVolume, 0.75f), 4.f, 400.f);

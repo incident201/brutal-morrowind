@@ -1,17 +1,9 @@
 #ifndef OPENMW_MWPHYSICS_HEIGHTFIELD_H
 #define OPENMW_MWPHYSICS_HEIGHTFIELD_H
 
-#include <LinearMath/btScalar.h>
-
-#include <memory>
-#include <vector>
-
-class btCollisionObject;
-class btHeightfieldTerrainShape;
-
-namespace ESMTerrain
+namespace JPH
 {
-    class LandObject;
+    class Body;
 }
 
 namespace MWPhysics
@@ -22,25 +14,14 @@ namespace MWPhysics
     {
     public:
         HeightField(const float* heights, int x, int y, int size, int verts, float minH, float maxH,
-            std::shared_ptr<const ESMTerrain::LandObject> holdObject, PhysicsTaskScheduler* scheduler);
+            PhysicsTaskScheduler* scheduler);
         ~HeightField();
-
-        btCollisionObject* getCollisionObject();
-        const btCollisionObject* getCollisionObject() const;
-        const btHeightfieldTerrainShape* getShape() const;
+        HeightField(const HeightField&) = delete;
+        HeightField& operator=(const HeightField&) = delete;
 
     private:
-        std::unique_ptr<btHeightfieldTerrainShape> mShape;
-        std::unique_ptr<btCollisionObject> mCollisionObject;
-        std::shared_ptr<const ESMTerrain::LandObject> mHoldObject;
-#if BT_BULLET_VERSION < 310
-        std::vector<btScalar> mHeights;
-#endif
-
+        JPH::Body* mPhysicsBody;
         PhysicsTaskScheduler* mTaskScheduler;
-
-        void operator=(const HeightField&);
-        HeightField(const HeightField&);
     };
 }
 
