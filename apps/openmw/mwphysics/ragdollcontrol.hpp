@@ -1086,7 +1086,7 @@ namespace MWPhysics
         {
             if (!mConfig.waterEnabled) return;
             for (const auto& [body, density] : mWaterBodies)
-                applyWaterForces(*body, mConfig.waterHeight, density, dt, 2.2f, 3.f, 0.f);
+                applyWaterForces(*body, mConfig.waterHeight, density, mWorld->GetGravity(), dt);
         }
 
         void afterStep(JPH::PhysicsSystem* world, float dt) override

@@ -338,9 +338,39 @@ namespace
         step(24);
         EXPECT_LT(stone->GetPosition().GetZ(), 24);
         auto* wood = add(new JPH::SphereShape(2), RVec3(20, 0, 20), Layers::PROP);
-        applyWaterForces(*wood, 25.f, .5f, 1.f / 120, 2.f, 3.f, 0.f);
+        applyWaterForces(*wood, 25.f, .5f, mWorld.GetGravity(), 1.f / 120);
         step();
         EXPECT_GT(wood->GetLinearVelocity().GetZ(), 0);
+    }
+
+    TEST_F(JoltWorld, FluidDragFollowsTheSubmergedShapeAndDoesNotWakeRestingBodies)
+    {
+        const auto gravity = mWorld.GetGravity();
+        const auto velocity = Vec3(150, 0, 0);
+        const auto spin = Vec3(0, 0, 2);
+        auto* broad = add(new JPH::BoxShape(Vec3(1, 8, 4)), RVec3(0, 0, -20), Layers::PROP);
+        auto* narrow = add(new JPH::BoxShape(Vec3(8, 1, 4)), RVec3(40, 0, -20), Layers::PROP);
+        auto* dry = add(new JPH::BoxShape(Vec3(1, 8, 4)), RVec3(0, 0, 20), Layers::PROP);
+        auto* heavy = add(new JPH::SphereShape(2), RVec3(0, 40, -20), Layers::RAGDOLL);
+        for (auto* body : { broad, narrow, dry, heavy })
+        {
+            body->SetLinearVelocity(velocity);
+            body->SetAngularVelocity(spin);
+            applyWaterForces(*body, 0.f, body == heavy ? 2.f : 1.f, gravity, 1.f / 120);
+        }
+        EXPECT_LT(broad->GetLinearVelocity().GetX(), narrow->GetLinearVelocity().GetX());
+        EXPECT_LT(narrow->GetLinearVelocity().GetX(), velocity.GetX());
+        EXPECT_LT(broad->GetAngularVelocity().GetZ(), spin.GetZ());
+        EXPECT_LT(heavy->GetAngularVelocity().GetZ(), spin.GetZ());
+        EXPECT_EQ(dry->GetLinearVelocity(), velocity);
+        EXPECT_EQ(dry->GetAngularVelocity(), spin);
+        step();
+        EXPECT_NEAR(broad->GetLinearVelocity().GetZ(), 0.f, .02f);
+        EXPECT_LT(heavy->GetLinearVelocity().GetZ(), 0.f);
+        mWorld.GetBodyInterface().DeactivateBody(heavy->GetID());
+        applyWaterForces(*heavy, 0.f, .5f, gravity, 1.f / 120);
+        EXPECT_FALSE(heavy->IsActive());
+        EXPECT_TRUE(heavy->GetLinearVelocity().IsNearZero());
     }
 
     TEST_F(JoltWorld, SweptLimbFindsTargetsInOrderButCannotReachThroughAWall)

@@ -107,25 +107,16 @@ namespace MWPhysics
         return hits.HadHit();
     }
 
-    inline void applyWaterForces(JPH::Body& body, float height, float density, float dt,
-        float linearDrag, float angularDrag, float quadraticDrag)
+    inline void applyWaterForces(JPH::Body& body, float height, float density, JPH::Vec3Arg gravity, float dt)
     {
-        if (!body.IsActive() || !body.IsDynamic() || body.GetWorldSpaceBounds().mMin.GetZ() >= height)
+        if (!body.IsActive() || !body.IsDynamic() || body.GetWorldSpaceBounds().mMin.GetZ() >= height || density <= 0.f)
             return;
-        float volume, submerged;
-        JPH::Vec3 center;
-        body.GetSubmergedVolume(JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), volume, submerged, center);
-        if (volume <= 0.f || submerged <= 0.f || density <= 0.f)
-            return;
-        // Jolt integrates the submerged polyhedron and applies the impulse
-        // at its buoyancy center. Retain the game's material-specific drag.
-        const float wetTime = std::clamp(submerged / volume, 0.f, 1.f) * dt;
-        const auto velocity = body.GetLinearVelocity();
-        body.SetLinearVelocity(velocity * (std::exp(-linearDrag * wetTime)
-            / (1.f + quadraticDrag * velocity.Length() * wetTime)));
-        body.SetAngularVelocity(body.GetAngularVelocity() * std::exp(-angularDrag * wetTime));
-        body.ApplyBuoyancyImpulse(volume, submerged, center, 1.f / density, 0, 0, JPH::Vec3::sZero(),
-            JPH::Vec3(0, 0, -627.2f), dt);
+        // Jolt integrates the submerged shape. Its drag model accounts for
+        // projected area, velocity at the centre of buoyancy and inertia.
+        constexpr float linearDrag = .5f;
+        constexpr float angularDrag = .01f;
+        body.ApplyBuoyancyImpulse(JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), 1.f / density,
+            linearDrag, angularDrag, JPH::Vec3::sZero(), gravity, dt);
     }
 }
 #endif

@@ -24,7 +24,7 @@ namespace MWPhysics
     {
         if (mWaterEnabled)
             for (const auto& [body, prop] : mDynamicTransforms)
-                applyWaterForces(*body, mWaterHeight, prop.waterDensity, dt, 2.6f, 3.5f, .0055f);
+                applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
     }
 
     void PhysicsTaskScheduler::trackDynamicProp(const Object& object, JPH::Body* body)
