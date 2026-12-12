@@ -1775,7 +1775,12 @@ namespace MWPhysics
             || !ptr.getClass().getCreatureStats(ptr).isDead())
             return false;
         const auto found = mRagdolls.find(ptr.mRef);
-        return found != mRagdolls.end() && found->second->detachHead(cutVelocity, headAngularImpulse, corpseCut);
+        if (found == mRagdolls.end())
+            return false;
+        const auto* animation = dynamic_cast<MWRender::NpcAnimation*>(
+            MWBase::Environment::get().getWorld()->getAnimation(ptr));
+        return found->second->detachHead(cutVelocity, headAngularImpulse, corpseCut,
+            animation ? animation->getDetachedHeadNode() : nullptr);
     }
 
     bool PhysicsSystem::detachNpcRagdollTorso(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
@@ -1799,16 +1804,23 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::detachNpcRagdollLimbs(const MWWorld::Ptr& ptr, unsigned mask,
-        const osg::Vec3f& cutVelocity, const std::string& savedPose)
+        const osg::Vec3f& cutVelocity, const std::string& savedPose, std::string_view bonePose)
     {
         if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         const auto found = mRagdolls.find(ptr.mRef);
-        if (found == mRagdolls.end() || !found->second->detachLimbs(mask, cutVelocity, savedPose)) return false;
-        if (!savedPose.empty())
-            if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+        if (found == mRagdolls.end() || !found->second->detachLimbs(mask, cutVelocity, savedPose, bonePose)) return false;
+        if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+        {
+            if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
+                found->second->updateDetachedLimbShapes(npc->getDetachedLimbGeometry());
+            if (!savedPose.empty())
+            {
+                found->second->fitRestoredFragments();
                 for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
                     animation->setBoneWorldMatrix(bone, matrix);
+            }
+        }
         return true;
     }
 
@@ -2352,6 +2364,16 @@ namespace MWPhysics
                 cancel.push_back(ptr);
                 continue;
             }
+            // Looting armor rebuilds the visible cut even on a sleeping
+            // corpse. The new shape may no longer be supported by the floor.
+            if (ragdoll->hasDetachedFragments())
+                if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
+                {
+                    if (ragdoll->isHeadDetached())
+                        ragdoll->updateDetachedHeadShape(npc->getDetachedHeadNode());
+                    if (ragdoll->getSeveredLimbsMask())
+                        ragdoll->updateDetachedLimbShapes(npc->getDetachedLimbGeometry());
+                }
             auto poses = ragdoll->getBonePoses(std::nullopt, true);
             // The sleeping pose was already published. Avoid computing every
             // hull's support point and moving an unchanged reference each frame.
@@ -3355,8 +3377,7 @@ namespace MWPhysics
             grip.half = (hi - lo) * .5f;
             if (fragment == Ragdoll::HeadFragment)
             {
-                // The capsule only defines the neck axis. Use the rendered
-                // head bone to find the face and crown in that capsule's frame.
+                // Use the rendered bone to orient the face and crown in the body's frame.
                 const auto& bone = ragdoll.getHeadBoneFromBody();
                 grip.head = true;
                 grip.headUp = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), bone);
@@ -3364,8 +3385,21 @@ namespace MWPhysics
                 grip.headForward = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), bone);
                 grip.headForward -= grip.headUp * (grip.headForward * grip.headUp);
                 grip.headForward.normalize();
-                grip.contact -= grip.headUp * grip.half.y();
-                grip.thickness = ragdoll.isCreature() ? std::clamp(grip.half[2], 3.f, 14.f) : grip.half[2];
+                if (ragdoll.isCreature())
+                {
+                    grip.contact -= grip.headUp * grip.half.y();
+                    grip.thickness = std::clamp(grip.half[2], 3.f, 14.f);
+                }
+                else
+                {
+                    // Rest the skull on the palm. Helmets change the clearance
+                    // around this anchor while the hand stays under the jaw.
+                    grip.center = {};
+                    grip.contact = -grip.headUp * Ragdoll::NpcHeadRadius;
+                    grip.thickness = Ragdoll::NpcHeadRadius;
+                    for (int i = 0; i < 3; ++i)
+                        grip.half[i] = std::max(std::abs(lo[i]), std::abs(hi[i]));
+                }
                 if (ragdoll.isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
                     grip.dual = true;
             }

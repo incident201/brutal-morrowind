@@ -15,11 +15,17 @@
 #include <vector>
 #include <osg/Matrixf>
 #include <osg/Vec3f>
+#include <osg/observer_ptr>
 #include "ptrholder.hpp"
 #include "ragdollstep.hpp"
 namespace JPH
 {
     class RagdollSettings;
+}
+
+namespace MWRender
+{
+    struct LimbSeveringGeometry;
 }
 
 namespace MWPhysics
@@ -78,11 +84,16 @@ namespace MWPhysics
         float speed() const { return mMaxSpeed; }
         float angularSpeed() const { return mMaxAngularSpeed; }
         // Zero cut velocity restores a saved severed state without relaunching.
-        bool detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut = false);
+        bool detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut,
+            osg::Node* geometry);
+        void updateDetachedHeadShape(osg::Node* geometry);
+        void updateDetachedLimbShapes(const MWRender::LimbSeveringGeometry* geometry);
         bool detachTorso(const osg::Vec3f& cutVelocity, const osg::Vec3f& upperSeparation,
             const std::string& savedPose = {}, bool corpseCut = false);
         std::string getBisectionPoseData() const;
-        bool detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose = {});
+        bool detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose,
+            std::string_view bonePose);
+        void fitRestoredFragments();
         std::string getLimbSeveringPoseData() const;
         void sleep();
         const std::string& getAssemblyPose() const { return mAssemblyPose; }
@@ -103,6 +114,7 @@ namespace MWPhysics
         bool isDetachedHeadPart(std::size_t part) const;
         unsigned fragmentIndex(std::size_t part) const;
         static constexpr unsigned HeadFragment = 16;
+        static constexpr float NpcHeadRadius = 8.f;
         static constexpr unsigned BisectionFragment = 32;
         MWWorld::DetachedFragmentValues detachedFragmentDistances(const osg::Vec3f& from) const;
         unsigned detachedFragment(std::size_t part) const;
@@ -137,6 +149,9 @@ namespace MWPhysics
         void guardSuperKickSpawn();
     private:
         struct Part;
+        void fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices);
+        void alignNpcFragments(std::vector<JPH::RMat44>& poses, std::string_view bonePose,
+            const JPH::RMat44& frame, const std::vector<unsigned>& fragments) const;
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
         bool isDescendantOf(std::size_t part, std::size_t root) const;
         void makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass);
@@ -174,6 +189,7 @@ namespace MWPhysics
         float mLandingCount=0.f, mLastFallHeight=0.f, mLastFallDamage=0.f;
         std::string mAssemblyPose;
         bool mHeadDetached = false;
+        osg::observer_ptr<osg::Node> mHeadGeometry, mLimbGeometry;
         bool mTorsoDetached = false;
         unsigned mSeveredLimbsMask = 0;
         std::size_t mHeadPart = 0;

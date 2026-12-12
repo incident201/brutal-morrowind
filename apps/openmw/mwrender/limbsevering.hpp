@@ -17,6 +17,9 @@ namespace MWRender
         {
             unsigned bit = 0;
             std::string name, parent, child;
+            // An arm still articulates at the elbow after separation.
+            std::string distal;
+            osg::Matrixd toDistal;
             osg::Matrixf parentWorld, childWorld, childInParent;
             osg::Vec3f center, normal;
             float distance = 0, length = 0;
@@ -56,6 +59,8 @@ namespace MWRender
         void addDecal(int part, unsigned ordinal, const std::string& model, std::uint64_t fingerprint,
             const SceneUtil::SurfaceDecals::PatchData& patch);
         void clearDecals();
+        using CollisionVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
+        CollisionVertices getCollisionVertices() const;
         struct FrozenBone
         {
             std::string parent;

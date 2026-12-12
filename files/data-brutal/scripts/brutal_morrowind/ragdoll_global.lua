@@ -163,7 +163,8 @@ return {
                                 decapitate(actor,entry.velocity,entry.decapDirection or entry.cutDirection,entry.corpseCut==true,entry.headCutPoseData)
                             end
                             if limbsPending then
-                                severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection or entry.cutDirection,entry.limbSavedPose,entry.limbCorpseCut==true)
+                                severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection or entry.cutDirection,
+                                    entry.limbSavedPose,entry.limbCorpseCut==true,limbPose=='LSP1' and entry.ragdollPose or nil)
                             end
                         end
                     -- Only whole bodies can be fitted to the floor as a unit.

@@ -70,7 +70,7 @@ namespace MWRender
     struct LimbSeveringGeometry::Source
     {
         std::mutex mutex;
-        struct BonePose { osg::Matrixf world; unsigned region = 0; };
+        struct BonePose { osg::Matrixf world; unsigned region = 0, distal = 0; };
         struct CutPose
         {
             unsigned bit;
@@ -130,7 +130,7 @@ namespace MWRender
 
         osg::Geometry* sample(unsigned region, unsigned frame)
         {
-            if (traversal[region] == frame) return sampled[region];
+            if (frame != ~0u && traversal[region] == frame) return sampled[region];
             traversal[region] = frame;
             sampled[region] = nullptr;
             const auto anchor = bones(anchors[region]);
@@ -265,6 +265,83 @@ namespace MWRender
             lastTraversal = ~0u;
         }
 
+        bool pose(osg::Geometry* buffer, unsigned frame) const
+        {
+            std::lock_guard sourceLock(source->mutex);
+            const auto* sampled = source->sample(side, frame);
+            if (sampled)
+            {
+                const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
+                const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
+                const auto* t = dynamic_cast<const osg::Vec4Array*>(sampled->getTexCoordArray(7));
+                auto* outP = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
+                auto* outN = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
+                auto* outT = dynamic_cast<osg::Vec4Array*>(buffer->getTexCoordArray(7));
+                if (p)
+                    for (std::size_t i = 0; i < vertices.size(); ++i)
+                    {
+                        const auto& vertex = vertices[i];
+                        // The intersection ring is rigid in the cap's frame.
+                        // Interior sleeve/leg vertices retain full rig motion.
+                        if (vertex.fixedCut >= 0)
+                        {
+                            const auto transform = source->boundaryTransform(vertex, side);
+                            (*outP)[i] = vertex.vertex.p * transform;
+                            if (outN)
+                            {
+                                (*outN)[i] = osg::Matrixd::transform3x3(vertex.vertex.n, transform);
+                                (*outN)[i].normalize();
+                            }
+                            if (outT)
+                            {
+                                const auto& tangent = vertex.vertex.tex[7];
+                                auto xyz = osg::Matrixd::transform3x3(
+                                    osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), transform);
+                                xyz.normalize();
+                                (*outT)[i] = osg::Vec4f(xyz, tangent.w());
+                            }
+                            continue;
+                        }
+                        (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
+                        if (outN && n && n->size() == p->size())
+                        {
+                            (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
+                            (*outN)[i].normalize();
+                        }
+                        if (outT && t && t->size() == p->size())
+                        {
+                            osg::Vec4f tangent;
+                            for (unsigned j = 0; j < 3; ++j)
+                                tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
+                            auto xyz = osg::Matrixd::transform3x3(
+                                osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
+                            xyz.normalize();
+                            (*outT)[i] = osg::Vec4f(xyz, tangent.w());
+                        }
+                    }
+                outP->dirty();
+                if (outN)
+                    outN->dirty();
+                if (outT)
+                    outT->dirty();
+                buffer->dirtyBound();
+                return true;
+            }
+            return false;
+        }
+
+        // Picking can precede the first cull after a save or equipment
+        // change. The wrapper arrays describe the joined pose used to cut
+        // the skin. Skin the first query against the restored bones. Once
+        // the surface has been drawn, use its last displayed buffer.
+        osg::Geometry* pickBuffer() const
+        {
+            if (lastTraversal != ~0u)
+                return buffers[lastTraversal % 2].get();
+            auto* buffer = buffers[0].get();
+            return buffer && pose(buffer, ~0u) ? buffer : nullptr;
+        }
+
         void accept(osg::NodeVisitor& visitor) override
         {
             if (!visitor.validNodeMask(*this))
@@ -272,12 +349,12 @@ namespace MWRender
             if (visitor.getVisitorType() == osg::NodeVisitor::INTERSECTION_VISITOR)
             {
                 std::lock_guard lock(mutex);
-                if (lastTraversal != ~0u && buffers[lastTraversal % 2])
+                if (auto* buffer = pickBuffer())
                 {
                     // Retain the owning fragment in the hit path, but test
                     // the same posed arrays and bounds used for drawing.
                     visitor.pushOntoNodePath(this);
-                    buffers[lastTraversal % 2]->accept(visitor);
+                    buffer->accept(visitor);
                     visitor.popFromNodePath();
                     return;
                 }
@@ -294,82 +371,24 @@ namespace MWRender
                 return;
             if (lastTraversal != frame)
             {
-                std::lock_guard sourceLock(source->mutex);
-                const auto* sampled = source->sample(side, frame);
-                if (sampled)
-                {
-                    const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
-                    const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
-                    const auto* t = dynamic_cast<const osg::Vec4Array*>(sampled->getTexCoordArray(7));
-                    auto* outP = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
-                    auto* outN = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
-                    auto* outT = dynamic_cast<osg::Vec4Array*>(buffer->getTexCoordArray(7));
-                    if (p)
-                        for (std::size_t i = 0; i < vertices.size(); ++i)
-                        {
-                            const auto& vertex = vertices[i];
-                            // The intersection ring is rigid in the cap's frame.
-                            // Interior sleeve/leg vertices retain full rig motion.
-                            if (vertex.fixedCut >= 0)
-                            {
-                                const auto transform = source->boundaryTransform(vertex, side);
-                                (*outP)[i] = vertex.vertex.p * transform;
-                                if (outN)
-                                {
-                                    (*outN)[i] = osg::Matrixd::transform3x3(vertex.vertex.n, transform);
-                                    (*outN)[i].normalize();
-                                }
-                                if (outT)
-                                {
-                                    const auto& tangent = vertex.vertex.tex[7];
-                                    auto xyz = osg::Matrixd::transform3x3(
-                                        osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), transform);
-                                    xyz.normalize();
-                                    (*outT)[i] = osg::Vec4f(xyz, tangent.w());
-                                }
-                                continue;
-                            }
-                            (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
-                            if (outN && n && n->size() == p->size())
-                            {
-                                (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
-                                (*outN)[i].normalize();
-                            }
-                            if (outT && t && t->size() == p->size())
-                            {
-                                osg::Vec4f tangent;
-                                for (unsigned j = 0; j < 3; ++j)
-                                    tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
-                                auto xyz = osg::Matrixd::transform3x3(
-                                    osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
-                                xyz.normalize();
-                                (*outT)[i] = osg::Vec4f(xyz, tangent.w());
-                            }
-                        }
-                    outP->dirty();
-                    if (outN)
-                        outN->dirty();
-                    if (outT)
-                        outT->dirty();
-                    buffer->dirtyBound();
+                if (pose(buffer.get(), frame))
                     lastTraversal = frame;
-                }
             }
             buffer->accept(visitor);
         }
         void accept(osg::PrimitiveFunctor& functor) const override
         {
             std::lock_guard lock(mutex);
-            if (lastTraversal != ~0u && buffers[lastTraversal % 2])
-                buffers[lastTraversal % 2]->accept(functor);
+            if (auto* buffer = pickBuffer())
+                buffer->accept(functor);
             else
                 osg::Geometry::accept(functor);
         }
         void accept(osg::PrimitiveIndexFunctor& functor) const override
         {
             std::lock_guard lock(mutex);
-            if (lastTraversal != ~0u && buffers[lastTraversal % 2])
-                buffers[lastTraversal % 2]->accept(functor);
+            if (auto* buffer = pickBuffer())
+                buffer->accept(functor);
             else
                 osg::Geometry::accept(functor);
         }
@@ -525,6 +544,7 @@ namespace MWRender
             auto* geometry = snapshot.geometry.get();
             const bool alphaDecor = snapshot.alphaDecor
                 || DecapitationGeometry::isAlphaDecor(geometry->getStateSet(), snapshot.statePath);
+            source->snapshot.alphaDecor = alphaDecor;
             const auto* positions = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
             const auto* normals = dynamic_cast<const osg::Vec3Array*>(geometry->getNormalArray());
             const auto* colors = dynamic_cast<const osg::Vec4Array*>(geometry->getColorArray());
@@ -541,8 +561,8 @@ namespace MWRender
                 {
                     const auto world = posedBones(name);
                     if (!world) { failure = 13; return false; }
-                    source->bonePoses.emplace(name, Source::BonePose{ *world, boneRegion(name) });
                     const unsigned target = boneTargets(name), distal = distalTargets(name);
+                    source->bonePoses.emplace(name, Source::BonePose{ *world, boneRegion(name), distal });
                     for (unsigned index : source->rig->getVerticesInfluencedBy(name))
                     {
                         if (index >= positions->size()) return false;
@@ -992,6 +1012,52 @@ namespace MWRender
         if (reconstructionError >= .02f) { failure = 10; return false; }
         failure = 0;
         return true;
+    }
+
+    LimbSeveringGeometry::CollisionVertices LimbSeveringGeometry::getCollisionVertices() const
+    {
+        CollisionVertices result;
+        for (const auto& surface : surfaces)
+        {
+            if (!surface->side || surface->decal || surface->source->snapshot.alphaDecor)
+                continue;
+            const auto& cut = cuts[surface->side - 1];
+            auto& proximal = result[cut.child];
+            const auto& toChild = inverse[surface->side];
+            if (cut.distal.empty())
+            {
+                // Boot and shin move as one rigid link.
+                for (const auto& v : surface->vertices)
+                    proximal.push_back(v.vertex.p * toChild);
+                continue;
+            }
+
+            // A folded elbow can put the hand next to the stump. Use the
+            // skin weights at the actual clipped vertices in the original
+            // joined pose, also when rebuilding after looting a gauntlet.
+            const auto& source = *surface->source;
+            std::vector<float> weights(source.distal.size());
+            if (source.rig)
+            {
+                for (const auto& [name, pose] : source.bonePoses)
+                    if (pose.distal & cut.bit)
+                        source.rig->accumulateBoneWeights(name, weights);
+            }
+            else if (!source.distal.empty() && (source.distal.front() & cut.bit))
+                std::fill(weights.begin(), weights.end(), 1.f);
+            auto& distal = result[cut.distal];
+            for (const auto& v : surface->vertices)
+            {
+                float weight = 0.f;
+                for (unsigned i = 0; i < 3; ++i)
+                    weight += weights[v.indices[i]] * v.weights[i];
+                if (v.fixedCut < 0 && weight >= .5f)
+                    distal.push_back(v.vertex.p * cut.toDistal);
+                else
+                    proximal.push_back(v.vertex.p * toChild);
+            }
+        }
+        return result;
     }
 
     void LimbSeveringGeometry::bindDecalSource(osg::Drawable* drawable, int part, unsigned ordinal,

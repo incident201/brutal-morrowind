@@ -1817,7 +1817,7 @@ namespace MWWorld
     { return mPhysics->getNpcSeveredLimbsMask(ptr); }
 
     bool World::startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-        const osg::Vec3f& cutDirection, const std::string& savedPose, bool corpseCut)
+        const osg::Vec3f& cutDirection, const std::string& savedPose, bool corpseCut, std::string_view bonePose)
     {
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         if (!mask || (mask & ~15u) || !ptr.getClass().isActor() || ptr == getPlayerPtr()
@@ -1853,7 +1853,7 @@ namespace MWWorld
                 velocity.normalize();
                 velocity *= 40.f;
             }
-            if (!mPhysics->detachNpcRagdollLimbs(ptr, mask, velocity, savedPose))
+            if (!mPhysics->detachNpcRagdollLimbs(ptr, mask, velocity, savedPose, bonePose))
             { animation->setLimbsSevered(previousMask); return false; }
         }
         catch (...)

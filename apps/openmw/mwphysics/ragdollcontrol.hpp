@@ -286,6 +286,9 @@ namespace MWPhysics
             if (shapesChanged)
                 for (const auto& shape : mShapes)
                 {
+                    // A detached link keeps its cut surface across profile changes.
+                    if (const auto fragment = fragmentIndex(shape.part); fragment >= 1 && fragment <= 4)
+                        continue;
                     auto* selected = config.enabled ? shape.enhanced : shape.baseline;
                     if (shape.body->GetShape() == selected)
                         continue;

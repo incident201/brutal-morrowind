@@ -5902,7 +5902,15 @@ namespace MWRender
             auto& cut = cuts[i];
             cut.parentWorld = *posedBones(cut.parent);
             cut.childWorld = *posedBones(cut.child);
-            cut.normal = posedBones(nextBones[i])->getTrans() - cut.childWorld.getTrans();
+            const auto next = posedBones(nextBones[i]);
+            if (!next)
+                return false;
+            if (cut.bit & 12u)
+            {
+                cut.distal = nextBones[i];
+                cut.toDistal = osg::Matrixd::inverse(*next);
+            }
+            cut.normal = next->getTrans() - cut.childWorld.getTrans();
             cut.length = cut.normal.normalize();
             if (cut.length < .1f) return false;
             // Place leg cuts just below the knee joint and arm cuts near mid-bicep

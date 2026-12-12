@@ -6,6 +6,7 @@
 #include "ragdoll.hpp"
 #include "creaturerig.hpp"
 #include <components/esm3/loadcrea.hpp>
+#include "../mwrender/limbsevering.hpp"
 #include "../mwworld/livecellref.hpp"
 #include "../mwmechanics/actorutil.hpp"
 #include "ragdollcontrol.hpp"
@@ -33,6 +34,7 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 
+#include <osg/Geometry>
 #include <osg/Quat>
 
 #include <components/misc/convert.hpp>
@@ -381,7 +383,7 @@ namespace MWPhysics
         constexpr PartDef sPartDefs[] = {
             { "Bip01 Pelvis", "Bip01 Spine1", 11.f, 12.f, -1, 0, 0, 0, 0.8f },
             { "Bip01 Spine1", "Bip01 Neck", 12.f, 15.f, 0, 25, 25, 15, 0.65f },
-            { "Bip01 Head", "", 8.f, 5.f, 1, 40, 40, 40, 0.95f },
+            { "Bip01 Head", "", Ragdoll::NpcHeadRadius, 5.f, 1, 40, 40, 40, 0.95f },
             { "Bip01 L UpperArm", "Bip01 L Forearm", 4.5f, 3.f, 1, 80, 80, 40, 0.98f },
             { "Bip01 L Forearm", "Bip01 L Hand", 4.f, 2.f, 3, 70, 10, 20, 0.98f },
             { "Bip01 R UpperArm", "Bip01 R Forearm", 4.5f, 3.f, 1, 80, 80, 40, 0.98f },
@@ -432,6 +434,27 @@ namespace MWPhysics
                 throw std::runtime_error("Invalid head collision shape");
             return alignWithBone(shape.Get());
         }
+
+        // A cut creates rigid triangles in head-bone space. They already
+        // include the worn helmet, hair and cut cap, with no held equipment.
+        struct DetachedHeadHull : osg::NodeVisitor
+        {
+            DetachedHeadHull()
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+            {
+                setNodeMaskOverride(~0u);
+            }
+
+            void apply(osg::Geometry& geometry) override
+            {
+                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
+                if (!vertices)
+                    return;
+                mPoints.insert(mPoints.end(), vertices->begin(), vertices->end());
+            }
+
+            std::vector<osg::Vec3f> mPoints;
+        };
 
         JPH::ShapeRefC makeExtremityShape(const JPH::CapsuleShape& capsule,
             const JPH::RMat44& bodyWorld, const std::vector<osg::Vec3f>& worldVertices,
@@ -1964,7 +1987,72 @@ namespace MWPhysics
             mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get());
     }
 
-    bool Ragdoll::detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut)
+    void Ragdoll::updateDetachedHeadShape(osg::Node* geometry)
+    {
+        if (mCreature || !geometry || mHeadGeometry.get() == geometry || !mHasHeadPart)
+            return;
+        auto& head = *mParts[mHeadPart];
+        if (!head.mBody->IsDynamic())
+            return;
+        mHeadGeometry = geometry;
+        DetachedHeadHull hull;
+        geometry->accept(hull);
+        fitDetachedShape(head, hull.mPoints);
+    }
+
+    void Ragdoll::updateDetachedLimbShapes(const MWRender::LimbSeveringGeometry* geometry)
+    {
+        if (mCreature || !geometry || geometry->regions.empty() || geometry->regions.front().get() == mLimbGeometry.get())
+            return;
+        // A held limb is kinematic. Wait until it regains its dynamic mass.
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+            if (mPartFragment[i] >= 1 && mPartFragment[i] <= 4 && !mBodies[i]->IsDynamic())
+                return;
+        mLimbGeometry = geometry->regions.front().get();
+        const auto vertices = geometry->getCollisionVertices();
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+        {
+            if (mPartFragment[i] < 1 || mPartFragment[i] > 4)
+                continue;
+            auto& part = *mParts[i];
+            if (const auto it = vertices.find(part.mBone); it != vertices.end())
+                fitDetachedShape(part, it->second);
+        }
+    }
+
+    void Ragdoll::fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices)
+    {
+        JPH::Array<JPH::Vec3> points;
+        points.reserve(vertices.size());
+        for (const auto& vertex : vertices)
+        {
+            const auto point = vertex * part.mRenderFromBody;
+            if (std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z()))
+                points.push_back(Misc::Convert::toJolt<JPH::Vec3>(point));
+        }
+        if (points.size() < 4)
+            return;
+        const auto shape = JPH::ConvexHullShapeSettings(points, .15f).Create();
+        if (shape.HasError() || !(shape.Get()->GetVolume() > 0.f) || !(shape.Get()->GetInnerRadius() > 0.f))
+            return;
+        // Keep the frame of the grip, joint and saved pose. The new shell
+        // changes the inertia while the physical mass remains the same.
+        auto& body = *part.mBody;
+        const auto selected = alignWithBone(shape.Get());
+        auto properties = selected->GetMassProperties();
+        properties.ScaleToMass(1.f / inverseMass(body));
+        const auto& before = body.GetShape()->GetLocalBounds();
+        const auto& after = selected->GetLocalBounds();
+        const bool changed = !before.mMin.IsClose(after.mMin, .01f) || !before.mMax.IsClose(after.mMax, .01f);
+        const bool wasFitted = body.GetShape() != part.mShape.GetPtr() && body.GetShape() != part.mEnhancedShape.GetPtr();
+        const auto activate = wasFitted && changed && body.IsInBroadPhase()
+            ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+        mTaskScheduler->bodies().SetShape(body.GetID(), selected, false, activate);
+        body.GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
+    }
+
+    bool Ragdoll::detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut,
+        osg::Node* geometry)
     {
         if (mTorsoDetached) return false;
         if (mHeadDetached)
@@ -2006,6 +2094,7 @@ namespace MWPhysics
                         if (!headMask[b])
                             controller->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
 
+        updateDetachedHeadShape(geometry);
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         // Scale creature cut launch velocity by mass-based momentum (mKickScale) so heavy
         // creatures (Minotaur, Daedroth, Giant) crash down with realistic weight instead of
@@ -2019,6 +2108,8 @@ namespace MWPhysics
         mController = std::move(controller);
         mPartFragment = std::move(partFragments);
         mHeadDetached = true;
+        if (!mCreature && cutVelocity.length2() == 0.f)
+            mTaskScheduler->fitRestoredFragment({ head });
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
@@ -2341,7 +2432,51 @@ namespace MWPhysics
         return true;
     }
 
-    bool Ragdoll::detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose)
+    void Ragdoll::alignNpcFragments(std::vector<JPH::RMat44>& poses, std::string_view bonePose,
+        const JPH::RMat44& frame, const std::vector<unsigned>& fragments) const
+    {
+        // LSP1 stores the centres and rotations of the physical links. The
+        // animation used to assemble those links can differ at load, in
+        // particular the twist of the pelvis or spine about the capsule axis.
+        // RGB1 carries the matching NIF rotations even in a 0.5.2 save.
+        BoneMatrices bones;
+        for (const auto& name : getRequiredBones())
+            bones.emplace(name, osg::Matrixf::identity());
+        if (decodeBonePoseImpl(bonePose, getRequiredBones(), frame, bones))
+            for (std::size_t i = 0; i < poses.size(); ++i)
+            {
+                const auto rotation = extractMatrixQuat(bones.at(mParts[i]->mBone)) * mBoneInBody[i].Conjugated();
+                poses[i] = JPH::RMat44::sRotationTranslation(rotation.Normalized(), poses[i].GetTranslation());
+            }
+
+        // Assemble each connected chain in parent order before the first
+        // solver step. Retain the saved root of every detached fragment.
+        for (const auto& link : static_cast<const RagdollController&>(*mController).mLinks)
+        {
+            if (fragments[link.parent] != fragments[link.child])
+                continue;
+            const auto anchor = poses[link.parent] * link.joint->parentFrame().GetTranslation();
+            auto& child = poses[link.child];
+            child.SetTranslation(anchor - child.GetQuaternion() * link.joint->childFrame().GetTranslation());
+        }
+    }
+
+    void Ragdoll::fitRestoredFragments()
+    {
+        if (mCreature || !mLimbPoseRestored)
+            return;
+        // A boot, gauntlet or helmet can change the support of a single
+        // fragment. Translating the whole assembly would move distant parts.
+        std::array<std::vector<JPH::Body*>, 7> pieces;
+        for (std::size_t i = 0; i < mBodies.size(); ++i)
+            if (mBodies[i]->IsInBroadPhase() && mBodies[i]->IsDynamic())
+                pieces[mPartFragment[i]].push_back(mBodies[i]);
+        for (const auto& piece : pieces)
+            mTaskScheduler->fitRestoredFragment(piece);
+    }
+
+    bool Ragdoll::detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose,
+        std::string_view bonePose)
     {
         if (!LimbSevering::validMask(mask)) return false;
         if ((mask & mSeveredLimbsMask) != mSeveredLimbsMask) return false;
@@ -2383,7 +2518,11 @@ namespace MWPhysics
         std::optional<std::vector<JPH::RMat44>> desiredPose;
         if (!savedPose.empty())
             if (const auto frame = bisectionActorFrame(getPtr()))
+            {
                 desiredPose = decodeLimbPose(savedPose, mask, *frame);
+                if (desiredPose && !mCreature)
+                    alignNpcFragments(*desiredPose, bonePose, *frame, partFragments);
+            }
         mLimbPosePayloadRejected = !savedPose.empty() && !desiredPose;
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;

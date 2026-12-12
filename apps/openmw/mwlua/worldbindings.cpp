@@ -663,19 +663,22 @@ namespace MWLua
         };
         api["startNpcLimbSevering"] = [context](const GObject& object, unsigned mask, Misc::FiniteVec3f value,
             sol::optional<Misc::FiniteVec3f> direction, sol::optional<std::string> savedPose,
-            sol::optional<bool> corpse) {
+            sol::optional<bool> corpse, sol::optional<std::string> bonePose) {
             const osg::Vec3f kick = value;
             const osg::Vec3f cutDirection = direction ? osg::Vec3f(*direction) : osg::Vec3f();
             if (!mask || (mask & ~15u) || kick.length2() > 1000.f * 1000.f
                 || cutDirection.length2() > 1000.f * 1000.f)
                 throw std::runtime_error("Invalid severed-limb mask or velocity");
             std::string pose = savedPose.value_or("");
-            if (pose.size() > 2048) throw std::runtime_error("Severed-limb pose exceeds bounded save size");
+            if (pose.size() > 2048 || (bonePose && bonePose->size() > 2048))
+                throw std::runtime_error("Severed-limb pose exceeds bounded save size");
             const bool corpseCut = corpse.value_or(false);
-            context.mLuaManager->addAction([object,mask,kick,cutDirection,pose=std::move(pose),corpseCut] {
+            context.mLuaManager->addAction([object, mask, kick, cutDirection, pose = std::move(pose), corpseCut,
+                                               bones = bonePose.value_or("")] {
                 const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty()) MWBase::Environment::get().getWorld()->startNpcLimbSevering(
-                    ptr,mask,kick,cutDirection,pose,corpseCut);
+                if (!ptr.isEmpty())
+                    MWBase::Environment::get().getWorld()->startNpcLimbSevering(
+                        ptr, mask, kick, cutDirection, pose, corpseCut, bones);
             }, "StartNpcLimbSevering");
         };
         api["getNpcRagdollEnhancementState"] = [lua=context.mLua](const GObject& object) -> sol::object {

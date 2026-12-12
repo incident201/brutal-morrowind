@@ -454,7 +454,8 @@ namespace MWWorld
             const std::string& savedPose = {}, bool corpseCut = false) override;
         std::string getNpcBisectionPoseData(const Ptr& ptr) const override;
         bool startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false) override;
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false,
+            std::string_view bonePose = {}) override;
         std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const Ptr& ptr) const override;
         std::string getNpcRagdollPoseData(const Ptr& ptr) const override;
         unsigned getNpcSeveredLimbsMask(const Ptr& ptr) const override;

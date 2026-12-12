@@ -994,6 +994,11 @@ namespace MWRender
         return { { "minimum", bounds._min }, { "maximum", bounds._max } };
     }
 
+    osg::Node* ActorAnimation::getDetachedHeadNode() const
+    {
+        return mDecapitation ? mDecapitation->upper.get() : nullptr;
+    }
+
     std::vector<osg::Node*> ActorAnimation::getDetachedFragmentNodes(unsigned fragment) const
     {
         if (fragment == MWPhysics::Ragdoll::HeadFragment && mDecapitation)

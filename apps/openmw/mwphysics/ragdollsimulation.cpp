@@ -600,6 +600,21 @@ namespace MWPhysics
             mRagdollTransforms.erase(body);
     }
 
+    void PhysicsTaskScheduler::fitRestoredFragment(const std::vector<JPH::Body*>& parts)
+    {
+        if (parts.empty())
+            return;
+        const auto offset = fitRestingPose(mWorld, parts, IgnoreOwner(*this, parts.front()), false);
+        if (offset.IsNearZero())
+            return;
+        for (auto* body : parts)
+        {
+            auto pose = body->GetCenterOfMassTransform();
+            pose.SetTranslation(pose.GetTranslation() + offset);
+            restoreRagdollPart(*body, pose, body->GetLinearVelocity(), body->GetAngularVelocity());
+        }
+    }
+
     void PhysicsTaskScheduler::restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
         const JPH::Vec3& linear, const JPH::Vec3& angular)
     {
