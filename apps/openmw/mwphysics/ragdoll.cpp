@@ -96,6 +96,94 @@ namespace MWPhysics
 
     namespace
     {
+        JPH::Quat extractMatrixQuat(const osg::Matrixf& m)
+        {
+            JPH::Vec3 x(m(0, 0), m(0, 1), m(0, 2));
+            JPH::Vec3 y(m(1, 0), m(1, 1), m(1, 2));
+            if (x.LengthSq() < float(1e-10))
+                x = JPH::Vec3::sAxisX();
+            else
+                x = x.Normalized();
+            y -= x * y.Dot(x);
+            if (y.LengthSq() < float(1e-10))
+            {
+                const JPH::Vec3 fallback = std::abs(x.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
+                y = fallback.Cross(x).Normalized();
+            }
+            else
+                y = y.Normalized();
+            const JPH::Vec3 z = x.Cross(y).Normalized();
+            auto basis = JPH::Mat44::sIdentity();
+            basis.SetAxisX(x);
+            basis.SetAxisY(y);
+            basis.SetAxisZ(z);
+            return basis.GetQuaternion().Normalized();
+        }
+
+        JPH::Quat makeJointQuat(JPH::Vec3 xAxis, JPH::Vec3 zHint)
+        {
+            if (xAxis.LengthSq() < float(1e-8))
+                xAxis = JPH::Vec3::sAxisX();
+            else
+                xAxis = xAxis.Normalized();
+            JPH::Vec3 zAxis = zHint - xAxis * zHint.Dot(xAxis);
+            if (zAxis.LengthSq() < float(1e-6))
+            {
+                const JPH::Vec3 fallback = std::abs(xAxis.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
+                zAxis = fallback - xAxis * fallback.Dot(xAxis);
+            }
+            zAxis = zAxis.Normalized();
+            const JPH::Vec3 yAxis = zAxis.Cross(xAxis).Normalized();
+            zAxis = xAxis.Cross(yAxis).Normalized();
+            auto basis = JPH::Mat44::sIdentity();
+            basis.SetAxisX(xAxis);
+            basis.SetAxisY(yAxis);
+            basis.SetAxisZ(zAxis);
+            return basis.GetQuaternion().Normalized();
+        }
+
+        struct CreatureJointBasis
+        {
+            JPH::Quat mParent, mChild;
+        };
+
+        CreatureJointBasis creatureJointBasis(const CreatureRigPart& parent, const CreatureRigPart& child)
+        {
+            const auto parentQ = extractMatrixQuat(parent.mBindWorld);
+            const auto childQ = extractMatrixQuat(child.mBindWorld);
+            const auto x = childQ * Misc::Convert::toJolt<JPH::Vec3>(child.mAxis);
+            const auto z = child.mHasBendAxis
+                ? parentQ * Misc::Convert::toJolt<JPH::Vec3>(child.mBindBendAxisParent)
+                : JPH::Vec3::sAxisZ();
+            const auto frame = makeJointQuat(x, z);
+            return { parentQ.Conjugated() * frame, childQ.Conjugated() * frame };
+        }
+
+        // Old mixed rigs applied the mount's joint limits to its rider. A
+        // saved spine may be folded right through the seat. Project the saved
+        // direction into the same swing/twist cone used by the live joint.
+        void fitRiderJoint(const CreatureRigPart& parent, const CreatureRigPart& part,
+            const osg::Matrixf& parentWorld, osg::Matrixf& target)
+        {
+            const auto basis = creatureJointBasis(parent, part);
+            const auto a = extractMatrixQuat(parentWorld) * basis.mParent;
+            const auto q = extractMatrixQuat(target);
+            const auto relative = RagdollEnhancement::canonicalRotation(a.Conjugated() * q * basis.mChild);
+            JPH::SwingTwistConstraintPart limits;
+            RagdollEnhancement::setLimits(limits, JPH::Vec3(JPH::DegreesToRadians(part.mSwing1),
+                JPH::DegreesToRadians(part.mSwing2), JPH::DegreesToRadians(part.mTwist)), 0.f);
+            JPH::Quat swing, twist;
+            relative.GetSwingTwist(swing, twist);
+            JPH::uint clamped;
+            limits.ClampSwingTwist(swing, twist, clamped);
+            if (!clamped)
+                return;
+            const auto adjusted = (a * swing * twist * basis.mChild.Conjugated()).Normalized();
+            const auto pivot = target.getTrans();
+            target *= osg::Matrixf::rotate(Misc::Convert::toOsg((adjusted * q.Conjugated()).Normalized()));
+            target.setTrans(pivot);
+        }
+
         // Compact fragment persistence deliberately excludes scale, shear, and
         // individual limb poses. The actor's rigid reference survives reload;
         // its pelvis pose does not, so pelvis-relative offsets would turn a
@@ -410,7 +498,7 @@ namespace MWPhysics
     }
 
     Ragdoll::BonePose Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-        std::string_view savedPose, BoneMatrices& bones)
+        std::string_view savedPose, BoneMatrices& bones, bool fitWhole)
     {
         const auto frame = bisectionActorFrame(actor);
         if (!frame)
@@ -437,28 +525,77 @@ namespace MWPhysics
         }
         if (!decode(creaturePoseTag(rig, true), names, legacy))
             return BonePose::Rejected;
-        for (const auto& part : rig->mParts)
-        {
-            auto& target = bones.at(part.mBone);
-            const auto saved = legacy.find(part.mBone);
-            if (saved != legacy.end())
-                target = saved->second;
-            if (part.mParent < 0)
+        const bool mounted = std::any_of(rig->mParts.begin(), rig->mParts.end(),
+            [](const auto& part) { return part.mIsRider; });
+        if (!legacy.contains(rig->mParts.front().mBone))
+            return BonePose::Rejected;
+        const BoneMatrices reference = mounted ? bones : BoneMatrices{};
+        const auto assemble = [&](bool animateMount) {
+            for (const auto& part : rig->mParts)
             {
-                if (saved == legacy.end())
-                    return BonePose::Rejected;
-                continue;
+                auto& target = bones.at(part.mBone);
+                const auto saved = legacy.find(part.mBone);
+                if (saved != legacy.end())
+                    target = saved->second;
+                if (part.mParent < 0)
+                    continue;
+                const auto& parent = rig->mParts[part.mParent];
+                const auto& parentWorld = bones.at(parent.mBone);
+                if (part.mIsRider || (animateMount && saved == legacy.end() && !part.mIsTail))
+                {
+                    const auto live = reference.at(part.mBone) * osg::Matrixf::inverse(reference.at(parent.mBone))
+                        * parentWorld;
+                    if (saved == legacy.end())
+                        target = live;
+                    else
+                    {
+                        target.setTrans(live.getTrans());
+                        fitRiderJoint(parent, part, parentWorld, target);
+                    }
+                }
+                else if (saved == legacy.end() || (part.mIsTail && parent.mIsTail))
+                {
+                    // A displaced child centre is not a new joint anchor.
+                    const auto bind = part.mBindWorld * osg::Matrixf::inverse(parent.mBindWorld) * parentWorld;
+                    if (saved == legacy.end())
+                        target = bind;
+                    else
+                        target.setTrans(bind.getTrans());
+                }
             }
-            const auto& parent = rig->mParts[part.mParent];
-            if (saved != legacy.end() && !(part.mIsTail && parent.mIsTail))
-                continue;
-            // Do not turn the old, displaced child centre into a new joint
-            // anchor. Preserve the bind length even at an inserted vertebra.
-            const auto bind = part.mBindWorld * osg::Matrixf::inverse(parent.mBindWorld) * bones.at(parent.mBone);
-            if (saved == legacy.end())
-                target = bind;
-            else
-                target.setTrans(bind.getTrans());
+        };
+        assemble(mounted);
+        if (mounted && fitWhole)
+        {
+            // The old reference records the bottom of the retained hull.
+            // Animated struts can be much shorter than the old rigid mesh.
+            // Keep the rider's pose and use the bind frame for the mount
+            // if the animated legs would lift the whole rig off its anchor.
+            const auto bottom = [&] {
+                float z = std::numeric_limits<float>::max();
+                for (const auto& part : rig->mParts)
+                {
+                    const auto& pose = bones.at(part.mBone);
+                    for (const auto& hull : part.mHulls)
+                        for (const auto& vertex : hull.mVertices)
+                            z = std::min(z, (vertex * pose).z());
+                }
+                return z;
+            };
+            const float floor = actor.getRefData().getPosition().asVec3().z();
+            float z = bottom();
+            if (z < floor)
+            {
+                assemble(false);
+                const float neutral = bottom();
+                if (neutral >= z)
+                    z = neutral;
+                else
+                    assemble(true);
+            }
+            if (std::isfinite(z) && z != std::numeric_limits<float>::max())
+                for (auto& [name, bone] : bones)
+                    bone.setTrans(bone.getTrans() + osg::Vec3f(0, 0, floor - z));
         }
         return BonePose::LegacyCreature;
     }
@@ -894,29 +1031,6 @@ namespace MWPhysics
             else
                 humanoidAnatomical = false;
         }
-
-        auto extractMatrixQuat = [](const osg::Matrixf& m) -> JPH::Quat {
-            JPH::Vec3 x(m(0, 0), m(0, 1), m(0, 2));
-            JPH::Vec3 y(m(1, 0), m(1, 1), m(1, 2));
-            if (x.LengthSq() < float(1e-10))
-                x = JPH::Vec3::sAxisX();
-            else
-                x = x.Normalized();
-            y -= x * y.Dot(x);
-            if (y.LengthSq() < float(1e-10))
-            {
-                const JPH::Vec3 fallback = std::abs(x.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
-                y = fallback.Cross(x).Normalized();
-            }
-            else
-                y = y.Normalized();
-            const JPH::Vec3 z = x.Cross(y).Normalized();
-            auto basis = JPH::Mat44::sIdentity();
-            basis.SetAxisX(x);
-            basis.SetAxisY(y);
-            basis.SetAxisZ(z);
-            return basis.GetQuaternion().Normalized();
-        };
 
         osg::Vec3f animatedMomentum;
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
@@ -1450,26 +1564,6 @@ namespace MWPhysics
                 body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
             }
         }
-        const auto makeJointQuat = [](JPH::Vec3 xAxis, JPH::Vec3 zHint) {
-            if (xAxis.LengthSq() < float(1e-8))
-                xAxis = JPH::Vec3::sAxisX();
-            else
-                xAxis = xAxis.Normalized();
-            JPH::Vec3 zAxis = zHint - xAxis * zHint.Dot(xAxis);
-            if (zAxis.LengthSq() < float(1e-6))
-            {
-                const JPH::Vec3 fallback = std::abs(xAxis.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
-                zAxis = fallback - xAxis * fallback.Dot(xAxis);
-            }
-            zAxis = zAxis.Normalized();
-            const JPH::Vec3 yAxis = zAxis.Cross(xAxis).Normalized();
-            zAxis = xAxis.Cross(yAxis).Normalized();
-            auto basis = JPH::Mat44::sIdentity();
-            basis.SetAxisX(xAxis);
-            basis.SetAxisY(yAxis);
-            basis.SetAxisZ(zAxis);
-            return basis.GetQuaternion().Normalized();
-        };
         const auto distalAxisOf = [](const JPH::RMat44& bodyWorld, const JPH::Vec3& jointPos) {
             JPH::Vec3 axis = bodyWorld.GetRotation() * JPH::Vec3(0, 1, 0);
             if (axis.Dot(JPH::Vec3(bodyWorld.GetTranslation()) - jointPos) < 0)
@@ -1636,22 +1730,9 @@ namespace MWPhysics
                 // arthropods, flyers, swimmers, netches, centurions) and extra biped appendages
                 // (tails, wings, ponytails): centers limits on the anatomical bind pose instead
                 // of freezing mid-attack death frames!
-                const JPH::Quat parentBindQ = extractMatrixQuat(parentDef.mBindWorld);
-                const JPH::Quat childBindQ = extractMatrixQuat(def.mBindWorld);
-                const JPH::Quat parentLiveQ = extractMatrixQuat(boneAt(parentDef));
-                const JPH::Quat childLiveQ = extractMatrixQuat(boneAt(def));
-
-                const JPH::Vec3 xBindModel = JPH::Mat44::sRotation(childBindQ) * Misc::Convert::toJolt<JPH::Vec3>(def.mAxis);
-                const JPH::Vec3 zBindModel = def.mHasBendAxis
-                    ? (JPH::Mat44::sRotation(parentBindQ) * Misc::Convert::toJolt<JPH::Vec3>(def.mBindBendAxisParent))
-                    : JPH::Vec3(0, 0, 1);
-                const JPH::Quat qJointBind = makeJointQuat(xBindModel, zBindModel);
-
-                const JPH::Quat qJointInParentBone = parentBindQ.Conjugated() * qJointBind;
-                const JPH::Quat qJointInChildBone = childBindQ.Conjugated() * qJointBind;
-
-                const JPH::Quat qAWorld = (parentLiveQ * qJointInParentBone).Normalized();
-                const JPH::Quat qBWorld = (childLiveQ * qJointInChildBone).Normalized();
+                const auto basis = creatureJointBasis(parentDef, def);
+                const auto qAWorld = (extractMatrixQuat(boneAt(parentDef)) * basis.mParent).Normalized();
+                const auto qBWorld = (extractMatrixQuat(boneAt(def)) * basis.mChild).Normalized();
 
                 // If a creature's animated pose sits far outside its static NIF bind pose
                 // (e.g. unrolled Dwarven Sphere Centurion), widen spans minimally instead of

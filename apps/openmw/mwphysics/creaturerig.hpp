@@ -45,6 +45,7 @@ namespace MWPhysics
         osg::Vec3f mCenter; // volume-weighted COM in bone-local bind space
         osg::Vec3f mAxis;   // primary distal axis in bone-local bind space
         float mHalfLength = 0.f, mRadius = 0.f, mVolume = 0.f, mMass = 0.f;
+        bool mIsRider = false;
         float mSwing1 = 45.f, mSwing2 = 35.f, mTwist = 20.f;
         osg::Vec3f mBindBendAxisParent; // natural hinge axis in parent bone-local space when mHasBendAxis
         bool mHasBendAxis = false;

@@ -1592,6 +1592,7 @@ namespace MWPhysics
                     rig.mLegacyPose = poseLayout();
             };
 
+            std::set<std::string, std::less<>> riderBones;
             // On a mixed rig the rider may be skinned while the mount consists
             // of rigid meshes attached to animated pivots. A rigid mesh holder
             // is not a joint, but its animated ancestors can form whole limbs.
@@ -1698,6 +1699,13 @@ namespace MWPhysics
                     }
                     if (arms >= 2)
                     {
+                        // A rider's back, hips and arms must not inherit the
+                        // wide cone of a mechanical leg or a wing.
+                        riderBones = pivots;
+                        for (const auto& name : liveBones)
+                            if (td.mSkinBones.contains(name)
+                                && containsAny(name, { " spine", " pelvis", " torso", " chest", " neck", " clavicle" }))
+                                riderBones.insert(name);
                         std::set<std::string, std::less<>> assigned;
                         for (const auto& [name, part] : parts)
                             for (const auto& group : part.mModelGroups)
@@ -2040,9 +2048,11 @@ namespace MWPhysics
                 part.mAxis = primaryAxis;
                 part.mRadius = std::max(maxRad * 0.78f, 1.2f);
                 part.mHalfLength = std::max(halfSpan - part.mRadius, 0.1f);
+                part.mIsRider = riderBones.contains(lower);
                 part.mIsWing = containsAny(lower, { "wing" });
                 part.mIsAppendage = containsAny(lower, { "tail", "ponytail", "tent", "tongue", "antena", "antenna", "rudder" })
-                    || (archetype == CreatureArchetype::Arthropod && i > 0 && !containsAny(lower, { "head", "body", "thorax", "abdomen", "chair" }));
+                    || (!part.mIsRider && archetype == CreatureArchetype::Arthropod && i > 0
+                        && !containsAny(lower, { "head", "body", "thorax", "abdomen", "chair" }));
                 part.mIsThin = (part.mHalfLength > part.mRadius * 5.2f)
                     || (archetype == CreatureArchetype::Aquatic && i > 0 && childrenOf[i].size() <= 1 && halfSpan > maxRad * 4.5f);
 
@@ -2093,7 +2103,8 @@ namespace MWPhysics
                     }
                 }
 
-                assignJointLimits(archetype, lower, part.mIsWing, part.mIsAppendage, part.mIsThin,
+                assignJointLimits(part.mIsRider ? CreatureArchetype::Biped : archetype,
+                    lower, part.mIsWing, part.mIsAppendage, part.mIsThin && !part.mIsRider,
                     part.mSwing1, part.mSwing2, part.mTwist);
 
                 // A slender tapered link still belongs to the caudal chain.

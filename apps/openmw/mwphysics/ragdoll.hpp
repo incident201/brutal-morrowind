@@ -44,7 +44,7 @@ namespace MWPhysics
             const BoneMatrices& bones);
         enum class BonePose { Rejected, Current, LegacyCreature };
         static BonePose decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-            std::string_view savedPose, BoneMatrices& bones);
+            std::string_view savedPose, BoneMatrices& bones, bool fitWhole);
         Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
             const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},

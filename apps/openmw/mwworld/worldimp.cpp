@@ -1556,7 +1556,7 @@ namespace MWWorld
         }
         using Pose = MWPhysics::Ragdoll::BonePose;
         const auto pose = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
-            ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones) : Pose::Rejected;
+            ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones, fitSavedPose) : Pose::Rejected;
         const bool poseRestored = pose != Pose::Rejected;
         using Spawn = MWPhysics::PhysicsSystem::RagdollSpawn;
         auto spawn = Spawn::Death;
