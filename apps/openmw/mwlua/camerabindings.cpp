@@ -107,11 +107,12 @@ namespace MWLua
             const double height = Settings::video().mResolutionY;
             double aspect = (height == 0.0) ? 1.0 : width / height;
             double fovTan = std::tan(osg::DegreesToRadians(renderingManager->getFieldOfView()) / 2);
-            osg::Matrixf invertedViewMatrix;
-            invertedViewMatrix.invert(camera->getViewMatrix());
             float x = static_cast<float>((pos.x() * 2 - 1) * aspect * fovTan);
             float y = static_cast<float>((1 - pos.y() * 2) * fovTan);
-            return invertedViewMatrix.preMult(osg::Vec3f(x, y, -1)) - camera->getPosition();
+            // The renderer samples the animated eye after Camera::update. A
+            // direction uses only the inverse rotation of that rendered view.
+            // Subtracting the earlier gameplay position also added head motion.
+            return osg::Matrixf::transform3x3(camera->getViewMatrix(), osg::Vec3f(x, y, -1));
         };
 
         api["worldToViewportVector"] = [camera](osg::Vec3f pos) {
@@ -126,7 +127,7 @@ namespace MWLua
             vpCoords.y() = height - vpCoords.y();
 
             // Set the z component to be distance from camera, in world space units
-            vpCoords.z() = (pos - camera->getPosition()).length();
+            vpCoords.z() = (pos - camera->getViewPosition()).length();
 
             return vpCoords;
         };
