@@ -143,7 +143,6 @@ namespace MWPhysics
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
         bool mTorsoDetached = false;
         bool mCreature = false;
-        bool mThinCompound = false;
         unsigned mSeveredLimbsMask = 0;
         std::vector<unsigned> mPartFragment;
         // Populated only before the locked controller handoff, cleared by inherit.
@@ -338,14 +337,6 @@ namespace MWPhysics
         }
 
         bool isCreature() const override { return mCreature; }
-        int collisionSteps() const override
-        {
-            for (const auto* body : mBodies)
-                if (body->IsActive() && body->IsDynamic())
-                    return mThinCompound ? 2 : 1;
-            return 0;
-        }
-
         void armContacts(float minDistance)
         {
             std::erase_if(mPendingCollisionPairs, [&](const auto& pair) {
@@ -789,7 +780,6 @@ namespace MWPhysics
             mWorld = world;
             mBodies = old.mBodies; mConfig = old.mConfig; mGeneration = old.mGeneration;
             mCreature = old.mCreature;
-            mThinCompound = old.mThinCompound;
             mWaterBodies = old.mWaterBodies;
             mShapes = old.mShapes; // Part owns both shapes across the head-cut controller handoff.
             mSerial = old.mSerial; mSeen = old.mSeen; mSeenCursor = old.mSeenCursor;

@@ -1,5 +1,6 @@
 #include "mtphysics.hpp"
 #include "bodypush.hpp"
+#include "dynamics.hpp"
 #include "joltfilters.hpp"
 #include "joltlisteners.hpp"
 
@@ -7,6 +8,7 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -583,18 +585,9 @@ namespace MWPhysics
         if (mRagdollTransforms.empty() && mDynamicTransforms.empty())
             return;
 
-        int collisionSteps = 0;
-        for (const auto* action : mRagdollActions)
-        {
-            collisionSteps = std::max(collisionSteps, action->collisionSteps());
-            if (collisionSteps == 2)
-                break;
-        }
-        // LinearCast sweeps translation, not rotation. Give Jolt an extra
-        // narrow-phase pass for fast arcs on thin compound links, keeping the
-        // same timing for the drives, input, and water forces.
-        const float maxStep = collisionSteps ? std::min(mDefaultPhysicsDt, 1.f / 120.f) : mDefaultPhysicsDt;
-        const int passes = collisionSteps > 1 && dt > 1.f / 240.f ? 2 : 1;
+        const bool active = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
+            [](const auto& entry) { return entry.first->IsActive() && entry.first->IsDynamic(); });
+        const float maxStep = active ? std::min(mDefaultPhysicsDt, 1.f / 120.f) : mDefaultPhysicsDt;
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, 8);
         const float subDt = dt / steps;
         for (int step = 0; step < steps; ++step)
@@ -604,7 +597,12 @@ namespace MWPhysics
             beforeSuperKickStep();
             applyWaterToDynamicProps(subDt);
             mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
-            const auto error = mWorld.Update(subDt, passes, mAllocator.get(), mJobs.get());
+            // Collision steps affect the entire world. Recheck after each
+            // update, since a hit may wake or accelerate individual links.
+            const bool extra = subDt > 1.f / 240.f
+                && std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
+                    [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
+            const auto error = mWorld.Update(subDt, extra ? 2 : 1, mAllocator.get(), mJobs.get());
             if (error != JPH::EPhysicsUpdateError::None)
                 Log(Debug::Error) << "Jolt physics update failed with flags " << static_cast<unsigned>(error);
             for (auto* action : mRagdollActions)

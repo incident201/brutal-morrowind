@@ -23,6 +23,7 @@
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
 namespace
 {
@@ -440,6 +441,27 @@ namespace
             .5f - link.softWidth, 1.e-4f);
         link.drive(true, false, 0.f, 0.f);
         EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
+    }
+
+    TEST_F(JoltWorld, ExtraCollisionStepTracksTheMovingChildOfAnOffsetCompound)
+    {
+        JPH::StaticCompoundShapeSettings parts;
+        parts.AddShape(Vec3(-15, 0, 0), Quat::sIdentity(), new JPH::SphereShape(1));
+        parts.AddShape(Vec3(15, 0, 0), Quat::sIdentity(), new JPH::SphereShape(1));
+        const auto shape = parts.Create();
+        ASSERT_FALSE(shape.HasError());
+        auto* body = add(new JPH::OffsetCenterOfMassShape(shape.Get(), Vec3(-14, 0, 0)), RVec3(0, 0, 40),
+            Layers::RAGDOLL);
+        constexpr float dt = 1.f / 120;
+        body->SetLinearVelocity(Vec3(0, 0, -600));
+        EXPECT_FALSE(needsRotationSubstep(*body, dt)); // covered by LinearCast
+        body->SetAngularVelocity(Vec3(0, 1, 0));
+        EXPECT_FALSE(needsRotationSubstep(*body, dt));
+        body->SetAngularVelocity(Vec3(0, 5, 0));
+        EXPECT_TRUE(needsRotationSubstep(*body, dt));
+        EXPECT_FALSE(needsRotationSubstep(*body, dt * .5f));
+        mScheduler.bodies().SetShape(body->GetID(), new JPH::SphereShape(1), false, JPH::EActivation::Activate);
+        EXPECT_FALSE(needsRotationSubstep(*body, dt));
     }
 
     TEST_F(JoltWorld, BentKneeRetainsLateralClearanceWithoutDrivingAgainstTheHardLimit)

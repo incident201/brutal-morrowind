@@ -1937,24 +1937,12 @@ namespace MWPhysics
     void Ragdoll::setupController(JPH::RagdollSettings& hierarchy)
     {
         auto* controller = static_cast<RagdollController*>(mController.get());
-        controller->mBodies = mBodies;
-        // mBodies is populated on registration; parts are already available here.
+        controller->mBodies.reserve(mParts.size());
+        controller->mWaterBodies.reserve(mParts.size());
         for (const auto& part : mParts)
         {
             controller->mBodies.push_back(part->mBody);
             controller->mWaterBodies.emplace_back(part->mBody, part->mRelativeDensity);
-            // The centre of a small child can cross a triangle while the
-            // parent is nearly stationary. Check the real fitted geometry,
-            // including model scale, rather than wing or tail bone names.
-            const auto* shape = part->mBody->GetShape();
-            if (shape->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
-                shape = static_cast<const JPH::OffsetCenterOfMassShape*>(shape)->GetInnerShape();
-            if (shape->GetType() == JPH::EShapeType::Compound)
-            {
-                const float reach = shape->GetLocalBounds().GetExtent().Length();
-                const float margin = mTaskScheduler->world().GetPhysicsSettings().mSpeculativeContactDistance;
-                controller->mThinCompound |= shape->GetInnerRadius() < std::max(.05f * reach, 2.f * margin);
-            }
         }
         for (std::size_t i = 0; i < mParts.size(); ++i)
             if (const auto& part = mParts[i]; part->mEnhancedShape)

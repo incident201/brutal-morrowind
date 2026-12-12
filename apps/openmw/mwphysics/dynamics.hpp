@@ -36,6 +36,27 @@ namespace MWPhysics
         settings.mEnhancedInternalEdgeRemoval = true;
     }
 
+    // LinearCast follows the centre of mass. A thin child can still sweep
+    // through a triangle on a rotating wing or tail. Bound its arc over the
+    // next step by the distance to the farthest corner about the actual COM.
+    inline bool needsRotationSubstep(const JPH::Body& body, float dt)
+    {
+        if (!body.IsActive() || !body.IsDynamic())
+            return false;
+        const auto* shape = body.GetShape();
+        const auto* inner = shape;
+        if (inner->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
+            inner = static_cast<const JPH::OffsetCenterOfMassShape*>(inner)->GetInnerShape();
+        if (inner->GetType() != JPH::EShapeType::Compound)
+            return false;
+
+        const auto bounds = shape->GetLocalBounds();
+        const float reachSq = JPH::Vec3::sMax(bounds.mMin.Abs(), bounds.mMax.Abs()).LengthSq();
+        // For a compound Jolt returns the smallest inner radius of its children.
+        const float radius = shape->GetInnerRadius();
+        return body.GetAngularVelocity().LengthSq() * dt * dt * reachSq > radius * radius;
+    }
+
     inline void configureProp(JPH::BodyCreationSettings& settings, float mass, bool release)
     {
         configureDynamicBody(settings, mass);
