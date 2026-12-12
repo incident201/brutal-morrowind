@@ -61,7 +61,10 @@ return {
         if not S.get('enabled') or not S.get('objectGrabEnabled') then return end
         local item, player = data.object, data.player
         if not item or not item:isValid() or not player or not player:isValid()
-            or not item.cell or not item.cell:isInSameSpace(player) or types.Actor.isDead(player) then return end
+            or not item.cell or types.Actor.isDead(player) then return end
+        -- The engine verifies the exact fragment and the crosshair ray in
+        -- the loaded cell. The shared inventory stays on its original actor.
+        if not data.fragment and not item.cell:isInSameSpace(player) then return end
         world.holdObject(item, player, data.fragment)
     end, BrutalGrabRelease = function(data)
         if type(world.releaseHeldObject) ~= 'function' then return end

@@ -28,6 +28,7 @@
 #include "localscripts.hpp"
 #include "ptr.hpp"
 #include "scene.hpp"
+#include "separatedcorpse.hpp"
 #include "timestamp.hpp"
 #include "worldmodel.hpp"
 
@@ -132,7 +133,16 @@ namespace MWWorld
         void clearHeldVisual();
         void resolveHeldThrow(bool released);
         void changeCellWithHeldObject(const std::function<void()>& change);
-        void dropHeldObjectForTransition();
+        std::map<ESM::RefNum, SeparatedCorpse> mSeparatedCorpses;
+        bool mFragmentCellsChanged = false;
+        bool captureSeparatedCorpse(const Ptr& owner, SeparatedCorpse& record) const;
+        bool restoreSeparatedCorpse(const Ptr& owner, const SeparatedCorpse& record);
+        void removeFragmentDisplay(const Ptr& owner, SeparatedCorpse& record);
+        void updateSeparatedCorpses();
+        void updateExteriorFragments();
+        void setFragmentCell(const Ptr& owner, unsigned bit, ESM::RefId cell);
+        void writeSeparatedCorpses(ESM::ESMWriter& writer) const;
+        void readSeparatedCorpse(ESM::ESMReader& reader);
         std::unique_ptr<DetourNavigator::Navigator> mNavigator;
         std::unique_ptr<MWRender::RenderingManager> mRendering;
         std::unique_ptr<MWWorld::Scene> mWorldScene;
@@ -231,6 +241,7 @@ namespace MWWorld
     public:
         WorldModel& getWorldModel() { return mWorldModel; }
         Scene& getWorldScene() { return *mWorldScene; }
+        void changingFragmentCell(CellStore& cell, bool loading);
 
         // FIXME
         void addContainerScripts(const Ptr& reference, CellStore* cell) override;

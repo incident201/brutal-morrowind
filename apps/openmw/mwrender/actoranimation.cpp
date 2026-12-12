@@ -991,6 +991,19 @@ namespace MWRender
         mDismemberedVisibility->update(torsoAlpha, fragmentAlphas, *this);
     }
 
+    bool ActorAnimation::isVisibleForIntersection(const osg::NodePath& path) const
+    {
+        // Intersection visitors bypass the cull callbacks. A hidden torso
+        // or a fragment in another cell must not steal a pick at the same
+        // coordinates, or occlude the next visible object along the ray.
+        if (!mDismemberedVisibility)
+            return true;
+        for (const auto& entry : mDismemberedVisibility->mEntries)
+            if (const auto* node = entry.node.get(); node && std::find(path.begin(), path.end(), node) != path.end())
+                return entry.alpha > 0.f;
+        return mDismemberedVisibility->mTorsoAlpha > 0.f;
+    }
+
     void ActorAnimation::clearDetachedVisibility()
     {
         if (!mDismemberedVisibility)

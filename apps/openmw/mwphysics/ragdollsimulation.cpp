@@ -27,12 +27,13 @@ namespace MWPhysics
         }
 
         // Mutable order is required by Jolt's batch add/remove operations.
-        std::vector<JPH::BodyID> bodyIds(const std::vector<JPH::Body*>& parts)
+        std::vector<JPH::BodyID> bodyIds(const std::vector<JPH::Body*>& parts, bool residentOnly = false)
         {
             std::vector<JPH::BodyID> ids;
             ids.reserve(parts.size());
             for (const auto* body : parts)
-                ids.push_back(body->GetID());
+                if (!residentOnly || body->IsInBroadPhase())
+                    ids.push_back(body->GetID());
             return ids;
         }
 
@@ -133,6 +134,8 @@ namespace MWPhysics
         settings.mMaxSeparationDistance = mWorld.GetPhysicsSettings().mPenetrationSlop * 2.f;
         for (const auto* body : bodies)
         {
+            if (!body->IsInBroadPhase())
+                continue;
             if (const auto it = mRagdollTransforms.find(body); it != mRagdollTransforms.end())
             {
                 footContacts += it->second.steps;
@@ -350,8 +353,9 @@ namespace MWPhysics
     {
         if (bodies.empty())
             return;
-        const auto ids = bodyIds(bodies);
-        mWorld.GetBodyInterface().DeactivateBodies(ids.data(), static_cast<int>(ids.size()));
+        const auto ids = bodyIds(bodies, true);
+        if (!ids.empty())
+            mWorld.GetBodyInterface().DeactivateBodies(ids.data(), static_cast<int>(ids.size()));
         for (auto* body : bodies)
             mRagdollTransforms.at(body).reset(body->GetCenterOfMassTransform());
     }
@@ -363,7 +367,7 @@ namespace MWPhysics
         auto joints = jointConstraints(constraints);
         if (!joints.empty())
             mWorld.RemoveConstraints(joints.data(), static_cast<int>(joints.size()));
-        auto ids = bodyIds(bodies);
+        auto ids = bodyIds(bodies, true);
         if (!ids.empty())
             mWorld.GetBodyInterface().RemoveBodies(ids.data(), static_cast<int>(ids.size()));
         // Parts own the body IDs until their constraints have been released.
@@ -845,7 +849,8 @@ namespace MWPhysics
             }
             else if (separation.LengthSq() > 0 && isDetachedLimb(i))
                 body->SetLinearVelocityClamped(desiredLinear);
-            mWorld.GetBodyInterface().ActivateBody(body->GetID());
+            if (body->IsInBroadPhase())
+                mWorld.GetBodyInterface().ActivateBody(body->GetID());
             result.errors[0] = std::max(result.errors[0], transformError(body->GetCenterOfMassTransform(), desiredTransform));
             result.errors[1] = std::max(result.errors[1], (body->GetLinearVelocity() - desiredLinear).Length());
             result.errors[2] = std::max(result.errors[2], (body->GetAngularVelocity() - desiredAngular).Length());

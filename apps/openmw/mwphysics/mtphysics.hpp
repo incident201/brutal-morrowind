@@ -144,6 +144,8 @@ namespace MWPhysics
             const std::vector<JPH::Body*>& bodies, const std::vector<unsigned>& partFragments,
             const JPH::Vec3& cutVelocity,
             const std::optional<std::vector<JPH::RMat44>>& desiredPose, unsigned newMask);
+        void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
+            const JPH::Vec3& linear, const JPH::Vec3& angular);
         std::vector<JPH::RMat44> readRigidBodyTransforms(const std::vector<JPH::Body*>& bodies,
             std::vector<JPH::Vec3>* linear = nullptr, std::vector<JPH::Vec3>* angular = nullptr,
             std::vector<JPH::RMat44>* rendered = nullptr, std::optional<float> interpolation = std::nullopt) const;
@@ -298,8 +300,6 @@ namespace MWPhysics
         std::vector<FlyingObjectHit> mFlyingHits;
         std::vector<DynamicObjectImpact> mDynamicImpacts;
         void processContacts(float dt);
-        void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
-            const JPH::Vec3& linear, const JPH::Vec3& angular);
         void sanitizeRagdollSpawn(
             const std::vector<JPH::Body*>& bodies, JPH::Vec3Arg safeAnchor);
         float mDefaultPhysicsDt;

@@ -362,6 +362,7 @@ namespace MWWorld
             return;
         Log(Debug::Info) << "Unloading cell " << cell->getCell()->getDescription();
 
+        mWorld.changingFragmentCell(*cell, false);
         ListAndResetObjectsVisitor visitor;
 
         cell->forEach(visitor, true); // Include objects being teleported by Lua
@@ -425,6 +426,7 @@ namespace MWWorld
         using DetourNavigator::HeightfieldShape;
 
         assert(mActiveCells.find(&cell) == mActiveCells.end());
+        mWorld.changingFragmentCell(cell, true);
         mActiveCells.insert(&cell);
 
         Log(Debug::Info) << "Loading cell " << cell.getCell()->getDescription();

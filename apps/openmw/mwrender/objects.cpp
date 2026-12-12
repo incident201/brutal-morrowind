@@ -161,6 +161,14 @@ namespace MWRender
             ptr.getRefData().getBaseNode()->getParent(0)->removeChild(ptr.getRefData().getBaseNode());
 
             ptr.getRefData().setBaseNode(nullptr);
+            // A remote fragment can be the only scene node associated
+            // with an inactive cell. There will be no removeCell for it.
+            const auto cell = ptr.isInCell() ? mCellSceneNodes.find(ptr.getCell()) : mCellSceneNodes.end();
+            if (cell != mCellSceneNodes.end() && cell->second->getNumChildren() == 0)
+            {
+                mRootNode->removeChild(cell->second);
+                mCellSceneNodes.erase(cell);
+            }
             return true;
         }
         return false;

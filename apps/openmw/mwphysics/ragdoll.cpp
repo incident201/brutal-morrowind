@@ -688,6 +688,18 @@ namespace MWPhysics
 
     void Ragdoll::recordInitialPose(const BoneMatrices& bones)
     {
+        // Preserve the connected skeleton used to fit the joints. Never
+        // size a new capsule from a detached head and a neck in another cell.
+        if (!mCreature)
+            mAssemblyPose = encodeBonePose(getPtr(), getRequiredBones(), bones);
+        else if (const auto* rig = findCreatureRig(getPtr()))
+        {
+            std::vector<std::string> names;
+            names.reserve(rig->mParts.size());
+            for (const auto& part : rig->mParts)
+                names.push_back(part.mBone);
+            mAssemblyPose = encodeBonePose(getPtr(), names, bones);
+        }
         getBonePoses(1.f);
         mInitialCOMVelocity=getDynamics()[1]; // measured from all part masses, before their first step
         mInitialMaxAngularSpeed = mMaxAngularSpeed;
@@ -2174,6 +2186,8 @@ namespace MWPhysics
         const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
         for (std::size_t i = 0; i < mParts.size() && i < transforms.size(); ++i)
         {
+            if (!mBodies[i]->IsInBroadPhase())
+                continue;
             const osg::Vec3f offset = Misc::Convert::toOsg(transforms[i].GetTranslation()) - origin;
             osg::Vec3f flat(offset.x(), offset.y(), 0.f);
             if (flat.normalize() < 1e-3f || flat * forward < minimumDot) continue;
@@ -2215,11 +2229,43 @@ namespace MWPhysics
         const auto found = std::find(mBodies.begin(), mBodies.end(), body);
         if (found == mBodies.end())
             return 0;
-        const auto part = static_cast<std::size_t>(std::distance(mBodies.begin(), found));
+        return detachedFragment(static_cast<std::size_t>(std::distance(mBodies.begin(), found)));
+    }
+
+    unsigned Ragdoll::detachedFragment(std::size_t part) const
+    {
         const unsigned frag = fragmentIndex(part);
         if (frag >= 1 && frag <= 4)
             return 1u << (frag - 1);
         return frag == 6 ? HeadFragment : 0;
+    }
+
+    bool Ragdoll::hasResidentFragment(unsigned fragment) const
+    {
+        return fragment != 0 && std::any_of(mBodies.begin(), mBodies.end(), [&](const auto* body) {
+            return body->IsInBroadPhase() && detachedFragment(body) == fragment;
+        });
+    }
+
+    void Ragdoll::setResidentFragments(bool showOwner, unsigned absent)
+    {
+        // Keep the fitted shapes and their joint frames. Only complete
+        // connected islands enter or leave the active Jolt scene.
+        auto& interface = mTaskScheduler->bodies();
+        for (auto* body : mBodies)
+        {
+            const unsigned bit = detachedFragment(body);
+            const bool resident = bit ? !(absent & bit) : showOwner;
+            if (resident == body->IsInBroadPhase())
+                continue;
+            for (auto* joint : mConstraints)
+                if (&joint->parent() == body || &joint->child() == body)
+                    joint->constraint()->SetEnabled(resident);
+            if (resident)
+                interface.AddBody(body->GetID(), JPH::EActivation::DontActivate);
+            else
+                interface.RemoveBody(body->GetID());
+        }
     }
 
     std::vector<JPH::Body*> Ragdoll::detachedBodies(unsigned fragment) const
@@ -2286,7 +2332,7 @@ namespace MWPhysics
         const std::size_t count = std::min(mPartFragment.size(), mLastTransforms.size());
         for (std::size_t i = 0; i < count; ++i)
         {
-            if (mPartFragment[i] == 0u)
+            if (mPartFragment[i] == 0u || !mBodies[i]->IsInBroadPhase())
                 continue;
             const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].GetTranslation()) - from).length2();
             if (distSq < bestSq)
@@ -2315,7 +2361,9 @@ namespace MWPhysics
                 fragId = HeadFragment;
             else
                 continue;
-            const float distSq = (Misc::Convert::toOsg(mLastTransforms[i].GetTranslation()) - from).length2();
+            const float distSq = mBodies[i]->IsInBroadPhase()
+                ? (Misc::Convert::toOsg(mLastTransforms[i].GetTranslation()) - from).length2()
+                : std::numeric_limits<float>::infinity();
             auto it = std::find_if(result.begin(), result.end(),
                 [fragId](const auto& entry) { return entry.fragment == fragId; });
             if (it == result.end())
@@ -2335,7 +2383,7 @@ namespace MWPhysics
 
     bool Ragdoll::canGrabDetachedFragment(unsigned fragment, float* outMass, float* outMaxExtent) const
     {
-        if (!fragment)
+        if (!hasResidentFragment(fragment))
             return false;
         if (!mCreature)
             return true;
@@ -2656,7 +2704,7 @@ namespace MWPhysics
 
     std::optional<osg::Vec3f> Ragdoll::getActorPosition()
     {
-        if (mLastTransforms.empty())
+        if (mLastTransforms.empty() || !mBodies.front()->IsInBroadPhase())
             return std::nullopt;
         const auto& body = mLastTransforms.front();
         return (mParts.front()->mRenderFromBody

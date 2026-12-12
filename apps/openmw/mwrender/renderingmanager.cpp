@@ -1134,7 +1134,25 @@ namespace MWRender
             {
                 return;
             }
+            const auto* previous = mSplitActor;
+            if (transform.getNodeMask() == Mask_Actor)
+            {
+                if (const auto* ptr = SceneUtil::findUserData<MWWorld::Ptr>(transform))
+                {
+                    const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(*ptr);
+                    if (const auto* actor = dynamic_cast<const ActorAnimation*>(animation);
+                        actor && actor->hasDetachedVisibility())
+                        mSplitActor = actor;
+                }
+            }
             osgUtil::IntersectionVisitor::apply(transform);
+            mSplitActor = previous;
+        }
+
+        void apply(osg::Drawable& drawable) override
+        {
+            if (!mSplitActor || mSplitActor->isVisibleForIntersection(getNodePath()))
+                osgUtil::IntersectionVisitor::apply(drawable);
         }
 
         void setIgnoreList(std::span<const MWWorld::Ptr> ignoreList) { mIgnoreList = ignoreList; }
@@ -1143,6 +1161,7 @@ namespace MWRender
 
     private:
         std::span<const MWWorld::Ptr> mIgnoreList;
+        const ActorAnimation* mSplitActor = nullptr;
         bool mContainsPagedRefs = false;
         bool mIgnoreMissileItems = false;
     };

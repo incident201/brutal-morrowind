@@ -411,6 +411,10 @@ namespace MWWorld
         if (mPhysics)
             mPhysics->clearHeldObject();
         mRagdollDroppedItems.clear();
+        for (auto& [id, record] : mSeparatedCorpses)
+            removeFragmentDisplay(mWorldModel.getPtr(id), record);
+        mSeparatedCorpses.clear();
+        mFragmentCellsChanged = false;
         mWeatherManager->clear();
         mRendering->clear();
         mProjectileManager->clear();
@@ -442,7 +446,7 @@ namespace MWWorld
 
     size_t World::countSavedGameRecords() const
     {
-        return mWorldModel.countSavedGameRecords() + mStore.countSavedGameRecords()
+        return mWorldModel.countSavedGameRecords() + mStore.countSavedGameRecords() + mSeparatedCorpses.size()
             + mGlobalVariables.countSavedGameRecords() + mProjectileManager->countSavedGameRecords()
             + 1 // player record
             + 1 // weather record
@@ -471,6 +475,7 @@ namespace MWWorld
         mStore.write(writer, progress); // dynamic Store must be written (and read) before Cells, so that
                                         // references to custom made records will be recognized
         mWorldModel.write(writer, progress); // the player's cell needs to be loaded before the player
+        writeSeparatedCorpses(writer);
         mPlayer->write(writer, progress);
         mGlobalVariables.write(writer, progress);
         mWeatherManager->write(writer, progress);
@@ -492,6 +497,9 @@ namespace MWWorld
         {
             case ESM::REC_ACTC:
                 reader.skipRecord();
+                return;
+            case SeparatedCorpse::sRecord:
+                readSeparatedCorpse(reader);
                 return;
             case ESM::REC_ENAB:
                 reader.getHNT(mTeleportEnabled, "TELE");
@@ -777,6 +785,8 @@ namespace MWWorld
         if (!reference.getRefData().isEnabled())
         {
             reference.getRefData().enable();
+            if (mSeparatedCorpses.contains(reference.getCellRef().getRefNum()))
+                mFragmentCellsChanged = true;
 
             if (mWorldScene->getActiveCells().find(reference.getCell()) != mWorldScene->getActiveCells().end()
                 && reference.getCellRef().getCount())
@@ -829,6 +839,12 @@ namespace MWWorld
         if (activeWithCount && mPhysics && mPhysics->canHoldObject(reference))
             supportBounds = mRendering->getCullSafeBoundingBox(reference);
 
+        if (auto it = mSeparatedCorpses.find(reference.getCellRef().getRefNum()); it != mSeparatedCorpses.end())
+        {
+            captureSeparatedCorpse(reference, it->second);
+            removeFragmentDisplay(reference, it->second);
+            mFragmentCellsChanged = true;
+        }
         reference.getRefData().disable();
 
         if (reference.getCellRef().getRefNum().hasContentFile())
@@ -1022,6 +1038,11 @@ namespace MWWorld
             if (activeEnabled && mPhysics && mPhysics->canHoldObject(ptr))
                 supportBounds = mRendering->getCullSafeBoundingBox(ptr);
 
+            if (auto it = mSeparatedCorpses.find(ptr.getCellRef().getRefNum()); it != mSeparatedCorpses.end())
+            {
+                removeFragmentDisplay(ptr, it->second);
+                mSeparatedCorpses.erase(it);
+            }
             ptr.getCellRef().setCount(0);
 
             if (activeEnabled)
@@ -1090,7 +1111,11 @@ namespace MWWorld
                 else
                 {
                     if (mWorldScene->isCellActive(*newCell))
+                    {
+                        if (const unsigned bit = mPhysics->getHeldFragment())
+                            setFragmentCell(mPhysics->getHeldObject(), bit, newCell->getCell()->getId());
                         mWorldScene->changePlayerCell(*newCell, pos, false);
+                    }
                     else
                         changeCellWithHeldObject(
                             [&] { mWorldScene->changeToExteriorCell(newCell->getCell()->getId(), pos, false); });
@@ -1293,6 +1318,12 @@ namespace MWWorld
                                 << "' - it has no cell";
             return;
         }
+
+        // A separated corpse may already have its actual bodies restored
+        // before its first Actors::update. Moving a standing cylinder here
+        // would discard that pose, including any held limb.
+        if (!force && mPhysics->hasRagdoll(ptr))
+            return;
 
         // A moved creature corpse is anchored at the bottom of its ragdoll.
         // Adjusting the standing capsule before pose restore can raise it by
@@ -1526,6 +1557,15 @@ namespace MWWorld
         auto spawn = Spawn::Death;
         if (fromSave)
             spawn = poseRestored ? Spawn::SavedPose : savedPose.empty() ? Spawn::MissingPose : Spawn::RejectedPose;
+        if (fromSave && mSeparatedCorpses.contains(ptr.getCellRef().getRefNum()))
+        {
+            // A display in another cell has no character collision body.
+            // Never fall back to fitting it from an unrelated death pose
+            // if the saved skeleton no longer matches the installed model.
+            if (!poseRestored)
+                return false;
+            spawn = Spawn::Separated;
+        }
         if (rig && spawn == Spawn::RejectedPose)
         {
             // The reference now denotes the old hull bottom. The replacement
@@ -2527,7 +2567,7 @@ namespace MWWorld
     {
         if (!mPhysics || holder != getPlayerPtr() || mPhysics->hasHeldObject() || !grabControlsEnabled()
             || !ptr.isInCell() || !holder.isInCell()
-            || ptr.getCell()->getCell()->getWorldSpace() != holder.getCell()->getCell()->getWorldSpace()
+            || (!fragment && ptr.getCell()->getCell()->getWorldSpace() != holder.getCell()->getCell()->getWorldSpace())
             || !ptr.getRefData().getBaseNode() || !ptr.getRefData().isEnabled())
             return false;
         const auto* camera = mRendering->getCamera();
@@ -2627,12 +2667,10 @@ namespace MWWorld
     void World::changeCellWithHeldObject(const std::function<void()>& change)
     {
         if (!mPhysics->hasHeldObject())
-            return change();
-
-        if (mPhysics->getHeldFragment())
         {
-            dropHeldObjectForTransition();
-            return change();
+            change();
+            updateSeparatedCorpses();
+            return;
         }
 
         // A cell unload destroys both the scene node and its Jolt body. Retain
@@ -2643,51 +2681,84 @@ namespace MWWorld
         if (!node)
             return change();
         const SafePtr held(original);
+        const auto fragment = mPhysics->getHeldFragment();
+        const auto id = original.getCellRef().getRefNum();
         const auto* camera = mRendering->getCamera();
         const auto inverseView = camera->getOrient().inverse();
-        const osg::Vec3f local = inverseView * (osg::Vec3f(node->getPosition()) - osg::Vec3f(camera->getViewPosition()));
-        const auto localRotation = node->getAttitude() * inverseView;
+        const auto [origin, attitude] = fragment ? mPhysics->getHeldBodyPose()
+            : std::make_pair(osg::Vec3f(node->getPosition()), node->getAttitude());
+        const osg::Vec3f local = inverseView * (origin - osg::Vec3f(camera->getViewPosition()));
+        const auto localRotation = attitude * inverseView;
         clearHeldVisual();
+        if (fragment)
+        {
+            auto [it, inserted] = mSeparatedCorpses.try_emplace(id);
+            if (!captureSeparatedCorpse(original, it->second))
+            {
+                if (inserted)
+                    mSeparatedCorpses.erase(it);
+                Log(Debug::Warning) << "Missing rig for held fragment of " << id;
+                return change();
+            }
+            // End the old body's kinematic binding while all its joints
+            // still exist. The gameplay grip remains active through loading.
+            mPhysics->clearHeldObject();
+        }
         change();
 
         const Ptr player = getPlayerPtr();
         Ptr item = held.ptrOrEmpty();
         if (item.isEmpty() || !item.isInCell() || !item.getRefData().isEnabled() || item.mRef->isDeleted())
+        {
+            // A script may have removed the reference during activation.
+            // Avoid serializing a transfer that never had a destination.
+            if (fragment)
+            {
+                const auto it = mSeparatedCorpses.find(id);
+                if (it != mSeparatedCorpses.end() && it->second.destinations.empty())
+                    mSeparatedCorpses.erase(it);
+            }
+            updateSeparatedCorpses();
             return;
+        }
         const auto& pose = player.getRefData().getPosition();
         const auto view = osg::Quat(-pose.rot[0], osg::Vec3f(1, 0, 0)) * osg::Quat(-pose.rot[2], osg::Vec3f(0, 0, 1));
         const auto eye = pose.asVec3() + osg::Vec3f(0, 0, 1.85f * mPhysics->getHalfExtents(player).z());
         const auto position = eye + view * local;
         const auto rotation = localRotation * view;
-        item = moveObject(item, player.getCell(), position, false);
-        if (!mPhysics->hasHeldObject() && !mPhysics->holdObject(item, player))
-            return;
-        mPhysics->teleportHeldObject(position, rotation);
-        syncDynamicObject(item, position, rotation, position, rotation, true);
-    }
-
-    void World::dropHeldObjectForTransition()
-    {
-        if (!mPhysics || !mPhysics->hasHeldObject() || !mPlayer)
-            return;
-        const Ptr player = getPlayerPtr();
-        if (player.isEmpty() || !player.isInCell())
-            return;
-        const Ptr item = mPhysics->getHeldObject();
-        clearHeldVisual();
-        resolveHeldThrow(false);
-        if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player)))
-            animation->setHeldGripHidden(false);
-        osg::Vec3f settledPos;
-        osg::Quat settledRot;
-        unsigned fragment = 0;
-        const bool settled = mPhysics->settleHeldObjectForTransition(player, settledPos, settledRot, fragment);
-        mLastHeldObject = {};
-        mHadHeldObject = false;
-        if (settled && fragment == 0 && !item.isEmpty() && item.isInCell())
-            syncDynamicObject(item, settledPos, settledRot, settledPos, settledRot, true);
-        if (!item.isEmpty())
-            MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
+        if (fragment)
+        {
+            const auto it = mSeparatedCorpses.find(id);
+            if (it == mSeparatedCorpses.end())
+                return;
+            auto& record = it->second;
+            const auto destination = player.getCell()->getCell()->getId();
+            if (destination == record.ownerCell)
+                record.destinations.erase(fragment);
+            else
+                record.destinations[fragment] = destination;
+            mFragmentCellsChanged = true;
+            updateSeparatedCorpses();
+            if (record.destinations.empty())
+                mSeparatedCorpses.erase(it);
+            if (!mPhysics->holdObject(item, player, nullptr, fragment))
+            {
+                Log(Debug::Warning) << "Unable to rebind held fragment " << fragment << " of " << id;
+                return;
+            }
+            mPhysics->teleportHeldObject(position, rotation);
+            if (auto* animation = getAnimation(item))
+                mPhysics->poseHeldFragment(*animation);
+        }
+        else
+        {
+            item = moveObject(item, player.getCell(), position, false);
+            updateSeparatedCorpses();
+            if (!mPhysics->hasHeldObject() && !mPhysics->holdObject(item, player))
+                return;
+            mPhysics->teleportHeldObject(position, rotation);
+            syncDynamicObject(item, position, rotation, position, rotation, true);
+        }
     }
 
     Ptr World::getHeldObject() const
@@ -2987,6 +3058,7 @@ namespace MWWorld
         mPhysics->moveDynamicObjects();
         processThrownObjects();
         mPhysics->moveNpcRagdolls(duration);
+        updateExteriorFragments();
     }
 
     void World::updateNavigator()
@@ -3185,6 +3257,7 @@ namespace MWWorld
         mPhysics->debugDraw();
 
         mWorldScene->update(duration);
+        updateSeparatedCorpses();
 
         mRendering->update(duration, paused);
 
@@ -3264,7 +3337,8 @@ namespace MWWorld
             ? (corpse ? corpse->getDetachedFragmentNodes(fragment) : std::vector<osg::Node*>())
             : std::vector<osg::Node*>{ node };
         if (!node || !item.getRefData().isEnabled() || !item.isInCell() || !player.isInCell()
-            || item.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace()
+            || (fragment ? !mPhysics->hasResidentFragment(item, fragment)
+                         : item.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace())
             || !isFirstPerson() || nodes.empty() || !grabControlsEnabled() || !Settings::game().mBrutalObjectGrab
             || player.getClass().getCreatureStats(player).isDead())
         {
@@ -4395,7 +4469,15 @@ namespace MWWorld
     void World::enableActorCollision(const MWWorld::Ptr& actor, bool enable)
     {
         if (enable)
+        {
+            if (auto it = mSeparatedCorpses.find(actor.getCellRef().getRefNum());
+                it != mSeparatedCorpses.end() && !actor.getClass().getCreatureStats(actor).isDead())
+            {
+                removeFragmentDisplay(actor, it->second);
+                mSeparatedCorpses.erase(it);
+            }
             mPhysics->stopNpcRagdoll(actor);
+        }
         MWPhysics::Actor* physicActor = mPhysics->getActor(actor);
         if (physicActor)
             physicActor->enableCollisionBody(enable);

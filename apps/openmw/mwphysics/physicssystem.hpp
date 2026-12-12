@@ -32,6 +32,11 @@ namespace osg
     class Object;
 }
 
+namespace MWWorld
+{
+    struct SeparatedCorpse;
+}
+
 namespace MWRender
 {
     class Animation;
@@ -306,8 +311,7 @@ namespace MWPhysics
         bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline);
-        bool settleHeldObjectForTransition(const MWWorld::Ptr& holder, osg::Vec3f& outOrigin, osg::Quat& outRotation,
-            unsigned& outFragment);
+        std::pair<osg::Vec3f, osg::Quat> getHeldBodyPose() const;
         void clearHeldObject();
         bool hasHeldObject() const;
         MWWorld::Ptr getHeldObject() const;
@@ -341,7 +345,15 @@ namespace MWPhysics
             osg::Matrixf& frame, osg::Vec3f& linear, osg::Vec3f& angular) const;
         std::vector<osg::Vec3f> getReleasedEquipmentState(const MWWorld::Ptr& item) const;
         void moveDynamicObjects();
-        enum class RagdollSpawn { Death, SavedPose, MissingPose, RejectedPose };
+        enum class RagdollSpawn { Death, SavedPose, MissingPose, RejectedPose, Separated };
+        bool captureSeparatedPose(
+            const MWWorld::Ptr& owner, MWWorld::SeparatedCorpse& record, std::string headCut) const;
+        bool restoreSeparatedPose(const MWWorld::Ptr& owner, const MWWorld::SeparatedCorpse& record);
+        void setResidentFragments(const MWWorld::Ptr& owner, bool showOwner, unsigned absent,
+            const MWWorld::SeparatedCorpse& record, bool rebuilding);
+        void forEachResidentFragment(
+            const std::function<void(const MWWorld::Ptr&, unsigned, const osg::Vec3f&)>& visit) const;
+        bool hasResidentFragment(const MWWorld::Ptr& owner, unsigned fragment) const;
         void createNpcRagdoll(const MWWorld::Ptr& ptr,
             const std::map<std::string, osg::Matrixf, std::less<>>& bones, const osg::Vec3f& kick,
             const std::optional<osg::Vec3f>& contact = std::nullopt, RagdollSpawn spawn = RagdollSpawn::Death);

@@ -1465,17 +1465,6 @@ namespace MWMechanics
         const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
         const float torsoDist = (playerPos - ptr.getRefData().getPosition().asVec3()).length();
         const int actorsProcessingRange = Settings::game().mActorsProcessingRange;
-        const auto computeFadeRatio = [actorsProcessingRange](float d) -> float {
-            if (d > actorsProcessingRange)
-                return 0.f;
-            const float fadeStartDistance = actorsProcessingRange * 0.9f;
-            const float fadeEndDistance = static_cast<float>(actorsProcessingRange);
-            const float fadeRatio = (d - fadeStartDistance) / (fadeEndDistance - fadeStartDistance);
-            if (fadeRatio > 0.f)
-                return std::clamp(1.f - fadeRatio, 0.f, 1.f);
-            return 1.f;
-        };
-
         const auto fragmentDistances
             = MWBase::Environment::get().getWorld()->getDetachedFragmentDistances(ptr, playerPos);
         if (fragmentDistances.empty())
@@ -1486,17 +1475,17 @@ namespace MWMechanics
                 return;
             }
             ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
-            ctrl.setVisibility(computeFadeRatio(torsoDist));
+            ctrl.setVisibility(MWWorld::actorFade(torsoDist, actorsProcessingRange));
             return;
         }
 
-        const float torsoVisibility = computeFadeRatio(torsoDist);
+        const float torsoVisibility = MWWorld::actorFade(torsoDist, actorsProcessingRange);
         float maxVisibility = torsoVisibility;
         MWWorld::DetachedFragmentValues fragmentVisibilities;
         fragmentVisibilities.reserve(fragmentDistances.size());
         for (const auto& [frag, fdist] : fragmentDistances)
         {
-            const float fvis = computeFadeRatio(fdist);
+            const float fvis = MWWorld::actorFade(fdist, actorsProcessingRange);
             maxVisibility = std::max(maxVisibility, fvis);
             fragmentVisibilities.push_back({ frag, fvis });
         }

@@ -1,0 +1,362 @@
+#include "separatedcorpse.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include <components/debug/debuglog.hpp>
+#include <components/esm/util.hpp>
+#include <components/esm3/esmreader.hpp>
+#include <components/esm3/esmwriter.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/settings/values.hpp>
+
+#include "../mwmechanics/creaturestats.hpp"
+#include "../mwphysics/physicssystem.hpp"
+#include "../mwphysics/ragdoll.hpp"
+#include "../mwrender/actoranimation.hpp"
+#include "../mwrender/renderingmanager.hpp"
+#include "../mwrender/vismask.hpp"
+
+#include "cellstore.hpp"
+#include "class.hpp"
+#include "worldimp.hpp"
+
+namespace MWWorld
+{
+    namespace
+    {
+        constexpr unsigned head = MWPhysics::Ragdoll::HeadFragment;
+        constexpr unsigned limbBits = 15u;
+
+        bool isCorpse(const Ptr& owner)
+        {
+            return !owner.isEmpty() && owner.isInCell() && owner.getClass().isActor() && !owner.mRef->isDeleted()
+                && owner.getClass().getCreatureStats(owner).isDead();
+        }
+
+        // Both existing pose formats contain binary zeros.
+        std::string readPose(ESM::ESMReader& reader, ESM::NAME tag, std::size_t limit)
+        {
+            reader.getSubNameIs(tag);
+            reader.getSubHeader();
+            if (reader.getSubSize() > limit)
+                reader.fail("Oversized separated corpse pose");
+            std::string data(reader.getSubSize(), '\0');
+            reader.getExact(data.data(), data.size());
+            return data;
+        }
+    }
+
+    bool World::captureSeparatedCorpse(const Ptr& owner, SeparatedCorpse& record) const
+    {
+        if (!isCorpse(owner))
+            return false;
+        const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(owner));
+        if (!animation || !Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment
+            || !mPhysics->captureSeparatedPose(owner, record, animation->getHeadCutPoseData()))
+            return false;
+        record.ownerCell = owner.getCell()->getCell()->getId();
+        return true;
+    }
+
+    bool World::restoreSeparatedCorpse(const Ptr& owner, const SeparatedCorpse& record)
+    {
+        auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(owner));
+        if (!animation || !startNpcRagdoll(owner, {}, std::nullopt, record.assemblyPose, true))
+            return false;
+        // Recreate surfaces while the anatomy is connected. Apply the
+        // physical pose only after removing the corresponding joints.
+        if (!record.headCut.empty()
+            && (!animation->restoreHeadCutPoseData(record.headCut) || !startNpcDecapitation(owner, {}, {}, false)))
+            return false;
+        if (record.limbs && !startNpcLimbSevering(owner, record.limbs, {}, {}, {}, false))
+            return false;
+        return mPhysics->restoreSeparatedPose(owner, record);
+    }
+
+    void World::removeFragmentDisplay(const Ptr& owner, SeparatedCorpse& record)
+    {
+        if (!record.displayOnly || owner.isEmpty())
+            return;
+        if (mPhysics->getHeldObject() == owner)
+            clearHeldVisual();
+        mPhysics->stopNpcRagdoll(owner);
+        mRendering->removeObject(owner);
+        record.displayOnly = false;
+    }
+
+    void World::setFragmentCell(const Ptr& owner, unsigned bit, ESM::RefId cell)
+    {
+        if (owner.isEmpty() || !owner.isInCell())
+            return;
+        const auto id = owner.getCellRef().getRefNum();
+        const auto source = owner.getCell()->getCell()->getId();
+        auto it = mSeparatedCorpses.find(id);
+        if (it == mSeparatedCorpses.end())
+        {
+            if (source == cell)
+                return;
+            SeparatedCorpse entry;
+            if (!captureSeparatedCorpse(owner, entry))
+                return;
+            it = mSeparatedCorpses.emplace(id, std::move(entry)).first;
+        }
+        auto& record = it->second;
+        const auto dest = record.destinations.find(bit);
+        if (record.ownerCell == source && (dest == record.destinations.end() ? source : dest->second) == cell)
+            return;
+
+        // A grid crossing leaves the Jolt bodies in place until the
+        // corresponding cells actually stream out.
+        record.ownerCell = source;
+        if (cell == source)
+            record.destinations.erase(bit);
+        else
+            record.destinations[bit] = cell;
+        if (record.destinations.empty())
+            mSeparatedCorpses.erase(it);
+        mFragmentCellsChanged = true;
+    }
+
+    void World::updateExteriorFragments()
+    {
+        const auto player = getPlayerPtr();
+        if (!player.isInCell() || !player.getCell()->isExterior())
+            return;
+        const auto* cell = player.getCell()->getCell();
+        const auto space = cell->getWorldSpace();
+        const auto held = mPhysics->getHeldFragment();
+        mPhysics->forEachResidentFragment([&](const Ptr& owner, unsigned bit, const osg::Vec3f& p) {
+            // While held, follow the player even when the grip reaches
+            // across a grid line. After release follow the physical root.
+            if (bit == held && owner == mPhysics->getHeldObject())
+                return setFragmentCell(owner, bit, cell->getId());
+            const auto location = ESM::positionToExteriorCellLocation(p.x(), p.y(), space);
+            setFragmentCell(owner, bit, space == ESM::Cell::sDefaultWorldspaceId
+                ? ESM::RefId::esm3ExteriorCell(location.mX, location.mY)
+                : mWorldModel.getExterior(location, false).getCell()->getId());
+        });
+    }
+
+    void World::changingFragmentCell(CellStore& cell, bool loading)
+    {
+        if (mSeparatedCorpses.empty())
+            return;
+        mFragmentCellsChanged = true;
+        const auto cellId = cell.getCell()->getId();
+        for (auto& [id, record] : mSeparatedCorpses)
+        {
+            const bool ownerCell = cellId == record.ownerCell;
+            if (loading ? (!ownerCell || !record.displayOnly)
+                        : (!ownerCell
+                              && std::none_of(record.destinations.begin(), record.destinations.end(),
+                                  [&](const auto& entry) { return entry.second == cellId; })))
+                continue;
+            const auto owner = mWorldModel.getPtr(id);
+            if (!captureSeparatedCorpse(owner, record))
+                continue;
+            if (ownerCell && mPhysics->getHeldObject() == owner)
+            {
+                // A grid shift can unload the original torso while the
+                // player is still walking with a detached part in hand.
+                record.resumeGrip = mPhysics->getHeldFragment();
+                clearHeldVisual();
+                mPhysics->clearHeldObject();
+            }
+            if (loading)
+                removeFragmentDisplay(owner, record);
+        }
+    }
+
+    void World::updateSeparatedCorpses()
+    {
+        if (mSeparatedCorpses.empty())
+            return;
+        if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment)
+        {
+            for (auto& [id, record] : mSeparatedCorpses)
+                if (record.displayOnly)
+                    removeFragmentDisplay(mWorldModel.getPtr(id), record);
+            mFragmentCellsChanged = true;
+            return;
+        }
+        const auto activeCell = [&](ESM::RefId cellId) {
+            for (auto* cell : mWorldScene->getActiveCells())
+                if (cell->getCell()->getId() == cellId)
+                    return true;
+            return false;
+        };
+        for (auto& [id, record] : mSeparatedCorpses)
+        {
+            if (!mFragmentCellsChanged && !record.displayOnly)
+                continue;
+            auto owner = mWorldModel.getPtr(id);
+            if (mFragmentCellsChanged)
+            {
+                const bool present = activeCell(record.ownerCell);
+                unsigned absent = present ? 0u : (limbBits | head);
+                for (const auto& [fragment, cell] : record.destinations)
+                {
+                    if (activeCell(cell))
+                        absent &= ~fragment;
+                    else
+                        absent |= fragment;
+                }
+                if (!present && absent == (limbBits | head))
+                {
+                    removeFragmentDisplay(owner, record);
+                    continue;
+                }
+
+                // Loading references does not activate a cell. Keep even
+                // the rendering node's user data on the canonical owner, so
+                // picks, scripts and inventory operations agree on identity.
+                if (owner.isEmpty())
+                {
+                    mWorldModel.findCell(record.ownerCell);
+                    owner = mWorldModel.getPtr(id);
+                }
+                if (!isCorpse(owner) || !owner.getRefData().isEnabled())
+                {
+                    removeFragmentDisplay(owner, record);
+                    continue;
+                }
+                if (!present && !record.displayOnly)
+                {
+                    owner.getClass().insertObjectRendering(
+                        owner, owner.getClass().getCorrectedModel(owner), *mRendering);
+                    const auto yaw = owner.getRefData().getPosition().rot[2];
+                    mRendering->rotateObject(owner, osg::Quat(yaw, osg::Vec3f(0, 0, -1)));
+                    record.displayOnly = true;
+                }
+                const bool rebuilding = !mPhysics->hasRagdoll(owner);
+                if (rebuilding && !restoreSeparatedCorpse(owner, record))
+                {
+                    Log(Debug::Warning) << "Could not restore separated corpse " << id;
+                    mPhysics->stopNpcRagdoll(owner);
+                    removeFragmentDisplay(owner, record);
+                    continue;
+                }
+                mPhysics->setResidentFragments(owner, present, absent, record, rebuilding);
+                if (const auto bit = std::exchange(record.resumeGrip, 0u))
+                {
+                    if (!mPhysics->holdObject(owner, getPlayerPtr(), nullptr, bit))
+                        Log(Debug::Warning) << "Could not resume grip on streamed fragment " << id;
+                }
+            }
+
+            // The usual Actor controller handles visibility in the owner's
+            // cell. Elsewhere only the loaded parts of the rig are visible.
+            if (record.displayOnly && !owner.isEmpty())
+            {
+                if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(owner)))
+                {
+                    const auto player = getPlayerPtr().getRefData().getPosition().asVec3();
+                    auto visibility = mPhysics->getDetachedFragmentDistances(owner, player);
+                    bool visible = false;
+                    for (auto& part : visibility)
+                    {
+                        part.value = actorFade(part.value, Settings::game().mActorsProcessingRange);
+                        visible |= part.value > 0.f;
+                    }
+                    owner.getRefData().getBaseNode()->setNodeMask(visible ? MWRender::Mask_Actor : 0u);
+                    animation->setDetachedVisibility(0.f, visibility);
+                }
+            }
+        }
+        mFragmentCellsChanged = false;
+    }
+
+    void World::writeSeparatedCorpses(ESM::ESMWriter& writer) const
+    {
+        for (const auto& [id, previous] : mSeparatedCorpses)
+        {
+            auto record = previous;
+            captureSeparatedCorpse(mWorldModel.getPtr(id), record);
+            record.save(writer, id);
+        }
+    }
+
+    void SeparatedCorpse::save(ESM::ESMWriter& writer, ESM::FormId id) const
+    {
+        writer.startRecord(SeparatedCorpse::sRecord);
+        writer.writeFormId(id, true);
+        writer.writeHNRefId("CELL", ownerCell);
+        writer.writeHNT("MASK", limbs);
+        writer.writeHNT("RIGP", assemblyPose.at(0), assemblyPose.size());
+        if (!headCut.empty())
+            writer.writeHNT("HEAD", headCut.front(), headCut.size());
+        for (const auto& [bit, destination] : destinations)
+        {
+            writer.writeHNT("FRAG", bit);
+            writer.writeHNRefId("DEST", destination);
+        }
+        for (const auto& body : bodies)
+        {
+            writer.writeHNT("BODY", body.pose);
+            if (body.motion)
+                writer.writeHNT("MOTN", *body.motion);
+        }
+        writer.endRecord(sRecord);
+    }
+
+    std::optional<ESM::FormId> SeparatedCorpse::load(ESM::ESMReader& reader)
+    {
+        auto id = reader.getFormId(true);
+        if (!reader.applyContentFileMapping(id))
+        {
+            reader.skipRecord();
+            return std::nullopt;
+        }
+        ownerCell = reader.getHNRefId("CELL");
+        reader.getHNT(limbs, "MASK");
+        assemblyPose = readPose(reader, "RIGP", 2048);
+        if (reader.peekNextSub("HEAD"))
+            headCut = readPose(reader, "HEAD", 68);
+        if (!id.isSet() || ownerCell.empty() || (limbs & ~limbBits) || assemblyPose.size() < 36
+            || !assemblyPose.starts_with("RGB1")
+            || (!headCut.empty() && (headCut.size() != 68 || !headCut.starts_with("HCP1"))))
+            reader.fail("Invalid separated corpse record");
+        const auto cut = limbs | (headCut.empty() ? 0u : head);
+        unsigned bit = 0;
+        while (reader.getHNOT("FRAG", bit))
+        {
+            auto cell = reader.getHNRefId("DEST");
+            if (!(bit & cut) || (bit & (bit - 1)) || cell.empty() || cell == ownerCell
+                || !destinations.emplace(bit, cell).second)
+                reader.fail("Invalid separated fragment location");
+        }
+        std::array<float, 7> pose;
+        while (reader.getHNOT("BODY", pose))
+        {
+            const float norm = pose[3] * pose[3] + pose[4] * pose[4] + pose[5] * pose[5] + pose[6] * pose[6];
+            if (bodies.size() >= 64 || !std::isfinite(norm) || std::abs(norm - 1.f) > .001f
+                || !std::all_of(pose.begin(), pose.begin() + 3, [](float p) { return std::abs(p) < 1.e8f; }))
+                reader.fail("Invalid separated body pose");
+            Body& body = bodies.emplace_back();
+            body.pose = pose;
+            std::array<float, 6> motion;
+            if (reader.getHNOT("MOTN", motion))
+            {
+                if (!std::all_of(motion.begin(), motion.end(), [](float v) { return std::abs(v) < 1.e8f; }))
+                    reader.fail("Invalid separated body velocity");
+                body.motion = motion;
+            }
+        }
+        if (bodies.empty() || destinations.empty() || reader.hasMoreSubs())
+            reader.fail("Incomplete separated corpse data");
+        return id;
+    }
+
+    void World::readSeparatedCorpse(ESM::ESMReader& reader)
+    {
+        SeparatedCorpse record;
+        const auto id = record.load(reader);
+        if (!id)
+            return;
+        if (!mSeparatedCorpses.emplace(*id, std::move(record)).second)
+            reader.fail("Duplicate separated corpse data");
+        mFragmentCellsChanged = true;
+    }
+}

@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWWORLD_DETACHEDFRAGMENT_H
 #define OPENMW_MWWORLD_DETACHEDFRAGMENT_H
 
+#include <algorithm>
 #include <vector>
 
 namespace MWWorld
@@ -15,6 +16,14 @@ namespace MWWorld
     };
 
     using DetachedFragmentValues = std::vector<DetachedFragmentValue>;
+
+    inline float actorFade(float distance, float range)
+    {
+        if (distance >= range)
+            return 0.f;
+        const float start = range * .9f;
+        return std::clamp((range - distance) / (range - start), 0.f, 1.f);
+    }
 }
 
 #endif

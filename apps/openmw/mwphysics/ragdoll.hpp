@@ -78,6 +78,9 @@ namespace MWPhysics
         bool detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose = {});
         std::string getLimbSeveringPoseData() const;
         void sleep();
+        const std::string& getAssemblyPose() const { return mAssemblyPose; }
+        void setResidentFragments(bool showOwner, unsigned absent);
+        bool hasResidentFragment(unsigned fragment) const;
         unsigned getSeveredLimbsMask() const { return mSeveredLimbsMask; }
         bool isTorsoDetached() const { return mTorsoDetached; }
         bool isHeadDetached() const { return mHeadDetached; }
@@ -95,6 +98,7 @@ namespace MWPhysics
         static constexpr unsigned HeadFragment = 16;
         static constexpr unsigned BisectionFragment = 32;
         MWWorld::DetachedFragmentValues detachedFragmentDistances(const osg::Vec3f& from) const;
+        unsigned detachedFragment(std::size_t part) const;
         unsigned detachedFragment(const JPH::Body* body) const;
         std::vector<JPH::Body*> detachedBodies(unsigned fragment) const;
         std::vector<RagdollEnhancement::ConeTwist*> detachedJoints(unsigned fragment) const;
@@ -157,6 +161,7 @@ namespace MWPhysics
         float mInitialRelativeError = 0.f;
         float mInitialPoseError = 0.f, mInitialRotationError=0.f, mInitialMatrixError=0.f;
         float mLandingCount=0.f, mLastFallHeight=0.f, mLastFallDamage=0.f;
+        std::string mAssemblyPose;
         bool mHeadDetached = false;
         bool mTorsoDetached = false;
         unsigned mSeveredLimbsMask = 0;

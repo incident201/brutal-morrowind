@@ -248,7 +248,7 @@ local function startGrab(explicitTarget)
     if savedStance ~= types.Actor.STANCE.Nothing then
         types.Actor.setStance(self, types.Actor.STANCE.Nothing)
     end
-    requestedItem = target
+    requestedItem, heldFragment = target, fragment
     state, stateTime = 'picking', 0
     core.sendGlobalEvent('BrutalGrabRequest', { player = self, object = target, fragment = fragment })
     return true
@@ -371,7 +371,8 @@ local function onUpdate(dt)
 
     -- Picking, holding, or raising: the engine publishes the evaluated grip.
     local target = heldItem or requestedItem
-    if not target or not target:isValid() or not target.enabled or not target.cell or not target.cell:isInSameSpace(self) then
+    if not target or not target:isValid() or not target.enabled or not target.cell
+        or (not heldFragment and not target.cell:isInSameSpace(self)) then
         startDrop(true)
         return
     end

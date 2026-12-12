@@ -1,0 +1,142 @@
+#include <gtest/gtest.h>
+
+#include <limits>
+#include <map>
+#include <memory>
+#include <sstream>
+
+#include <components/esm3/esmreader.hpp>
+#include <components/esm3/esmwriter.hpp>
+#include <components/esm3/formatversion.hpp>
+
+#include <apps/openmw/mwworld/separatedcorpse.hpp>
+
+namespace
+{
+    using MWWorld::SeparatedCorpse;
+
+    SeparatedCorpse example()
+    {
+        SeparatedCorpse result;
+        result.ownerCell = ESM::RefId::stringRefId("original room");
+        result.destinations.emplace(16, ESM::RefId::esm3ExteriorCell(-1, 63));
+        result.destinations.emplace(8, ESM::RefId::stringRefId("second room"));
+        result.limbs = 12;
+        // The normal skeletal decoders check the contents of these binary
+        // strings against the actor's model at the time of reconstruction.
+        result.assemblyPose = "RGB1";
+        result.assemblyPose.resize(8 + 3 * 28, '\0');
+        result.assemblyPose[4] = 3;
+        result.headCut = "HCP1";
+        result.headCut.resize(68, '\0');
+        result.headCut.back() = 'x';
+        result.bodies.resize(3);
+        result.bodies[0].pose = { 2, 4, 6, 0, 0, 0, 1 };
+        result.bodies[1].pose = { -2048, 519808, 109, 0, 1, 0, 0 };
+        result.bodies[1].motion = { -4.25f, 1158, -24, 0, 3.5f, -8 };
+        result.bodies[2].pose = { -2, -4, 12, 0, 0, 1, 0 };
+        result.resumeGrip = 8;
+        result.displayOnly = true;
+        return result;
+    }
+
+    std::optional<ESM::FormId> roundTrip(const SeparatedCorpse& record, SeparatedCorpse& restored,
+        ESM::FormId id = { 1, -1 }, const std::map<int, int>& mapping = {})
+    {
+        ESM::ESMWriter writer;
+        auto stream = std::make_unique<std::stringstream>();
+        writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+        writer.save(*stream);
+        record.save(writer, id);
+
+        ESM::ESMReader reader;
+        reader.open(std::move(stream), "separated corpse");
+        reader.setContentFileMapping(&mapping);
+        EXPECT_EQ(reader.getRecName().toInt(), SeparatedCorpse::sRecord);
+        reader.getRecHeader();
+        auto result = restored.load(reader);
+        EXPECT_FALSE(reader.hasMoreSubs());
+        EXPECT_FALSE(reader.hasMoreRecs());
+        return result;
+    }
+
+    TEST(SeparatedCorpseTest, PreservesBinaryPosesAndMotionWithoutCopyingRuntimeState)
+    {
+        const auto record = example();
+        SeparatedCorpse restored;
+        EXPECT_EQ(roundTrip(record, restored), (ESM::FormId{ 1, -1 }));
+        EXPECT_EQ(restored.ownerCell, record.ownerCell);
+        EXPECT_EQ(restored.destinations, record.destinations);
+        EXPECT_EQ(restored.assemblyPose, record.assemblyPose);
+        EXPECT_EQ(restored.limbs, record.limbs);
+        EXPECT_EQ(restored.headCut, record.headCut);
+        ASSERT_EQ(restored.bodies.size(), record.bodies.size());
+        for (std::size_t i = 0; i < restored.bodies.size(); ++i)
+        {
+            EXPECT_EQ(restored.bodies[i].pose, record.bodies[i].pose);
+            EXPECT_EQ(restored.bodies[i].motion, record.bodies[i].motion);
+        }
+        EXPECT_FALSE(restored.displayOnly);
+        EXPECT_EQ(restored.resumeGrip, 0u);
+    }
+
+    TEST(SeparatedCorpseTest, MapsTheOriginalReferenceOnlyOnce)
+    {
+        auto record = example();
+        record.headCut.clear();
+        record.destinations.erase(16);
+        SeparatedCorpse restored;
+        const auto id = roundTrip(record, restored, { 17, 1 }, { { 1, 4 }, { 4, 2 } });
+        EXPECT_EQ(id, (ESM::FormId{ 17, 4 }));
+        EXPECT_EQ(restored.destinations, record.destinations);
+        EXPECT_TRUE(restored.headCut.empty());
+    }
+
+    TEST(SeparatedCorpseTest, MissingContentFileLeavesNoOrphan)
+    {
+        SeparatedCorpse restored;
+        EXPECT_FALSE(roundTrip(example(), restored, { 17, 3 }, { { 1, 4 } }));
+        EXPECT_TRUE(restored.bodies.empty());
+        EXPECT_TRUE(restored.destinations.empty());
+    }
+
+    TEST(SeparatedCorpseTest, RejectsInvalidBodyOrVelocity)
+    {
+        auto reject = [](const auto& record) {
+            SeparatedCorpse restored;
+            EXPECT_THROW(roundTrip(record, restored), std::runtime_error);
+        };
+        auto invalid = example();
+        invalid.bodies[0].pose[6] = 0;
+        reject(invalid);
+        invalid = example();
+        invalid.bodies[2].pose[0] = std::numeric_limits<float>::quiet_NaN();
+        reject(invalid);
+        invalid = example();
+        (*invalid.bodies[1].motion)[5] = std::numeric_limits<float>::infinity();
+        reject(invalid);
+        invalid = example();
+        invalid.bodies.resize(65, invalid.bodies.front());
+        reject(invalid);
+        invalid.bodies.clear();
+        reject(invalid);
+    }
+
+    TEST(SeparatedCorpseTest, RequiresADetachedPartAndACellPerDestination)
+    {
+        for (unsigned bit : { 0u, 1u, 12u, 32u })
+        {
+            auto record = example();
+            record.destinations.emplace(bit, ESM::RefId::stringRefId("other room"));
+            SeparatedCorpse restored;
+            EXPECT_THROW(roundTrip(record, restored), std::runtime_error);
+        }
+        auto record = example();
+        record.headCut.clear();
+        SeparatedCorpse restored;
+        EXPECT_THROW(roundTrip(record, restored), std::runtime_error);
+        record.destinations.clear();
+        SeparatedCorpse missing;
+        EXPECT_THROW(roundTrip(record, missing), std::runtime_error);
+    }
+}

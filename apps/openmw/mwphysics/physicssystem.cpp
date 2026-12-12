@@ -1,4 +1,5 @@
 #include "physicssystem.hpp"
+#include "../mwworld/separatedcorpse.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1044,11 +1045,11 @@ namespace MWPhysics
         const std::optional<osg::Vec3f>& contact, RagdollSpawn spawn)
     {
         const bool fromSave = spawn != RagdollSpawn::Death;
-        const bool skipSanitize = spawn == RagdollSpawn::SavedPose;
+        const bool skipSanitize = spawn == RagdollSpawn::SavedPose || spawn == RagdollSpawn::Separated;
         if (mRagdolls.contains(ptr.mRef))
             throw std::runtime_error("NPC already has a ragdoll");
         Actor* actor = getActor(ptr);
-        if (!actor)
+        if (!actor && spawn != RagdollSpawn::Separated)
             throw std::runtime_error("NPC has no active physics actor");
         // Publish the new body at a batch boundary, so the previous frame cannot
         // step it before its initial velocity/point impulse has been captured.
@@ -1087,7 +1088,8 @@ namespace MWPhysics
         if (startAsleep)
             ragdoll->sleep();
         mRagdollAnimation.erase(ptr.mRef);
-        actor->setRagdoll(true);
+        if (actor)
+            actor->setRagdoll(true);
         mRagdolls.emplace(ptr.mRef, std::move(ragdoll));
         if (!fromSave)
             MWBase::Environment::get().getWorld()->releaseNpcRagdollEquipment(ptr);
@@ -1107,6 +1109,124 @@ namespace MWPhysics
         if (found->second->findKickPart(point - direction * 20.f, direction, 100.f, -1.f, part, contact) < 0.f)
             part = 0;
         return found->second->applyKick(part, velocity, point);
+    }
+
+    bool PhysicsSystem::captureSeparatedPose(
+        const MWWorld::Ptr& owner, MWWorld::SeparatedCorpse& record, std::string headCut) const
+    {
+        const auto it = mRagdolls.find(owner.mRef);
+        if (it == mRagdolls.end() || it->second->getAssemblyPose().empty())
+            return false;
+        const auto& rig = *it->second;
+        if (rig.isHeadDetached() != !headCut.empty())
+            return false;
+        const unsigned removed = rig.getSeveredLimbsMask() | (rig.isHeadDetached() ? Ragdoll::HeadFragment : 0u);
+        for (const auto& destination : record.destinations)
+            if (!(removed & destination.first))
+                return false;
+        const auto& parts = rig.getCollisionBodies();
+        if (!record.bodies.empty() && record.bodies.size() != parts.size())
+            return false;
+        record.headCut = std::move(headCut);
+        record.assemblyPose = rig.getAssemblyPose();
+        record.limbs = rig.getSeveredLimbsMask();
+        record.bodies.resize(parts.size());
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            const auto& part = *parts[i];
+            // Removing a sleeping island from Jolt discards its velocity.
+            // Preserve its own snapshot while other rooms keep simulating.
+            if (!part.IsInBroadPhase())
+                continue;
+            const auto p = JPH::Vec3(part.GetCenterOfMassPosition());
+            const auto q = part.GetRotation().Normalized();
+            auto& body = record.bodies[i];
+            body.pose = { p.GetX(), p.GetY(), p.GetZ(), q.GetX(), q.GetY(), q.GetZ(), q.GetW() };
+            body.motion.reset();
+            if (part.IsDynamic() && part.IsActive())
+            {
+                const auto v = part.GetLinearVelocity();
+                const auto w = part.GetAngularVelocity();
+                body.motion = { v.GetX(), v.GetY(), v.GetZ(), w.GetX(), w.GetY(), w.GetZ() };
+            }
+        }
+        return true;
+    }
+
+    bool PhysicsSystem::restoreSeparatedPose(const MWWorld::Ptr& owner, const MWWorld::SeparatedCorpse& record)
+    {
+        const auto it = mRagdolls.find(owner.mRef);
+        if (it == mRagdolls.end() || it->second->partCount() != record.bodies.size())
+            return false;
+        const auto& parts = it->second->getCollisionBodies();
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            const auto& p = record.bodies[i].pose;
+            const auto pose = JPH::RMat44::sRotationTranslation(
+                JPH::Quat(p[3], p[4], p[5], p[6]).Normalized(), JPH::RVec3(p[0], p[1], p[2]));
+            mTaskScheduler->restoreRagdollPart(*parts[i], pose, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        }
+        it->second->sleep();
+        if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(owner))
+            for (const auto& [name, pose] : it->second->getBonePoses(1.f))
+                animation->setBoneWorldMatrix(name, pose);
+        return true;
+    }
+
+    void PhysicsSystem::setResidentFragments(const MWWorld::Ptr& owner, bool showOwner, unsigned absent,
+        const MWWorld::SeparatedCorpse& record, bool rebuilding)
+    {
+        const auto it = mRagdolls.find(owner.mRef);
+        if (it == mRagdolls.end())
+            return;
+        const auto& parts = it->second->getCollisionBodies();
+        std::vector<std::size_t> resume;
+        if (parts.size() == record.bodies.size())
+            for (std::size_t i = 0; i < parts.size(); ++i)
+                if (record.bodies[i].motion && (rebuilding || !parts[i]->IsInBroadPhase()))
+                    resume.push_back(i);
+        it->second->setResidentFragments(showOwner, absent);
+        // Activate only the newly resident dynamics. An unrelated grid load
+        // must never rewind a moving part or wake a resting one.
+        for (const auto i : resume)
+        {
+            auto& part = *parts[i];
+            if (!part.IsInBroadPhase() || !part.IsDynamic())
+                continue;
+            const auto& v = *record.bodies[i].motion;
+            auto& system = mTaskScheduler->bodies();
+            system.SetLinearAndAngularVelocity(part.GetID(), JPH::Vec3(v[0], v[1], v[2]), JPH::Vec3(v[3], v[4], v[5]));
+            system.ActivateBody(part.GetID());
+        }
+    }
+
+    void PhysicsSystem::forEachResidentFragment(
+        const std::function<void(const MWWorld::Ptr&, unsigned, const osg::Vec3f&)>& visit) const
+    {
+        for (const auto& [_, rig] : mRagdolls)
+        {
+            if (!rig->isHeadDetached() && !rig->getSeveredLimbsMask())
+                continue;
+            // Parts are in skeleton order. The root of a severed limb
+            // determines which cell owns the whole articulated island.
+            unsigned visited = 0;
+            const auto& bodies = rig->getCollisionBodies();
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const auto* part = bodies[i];
+                const unsigned bit = rig->detachedFragment(i);
+                if (!bit || (visited & bit) || !part->IsInBroadPhase())
+                    continue;
+                visited |= bit;
+                visit(rig->getPtr(), bit, Misc::Convert::toOsg(part->GetCenterOfMassPosition()));
+            }
+        }
+    }
+
+    bool PhysicsSystem::hasResidentFragment(const MWWorld::Ptr& owner, unsigned fragment) const
+    {
+        const auto it = mRagdolls.find(owner.mRef);
+        return it != mRagdolls.end() && it->second->hasResidentFragment(fragment);
     }
 
     void PhysicsSystem::stopNpcRagdoll(const MWWorld::Ptr& ptr)
@@ -3139,8 +3259,7 @@ namespace MWPhysics
                     if (!ragdoll->canGrabDetachedFragment(fragment))
                         return {};
                     const auto ptr = ragdoll->getPtr();
-                    if (ptr.isInCell() && player.isInCell() && ptr.getRefData().isEnabled()
-                        && ptr.getCell()->getCell()->getWorldSpace() == player.getCell()->getCell()->getWorldSpace())
+                    if (ptr.isInCell() && ptr.getRefData().isEnabled())
                         return { ptr, fragment };
                 }
             return {};
@@ -3553,104 +3672,9 @@ namespace MWPhysics
         return released;
     }
 
-    bool PhysicsSystem::settleHeldObjectForTransition(const MWWorld::Ptr& holder, osg::Vec3f& outOrigin,
-        osg::Quat& outRotation, unsigned& outFragment)
+    std::pair<osg::Vec3f, osg::Quat> PhysicsSystem::getHeldBodyPose() const
     {
-        if (!hasHeldObject())
-        {
-            mHeldObject = MWWorld::Ptr();
-            mHeldFragment = 0;
-            outFragment = 0;
-            return false;
-        }
-        const MWWorld::Ptr item = mHeldObject;
-        const unsigned fragment = mHeldFragment;
-        outFragment = fragment;
-        const float mass = mHeldMass;
-        const Actor* holderActor = holder.isEmpty() ? nullptr : getActor(holder);
-        const JPH::Body* owner = holderActor ? holderActor->getCollisionObject() : nullptr;
-
-        const osg::Vec3f curCenter = mTaskScheduler->getHeldCenter();
-        const osg::Quat curRot = mTaskScheduler->getHeldRotation();
-        const osg::Vec3f holderPos = holder.isEmpty() ? curCenter : holder.getRefData().getPosition().asVec3();
-        const osg::Vec3f holderHalf = holderActor ? holderActor->getHalfExtents() : osg::Vec3f(16.f, 16.f, 60.f);
-        const float probeZ = holderPos.z() + std::max(24.f, holderHalf.z());
-        const osg::Vec3f probeStart(holderPos.x(), holderPos.y(), probeZ);
-
-        float radius = 8.f;
-        float bottomOffset = 0.f;
-        if (fragment == 0)
-        {
-            if (mHeldGrip.half.length2() > 1e-4f)
-            {
-                radius = std::clamp(std::max(mHeldGrip.half.x(), mHeldGrip.half.y()), 4.f, 24.f);
-                bottomOffset = mHeldGrip.center.z() - mHeldGrip.half.z();
-            }
-            else if (const Object* obj = getObject(item); obj && obj->getShapeInstance()
-                && obj->getShapeInstance()->mCollisionShape)
-            {
-                const auto& shape = *obj->getShapeInstance()->mCollisionShape;
-                const auto bounds = shape.GetLocalBounds();
-                const auto scale = item.getCellRef().getScale();
-                radius = std::clamp(std::max(bounds.GetExtent().GetX(), bounds.GetExtent().GetY()) * scale, 4.f, 24.f);
-                bottomOffset = (bounds.mMin.GetZ() + shape.GetCenterOfMass().GetZ()) * scale;
-            }
-        }
-        else
-        {
-            radius = std::clamp(std::max({ mHeldGrip.half.x(), mHeldGrip.half.y(), mHeldGrip.half.z() }), 6.f, 20.f);
-        }
-
-        const int staticMask = Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR;
-        osg::Vec3f dirXY(curCenter.x() - holderPos.x(), curCenter.y() - holderPos.y(), 0.f);
-        const float rawDist = dirXY.normalize();
-        float dropDist = std::min(rawDist, 32.f);
-        if (dropDist > 1e-3f)
-        {
-            const auto wallHit = castRay(probeStart, probeStart + dirXY * (dropDist + radius + 6.f),
-                { holder, item }, {}, staticMask, CollisionMask_Default);
-            if (wallHit.mHit)
-                dropDist = std::max(0.f, (wallHit.mHitPos - probeStart).length() - radius - 6.f);
-        }
-        else
-        {
-            dropDist = 0.f;
-        }
-
-        osg::Vec3f dropXY = probeStart + dirXY * dropDist;
-        auto downHit = castRay(dropXY, dropXY - osg::Vec3f(0.f, 0.f, 500.f), { holder, item }, {}, staticMask,
-            CollisionMask_Default);
-        if (!downHit.mHit && dropDist > 1e-3f)
-        {
-            dropXY = probeStart;
-            downHit = castRay(dropXY, dropXY - osg::Vec3f(0.f, 0.f, 500.f), { holder, item }, {}, staticMask,
-                CollisionMask_Default);
-        }
-        const float floorZ = downHit.mHit ? downHit.mHitPos.z() : holderPos.z();
-
-        if (fragment == 0)
-        {
-            const float yaw = Misc::toEulerAnglesZYX(curRot).z();
-            outRotation = osg::Quat(yaw, osg::Vec3f(0.f, 0.f, -1.f));
-            outOrigin = osg::Vec3f(dropXY.x(), dropXY.y(), floorZ - bottomOffset + 0.25f);
-            placeHeldObject(outOrigin, outRotation, 0.f);
-        }
-        else
-        {
-            outRotation = curRot;
-            outOrigin = osg::Vec3f(dropXY.x(), dropXY.y(), floorZ + radius);
-            placeHeldObject(outOrigin, outRotation, 0.f);
-            if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(item))
-                poseHeldFragment(*animation);
-        }
-
-        const bool released = mTaskScheduler->releaseHeldObject(owner, osg::Vec3f(), osg::Vec3f(), false, false, mass);
-        if (fragment != 0)
-            if (const auto found = mRagdolls.find(item.mRef); found != mRagdolls.end())
-                found->second->syncDetachedFragmentTransforms(fragment);
-        mHeldObject = MWWorld::Ptr();
-        mHeldFragment = 0;
-        return released;
+        return { mTaskScheduler->getHeldCenter(), mTaskScheduler->getHeldRotation() };
     }
 
     void PhysicsSystem::clearHeldObject()

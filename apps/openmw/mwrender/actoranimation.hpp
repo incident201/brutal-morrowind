@@ -80,6 +80,8 @@ namespace MWRender
         std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
         void setDetachedVisibility(float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas);
         void clearDetachedVisibility();
+        bool hasDetachedVisibility() const { return mDismemberedVisibility.valid(); }
+        bool isVisibleForIntersection(const osg::NodePath& path) const;
         float getTorsoVisibilityAlpha() const;
         std::map<unsigned, float> getDetachedVisibilityAlphas() const;
         std::size_t getDetachedVisibilityValidNodes() const;

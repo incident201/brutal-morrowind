@@ -189,7 +189,7 @@ namespace MWPhysics
 
         void activate(JPH::Body* body) const
         {
-            if (body->IsDynamic() && !body->IsActive())
+            if (body->IsInBroadPhase() && body->IsDynamic() && !body->IsActive())
                 mWorld->GetBodyInterface().ActivateBody(body->GetID());
         }
 
@@ -440,7 +440,7 @@ namespace MWPhysics
         bool kick(std::size_t part, const JPH::Vec3& point, const JPH::Vec3& velocity,
             std::uint64_t id) override
         {
-            if (part >= mBodies.size() || !id) { ++mInvalidCount; return false; }
+            if (part >= mBodies.size() || !mBodies[part]->IsInBroadPhase() || !id) { ++mInvalidCount; return false; }
             std::vector<JPH::Body*> component;
             for (std::size_t i = 0; i < mBodies.size(); ++i)
                 if (sameFragment(part, i)) component.push_back(mBodies[i]);
@@ -539,6 +539,7 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 const JPH::Body* body = mBodies[i];
+                if (!body->IsInBroadPhase()) continue;
                 if (!body || !body->IsInBroadPhase())
                     continue;
                 const float d2 = (centerOfMass(*body) - point).LengthSq();
@@ -564,6 +565,7 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 const JPH::Body* body = mBodies[i];
+                if (!body->IsInBroadPhase()) continue;
                 if (!body || !body->IsInBroadPhase() || !body->IsDynamic()
                     || !std::isfinite(inverseMass(*body)) || inverseMass(*body) <= 0)
                     continue;
@@ -821,7 +823,8 @@ namespace MWPhysics
         {
             if (!mConfig.waterEnabled) return;
             for (const auto& [body, density] : mWaterBodies)
-                applyWaterForces(*body, mConfig.waterHeight, density, mWorld->GetGravity(), dt);
+                if (body->IsInBroadPhase())
+                    applyWaterForces(*body, mConfig.waterHeight, density, mWorld->GetGravity(), dt);
         }
 
         void afterStep(JPH::PhysicsSystem* world, float dt) override
