@@ -38,6 +38,32 @@ namespace MWPhysics
 
     ProjectileHitType getProjectileHitType(int collisionGroup);
 
+    struct ProjectileWaterProfile
+    {
+        float mLaunchSpeedScale = 0.60f;
+        float mQuadraticDrag = 0.0060f;
+        float mGravityScale = 0.25f;
+        float mDropSpeed = 320.f;
+    };
+
+    struct ProjectileMediumStep
+    {
+        osg::Vec3f mVelocity;
+        osg::Vec3f mSweepVelocity;
+        bool mInWater = false;
+        bool mTouchedWater = false;
+        bool mShouldDrop = false;
+    };
+
+    ProjectileWaterProfile getProjectileWaterProfile(bool thrown);
+
+    ProjectileMediumStep stepProjectileInMedium(const osg::Vec3f& position, const osg::Vec3f& velocity,
+        float duration, float airGravity, std::optional<float> waterHeight, bool thrown);
+
+    float projectileKineticEnergyScale(float currentSpeed, float airLaunchSpeed, bool touchedWater);
+
+    std::optional<osg::Vec3f> intersectWaterSurface(const osg::Vec3f& from, const osg::Vec3f& to, float waterHeight);
+
     struct ProjectileShield
     {
         struct Contact
@@ -69,6 +95,7 @@ namespace MWPhysics
 
         bool isActive() const { return mActive.load(std::memory_order_acquire); }
         bool isMagic() const { return mMagic; }
+        bool collidesWithWater() const { return mCollideWithWater; }
 
         MWWorld::Ptr getTarget() const;
 
@@ -93,6 +120,7 @@ namespace MWPhysics
         btConvexShape* mConvexShape;
 
         const bool mMagic;
+        const bool mCollideWithWater;
         std::atomic<bool> mActive;
         MWWorld::Ptr mCaster;
         const btCollisionObject* mCasterColObj;

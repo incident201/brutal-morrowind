@@ -63,7 +63,7 @@ namespace MWWorld
         /// With a contact already in front of the muzzle, launch only a finisher locked on that actor.
         bool launchProjectile(const MWWorld::Ptr& actor, const MWWorld::ConstPtr& projectile, const osg::Vec3f& pos,
             const osg::Quat& orient, const MWWorld::Ptr& bow, float speed, float attackStrength,
-            const MWWorld::Ptr& immediateTarget = {});
+            const MWWorld::Ptr& immediateTarget = {}, float airLaunchSpeed = 0.f, bool touchedWater = false);
 
         void updateCasters();
         bool checkLaunchShield(const Ptr& caster, const osg::Vec3f& from, const osg::Vec3f& to,
@@ -74,7 +74,7 @@ namespace MWWorld
         void landProjectile(const MWWorld::Ptr& caster, const MWWorld::Ptr& target, const MWWorld::Ptr& bow,
             const MWWorld::Ptr& projectile, osg::Vec3f hitPosition, osg::Vec3f hitNormal,
             const osg::Vec3f& velocity, float attackStrength, MWPhysics::ProjectileHitType hitType, std::uint64_t finisherId = 0,
-            bool finisherHit = false);
+            bool finisherHit = false, float kineticEnergyScale = 1.f);
 
         void update(float dt);
 
@@ -148,8 +148,13 @@ namespace MWWorld
             ESM::RefId mBowId;
 
             osg::Vec3f mVelocity;
+            osg::Vec3f mLastPosition;
             float mAttackStrength;
+            float mAirLaunchSpeed = 0.f;
             bool mModelFacesBackward = false;
+            bool mThrown = false;
+            bool mTouchedWater = false;
+            bool mDropPending = false;
             std::uint64_t mFinisherAttackId = 0;
             std::optional<Finisher> mFinisher;
         };
@@ -165,6 +170,8 @@ namespace MWWorld
         /// Returns the loose missile, or an empty Ptr when it snapped.
         MWWorld::Ptr deflectMissile(const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition,
             const osg::Vec3f& normal, const osg::Vec3f& velocity, float bounce, bool breakable, std::string_view sound);
+        /// Convert a spent underwater projectile into an ordinary dynamic physical item at its current pose.
+        MWWorld::Ptr dropSpentProjectile(ProjectileState& state, const osg::Vec3f& position);
 
         void cleanupProjectile(ProjectileState& state);
         void cleanupMagicBolt(MagicBoltState& state);

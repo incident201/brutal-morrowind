@@ -244,6 +244,10 @@ namespace MWPhysics
         void enableWater(float height);
         void setWaterHeight(float height);
         void disableWater();
+        std::optional<float> getWaterHeight() const
+        {
+            return mWaterEnabled ? std::optional<float>(mWaterHeight) : std::nullopt;
+        }
 
         void addObject(const MWWorld::Ptr& ptr, VFS::Path::NormalizedView mesh, osg::Quat rotation,
             int collisionType = CollisionType_World);

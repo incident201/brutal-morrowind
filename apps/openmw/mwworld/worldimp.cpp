@@ -4735,11 +4735,35 @@ namespace MWWorld
             promoteUntouchedPropsInBoxes({ { lo - pad, hi + pad } });
         }
 
+        const bool physical = MWMechanics::physicalProjectiles();
+        const auto waterHeight = mPhysics->getWaterHeight();
+        const bool startUnderwater = physical && waterHeight && worldPos.z() < *waterHeight;
+        const bool thrown = projectile.getType() == ESM::Weapon::sRecordId
+            && MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass
+                == ESM::WeaponType::Thrown;
+        const float airLaunchSpeed = speed;
+        if (startUnderwater)
+            speed *= MWPhysics::getProjectileWaterProfile(thrown).mLaunchSpeedScale;
+
         // Check for impact, if yes, handle hit
-        const int launchMask = 0xff | (MWMechanics::physicalProjectiles() ? MWPhysics::CollisionType_Dynamic : 0);
+        const int launchMask = physical
+            ? ((0xff & ~MWPhysics::CollisionType_Water) | MWPhysics::CollisionType_Dynamic)
+            : 0xff;
         MWPhysics::RayCastingResult result = mPhysics->castRay(
             sourcePos, worldPos, { actor }, targetActors, launchMask, MWPhysics::CollisionType_Projectile);
         const bool shieldHit = mProjectileManager->checkLaunchShield(actor, sourcePos, worldPos, targetActors, result);
+
+        bool crossedWater = false;
+        if (physical && waterHeight)
+        {
+            const osg::Vec3f segmentEnd = result.mHit ? result.mHitPos : worldPos;
+            if (const auto cross = MWPhysics::intersectWaterSurface(sourcePos, segmentEnd, *waterHeight))
+            {
+                mRendering->emitWaterRipple(*cross);
+                crossedWater = true;
+            }
+        }
+        const bool touchedWater = startUnderwater || crossedWater;
 
         if (result.mHit)
         {
@@ -4750,29 +4774,32 @@ namespace MWWorld
             {
                 const float lead = std::min(24.f, (result.mHitPos - sourcePos).length());
                 const osg::Vec3f clearPos = result.mHitPos - forward * lead;
-                if (!isUnderwater(actor.getCell(), clearPos)
-                    && mProjectileManager->launchProjectile(
-                        actor, projectile, clearPos, orient, bow, speed, attackStrength, result.mHitObject))
+                if ((physical || !isUnderwater(actor.getCell(), clearPos))
+                    && mProjectileManager->launchProjectile(actor, projectile, clearPos, orient, bow, speed,
+                        attackStrength, result.mHitObject, airLaunchSpeed, touchedWater))
                     return;
             }
             const auto hitType = shieldHit ? MWPhysics::ProjectileHitType::Shield
                                            : MWPhysics::getProjectileHitType(result.mCollisionGroup);
             if (hitType == MWPhysics::ProjectileHitType::Water)
                 mRendering->emitWaterRipple(result.mHitPos);
+            const float kineticEnergyScale
+                = MWPhysics::projectileKineticEnergyScale(speed, airLaunchSpeed, touchedWater);
             mProjectileManager->landProjectile(actor, result.mHitObject, bow, projectile, result.mHitPos,
-                result.mHitNormal, forward * speed, attackStrength, hitType);
+                result.mHitNormal, forward * speed, attackStrength, hitType, 0, false, kineticEnergyScale);
             return;
         }
 
-        // Bail out if the launch position is underwater
-        if (isUnderwater(MWMechanics::getPlayer().getCell(), worldPos))
+        // Bail out if the launch position is underwater (vanilla mode only)
+        if (!physical && isUnderwater(MWMechanics::getPlayer().getCell(), worldPos))
         {
             MWMechanics::projectileHit(actor, Ptr(), bow, projectile, worldPos, attackStrength);
             mRendering->emitWaterRipple(worldPos);
             return;
         }
 
-        mProjectileManager->launchProjectile(actor, projectile, worldPos, orient, bow, speed, attackStrength);
+        mProjectileManager->launchProjectile(
+            actor, projectile, worldPos, orient, bow, speed, attackStrength, {}, airLaunchSpeed, touchedWater);
     }
 
     void World::launchMagicBolt(

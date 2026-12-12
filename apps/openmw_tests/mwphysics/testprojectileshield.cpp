@@ -60,4 +60,79 @@ namespace
         EXPECT_EQ(getProjectileHitType(CollisionType_Water), ProjectileHitType::Water);
         EXPECT_EQ(getProjectileHitType(CollisionType_World | CollisionType_Dynamic), ProjectileHitType::World);
     }
+
+    TEST(ProjectileWaterBallistics, QuadraticDragAndDropThresholdUnderwater)
+    {
+        using namespace MWPhysics;
+        const auto arrow = getProjectileWaterProfile(false);
+        const auto thrown = getProjectileWaterProfile(true);
+        EXPECT_LT(arrow.mLaunchSpeedScale, 1.f);
+        EXPECT_GT(thrown.mQuadraticDrag, arrow.mQuadraticDrag);
+        EXPECT_GT(thrown.mGravityScale, arrow.mGravityScale);
+
+        osg::Vec3f pos(0.f, 0.f, -50.f);
+        osg::Vec3f vel(0.f, 4500.f * arrow.mLaunchSpeedScale, 0.f);
+        bool dropped = false;
+        float elapsed = 0.f;
+        for (int i = 0; i < 120; ++i)
+        {
+            const auto step = stepProjectileInMedium(pos, vel, 1.f / 60.f, 533.f, 0.f, false);
+            EXPECT_TRUE(step.mInWater);
+            EXPECT_TRUE(step.mTouchedWater);
+            EXPECT_LT(step.mVelocity.length(), vel.length());
+            pos += step.mSweepVelocity * (1.f / 60.f);
+            vel = step.mVelocity;
+            elapsed += 1.f / 60.f;
+            if (step.mShouldDrop)
+            {
+                dropped = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(dropped);
+        EXPECT_GT(pos.y(), 150.f);
+        EXPECT_LT(pos.y(), 500.f);
+        EXPECT_LT(elapsed, 1.5f);
+        EXPECT_LE(vel.length(), arrow.mDropSpeed + 1.f);
+    }
+
+    TEST(ProjectileWaterBallistics, CrossesAirWaterBoundaryBothWaysAndScalesKineticEnergy)
+    {
+        using namespace MWPhysics;
+        // Air -> Water crossing splits the step and slows the projectile below air-only speed.
+        const osg::Vec3f entryPos(0.f, 0.f, 15.f);
+        const osg::Vec3f entryVel(0.f, 3000.f, -3000.f);
+        const auto airOnly = stepProjectileInMedium(entryPos, entryVel, 1.f / 60.f, 533.f, std::nullopt, false);
+        const auto intoWater = stepProjectileInMedium(entryPos, entryVel, 1.f / 60.f, 533.f, 0.f, false);
+        EXPECT_FALSE(airOnly.mTouchedWater);
+        EXPECT_TRUE(intoWater.mTouchedWater);
+        EXPECT_TRUE(intoWater.mInWater);
+        EXPECT_LT(intoWater.mVelocity.length(), airOnly.mVelocity.length() * 0.85f);
+
+        // Water -> Air crossing exits water cleanly without dropping in air, and next air step has no water drag.
+        const osg::Vec3f exitPos(0.f, 0.f, -10.f);
+        const osg::Vec3f exitVel(0.f, 1200.f, 1800.f);
+        const auto outOfWater = stepProjectileInMedium(exitPos, exitVel, 1.f / 60.f, 533.f, 0.f, false);
+        EXPECT_TRUE(outOfWater.mTouchedWater);
+        EXPECT_FALSE(outOfWater.mInWater);
+        EXPECT_FALSE(outOfWater.mShouldDrop);
+        const osg::Vec3f airPos = exitPos + outOfWater.mSweepVelocity * (1.f / 60.f);
+        const auto airFollowup = stepProjectileInMedium(airPos, outOfWater.mVelocity, 1.f / 60.f, 533.f, 0.f, false);
+        EXPECT_FALSE(airFollowup.mInWater);
+        EXPECT_FALSE(airFollowup.mTouchedWater);
+        EXPECT_NEAR(airFollowup.mVelocity.y(), outOfWater.mVelocity.y(), 1e-3f);
+
+        // Exact water plane crossing interpolation.
+        const auto cross = intersectWaterSurface(osg::Vec3f(0.f, 0.f, 20.f), osg::Vec3f(0.f, 40.f, -20.f), 0.f);
+        ASSERT_TRUE(cross);
+        EXPECT_NEAR(cross->y(), 20.f, 1e-4f);
+        EXPECT_FLOAT_EQ(cross->z(), 0.f);
+        EXPECT_FALSE(intersectWaterSurface(osg::Vec3f(0.f, 0.f, 20.f), osg::Vec3f(0.f, 40.f, 5.f), 0.f));
+
+        // Residual kinetic energy scales with (v / v_air)^2 only once water was touched.
+        EXPECT_FLOAT_EQ(projectileKineticEnergyScale(2000.f, 4000.f, false), 1.f);
+        EXPECT_NEAR(projectileKineticEnergyScale(2000.f, 4000.f, true), 0.25f, 1e-5f);
+        EXPECT_FLOAT_EQ(projectileKineticEnergyScale(5000.f, 4000.f, true), 1.f);
+        EXPECT_FLOAT_EQ(projectileKineticEnergyScale(0.f, 4000.f, true), 0.f);
+    }
 }

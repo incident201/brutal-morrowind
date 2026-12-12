@@ -1999,7 +1999,7 @@ namespace MWMechanics
     ProjectileOutcome projectileHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, MWWorld::Ptr weapon,
         const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight, std::uint64_t attackId, bool finisherHit,
-        const MWRender::ProjectileContact* contact, bool shieldHit)
+        const MWRender::ProjectileContact* contact, bool shieldHit, float kineticEnergyScale)
     {
         if (isBrutalClinchProtected(victim))
             return ProjectileOutcome::Missed;
@@ -2045,6 +2045,8 @@ namespace MWMechanics
             if (playerBow)
                 damage *= bowDrawPower(attackStrength);
             adjustWeaponDamage(damage, weapon, attacker);
+            if (physicalProjectiles())
+                damage *= std::clamp(kineticEnergyScale, 0.f, 1.f);
 
             if (const ProjectileOutcome blocked = blockProjectile(attacker, victim, projectile, damage, flight, shieldHit);
                 blocked != ProjectileOutcome::Body)

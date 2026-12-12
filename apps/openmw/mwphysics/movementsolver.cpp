@@ -679,7 +679,10 @@ namespace MWPhysics
             projectile.mCaster, projectile.mCollisionObject, btFrom, btTo, *projectile.mProjectile);
         // Include CollisionType_Dynamic so living knocked-down ragdolls (whose actor capsule mask is 0)
         // remain hittable by magic bolts and non-physical missiles; dead ragdolls are filtered in callback.
-        resultCallback.m_collisionFilterMask = CollisionType_AnyPhysical | CollisionType_Dynamic;
+        int collisionMask = CollisionType_AnyPhysical | CollisionType_Dynamic;
+        if (!projectile.mProjectile->collidesWithWater())
+            collisionMask &= ~CollisionType_Water;
+        resultCallback.m_collisionFilterMask = collisionMask;
         resultCallback.m_collisionFilterGroup = CollisionType_Projectile;
 
         const btQuaternion btrot = btQuaternion::getIdentity();

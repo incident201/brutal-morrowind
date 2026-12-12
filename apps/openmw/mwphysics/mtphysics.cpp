@@ -1399,6 +1399,53 @@ namespace MWPhysics
         }
     }
 
+    void PhysicsTaskScheduler::setWater(bool enabled, float height)
+    {
+        mWaterHeight.store(height, std::memory_order_relaxed);
+        mWaterEnabled.store(enabled, std::memory_order_release);
+    }
+
+    void PhysicsTaskScheduler::applyWaterToDynamicPropsUnsafe(btScalar dt)
+    {
+        if (!mWaterEnabled.load(std::memory_order_acquire) || mDynamicTransforms.empty() || dt <= btScalar(0))
+            return;
+        const btScalar waterHeight = btScalar(mWaterHeight.load(std::memory_order_relaxed));
+        btRigidBody* heldBody = nullptr;
+        {
+            std::lock_guard holdLock(mHoldStateMutex);
+            heldBody = mHeldState.body;
+        }
+        constexpr btScalar gravity = btScalar(627.2);
+        constexpr btScalar density = btScalar(1.45);
+        constexpr btScalar quadDrag = btScalar(0.0055);
+        constexpr btScalar linearDrag = btScalar(2.6);
+        constexpr btScalar angularDrag = btScalar(3.5);
+        for (const auto& [constBody, history] : mDynamicTransforms)
+        {
+            auto* body = const_cast<btRigidBody*>(constBody);
+            if (!body || body == heldBody || !body->isActive() || body->isStaticOrKinematicObject())
+                continue;
+            const btScalar invMass = body->getInvMass();
+            if (invMass <= btScalar(0))
+                continue;
+            btVector3 lo, hi;
+            body->getCollisionShape()->getAabb(body->getWorldTransform(), lo, hi);
+            const btScalar height = hi.z() - lo.z();
+            const btScalar submerged = height > btScalar(1e-3)
+                ? btClamped((waterHeight - lo.z()) / height, btScalar(0), btScalar(1))
+                : (body->getWorldTransform().getOrigin().z() < waterHeight ? btScalar(1) : btScalar(0));
+            if (submerged <= btScalar(0))
+                continue;
+            body->applyCentralImpulse(btVector3(0, 0, gravity * dt * submerged / (density * invMass)));
+            btVector3 linVel = body->getLinearVelocity();
+            const btScalar speed = linVel.length();
+            const btScalar quadScale = btScalar(1) / (btScalar(1) + quadDrag * speed * submerged * dt);
+            linVel *= quadScale * btExp(-linearDrag * submerged * dt);
+            body->setLinearVelocity(linVel);
+            body->setAngularVelocity(body->getAngularVelocity() * btExp(-angularDrag * submerged * dt));
+        }
+    }
+
     void PhysicsTaskScheduler::settleDynamicPropsUnsafe(btScalar dt)
     {
         if (mDynamicTransforms.empty() || dt <= btScalar(0))
@@ -4601,6 +4648,7 @@ namespace MWPhysics
                 // Remember sleeping parts too: a contact can wake one during this step.
                 for (auto& [body, pose] : mRagdollStepTransforms)
                     pose = body->getWorldTransform();
+                applyWaterToDynamicPropsUnsafe(subDt);
                 static_cast<btDiscreteDynamicsWorld*>(mCollisionWorld)->stepSimulation(subDt, 0);
                 if (activeRagdoll)
                     separateRagdollIslandsUnsafe(subDt);

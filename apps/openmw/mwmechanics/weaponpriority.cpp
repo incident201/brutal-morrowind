@@ -46,10 +46,14 @@ namespace MWMechanics
 
         if (weapclass != ESM::WeaponType::Melee)
         {
-            // Underwater ranged combat is impossible
-            if (world->isUnderwater(MWWorld::ConstPtr(actor), 0.75f)
-                || world->isUnderwater(MWWorld::ConstPtr(enemy), 0.75f))
-                return 0.f;
+            const bool actorUnderwater = world->isUnderwater(MWWorld::ConstPtr(actor), 0.75f);
+            const bool enemyUnderwater = world->isUnderwater(MWWorld::ConstPtr(enemy), 0.75f);
+            if (!physicalProjectiles())
+            {
+                // Underwater ranged combat is impossible
+                if (actorUnderwater || enemyUnderwater)
+                    return 0.f;
+            }
 
             // Use a higher rating multiplier if the actor is out of enemy's reach, use the normal mult otherwise
             if (getDistanceMinusHalfExtents(actor, enemy) >= getMaxAttackDistance(enemy))
@@ -57,6 +61,9 @@ namespace MWMechanics
                 static const float fAIRangeMeleeWeaponMult = gmst.find("fAIRangeMeleeWeaponMult")->mValue.getFloat();
                 ratingMult = fAIRangeMeleeWeaponMult;
             }
+
+            if (physicalProjectiles() && actorUnderwater)
+                ratingMult *= 0.45f;
         }
 
         const float chop = (weapon->mData.mChop[0] + weapon->mData.mChop[1]) / 2.f;

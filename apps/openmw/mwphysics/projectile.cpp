@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 #include <BulletCollision/CollisionShapes/btSphereShape.h>
@@ -5,6 +7,7 @@
 #include <components/misc/convert.hpp>
 
 #include "../mwbase/environment.hpp"
+#include "../mwmechanics/combat.hpp"
 #include "../mwrender/npcguardik.hpp"
 #include "../mwworld/worldmodel.hpp"
 
@@ -25,6 +28,103 @@ namespace MWPhysics
         if (collisionGroup == CollisionType_Projectile)
             return ProjectileHitType::Projectile;
         return ProjectileHitType::World;
+    }
+
+    ProjectileWaterProfile getProjectileWaterProfile(bool thrown)
+    {
+        if (thrown)
+            return { 0.60f, 0.0081f, 0.60f, 320.f };
+        return { 0.60f, 0.0060f, 0.25f, 320.f };
+    }
+
+    ProjectileMediumStep stepProjectileInMedium(const osg::Vec3f& position, const osg::Vec3f& velocity,
+        float duration, float airGravity, std::optional<float> waterHeight, bool thrown)
+    {
+        const ProjectileWaterProfile profile = getProjectileWaterProfile(thrown);
+        if (duration <= 0.f)
+        {
+            const bool inWater = waterHeight && position.z() < *waterHeight;
+            return { velocity, velocity, inWater, inWater,
+                inWater && velocity.length2() <= profile.mDropSpeed * profile.mDropSpeed };
+        }
+
+        struct SegmentResult
+        {
+            osg::Vec3f mEndPos;
+            osg::Vec3f mEndVel;
+        };
+
+        const auto integrateSegment = [&](const osg::Vec3f& pos, const osg::Vec3f& vel, float dt,
+                                          bool inWater) -> SegmentResult {
+            if (dt <= 0.f)
+                return { pos, vel };
+            if (!inWater)
+            {
+                const osg::Vec3f endVel = vel - osg::Vec3f(0.f, 0.f, airGravity * dt);
+                return { pos + endVel * dt, endVel };
+            }
+            const float speed = vel.length();
+            const float u = profile.mQuadraticDrag * speed * dt;
+            const float endScale = 1.f / (1.f + u);
+            const float avgScale = u > 1e-4f ? std::log1p(u) / u : (1.f - 0.5f * u + (u * u) / 3.f);
+            const float waterGravity = airGravity * profile.mGravityScale;
+            const osg::Vec3f endVel = vel * endScale - osg::Vec3f(0.f, 0.f, waterGravity * dt);
+            const osg::Vec3f avgVel = vel * avgScale - osg::Vec3f(0.f, 0.f, 0.5f * waterGravity * dt);
+            return { pos + avgVel * dt, endVel };
+        };
+
+        if (!waterHeight)
+        {
+            const SegmentResult air = integrateSegment(position, velocity, duration, false);
+            return { air.mEndVel, air.mEndVel, false, false, false };
+        }
+
+        const float wh = *waterHeight;
+        const bool startInWater = position.z() < wh;
+        const SegmentResult probe = integrateSegment(position, velocity, duration, startInWater);
+        const bool endInWater = probe.mEndPos.z() < wh;
+
+        SegmentResult finalResult = probe;
+        bool touchedWater = startInWater || endInWater;
+        if (startInWater != endInWater)
+        {
+            const float dz = probe.mEndPos.z() - position.z();
+            const float fraction = std::abs(dz) > 1e-6f ? std::clamp((wh - position.z()) / dz, 0.f, 1.f) : 0.f;
+            const float dt1 = duration * fraction;
+            const float dt2 = duration - dt1;
+            const SegmentResult mid = integrateSegment(position, velocity, dt1, startInWater);
+            finalResult = integrateSegment(mid.mEndPos, mid.mEndVel, dt2, !startInWater);
+            touchedWater = true;
+        }
+
+        const osg::Vec3f sweepVel = (finalResult.mEndPos - position) / duration;
+        const bool finalInWater = finalResult.mEndPos.z() < wh;
+        const bool shouldDrop
+            = finalInWater && finalResult.mEndVel.length2() <= profile.mDropSpeed * profile.mDropSpeed;
+        return { finalResult.mEndVel, sweepVel, finalInWater, touchedWater, shouldDrop };
+    }
+
+    float projectileKineticEnergyScale(float currentSpeed, float airLaunchSpeed, bool touchedWater)
+    {
+        if (!touchedWater || airLaunchSpeed <= 1e-3f)
+            return 1.f;
+        const float ratio = std::max(0.f, currentSpeed) / airLaunchSpeed;
+        return std::clamp(ratio * ratio, 0.f, 1.f);
+    }
+
+    std::optional<osg::Vec3f> intersectWaterSurface(const osg::Vec3f& from, const osg::Vec3f& to, float waterHeight)
+    {
+        const float d0 = from.z() - waterHeight;
+        const float d1 = to.z() - waterHeight;
+        if ((d0 >= 0.f && d1 >= 0.f) || (d0 < 0.f && d1 < 0.f))
+            return std::nullopt;
+        const float dz = to.z() - from.z();
+        if (std::abs(dz) <= 1e-6f)
+            return std::nullopt;
+        const float t = std::clamp((waterHeight - from.z()) / dz, 0.f, 1.f);
+        osg::Vec3f point = from + (to - from) * t;
+        point.z() = waterHeight;
+        return point;
     }
 
     std::optional<ProjectileShield::Contact> ProjectileShield::intersect(
@@ -76,6 +176,7 @@ namespace MWPhysics
         PhysicsTaskScheduler* scheduler, PhysicsSystem* physicssystem)
         : PtrHolder(MWWorld::Ptr(), position)
         , mMagic(magic)
+        , mCollideWithWater(magic || !MWMechanics::physicalProjectiles())
         , mActive(true)
         , mPhysics(physicssystem)
         , mTaskScheduler(scheduler)
@@ -94,8 +195,10 @@ namespace MWPhysics
         mSimulationPosition = position;
         setCaster(caster);
 
-        const int collisionMask = CollisionType_World | CollisionType_HeightMap | CollisionType_Actor
-            | CollisionType_Door | CollisionType_Water | CollisionType_Projectile;
+        int collisionMask = CollisionType_World | CollisionType_HeightMap | CollisionType_Actor
+            | CollisionType_Door | CollisionType_Projectile;
+        if (mCollideWithWater)
+            collisionMask |= CollisionType_Water;
         mTaskScheduler->addCollisionObject(mCollisionObject.get(), CollisionType_Projectile, collisionMask);
 
         updateCollisionObjectPosition();

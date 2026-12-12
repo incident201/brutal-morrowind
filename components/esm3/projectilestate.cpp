@@ -65,6 +65,8 @@ namespace ESM
         }
         if (mFinisherAttackId != 0)
             esm.writeHNT("BFID", mFinisherAttackId);
+        if (mAirLaunchSpeed > 0.f)
+            esm.writeHNT("BWAS", mAirLaunchSpeed);
     }
 
     void ProjectileState::load(ESMReader& esm)
@@ -87,6 +89,8 @@ namespace ESM
         }
         mFinisherAttackId = 0;
         esm.getHNOT(mFinisherAttackId, "BFID");
+        mAirLaunchSpeed = 0.f;
+        esm.getHNOT(mAirLaunchSpeed, "BWAS");
     }
 
 }

@@ -125,6 +125,7 @@ namespace MWPhysics
         void guardSuperKickSpawn(const std::vector<btRigidBody*>& bodies);
         // Resolve the current batch once before selecting a render timestamp.
         void waitForRagdollStep();
+        void setWater(bool enabled, float height);
 
         void addRagdollBodies(const std::vector<btRigidBody*>& bodies,
             const std::vector<btTypedConstraint*>& constraints, btActionInterface* action,
@@ -337,6 +338,9 @@ namespace MWPhysics
         std::vector<btVector3> enforceWallAnchorsUnsafe(
             btRigidBody* body, const std::vector<AuthoredWallAnchor>& anchors, bool clampOutwardSpeed);
         void settleDynamicPropsUnsafe(btScalar dt);
+        void applyWaterToDynamicPropsUnsafe(btScalar dt);
+        std::atomic<bool> mWaterEnabled{ false };
+        std::atomic<float> mWaterHeight{ 0.f };
         void resetDynamicObjectHistory(const Object& object);
         struct HeldState
         {

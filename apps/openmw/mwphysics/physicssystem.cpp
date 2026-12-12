@@ -3122,6 +3122,8 @@ namespace MWPhysics
 
     void PhysicsSystem::updateWater()
     {
+        mTaskScheduler->setWater(mWaterEnabled, mWaterHeight);
+
         if (mWaterCollisionObject)
         {
             mTaskScheduler->removeCollisionObject(mWaterCollisionObject.get());

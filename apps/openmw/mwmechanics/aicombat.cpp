@@ -16,6 +16,7 @@
 #include <components/misc/rng.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
+#include "../mwphysics/projectile.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwrender/animation.hpp"
 
@@ -1700,6 +1701,12 @@ namespace MWMechanics
 
         // Get weapon characteristics
         const ESM::Weapon* weapon = currentAction->getWeapon();
+        if (isRangedCombat && weapon && MWMechanics::physicalProjectiles()
+            && MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(actor), 0.75f))
+        {
+            const bool thrown = MWMechanics::getWeaponType(weapon->mData.mType)->mWeaponClass == ESM::WeaponType::Thrown;
+            rangeAttack = std::min(rangeAttack, thrown ? 180.f : 260.f);
+        }
 
         ESM::Position pos = actor.getRefData().getPosition();
         const osg::Vec3f vActorPos(pos.asVec3());
@@ -3326,14 +3333,19 @@ namespace
 
         // get projectile speed (depending on weapon type)
         const bool missile = weapType != 0;
-        if (MWMechanics::getWeaponType(weapType)->mWeaponClass == ESM::WeaponType::Thrown)
+        const bool thrown = missile && MWMechanics::getWeaponType(weapType)->mWeaponClass == ESM::WeaponType::Thrown;
+        if (thrown)
             projSpeed = MWMechanics::getProjectileLaunchSpeed(true, strength);
-        else if (weapType != 0)
+        else if (missile)
             projSpeed = MWMechanics::getProjectileLaunchSpeed(false, strength);
         else // weapType is 0 ==> it's a target spell projectile
         {
             projSpeed = gmst.find("fTargetSpellMaxSpeed")->mValue.getFloat();
         }
+        const bool underwaterMissile = missile && MWMechanics::physicalProjectiles()
+            && MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(actor), 0.75f);
+        if (underwaterMissile)
+            projSpeed *= MWPhysics::getProjectileWaterProfile(thrown).mLaunchSpeedScale;
 
         // idea: perpendicular to dir to target speed components of target move vector and projectile vector should be
         // the same
@@ -3378,7 +3390,9 @@ namespace
             // Aim above the target by the drop over the flight. The flight time is taken along the aim line,
             // which is close enough at the angles a bow is used at.
             const float flight = aim.length() / projSpeed;
-            aim.z() += 0.5f * MWMechanics::getProjectileGravity() * flight * flight;
+            const float gravity = MWMechanics::getProjectileGravity()
+                * (underwaterMissile ? MWPhysics::getProjectileWaterProfile(thrown).mGravityScale : 1.f);
+            aim.z() += 0.5f * gravity * flight * flight;
         }
         return aim;
     }
