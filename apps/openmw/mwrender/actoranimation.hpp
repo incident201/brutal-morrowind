@@ -77,6 +77,7 @@ namespace MWRender
         std::map<std::string, osg::Vec3f> getBisectionSurfacesForAudit() const;
         std::map<std::string, double> getLimbSeveringStats() const;
         std::map<std::string, osg::Vec3f> getLimbSeveringSurfacesForAudit() const;
+        std::map<std::string, osg::Vec3f> getDetachedBoundsForAudit(unsigned fragment) const;
         std::vector<osg::Node*> getDetachedFragmentNodes(unsigned fragment) const;
         void setDetachedVisibility(float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas);
         void clearDetachedVisibility();

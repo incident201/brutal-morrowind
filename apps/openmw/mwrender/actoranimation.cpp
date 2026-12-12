@@ -955,6 +955,45 @@ namespace MWRender
         }
     };
 
+    std::map<std::string, osg::Vec3f> ActorAnimation::getDetachedBoundsForAudit(unsigned fragment) const
+    {
+        // Use the visible triangles, including replacement meshes and worn
+        // equipment. Bone origins can be well outside the posed surface.
+        std::vector<DecapitationGeometry::Snapshot> snapshots;
+        const DecapitationGeometry::BoneWorld bones
+            = [this](std::string_view name) { return getBoneWorldMatrix(name); };
+        DecapitationGeometry::SnapshotVisitor visitor(snapshots, bones, osg::Matrixf(), false);
+        // A severed limb exposes its live skinned buffer to intersection
+        // visitors. The wrapper arrays still contain the pose at the cut.
+        visitor.setVisitorType(osg::NodeVisitor::INTERSECTION_VISITOR);
+        visitor.setNodeMaskOverride(0u);
+        for (auto* node : getDetachedFragmentNodes(fragment))
+            if (node)
+                visitor.snapshot(node);
+        if (visitor.failed)
+            return {};
+
+        osg::BoundingBoxf bounds;
+        for (const auto& snapshot : snapshots)
+        {
+            const auto* vertices = dynamic_cast<const osg::Vec3Array*>(snapshot.geometry->getVertexArray());
+            if (!vertices)
+                return {};
+            osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> faces;
+            snapshot.geometry->accept(faces);
+            for (const auto& face : faces.triangles)
+                for (auto index : face)
+                {
+                    if (index >= vertices->size())
+                        return {};
+                    bounds.expandBy((*vertices)[index]);
+                }
+        }
+        if (!bounds.valid())
+            return {};
+        return { { "minimum", bounds._min }, { "maximum", bounds._max } };
+    }
+
     std::vector<osg::Node*> ActorAnimation::getDetachedFragmentNodes(unsigned fragment) const
     {
         if (fragment == MWPhysics::Ragdoll::HeadFragment && mDecapitation)

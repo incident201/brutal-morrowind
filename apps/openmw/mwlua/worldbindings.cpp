@@ -778,6 +778,22 @@ namespace MWLua
             }
             return result;
         };
+        api["_getDetachedBoundsForAudit"] = [lua = context.mLua](const GObject& object, unsigned fragment) -> sol::object {
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return sol::nil;
+            const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(ptr));
+            if (!animation)
+                return sol::nil;
+            const auto bounds = animation->getDetachedBoundsForAudit(fragment);
+            if (bounds.empty())
+                return sol::nil;
+            sol::table result(lua->unsafeState(), sol::create);
+            for (const auto& [key, value] : bounds)
+                result[key] = value;
+            return result;
+        };
         api["getNpcRagdollState"] = [lua=context.mLua](const GObject& object) -> sol::object {
             auto world = MWBase::Environment::get().getWorld();
             const auto data = world->getNpcRagdollState(object.ptr());
