@@ -1396,9 +1396,6 @@ namespace MWPhysics
 
             RagdollJointControl control;
             control.joint = joint.get();
-            // Dry joint friction from the constraint damps long levers
-            // and small dangling bones even when the pose drive has faded.
-            control.jointFriction = 1.25f;
             control.parent = static_cast<std::size_t>(def.mParent);
             control.child = i;
             control.baselineA = joint->parentFrame();
@@ -1413,10 +1410,9 @@ namespace MWPhysics
             const JPH::Vec3 childDistal = distalAxisOf(childWorld, jointPos);
             const JPH::Vec3 parentJointPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(parentDef).getTrans());
             const JPH::Vec3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
-            float gradientBound = float(13);
 
             auto setAnatomical = [&](JPH::Vec3 xLim, JPH::Vec3 xNeut, const JPH::Vec3& zHint,
-                float s1Deg, float s2Deg, float twDeg, float gBound, bool hinge) {
+                float s1Deg, float s2Deg, float twDeg, bool hinge) {
                 xLim = xLim.Normalized();
                 xNeut = xNeut.Normalized();
                 const JPH::Quat qLim = makeJointQuat(xLim, zHint);
@@ -1433,7 +1429,6 @@ namespace MWPhysics
                 control.neutral = qLim.Conjugated() * qNeut;
                 control.neutral = control.neutral.Normalized();
                 control.enhancedSpans = JPH::Vec3(JPH::DegreesToRadians(s1Deg), JPH::DegreesToRadians(s2Deg), JPH::DegreesToRadians(twDeg));
-                gradientBound = gBound;
             };
 
             if (role != HumanoidRole::None && role != HumanoidRole::Pelvis)
@@ -1443,15 +1438,12 @@ namespace MWPhysics
                     case HumanoidRole::Spine:
                     {
                         const JPH::Vec3 xNeut = (torsoU + float(0.09) * torsoF).Normalized();
-                        setAnatomical(torsoU, xNeut, torsoR, 25.f, 25.f, 15.f, float(13), false);
+                        setAnatomical(torsoU, xNeut, torsoR, 25.f, 25.f, 15.f, false);
                         break;
                     }
                     case HumanoidRole::Head:
                     {
-                        // A free skull can keep orbiting a loaded neck at its
-                        // swing limit. Let the solver dissipate relative motion
-                        // without braking translation or the rest of the rig.
-                        control.jointFriction = 8.f;
+                        control.neck = true;
                         // Ignore sideways PCA axes on horned/antlered skulls (e.g. Minotaur);
                         // only follow childDistal when it points genuinely upward/forward.
                         const JPH::Vec3 headLim = childDistal.Dot(torsoU) > float(0.35)
@@ -1462,7 +1454,7 @@ namespace MWPhysics
                         const float fwdSign = yLim.Dot(torsoF) >= float(0) ? float(1) : float(-1);
                         const JPH::Vec3 headNeut = (std::cos(JPH::DegreesToRadians(12.f)) * headLim
                             + std::sin(JPH::DegreesToRadians(12.f)) * fwdSign * yLim).Normalized();
-                        setAnatomical(headLim, headNeut, torsoR, 40.f, 40.f, 40.f, float(12), false);
+                        setAnatomical(headLim, headNeut, torsoR, 40.f, 40.f, 40.f, false);
                         break;
                     }
                     case HumanoidRole::LUpperArm:
@@ -1473,7 +1465,7 @@ namespace MWPhysics
                             + float(0.32) * torsoF).Normalized();
                         const JPH::Vec3 xNeut = (-float(0.92) * torsoU + float(0.18) * side * torsoR
                             + float(0.28) * torsoF).Normalized();
-                        setAnatomical(xLim, xNeut, torsoF, 88.f, 88.f, 85.f, float(13), false);
+                        setAnatomical(xLim, xNeut, torsoF, 88.f, 88.f, 85.f, false);
                         control.limbRoot = true;
                         break;
                     }
@@ -1493,7 +1485,7 @@ namespace MWPhysics
                         const JPH::Vec3 yFlex = zHinge.Cross(parentDistal).Normalized();
                         const JPH::Vec3 xLim = (std::cos(JPH::DegreesToRadians(65.f)) * parentDistal + std::sin(JPH::DegreesToRadians(65.f)) * yFlex).Normalized();
                         const JPH::Vec3 xNeut = (std::cos(JPH::DegreesToRadians(5.f)) * parentDistal + std::sin(JPH::DegreesToRadians(5.f)) * yFlex).Normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 22.f, 22.f, float(20), true);
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 22.f, 22.f, true);
                         break;
                     }
                     case HumanoidRole::LThigh:
@@ -1506,7 +1498,7 @@ namespace MWPhysics
                             + float(0.14) * torsoF).Normalized();
                         const JPH::Vec3 xNeut = (-float(0.97) * torsoU + float(0.16) * side * torsoR
                             + float(0.10) * torsoF).Normalized();
-                        setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, float(14), false);
+                        setAnatomical(xLim, xNeut, torsoR, 68.f, 32.f, 25.f, false);
                         control.limbRoot = true;
                         break;
                     }
@@ -1524,7 +1516,7 @@ namespace MWPhysics
                         // buckles standing legs instead of propping them straight.
                         const JPH::Vec3 xLim = (std::cos(JPH::DegreesToRadians(65.f)) * parentDistal + std::sin(JPH::DegreesToRadians(65.f)) * yFlex).Normalized();
                         const JPH::Vec3 xNeut = (std::cos(JPH::DegreesToRadians(35.f)) * parentDistal + std::sin(JPH::DegreesToRadians(35.f)) * yFlex).Normalized();
-                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 12.f, float(20), true);
+                        setAnatomical(xLim, xNeut, zHinge, 70.f, 12.f, 12.f, true);
                         break;
                     }
                     case HumanoidRole::Pelvis:
@@ -1600,7 +1592,6 @@ namespace MWPhysics
                 control.enhancedB = JPH::Mat44::sRotationTranslation(childWorld.GetQuaternion().Conjugated() * qBWorld, control.baselineB.GetTranslation());
                 control.neutral = JPH::Quat(0, 0, 0, 1);
                 control.enhancedSpans = JPH::Vec3(JPH::DegreesToRadians(effS1), JPH::DegreesToRadians(effS2), JPH::DegreesToRadians(effTw));
-                gradientBound = def.mHasBendAxis ? float(18) : float(13);
                 const bool parentIsPeripheral = parentDef.mIsWing || parentDef.mIsAppendage || parentDef.mIsThin;
                 if ((def.mIsWing || def.mIsAppendage) && !parentIsPeripheral)
                     control.limbRoot = true;
@@ -1614,25 +1605,7 @@ namespace MWPhysics
                 }
             }
 
-            const JPH::Vec3 inertiaAxis = childWorld.GetColumn3(2);
-            const float inertia = RagdollEnhancement::effectiveInertia(parent, child, inertiaAxis);
-            const float mass = float(1) / inverseMass(child);
-            const float lever = std::max(float(8), (centerOfMass(child) - jointPos).Length());
-            const float gravityTorque = mass * float(627.2) * lever;
-            // Proportional soft-stop & light natural joint viscosity so joints cushion real stops
-            // without ever holding bulky convex-hull arms, legs, wings, or severed halves off the floor.
-            control.soft = { JPH::DegreesToRadians(5), gravityTorque * float(.25) / gradientBound, inertia * 8,
-                gravityTorque * float(.22), false };
-            const float frequency = float(.35) * (2 * JPH::JPH_PI);
-            const bool armJoint = role == HumanoidRole::LUpperArm || role == HumanoidRole::RUpperArm
-                || role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
-            const bool elbowHinge = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
-            const float springCap = elbowHinge ? float(.03) : float(0);
-            const float springK = springCap > 0 ? (inertia * frequency * frequency) : float(0);
-            const float dampGain = (armJoint || role == HumanoidRole::None) ? float(0.12) : float(0.22);
-            const float dampCap = (armJoint || role == HumanoidRole::None) ? float(.02) : float(.035);
-            control.tone = { springK, dampGain * inertia * frequency,
-                gravityTorque * springCap, gravityTorque * dampCap };
+            control.elbow = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
             creatureControl->mLinks.push_back(control);
             mJoints.push_back(std::move(joint));
         }
@@ -1719,23 +1692,7 @@ namespace MWPhysics
             control.baselineA.GetTranslation());
         control.enhancedB = JPH::Mat44::sRotationTranslation(mBoneInBody[childIndex], control.baselineB.GetTranslation());
         control.neutral = pose.limitCenter[childIndex].Conjugated() * pose.neutral[childIndex];
-        const JPH::Vec3 axis = child.GetCenterOfMassTransform().GetColumn3(2);
-        const float inertia = RagdollEnhancement::effectiveInertia(parent, child, axis);
-        const float mass = 1 / inverseMass(child);
-        const float lever = std::max(float(8), (centerOfMass(child)
-            - Misc::Convert::toJolt<JPH::Vec3>(position)).Length());
-        const float gravityTorque = mass * float(627.2) * lever;
-        // Near-critical boundary damping, still smoothly gated by penetration
-        // and independently capped. A 12*I setting stored too much rebound.
-        // Bounds for the SUM of cone/twist potential world gradients and guard.
-        // Update these with profile spans, soft width or guard changes; the fixed
-        // normalization preserves a conservative potential and caps |spring| at .5*mgL.
-        constexpr float gradientBounds[] = { 0, 13, 12, 13, 20, 13, 20, 14, 20, 14, 20 };
-        control.soft = { JPH::DegreesToRadians(12), gravityTorque * float(.5) / gradientBounds[childIndex], inertia * 60,
-            gravityTorque, false };
-        const float frequency = float(.55) * (2 * JPH::JPH_PI);
-        control.tone = { inertia * frequency * frequency, 4 * inertia * frequency,
-            gravityTorque * float(.06), gravityTorque * float(.30) };
+        control.neck = childIndex == 2;
         static_cast<RagdollController*>(mController.get())->mLinks.push_back(control);
         mJoints.push_back(std::move(joint));
     }

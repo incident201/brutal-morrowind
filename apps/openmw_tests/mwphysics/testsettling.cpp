@@ -77,6 +77,64 @@ namespace
         }
     };
 
+    TEST_F(JoltWorld, SwingTwistUsesJoltLimitsAndOnlyDrivesTheAxisInTheCushion)
+    {
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
+        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        const auto parentFrame = JPH::Mat44::sIdentity();
+        const auto childFrame = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        RagdollEnhancement::ConeTwist joint(*anchor, *child, parentFrame, childFrame);
+        joint.configure(parentFrame, childFrame, Vec3(.8f, .4f, .5f));
+        RagdollJointControl link;
+        link.joint = &joint;
+        link.configureDrive(true, mWorld.GetGravity().Length());
+        const auto test = [&](Vec3 axis, float angle) {
+            mWorld.GetBodyInterface().SetRotation(child->GetID(), Quat::sRotation(axis, angle),
+                JPH::EActivation::Activate);
+            link.drive(true, false, 1.f, 0.f);
+            return joint.limitViolation(joint.relativeRotation());
+        };
+        EXPECT_NEAR(test(Vec3::sAxisZ(), .5f), 0.f, 1.e-4f);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::Off);
+        EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
+        EXPECT_NEAR(test(Vec3::sAxisY(), .5f), .1f, 1.e-4f);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::PositionAndVelocity);
+        EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
+        EXPECT_NEAR(test(Vec3::sAxisX(), .48f), 0.f, 1.e-4f);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::Off);
+        EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::PositionAndVelocity);
+        EXPECT_NEAR(joint.constraint()->GetTargetOrientationCS().GetRotationAngle(Vec3::sAxisX()),
+            .5f - link.softWidth, 1.e-4f);
+        link.drive(true, false, 0.f, 0.f);
+        EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
+    }
+
+    TEST_F(JoltWorld, NativeMotorDampsAFreeNeckWithoutPullingItBackToTheBindPose)
+    {
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
+        auto* head = add(new JPH::SphereShape(2), RVec3::sZero(), Layers::RAGDOLL);
+        const auto parentFrame = JPH::Mat44::sIdentity();
+        const auto childFrame = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        RagdollEnhancement::ConeTwist joint(*anchor, *head, parentFrame, childFrame);
+        joint.configure(parentFrame, childFrame, Vec3::sReplicate(1.3f));
+        RagdollJointControl link;
+        link.neck = true;
+        link.joint = &joint;
+        link.configureDrive(true, mWorld.GetGravity().Length());
+        mWorld.AddConstraint(joint.constraint());
+        head->SetAngularVelocity(Vec3(0, 0, 2));
+        link.drive(true, false, 1.f, 1.f);
+        step();
+        EXPECT_GT(joint.constraint()->GetTotalLambdaMotor().Length(), 0.f);
+        EXPECT_LT(head->GetAngularVelocity().Length(), 2.f);
+        step(240);
+        EXPECT_FALSE(head->IsActive());
+        EXPECT_NEAR(head->GetAngularVelocity().Length(), 0.f, .01f);
+        EXPECT_GT(joint.relativeRotation().GetRotationAngle(Vec3::sAxisZ()), .05f);
+        EXPECT_NEAR(head->GetPosition().GetZ(), 0., .1);
+        mWorld.RemoveConstraint(joint.constraint());
+    }
+
     TEST_F(JoltWorld, StaticCorpsesNeedFullClearanceWhileSavedPosesKeepTheirOffsets)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);

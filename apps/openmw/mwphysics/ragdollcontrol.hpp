@@ -24,10 +24,92 @@ namespace MWPhysics
         JPH::Mat44 baselineA, baselineB, enhancedA, enhancedB;
         JPH::Quat neutral{ 0, 0, 0, 1 };
         JPH::Vec3 baselineSpans{ 0, 0, 0 }, enhancedSpans{ 0, 0, 0 };
-        RagdollEnhancement::SoftStopSettings soft;
-        RagdollEnhancement::ToneSettings tone;
-        float jointFriction = 0.f;
         bool limbRoot = false;
+        bool neck = false;
+        bool elbow = false;
+        float softWidth = 0.f;
+        float gravityTorque = 0.f;
+        float frequency = 0.f;
+        float drag = 0.f;
+        JPH::SwingTwistConstraintPart cushion{};
+        enum class Drive { Off, Soft, Tone };
+        Drive swingDrive = Drive::Off;
+        Drive twistDrive = Drive::Off;
+
+        void configureDrive(bool creature, float gravity)
+        {
+            const auto& childBody = joint->child();
+            const auto& parentBody = joint->parent();
+            softWidth = JPH::DegreesToRadians(creature ? 5.f : 12.f);
+            // During a grip both bodies are temporarily kinematic. A settings
+            // change must keep their dynamic mass and inertia calibration.
+            if (childBody.IsDynamic())
+            {
+                const float mass = 1.f / inverseMass(childBody);
+                const auto axis = childBody.GetRotation() * joint->childFrame().GetAxisZ();
+                const float inertia = RagdollEnhancement::effectiveInertia(parentBody, childBody, axis);
+                // The radius of gyration keeps centred pivots well-defined. Long
+                // pendulums naturally have a slower response than short segments.
+                const float radius = std::sqrt(joint->childFrame().GetTranslation().LengthSq() + inertia / mass);
+                gravityTorque = mass * gravity * radius;
+                const float omega = std::sqrt(gravity / radius);
+                frequency = omega / (2.f * JPH::JPH_PI * std::sqrt(softWidth));
+                drag = 2.f * inertia * omega * (neck ? 1.f : .15f);
+            }
+            RagdollEnhancement::setLimits(cushion, joint->spans(), softWidth);
+            joint->constraint()->SetMaxFrictionTorque(gravityTorque * (creature ? .025f : .08f));
+            swingDrive = twistDrive = Drive::Off;
+        }
+
+        // Jolt 5.7 solves position and velocity drives together with contacts
+        // and joint limits. Give the solver targets, never integrate a second
+        // set of torques or overwrite the velocities it produced.
+        void drive(bool creature, bool footWake, float soft, float tone)
+        {
+            auto& motor = *joint->constraint();
+            constexpr JPH::uint twistMask = JPH::SwingTwistConstraintPart::cClampedTwistMin
+                | JPH::SwingTwistConstraintPart::cClampedTwistMax;
+            JPH::Quat swing, twist;
+            JPH::uint clamped = 0;
+            if (soft > 0.f)
+            {
+                JPH::Quat nearSwing, nearTwist;
+                motor.GetRotationInConstraintSpace().GetSwingTwist(nearSwing, nearTwist);
+                cushion.ClampSwingTwist(nearSwing, nearTwist, clamped);
+                if (clamped)
+                {
+                    neutral.GetSwingTwist(swing, twist);
+                    if (clamped & twistMask)
+                        twist = nearTwist;
+                    if (clamped & ~twistMask)
+                        swing = nearSwing;
+                }
+            }
+            const auto setup = [&](JPH::MotorSettings& settings, bool nearLimit) {
+                if (nearLimit)
+                {
+                    settings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping,
+                        frequency * std::sqrt(soft * (creature ? .25f : .5f)), 1.f };
+                    settings.SetTorqueLimit(gravityTorque * soft * (creature ? .25f : .5f));
+                    return Drive::Soft;
+                }
+                if (tone <= 0.f)
+                    return Drive::Off;
+                if (!footWake && (!creature || elbow))
+                    settings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping,
+                        (creature ? .35f : .55f) * std::sqrt(tone), creature ? .5f : 2.f };
+                else
+                    settings.mSpringSettings = { JPH::ESpringMode::StiffnessAndDamping, 0.f, drag * tone };
+                settings.SetTorqueLimit(gravityTorque * tone * (creature && !neck ? .08f : .3f));
+                return Drive::Tone;
+            };
+            swingDrive = setup(motor.GetSwingMotorSettings(), (clamped & ~twistMask) != 0);
+            twistDrive = setup(motor.GetTwistMotorSettings(), (clamped & twistMask) != 0);
+            motor.SetSwingMotorState(swingDrive == Drive::Off ? JPH::EMotorState::Off : JPH::EMotorState::PositionAndVelocity);
+            motor.SetTwistMotorState(twistDrive == Drive::Off ? JPH::EMotorState::Off : JPH::EMotorState::PositionAndVelocity);
+            if (swingDrive != Drive::Off || twistDrive != Drive::Off)
+                motor.SetTargetOrientationCS(clamped ? swing * twist : neutral);
+        }
     };
 
     struct RagdollShapeControl
@@ -54,7 +136,6 @@ namespace MWPhysics
         std::vector<RagdollJointControl> mLinks;
         std::vector<RagdollShapeControl> mShapes;
         std::vector<std::pair<JPH::Body*, float>> mWaterBodies; // body, density relative to water
-        std::vector<JPH::Vec3> mStepTorques;
         JPH::Body* mDetachedHead = nullptr;
         std::vector<std::pair<JPH::Body*, JPH::Body*>> mHeadCollisionPending;
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
@@ -71,8 +152,7 @@ namespace MWPhysics
         std::uint64_t mSerial = 0;
         std::uint64_t mImpactCount = 0, mDuplicateCount = 0;
         std::uint64_t mInvalidCount = 0, mImpactCapHits = 0;
-        std::uint64_t mDampingCapHits = 0;
-        float mMinDampingScale = 1;
+        std::uint64_t mMotorLimitHits = 0;
         double mSimulatedAge = 0;
         JPH::Vec3 mLastImpulse{ 0, 0, 0 }, mLastPrimaryAngularImpulse{ 0, 0, 0 };
         float mLastProceduralH = 0, mLastImpactScale = 1;
@@ -82,7 +162,6 @@ namespace MWPhysics
         std::uint64_t mMeleeCorpseHitCount = 0;
         std::uint64_t mThrownCorpseHitCount = 0;
         std::array<bool, 7> mFootWoken{};
-        std::array<float, 7> mQuietTime{};
         float mPendingCheckAccum = float(0.05);
         float mLastKickMass = 0, mLastKickLocalSpeed = 0;
         JPH::Vec3 mLastKickVelocity{ 0, 0, 0 }, mLastKickPoint{ 0, 0, 0 };
@@ -145,18 +224,16 @@ namespace MWPhysics
             return !bounds.Overlaps(b->GetWorldSpaceBounds());
         }
 
-        void resetFragmentSettle(unsigned frag, bool footWake)
+        void setFragmentFootWake(unsigned frag, bool footWake)
         {
             if (frag >= mFootWoken.size())
                 return;
             mFootWoken[frag] = footWake;
-            mQuietTime[frag] = 0.f;
         }
 
-        void resetAllFragmentSettle()
+        void clearFootWake()
         {
             mFootWoken.fill(false);
-            mQuietTime.fill(0.f);
         }
 
         // Only small positive separations matter for rearming contacts.
@@ -219,13 +296,7 @@ namespace MWPhysics
                 if (shapesChanged && mConfigured)
                     link.joint->configure(config.enabled ? link.enhancedA : link.baselineA,
                         config.enabled ? link.enhancedB : link.baselineB, spans, world);
-                // Baseline friction belongs to the joint, so the solver can
-                // account for it together with limits and ground contacts.
-                const float inertia = RagdollEnhancement::effectiveInertia(link.joint->parent(),
-                    link.joint->child(), link.joint->parent().GetRotation() * link.joint->parentFrame().GetAxisX());
-                const float friction = link.jointFriction;
-                link.joint->constraint()->SetMaxFrictionTorque(inertia *
-                    (config.enabled ? friction : std::max(friction, mCreature ? 2.2f : 14.f)));
+                link.configureDrive(mCreature, world->GetGravity().Length());
                 if (config.enabled && link.joint->limitViolation(link.neutral) > float(1e-3))
                     throw std::runtime_error("Ragdoll neutral target is outside its anatomical joint limits");
                 mInitialAngularViolation = std::max(mInitialAngularViolation, link.joint->limitViolation(link.joint->relativeRotation()));
@@ -251,7 +322,7 @@ namespace MWPhysics
                     else mPendingCollisionPairs.emplace_back(a, b);
                 }
             mConfigured = true;
-            resetAllFragmentSettle();
+            clearFootWake();
             mPendingCheckAccum = float(0.05);
             flushCollisionFilters(world);
             // A deliberate toggle can wake an island once; error at rest never does.
@@ -275,61 +346,16 @@ namespace MWPhysics
                 return;
             applyWater(dt);
             if (!mConfig.enabled) return;
-            // Evaluate every link from the same pre-step velocities, preserving
-            // the degree-four damping bound and independence of link order.
-            mStepTorques.assign(mBodies.size(), JPH::Vec3(0, 0, 0));
             for (auto& link : mLinks)
             {
-                auto& a = *mBodies[link.parent];
-                auto& b = *mBodies[link.child];
-                if (!a.IsDynamic() || !b.IsDynamic() || (!a.IsActive() && !b.IsActive())) continue;
-                const unsigned frag = fragmentIndex(link.child);
-                const bool footWoken = frag < mFootWoken.size() && mFootWoken[frag];
-                const bool resting = frag < mQuietTime.size() && mQuietTime[frag] >= .3f;
-                RagdollEnhancement::TorqueComponents softParts, toneParts;
-                if (mConfig.softStops && !resting)
-                {
-                    auto soft = link.soft;
-                    soft.springAtLimit *= mConfig.softStrength;
-                    soft.damping *= mConfig.softStrength;
-                    soft.maxDamping *= mConfig.softStrength;
-                    (void)link.joint->softStopTorqueWorld(soft, &softParts);
-                }
-                if (mConfig.neutralPose)
-                {
-                    auto tone = link.tone;
-                    // A settled or resting corpse keeps joint damping, but drops
-                    // neutral-pose spring torque so resting limbs do not creep on the floor.
-                    const float springScale = (footWoken || resting) ? float(0) : float(mConfig.toneStrength);
-                    tone.stiffness *= springScale;
-                    tone.maxSpring *= springScale;
-                    tone.damping *= mConfig.toneStrength;
-                    tone.maxDamping *= mConfig.toneStrength;
-                    (void)link.joint->neutralTorqueWorld(link.neutral, tone, &toneParts);
-                }
-                const auto spring = softParts.spring + toneParts.spring;
-                const auto requestedDamping = softParts.damping + toneParts.damping;
-                if (!RagdollEnhancement::finite(spring) || !RagdollEnhancement::finite(requestedDamping))
-                { ++mInvalidCount; continue; }
-                float dampingScale;
-                const auto damping = RagdollEnhancement::boundedDampingTorqueWorld(requestedDamping,
-                    b.GetAngularVelocity() - a.GetAngularVelocity(),
-                    a.GetInverseInertia() + b.GetInverseInertia(), dt, &dampingScale);
-                if (dampingScale < 1)
-                {
-                    ++mDampingCapHits;
-                    mMinDampingScale = std::min(mMinDampingScale, dampingScale);
-                }
-                mMaxSoftTorque = std::max(mMaxSoftTorque, (softParts.spring + softParts.damping * dampingScale).Length());
-                mMaxToneTorque = std::max(mMaxToneTorque, (toneParts.spring + toneParts.damping * dampingScale).Length());
-                const auto torque = spring + damping;
-                if (!RagdollEnhancement::finite(torque)) { ++mInvalidCount; continue; }
-                mStepTorques[link.child] += torque;
-                mStepTorques[link.parent] -= torque;
+                const auto& a = *mBodies[link.parent];
+                const auto& b = *mBodies[link.child];
+                if ((!a.IsActive() && !b.IsActive()) || !link.joint->constraint()->GetEnabled())
+                    continue;
+                const auto frag = fragmentIndex(link.child);
+                link.drive(mCreature, frag < mFootWoken.size() && mFootWoken[frag],
+                    mConfig.softStops ? mConfig.softStrength : 0.f, mConfig.neutralPose ? mConfig.toneStrength : 0.f);
             }
-            for (std::size_t i = 0; i < mBodies.size(); ++i)
-                if (mBodies[i]->IsActive() && mBodies[i]->IsDynamic())
-                    mBodies[i]->AddTorque(mStepTorques[i]);
         }
 
         bool impact(const RagdollImpact& event) override
@@ -366,7 +392,7 @@ namespace MWPhysics
                 hit->AddImpulse(event.impulse, JPH::RVec3(event.point));
             for (std::size_t i = 0; i < mBodies.size(); ++i)
                 if (sameFragment(event.part, i)) activate(mBodies[i]);
-            resetFragmentSettle(fragmentIndex(event.part), false);
+            setFragmentFootWake(fragmentIndex(event.part), false);
             ++mImpactCount;
             if (!mConfig.limbResponse || fragmentIndex(event.part) == 6) return true;
             std::vector<AngularImpulse> impulses;
@@ -430,7 +456,7 @@ namespace MWPhysics
             mLastImpactScale = 1;
             if (mConfig.enabled) ++mImpactCount;
             plan->apply(mWorld->GetBodyInterface());
-            resetFragmentSettle(fragmentIndex(part), false);
+            setFragmentFootWake(fragmentIndex(part), false);
             mLastPrimaryAngularImpulse = plan->pointAngularImpulse;
             mLastKickMass = plan->mass;
             mLastKickLocalSpeed = plan->totalImpulse.Length() * inverseMass(*mBodies[part]);
@@ -654,7 +680,7 @@ namespace MWPhysics
                 for (auto* b : fragmentBodies)
                     activate(b);
                 if (wasAsleep || mFootWoken[frag])
-                    resetFragmentSettle(frag, true);
+                    setFragmentFootWake(frag, true);
 
                 // For multi-body fragments (e.g. a full corpse), add a shared carry so
                 // brushing a creature/limb smoothly shifts the connected body out of the actor's lane.
@@ -749,7 +775,7 @@ namespace MWPhysics
             for (auto* b : fragmentBodies)
                 activate(b);
             if (frag < mFootWoken.size() && (wasAsleep || mFootWoken[frag]))
-                resetFragmentSettle(frag, true);
+                setFragmentFootWake(frag, true);
 
             if (fragmentBodies.size() > 1 && carryDeltaV.LengthSq() > float(1e-4))
             {
@@ -830,7 +856,7 @@ namespace MWPhysics
 
             for (std::size_t i : activeParts)
                 activate(mBodies[i]);
-            resetFragmentSettle(frag, true);
+            setFragmentFootWake(frag, true);
 
             const float s = std::clamp(strength, float(0.5), float(1.6));
             std::uint64_t rng = mGeneration * 0x9e3779b97f4a7c15ULL
@@ -997,7 +1023,7 @@ namespace MWPhysics
             mSerial = old.mSerial; mSeen = old.mSeen; mSeenCursor = old.mSeenCursor;
             mImpactCount = old.mImpactCount; mDuplicateCount = old.mDuplicateCount;
             mInvalidCount = old.mInvalidCount; mImpactCapHits = old.mImpactCapHits;
-            mDampingCapHits = old.mDampingCapHits; mMinDampingScale = old.mMinDampingScale;
+            mMotorLimitHits = old.mMotorLimitHits;
             mLastImpulse = old.mLastImpulse; mLastPrimaryAngularImpulse = old.mLastPrimaryAngularImpulse;
             mLastProceduralH = old.mLastProceduralH; mLastImpactScale = old.mLastImpactScale;
             mSimulatedAge = old.mSimulatedAge;
@@ -1008,7 +1034,7 @@ namespace MWPhysics
             mThrownCorpseHitCount = old.mThrownCorpseHitCount;
             // Fresh dismemberment (live or corpse cut) must clear latched sleep timers so
             // newly detached heads/torsos/limbs and the recoiling stump simulate cleanly.
-            resetAllFragmentSettle();
+            clearFootWake();
             mPendingCheckAccum = float(0.05);
             mLastKickMass = old.mLastKickMass; mLastKickLocalSpeed = old.mLastKickLocalSpeed;
             mLastKickVelocity = old.mLastKickVelocity; mLastKickPoint = old.mLastKickPoint;
@@ -1065,24 +1091,31 @@ namespace MWPhysics
 
         void afterStep(JPH::PhysicsSystem* world, float dt) override
         {
-            // Let Jolt put each island to sleep. Only fade our own active
-            // muscle response when motion dies down, without overwriting
-            // velocities or deactivating bodies on a timer.
-            unsigned active = 0, moving = 0;
+            unsigned active = 0;
             for (std::size_t i = 0; i < mBodies.size(); ++i)
-            {
-                const auto* body = mBodies[i];
-                if (!body->IsActive() || !body->IsDynamic()) continue;
-                const auto bit = 1u << fragmentIndex(i);
-                active |= bit;
-                if (body->GetLinearVelocity().LengthSq() > 25.f || body->GetAngularVelocity().LengthSq() > .25f)
-                    moving |= bit;
-            }
-            for (unsigned i = 0; i < mQuietTime.size(); ++i)
-            {
-                if (!(active & (1u << i))) mFootWoken[i] = false;
-                mQuietTime[i] = (moving & (1u << i)) ? 0.f : mQuietTime[i] + dt;
-            }
+                if (mBodies[i]->IsActive() && mBodies[i]->IsDynamic())
+                    active |= 1u << fragmentIndex(i);
+            for (unsigned i = 0; i < mFootWoken.size(); ++i)
+                if (!(active & (1u << i)))
+                    mFootWoken[i] = false;
+            if (active && mConfig.enabled && dt > 0.f)
+                for (const auto& link : mLinks)
+                {
+                    const auto& joint = *link.joint->constraint();
+                    if (!joint.GetEnabled() || !joint.IsActive())
+                        continue;
+                    const auto torque = joint.GetTotalLambdaMotor().Abs() / dt;
+                    const auto record = [&](RagdollJointControl::Drive drive, float value, float limit) {
+                        if (drive == RagdollJointControl::Drive::Off)
+                            return;
+                        auto& peak = drive == RagdollJointControl::Drive::Soft ? mMaxSoftTorque : mMaxToneTorque;
+                        peak = std::max(peak, value);
+                        if (limit > 0.f && value >= limit * .999f)
+                            ++mMotorLimitHits;
+                    };
+                    record(link.swingDrive, std::max(torque.GetY(), torque.GetZ()), joint.GetSwingMotorSettings().mMaxTorqueLimit);
+                    record(link.twistDrive, torque.GetX(), joint.GetTwistMotorSettings().mMaxTorqueLimit);
+                }
             if (!active)
                 return;
             // Keep detached-fragment and severed-head clearance responsive every step
@@ -1176,7 +1209,7 @@ namespace MWPhysics
                 {"fragmentCollisionPairsPending", double(mFragmentCollisionPending.size())},
                 {"limbsMask", mSeveredLimbsMask},
                 {"invalidCount", double(mInvalidCount)}, {"impactCapHits", double(mImpactCapHits)},
-                {"dampingCapHits", double(mDampingCapHits)}, {"minDampingScale", mMinDampingScale},
+                {"motorLimitHits", double(mMotorLimitHits)},
                 {"lastImpulseX", mLastImpulse.GetX()}, {"lastImpulseY", mLastImpulse.GetY()},
                 {"lastImpulseZ", mLastImpulse.GetZ()}, {"lastImpulseMagnitude", mLastImpulse.Length()},
                 {"lastPrimaryAngularImpulseMagnitude", mLastPrimaryAngularImpulse.Length()},
@@ -1242,7 +1275,7 @@ namespace MWPhysics
                 result[prefix + "hardSwing1"] = link.joint->spans().GetX();
                 result[prefix + "hardSwing2"] = link.joint->spans().GetY();
                 result[prefix + "hardTwist"] = link.joint->spans().GetZ();
-                result[prefix + "softWidth"] = mConfig.enabled && mConfig.softStops ? link.soft.widthRad : 0;
+                result[prefix + "softWidth"] = mConfig.enabled && mConfig.softStops ? link.softWidth : 0;
                 for (int axis = 0; axis < 3; ++axis)
                     result[prefix + "allowedAxis" + std::to_string(axis)] =
                         link.joint->allowedTorqueWorld(frame.GetColumn3(axis)).LengthSq() > float(.5);
