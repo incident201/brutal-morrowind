@@ -834,10 +834,17 @@ namespace MWMechanics
         if (!knockout && !knockdown && !recovery && !block)
             return;
 
-        if (mPtr == getPlayer() && !knockout)
+        if (mPtr == getPlayer())
         {
+            // Switching from first-person arms to the full body rebuilds the
+            // model and re-enters this function. Do not start a second fall
+            // before the arm pose and off-hand mount have been transferred.
+            // A new exhaustion during the stand-up can still interrupt it.
             const auto* playerAnim = dynamic_cast<const MWRender::NpcAnimation*>(mAnimation);
-            if (mAnimation->isRagdollPose() || (playerAnim && playerAnim->hasPlayerDeathView()))
+            const auto* camera = world->getCamera();
+            const bool interruptRecovery = knockout && camera && camera->getPlayerKnockdownTargetYaw();
+            if (mAnimation->isRagdollPose()
+                || (playerAnim && playerAnim->hasPlayerDeathView() && !interruptRecovery))
                 return;
         }
 

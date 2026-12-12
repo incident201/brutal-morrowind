@@ -7,6 +7,7 @@
 #include "creaturerig.hpp"
 #include <components/esm3/loadcrea.hpp>
 #include "../mwworld/livecellref.hpp"
+#include "../mwmechanics/actorutil.hpp"
 #include "ragdollcontrol.hpp"
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
 #include <Jolt/Skeleton/Skeleton.h>
@@ -520,6 +521,11 @@ namespace MWPhysics
 
             part->mRelativeDensity = def.mDensity;
             makeBody(*part, bodyWorld, def.mMass);
+
+            // The first-person camera is anchored to this bone. Limit spin in
+            // the solver so the view stays aligned with the actual body.
+            if (def.mBone == "Bip01 Head" && actor == MWMechanics::getPlayer())
+                part->mBody->GetMotionProperties()->SetMaxAngularVelocity(JPH::DegreesToRadians(720.f));
 
             // Falling as it was moving, the upper body thrown back by the killing blow.
             JPH::Vec3 partVelocity = Misc::Convert::toJolt<JPH::Vec3>(velocity);

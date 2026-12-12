@@ -1,0 +1,253 @@
+#include "playerviewcollision.hpp"
+
+#include "../mwphysics/raycasting.hpp"
+#include "decapitation.hpp"
+#include "npcanimation.hpp"
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollideSphereVsTriangles.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <components/misc/convert.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace MWRender
+{
+    void PlayerViewCollision::updateParts(const NpcAnimation& player)
+    {
+        const DecapitationGeometry::BoneWorld bones
+            = [&player](std::string_view name) { return player.getBoneWorldMatrix(name); };
+        for (int slot = 0; slot < ESM::PRT_Count; ++slot)
+        {
+            const auto* part = player.getPart(static_cast<ESM::PartReferenceType>(slot));
+            osg::Node* node = part ? part->getNode().get() : nullptr;
+            auto& attachment = mParts[slot];
+            if (!node || !node->getNodeMask())
+            {
+                attachment.mSource = nullptr;
+                attachment.mPieces.clear();
+                attachment.mSkins.clear();
+                continue;
+            }
+            const auto frame = [&](const std::string& bone) -> std::optional<osg::Matrixd> {
+                if (!bone.empty())
+                    return bones(bone);
+                const auto paths = node->getParentalNodePaths();
+                if (paths.empty())
+                    return std::nullopt;
+                return SceneUtil::computeLocalToWorldUnmasked(paths.front());
+            };
+            if (node != attachment.mSource.get())
+            {
+                // Capture each attachment only once. A seamless body may span
+                // many joints, so split the visible skin by its own weights.
+                // A rigid grip stays together even on a mirrored mount.
+                attachment.mSource = node;
+                attachment.mPieces.clear();
+                attachment.mSkins.clear();
+                std::vector<DecapitationGeometry::Snapshot> snapshots;
+                DecapitationGeometry::SnapshotVisitor visitor(snapshots, bones, osg::Matrixf(), false);
+                visitor.setNodeMaskOverride(0u);
+                visitor.snapshot(node);
+                std::map<std::string, std::vector<osg::Vec3f>> groups;
+                for (const auto& snapshot : snapshots)
+                {
+                    auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
+                    if (rig && rig->getInfluencingBoneNames().size() > 1)
+                    {
+                        osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> faces;
+                        snapshot.geometry->accept(faces);
+                        auto& skin = attachment.mSkins.emplace_back();
+                        skin.mRig = rig;
+                        skin.mFaces = std::move(faces.triangles);
+                    }
+                    if (rig && slot != ESM::PRT_Weapon && slot != ESM::PRT_Shield)
+                    {
+                        for (const auto& vertex : rig->collectDominantBoneVertices(snapshot.sourcePath, bones))
+                            groups[vertex.mBoneName].push_back(vertex.mPosition);
+                    }
+                    else if (const auto* vertices
+                        = dynamic_cast<const osg::Vec3Array*>(snapshot.geometry->getVertexArray()))
+                    {
+                        auto& group = groups[{}];
+                        group.insert(group.end(), vertices->begin(), vertices->end());
+                    }
+                }
+                for (const auto& [name, vertices] : groups)
+                {
+                    const auto initial = frame(name);
+                    if (!initial || vertices.size() < 4)
+                        continue;
+                    JPH::Array<JPH::Vec3> points;
+                    points.reserve(vertices.size());
+                    for (const auto& vertex : vertices)
+                    {
+                        const auto p = osg::Vec3d(vertex) - initial->getTrans();
+                        if (std::isfinite(p.length2()))
+                            points.emplace_back(float(p.x()), float(p.y()), float(p.z()));
+                    }
+                    if (points.size() < 4)
+                        continue;
+                    const auto hull = JPH::ConvexHullShapeSettings(points, .15f).Create();
+                    if (hull.HasError())
+                        continue;
+                    auto& piece = attachment.mPieces.emplace_back();
+                    piece.mInitialInverse = osg::Matrixd::inverse(*initial);
+                    piece.mBone = name;
+                    piece.mShape.mShape = hull.Get();
+                }
+            }
+            // A triangle spanning two bones moves between their hulls.
+            // Query the current skinned positions without copying materials
+            // or building a mesh shape every frame.
+            for (auto& skin : attachment.mSkins)
+            {
+                skin.mVertices.clear();
+                skin.mBounds.SetEmpty();
+                auto* rig = skin.mRig.get();
+                if (!rig)
+                    continue;
+                const auto paths = rig->getParentalNodePaths();
+                const auto path = std::find_if(paths.begin(), paths.end(), [&](const osg::NodePath& candidate) {
+                    return std::find(candidate.begin(), candidate.end(), node) != candidate.end();
+                });
+                if (path == paths.end())
+                    continue;
+                const auto posed = rig->snapshotWorldGeometry(*path, bones, true);
+                const auto* positions = posed ? dynamic_cast<const osg::Vec3Array*>(posed->getVertexArray()) : nullptr;
+                if (!positions)
+                    continue;
+                skin.mVertices.reserve(positions->size());
+                for (const auto& position : *positions)
+                {
+                    const auto vertex = Misc::Convert::toJolt<JPH::Vec3>(position);
+                    skin.mVertices.push_back(vertex);
+                    skin.mBounds.Encapsulate(vertex);
+                }
+            }
+            for (auto& piece : attachment.mPieces)
+            {
+                piece.mBounds.SetEmpty();
+                const auto current = frame(piece.mBone);
+                if (!current)
+                    continue;
+                const auto rotation = (piece.mInitialInverse * *current).getRotate();
+                const auto origin = current->getTrans();
+                piece.mShape.SetWorldTransform(JPH::RVec3(origin.x(), origin.y(), origin.z()),
+                    Misc::Convert::toJolt(rotation).Normalized(), JPH::Vec3::sReplicate(1.f));
+                piece.mBounds = piece.mShape.GetWorldSpaceBounds();
+            }
+        }
+    }
+
+    osg::Vec3d PlayerViewCollision::resolve(const NpcAnimation& player, const osg::Vec3d& eye, float radius,
+        const MWPhysics::RayCastingInterface& world, int mask)
+    {
+        updateParts(player);
+        JPH::SphereShape camera(radius);
+        camera.SetEmbedded();
+        JPH::CollideShapeSettings settings;
+        settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+        const auto penetration = [&](const osg::Vec3d& point) {
+            JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            const JPH::RVec3 origin(point.x(), point.y(), point.z());
+            JPH::CollideSphereVsTriangles triangles(&camera, JPH::Vec3::sReplicate(1.f), JPH::Vec3::sReplicate(1.f),
+                JPH::Mat44::sTranslation(JPH::Vec3(origin)), JPH::Mat44::sIdentity(), {}, settings, hits);
+            for (const auto& attachment : mParts)
+            {
+                for (const auto& piece : attachment.mPieces)
+                {
+                    if (piece.mBounds.GetSqDistanceTo(JPH::Vec3(origin)) < radius * radius)
+                        piece.mShape.CollideShape(&camera, JPH::Vec3::sReplicate(1.f),
+                            JPH::RMat44::sTranslation(origin), settings, origin, hits);
+                }
+                // Skin across a joint may protrude between both rigid hulls.
+                // Reuse the topology, and reject entire distant skins at once.
+                for (const auto& skin : attachment.mSkins)
+                {
+                    if (skin.mBounds.GetSqDistanceTo(JPH::Vec3(origin)) >= radius * radius)
+                        continue;
+                    const auto& v = skin.mVertices;
+                    for (const auto& face : skin.mFaces)
+                        if (std::max({ face[0], face[1], face[2] }) < v.size())
+                            triangles.Collide(v[face[0]], v[face[1]], v[face[2]], 7, {});
+                }
+            }
+            if (!hits.HadHit() || hits.mHit.mPenetrationDepth <= 0.f)
+            {
+                // A loose prop can enter the near plane between frames.
+                const auto hit = world.castSphere(point, point, radius, mask);
+                if (hit.mHit)
+                    return osg::Vec3d(hit.mHitPos) + osg::Vec3d(hit.mHitNormal) * (radius + .02) - point;
+                return osg::Vec3d();
+            }
+            const auto displacement
+                = -hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()) * (hits.mHit.mPenetrationDepth + .015f);
+            return osg::Vec3d(Misc::Convert::toOsg(displacement));
+        };
+        const osg::Vec3d first = penetration(eye);
+        if (first.length2() == 0.)
+        {
+            mPreviousShift = {};
+            return eye;
+        }
+
+        // Retract when the hand closes on the face. Keep the eye on its side
+        // of any wall, including the floor on a sloping landing.
+        osg::Vec3d best = eye;
+        double bestDepth = first.length2();
+        double bestCost = std::numeric_limits<double>::infinity();
+        const auto fit = [&](osg::Vec3d delta) {
+            osg::Vec3d center = eye;
+            for (int pass = 0; pass < 10; ++pass)
+            {
+                const osg::Vec3d target = center + delta;
+                const auto hit = world.castSphere(center, target, radius, mask);
+                center = hit.mHit ? osg::Vec3d(hit.mHitPos) + osg::Vec3d(hit.mHitNormal) * (radius + .02) : target;
+                delta = penetration(center);
+                const double depth = delta.length2();
+                const osg::Vec3d shift = center - eye;
+                const double cost = shift.length2() + (shift - mPreviousShift).length2();
+                if (depth < bestDepth || (depth == bestDepth && cost < bestCost))
+                {
+                    best = center;
+                    bestDepth = depth;
+                    bestCost = cost;
+                }
+                if (depth == 0.)
+                    return;
+                if (hit.mHit)
+                {
+                    const osg::Vec3d normal(hit.mHitNormal);
+                    const osg::Vec3d tangent = delta - normal * std::min(delta * normal, 0.);
+                    delta = tangent * (depth / std::max(tangent * delta, .2 * depth));
+                }
+            }
+        };
+        fit(first);
+        if (mPreviousShift.length2() > .01 && (best - eye - mPreviousShift).length2() > 1.)
+            fit(mPreviousShift * .8);
+        if (bestDepth > 0. || (best - eye).length2() > 4. * radius * radius)
+        {
+            // Alternating closest points can get trapped between two
+            // opposing surfaces (for example a gauntlet and the cuirass).
+            // Project from both sides of their shared tangent plane.
+            const osg::Vec3d tangent
+                = std::abs(first.z()) < .8 * first.length() ? first ^ osg::Vec3d(0, 0, 1) : first ^ osg::Vec3d(1, 0, 0);
+            osg::Vec3d along = tangent, across = first ^ tangent;
+            along.normalize();
+            across.normalize();
+            const double distance = radius * 2. + first.length();
+            for (const osg::Vec3d& axis : { along, -along, across, -across })
+                fit(axis * distance);
+            if (bestDepth > 0.)
+                for (const osg::Vec3d& axis : { along + across, along - across, across - along, -along - across })
+                    fit(axis * distance);
+        }
+        mPreviousShift = best - eye;
+        return best;
+    }
+}

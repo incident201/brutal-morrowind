@@ -35,6 +35,7 @@ namespace MWSound
 namespace MWPhysics
 {
     struct HeldObjectGrip;
+    class RayCastingInterface;
 }
 
 namespace SceneUtil
@@ -47,6 +48,7 @@ namespace MWRender
 
     class RotateController;
     class HeadAnimationTime;
+    class PlayerViewCollision;
     struct DecapitationGeometry;
     struct BisectionGeometry;
     struct LimbSeveringGeometry;
@@ -231,6 +233,7 @@ namespace MWRender
         VFS::Path::Normalized mHairModel;
         ViewMode mViewMode;
         std::optional<ViewMode> mPlayerDeathView;
+        std::unique_ptr<PlayerViewCollision> mViewCollision;
         bool mShowWeapons;
         bool mShowCarriedLeft;
 
@@ -728,6 +731,9 @@ namespace MWRender
                 ++mSwordWallContact.sounds;
         }
         std::map<std::string, osg::Vec3f> getShieldGeometryForAudit() const;
+        osg::Vec3f getStandUpEyeOffset() const;
+        osg::Vec3d clearPlayerView(const osg::Vec3d& eye, float radius,
+            const MWPhysics::RayCastingInterface& world, int mask);
         std::map<std::string, double> getDeathCameraClearanceForAudit(const osg::Vec3f& eye) const;
         struct WeaponGripGeometry
         {

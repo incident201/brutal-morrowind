@@ -5,6 +5,7 @@
 #include "bisection.hpp"
 #include "limbsevering.hpp"
 #include "../mwphysics/ragdoll.hpp"
+#include "playerviewcollision.hpp"
 #include "releasedequipmentcapture.hpp"
 #include "decapitationplane.hpp"
 #include "renderprewarm.hpp"
@@ -1059,8 +1060,19 @@ namespace MWRender
     // Match Dark Messiah brutal_fp's standing eye (0, 6.12, 124.02) and neck pitch pivot
     // (0, 2.35, 107.26) so looking down arcs the eye forward clear of the visible chest/collar,
     // and weapon swaps between sword, bow and crossbow have no camera offset jump.
-    const osg::Vec3f sCrossbowDmEyeXY(0.f, 6.12f, 0.f);
+    const osg::Vec3f sDmEyeXY(0.f, 6.12f, 0.f);
     const osg::Vec3f sCrossbowDmPivotDelta(0.f, 3.775f, 16.755f);
+
+    osg::Vec3f NpcAnimation::getStandUpEyeOffset() const
+    {
+        if (mPlayerDeathView != VM_FirstPerson)
+            return {};
+        if (Settings::game().mFirstPersonFullBody)
+            return { 0.f, Settings::game().mFirstPersonBodyForward.get(), 0.f };
+        // The standing first-person rig returns only after the blend ends.
+        // Match the horizontal eye offset used when changing viewmodels.
+        return MWMechanics::brutalDmFirstPerson() ? sDmEyeXY : osg::Vec3f();
+    }
 
     bool NpcAnimation::useStableCrossbowCamera() const
     {
@@ -1085,8 +1097,8 @@ namespace MWRender
             ? (mStableCrossbowEyeLocal.z() - rotatedEye.z()) * w
             : 0.f;
         osg::Vec3f offset = mFirstPersonOffset + liveBodyEyeOffset();
-        offset.x() += sCrossbowDmEyeXY.x() - mStableCrossbowEyeLocal.x();
-        offset.y() += sCrossbowDmEyeXY.y() - mStableCrossbowEyeLocal.y();
+        offset.x() += sDmEyeXY.x() - mStableCrossbowEyeLocal.x();
+        offset.y() += sDmEyeXY.y() - mStableCrossbowEyeLocal.y();
         offset.z() += swimLift + mPtr.getClass().getCreatureStats(mPtr).mBrutalBackstabEyeLift - mGroundFinisherLowering;
         const osg::Vec3f local = rotatedEye + offset;
         return osg::Vec3d(local) * osg::computeLocalToWorld(paths.front());
@@ -1237,6 +1249,7 @@ namespace MWRender
 
     void NpcAnimation::restorePlayerDeathView()
     {
+        mViewCollision.reset();
         if (const auto previous = std::exchange(mPlayerDeathView, std::nullopt))
         {
             if (*previous == mViewMode)
@@ -3233,7 +3246,7 @@ namespace MWRender
         const bool fittedRobe = mPtr == MWMechanics::getPlayer() && mViewMode == VM_FirstPerson
             && !useFullBodyFirstPerson() && !mBodyAwareness
             && mObjectParts[ESM::PRT_Cuirass] && mPartslots[ESM::PRT_Cuirass] == MWWorld::InventoryStore::Slot_Robe;
-        for (const auto [wrist, forearm] : { std::pair{ESM::PRT_LWrist, ESM::PRT_LForearm},
+        for (const auto& [wrist, forearm] : { std::pair{ESM::PRT_LWrist, ESM::PRT_LForearm},
                  std::pair{ESM::PRT_RWrist, ESM::PRT_RForearm} })
         {
             const std::string wanted = fittedRobe && mPartslots[forearm] == MWWorld::InventoryStore::Slot_Robe
@@ -5205,8 +5218,8 @@ namespace MWRender
                         : 0.f;
                     mFirstPersonNeckController->setRotationPivot(pivot);
                     mFirstPersonNeckController->setPostPivotOffset(osg::Vec3f(
-                        sCrossbowDmEyeXY.x() - mStableCrossbowEyeLocal.x(),
-                        sCrossbowDmEyeXY.y() - mStableCrossbowEyeLocal.y(),
+                        sDmEyeXY.x() - mStableCrossbowEyeLocal.x(),
+                        sDmEyeXY.y() - mStableCrossbowEyeLocal.y(),
                         swimLift));
                     mFirstPersonNeckController->setPivotTarget(nullptr, 0.f);
                 }
@@ -5488,6 +5501,7 @@ namespace MWRender
         double closest = std::numeric_limits<double>::infinity();
         int nearestPart = -1;
         std::size_t triangles = 0, insideParts = 0, unsupported = 0;
+        std::size_t weaponTriangles = 0, shieldTriangles = 0;
         const std::function<std::optional<osg::Matrixf>(std::string_view)> bones
             = [this](std::string_view name) { return getBoneWorldMatrix(name); };
         for (std::size_t index = 0; index < std::size(mObjectParts); ++index)
@@ -5511,6 +5525,10 @@ namespace MWRender
                 }
                 osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> faces;
                 snapshot.geometry->accept(faces);
+                if (index == ESM::PRT_Weapon)
+                    weaponTriangles += faces.triangles.size();
+                if (index == ESM::PRT_Shield)
+                    shieldTriangles += faces.triangles.size();
                 for (const auto& face : faces.triangles)
                 {
                     const osg::Vec3d a = osg::Vec3d((*vertices)[face[0]]) - osg::Vec3d(eye);
@@ -5529,6 +5547,7 @@ namespace MWRender
             insideParts += std::abs(solidAngle) > 2. * osg::PI;
         }
         return { { "surfaceDistance", std::sqrt(closest) }, { "nearestPart", nearestPart },
+            { "weaponTriangles", weaponTriangles }, { "shieldTriangles", shieldTriangles },
             { "triangles", triangles }, { "insideParts", insideParts }, { "unsupported", unsupported } };
     }
 
@@ -5648,6 +5667,14 @@ namespace MWRender
         return weapon != inventory.end() && weapon->getType() == ESM::Weapon::sRecordId
             && MWMechanics::getWeaponType(weapon->get<ESM::Weapon>()->mBase->mData.mType)->mAttachBone.find("Left")
                 != std::string::npos;
+    }
+
+    osg::Vec3d NpcAnimation::clearPlayerView(const osg::Vec3d& eye, float radius,
+        const MWPhysics::RayCastingInterface& world, int mask)
+    {
+        if (!mViewCollision)
+            mViewCollision = std::make_unique<PlayerViewCollision>();
+        return mViewCollision->resolve(*this, eye, radius, world, mask);
     }
 
     Animation::RagdollExtremityVertices NpcAnimation::getRagdollExtremityVertices(

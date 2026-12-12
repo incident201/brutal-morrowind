@@ -181,6 +181,7 @@ namespace MWRender
             float recoveryTargetYaw = 0.f;
             double recoveryStartDroop = 0.;
             double lastDroop = 0.;
+            float nodTimeStep = 0.f;
             std::string recoveryStandUpGroup;
         };
         std::optional<PlayerDeathView> mPlayerDeathView;

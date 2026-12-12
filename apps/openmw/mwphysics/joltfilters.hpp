@@ -31,6 +31,10 @@ namespace MWPhysics
                 return false;
             if (layer == Layers::RIGID_SURFACE && mGroup == Layers::ACTOR)
                 return false;
+            // The camera's floor and head anchor follow fixed scenery.
+            // A dropped item is only an obstacle at the actual eye.
+            if (mGroup == Layers::CAMERA_ONLY && (layer & Layers::DYNAMIC_WORLD))
+                return false;
             if (!(mMask & Layers::group(layer)))
                 return false;
             if (mGroup == Layers::ACTOR && ((layer & (Layers::HELD | Layers::RELEASED))

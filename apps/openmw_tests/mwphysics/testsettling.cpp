@@ -128,6 +128,20 @@ namespace
         EXPECT_NEAR(item->GetPosition().GetZ(), 10.f, .2f);
     }
 
+    TEST_F(JoltWorld, AReleasedItemAboveTheEyeDoesNotRaiseTheCameraFloor)
+    {
+        const auto* floor = add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), Layers::RIGID_SURFACE);
+        const auto* item = add(new JPH::SphereShape(2.f), RVec3(0, 0, 7), Layers::PROP | Layers::RELEASED);
+        const JPH::RRayCast ray(RVec3(0, 0, 16), Vec3(0, 0, -25));
+        JPH::RayCastResult result;
+        ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {},
+            MaskedObjectLayerFilter(Layers::SCENERY, Layers::CAMERA_ONLY)));
+        EXPECT_EQ(result.mBodyID, floor->GetID());
+        result.Reset();
+        ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {}, MaskedObjectLayerFilter(Layers::SCENERY)));
+        EXPECT_EQ(result.mBodyID, item->GetID());
+    }
+
     TEST_F(JoltWorld, WalkingOverAPinnedBodyCannotPressItThroughTheFloor)
     {
         add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);

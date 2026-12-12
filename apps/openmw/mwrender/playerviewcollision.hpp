@@ -1,0 +1,67 @@
+#ifndef OPENMW_MWRENDER_PLAYERVIEWCOLLISION_H
+#define OPENMW_MWRENDER_PLAYERVIEWCOLLISION_H
+
+#include <array>
+#include <string>
+#include <vector>
+
+#include <osg/Matrixd>
+#include <osg/Node>
+#include <osg/observer_ptr>
+
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
+
+#include <components/esm3/loadarmo.hpp>
+
+namespace MWPhysics
+{
+    class RayCastingInterface;
+}
+
+namespace SceneUtil
+{
+    class RigGeometry;
+}
+
+namespace MWRender
+{
+    class NpcAnimation;
+
+    // Camera queries only. A shield or a long weapon welded to an arm can
+    // support the whole body during a fall. These shapes never enter the world.
+    class PlayerViewCollision
+    {
+    public:
+        osg::Vec3d resolve(const NpcAnimation& player, const osg::Vec3d& eye, float radius,
+            const MWPhysics::RayCastingInterface& world, int mask);
+
+    private:
+        struct Piece
+        {
+            std::string mBone;
+            osg::Matrixd mInitialInverse;
+            JPH::TransformedShape mShape;
+            JPH::AABox mBounds;
+        };
+        struct Skin
+        {
+            osg::observer_ptr<SceneUtil::RigGeometry> mRig;
+            std::vector<std::array<unsigned, 3>> mFaces;
+            std::vector<JPH::Vec3> mVertices;
+            JPH::AABox mBounds;
+        };
+        struct Attachment
+        {
+            osg::observer_ptr<osg::Node> mSource;
+            std::vector<Skin> mSkins;
+            std::vector<Piece> mPieces;
+        };
+        std::array<Attachment, ESM::PRT_Count> mParts;
+        osg::Vec3d mPreviousShift;
+
+        void updateParts(const NpcAnimation& player);
+    };
+}
+
+#endif
