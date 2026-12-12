@@ -155,7 +155,7 @@ namespace MWPhysics
         bodies().SetLinearAndAngularVelocity(body->GetID(), launch, spin);
         for (auto* grip : gripBodies)
             if (grip && bodiesOverlap(*body, *grip, .05f))
-                mContacts->exclude(*body, *grip);
+                mContacts->exclude(mWorld, *body, *grip);
         bodies().InvalidateContactCache(body->GetID());
     }
 
@@ -164,9 +164,8 @@ namespace MWPhysics
         if (!object->isDynamic())
             return {};
         const auto* body = object->getCollisionObject();
-        int ignored = 0, worldContacts = 0, ragdollContacts = 0;
-        for (const auto& [key, pair] : mContacts->mExcluded)
-            ignored += pair.a == body || pair.b == body;
+        const int ignored = mContacts->countExclusions(*body);
+        int worldContacts = 0, ragdollContacts = 0;
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         JPH::CollideShapeSettings settings;
         settings.mMaxSeparationDistance = .05f;
@@ -287,9 +286,7 @@ namespace MWPhysics
             mHeldState = {};
         if (mHeldState.owner == body)
             mHeldState.owner = nullptr;
-        std::erase_if(mContacts->mExcluded, [body](const auto& p) {
-            return p.second.a == body || p.second.b == body;
-        });
+        mContacts->forget(mWorld, *body);
         std::erase_if(mFlyingObjects, [body](const auto& f) {
             return f.body == body || f.owner == body || std::find(f.parts.begin(), f.parts.end(), body) != f.parts.end();
         });

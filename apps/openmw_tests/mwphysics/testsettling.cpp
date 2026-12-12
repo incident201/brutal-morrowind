@@ -9,6 +9,7 @@
 #include <apps/openmw/mwphysics/creaturerig.hpp>
 #include <apps/openmw/mwphysics/heightfield.hpp>
 #include <apps/openmw/mwphysics/joltfilters.hpp>
+#include <apps/openmw/mwphysics/joltlisteners.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <components/terrain/landgrid.hpp>
 #include <apps/openmw/mwphysics/superkick.hpp>
@@ -105,6 +106,63 @@ namespace
                 mScheduler.destroyCollisionObject(body);
         }
     };
+
+    TEST_F(JoltWorld, ReleasedItemExcludesAllGripContactsUntilTheShapesSeparate)
+    {
+        JPH::StaticCompoundShapeSettings parts;
+        for (const float x : { -3.f, 3.f })
+            parts.AddShape(Vec3(x, 0, 0), Quat::sIdentity(), new JPH::SphereShape(2));
+        const auto shape = parts.Create();
+        ASSERT_FALSE(shape.HasError());
+        auto* grip = add(shape.Get(), RVec3(0, 0, 0), Layers::RAGDOLL);
+        auto* item = add(new JPH::BoxShape(Vec3(6, 2, 1)), RVec3(0, 3, 2.65), Layers::PROP);
+        mWorld.SetGravity(Vec3::sZero());
+        auto& events = static_cast<ContactEvents&>(*mWorld.GetContactListener());
+        // Each lobe touches the edge of the box. Both hits are delayed
+        // until the internal edge collector flushes this compound pair.
+        events.exclude(mWorld, *item, *grip, .05f);
+        ASSERT_NE(mWorld.GetSimShapeFilter(), nullptr);
+        EXPECT_TRUE(events.excluded(*grip, *item));
+        step();
+        EXPECT_FALSE(mWorld.WereBodiesInContact(item->GetID(), grip->GetID()));
+        EXPECT_NEAR(item->GetPosition().GetZ(), 2.65, .001);
+        events.expireExclusions(mWorld, .1f);
+        EXPECT_TRUE(events.excluded(*item, *grip));
+
+        auto& bodies = mWorld.GetBodyInterface();
+        bodies.SetPosition(item->GetID(), RVec3(0, 0, 3.25), JPH::EActivation::Activate);
+        step();
+        events.expireExclusions(mWorld, .01f);
+        EXPECT_FALSE(events.excluded(*grip, *item));
+        EXPECT_EQ(mWorld.GetSimShapeFilter(), nullptr);
+        EXPECT_TRUE(item->IsCollisionCacheInvalid());
+        bodies.SetLinearVelocity(item->GetID(), Vec3(0, 0, -120));
+        step();
+        EXPECT_TRUE(mWorld.WereBodiesInContact(item->GetID(), grip->GetID()));
+    }
+
+    TEST_F(JoltWorld, ReleasedItemCcdSkipsOnlyItsOwnerAndStopsAtTheNextActor)
+    {
+        auto* owner = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3::sZero(), Layers::ACTOR);
+        auto* next = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3(6, 0, 0), Layers::ACTOR);
+        const RVec3 start(-8, 0, 0);
+        auto* item = add(new JPH::SphereShape(1), start, Layers::PROP);
+        mWorld.SetGravity(Vec3::sZero());
+        auto& events = static_cast<ContactEvents&>(*mWorld.GetContactListener());
+        events.exclude(mWorld, *item, *owner, .1f);
+        events.expireExclusions(mWorld, .05f);
+        EXPECT_TRUE(events.excluded(*item, *owner));
+        EXPECT_FALSE(events.excluded(*item, *next));
+        item->SetLinearVelocity(Vec3(2160, 0, 0));
+        step();
+        EXPECT_NEAR(item->GetPosition().GetX(), 4.5, .2);
+        events.expireExclusions(mWorld, .06f);
+        EXPECT_FALSE(events.excluded(*item, *owner));
+        mWorld.GetBodyInterface().SetPosition(item->GetID(), start, JPH::EActivation::Activate);
+        item->SetLinearVelocity(Vec3(2160, 0, 0));
+        step();
+        EXPECT_NEAR(item->GetPosition().GetX(), -1.5, .2);
+    }
 
     TEST_F(JoltWorld, InitialTangentialContactDoesNotBlockWalkingOrRecoil)
     {
@@ -526,7 +584,9 @@ namespace
                 const auto axes = creaturePrincipalAxes(points, center);
                 EXPECT_NEAR(std::abs(axes[0] * along), 1.f, 1e-5f);
                 if (width > 0.f)
+                {
                     EXPECT_NEAR(std::abs(axes[2] * normal), 1.f, 1e-5f);
+                }
                 EXPECT_NEAR(std::abs((axes[0] ^ axes[1]) * axes[2]), 1.f, 1e-5f);
             }
         }

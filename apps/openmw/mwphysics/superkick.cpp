@@ -145,8 +145,7 @@ namespace MWPhysics
                 auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                 if (!other || body->GetCollisionGroup().GetGroupID() == other->GetCollisionGroup().GetGroupID())
                     continue;
-                mContacts->exclude(*body, *other);
-                mWorld.GetBodyInterface().InvalidateContactCache(body->GetID());
+                mContacts->exclude(mWorld, *body, *other);
             }
         }
     }

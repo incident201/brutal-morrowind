@@ -31,6 +31,55 @@ namespace MWPhysics
         }
     }
 
+    void ContactEvents::exclude(JPH::PhysicsSystem& world, const JPH::Body& a, const JPH::Body& b, float minimumTime)
+    {
+        if (&a == &b)
+            return;
+        const bool inserted = mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime }).second;
+        if (inserted)
+        {
+            if (mExcluded.size() == 1)
+                world.SetSimShapeFilter(this);
+            world.GetBodyInterface().InvalidateContactCache(a.GetID());
+        }
+    }
+
+    void ContactEvents::forget(JPH::PhysicsSystem& world, const JPH::Body& body)
+    {
+        if (mExcluded.empty())
+            return;
+        std::erase_if(mExcluded, [&body](const auto& entry) {
+            return entry.second.a == &body || entry.second.b == &body;
+        });
+        if (mExcluded.empty())
+            world.SetSimShapeFilter(nullptr);
+    }
+
+    void ContactEvents::expireExclusions(JPH::PhysicsSystem& world, float dt)
+    {
+        if (mExcluded.empty())
+            return;
+        for (auto& [key, pair] : mExcluded)
+            pair.minimumTime -= dt;
+        std::erase_if(mExcluded, [&world](const auto& entry) {
+            const auto& pair = entry.second;
+            if (pair.minimumTime > 0.f || bodiesOverlap(*pair.a, *pair.b, .05f))
+                return false;
+            // A filtered pair may have a cached empty manifold.
+            world.GetBodyInterface().InvalidateContactCache(pair.a->GetID());
+            return true;
+        });
+        if (mExcluded.empty())
+            world.SetSimShapeFilter(nullptr);
+    }
+
+    int ContactEvents::countExclusions(const JPH::Body& body) const
+    {
+        return static_cast<int>(std::count_if(mExcluded.begin(), mExcluded.end(), [&body](const auto& entry) {
+            return entry.second.a == &body || entry.second.b == &body;
+        }));
+    }
+
     void PhysicsTaskScheduler::makeKinematic(JPH::Body* body)
     {
         wakePropsAbove(*body);
@@ -42,9 +91,7 @@ namespace MWPhysics
         std::erase_if(mFlyingObjects, [body](const auto& flight) {
             return std::find(flight.parts.begin(), flight.parts.end(), body) != flight.parts.end();
         });
-        std::erase_if(mContacts->mExcluded, [body](const auto& entry) {
-            return entry.second.a == body || entry.second.b == body;
-        });
+        mContacts->forget(mWorld, *body);
     }
 
     void PhysicsTaskScheduler::holdObject(const std::shared_ptr<Object>& object,
@@ -179,7 +226,7 @@ namespace MWPhysics
                 velocity + angular.Cross(JPH::Vec3(body->GetCenterOfMassPosition() - root)), angular);
             bodies().InvalidateContactCache(id);
             if (actor)
-                mContacts->exclude(*body, *actor, thrown ? 4.2f : .35f);
+                mContacts->exclude(mWorld, *body, *actor, thrown ? 4.2f : .35f);
             if (thrown)
                 flight.parts.push_back(body);
         };
@@ -224,12 +271,7 @@ namespace MWPhysics
             cooldown -= dt;
         std::erase_if(mImpactSoundCooldowns, [](const auto& e) { return e.second <= 0.f; });
 
-        for (auto& [key, pair] : mContacts->mExcluded)
-            pair.minimumTime -= dt;
-        std::erase_if(mContacts->mExcluded, [](const auto& entry) {
-            const auto& pair = entry.second;
-            return pair.minimumTime <= 0.f && !bodiesOverlap(*pair.a, *pair.b, .05f);
-        });
+        mContacts->expireExclusions(mWorld, dt);
 
         // Use the velocities at first contact, before the solver has dissipated
         // the impact. LinearCast reports contacts on the actual compound hull.
@@ -289,7 +331,7 @@ namespace MWPhysics
                 continue;
             for (auto* part : flight.parts)
                 if (flight.owner)
-                    mContacts->exclude(*part, *flight.owner, flight.body ? .1f : .25f);
+                    mContacts->exclude(mWorld, *part, *flight.owner, flight.body ? .1f : .25f);
             flight.body = nullptr;
         }
         std::erase_if(mFlyingObjects, [](const auto& flight) { return !flight.body; });

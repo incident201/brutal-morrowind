@@ -4,6 +4,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/SimShapeFilter.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 
 #include "joltlayers.hpp"
@@ -14,11 +15,16 @@
 #include <unordered_map>
 #include <vector>
 
+namespace JPH
+{
+    class PhysicsSystem;
+}
+
 namespace MWPhysics
 {
     // Contact callbacks run inside Jolt jobs. All gameplay changes, including
     // body removal, happen outside Update. Never call back into the world here.
-    class ContactEvents final : public JPH::ContactListener
+    class ContactEvents final : public JPH::ContactListener, public JPH::SimShapeFilter
     {
     public:
         struct Contact
@@ -33,30 +39,26 @@ namespace MWPhysics
             float depth;
         };
 
-        struct Exclusion
-        {
-            const JPH::Body* a;
-            const JPH::Body* b;
-            float minimumTime;
-        };
-
-        // Read-only during Update. Ignore pairs only as long as needed for a
-        // released item to leave the hand or for newly separated parts to clear.
-        std::unordered_map<std::uint64_t, Exclusion> mExcluded;
         float mSpeculativeContactDistance = 0.f;
         bool mHasFlyingObjects = false;
         bool excluded(const JPH::Body& a, const JPH::Body& b) const { return mExcluded.contains(key(a, b)); }
-        void exclude(const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.f)
+        void exclude(JPH::PhysicsSystem& world, const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.f);
+        void forget(JPH::PhysicsSystem& world, const JPH::Body& body);
+        void expireExclusions(JPH::PhysicsSystem& world, float dt);
+        int countExclusions(const JPH::Body& body) const;
+
+        // Filter before both discrete collision detection and CCD. Rejecting
+        // a whole pair in OnContactValidate is too late when Jolt's internal
+        // edge collector is flushing several delayed hits for that pair.
+        bool ShouldCollide(const JPH::Body& a, const JPH::Shape*, const JPH::SubShapeID&,
+            const JPH::Body& b, const JPH::Shape*, const JPH::SubShapeID&) const override
         {
-            if (&a != &b)
-                mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime });
+            return !excluded(a, b);
         }
 
-        JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b,
+        JPH::ValidateResult OnContactValidate(const JPH::Body&, const JPH::Body& b,
             JPH::RVec3Arg, const JPH::CollideShapeResult& hit) override
         {
-            if (!mExcluded.empty() && mExcluded.contains(key(a, b)))
-                return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
             // On large one-sided triangles a speculative contact near the
             // GJK tolerance can report an inverted axis. Building a manifold
             // on the opposite face would pull the entire convex part through
@@ -105,6 +107,17 @@ namespace MWPhysics
         }
 
     private:
+        struct Exclusion
+        {
+            const JPH::Body* a;
+            const JPH::Body* b;
+            float minimumTime;
+        };
+
+        // Read-only during Update. The simulation filter is installed only
+        // while a released object or a separated fragment needs it.
+        std::unordered_map<std::uint64_t, Exclusion> mExcluded;
+
         // Partition by body pair so unrelated islands do not serialize on a
         // single queue. Most contacts need no event (e.g. a resting pile).
         struct Queue
