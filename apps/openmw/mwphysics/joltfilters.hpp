@@ -21,6 +21,12 @@ namespace MWPhysics
 
         bool ShouldCollide(JPH::ObjectLayer layer) const override
         {
+            // A movement sweep sees the authored hull. Physical bodies
+            // and world / projectile queries see the detailed surface.
+            if (layer == Layers::MOVEMENT_HULL && mGroup != Layers::ACTOR)
+                return false;
+            if (layer == Layers::RIGID_SURFACE && mGroup == Layers::ACTOR)
+                return false;
             if (!(mMask & Layers::group(layer)))
                 return false;
             if (mGroup == Layers::ACTOR && (layer == Layers::RAGDOLL || (layer & (Layers::HELD | Layers::RELEASED))

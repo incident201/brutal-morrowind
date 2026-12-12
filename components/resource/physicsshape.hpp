@@ -41,6 +41,9 @@ namespace Resource
     {
         CollisionShapePtr mCollisionShape;
         CollisionShapePtr mAvoidCollisionShape;
+        // An optional welded, opaque surface for static scenery whose
+        // authored movement hull simplifies the visible steps or slopes.
+        CollisionShapePtr mRigidSurface;
 
         // Used for actors and projectiles. mCollisionShape is used for actors only when we need to autogenerate
         // collision box for creatures. For now, use one file <-> one resource for simplicity.

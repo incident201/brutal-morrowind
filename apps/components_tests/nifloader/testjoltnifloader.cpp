@@ -164,6 +164,40 @@ namespace
         }
     };
 
+    TEST_F(TestJoltNifLoader, StaticStepsRetainTheWalkingRampAndBuildASeparateRigidSurface)
+    {
+        Nif::NIFFile file(testNif);
+        file.mRoots.push_back(&mNiNode);
+        mNiNode2.mRecordType = Nif::RC_RootCollisionNode;
+        mNiNode2.mParents.push_back(&mNiNode);
+        mNiTriShape.mParents.push_back(&mNiNode2);
+        mNiTriShape2.mParents.push_back(&mNiNode);
+        mNiNode.mChildren = { Nif::NiAVObjectPtr(&mNiNode2), Nif::NiAVObjectPtr(&mNiTriShape2) };
+        mNiNode2.mChildren = { Nif::NiAVObjectPtr(&mNiTriShape) };
+        mNiTriShapeData.mVertices = { {0, 0, 0}, {100, 0, 0}, {100, 80, 20}, {0, 80, 20} };
+        mNiTriShapeData.mNumTriangles = 2;
+        mNiTriShapeData.mTriangles = { 0, 1, 2, 0, 2, 3 };
+        mNiTriShapeData2.mVertices = { {0, 0, 0}, {100, 0, 0}, {100, 40, 0}, {0, 40, 0},
+            {0, 40, 20}, {100, 40, 20}, {100, 80, 20}, {0, 80, 20} };
+        mNiTriShapeData2.mNumTriangles = 6;
+        mNiTriShapeData2.mTriangles = { 0, 1, 2, 0, 2, 3, 3, 2, 5, 3, 5, 4, 4, 5, 6, 4, 6, 7 };
+        const auto shape = mLoader.load(file);
+        ASSERT_NE(shape->mCollisionShape, nullptr);
+        ASSERT_NE(shape->mRigidSurface, nullptr);
+        EXPECT_EQ(getTriangles(shape->mCollisionShape).size(), 2u);
+        EXPECT_EQ(getTriangles(shape->mRigidSurface).size(), 6u);
+        const Resource::PhysicsShapeInstance instance(shape);
+        EXPECT_EQ(instance.mRigidSurface.GetPtr(), shape->mRigidSurface.GetPtr());
+
+        // Never replace a hand-authored collision with a hidden mesh or
+        // small unrelated decoration. The loader is deliberately reused.
+        mNiTriShape2.mFlags = Nif::NiAVObject::Flag_Hidden;
+        EXPECT_EQ(mLoader.load(file)->mRigidSurface, nullptr);
+        mNiTriShape2.mFlags = 0;
+        mNiTriShape2.mTransform.mTranslation = osg::Vec3f(300, 0, 0);
+        EXPECT_EQ(mLoader.load(file)->mRigidSurface, nullptr);
+    }
+
     TEST_F(TestJoltNifLoader, for_zero_num_roots_should_return_default)
     {
         Nif::NIFFile file(testNif);

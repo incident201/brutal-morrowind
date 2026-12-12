@@ -78,6 +78,7 @@ namespace MWPhysics
         bool mSolid;
         float mScale;
         JPH::ObjectLayer mStaticLayer;
+        JPH::Body* mMovementHull = nullptr;
         osg::Vec3f mPosition;
         osg::Quat mRotation;
         bool mScaleUpdatePending = false;
@@ -89,7 +90,7 @@ namespace MWPhysics
         void createStatic();
         void createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
             const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release);
-        JPH::ShapeRefC scaledShape() const;
+        JPH::ShapeRefC scaledShape(bool movement = false) const;
         float mDynamicInitialScale = 1.f;
         float mDynamicMass = 0.f;
         JPH::RMat44 mDynamicTransform{JPH::RMat44::sIdentity()};

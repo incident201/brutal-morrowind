@@ -4,6 +4,7 @@
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
 #include <apps/openmw/mwphysics/heightfield.hpp>
+#include <apps/openmw/mwphysics/joltfilters.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <components/terrain/landgrid.hpp>
 #include <apps/openmw/mwphysics/superkick.hpp>
@@ -77,6 +78,28 @@ namespace
                 mScheduler.destroyCollisionObject(body);
         }
     };
+
+    TEST_F(JoltWorld, APhysicalBodyRestsOnOnlyTheDetailedSurface)
+    {
+        add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 0), Layers::RIGID_SURFACE);
+        add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 25), Layers::MOVEMENT_HULL);
+        const auto surface = [&](int group) {
+            JPH::RRayCast ray(RVec3(0, 0, 110), Vec3(0, 0, -150));
+            JPH::RayCastResult result;
+            if (!mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {}, MaskedObjectLayerFilter(Layers::WORLD, group)))
+                return -100.f;
+            return static_cast<float>(ray.GetPointOnRay(result.mFraction).GetZ());
+        };
+        EXPECT_NEAR(surface(Layers::ACTOR), 30.f, .01f);
+        EXPECT_NEAR(surface(Layers::PROJECTILE), 5.f, .01f);
+        EXPECT_NEAR(surface(Layers::RAGDOLL), 5.f, .01f);
+        EXPECT_NEAR(surface(Layers::PROP), 5.f, .01f);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 75), Layers::RAGDOLL);
+        auto* item = add(new JPH::SphereShape(5.f), RVec3(25, 0, 66), Layers::PROP);
+        step(240);
+        EXPECT_NEAR(limb->GetPosition().GetZ(), 13.f, .2f);
+        EXPECT_NEAR(item->GetPosition().GetZ(), 10.f, .2f);
+    }
 
     TEST_F(JoltWorld, WalkingOverAPinnedBodyCannotPressItThroughTheFloor)
     {

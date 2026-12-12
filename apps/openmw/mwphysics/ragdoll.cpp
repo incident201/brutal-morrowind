@@ -2173,7 +2173,7 @@ namespace MWPhysics
             // boot-to-surface ray. A reachable corpse behind a wall is not a hit.
             JPH::RayCastResult obstruction;
             if (distance > 0 && query.CastRay(JPH::RRayCast(from, JPH::Vec3(contact - from)), obstruction, {},
-                    MaskedObjectLayerFilter(Layers::SCENERY, Layers::ACTOR)) && obstruction.mFraction < .999f)
+                    MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL)) && obstruction.mFraction < .999f)
                 continue;
             best = distance;
             part = i;

@@ -41,13 +41,15 @@ namespace MWPhysics
 
     Object::~Object()
     {
+        mTaskScheduler->destroyCollisionObject(mMovementHull);
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
 
-    JPH::ShapeRefC Object::scaledShape() const
+    JPH::ShapeRefC Object::scaledShape(bool movement) const
     {
         const auto scale = isDynamic() ? mScale / mDynamicInitialScale : mScale;
-        const JPH::Shape* shape = isDynamic() ? mDynamicShape.GetPtr() : mShapeInstance->mCollisionShape.GetPtr();
+        const JPH::Shape* shape = isDynamic() ? mDynamicShape.GetPtr()
+            : (!movement && mMovementHull ? mShapeInstance->mRigidSurface : mShapeInstance->mCollisionShape).GetPtr();
         if (scale == 1.f)
             return shape;
         return new JPH::ScaledShape(shape, JPH::Vec3::sReplicate(scale));
@@ -55,11 +57,29 @@ namespace MWPhysics
 
     void Object::createStatic()
     {
-        JPH::BodyCreationSettings settings(scaledShape(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
-            Misc::Convert::toJolt(mRotation).Normalized(), JPH::EMotionType::Static, mStaticLayer);
-        settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
-        mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);
-        mTaskScheduler->addCollisionObject(mPhysicsBody);
+        const bool detailed = mStaticLayer == Layers::WORLD && mShapeInstance->mRigidSurface
+            && getPtr().getType() == ESM::REC_STAT;
+        const auto create = [&](JPH::ObjectLayer layer) {
+            JPH::BodyCreationSettings settings(scaledShape(layer == Layers::MOVEMENT_HULL),
+                Misc::Convert::toJolt<JPH::RVec3>(mPosition), Misc::Convert::toJolt(mRotation).Normalized(),
+                JPH::EMotionType::Static, layer);
+            settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
+            auto* body = mTaskScheduler->createPhysicsBody(settings);
+            mTaskScheduler->addCollisionObject(body);
+            return body;
+        };
+        if (detailed)
+            mMovementHull = create(Layers::MOVEMENT_HULL);
+        try
+        {
+            mPhysicsBody = create(detailed ? Layers::RIGID_SURFACE : mStaticLayer);
+        }
+        catch (...)
+        {
+            mTaskScheduler->destroyCollisionObject(mMovementHull);
+            mMovementHull = nullptr;
+            throw;
+        }
     }
 
     // Dynamic bodies (makeStatic, makeDynamic, applyDynamicImpulse) are
@@ -138,6 +158,8 @@ namespace MWPhysics
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
 
         JPH::Body* body = mTaskScheduler->createPhysicsBody(settings);
+        mTaskScheduler->destroyCollisionObject(mMovementHull);
+        mMovementHull = nullptr;
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
         mPhysicsBody = body;
         mDynamicMass = mass;
@@ -274,6 +296,8 @@ namespace MWPhysics
         const auto activation = isDynamic() ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         if (mScaleUpdatePending)
         {
+            if (mMovementHull)
+                bodies.SetShape(mMovementHull->GetID(), scaledShape(true), false, activation);
             bodies.SetShape(getPhysicsBody(), scaledShape(), false, activation);
             if (isDynamic())
                 restoreDynamicProperties(mDynamicMass);
@@ -281,8 +305,11 @@ namespace MWPhysics
         }
         if (isDynamic())
             mPhysicsBody->ResetMotion();
-        bodies.SetPositionAndRotation(getPhysicsBody(), Misc::Convert::toJolt<JPH::RVec3>(mPosition),
-            Misc::Convert::toJolt(mRotation).Normalized(), activation);
+        const auto position = Misc::Convert::toJolt<JPH::RVec3>(mPosition);
+        const auto rotation = Misc::Convert::toJolt(mRotation).Normalized();
+        if (mMovementHull)
+            bodies.SetPositionAndRotation(mMovementHull->GetID(), position, rotation, activation);
+        bodies.SetPositionAndRotation(getPhysicsBody(), position, rotation, activation);
         mTransformUpdatePending = false;
         return true;
     }

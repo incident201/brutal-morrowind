@@ -153,7 +153,7 @@ namespace MWPhysics
         // actor and translate the whole rig, preserving every joint anchor.
         const auto& query = mWorld.GetNarrowPhaseQuery();
         const auto scale = JPH::Vec3::sReplicate(1);
-        const MaskedObjectLayerFilter scenery(Layers::SCENERY, Layers::ACTOR);
+        const MaskedObjectLayerFilter scenery(Layers::SCENERY, Layers::RAGDOLL);
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         const JPH::RVec3 anchor(safeAnchor);

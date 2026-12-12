@@ -51,10 +51,17 @@ namespace MWPhysics
         // obstacles for actor motion, projectiles, ray casts or interaction.
         constexpr JPH::ObjectLayer FOOT = 1 << 11;
         constexpr JPH::ObjectLayer SLIDING_FOOT = FOOT | (1 << 12);
+        constexpr JPH::ObjectLayer MOVEMENT_HULL = 1 << 13;
+        constexpr JPH::ObjectLayer RIGID_SURFACE = WORLD | (1 << 14);
         constexpr JPH::ObjectLayer INACTIVE = 0;
         constexpr JPH::ObjectLayer SCENERY = WORLD | DOOR | HEIGHTMAP;
 
-        constexpr JPH::ObjectLayer group(JPH::ObjectLayer layer) { return (layer & FOOT) ? 0 : layer & ~(HELD | RELEASED); }
+        constexpr JPH::ObjectLayer group(JPH::ObjectLayer layer)
+        {
+            if (layer == MOVEMENT_HULL || layer == RIGID_SURFACE)
+                return WORLD;
+            return (layer & FOOT) ? 0 : layer & ~(HELD | RELEASED);
+        }
     }
 
     enum CollisionMask
@@ -80,7 +87,7 @@ namespace MWPhysics
         {
             if (layer & (Layers::DYNAMIC_WORLD | Layers::ACTOR | Layers::DOOR | Layers::FOOT))
                 return BroadPhaseLayers::MOVING;
-            if (layer & (Layers::WORLD | Layers::HEIGHTMAP | Layers::CAMERA_ONLY))
+            if (layer & (Layers::WORLD | Layers::HEIGHTMAP | Layers::CAMERA_ONLY | Layers::MOVEMENT_HULL))
                 return BroadPhaseLayers::WORLD;
             return BroadPhaseLayers::QUERY_ONLY;
         }
@@ -117,7 +124,8 @@ namespace MWPhysics
             if ((a | b) & Layers::FOOT)
             {
                 const auto other = a & Layers::FOOT ? b : a;
-                return other == Layers::RAGDOLL || other == Layers::WORLD || other == Layers::HEIGHTMAP
+                return other == Layers::RAGDOLL || other == Layers::WORLD || other == Layers::RIGID_SURFACE
+                    || other == Layers::HEIGHTMAP
                     || other == Layers::DOOR;
             }
             if (!(a & Layers::DYNAMIC_WORLD))

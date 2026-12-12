@@ -2549,7 +2549,7 @@ namespace MWPhysics
 
         // Find true floor height at a candidate (x, y) near refZ without climbing onto high walls/ledges.
         const auto findFloor = [&](float x, float y, float startZ, float minZ, float& floorZ) -> bool {
-            const auto hit = castRay(osg::Vec3f(x, y, startZ), osg::Vec3f(x, y, minZ), staticMask);
+            const auto hit = castRay(osg::Vec3f(x, y, startZ), osg::Vec3f(x, y, minZ), {}, {}, staticMask, Layers::ACTOR);
             if (hit.mHit && hit.mHitNormal.z() > 0.5f)
             {
                 floorZ = hit.mHitPos.z() + sGroundOffset;
@@ -2577,7 +2577,8 @@ namespace MWPhysics
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return layer == Layers::WORLD || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
+                return layer == Layers::WORLD || layer == Layers::MOVEMENT_HULL
+                    || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
             }
         };
 
