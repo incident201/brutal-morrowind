@@ -115,7 +115,7 @@ local function findTarget()
     local far = eyePos + forward * PICKUP_REACH
     if types.Actor.findDetachedGrabFragment then
         local corpse, fragment = types.Actor.findDetachedGrabFragment(self, eyePos, far)
-        if corpse then return corpse, fragment end
+        if corpse then return corpse, fragment, eyePos, far end
     end
     local okRender, renderHit = pcall(nearby.castRenderingRay, eyePos, far, { ignore = self })
     if okRender and renderHit and renderHit.hit then
@@ -235,8 +235,8 @@ local function startGrab(explicitTarget)
         local melee = I.BrutalMorrowind.status()
         if melee.kicking or melee.bashing then return false end
     end
-    local target, fragment = explicitTarget, nil
-    if not target then target, fragment = findTarget() end
+    local target, fragment, eye, far = explicitTarget
+    if not target then target, fragment, eye, far = findTarget() end
     if not fragment and not canGrab(target) then
         stats.rejected = stats.rejected + 1
         return false
@@ -250,7 +250,7 @@ local function startGrab(explicitTarget)
     end
     requestedItem, heldFragment = target, fragment
     state, stateTime = 'picking', 0
-    core.sendGlobalEvent('BrutalGrabRequest', { player = self, object = target, fragment = fragment })
+    core.sendGlobalEvent('BrutalGrabRequest', { player = self, object = target, fragment = fragment, eye = eye, far = far })
     return true
 end
 

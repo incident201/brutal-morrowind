@@ -2563,7 +2563,8 @@ namespace MWWorld
         return input->getControlSwitch("playercontrols") && input->getControlSwitch("playerfighting");
     }
 
-    bool World::holdObject(const Ptr& ptr, const Ptr& holder, MWPhysics::HeldObjectInfo* info, unsigned fragment)
+    bool World::holdObject(const Ptr& ptr, const Ptr& holder, MWPhysics::HeldObjectInfo* info, unsigned fragment,
+        const GrabRay* aim)
     {
         if (!mPhysics || holder != getPlayerPtr() || mPhysics->hasHeldObject() || !grabControlsEnabled()
             || !ptr.isInCell() || !holder.isInCell()
@@ -2576,11 +2577,25 @@ namespace MWWorld
         if (fragment)
         {
             const auto* corpse = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(ptr));
-            const auto viewToWorld = osg::Matrixf::inverse(camera->getViewMatrix());
-            const osg::Vec3f end = osg::Vec3f(0, 0, -sGrabReach) * viewToWorld;
-            if (!corpse || corpse->getDetachedFragmentNodes(fragment).empty()
-                || mPhysics->findDetachedGrabFragment(holder, eye, end) != std::make_pair(ptr, fragment))
+            if (!corpse || corpse->getDetachedFragmentNodes(fragment).empty())
                 return false;
+            const auto forward = osg::Matrixf::transform3x3(camera->getViewMatrix(), osg::Vec3f(0, 0, -1));
+            const auto target = std::make_pair(ptr, fragment);
+            if (mPhysics->findDetachedGrabFragment(holder, eye, eye + forward * sGrabReach) != target)
+            {
+                // A local input event reaches this queued action a frame later.
+                // A small camera sway can now point at the other severed arm.
+                // Repeat the original pick against the current scene, allowing
+                // only nearby, unobstructed eye positions and the usual reach.
+                if (!aim || (eye - aim->from).length2() > 8.f * 8.f)
+                    return false;
+                osg::Vec3f direction = aim->to - aim->from;
+                constexpr int scenery = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
+                if (direction.normalize() < 1.f || direction * forward < .99f
+                    || ((eye - aim->from).length2() > .001f && mPhysics->castRay(eye, aim->from, scenery).mHit)
+                    || findDetachedGrabFragment(holder, aim->from, aim->to) != target)
+                    return false;
+            }
         }
         else
         {

@@ -376,8 +376,12 @@ namespace MWBase
         virtual bool canHoldObject(const MWWorld::ConstPtr& ptr) const = 0;
         virtual std::pair<MWWorld::Ptr, unsigned> findDetachedGrabFragment(const MWWorld::Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const = 0;
+        struct GrabRay
+        {
+            osg::Vec3f from, to;
+        };
         virtual bool holdObject(const MWWorld::Ptr& ptr, const MWWorld::Ptr& holder,
-            MWPhysics::HeldObjectInfo* info = nullptr, unsigned fragment = 0) = 0;
+            MWPhysics::HeldObjectInfo* info = nullptr, unsigned fragment = 0, const GrabRay* aim = nullptr) = 0;
         virtual bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline, std::uint64_t throwId = 0) = 0;
         virtual void forceDropHeldObject() = 0;

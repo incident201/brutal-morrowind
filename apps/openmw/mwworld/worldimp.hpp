@@ -492,7 +492,7 @@ namespace MWWorld
         std::pair<Ptr, unsigned> findDetachedGrabFragment(const Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const override;
         bool holdObject(const Ptr& ptr, const Ptr& holder, MWPhysics::HeldObjectInfo* info = nullptr,
-            unsigned fragment = 0) override;
+            unsigned fragment = 0, const GrabRay* aim = nullptr) override;
         bool releaseHeldObject(const Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline, std::uint64_t throwId = 0) override;
         void forceDropHeldObject() override;

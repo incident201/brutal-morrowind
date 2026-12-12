@@ -921,14 +921,19 @@ namespace MWLua
             const auto ptr = object.ptrOrEmpty();
             return !ptr.isEmpty() && MWBase::Environment::get().getWorld()->canHoldObject(ptr);
         };
-        api["holdObject"] = [context](const GObject& object, const GObject& holder, sol::optional<unsigned> part) {
+        api["holdObject"] = [context](const GObject& object, const GObject& holder, sol::optional<unsigned> part,
+                                sol::optional<Misc::FiniteVec3f> from, sol::optional<Misc::FiniteVec3f> to) {
+            std::optional<MWBase::World::GrabRay> aim;
+            if (from && to)
+                aim = MWBase::World::GrabRay{ *from, *to };
             context.mLuaManager->addAction([lua = context.mLua, manager = context.mLuaManager, object, holder,
-                                               fragment = part.value_or(0)] {
+                                               fragment = part.value_or(0), aim] {
                 const auto itemPtr = object.ptrOrEmpty();
                 const auto actorPtr = holder.ptrOrEmpty();
                 MWPhysics::HeldObjectInfo info;
                 const bool ok = !itemPtr.isEmpty() && !actorPtr.isEmpty()
-                    && MWBase::Environment::get().getWorld()->holdObject(itemPtr, actorPtr, &info, fragment);
+                    && MWBase::Environment::get().getWorld()->holdObject(itemPtr, actorPtr, &info, fragment,
+                        aim ? &*aim : nullptr);
                 if (actorPtr.isEmpty())
                     return;
                 lua->protectedCall([&](LuaUtil::LuaView& view) {

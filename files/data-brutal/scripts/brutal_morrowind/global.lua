@@ -65,7 +65,7 @@ return {
         -- The engine verifies the exact fragment and the crosshair ray in
         -- the loaded cell. The shared inventory stays on its original actor.
         if not data.fragment and not item.cell:isInSameSpace(player) then return end
-        world.holdObject(item, player, data.fragment)
+        world.holdObject(item, player, data.fragment, data.eye, data.far)
     end, BrutalGrabRelease = function(data)
         if type(world.releaseHeldObject) ~= 'function' then return end
         local player = data.player
