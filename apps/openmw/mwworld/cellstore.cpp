@@ -25,6 +25,7 @@
 #include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadbook.hpp>
+#include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadclot.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadcrea.hpp>
@@ -268,6 +269,30 @@ namespace
             }
         }
 
+        bool repairCorpse = false;
+        if constexpr (std::is_same_v<T, ESM::Creature>)
+        {
+            // A failed 0.5.2 simulation could strand a dead creature millions
+            // of units outside its cell, too far away to run its restore script.
+            // At 2^23 a float no longer resolves even half an engine unit.
+            // Preserve ordinary moves, including bodies carried between cells.
+            constexpr float lostPrecision = 0x1p23f;
+            const auto saved = state.mPosition.asVec3();
+            const auto original = state.mRef.mPos.asVec3();
+            repairCorpse = state.mVersion == 38 && state.mHasCustomState && state.mCreatureStats.mDead
+                && state.mEnabled && state.mRef.mCount > 0 && std::isfinite(original.length2())
+                && std::abs(original.z()) < lostPrecision
+                && (!std::isfinite(saved.length2())
+                    || (std::abs(saved.z()) >= lostPrecision && std::abs(saved.z() - original.z()) > ESM::Cell::sSize));
+            if (repairCorpse)
+            {
+                state.mPosition = state.mRef.mPos;
+                repairedCorpses.insert(state.mRef.mRefNum);
+                Log(Debug::Info) << "Restored out-of-range dead creature " << state.mRef.mRefID
+                                 << " to its original position";
+            }
+        }
+
         if (state.mRef.mRefNum.hasContentFile())
         {
             for (typename MWWorld::CellRefList<T>::List::iterator iter(collection.mList.begin());
@@ -276,7 +301,6 @@ namespace
                 {
                     // overwrite existing reference
                     float oldscale = iter->mRef.getScale();
-                    bool repairCorpse = false;
                     if constexpr (std::is_same_v<T, ESM::NPC>)
                     {
                         // Old masked-root ragdolls could throw pre-placed dead
@@ -333,6 +357,7 @@ namespace
         // new reference
         MWWorld::LiveCellRef<T> ref(ESM::makeBlankCellRef(), record);
         ref.load(state);
+        ref.mData.mBrutalCorpsePositionRepaired |= repairCorpse;
         collection.mList.push_back(std::move(ref));
 
         MWWorld::LiveCellRefBase* base = &collection.mList.back();
