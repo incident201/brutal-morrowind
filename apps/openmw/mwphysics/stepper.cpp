@@ -28,6 +28,26 @@ namespace MWPhysics
     {
     }
 
+    ActorTracer Stepper::findSupport(const osg::Vec3f& position, float distance, int collisionMask) const
+    {
+        const auto end = position - osg::Vec3f(0, 0, distance);
+        ActorTracer support;
+        support.doTrace(mColObj, position, end, mColWorld, collisionMask);
+        if (support.mHitObjectLayer == Layers::RAGDOLL && support.mFraction == 0.f && !canStepDown(support))
+        {
+            // A rounded limb at the side of the foot can mask the floor
+            // on a vertical sweep, especially after placement. Treating
+            // the side contact as a slope accumulates falling speed at rest.
+            // Keep the link as a horizontal obstacle and require actual
+            // walkable ground within the normal standing clearance.
+            ActorTracer ground;
+            ground.doTrace(mColObj, position, end, mColWorld, collisionMask & ~(Layers::ACTOR | Layers::PROJECTILE));
+            if (canStepDown(ground) && ground.mFraction * distance <= 2.f * sGroundOffset)
+                return ground;
+        }
+        return support;
+    }
+
     bool Stepper::withinStepOfGround(const osg::Vec3f& top, int collisionMask) const
     {
         ActorTracer ground;
@@ -47,7 +67,7 @@ namespace MWPhysics
         // ground. This algorithm has a couple of minor problems, but they don't cause problems for sane geometry, and
         // just prevent stepping on insane geometry.
         mUpStepper.doTrace(mColObj, position, position + osg::Vec3f(0.0f, 0.0f, Constants::sStepSizeUp), mColWorld,
-            collisionMask, onGround);
+            collisionMask);
 
         float upDistance = 0;
         if (!mUpStepper.mHitObject)
@@ -131,7 +151,7 @@ namespace MWPhysics
             else
                 downStepSize = moveDistance + upDistance + sStepSizeDown;
             mDownStepper.doTrace(mColObj, tracerDest, tracerDest + osg::Vec3f(0.0f, 0.0f, -downStepSize), mColWorld,
-                collisionMask, onGround);
+                collisionMask);
 
             // can't step down onto air, non-walkable-slopes, or actors
             // NOTE: using a capsule causes isWalkableSlope (used in canStepDown) to fail on certain geometry that were

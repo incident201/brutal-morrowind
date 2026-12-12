@@ -325,7 +325,7 @@ namespace MWPhysics
             if ((newPosition - nextpos).length2() > 0.0001)
             {
                 // trace to where character would go if there were no obstructions
-                tracer.doTrace(actor.mCollisionObject->GetID(), newPosition, nextpos, collisionWorld, actor.mCollisionMask, actor.mIsOnGround);
+                tracer.doTrace(actor.mCollisionObject->GetID(), newPosition, nextpos, collisionWorld, actor.mCollisionMask);
 
                 // check for obstructions
                 if (tracer.mFraction >= 1.0f)
@@ -559,10 +559,8 @@ namespace MWPhysics
         bool isOnSlope = false;
         if (forceGroundTest || (actor.mInertia.z() <= 0.f && newPosition.z() >= swimlevel))
         {
-            osg::Vec3f from = newPosition;
-            auto dropDistance = 2 * sGroundOffset + (actor.mIsOnGround ? sStepSizeDown : 0);
-            osg::Vec3f to = newPosition - osg::Vec3f(0, 0, dropDistance);
-            tracer.doTrace(actor.mCollisionObject->GetID(), from, to, collisionWorld, actor.mCollisionMask, actor.mIsOnGround);
+            const float dropDistance = 2 * sGroundOffset + (actor.mIsOnGround ? sStepSizeDown : 0);
+            tracer = stepper.findSupport(newPosition, dropDistance, actor.mCollisionMask);
             if (tracer.mFraction < 1.0f)
             {
                 if (!isActor(tracer.mHitObject))

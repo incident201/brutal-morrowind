@@ -36,6 +36,9 @@ namespace MWPhysics
             JPH::ShapeCastSettings settings;
             settings.mBackFaceModeTriangles = trianglesBackFaceMode;
             settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
+            // A moving link can overlap the actor at the start of a
+            // sweep. Use Jolt's penetration axis to allow motion out of it.
+            settings.mReturnDeepestPoint = !actorFilter;
 
             JPH::Vec3 scale = JPH::Vec3::sReplicate(1.0f);
             JPH::RShapeCast shapeCast(
@@ -72,9 +75,8 @@ namespace MWPhysics
     }
 
     void ActorTracer::doTrace(const JPH::BodyID actor, const osg::Vec3f& start, const osg::Vec3f& end,
-        const JPH::PhysicsSystem* physicsSystem, const int collisionMask, bool attemptShortTrace)
+        const JPH::PhysicsSystem* physicsSystem, const int collisionMask)
     {
-        (void)attemptShortTrace;
         const JPH::RVec3 jphStart = Misc::Convert::toJolt<JPH::RVec3>(start);
         JPH::RVec3 jphEnd = Misc::Convert::toJolt<JPH::RVec3>(end);
 

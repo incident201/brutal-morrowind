@@ -188,6 +188,35 @@ namespace
         }
     }
 
+    TEST_F(JoltWorld, ACaughtFootFindsTheFloorWithoutWalkingThroughTheLimb)
+    {
+        auto* floor = add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42), .001f), RVec3(0, 0, 43), Layers::ACTOR);
+        auto* link = add(new JPH::BoxShape(Vec3(9, 5, .3f)), RVec3(16.95, 0, 8.55), Layers::RAGDOLL);
+        mScheduler.bodies().SetRotation(link->GetID(), Quat::sRotation(Vec3::sAxisY(), -1.17f), JPH::EActivation::Activate);
+
+        ActorTracer sweep;
+        const osg::Vec3f start(0, 0, 43);
+        sweep.doTrace(actor->GetID(), start, { 0, 0, 41 }, &mWorld, CollisionMask_Default);
+        ASSERT_EQ(sweep.mHitObject, link);
+        ASSERT_EQ(sweep.mFraction, 0.f);
+        ASSERT_LT(sweep.mPlaneNormal.z(), .5f);
+
+        Stepper stepper(&mWorld, actor->GetID());
+        for (const float distance : { 2.f, 64.f })
+        {
+            const auto support = stepper.findSupport(start, distance, CollisionMask_Default);
+            EXPECT_EQ(support.mHitObject, floor);
+            EXPECT_NEAR(support.mEndPos.z(), 42.f, .01f);
+        }
+        sweep.doTrace(actor->GetID(), start, { 3, 0, 43 }, &mWorld, CollisionMask_Default);
+        EXPECT_EQ(sweep.mHitObject, link);
+        sweep.doTrace(actor->GetID(), start, { -3, 0, 43 }, &mWorld, CollisionMask_Default);
+        EXPECT_EQ(sweep.mHitObject, nullptr);
+        mScheduler.bodies().SetPosition(floor->GetID(), RVec3(0, 0, -35), JPH::EActivation::DontActivate);
+        EXPECT_EQ(stepper.findSupport(start, 64.f, CollisionMask_Default).mHitObject, link);
+    }
+
     TEST_F(JoltWorld, OnlyTheUnderlyingFloorCountsTowardTheStepHeight)
     {
         add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
