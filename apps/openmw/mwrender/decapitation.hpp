@@ -214,7 +214,10 @@ namespace MWRender
             bool wholeHead = false;
         };
         std::vector<BloodSource> bloodSources;
-        osg::Matrixf bloodNeckInverse, bloodHeadInverse;
+        // In distant exterior cells, forming an inverse in float loses
+        // more than the cut tolerance before even applying it to a vertex.
+        // Keep world-to-anchor transforms in double until vertices are local.
+        osg::Matrixd bloodNeckInverse, bloodHeadInverse;
         struct RetainedRig
         {
             osg::ref_ptr<SceneUtil::RigGeometry> geometry;
@@ -317,9 +320,9 @@ namespace MWRender
                         if (Misc::StringUtils::ciEqual(node->getName(), headBone))
                         { matrix *= headCorrection; break; }
                     for (auto& p : *v) p = p * matrix;
-                    if (n) for (auto& p : *n) p = osg::Matrixf::transform3x3(p, matrix);
+                    if (n) for (auto& p : *n) p = osg::Matrixd::transform3x3(p, matrix);
                     if(auto* tangents=dynamic_cast<osg::Vec4Array*>(geometry->getTexCoordArray(7)))
-                        for(auto& t:*tangents){auto xyz=osg::Matrixf::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),matrix);t=osg::Vec4f(xyz,t.w());}
+                        for(auto& t:*tangents){auto xyz=osg::Matrixd::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),matrix);t=osg::Vec4f(xyz,t.w());}
                 }
                 Snapshot snapshot{ geometry, hair, helmet, {}, &drawable, path, false, -1, {}, {}, {}, false };
                 // Keep the actual local state stack, including shader AddedState metadata.
@@ -397,7 +400,7 @@ namespace MWRender
             std::map<std::string, ParentBoneOverride, Misc::StringUtils::CiComp> limbOverrides;
             std::vector<bool> neckVertices;
             osg::ref_ptr<osg::Geometry> sampled;
-            osg::Matrixf toLocal, initialInverse;
+            osg::Matrixd toLocal, initialInverse;
             unsigned traversal = ~0u;
 
             osg::Geometry* sample(unsigned frame)
@@ -408,7 +411,7 @@ namespace MWRender
                 if (!bones || !rig) return nullptr;
                 const auto anchor = bones(neckBone);
                 if (!anchor) return nullptr;
-                toLocal = osg::Matrixf::inverse(*anchor);
+                toLocal = osg::Matrixd::inverse(*anchor);
                 osg::NodePath path;
                 std::vector<osg::ref_ptr<osg::Node>> keepAlive;
                 path.reserve(sourcePath.size());
@@ -536,7 +539,7 @@ namespace MWRender
                                 (*outP)[i] = interpolate(*p, vertex) * source->toLocal;
                                 if (outN && n && n->size() == p->size())
                                 {
-                                    (*outN)[i] = osg::Matrixf::transform3x3(interpolate(*n, vertex), source->toLocal);
+                                    (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal);
                                     (*outN)[i].normalize();
                                 }
                                 if (outT && t && t->size() == p->size())
@@ -544,7 +547,7 @@ namespace MWRender
                                     osg::Vec4f tangent;
                                     for (unsigned j = 0; j < 3; ++j)
                                         tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
-                                    auto xyz = osg::Matrixf::transform3x3(
+                                    auto xyz = osg::Matrixd::transform3x3(
                                         osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal);
                                     xyz.normalize();
                                     (*outT)[i] = osg::Vec4f(xyz, tangent.w());
@@ -720,7 +723,7 @@ namespace MWRender
                 {output.push_back(polygon[0]);output.push_back(polygon[i]);output.push_back(polygon[i+1]);}
         }
         static osg::ref_ptr<osg::Geometry> makeGeometry(const std::vector<Vertex>& vertices,
-            osg::StateSet* state, const osg::Matrixf& toLocal, const std::array<int,8>& texDimensions = {})
+            osg::StateSet* state, const osg::Matrixd& toLocal, const std::array<int,8>& texDimensions = {})
         {
             osg::ref_ptr<osg::Geometry> out = new osg::Geometry;
             osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array, normals = new osg::Vec3Array;
@@ -729,7 +732,7 @@ namespace MWRender
             for (const auto& v : vertices)
             {
                 positions->push_back(v.p * toLocal);
-                auto n = osg::Matrixf::transform3x3(v.n, toLocal); n.normalize(); normals->push_back(n);
+                auto n = osg::Matrixd::transform3x3(v.n, toLocal); n.normalize(); normals->push_back(n);
                 uv->push_back(v.uv); color->push_back(v.color);
             }
             out->setVertexArray(positions); out->setNormalArray(normals, osg::Array::BIND_PER_VERTEX);
@@ -744,7 +747,7 @@ namespace MWRender
                 {
                     auto t=v.tex[unit];
                     if(unit==7 && texDimensions[unit]==4)
-                    {auto xyz=osg::Matrixf::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),toLocal);xyz.normalize();t=osg::Vec4f(xyz,t.w());}
+                    {auto xyz=osg::Matrixd::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),toLocal);xyz.normalize();t=osg::Vec4f(xyz,t.w());}
                     if(texDimensions[unit]==2)t2->push_back(osg::Vec2f(t.x(),t.y()));
                     else if(texDimensions[unit]==3)t3->push_back(osg::Vec3f(t.x(),t.y(),t.z()));
                     else t4->push_back(t);
@@ -768,8 +771,8 @@ namespace MWRender
             const float safeScale = std::max(1.f, scale);
             const float maxExtent = 40.f * safeScale;
             const float maxGap = 4.f * safeScale;
-            const auto neckInv = osg::Matrixf::inverse(neck), headInv = osg::Matrixf::inverse(head);
-            headInNeck = head * neckInv;
+            const auto neckInv = osg::Matrixd::inverse(neck), headInv = osg::Matrixd::inverse(head);
+            headInNeck = osg::Matrixd(head) * neckInv;
             bloodNeckInverse = neckInv;
             bloodHeadInverse = headInv;
             bloodSources.clear();
@@ -984,7 +987,7 @@ namespace MWRender
                         auto surface = makeArticulatedSurface(source, std::move(articulatedLower), geom->getStateSet(), texDimensions);
                         const auto* vp = static_cast<const osg::Vec3Array*>(surface->getVertexArray());
                         for (std::size_t i = 0; i < vp->size(); ++i)
-                            reconstructionError = std::max(reconstructionError, ((*vp)[i] * neck - surface->vertices[i].vertex.p).length());
+                            reconstructionError = std::max(reconstructionError, ((*vp)[i] * osg::Matrixd(neck) - surface->vertices[i].vertex.p).length());
                         osg::ref_ptr<osg::Node> materialNode = surface;
                         for (auto state = snapshot.statePath.rbegin(); state != snapshot.statePath.rend(); ++state)
                         {
@@ -1002,7 +1005,7 @@ namespace MWRender
                         auto out = makeGeometry(halves[1], geom->getStateSet(), headInv, texDimensions);
                         const auto* vp = static_cast<const osg::Vec3Array*>(out->getVertexArray());
                         for (std::size_t i = 0; i < vp->size(); ++i)
-                            reconstructionError = std::max(reconstructionError, ((*vp)[i] * head - halves[1][i].p).length());
+                            reconstructionError = std::max(reconstructionError, ((*vp)[i] * osg::Matrixd(head) - halves[1][i].p).length());
                         osg::ref_ptr<osg::Node> materialNode = out;
                         for (auto state = snapshot.statePath.rbegin(); state != snapshot.statePath.rend(); ++state)
                         {
@@ -1026,7 +1029,7 @@ namespace MWRender
                     auto out=makeGeometry(halves[side],geom->getStateSet(),side?headInv:neckInv,texDimensions);
                     auto* vp=static_cast<osg::Vec3Array*>(out->getVertexArray());
                     for(std::size_t i=0;i<vp->size();++i)
-                        reconstructionError=std::max(reconstructionError,((*vp)[i]*(side?head:neck)-halves[side][i].p).length());
+                        reconstructionError=std::max(reconstructionError,((*vp)[i]*osg::Matrixd(side?head:neck)-halves[side][i].p).length());
                     osg::ref_ptr<osg::Node> materialNode=out;
                     for(auto state=snapshot.statePath.rbegin();state!=snapshot.statePath.rend();++state)
                     {
@@ -1206,7 +1209,7 @@ namespace MWRender
                         treated?std::array<int,8>{}:helmet.texDimensions);
                     const auto* local=static_cast<const osg::Vec3Array*>(out->getVertexArray());
                     for(std::size_t i=0;i<local->size();++i)
-                        reconstructionError=std::max(reconstructionError,((*local)[i]*head-vertices[i].p).length());
+                        reconstructionError=std::max(reconstructionError,((*local)[i]*osg::Matrixd(head)-vertices[i].p).length());
                     osg::ref_ptr<osg::Node> materialNode=out;
                     if(!treated)for(auto state=helmet.snapshot->statePath.rbegin();state!=helmet.snapshot->statePath.rend();++state)
                     {
@@ -1227,8 +1230,8 @@ namespace MWRender
             {
                 const auto& inverse=side?headInv:neckInv;
                 surfaceCenters[side]=surfaceCenter*inverse;
-                surfaceU[side]=osg::Matrixf::transform3x3(u,inverse);
-                surfaceV[side]=osg::Matrixf::transform3x3(side?-v:v,inverse);
+                surfaceU[side]=osg::Matrixd::transform3x3(u,inverse);
+                surfaceV[side]=osg::Matrixd::transform3x3(side?-v:v,inverse);
             }
             failure=10;
             return capLoops>0&&capTriangles>0&&reconstructionError<.02f;

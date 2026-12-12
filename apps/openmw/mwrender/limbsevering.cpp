@@ -75,7 +75,7 @@ namespace MWRender
         {
             unsigned bit;
             std::string parent, child;
-            osg::Matrixf inverseParent, inverseChild;
+            osg::Matrixd inverseParent, inverseChild;
             osg::Vec3f center, normal;
             float proximalRadius;
         };
@@ -87,7 +87,7 @@ namespace MWRender
         std::map<std::string, FrozenBone, Misc::StringUtils::CiComp> frozenBones;
         std::vector<CutPose> cuts;
         std::vector<std::string> anchors;
-        std::vector<osg::Matrixf> initialInverse, toLocal;
+        std::vector<osg::Matrixd> initialInverse, toLocal;
         std::vector<osg::ref_ptr<osg::Geometry>> sampled;
         std::vector<unsigned> traversal;
         std::vector<unsigned> targets, distal, owners;
@@ -107,7 +107,7 @@ namespace MWRender
             {
                 const auto& cut = cuts[bone.region - 1];
                 if (const auto parent = bones(cut.parent))
-                    return bone.world * cut.inverseParent * *parent;
+                    return osg::Matrixf(osg::Matrixd(bone.world) * cut.inverseParent * osg::Matrixd(*parent));
                 return {};
             }
             if (region == 0 && bone.region == 0)
@@ -122,7 +122,7 @@ namespace MWRender
             if (region != 0 && bone.region != region)
             {
                 if (const auto anchor = bones(anchors[region]))
-                    return bone.world * initialInverse[region] * *anchor;
+                    return osg::Matrixf(osg::Matrixd(bone.world) * initialInverse[region] * osg::Matrixd(*anchor));
                 return {};
             }
             return bones(name);
@@ -135,7 +135,7 @@ namespace MWRender
             sampled[region] = nullptr;
             const auto anchor = bones(anchors[region]);
             if (!anchor) return nullptr;
-            toLocal[region] = osg::Matrixf::inverse(*anchor);
+            toLocal[region] = osg::Matrixd::inverse(*anchor);
             if (rig)
             {
                 osg::NodePath path;
@@ -155,25 +155,25 @@ namespace MWRender
                 const auto found = bonePoses.find(rigidAnchor);
                 const auto current = pose(rigidAnchor, region);
                 if (found == bonePoses.end() || !current) return nullptr;
-                const auto correction = osg::Matrixf::inverse(found->second.world) * *current;
+                const auto correction = osg::Matrixd::inverse(found->second.world) * osg::Matrixd(*current);
                 sampled[region] = new osg::Geometry(*snapshot.geometry, osg::CopyOp::DEEP_COPY_ARRAYS);
                 for (auto& p : *static_cast<osg::Vec3Array*>(sampled[region]->getVertexArray())) p = p * correction;
                 if (auto* normals = dynamic_cast<osg::Vec3Array*>(sampled[region]->getNormalArray()))
-                    for (auto& n : *normals) n = osg::Matrixf::transform3x3(n, correction);
+                    for (auto& n : *normals) n = osg::Matrixd::transform3x3(n, correction);
                 if (auto* tangents = dynamic_cast<osg::Vec4Array*>(sampled[region]->getTexCoordArray(7)))
-                    for (auto& t : *tangents) t = osg::Vec4f(osg::Matrixf::transform3x3(
+                    for (auto& t : *tangents) t = osg::Vec4f(osg::Matrixd::transform3x3(
                         osg::Vec3f(t.x(), t.y(), t.z()), correction), t.w());
             }
             return sampled[region];
         }
 
-        osg::Matrixf boundaryTransform(const BoundVertex& vertex, unsigned region) const
+        osg::Matrixd boundaryTransform(const BoundVertex& vertex, unsigned region) const
         {
             const auto& cut = cuts[vertex.fixedCut];
             const bool detached = region == unsigned(vertex.fixedCut + 1);
             const auto current = bones(detached ? cut.child : cut.parent);
             if (!current) return initialInverse[region];
-            return (detached ? cut.inverseChild : cut.inverseParent) * *current * toLocal[region];
+            return (detached ? cut.inverseChild : cut.inverseParent) * osg::Matrixd(*current) * toLocal[region];
         }
 
         void partition(const std::vector<BoundVertex>& input, std::vector<std::vector<BoundVertex>>& output,
@@ -316,13 +316,13 @@ namespace MWRender
                                 (*outP)[i] = vertex.vertex.p * transform;
                                 if (outN)
                                 {
-                                    (*outN)[i] = osg::Matrixf::transform3x3(vertex.vertex.n, transform);
+                                    (*outN)[i] = osg::Matrixd::transform3x3(vertex.vertex.n, transform);
                                     (*outN)[i].normalize();
                                 }
                                 if (outT)
                                 {
                                     const auto& tangent = vertex.vertex.tex[7];
-                                    auto xyz = osg::Matrixf::transform3x3(
+                                    auto xyz = osg::Matrixd::transform3x3(
                                         osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), transform);
                                     xyz.normalize();
                                     (*outT)[i] = osg::Vec4f(xyz, tangent.w());
@@ -332,7 +332,7 @@ namespace MWRender
                             (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
                             if (outN && n && n->size() == p->size())
                             {
-                                (*outN)[i] = osg::Matrixf::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
+                                (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
                                 (*outN)[i].normalize();
                             }
                             if (outT && t && t->size() == p->size())
@@ -340,7 +340,7 @@ namespace MWRender
                                 osg::Vec4f tangent;
                                 for (unsigned j = 0; j < 3; ++j)
                                     tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
-                                auto xyz = osg::Matrixf::transform3x3(
+                                auto xyz = osg::Matrixd::transform3x3(
                                     osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
                                 xyz.normalize();
                                 (*outT)[i] = osg::Vec4f(xyz, tangent.w());
@@ -480,7 +480,7 @@ namespace MWRender
         const float maxRadius = 100.f * safeScale;
         cuts = std::move(requestedCuts);
         anchors.push_back(std::move(pelvisBone));
-        inverse.push_back(osg::Matrixf::inverse(*pelvis));
+        inverse.push_back(osg::Matrixd::inverse(*pelvis));
         for (auto& cut : cuts)
         {
             cut.caps = { new osg::Group, new osg::Group };
@@ -489,8 +489,8 @@ namespace MWRender
                 return false;
             mask |= cut.bit;
             anchors.push_back(cut.child);
-            inverse.push_back(osg::Matrixf::inverse(cut.childWorld));
-            cut.childInParent = cut.childWorld * osg::Matrixf::inverse(cut.parentWorld);
+            inverse.push_back(osg::Matrixd::inverse(cut.childWorld));
+            cut.childInParent = osg::Matrixd(cut.childWorld) * osg::Matrixd::inverse(cut.parentWorld);
         }
         for (const auto& name : anchors)
         {
@@ -519,8 +519,8 @@ namespace MWRender
             source->sampled.resize(regions.size());
             source->traversal.resize(regions.size(), ~0u);
             for (const auto& cut : cuts)
-                source->cuts.push_back({ cut.bit, cut.parent, cut.child, osg::Matrixf::inverse(cut.parentWorld),
-                    osg::Matrixf::inverse(cut.childWorld), cut.center, cut.normal, std::max(8.f, cut.length * .4f) });
+                source->cuts.push_back({ cut.bit, cut.parent, cut.child, osg::Matrixd::inverse(cut.parentWorld),
+                    osg::Matrixd::inverse(cut.childWorld), cut.center, cut.normal, std::max(8.f, cut.length * .4f) });
             source->rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
             auto* geometry = snapshot.geometry.get();
             const bool alphaDecor = snapshot.alphaDecor
@@ -678,7 +678,7 @@ namespace MWRender
                     resultTriangles += surface->vertices.size() / 3;
                     articulatedSurfaces += bool(source->rig);
                     const auto* local = static_cast<const osg::Vec3Array*>(surface->getVertexArray());
-                    const auto world = osg::Matrixf::inverse(inverse[region]);
+                    const auto world = osg::Matrixd::inverse(inverse[region]);
                     for (std::size_t i = 0; i < local->size(); ++i)
                         reconstructionError = std::max(reconstructionError,
                             ((*local)[i] * world - surface->vertices[i].vertex.p).length());
@@ -853,7 +853,7 @@ namespace MWRender
                     openCutEdges += countUncoveredCutSegments(
                         allSegments[ci], sideRings, cut.center, u, v, 0.75f * safeScale);
                 std::vector<osg::Vec3f> exterior;
-                const auto toLocal = osg::Matrixf::inverse(side ? cut.childWorld : cut.parentWorld);
+                const auto toLocal = osg::Matrixd::inverse(side ? cut.childWorld : cut.parentWorld);
                 for (auto ring : sideRings)
                 {
                     float area = 0, radius = 0;
@@ -984,8 +984,8 @@ namespace MWRender
                 for (const auto& p : exterior)
                     cut.surfaceRadii[side] = std::max(cut.surfaceRadii[side], (p - surfaceCenter).length());
                 cut.surfaceCenters[side] = surfaceCenter * toLocal;
-                cut.surfaceU[side] = osg::Matrixf::transform3x3(u, toLocal);
-                cut.surfaceV[side] = osg::Matrixf::transform3x3(side ? -v : v, toLocal);
+                cut.surfaceU[side] = osg::Matrixd::transform3x3(u, toLocal);
+                cut.surfaceV[side] = osg::Matrixd::transform3x3(side ? -v : v, toLocal);
             }
             if (regions[ci + 1]->getNumChildren() == 0) { failure = 10; return false; }
         }

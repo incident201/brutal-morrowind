@@ -31,7 +31,7 @@ namespace MWRender
         // Region zero follows the pelvis; subsequent regions follow cut children.
         std::vector<osg::ref_ptr<osg::Group>> regions;
         std::vector<std::string> anchors;
-        std::vector<osg::Matrixf> inverse;
+        std::vector<osg::Matrixd> inverse;
         std::vector<std::pair<osg::ref_ptr<osg::Node>, osg::Node::NodeMask>> originals;
         std::vector<std::shared_ptr<Source>> sources;
         std::vector<osg::ref_ptr<Surface>> surfaces;

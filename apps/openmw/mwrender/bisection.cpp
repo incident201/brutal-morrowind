@@ -73,10 +73,10 @@ namespace MWRender
         std::array<std::string, 2> anchors{ "Bip01 Pelvis", "Bip01 Spine1" };
         std::array<std::map<std::string, osg::Matrixf>, 2> overrides;
         std::array<osg::ref_ptr<osg::Geometry>, 2> sampled;
-        std::array<osg::Matrixf, 2> toLocal;
+        std::array<osg::Matrixd, 2> toLocal;
         std::array<unsigned, 2> traversal{ ~0u, ~0u };
         std::vector<int> protectedSide;
-        std::array<osg::Matrixf, 2> initialInverse;
+        std::array<osg::Matrixd, 2> initialInverse;
         int part = -1;
         unsigned ordinal = 0;
         std::string model;
@@ -107,7 +107,7 @@ namespace MWRender
             const auto anchor = bones(anchors[side]);
             if (!anchor)
                 return nullptr;
-            toLocal[side] = osg::Matrixf::inverse(*anchor);
+            toLocal[side] = osg::Matrixd::inverse(*anchor);
             if (rig)
             {
                 osg::NodePath path;
@@ -228,7 +228,7 @@ namespace MWRender
                             (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
                             if (outN && n && n->size() == p->size())
                             {
-                                (*outN)[i] = osg::Matrixf::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
+                                (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
                                 (*outN)[i].normalize();
                             }
                             if (outT && t && t->size() == p->size())
@@ -236,7 +236,7 @@ namespace MWRender
                                 osg::Vec4f tangent;
                                 for (unsigned j = 0; j < 3; ++j)
                                     tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
-                                auto xyz = osg::Matrixf::transform3x3(
+                                auto xyz = osg::Matrixd::transform3x3(
                                     osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
                                 xyz.normalize();
                                 (*outT)[i] = osg::Vec4f(xyz, tangent.w());
@@ -339,8 +339,8 @@ namespace MWRender
         const float safeScale = std::max(1.f, scale);
         const float maxExtent = 80.f * safeScale;
         const float maxGap = 6.f * safeScale;
-        inverse = { osg::Matrixf::inverse(pelvis), osg::Matrixf::inverse(spine) };
-        spineInPelvis = spine * inverse[0];
+        inverse = { osg::Matrixd::inverse(pelvis), osg::Matrixd::inverse(spine) };
+        spineInPelvis = osg::Matrixd(spine) * inverse[0];
         cutDistance = offset;
         center = spine.getTrans() + axis * offset;
         normal = axis;
@@ -388,7 +388,7 @@ namespace MWRender
                     const int owner = boneSide(name), limb = limbSide(name);
                     if (!world || owner < 0)
                     { failure = 13; return false; }
-                    source->overrides[1 - owner].emplace(name, *world * inverse[1 - owner]);
+                    source->overrides[1 - owner].emplace(name, osg::Matrixd(*world) * inverse[1 - owner]);
                     if (limb == 0 || limb == 1)
                         source->rig->accumulateBoneWeights(name, limbWeights[limb]);
                 }
@@ -495,7 +495,7 @@ namespace MWRender
                     const auto* local = static_cast<const osg::Vec3Array*>(surface->getVertexArray());
                     for (std::size_t i = 0; i < local->size(); ++i)
                         reconstructionError = std::max(reconstructionError,
-                            ((*local)[i] * (side ? spine : pelvis) - surface->vertices[i].vertex.p).length());
+                            ((*local)[i] * osg::Matrixd(side ? spine : pelvis) - surface->vertices[i].vertex.p).length());
                     osg::ref_ptr<osg::Node> material = surface;
                     for (auto state = snapshot.statePath.rbegin(); state != snapshot.statePath.rend(); ++state)
                     {
@@ -678,8 +678,8 @@ namespace MWRender
         for (unsigned side = 0; side < 2; ++side)
         {
             surfaceCenters[side] = surfaceCenter * inverse[side];
-            surfaceU[side] = osg::Matrixf::transform3x3(u, inverse[side]);
-            surfaceV[side] = osg::Matrixf::transform3x3(side ? -v : v, inverse[side]);
+            surfaceU[side] = osg::Matrixd::transform3x3(u, inverse[side]);
+            surfaceV[side] = osg::Matrixd::transform3x3(side ? -v : v, inverse[side]);
         }
         failure = 0;
         return capLoops > 0 && capTriangles > 0;

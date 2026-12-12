@@ -22,7 +22,7 @@ namespace MWRender
         std::vector<std::pair<osg::ref_ptr<osg::Node>, osg::Node::NodeMask>> originals;
         std::vector<std::shared_ptr<Source>> sources;
         std::vector<osg::ref_ptr<Surface>> surfaces;
-        std::array<osg::Matrixf, 2> inverse;
+        std::array<osg::Matrixd, 2> inverse;
         std::array<std::string, 2> anchors{ "Bip01 Pelvis", "Bip01 Spine1" };
         osg::Matrixf spineInPelvis;
         std::array<osg::Vec3f, 2> surfaceCenters, surfaceU, surfaceV;
