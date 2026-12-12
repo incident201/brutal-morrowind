@@ -53,6 +53,44 @@
 
 namespace MWPhysics
 {
+    // Use the same eigensolver as Jolt's principal inertia calculation.
+    // Pivot selection needs the largest principal axis first.
+    std::array<osg::Vec3f, 3> creaturePrincipalAxes(
+        const std::vector<osg::Vec3f>& points, const osg::Vec3f& center)
+    {
+        using Matrix = JPH::Matrix<3, 3>;
+        Matrix covariance = Matrix::sZero();
+        for (const auto& p : points)
+        {
+            const auto d = p - center;
+            for (unsigned row = 0; row < 3; ++row)
+                for (unsigned col = row; col < 3; ++col)
+                    covariance(row, col) += d[row] * d[col];
+        }
+        for (unsigned row = 0; row < 3; ++row)
+            for (unsigned col = 0; col < row; ++col)
+                covariance(row, col) = covariance(col, row);
+
+        // Flat or collinear skin patches have a null eigenvalue. Shift the
+        // spectrum uniformly to bound the condition number by 1001 for
+        // Jolt's relative residual check. We only use the eigenvectors and
+        // their order, both invariant under this shift.
+        const float trace = covariance(0, 0) + covariance(1, 1) + covariance(2, 2);
+        for (unsigned i = 0; i < 3; ++i)
+            covariance(i, i) += trace * .001f;
+
+        Matrix axes = Matrix::sIdentity();
+        JPH::Vector<3> values;
+        if (!(trace > 0) || !std::isfinite(trace) || !JPH::EigenValueSymmetric(covariance, axes, values))
+            return { osg::Vec3f(1, 0, 0), osg::Vec3f(0, 1, 0), osg::Vec3f(0, 0, 1) };
+        std::array<unsigned, 3> order = { 0, 1, 2 };
+        std::sort(order.begin(), order.end(), [&](unsigned a, unsigned b) { return values[a] > values[b]; });
+        std::array<osg::Vec3f, 3> result;
+        for (unsigned i = 0; i < order.size(); ++i)
+            result[i].set(axes(0, order[i]), axes(1, order[i]), axes(2, order[i]));
+        return result;
+    }
+
     namespace
     {
         constexpr float sHumanMass = 64.f;
@@ -110,36 +148,6 @@ namespace MWPhysics
             return false;
         }
 
-        // Use the same eigensolver as Jolt's principal inertia calculation.
-        // Pivot selection needs the largest principal axis first.
-        std::array<osg::Vec3f, 3> principalAxes(
-            const std::vector<osg::Vec3f>& points, const osg::Vec3f& center)
-        {
-            using Matrix = JPH::Matrix<3, 3>;
-            Matrix covariance = Matrix::sZero();
-            for (const auto& p : points)
-            {
-                const auto d = p - center;
-                for (unsigned row = 0; row < 3; ++row)
-                    for (unsigned col = row; col < 3; ++col)
-                        covariance(row, col) += d[row] * d[col];
-            }
-            for (unsigned row = 0; row < 3; ++row)
-                for (unsigned col = 0; col < row; ++col)
-                    covariance(row, col) = covariance(col, row);
-
-            Matrix axes = Matrix::sIdentity();
-            JPH::Vector<3> values;
-            if (!JPH::EigenValueSymmetric(covariance, axes, values))
-                return { osg::Vec3f(1, 0, 0), osg::Vec3f(0, 1, 0), osg::Vec3f(0, 0, 1) };
-            std::array<unsigned, 3> order = { 0, 1, 2 };
-            std::sort(order.begin(), order.end(), [&](unsigned a, unsigned b) { return values[a] > values[b]; });
-            std::array<osg::Vec3f, 3> result;
-            for (unsigned i = 0; i < order.size(); ++i)
-                result[i].set(axes(0, order[i]), axes(1, order[i]), axes(2, order[i]));
-            return result;
-        }
-
         CreatureHull makeFallbackBoxHull(const osg::Vec3f& center, const osg::Vec3f& halfExtents)
         {
             const osg::Vec3f he(std::max(halfExtents.x(), 1.2f), std::max(halfExtents.y(), 1.2f), std::max(halfExtents.z(), 1.2f));
@@ -176,7 +184,7 @@ namespace MWPhysics
             for (const auto& p : pts)
                 mean += p;
             mean /= static_cast<float>(pts.size());
-            const auto axes = principalAxes(pts, mean);
+            const auto axes = creaturePrincipalAxes(pts, mean);
             std::array<float, 3> minP = { 1e30f, 1e30f, 1e30f };
             std::array<float, 3> maxP = { -1e30f, -1e30f, -1e30f };
             for (const auto& p : pts)
@@ -266,7 +274,7 @@ namespace MWPhysics
             for (const auto& p : pts)
                 mean += p;
             mean /= static_cast<float>(pts.size());
-            const auto axes = principalAxes(pts, mean);
+            const auto axes = creaturePrincipalAxes(pts, mean);
             float minP = 1e30f, maxP = -1e30f;
             osg::Vec3f cA = mean, cB = mean;
             for (const auto& p : pts)
@@ -1976,7 +1984,7 @@ namespace MWPhysics
                 part.mVolume = std::max(volSum, 1.f);
                 part.mCenter = volSum > 1e-3f ? (com / volSum) : osg::Vec3f(0, 0, 0);
 
-                const auto axes = principalAxes(allHullVerts, part.mCenter);
+                const auto axes = creaturePrincipalAxes(allHullVerts, part.mCenter);
                 osg::Vec3f primaryAxis = axes[0];
                 // Prefer the true skeletal bone-to-child direction for joint frames/axes so bulky
                 // muscular limbs, pauldrons, clawed feet, or winged forearms never tilt hinge axes

@@ -1,5 +1,6 @@
 #ifndef OPENMW_MWPHYSICS_CREATURERIG_H
 #define OPENMW_MWPHYSICS_CREATURERIG_H
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,10 @@ namespace MWRender
 }
 namespace MWPhysics
 {
+    // Bone-local scatter axes, ordered by decreasing variance.
+    std::array<osg::Vec3f, 3> creaturePrincipalAxes(
+        const std::vector<osg::Vec3f>& points, const osg::Vec3f& center);
+
     enum class CreatureArchetype
     {
         Biped,     // Upright humanoid or hunched bipedal creature

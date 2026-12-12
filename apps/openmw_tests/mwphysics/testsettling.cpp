@@ -6,6 +6,7 @@
 
 #include <apps/openmw/mwphysics/actorconvexcallback.hpp>
 #include <apps/openmw/mwphysics/bodypush.hpp>
+#include <apps/openmw/mwphysics/creaturerig.hpp>
 #include <apps/openmw/mwphysics/heightfield.hpp>
 #include <apps/openmw/mwphysics/joltfilters.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
@@ -504,6 +505,31 @@ namespace
         EXPECT_FALSE(needsRotationSubstep(*body, dt * .5f));
         mScheduler.bodies().SetShape(body->GetID(), new JPH::SphereShape(1), false, JPH::EActivation::Activate);
         EXPECT_FALSE(needsRotationSubstep(*body, dt));
+    }
+
+    TEST(CreatureRig, ThinAppendagesRetainTheirLongAxisAndSurfaceNormal)
+    {
+        osg::Vec3f along(3, -7, 11);
+        osg::Vec3f across(7, 3, 0);
+        along.normalize();
+        across.normalize();
+        const auto normal = along ^ across;
+        for (const float scale : { .1f, 1.f, 100.f })
+        {
+            const osg::Vec3f center(5, 6, 8);
+            for (float width : { 0.f, 1.f })
+            {
+                std::vector<osg::Vec3f> points;
+                for (float x : { -20.f, 20.f })
+                    for (float y : { -width, width })
+                        points.push_back(center + (along * x + across * y) * scale);
+                const auto axes = creaturePrincipalAxes(points, center);
+                EXPECT_NEAR(std::abs(axes[0] * along), 1.f, 1e-5f);
+                if (width > 0.f)
+                    EXPECT_NEAR(std::abs(axes[2] * normal), 1.f, 1e-5f);
+                EXPECT_NEAR(std::abs((axes[0] ^ axes[1]) * axes[2]), 1.f, 1e-5f);
+            }
+        }
     }
 
     TEST(BipedHip, BothSidesAllowSeatedFlexionAndLimitExtension)
