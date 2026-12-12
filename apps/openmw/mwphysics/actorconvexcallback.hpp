@@ -1,6 +1,8 @@
 #ifndef OPENMW_MWPHYSICS_ACTORCONVEXCALLBACK_H
 #define OPENMW_MWPHYSICS_ACTORCONVEXCALLBACK_H
 
+#include <limits>
+
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -122,9 +124,13 @@ namespace MWPhysics
                 return;
             }
 
-            // dot product of the motion vector against the collision contact normal
+            // At initial contact a flat triangle can give a normal a few
+            // float ulps off vertical. A tangential cast then keeps hitting
+            // the same floor at t=0 and consumes the entire slide budget.
             const float approachDot = -mMotion.Dot(hitNormalWorld);
-            if (approachDot <= mMinCollisionDot)
+            const float tolerance = inResult.mFraction == 0.f
+                ? 32 * std::numeric_limits<float>::epsilon() * mMotion.Length() : 0.f;
+            if (approachDot <= mMinCollisionDot + tolerance)
                 return;
 
             // Test if this collision is closer/deeper than the previous one

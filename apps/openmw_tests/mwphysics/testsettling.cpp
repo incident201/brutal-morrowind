@@ -3,6 +3,7 @@
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
+#include <apps/openmw/mwphysics/actorconvexcallback.hpp>
 #include <apps/openmw/mwphysics/bodypush.hpp>
 #include <apps/openmw/mwphysics/heightfield.hpp>
 #include <apps/openmw/mwphysics/joltfilters.hpp>
@@ -81,6 +82,29 @@ namespace
                 mScheduler.destroyCollisionObject(body);
         }
     };
+
+    TEST_F(JoltWorld, InitialTangentialContactDoesNotBlockWalkingOrRecoil)
+    {
+        const auto* surface = add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        const auto blocks = [&](Vec3 normal, Vec3 motion, float fraction = 0.f) {
+            ActorConvexCallback callback(JPH::BodyID(), &mWorld, RVec3::sZero(), RVec3::sZero(), 0.f, motion);
+            callback.AddHit(JPH::ShapeCastResult(fraction, Vec3::sZero(), Vec3::sZero(), -normal, false,
+                JPH::SubShapeID(), JPH::SubShapeID(), surface->GetID()));
+            return callback.hasHit();
+        };
+
+        // Observed at the floor of Vivec, Arena Pit during player knockback.
+        const Vec3 floor(2.3391e-8f, 2.32773e-7f, 1.f);
+        const Vec3 wall(2.32773e-7f, 1.f, 0.f);
+        for (const float distance : { .1f, 9.f, 200.f })
+        {
+            EXPECT_FALSE(blocks(floor, Vec3(-distance, 0, 0)));
+            EXPECT_FALSE(blocks(wall, Vec3(-distance, 0, 0)));
+            EXPECT_TRUE(blocks(floor, Vec3(0, 0, -distance)));
+            EXPECT_TRUE(blocks(wall, Vec3(-distance, -.001f * distance, 0)));
+        }
+        EXPECT_TRUE(blocks(floor, Vec3(-1, 0, 0), .5f));
+    }
 
     TEST_F(JoltWorld, APhysicalBodyRestsOnOnlyTheDetailedSurface)
     {
