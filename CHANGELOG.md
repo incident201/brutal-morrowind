@@ -2,6 +2,12 @@ Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
     Updated the engine to OpenMW 0.52 RC2. Import recipe 51 is unchanged.
+    Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
+    Ragdolls use joint motors, self-collision and the visible surfaces of solid stairs and rocks.
+    NPCs can push or walk around fallen bodies. Improved first-person camera clearance during knockdowns and death.
+    Carried objects and severed parts stay in hand through doors. Parts in other cells share the original inventory.
+    Water applies buoyancy and drag to bodies, loose items and physical projectiles.
+    Fixed displaced pre-placed corpses, including the missing tax collector in affected older saves.
     Saves from Brutal Morrowind 0.5.2 can be loaded. Keep a separate slot for use with 0.5.2.
     Restored combined head and limb cuts on reload when the saved shoulder pose obstructs the neck on seamless models.
 

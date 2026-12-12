@@ -56,6 +56,7 @@ and in `~/Library/Preferences/brutalmorrowind` and `~/Library/Application Suppor
 on macOS.
 
 The `nextgen` branch loads Brutal Morrowind 0.5.2 saves and reuses import recipe 51.
+When you load an older save, a body can shift slightly as it settles on the ground.
 Save in a new slot if you plan to return to 0.5.2. It cannot load saves written by `nextgen`.
 
 ## FAQ
@@ -123,7 +124,8 @@ battle axes, warhammers, spears, and halberds have their own adapted first-perso
 
 Yes. In the **Scripts → Brutal Morrowind** section of the game settings, you can enable or disable mod features independently.
 
-Basically, with all features disabled, you can get just the normal vanilla openmw experience.
+Turning off all Brutal Morrowind features keeps the original game mechanics.
+Jolt Physics 5.7.0 still handles collisions and movement.
 
 ### 11. Is Brutal Morrowind compatible with X mod?
 
@@ -139,6 +141,12 @@ A few concrete examples:
 For anything else, you'll have to check compatibility yourself.
 
 ## Building from source
+
+Use CMake 3.20 or newer. CMake downloads and verifies [Jolt Physics 5.7.0](https://github.com/jrouwe/JoltPhysics/releases/tag/v5.7.0)
+and links it statically. To use a local checkout of the same tag, configure with
+`-DFETCHCONTENT_SOURCE_DIR_JOLTPHYSICS=/path/to/JoltPhysics`. The path must contain `Build/CMakeLists.txt`.
+The default x86-64 build uses SSE2. For a local build on a compatible CPU you can enable
+`-DOPENMW_JOLT_AVX2=ON`, which also requires FMA, F16C, BMI and LZCNT.
 
 Linux, in the same container as the release build (Docker or Podman):
 
