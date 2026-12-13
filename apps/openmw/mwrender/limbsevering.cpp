@@ -1468,6 +1468,25 @@ namespace MWRender
                     continue;
                 const auto& skin = *static_cast<const osg::Vec3Array*>(sample->getVertexArray());
                 const auto world = osg::Matrixd::inverse(source->toLocal[side]);
+                // Some creature skins include a permanent accessory bound
+                // to a helper outside the physical skeleton (Draugr Lord).
+                // Only fit it to a detached arm with one unambiguous owner.
+                // Live equipment and the whole corpse keep their usual shape.
+                int attachment = -1;
+                if (source->rig && side && (cuts[side - 1].bit & 12u)
+                    && std::ranges::find(owners, -1) != owners.end())
+                    for (const auto& [name, pose] : source->bonePoses)
+                    {
+                        const int part = ownerOf(name);
+                        if (part < 0 || region[part] != side)
+                            continue;
+                        if (attachment >= 0 && attachment != part)
+                        {
+                            attachment = -1;
+                            break;
+                        }
+                        attachment = part;
+                    }
                 for (const auto& v : surface->vertices)
                 {
                     int part = -1;
@@ -1487,6 +1506,11 @@ namespace MWRender
                     {
                         const unsigned corner = v.weights.y() > .5f ? 1 : v.weights.z() > .5f ? 2 : 0;
                         part = owners[v.indices[corner]];
+                        if (part < 0 && attachment >= 0)
+                        {
+                            part = attachment;
+                            changed[part] = true;
+                        }
                         if (part >= 0 && region[part] != side)
                         {
                             changed[part] = true;

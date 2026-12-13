@@ -2292,10 +2292,18 @@ namespace MWPhysics
             std::array<float, 7> growth{};
             for (std::size_t i = 0; i < vertices.size(); ++i)
             {
-                if (!affected[mPartFragment[i]] || vertices[i].empty())
+                if (!affected[mPartFragment[i]])
                     continue;
-                const auto hulls = mCreature->mParts[i].fitCutHulls(std::move(vertices[i]));
-                if (const auto shape = makeCreatureShape(hulls, mParts[i]->mRenderFromBody))
+                // A later cut can give a link its entire skin back. In that
+                // case put back the original posed hull instead of leaving
+                // the smaller shape fitted for a previous partition.
+                JPH::ShapeRefC shape = mParts[i]->mShape;
+                if (!vertices[i].empty())
+                {
+                    const auto hulls = mCreature->mParts[i].fitCutHulls(std::move(vertices[i]));
+                    shape = makeCreatureShape(hulls, mParts[i]->mRenderFromBody);
+                }
+                if (shape && shape.GetPtr() != mBodies[i]->GetShape())
                 {
                     const auto pose = mBodies[i]->GetCenterOfMassTransform();
                     const auto piece = mPartFragment[i];
