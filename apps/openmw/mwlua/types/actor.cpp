@@ -11,6 +11,7 @@
 #include <components/lua/luastate.hpp>
 #include <components/lua/serialization.hpp>
 #include <components/misc/finitevalues.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/settings/values.hpp>
 
 #include "apps/openmw/mwbase/environment.hpp"
@@ -1224,6 +1225,17 @@ namespace MWLua
                 pose["rightHand"] = fit.rightHand;
                 pose["leftHand"] = fit.leftHand;
                 pose["item"] = fit.item;
+                // The ref's transform follows a completed physics step.
+                // Compare the hands with the item drawn in the same frame.
+                const auto item = MWBase::Environment::get().getWorld()->getHeldObject();
+                if (!item.isEmpty() && !item.getClass().isActor())
+                {
+                    if (const auto* node = item.getRefData().getBaseNode())
+                    {
+                        pose["renderPosition"] = osg::Vec3f(node->getPosition());
+                        pose["renderRotation"] = LuaUtil::asTransform(node->getAttitude());
+                    }
+                }
                 state["heldGripPose"] = std::move(pose);
             }
             {
