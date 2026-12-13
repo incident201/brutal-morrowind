@@ -355,6 +355,11 @@ namespace MWPhysics
         RagdollStepAction* action, const std::vector<JPH::Body*>& bodies) const
     {
         auto result = action->snapshot();
+        // Express mechanical energy as an equivalent fall height. On a
+        // large creature a light foot can move much faster than the trunk.
+        // Include angular energy in Jolt's principal frame as well.
+        const auto gravity = mWorld.GetGravity();
+        double totalMass = 0, potential = 0, kinetic = 0;
         double penetration = 0;
         double actorPenetration = 0;
         unsigned footContacts = 0;
@@ -374,6 +379,24 @@ namespace MWPhysics
         {
             if (!body->IsInBroadPhase())
                 continue;
+            if (body->IsDynamic())
+            {
+                const auto& motion = *body->GetMotionProperties();
+                if (motion.GetInverseMass() > 0.f)
+                {
+                    const double mass = 1. / motion.GetInverseMass();
+                    totalMass += mass;
+                    const auto work = body->GetCenterOfMassPosition().Dot(JPH::RVec3(gravity));
+                    potential -= mass * motion.GetGravityFactor() * work;
+                    kinetic += .5 * mass * body->GetLinearVelocity().LengthSq();
+                    const auto axes = body->GetRotation() * motion.GetInertiaRotation();
+                    const auto omega = axes.Conjugated() * body->GetAngularVelocity();
+                    const auto inverse = motion.GetInverseInertiaDiagonal();
+                    for (int i = 0; i < 3; ++i)
+                        if (inverse[i] > 0.f)
+                            kinetic += .5 * omega[i] * omega[i] / inverse[i];
+                }
+            }
             if (const auto it = mRagdollTransforms.find(body); it != mRagdollTransforms.end())
             {
                 footContacts += it->second.steps;
@@ -417,6 +440,14 @@ namespace MWPhysics
                 penetration = std::max(penetration, static_cast<double>(hit.mPenetrationDepth));
                 ++contacts;
             }
+        }
+        const double acceleration = gravity.Length();
+        const double weight = totalMass * acceleration;
+        if (weight > 0.)
+        {
+            result["gravity"] = acceleration;
+            result["kineticHeight"] = kinetic / weight;
+            result["mechanicalHeight"] = (potential + kinetic) / weight;
         }
         result["sceneryPenetration"] = sceneryPenetration;
         result["wallContacts"] = walls;
