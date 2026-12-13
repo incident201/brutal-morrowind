@@ -298,7 +298,9 @@ namespace MWPhysics
         };
         constexpr std::array<std::string_view, 6> names{ "Bip01 L Calf", "Bip01 R Calf", "Bip01 L UpperArm",
             "Bip01 R UpperArm", "Bip01 Head", "Bip01 Spine1" };
-        const auto neck = cuts.mMask ? std::nullopt : humanoidPivot(rig, "Bip01 Neck");
+        std::optional<osg::Vec3f> neck;
+        if (!cuts.mMask)
+            neck = humanoidPivot(rig, "Bip01 Neck");
         if (neck)
             fitHumanoidTorso(rig, *neck, result);
         const int head = cuts.mMask ? cuts.joint(16).mPart : lookup(names[4]);

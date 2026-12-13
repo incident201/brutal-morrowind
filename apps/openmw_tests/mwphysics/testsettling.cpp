@@ -242,6 +242,17 @@ namespace
         EXPECT_GT(neck.mNormal * osg::Vec3f(0, 10, 0), neck.mOffset);
         EXPECT_LT(neck.mNormal * osg::Vec3f(15, 8, -8), neck.mOffset);
         EXPECT_LT(sections.mWaistFit->mNormal * osg::Vec3f(-8, 28, -25), -5.f);
+        // A quadruped can have the same Bip01 aliases as this biped.
+        // Its own joint map must take precedence, even with no neck cut.
+        rig.mAnimalCuts.mMask = 3;
+        const auto animal = CreatureSections::measure(rig);
+        EXPECT_FALSE(animal.mNeckFit);
+        EXPECT_FALSE(animal.mWaistFit);
+        rig.mAnimalCuts.mMask = 0;
+        rig.mBind.erase("bip01 neck1");
+        const auto missing = CreatureSections::measure(rig);
+        EXPECT_FALSE(missing.mNeckFit);
+        EXPECT_FALSE(missing.mWaistFit);
         pivot("bip01 neck1", { 0, 0, 40 });
         pivot("bip01 head", { 0, 0, 50 });
         const auto upright = CreatureSections::measure(rig);
