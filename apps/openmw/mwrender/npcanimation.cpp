@@ -5911,6 +5911,10 @@ namespace MWRender
             auto prepared=std::make_unique<DecapitationGeometry>();
             osg::Vec3f cutAxis=head.getTrans()-neck->getTrans();
             const float neckLength=cutAxis.normalize();
+            // HCP1 stores a posed head without the original cut plane.
+            // Retain its full clearance search even if the old neck was bent.
+            const float firstCut = mRestoredHeadInNeck ? std::numeric_limits<float>::lowest()
+                                                       : AnatomicalCutPlane::minimumDistance(neckLength);
             if(neckLength<.1f){mDecapitationFailure=3;return false;}
             const osg::Matrixf neckInverse=osg::Matrixf::inverse(*neck);
 
@@ -6138,13 +6142,8 @@ namespace MWRender
                 }
 
                 const float ceiling = std::min({ neckMaximum, headMinimum, neckLength });
-                cutDistance = std::max(neckLength * .5f, prepared->retainedVertexMaximum + .15f);
-                if (cutDistance >= ceiling - .05f)
-                {
-                    const float low = std::max(neckMinimum + .05f, prepared->retainedVertexMaximum + .15f);
-                    if (low < ceiling - .05f)
-                        cutDistance = .5f * (low + ceiling - .05f);
-                }
+                cutDistance = AnatomicalCutPlane::initialDistance(
+                    neckLength, neckMinimum, prepared->retainedVertexMaximum, ceiling, firstCut);
                 neckTriangles.clear();
                 for (std::size_t i = 0; i < snapshots.size(); ++i)
                 {
@@ -6193,9 +6192,10 @@ namespace MWRender
                     }
                     else
                     {
-                        if (high - low < .1f)
+                        const float lower = std::max(low, firstCut);
+                        if (high - lower < .1f)
                             return false;
-                        distance = std::clamp(distance, low, high);
+                        distance = std::clamp(distance, lower, high);
                     }
                     if (!hasClosedCutContour(neckTriangles, neck->getTrans() + normal * distance, normal))
                         return false;
@@ -6216,14 +6216,15 @@ namespace MWRender
                 {
                     searchDiagnostics = {};
                     AnatomicalCutPlane posed;
-                    if (selectAnatomicalCutPlane(neck->getTrans(), head.getTrans(),
-                        osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), head),
-                        osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *neck),
-                        osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), head),
-                        retainedPoints, neckPoints, headPoints, posed,
-                        [&](const osg::Vec3f& normal, float distance) {
-                            return hasClosedCutContour(neckTriangles, neck->getTrans() + normal * distance, normal);
-                        }, &searchDiagnostics))
+                    if (selectAnatomicalCutPlane(
+                            neck->getTrans(), head.getTrans(), osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), head),
+                            osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *neck),
+                            osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), head), retainedPoints, neckPoints,
+                            headPoints, posed,
+                            [&](const osg::Vec3f& normal, float distance) {
+                                return hasClosedCutContour(neckTriangles, neck->getTrans() + normal * distance, normal);
+                            },
+                            &searchDiagnostics, firstCut))
                     {
                         cutAxis = posed.normal;
                         cutDistance = posed.distance;
@@ -6244,7 +6245,9 @@ namespace MWRender
                     const auto ref = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *neck);
                     for (const float strength : { 1.f, .45f })
                         if (tryNeck(variation.tilt(cutAxis, ref, .13f * strength),
-                                cutDistance + neckLength * .12f * variation.height * strength, false))
+                                cutDistance
+                                    + neckLength * AnatomicalCutPlane::HeightVariation * variation.height * strength,
+                                false))
                         {
                             varied = true;
                             break;

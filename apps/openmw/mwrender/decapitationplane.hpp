@@ -22,6 +22,21 @@ namespace MWRender
         float retainedMaximum = 0.f;
         float neckMinimum = 0.f, neckMaximum = 0.f, headMinimum = 0.f;
         float clearance = 0.f;
+
+        // A modular neck mesh may extend down into the shoulders. Keep
+        // new planes inside the same anatomical range when a low chin
+        // or a different collar narrows the available interval.
+        static constexpr float HeightVariation = .12f;
+        static constexpr float minimumDistance(float length) { return (.5f - HeightVariation) * length; }
+        static float initialDistance(float length, float neckMinimum, float retainedMaximum, float ceiling, float first)
+        {
+            const float preferred = std::max(.5f * length, retainedMaximum + .15f);
+            const float low = std::max({ first, neckMinimum + .05f, retainedMaximum + .15f });
+            const float high = ceiling - .05f;
+            // Keep an impossible interval outside the guard. The caller
+            // can then fit the tilted plane or use the neutral skeleton.
+            return preferred >= high && low < high ? .5f * (low + high) : preferred;
+        }
     };
 
     struct AnatomicalCutSearchDiagnostics
@@ -36,12 +51,12 @@ namespace MWRender
         osg::Vec3f bestNormal;
     };
 
-    inline bool selectAnatomicalCutPlane(const osg::Vec3f& neckOrigin, const osg::Vec3f& headOrigin,
-        osg::Vec3f headUp, osg::Vec3f neckUp, osg::Vec3f headSide,
-        const std::vector<osg::Vec3f>& retainedPoints, const std::vector<osg::Vec3f>& neckPoints,
-        const std::vector<osg::Vec3f>& headPoints, AnatomicalCutPlane& result,
-        const std::function<bool(const osg::Vec3f&, float)>& acceptContour = {},
-        AnatomicalCutSearchDiagnostics* diagnostics = nullptr)
+    inline bool selectAnatomicalCutPlane(const osg::Vec3f& neckOrigin, const osg::Vec3f& headOrigin, osg::Vec3f headUp,
+        osg::Vec3f neckUp, osg::Vec3f headSide, const std::vector<osg::Vec3f>& retainedPoints,
+        const std::vector<osg::Vec3f>& neckPoints, const std::vector<osg::Vec3f>& headPoints,
+        AnatomicalCutPlane& result, const std::function<bool(const osg::Vec3f&, float)>& acceptContour = {},
+        AnatomicalCutSearchDiagnostics* diagnostics = nullptr,
+        float minimumDistance = std::numeric_limits<float>::lowest())
     {
         if (diagnostics)
             *diagnostics = {};
@@ -123,7 +138,7 @@ namespace MWRender
                     }
                     for (const auto& point : headPoints)
                         headMinimum = std::min(headMinimum, (point - neckOrigin) * normal);
-                    const float lower = std::max(retainedMaximum + .15f, neckMinimum + .05f);
+                    const float lower = std::max({ retainedMaximum + .15f, neckMinimum + .05f, minimumDistance });
                     const float upper = std::min({ headMinimum - .05f, neckMaximum - .05f, boneProjection - .05f });
                     const float clearance = upper - lower;
                     if (diagnostics && std::isfinite(clearance) && clearance > diagnostics->bestClearance)
@@ -235,7 +250,7 @@ namespace MWRender
                     }
                     for (const auto& point : headPoints)
                         headMinimum = std::min(headMinimum, (point - neckOrigin) * normal);
-                    const float lower = std::max(retainedMaximum + .15f, neckMinimum + .05f);
+                    const float lower = std::max({ retainedMaximum + .15f, neckMinimum + .05f, minimumDistance });
                     const float upper = std::min({ headMinimum - .05f, neckMaximum - .05f,
                         boneDelta * normal - .05f });
                     const float clearance = upper - lower;

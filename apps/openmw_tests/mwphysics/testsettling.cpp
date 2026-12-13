@@ -1,12 +1,13 @@
 #include <gtest/gtest.h>
 
 #include <apps/openmw/mwphysics/ragdoll.hpp>
+#include <apps/openmw/mwphysics/ragdollcontrol.hpp>
+#include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwrender/cutislands.hpp>
 #include <apps/openmw/mwrender/cutlayout.hpp>
 #include <apps/openmw/mwrender/cutplane.hpp>
+#include <apps/openmw/mwrender/decapitationplane.hpp>
 #include <apps/openmw/mwrender/limbsevering.hpp>
-#include <apps/openmw/mwphysics/ragdollcontrol.hpp>
-#include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
 #include <apps/openmw/mwclass/misc.hpp>
@@ -222,6 +223,31 @@ namespace
         const auto scaled = fit(-12, 1, 3);
         ASSERT_TRUE(scaled);
         EXPECT_NEAR(scaled->mOffset, 3.f * offset->mOffset, .0001f);
+    }
+
+    TEST(Dismemberment, ALowChinCannotMoveTheCutBelowTheNeckPivot)
+    {
+        using MWRender::AnatomicalCutPlane;
+        // A helmeted Imperial guard. Slicing halfway between the bottom of
+        // the clothing and the chin used to include a ring of the shoulders.
+        constexpr float length = 5.00606f;
+        constexpr float first = AnatomicalCutPlane::minimumDistance(length);
+        constexpr float chin = 2.43497f;
+        const float distance = AnatomicalCutPlane::initialDistance(length, -3.2f, -10.f, chin, first);
+        EXPECT_GE(distance, first);
+        EXPECT_LT(distance, chin - .05f);
+        EXPECT_FLOAT_EQ(AnatomicalCutPlane::initialDistance(length, -3.2f, -10.f, length, first), length * .5f);
+
+        const osg::Vec3f axis(0, 0, 1);
+        AnatomicalCutPlane plane;
+        const auto fit = [&](float limit) {
+            return MWRender::selectAnatomicalCutPlane({}, axis * length, axis, axis, { 1, 0, 0 }, {},
+                { -axis * 3.2f, axis * 9.67f }, { axis * limit }, plane, {}, nullptr, first);
+        };
+        ASSERT_TRUE(fit(chin));
+        EXPECT_GE(plane.distance, first);
+        EXPECT_LT(plane.distance, chin - .05f);
+        EXPECT_FALSE(fit(first));
     }
 
     TEST(Dismemberment, HunchedSpineLeavesTheKneesAndShouldersClear)
