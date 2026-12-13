@@ -631,6 +631,34 @@ namespace
         EXPECT_GT(tip.GetZ(), .8);
     }
 
+    TEST(CreatureRig, RecoverScaleOnlyWhenLegacyJointsStillSpanTheFullModel)
+    {
+        CreatureRig rig;
+        rig.mParts.resize(3);
+        Ragdoll::BoneMatrices bones;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto& part = rig.mParts[i];
+            part.mParent = i - 1;
+            part.mBone = std::to_string(i);
+            part.mBindWorld = osg::Matrixf::translate(0.f, 10.f * i, 0.f);
+            bones[part.mBone] = osg::Matrixf::scale(.025f, .025f, .025f)
+                * osg::Matrixf::translate(10.f, .25f * i, 20.f);
+        }
+        const auto collapsed = bones;
+        Ragdoll::repairLegacyCreatureScale(rig, 1.25f, bones);
+        EXPECT_EQ(collapsed, bones);
+        bones.at("1").setTrans(10.f, 12.5f, 20.f);
+        bones.at("2").setTrans(10.f, 25.f, 20.f);
+        Ragdoll::repairLegacyCreatureScale(rig, 1.25f, bones);
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& bone = bones.at(std::to_string(i));
+            EXPECT_EQ(bone.getTrans(), osg::Vec3f(10.f, 12.5f * i, 20.f));
+            EXPECT_NEAR(bone.getScale().x(), 1.25f, 1e-5f);
+        }
+    }
+
     TEST(CreatureRig, WeldedMeshesKeepTheirLocalPoseAndScaleAndRequireTheSameBones)
     {
         CreatureRig rig;

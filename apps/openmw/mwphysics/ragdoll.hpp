@@ -36,7 +36,7 @@ namespace MWPhysics
     class Ragdoll
     {
     public:
-        // A 64-link RGB1 block plus the optional local transforms of
+        // A 64-link RGB1 or RGB2 block plus the optional local transforms of
         // animated mesh holders. Shared by save capture and Lua restore.
         static constexpr std::size_t MaxPoseBytes = 16 * 1024;
         using BoneMatrices = std::map<std::string, osg::Matrixf, std::less<>>;
@@ -51,7 +51,8 @@ namespace MWPhysics
         static BoneMotion sampleCreatureAnimationMotion(const CreatureRig& rig, const BoneMatrices& previous,
             const BoneMatrices& current, const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
         static std::string encodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-            const BoneMatrices& bones);
+            const BoneMatrices& bones, bool saveScale = false);
+        static void repairLegacyCreatureScale(const CreatureRig& rig, float actorScale, BoneMatrices& bones);
         static std::string encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms);
         static bool decodeWeldedPose(const CreatureRig& rig, std::string_view data, std::vector<osg::Matrixf>& transforms);
         static void reconnectCreatureLimbs(const CreatureRig& rig, unsigned mask,

@@ -242,13 +242,25 @@ namespace MWPhysics
                 && inverse.invert(matrix) && inverse.valid();
         }
 
+        // A disappearing death animation may have shrunk the skeleton by
+        // the time the cell is loaded. RGB2 stores the scale of the actual
+        // simulated bones alongside their actor-relative rigid transforms.
+        bool validBoneScale(const osg::Vec3f& scale)
+        {
+            for (int i = 0; i < 3; ++i)
+                if (!std::isfinite(scale[i]) || scale[i] <= 1e-4f || scale[i] > 1e3f)
+                    return false;
+            return true;
+        }
+
         std::string encodeBonePoseImpl(
-            const std::vector<std::string>& boneNames, const Ragdoll::BoneMatrices& bones, const JPH::RMat44& actorFrame)
+            const std::vector<std::string>& boneNames, const Ragdoll::BoneMatrices& bones,
+            const JPH::RMat44& actorFrame, bool saveScale)
         {
             if (boneNames.empty() || boneNames.size() > 64 || !LimbSevering::finiteRigid(actorFrame))
                 return {};
-            std::string bytes("RGB1");
-            bytes.reserve(8 + boneNames.size() * 7 * sizeof(float));
+            std::string bytes(saveScale ? "RGB2" : "RGB1");
+            bytes.reserve(8 + boneNames.size() * (saveScale ? 10 : 7) * sizeof(float));
             LimbSevering::appendUnsigned(bytes, static_cast<std::uint32_t>(boneNames.size()));
             const JPH::RMat44 invFrame = actorFrame.InversedRotationTranslation();
             for (const auto& name : boneNames)
@@ -274,6 +286,13 @@ namespace MWPhysics
                 rq = rq.Normalized();
                 for (float value : { rp.GetX(), rp.GetY(), rp.GetZ(), rq.GetX(), rq.GetY(), rq.GetZ(), rq.GetW() })
                     appendBisectionFloat(bytes, static_cast<float>(value));
+                if (saveScale)
+                {
+                    if (!validBoneScale(scale))
+                        return {};
+                    for (int i = 0; i < 3; ++i)
+                        appendBisectionFloat(bytes, scale[i]);
+                }
             }
             return bytes;
         }
@@ -282,8 +301,10 @@ namespace MWPhysics
             const JPH::RMat44& actorFrame, Ragdoll::BoneMatrices& bones)
         {
             const std::size_t expected = boneNames.size();
+            const bool hasScale = bytes.starts_with("RGB2");
             if (expected == 0 || expected > 64 || !LimbSevering::finiteRigid(actorFrame)
-                || bytes.size() != 8 + expected * 7 * sizeof(float) || bytes.substr(0, 4) != "RGB1")
+                || bytes.size() != 8 + expected * (hasScale ? 10 : 7) * sizeof(float)
+                || (!hasScale && !bytes.starts_with("RGB1")))
                 return false;
             std::size_t cursor = 4;
             const auto readU32 = [&]() {
@@ -295,10 +316,13 @@ namespace MWPhysics
             if (readU32() != expected)
                 return false;
             const auto readFloat = [&]() { return std::bit_cast<float>(readU32()); };
-            std::vector<JPH::RMat44> decoded;
+            std::vector<osg::Matrixf> decoded;
             decoded.reserve(expected);
-            for (std::size_t i = 0; i < expected; ++i)
+            for (const auto& name : boneNames)
             {
+                const auto it = bones.find(name);
+                if (it == bones.end())
+                    return false;
                 const float x = readFloat(), y = readFloat(), z = readFloat();
                 const float qx = readFloat(), qy = readFloat(), qz = readFloat(), qw = readFloat();
                 const JPH::Vec3 p(x, y, z);
@@ -309,23 +333,28 @@ namespace MWPhysics
                 const JPH::RMat44 transform = actorFrame * JPH::RMat44::sRotationTranslation(q, JPH::RVec3(p));
                 if (!LimbSevering::finiteRigid(transform))
                     return false;
-                decoded.push_back(transform);
+                osg::Vec3f scale;
+                if (hasScale)
+                {
+                    for (int axis = 0; axis < 3; ++axis)
+                        scale[axis] = readFloat();
+                    if (!validBoneScale(scale))
+                        return false;
+                }
+                else
+                {
+                    osg::Vec3f oldPos;
+                    osg::Quat oldRot, so;
+                    it->second.decompose(oldPos, oldRot, scale, so);
+                    if (!validBoneScale(scale))
+                        scale.set(1.f, 1.f, 1.f);
+                }
+                decoded.push_back(osg::Matrixf::scale(scale)
+                    * osg::Matrixf::rotate(Misc::Convert::toOsg(transform.GetQuaternion()))
+                    * osg::Matrixf::translate(Misc::Convert::toOsg(transform.GetTranslation())));
             }
             for (std::size_t i = 0; i < expected; ++i)
-            {
-                auto it = bones.find(boneNames[i]);
-                if (it == bones.end())
-                    return false;
-                osg::Vec3f oldPos, scale;
-                osg::Quat oldRot, so;
-                it->second.decompose(oldPos, oldRot, scale, so);
-                if (!std::isfinite(scale.x()) || !std::isfinite(scale.y()) || !std::isfinite(scale.z())
-                    || scale.x() <= 1e-4f || scale.y() <= 1e-4f || scale.z() <= 1e-4f)
-                    scale.set(1.f, 1.f, 1.f);
-                it->second = osg::Matrixf::scale(scale)
-                    * osg::Matrixf::rotate(Misc::Convert::toOsg(decoded[i].GetQuaternion()))
-                    * osg::Matrixf::translate(Misc::Convert::toOsg(decoded[i].GetTranslation()));
-            }
+                bones.at(boneNames[i]) = decoded[i];
             return true;
         }
 
@@ -479,12 +508,12 @@ namespace MWPhysics
     }
 
     std::string Ragdoll::encodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-        const BoneMatrices& bones)
+        const BoneMatrices& bones, bool saveScale)
     {
         const auto frame = bisectionActorFrame(actor);
         if (!frame)
             return {};
-        auto bytes = encodeBonePoseImpl(boneNames, bones, *frame);
+        auto bytes = encodeBonePoseImpl(boneNames, bones, *frame, saveScale);
         if (!bytes.empty())
             bytes += creaturePoseTag(findCreatureRig(actor));
         return bytes;
@@ -493,7 +522,7 @@ namespace MWPhysics
     std::string Ragdoll::encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms)
     {
         constexpr std::size_t maxLinks = 64;
-        constexpr std::size_t maxCore = 12 + maxLinks * 7 * sizeof(float);
+        constexpr std::size_t maxCore = 12 + maxLinks * 10 * sizeof(float);
         if (transforms.empty() || transforms.size() != rig.mWeldedBones.size()
             || transforms.size() > (MaxPoseBytes - maxCore - 8) / (12 * sizeof(float)))
             return {};
@@ -564,6 +593,49 @@ namespace MWPhysics
         }
     }
 
+    void Ragdoll::repairLegacyCreatureScale(const CreatureRig& rig, float actorScale, BoneMatrices& bones)
+    {
+        if (rig.mParts.empty() || !std::isfinite(actorScale) || actorScale <= 0.f)
+            return;
+        const auto& root = rig.mParts.front();
+        const auto savedRoot = bones.find(root.mBone);
+        if (savedRoot == bones.end())
+            return;
+        const float modelScale = root.mBindWorld.getScale().x() * actorScale;
+        const float liveScale = savedRoot->second.getScale().x();
+        if (!(modelScale > 0.f && liveScale > 0.f)
+            || (liveScale >= .5f * modelScale && liveScale <= 2.f * modelScale))
+            return;
+
+        // RGB1 recorded positions, but no scale. Require a majority of
+        // surviving joint spans to agree with the unanimated model. Keep
+        // genuinely collapsed poses and the actor's own reference scale.
+        std::size_t compared = 0;
+        std::size_t matches = 0;
+        for (const auto& part : rig.mParts)
+        {
+            if (part.mParent < 0)
+                continue;
+            const auto& parent = rig.mParts[part.mParent];
+            const auto a = bones.find(parent.mBone);
+            const auto b = bones.find(part.mBone);
+            if (a == bones.end() || b == bones.end())
+                continue;
+            const float length = (part.mBindWorld.getTrans() - parent.mBindWorld.getTrans()).length() * actorScale;
+            if (length <= 1e-3f)
+                continue;
+            ++compared;
+            const float saved = (a->second.getTrans() - b->second.getTrans()).length();
+            if (std::abs(saved - length) < .25f * length)
+                ++matches;
+        }
+        if (2 * matches <= compared)
+            return;
+        const float ratio = modelScale / liveScale;
+        for (auto& [name, bone] : bones)
+            bone.preMultScale(osg::Vec3f(ratio, ratio, ratio));
+    }
+
     Ragdoll::BonePose Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
         std::string_view savedPose, BoneMatrices& bones, bool fitWhole, std::vector<osg::Matrixf>* welded)
     {
@@ -571,12 +643,20 @@ namespace MWPhysics
         if (!frame)
             return BonePose::Rejected;
         const auto* rig = findCreatureRig(actor);
+        const bool hasScale = savedPose.starts_with("RGB2");
+        if (hasScale && !rig)
+            return BonePose::Rejected;
         const auto decode = [&](const std::string& tag, const auto& names, BoneMatrices& target) {
-            return savedPose.ends_with(tag)
-                && decodeBonePoseImpl(savedPose.substr(0, savedPose.size() - tag.size()), names, *frame, target);
+            if (!savedPose.ends_with(tag)
+                || !decodeBonePoseImpl(savedPose.substr(0, savedPose.size() - tag.size()), names, *frame, target))
+                return false;
+            if (rig && fitWhole && !hasScale)
+                if (const auto* node = actor.getRefData().getBaseNode())
+                    repairLegacyCreatureScale(*rig, node->getScale().x(), target);
+            return true;
         };
         const auto tag = creaturePoseTag(rig);
-        const auto coreSize = 8 + boneNames.size() * 7 * sizeof(float) + tag.size();
+        const auto coreSize = 8 + boneNames.size() * (hasScale ? 10 : 7) * sizeof(float) + tag.size();
         if (rig && savedPose.size() > coreSize && savedPose.substr(coreSize).starts_with("WLD1"))
         {
             std::vector<osg::Matrixf> transforms;

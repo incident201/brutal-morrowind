@@ -1802,7 +1802,8 @@ namespace MWWorld
         if (!animation || !animation->isRagdollPose())
             return {};
         std::vector<std::string> boneNames;
-        if (const auto* rig = MWPhysics::findCreatureRig(ptr))
+        const auto* rig = MWPhysics::findCreatureRig(ptr);
+        if (rig)
         {
             boneNames.reserve(rig->mParts.size());
             for (const auto& part : rig->mParts)
@@ -1818,8 +1819,8 @@ namespace MWWorld
                 return {};
             bones.emplace(name, *bone);
         }
-        auto pose = MWPhysics::Ragdoll::encodeBonePose(ptr, boneNames, bones);
-        if (const auto* rig = MWPhysics::findCreatureRig(ptr); rig && !pose.empty() && !rig->mWeldedBones.empty())
+        auto pose = MWPhysics::Ragdoll::encodeBonePose(ptr, boneNames, bones, rig != nullptr);
+        if (rig && !pose.empty() && !rig->mWeldedBones.empty())
         {
             std::vector<osg::Matrixf> welded;
             welded.reserve(rig->mWeldedBones.size());
