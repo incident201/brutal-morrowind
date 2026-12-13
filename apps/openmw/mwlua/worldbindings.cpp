@@ -2,6 +2,7 @@
 #include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/physicssystem.hpp"
 #include "../mwphysics/raycasting.hpp"
+#include "../mwphysics/ragdoll.hpp"
 #include "../mwrender/animation.hpp"
 #include "../mwrender/npcanimation.hpp"
 #include "../mwrender/brutalblood.hpp"
@@ -566,7 +567,7 @@ namespace MWLua
                   if (kick.length2() > 1000.f * 1000.f)
                       throw std::runtime_error("Ragdoll velocity change must be <= 1000 units/s");
                   std::string pose = savedPose.value_or("");
-                  if (pose.size() > 2048)
+                  if (pose.size() > MWPhysics::Ragdoll::MaxPoseBytes)
                       throw std::runtime_error("Ragdoll pose exceeds bounded save size");
                   const bool restore = fromSave.value_or(false) || !pose.empty();
                   const auto initial = object.ptrOrEmpty();
@@ -670,7 +671,7 @@ namespace MWLua
                 || cutDirection.length2() > 1000.f * 1000.f)
                 throw std::runtime_error("Invalid severed-limb mask or velocity");
             std::string pose = savedPose.value_or("");
-            if (pose.size() > 2048 || (bonePose && bonePose->size() > 2048))
+            if (pose.size() > 2048 || (bonePose && bonePose->size() > MWPhysics::Ragdoll::MaxPoseBytes))
                 throw std::runtime_error("Severed-limb pose exceeds bounded save size");
             const bool corpseCut = corpse.value_or(false);
             context.mLuaManager->addAction([object, mask, kick, cutDirection, pose = std::move(pose), corpseCut,

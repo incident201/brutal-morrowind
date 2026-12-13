@@ -36,6 +36,9 @@ namespace MWPhysics
     class Ragdoll
     {
     public:
+        // A 64-link RGB1 block plus the optional local transforms of
+        // animated mesh holders. Shared by save capture and Lua restore.
+        static constexpr std::size_t MaxPoseBytes = 16 * 1024;
         using BoneMatrices = std::map<std::string, osg::Matrixf, std::less<>>;
         using BoneMotion = std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>>;
         using ExtremityVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
@@ -49,11 +52,14 @@ namespace MWPhysics
             const BoneMatrices& current, const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
         static std::string encodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
             const BoneMatrices& bones);
+        static std::string encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms);
+        static bool decodeWeldedPose(const CreatureRig& rig, std::string_view data, std::vector<osg::Matrixf>& transforms);
         static void reconnectCreatureLimbs(const CreatureRig& rig, unsigned mask,
             const BoneMatrices& connected, BoneMatrices& bones);
         enum class BonePose { Rejected, Current, LegacyCreature };
         static BonePose decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-            std::string_view savedPose, BoneMatrices& bones, bool fitWhole);
+            std::string_view savedPose, BoneMatrices& bones, bool fitWhole,
+            std::vector<osg::Matrixf>* welded = nullptr);
         Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
             const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},

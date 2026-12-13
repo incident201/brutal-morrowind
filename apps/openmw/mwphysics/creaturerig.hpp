@@ -81,6 +81,15 @@ namespace MWPhysics
             int mBody = -1;
         };
         std::vector<SavedBone> mLegacyPose;
+        // An animated, non-physical bone can carry one or more pieces
+        // of a compound collider. Keep its local transform with the pose.
+        struct WeldedBone
+        {
+            std::string mBone;
+            int mParent; // physical owner
+            osg::Matrixf mBindLocal;
+        };
+        std::vector<WeldedBone> mWeldedBones;
         // An old rigid body could be a static mesh under the actual pivot.
         std::string mLegacyRootHolder;
         osg::Matrixf mLegacyRootLocal;

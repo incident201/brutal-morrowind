@@ -661,6 +661,7 @@ namespace MWPhysics
                 std::string mOriginalName;
                 std::string mParentLower;
                 osg::Matrixf mBindWorld;
+                osg::Matrixf mBindLocal;
                 std::vector<LocalGroup> mModelGroups; // vertices in model space!
                 bool mHasChildTransform = false;
                 bool mHasDirectDrawable = false;
@@ -760,7 +761,8 @@ namespace MWPhysics
                     const std::string lower = Misc::StringUtils::lowerCase(transform.getName());
                     if (!mData.mBones.contains(lower))
                     {
-                        mData.mBones.emplace(lower, TemplateData::BoneNode{ transform.getName(), prevBone, mCurModel, {} });
+                        mData.mBones.emplace(lower, TemplateData::BoneNode{
+                            transform.getName(), prevBone, mCurModel, osg::Matrixf(localMat), {} });
                         mData.mOrder.push_back(lower);
                     }
                     if (transform.getUpdateCallback() != nullptr)
@@ -2002,6 +2004,7 @@ namespace MWPhysics
             }
 
             float totalWorldVolume = 0.f;
+            std::map<std::string, int, std::less<>> welded;
             std::vector<float> partWorldVolumes(ordered.size(), 1.f);
             std::vector<float> partBoneScales(ordered.size(), 1.f);
 
@@ -2073,7 +2076,12 @@ namespace MWPhysics
                     const auto& node = td.mBones.at(source);
                     osg::Matrixf inverse;
                     if (inverse.invert(node.mBindWorld))
+                    {
                         children.push_back({ g, node.mOriginalName, part.mBindWorld * inverse });
+                        for (auto pivot = source; pivot != lower; pivot = td.mBones.at(pivot).mParentLower)
+                            if (td.mAnimatedPivots.contains(pivot) && liveBones.contains(pivot))
+                                welded.emplace(pivot, static_cast<int>(i));
+                    }
                 }
                 if (!children.empty())
                     part.mHullFit = std::make_shared<const CreatureHullFit>(CreatureHullFit{
@@ -2309,6 +2317,13 @@ namespace MWPhysics
             for (float wm : worldMasses)
                 massSum += wm;
             const float normScale = massSum > 1e-3f ? (totalMass / massSum) : 1.f;
+            for (const auto& name : td.mOrder)
+                if (const auto found = welded.find(name); found != welded.end())
+                {
+                    const auto& node = td.mBones.at(name);
+                    rig.mWeldedBones.push_back({ node.mOriginalName, found->second, node.mBindLocal });
+                }
+
             rig.mTotalMass = 0.f;
             for (std::size_t i = 0; i < rig.mParts.size(); ++i)
             {

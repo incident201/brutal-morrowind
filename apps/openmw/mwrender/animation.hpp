@@ -605,6 +605,7 @@ namespace MWRender
         std::optional<osg::Matrixf> sampleBoneInModelSpace(
             std::string_view group, std::string_view bone, float time) const;
         void setBoneWorldMatrix(std::string_view bone, const osg::Matrixf& world);
+        void setBoneLocalMatrix(std::string_view bone, const osg::Matrixf& local);
         void stopAllAnimations();
         // Explicit ownership keeps animation callbacks from replacing the physical pose.
         void beginRagdollPose();

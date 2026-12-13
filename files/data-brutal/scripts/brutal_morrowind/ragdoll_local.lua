@@ -11,13 +11,14 @@ local C = require('scripts.brutal_morrowind.config')
 local wasAlive, lastDirection, hitAge, hitStrength = nil, nil, 10, 0
 local poweredHit = false
 local authoredVelocity
+local maxPoseBytes = types.Actor.MAX_RAGDOLL_POSE_BYTES
 local ragdollPose, restoreRagdoll, restoreDelay, poseWait = '', false, 0, 0
 local announceSavedPose = false
 local function capturePose()
     if types.Player.objectIsInstance(self) or not types.Actor.isDead(self) then return end
     if type(types.Actor.getRagdollPoseData) ~= 'function' then return end
     local pose = types.Actor.getRagdollPoseData(self)
-    if type(pose) == 'string' and #pose > 0 and #pose <= 2048 then
+    if type(pose) == 'string' and #pose > 0 and #pose <= maxPoseBytes then
         ragdollPose = pose
     end
 end
@@ -170,7 +171,7 @@ return {eventHandlers = {
         wasAlive, lastDirection, hitAge = not types.Actor.isDead(self), nil, 10
         poweredHit = false
         authoredVelocity = nil
-        ragdollPose = data and type(data.ragdollPose) == 'string' and #data.ragdollPose <= 2048
+        ragdollPose = data and type(data.ragdollPose) == 'string' and #data.ragdollPose <= maxPoseBytes
             and data.ragdollPose or ''
         poseWait = 0
         announceSavedPose = ragdollPose ~= ''

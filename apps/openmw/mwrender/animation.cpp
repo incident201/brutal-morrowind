@@ -2089,6 +2089,12 @@ namespace MWRender
         return result;
     }
 
+    void Animation::setBoneLocalMatrix(std::string_view bone, const osg::Matrixf& local)
+    {
+        if (const auto found = getNodeMap().find(std::string(bone)); found != getNodeMap().end())
+            found->second->setMatrix(local);
+    }
+
     void Animation::setBoneWorldMatrix(std::string_view bone, const osg::Matrixf& world)
     {
         const auto found = getNodeMap().find(std::string(bone));

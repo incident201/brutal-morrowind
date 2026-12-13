@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <osg/Group>
+#include <osg/MatrixTransform>
 
 #include <MyGUI_TextIterator.h>
 
@@ -1563,8 +1564,9 @@ namespace MWWorld
         }
         const auto connected = reconnectLimbs ? bones : MWPhysics::Ragdoll::BoneMatrices{};
         using Pose = MWPhysics::Ragdoll::BonePose;
+        std::vector<osg::Matrixf> welded;
         const auto pose = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
-            ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones, fitSavedPose) : Pose::Rejected;
+            ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones, fitSavedPose, &welded) : Pose::Rejected;
         const bool poseRestored = pose != Pose::Rejected;
         if (poseRestored && reconnectLimbs && rig)
             MWPhysics::Ragdoll::reconnectCreatureLimbs(*rig, reconnectLimbs, connected, bones);
@@ -1589,8 +1591,15 @@ namespace MWWorld
             // hands or boots may be the only parts touching the ground. Using
             // a death animation here would reshape them on every visit.
             if (poseRestored)
+            {
+                // Apply the local transforms before the world poses of
+                // physical descendants. A death animation can scatter the
+                // individual meshes of an otherwise connected skeleton.
+                for (std::size_t i = 0; i < welded.size(); ++i)
+                    animation->setBoneLocalMatrix(rig->mWeldedBones[i].mBone, welded[i]);
                 for (const auto& name : boneNames)
                     animation->setBoneWorldMatrix(name, bones.at(name));
+            }
             mPhysics->createNpcRagdoll(ptr, bones, kick, contact, spawn, fitSavedPose && poseRestored && spawn != Spawn::Separated);
         }
         catch (...)
@@ -1795,7 +1804,21 @@ namespace MWWorld
                 return {};
             bones.emplace(name, *bone);
         }
-        return MWPhysics::Ragdoll::encodeBonePose(ptr, boneNames, bones);
+        auto pose = MWPhysics::Ragdoll::encodeBonePose(ptr, boneNames, bones);
+        if (const auto* rig = MWPhysics::findCreatureRig(ptr); rig && !pose.empty() && !rig->mWeldedBones.empty())
+        {
+            std::vector<osg::Matrixf> welded;
+            welded.reserve(rig->mWeldedBones.size());
+            for (const auto& bone : rig->mWeldedBones)
+            {
+                const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation->getNode(bone.mBone));
+                if (!node)
+                    return pose;
+                welded.emplace_back(node->getMatrix());
+            }
+            pose += MWPhysics::Ragdoll::encodeWeldedPose(*rig, welded);
+        }
+        return pose;
     }
 
     RagdollStatus World::getNpcRagdollStatus(const Ptr& ptr) const

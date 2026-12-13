@@ -1069,6 +1069,7 @@ namespace MWLua
         actor["getLimbSeveringPoseData"] = [](const Object& object) {
             return MWBase::Environment::get().getWorld()->getNpcLimbSeveringPoseData(object.ptr());
         };
+        actor["MAX_RAGDOLL_POSE_BYTES"] = MWPhysics::Ragdoll::MaxPoseBytes;
         actor["getRagdollPoseData"] = [](const Object& object) {
             return MWBase::Environment::get().getWorld()->getNpcRagdollPoseData(object.ptr());
         };

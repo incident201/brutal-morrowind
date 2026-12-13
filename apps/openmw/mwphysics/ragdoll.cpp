@@ -213,6 +213,20 @@ namespace MWPhysics
             return legacy ? poseTag(rig->mLegacyPose) : poseTag(rig->mParts);
         }
 
+        // A welded child can animate scale as well as orientation. Store
+        // the three affine columns, in local space to avoid losing precision
+        // at large world coordinates. No saved matrix may be singular.
+        bool validWeldedTransform(const osg::Matrixf& matrix)
+        {
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 3; ++col)
+                    if (!std::isfinite(matrix(row, col)) || std::abs(matrix(row, col)) > BisectionPoseMaximumOffset)
+                        return false;
+            osg::Matrixf inverse;
+            return matrix(0, 3) == 0.f && matrix(1, 3) == 0.f && matrix(2, 3) == 0.f && matrix(3, 3) == 1.f
+                && inverse.invert(matrix) && inverse.valid();
+        }
+
         std::string encodeBonePoseImpl(
             const std::vector<std::string>& boneNames, const Ragdoll::BoneMatrices& bones, const JPH::RMat44& actorFrame)
         {
@@ -461,6 +475,51 @@ namespace MWPhysics
         return bytes;
     }
 
+    std::string Ragdoll::encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms)
+    {
+        constexpr std::size_t maxLinks = 64;
+        constexpr std::size_t maxCore = 12 + maxLinks * 7 * sizeof(float);
+        if (transforms.empty() || transforms.size() != rig.mWeldedBones.size()
+            || transforms.size() > (MaxPoseBytes - maxCore - 8) / (12 * sizeof(float)))
+            return {};
+        std::string bytes = "WLD1" + poseTag(rig.mWeldedBones);
+        bytes.reserve(8 + transforms.size() * 12 * sizeof(float));
+        for (const auto& matrix : transforms)
+        {
+            if (!validWeldedTransform(matrix))
+                return {};
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 3; ++col)
+                    appendBisectionFloat(bytes, matrix(row, col));
+        }
+        return bytes;
+    }
+
+    bool Ragdoll::decodeWeldedPose(const CreatureRig& rig, std::string_view data, std::vector<osg::Matrixf>& transforms)
+    {
+        const auto count = rig.mWeldedBones.size();
+        if (!count || data.size() != 8 + count * 12 * sizeof(float)
+            || !data.starts_with("WLD1") || data.substr(4, 4) != poseTag(rig.mWeldedBones))
+            return false;
+        std::vector<osg::Matrixf> decoded(count);
+        std::size_t cursor = 8;
+        for (auto& matrix : decoded)
+        {
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 3; ++col)
+                {
+                    std::uint32_t bits = 0;
+                    for (unsigned shift = 0; shift < 32; shift += 8)
+                        bits |= std::uint32_t(static_cast<unsigned char>(data[cursor++])) << shift;
+                    matrix(row, col) = std::bit_cast<float>(bits);
+                }
+            if (!validWeldedTransform(matrix))
+                return false;
+        }
+        transforms = std::move(decoded);
+        return true;
+    }
+
     void Ragdoll::reconnectCreatureLimbs(const CreatureRig& rig, unsigned mask,
         const BoneMatrices& connected, BoneMatrices& bones)
     {
@@ -491,7 +550,7 @@ namespace MWPhysics
     }
 
     Ragdoll::BonePose Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-        std::string_view savedPose, BoneMatrices& bones, bool fitWhole)
+        std::string_view savedPose, BoneMatrices& bones, bool fitWhole, std::vector<osg::Matrixf>* welded)
     {
         const auto frame = bisectionActorFrame(actor);
         if (!frame)
@@ -501,7 +560,21 @@ namespace MWPhysics
             return savedPose.ends_with(tag)
                 && decodeBonePoseImpl(savedPose.substr(0, savedPose.size() - tag.size()), names, *frame, target);
         };
-        if (decode(creaturePoseTag(rig), boneNames, bones))
+        const auto tag = creaturePoseTag(rig);
+        const auto coreSize = 8 + boneNames.size() * 7 * sizeof(float) + tag.size();
+        if (rig && savedPose.size() > coreSize && savedPose.substr(coreSize).starts_with("WLD1"))
+        {
+            std::vector<osg::Matrixf> transforms;
+            if (!decodeWeldedPose(*rig, savedPose.substr(coreSize), transforms))
+                return BonePose::Rejected;
+            savedPose = savedPose.substr(0, coreSize);
+            if (!decode(tag, boneNames, bones))
+                return BonePose::Rejected;
+            if (welded)
+                *welded = std::move(transforms);
+            return BonePose::Current;
+        }
+        if (decode(tag, boneNames, bones))
             return BonePose::Current;
         if (!rig || rig->mLegacyPose.empty())
             return BonePose::Rejected;

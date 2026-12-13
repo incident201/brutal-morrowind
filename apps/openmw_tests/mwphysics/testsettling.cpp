@@ -631,6 +631,28 @@ namespace
         EXPECT_GT(tip.GetZ(), .8);
     }
 
+    TEST(CreatureRig, WeldedMeshesKeepTheirLocalPoseAndScaleAndRequireTheSameBones)
+    {
+        CreatureRig rig;
+        rig.mWeldedBones = { { "sacrum", 0, {} }, { "calf", 4, {} } };
+        std::vector<osg::Matrixf> local{ osg::Matrixf::translate(17.f, -2.f, -69.f),
+            osg::Matrixf::scale(.7f, 1.2f, .9f) * osg::Matrixf::rotate(.91f, osg::Vec3f(0, 1, 0)) };
+        const auto bytes = Ragdoll::encodeWeldedPose(rig, local);
+        ASSERT_FALSE(bytes.empty());
+        std::vector<osg::Matrixf> restored;
+        ASSERT_TRUE(Ragdoll::decodeWeldedPose(rig, bytes, restored));
+        EXPECT_EQ(restored, local);
+        EXPECT_FALSE(Ragdoll::decodeWeldedPose(rig, bytes.substr(0, bytes.size() - 1), restored));
+        auto corrupt = bytes;
+        corrupt.replace(8, 4, 4, static_cast<char>(0xff));
+        EXPECT_FALSE(Ragdoll::decodeWeldedPose(rig, corrupt, restored));
+        rig.mWeldedBones[1].mParent = 3;
+        EXPECT_FALSE(Ragdoll::decodeWeldedPose(rig, bytes, restored));
+        EXPECT_EQ(restored, local);
+        local[1] = osg::Matrixf::scale(1.f, 1.f, 0.f);
+        EXPECT_TRUE(Ragdoll::encodeWeldedPose(rig, local).empty());
+    }
+
     TEST(CreatureRig, AssembleOldCutsAtTheSavedHipWithoutUsingTheRemoteCalfAsAPivot)
     {
         CreatureRig rig;
