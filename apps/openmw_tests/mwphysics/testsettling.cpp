@@ -53,6 +53,38 @@ namespace
     }
 
     using namespace MWPhysics;
+
+    TEST(Dismemberment, EveryCutOrderPreservesPreviousIslands)
+    {
+        // Pelvis, chest, head, upper arms, forearms, thighs, calves.
+        constexpr std::array<int, 11> parent{ -1, 0, 1, 1, 3, 1, 5, 0, 7, 0, 9 };
+        constexpr std::array<unsigned, 6> roots{ 8, 10, 3, 5, 1, 2 };
+        std::array<unsigned, 6> order{ 1, 2, 3, 4, 5, 6 };
+        do
+        {
+            std::vector<unsigned> live(parent.size(), 0);
+            for (const unsigned piece : order)
+            {
+                const auto root = roots[piece - 1];
+                LimbSevering::Split split(live);
+                split.separate(root, piece, [&](int part, int ancestor) {
+                    while (part >= 0 && part != ancestor)
+                        part = parent[part];
+                    return part == ancestor;
+                });
+                ASSERT_TRUE(split.detached(root));
+                for (std::size_t i = 0; i < parent.size(); ++i)
+                {
+                    ASSERT_EQ(split.affected(i), live[i] == live[root]);
+                    if (!split.affected(i))
+                        ASSERT_EQ(split.after[i], live[i]);
+                }
+                live = std::move(split.after);
+            }
+            ASSERT_EQ(live, (std::vector<unsigned>{ 0, 5, 6, 3, 3, 4, 4, 0, 1, 0, 2 }));
+        } while (std::next_permutation(order.begin(), order.end()));
+    }
+
     using JPH::Vec3;
     using JPH::RVec3;
     using JPH::Quat;

@@ -2271,10 +2271,29 @@ namespace MWPhysics
         body.GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
     }
 
+    namespace
+    {
+        std::unique_ptr<RagdollController> splitController(const LimbSevering::Split& split,
+            const std::vector<JPH::Body*>& bodies, std::size_t head)
+        {
+            auto controller = std::make_unique<RagdollController>();
+            controller->mPartFragment = split.after;
+            for (const unsigned piece : split.after)
+            {
+                if (piece == LimbSevering::Head)
+                    controller->mDetachedHead = bodies[head];
+                else if (piece == LimbSevering::UpperBody)
+                    controller->mTorsoDetached = true;
+                else if (piece > 0 && piece <= 4)
+                    controller->mSeveredLimbsMask |= 1u << (piece - 1);
+            }
+            return controller;
+        }
+    }
+
     bool Ragdoll::detachHead(const osg::Vec3f& cutVelocity, const osg::Vec3f& headAngularImpulse, bool corpseCut,
         osg::Node* geometry)
     {
-        if (mTorsoDetached) return false;
         if (mHeadDetached)
             return true;
         for (int axis = 0; axis < 3; ++axis)
@@ -2294,24 +2313,15 @@ namespace MWPhysics
         if (found == mJoints.end())
             return false;
         RagdollEnhancement::ConeTwist* removed = found->get();
-        std::vector<bool> headMask(mParts.size(), false);
-        std::vector<unsigned> partFragments = mPartFragment;
-        partFragments.resize(mParts.size(), 0u);
-        for (std::size_t i = 0; i < mParts.size(); ++i)
-            if (isDescendantOf(i, mHeadPart))
-            {
-                headMask[i] = true;
-                partFragments[i] = 6u;
-            }
-        auto controller = std::make_unique<RagdollController>();
-        controller->mDetachedHead = head;
-        controller->mSeveredLimbsMask = mSeveredLimbsMask;
-        controller->mPartFragment = partFragments;
-        if (!mSeveredLimbsMask)
+        LimbSevering::Split split(mPartFragment);
+        split.separate(mHeadPart, LimbSevering::Head,
+            [&](std::size_t i, std::size_t root) { return isDescendantOf(i, root); });
+        auto controller = splitController(split, mBodies, mHeadPart);
+        if (!mSeveredLimbsMask && !mTorsoDetached)
             for (std::size_t a = 0; a < mBodies.size(); ++a)
-                if (headMask[a])
+                if (split.detached(a))
                     for (std::size_t b = 0; b < mBodies.size(); ++b)
-                        if (!headMask[b])
+                        if (!split.detached(b))
                             controller->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
 
         updateDetachedHeadShape(geometry);
@@ -2321,12 +2331,12 @@ namespace MWPhysics
         // flying across the room at light-human NPC velocity.
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollConstraint(
-            removed, mController.get(), controller.get(), head, mBodies, headMask, partFragments,
+            removed, mController.get(), controller.get(), head, mBodies, split,
             Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity), Misc::Convert::toJolt<JPH::Vec3>(headAngularImpulse), corpseCut);
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
         mController = std::move(controller);
-        mPartFragment = std::move(partFragments);
+        mPartFragment = std::move(split.after);
         mHeadDetached = true;
         if (!mCreature && cutVelocity.length2() == 0.f)
             mTaskScheduler->fitRestoredFragment({ head });
@@ -2407,7 +2417,7 @@ namespace MWPhysics
         for (int i = 0; i < 3; ++i)
             if (!std::isfinite(cutVelocity[i]) || !std::isfinite(upperSeparation[i])) return false;
         if (mTorsoDetached) return true;
-        if (mHeadDetached || mSeveredLimbsMask || !mRegistered) return false;
+        if (!mRegistered) return false;
         const auto pelvisIdx = findPartByCanonicalBone("Bip01 Pelvis");
         const auto torsoIdx = findPartByCanonicalBone("Bip01 Spine1");
         if (!pelvisIdx || !torsoIdx) return false;
@@ -2420,30 +2430,23 @@ namespace MWPhysics
                 || (&joint->child() == parentBody && &joint->parent() == torso);
         });
         if (found == mJoints.end()) return false;
-        std::vector<bool> upperMask(mParts.size(), false);
-        std::vector<unsigned> partFragments(mParts.size(), 0u);
-        for (std::size_t i = 0; i < mParts.size(); ++i)
-            if (isDescendantOf(i, *torsoIdx))
-            {
-                upperMask[i] = true;
-                partFragments[i] = 5u;
-            }
+        LimbSevering::Split split(mPartFragment);
+        split.separate(*torsoIdx, LimbSevering::UpperBody,
+            [&](std::size_t i, std::size_t root) { return isDescendantOf(i, root); });
         std::optional<std::array<JPH::RMat44, 2>> desiredAnchors;
         if (!savedPose.empty())
             if (const auto actorFrame = bisectionActorFrame(getPtr()))
                 desiredAnchors = readBisectionPose(savedPose, *actorFrame);
         mTorsoPosePayloadRejected = !savedPose.empty() && !desiredAnchors;
         auto* removed = found->get();
-        auto controller = std::make_unique<RagdollController>();
-        controller->mTorsoDetached = true;
-        controller->mPartFragment = partFragments;
+        auto controller = splitController(split, mBodies, mHeadPart);
         // A nonempty payload denotes restoration, including a rejected payload
         // from an older/corrupt save. It must never replay a fresh cut launch.
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const osg::Vec3f effectiveSeparation = mCreature ? upperSeparation * (mKickScale * 0.70f) : upperSeparation;
         const auto snapshot = mTaskScheduler->detachRagdollTorso(removed, mController.get(),
-            controller.get(), mBodies, *pelvisIdx, *torsoIdx, upperMask,
+            controller.get(), mBodies, *pelvisIdx, *torsoIdx, split,
             savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity) : JPH::Vec3(0, 0, 0),
             savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveSeparation) : JPH::Vec3(0, 0, 0),
             desiredAnchors, corpseCut);
@@ -2457,7 +2460,7 @@ namespace MWPhysics
         mConstraints.erase(std::remove(mConstraints.begin(), mConstraints.end(), removed), mConstraints.end());
         mJoints.erase(found);
         mController = std::move(controller);
-        mPartFragment = std::move(partFragments);
+        mPartFragment = std::move(split.after);
         mTorsoDetached = true;
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
@@ -2814,14 +2817,13 @@ namespace MWPhysics
         if ((mask & mSeveredLimbsMask) != mSeveredLimbsMask) return false;
         const unsigned newMask = mask & ~mSeveredLimbsMask;
         if (!newMask) return true;
-        if (mTorsoDetached || !mRegistered || mBodies.empty()
+        if (!mRegistered || mBodies.empty()
             || mBodies.size() > LimbSevering::MaxParts)
             return false;
         for (int axis = 0; axis < 3; ++axis)
             if (!std::isfinite(cutVelocity[axis])) return false;
         std::vector<RagdollEnhancement::ConeTwist*> removed;
-        std::vector<unsigned> partFragments = mPartFragment;
-        partFragments.resize(mParts.size(), 0u);
+        LimbSevering::Split split(mPartFragment);
         for (std::size_t bit = 0; bit < LimbSevering::RootBones.size(); ++bit)
         {
             if (!(newMask & (1u << bit))) continue;
@@ -2837,30 +2839,25 @@ namespace MWPhysics
             });
             if (found == mJoints.end()) return false;
             removed.push_back(found->get());
-            for (std::size_t i = 0; i < mParts.size(); ++i)
-                if (isDescendantOf(i, *rootIdx))
-                    partFragments[i] = static_cast<unsigned>(bit + 1);
+            split.separate(*rootIdx, static_cast<unsigned>(bit + 1),
+                [&](std::size_t i, std::size_t root) { return isDescendantOf(i, root); });
         }
-        auto controller = std::make_unique<RagdollController>();
-        if (mHeadDetached && mHasHeadPart && mHeadPart < mBodies.size())
-            controller->mDetachedHead = mBodies[mHeadPart];
-        controller->mSeveredLimbsMask = mask;
-        controller->mPartFragment = partFragments;
+        auto controller = splitController(split, mBodies, mHeadPart);
         controller->mRemovedConstraints = removed;
         std::optional<std::vector<JPH::RMat44>> desiredPose;
         if (!savedPose.empty())
             if (const auto frame = bisectionActorFrame(getPtr()))
             {
-                desiredPose = decodeLimbPose(savedPose, mask, *frame, bonePose, partFragments);
+                desiredPose = decodeLimbPose(savedPose, mask, *frame, bonePose, split.after);
                 if (desiredPose && !mCreature)
-                    alignNpcFragments(*desiredPose, bonePose, *frame, partFragments);
+                    alignNpcFragments(*desiredPose, bonePose, *frame, split.after);
             }
         mLimbPosePayloadRejected = !savedPose.empty() && !desiredPose;
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         const osg::Vec3f effectiveCutVelocity = mCreature ? cutVelocity * (mKickScale * 0.80f) : cutVelocity;
         const auto snapshot = mTaskScheduler->detachRagdollLimbs(removed, mController.get(), controller.get(),
-            mBodies, partFragments, savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity) : JPH::Vec3(0, 0, 0),
-            desiredPose, newMask);
+            mBodies, split, savedPose.empty() ? Misc::Convert::toJolt<JPH::Vec3>(effectiveCutVelocity) : JPH::Vec3(0, 0, 0),
+            desiredPose);
         mLimbDetachErrors = snapshot.errors;
         mLimbPoseRestored = snapshot.poseRestored;
         mLimbPosePayloadRejected |= desiredPose.has_value() && !snapshot.poseRestored;
@@ -2872,7 +2869,7 @@ namespace MWPhysics
             return std::find(removed.begin(), removed.end(), joint.get()) != removed.end();
         });
         mController = std::move(controller);
-        mPartFragment = std::move(partFragments);
+        mPartFragment = std::move(split.after);
         mSeveredLimbsMask = mask;
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
@@ -2907,7 +2904,7 @@ namespace MWPhysics
 
     std::string_view Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const
     {
-        if (part >= mParts.size() || fragmentIndex(part) != 0u)
+        if (part >= mParts.size() || (fragmentIndex(part) != 0 && fragmentIndex(part) != LimbSevering::UpperBody))
             return {};
         if (mHasHeadPart && isDescendantOf(part, mHeadPart))
             return "head";
@@ -2936,7 +2933,8 @@ namespace MWPhysics
                 if ((hitPoint - headPos).length2() < (hitPoint - spinePos).length2())
                     return "head";
             }
-            return "waist";
+            if (!mTorsoDetached)
+                return "waist";
         }
         return {};
     }

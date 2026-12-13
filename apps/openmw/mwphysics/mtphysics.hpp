@@ -25,6 +25,11 @@
 
 namespace MWPhysics
 {
+    namespace LimbSevering
+    {
+        struct Split;
+    }
+
     class ContactEvents;
 
     int physicsWorkerCount(int requested, unsigned int logicalProcessors);
@@ -116,7 +121,7 @@ namespace MWPhysics
         };
         RagdollDetachSnapshot detachRagdollConstraint(RagdollEnhancement::ConeTwist* constraint, RagdollStepAction* oldAction,
             RagdollStepAction* newAction, JPH::Body* detachedBody, const std::vector<JPH::Body*>& bodies,
-            const std::vector<bool>& detachedMask, const std::vector<unsigned>& partFragments,
+            const LimbSevering::Split& split,
             const JPH::Vec3& cutVelocity, const JPH::Vec3& headAngularImpulse, bool corpseCut = false);
         // Remove one torso joint and replace its controller between solver steps.
         // Return maximum transform, requested-linear and preserved-angular errors.
@@ -132,7 +137,7 @@ namespace MWPhysics
         RagdollTorsoDetachSnapshot detachRagdollTorso(RagdollEnhancement::ConeTwist* constraint,
             RagdollStepAction* oldAction, RagdollStepAction* newAction,
             const std::vector<JPH::Body*>& bodies, std::size_t lowerAnchor, std::size_t upperAnchor,
-            const std::vector<bool>& upperMask, const JPH::Vec3& cutVelocity,
+            const LimbSevering::Split& split, const JPH::Vec3& cutVelocity,
             const JPH::Vec3& upperSeparation,
             const std::optional<std::array<JPH::RMat44, 2>>& desiredAnchors = {}, bool corpseCut = false);
         struct RagdollLimbDetachSnapshot
@@ -143,9 +148,9 @@ namespace MWPhysics
         };
         RagdollLimbDetachSnapshot detachRagdollLimbs(const std::vector<RagdollEnhancement::ConeTwist*>& constraints,
             RagdollStepAction* oldAction, RagdollStepAction* newAction,
-            const std::vector<JPH::Body*>& bodies, const std::vector<unsigned>& partFragments,
+            const std::vector<JPH::Body*>& bodies, const LimbSevering::Split& split,
             const JPH::Vec3& cutVelocity,
-            const std::optional<std::vector<JPH::RMat44>>& desiredPose, unsigned newMask);
+            const std::optional<std::vector<JPH::RMat44>>& desiredPose);
         void fitRestoredFragment(const std::vector<JPH::Body*>& parts, bool sleepOnSupport = false);
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
             const JPH::Vec3& linear, const JPH::Vec3& angular);

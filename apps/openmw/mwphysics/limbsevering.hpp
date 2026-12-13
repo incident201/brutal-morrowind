@@ -25,6 +25,38 @@ namespace MWPhysics::LimbSevering
         "Bip01 L Calf", "Bip01 R Calf", "Bip01 L UpperArm", "Bip01 R UpperArm"
     };
 
+    // Controller island numbers differ from the bits used in game events.
+    inline constexpr unsigned UpperBody = 5, Head = 6;
+    inline constexpr unsigned FragmentCount = 7;
+
+    // Plan a transaction on a copy. A second cut can split the upper half,
+    // but must never reassign, wake or launch a piece that left it earlier.
+    struct Split
+    {
+        explicit Split(const std::vector<unsigned>& fragments)
+            : before(fragments)
+            , after(fragments)
+        {
+        }
+
+        template <class Descendant>
+        void separate(std::size_t root, unsigned piece, Descendant isDescendant)
+        {
+            const unsigned origin = before[root];
+            sources |= 1u << origin;
+            for (std::size_t i = 0; i < after.size(); ++i)
+                if (after[i] == origin && isDescendant(i, root))
+                    after[i] = piece;
+        }
+
+        bool affected(std::size_t i) const { return (sources & (1u << before[i])) != 0; }
+        bool detached(std::size_t i) const { return after[i] != before[i]; }
+
+        const std::vector<unsigned>& before;
+        std::vector<unsigned> after;
+        unsigned sources = 0;
+    };
+
     inline bool validMask(unsigned mask) { return mask != 0 && (mask & ~15u) == 0; }
 
     // All part indexes match the native eleven-body ragdoll. Shoulder fragments

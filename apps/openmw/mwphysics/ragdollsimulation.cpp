@@ -930,17 +930,11 @@ namespace MWPhysics
     PhysicsTaskScheduler::RagdollDetachSnapshot PhysicsTaskScheduler::detachRagdollConstraint(
         RagdollEnhancement::ConeTwist* constraint, RagdollStepAction* oldAction, RagdollStepAction* newAction,
         JPH::Body* detachedBody, const std::vector<JPH::Body*>& bodies,
-        const std::vector<bool>& detachedMask, const std::vector<unsigned>& partFragments,
+        const LimbSevering::Split& split,
         const JPH::Vec3& cutVelocity, const JPH::Vec3& headAngularImpulse, bool corpseCut)
     {
         RagdollDetachSnapshot result;
         newAction->inherit(*oldAction, constraint, &mWorld);
-        const auto isDetached = [&](std::size_t idx, JPH::Body* body) {
-            return body == detachedBody || (idx < detachedMask.size() && detachedMask[idx]);
-        };
-        const auto isOtherFragment = [&](std::size_t idx, JPH::Body* body) {
-            return !isDetached(idx, body) && idx < partFragments.size() && partFragments[idx] != 0u;
-        };
         result.before = detachedBody->GetCenterOfMassTransform();
         result.linearBefore = detachedBody->GetLinearVelocity();
         result.angularBefore = detachedBody->GetAngularVelocity();
@@ -959,7 +953,7 @@ namespace MWPhysics
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
                 JPH::Body* body = bodies[i];
-                if (isDetached(i, body) || inverseMass(*body) <= 0)
+                if (!split.affected(i) || split.detached(i) || inverseMass(*body) <= 0)
                     continue;
                 const float mass = 1 / inverseMass(*body);
                 state.mass += mass;
@@ -974,7 +968,7 @@ namespace MWPhysics
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
                 JPH::Body* body = bodies[i];
-                if (isDetached(i, body) || inverseMass(*body) <= 0)
+                if (!split.affected(i) || split.detached(i) || inverseMass(*body) <= 0)
                     continue;
                 // Spin plus orbital angular momentum about the retained body's COM.
                 state.angular += body->GetInverseInertia().Inversed3x3().Multiply3x3(body->GetAngularVelocity())
@@ -1001,7 +995,7 @@ namespace MWPhysics
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
                     JPH::Body* body = bodies[i];
-                    if (isOtherFragment(i, body))
+                    if (!split.affected(i))
                         continue;
                     if (body == detachedBody)
                         body->SetLinearVelocityClamped(body->GetLinearVelocity() + cutVelocity);
@@ -1020,7 +1014,7 @@ namespace MWPhysics
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
                     JPH::Body* b = bodies[i];
-                    if (isDetached(i, b) || isOtherFragment(i, b) || inverseMass(*b) <= 0)
+                    if (split.detached(i) || !split.affected(i) || inverseMass(*b) <= 0)
                         continue;
                     const float m = float(1) / inverseMass(*b);
                     const JPH::Vec3 p = centerOfMass(*b);
@@ -1042,9 +1036,9 @@ namespace MWPhysics
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
                     JPH::Body* body = bodies[i];
-                    if (isOtherFragment(i, body))
+                    if (!split.affected(i))
                         continue;
-                    if (isDetached(i, body))
+                    if (split.detached(i))
                         body->SetLinearVelocityClamped(cutVelocity);
                     else
                     {
@@ -1061,7 +1055,7 @@ namespace MWPhysics
             {
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
-                    if (isOtherFragment(i, bodies[i]))
+                    if (!split.affected(i))
                         continue;
                     bodies[i]->SetLinearVelocityClamped(cutVelocity);
                     mWorld.GetBodyInterface().ActivateBody(bodies[i]->GetID());
@@ -1085,7 +1079,7 @@ namespace MWPhysics
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
                 JPH::Body* body = bodies[i];
-                if (body != detachedBody && isDetached(i, body))
+                if (body != detachedBody && split.detached(i))
                 {
                     body->SetLinearVelocityClamped(headLin + headAng.Cross(centerOfMass(*body) - headOrigin));
                     body->SetAngularVelocityClamped(headAng);
@@ -1103,7 +1097,7 @@ namespace MWPhysics
         {
             JPH::Body* body = bodies[i];
             result.partLinearAfter.push_back(body->GetLinearVelocity());
-            if (result.launched && (!isDetached(i, body) || body == detachedBody))
+            if (result.launched && split.affected(i) && (!split.detached(i) || body == detachedBody))
                 result.targetLinearVelocityError = std::max(result.targetLinearVelocityError,
                     (body->GetLinearVelocity() - cutVelocity
                         - (body == detachedBody ? JPH::Vec3(0, 0, Misc::BrutalHeadSeparationSpeed) : JPH::Vec3(0, 0, 0))).Length());
@@ -1124,19 +1118,19 @@ namespace MWPhysics
     PhysicsTaskScheduler::RagdollTorsoDetachSnapshot PhysicsTaskScheduler::detachRagdollTorso(RagdollEnhancement::ConeTwist* constraint,
         RagdollStepAction* oldAction, RagdollStepAction* newAction,
         const std::vector<JPH::Body*>& bodies, std::size_t lowerAnchor, std::size_t upperAnchor,
-        const std::vector<bool>& upperMask, const JPH::Vec3& cutVelocity,
+        const LimbSevering::Split& split, const JPH::Vec3& cutVelocity,
         const JPH::Vec3& upperSeparation, const std::optional<std::array<JPH::RMat44, 2>>& desiredAnchors,
         bool corpseCut)
     {
         RagdollTorsoDetachSnapshot result;
-        const auto isUpper = [&](std::size_t i) { return i < upperMask.size() && upperMask[i]; };
+        const auto isUpper = [&](std::size_t i) { return split.detached(i); };
         using LimbSevering::finiteRigid;
         // Finish validation and allocation before changing the controller,
         // constraints, contacts, or any body. A rejected pose still restores an
         // ordinary boolean cut using the caller's zero restoration velocity.
         std::vector<JPH::RMat44> restoredTransforms;
         if (desiredAnchors && lowerAnchor < bodies.size() && upperAnchor < bodies.size()
-            && upperMask.size() == bodies.size() && finiteRigid((*desiredAnchors)[0])
+            && split.after.size() == bodies.size() && finiteRigid((*desiredAnchors)[0])
             && finiteRigid((*desiredAnchors)[1]) && finiteRigid(bodies[lowerAnchor]->GetCenterOfMassTransform())
             && finiteRigid(bodies[upperAnchor]->GetCenterOfMassTransform()))
         {
@@ -1146,7 +1140,9 @@ namespace MWPhysics
             restoredTransforms.reserve(bodies.size());
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                const auto target = delta[isUpper(i) ? 1 : 0] * bodies[i]->GetCenterOfMassTransform();
+                const auto target = split.affected(i)
+                    ? delta[isUpper(i) ? 1 : 0] * bodies[i]->GetCenterOfMassTransform()
+                    : bodies[i]->GetCenterOfMassTransform();
                 if (!finiteRigid(target) || !mRagdollTransforms.contains(bodies[i]))
                 { restoredTransforms.clear(); break; }
                 restoredTransforms.push_back(target);
@@ -1169,7 +1165,7 @@ namespace MWPhysics
             float lowerMass = 0;
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                if (inverseMass(*bodies[i]) <= 0) continue;
+                if (!split.affected(i) || inverseMass(*bodies[i]) <= 0) continue;
                 const float m = float(1) / inverseMass(*bodies[i]);
                 if (isUpper(i))
                 {
@@ -1220,6 +1216,7 @@ namespace MWPhysics
                 ? centerOfMass(*bodies[upperAnchor]) : upperCom;
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
+                if (!split.affected(i)) continue;
                 const JPH::Vec3 p = centerOfMass(*bodies[i]);
                 if (isUpper(i))
                     upperMaxDist = std::max(upperMaxDist, (p - upperOrigin).Length());
@@ -1235,6 +1232,7 @@ namespace MWPhysics
         const float lowerZSpan = std::max(lowerZMax - lowerZMin, float(15));
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
+            if (!split.affected(i)) continue;
             auto* body = bodies[i];
             const auto before = body->GetCenterOfMassTransform();
             const auto desiredTransform = result.poseRestored ? restoredTransforms[i] : before;
@@ -1304,15 +1302,10 @@ namespace MWPhysics
     PhysicsTaskScheduler::RagdollLimbDetachSnapshot PhysicsTaskScheduler::detachRagdollLimbs(
         const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* oldAction,
         RagdollStepAction* newAction, const std::vector<JPH::Body*>& bodies,
-        const std::vector<unsigned>& partFragments,
-        const JPH::Vec3& cutVelocity, const std::optional<std::vector<JPH::RMat44>>& desiredPose,
-        unsigned newMask)
+        const LimbSevering::Split& split,
+        const JPH::Vec3& cutVelocity, const std::optional<std::vector<JPH::RMat44>>& desiredPose)
     {
         RagdollLimbDetachSnapshot result;
-        const auto isDetachedLimb = [&](std::size_t i) {
-            const auto fragment = i < partFragments.size() ? partFragments[i] : 0u;
-            return fragment >= 1 && fragment <= 4 && (newMask & (1u << (fragment - 1)));
-        };
         result.poseRestored = desiredPose.has_value() && !bodies.empty() && desiredPose->size() == bodies.size();
         if (result.poseRestored)
             for (std::size_t i = 0; i < bodies.size(); ++i)
@@ -1329,16 +1322,16 @@ namespace MWPhysics
             : LimbSevering::separationVelocity(cutVelocity);
         const bool isCreature = newAction->isCreature();
         const bool freshLimbCut = isCreature && !result.poseRestored && cutVelocity.LengthSq() > 0;
-        std::array<JPH::Vec3, 5> fragCom;
+        std::array<JPH::Vec3, LimbSevering::FragmentCount> fragCom;
         fragCom.fill(JPH::Vec3::sZero());
-        std::array<float, 5> fragMass{};
+        std::array<float, LimbSevering::FragmentCount> fragMass{};
         JPH::Vec3 bodySpin(0, 0, 0), limbSpin(0, 0, 0);
         if (freshLimbCut)
         {
             for (std::size_t i = 0; i < bodies.size(); ++i)
             {
-                const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
-                if (frag >= fragCom.size() || inverseMass(*bodies[i]) <= 0) continue;
+                const unsigned frag = split.after[i];
+                if (!split.affected(i) || frag >= fragCom.size() || inverseMass(*bodies[i]) <= 0) continue;
                 const float m = float(1) / inverseMass(*bodies[i]);
                 fragCom[frag] += centerOfMass(*bodies[i]) * m;
                 fragMass[frag] += m;
@@ -1360,14 +1353,14 @@ namespace MWPhysics
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
             auto* body = bodies[i];
-            const unsigned frag = i < partFragments.size() ? partFragments[i] : 0u;
+            const unsigned frag = split.after[i];
             // A later cut cannot kick, wake or move an already detached fragment.
-            if (!result.poseRestored && frag != 0 && !isDetachedLimb(i))
+            if (!result.poseRestored && !split.affected(i))
                 continue;
             if (!body->IsDynamic())
                 continue;
             const JPH::Vec3 spin = !freshLimbCut ? JPH::Vec3(0, 0, 0)
-                : isDetachedLimb(i) ? limbSpin : bodySpin;
+                : split.detached(i) ? limbSpin : bodySpin;
             const JPH::Vec3 lever = (freshLimbCut && frag < fragCom.size())
                 ? (centerOfMass(*body) - fragCom[frag])
                 : JPH::Vec3(0, 0, 0);
@@ -1376,7 +1369,7 @@ namespace MWPhysics
             const auto desiredAngular = result.poseRestored ? JPH::Vec3(0, 0, 0)
                 : (body->GetAngularVelocity() + spin);
             const auto desiredLinear = result.poseRestored ? JPH::Vec3(0, 0, 0)
-                : body->GetLinearVelocity() + (isDetachedLimb(i) ? separation : JPH::Vec3(0, 0, 0))
+                : body->GetLinearVelocity() + (split.detached(i) ? separation : JPH::Vec3(0, 0, 0))
                     + spin.Cross(lever);
             if (result.poseRestored)
             {
@@ -1387,7 +1380,7 @@ namespace MWPhysics
                 body->SetLinearVelocityClamped(desiredLinear);
                 body->SetAngularVelocityClamped(desiredAngular);
             }
-            else if (separation.LengthSq() > 0 && isDetachedLimb(i))
+            else if (separation.LengthSq() > 0 && split.detached(i))
                 body->SetLinearVelocityClamped(desiredLinear);
             if (body->IsInBroadPhase())
                 mWorld.GetBodyInterface().ActivateBody(body->GetID());
