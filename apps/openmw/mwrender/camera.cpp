@@ -404,12 +404,15 @@ namespace MWRender
 
             const osg::Quat eyes = death.orientationInHead * boneRotation(*head);
             const auto neck = mAnimation->getBoneWorldMatrix("Bip01 Neck");
+            const double step = osg::DegreesToRadians(180.) * std::exchange(death.nodTimeStep, 0.f);
             PlayerViewGaze gaze;
             if (neck)
             {
-                const double upPitch = osg::DegreesToRadians(PlayerViewGaze::MaxUpPitch);
-                gaze.mNeck = neck->getTrans();
-                gaze.mHighestForward = eyes * osg::Vec3d(0., std::cos(upPitch), std::sin(upPitch));
+                // Pick a clear eye position that lets the head keep turning
+                // continuously. A free spot requiring the full upward pitch
+                // in one frame makes the view snap as a hand crosses the face.
+                const double minDroop = death.recovering ? droop : death.lastDroop - step;
+                gaze = PlayerViewGaze::fromHead(neck->getTrans(), eyes, minDroop, blendW, targetOrient);
             }
             headPos = mAnimation->clearPlayerView(headPos, eyeRadius, *rays, worldGeometry, gaze);
             mPosition = headPos;
@@ -424,7 +427,6 @@ namespace MWRender
             // between frames. Limit the eye movement relative to the head,
             // while following the physical rotation and keeping the neck out
             // of view. Consume elapsed time just once per camera update.
-            const double step = osg::DegreesToRadians(180.) * std::exchange(death.nodTimeStep, 0.f);
             if (!death.recovering)
                 droop = std::clamp(droop, death.lastDroop - step, death.lastDroop + step);
             if (neck)

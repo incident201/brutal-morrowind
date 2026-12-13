@@ -38,6 +38,8 @@ namespace MWRender
         osg::Vec3d mNeck;
         osg::Vec3d mHighestForward;
 
+        static PlayerViewGaze fromHead(const osg::Vec3d& neck, const osg::Quat& eyes, double minDroop,
+            double recovery, const osg::Quat& standing);
         osg::Vec3d correction(const osg::Vec3d& eye) const;
     };
 

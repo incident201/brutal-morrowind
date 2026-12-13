@@ -18,6 +18,34 @@ namespace
         }
     }
 
+    TEST(PlayerViewGaze, LeavesRoomForTheNeckWithinTheRemainingNodStep)
+    {
+        const osg::Vec3d eye(178.5, 94., -564.);
+        const osg::Quat eyes(osg::DegreesToRadians(62.), osg::Vec3d(0., 0., 1.));
+        const auto neck = eye + eyes * osg::Vec3d(0., 1., -6.);
+        const auto full = MWRender::PlayerViewGaze::fromHead(neck, eyes, -osg::DegreesToRadians(90.), 0., {});
+        EXPECT_NEAR(full.mHighestForward.z(), std::sin(osg::DegreesToRadians(20.)), 1e-8);
+        EXPECT_EQ(full.correction(eye).length2(), 0.);
+
+        // A 30 degree nod can unwind by only 3 degrees this frame.
+        const auto moving = MWRender::PlayerViewGaze::fromHead(neck, eyes, osg::DegreesToRadians(27.), 0., {});
+        const auto delta = moving.correction(eye);
+        EXPECT_GT(delta.length2(), 0.);
+        EXPECT_EQ(moving.correction(eye + delta).length2(), 0.);
+    }
+
+    TEST(PlayerViewGaze, HandsTheEyeBackToTheStandingViewAfterAnInterruptedRecovery)
+    {
+        const osg::Vec3d eye(178.5, 94., -564.);
+        const auto neck = eye + osg::Vec3d(0., 1., -6.);
+        const osg::Quat head(-osg::DegreesToRadians(60.), osg::Vec3d(1., 0., 0.));
+        const auto fallen = MWRender::PlayerViewGaze::fromHead(neck, head, 0., 0., {});
+        EXPECT_GT(fallen.correction(eye).length2(), 0.);
+        const auto standing = MWRender::PlayerViewGaze::fromHead(neck, head, 0., 1., {});
+        EXPECT_EQ(standing.correction(eye).length2(), 0.);
+        EXPECT_NEAR(standing.mHighestForward.y(), 1., 1e-8);
+    }
+
     TEST(PlayerViewGaze, ClearsTheNeckAtThePitchLimitInAnyHeadOrientation)
     {
         const osg::Vec3d eye(178.5, 94., -564.);

@@ -143,6 +143,17 @@ namespace MWRender
         }
     }
 
+    PlayerViewGaze PlayerViewGaze::fromHead(const osg::Vec3d& neck, const osg::Quat& eyes, double minDroop,
+        double recovery, const osg::Quat& standing)
+    {
+        const double pitch = std::min(-minDroop, osg::DegreesToRadians(MaxUpPitch));
+        // Clearance follows the same orientation blend as the rendered
+        // view. At the end of recovery the head no longer steers the eyes.
+        osg::Quat view;
+        view.slerp(recovery, osg::Quat(pitch, osg::Vec3d(1., 0., 0.)) * eyes, standing);
+        return { neck, view * osg::Vec3d(0., 1., 0.) };
+    }
+
     osg::Vec3d PlayerViewGaze::correction(const osg::Vec3d& eye) const
     {
         // Shortest displacement to the side of the forbidden cone. A zero
