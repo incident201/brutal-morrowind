@@ -1050,6 +1050,31 @@ namespace
         mScheduler.removeRagdollBodies({ body }, {}, nullptr);
     }
 
+    TEST_F(JoltWorld, AShorterRestoredLimbClearsThePlayerWhenItIsLoweredButStaysPutOnReload)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(20, 32, 54)), RVec3(1, 0, 54), Layers::ACTOR);
+        const auto restore = [&](RVec3 position) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(55), position, Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3::sZero(), RagdollStart::RestoredWhole, 0.f);
+            mScheduler.sleepRagdollBodies({ body });
+            step(12);
+            EXPECT_FALSE(body->IsActive());
+            const auto result = body->GetPosition();
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+            return result;
+        };
+        const auto placed = restore(RVec3(0, 0, 207));
+        EXPECT_NEAR(placed.GetX(), -74. - mWorld.GetPhysicsSettings().mSpeculativeContactDistance, .02);
+        EXPECT_NEAR(placed.GetZ(), 55., .02);
+        add(new JPH::BoxShape(Vec3(20, 32, 54)), RVec3(placed.GetX(), 0, 54), Layers::ACTOR);
+        EXPECT_NEAR((restore(placed) - placed).Length(), 0., .01);
+    }
+
     TEST_F(JoltWorld, ImportedCorpseFindsTheNewSurfaceOnceWithoutFollowingTheStandingCollider)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);

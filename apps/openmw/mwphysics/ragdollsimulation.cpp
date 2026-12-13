@@ -138,7 +138,7 @@ namespace MWPhysics
         // further into the actor. Sweep back from the sides instead and keep
         // the shortest horizontal correction that clears every link.
         JPH::Vec3 clearStandingActor(const std::vector<JPH::Body*>& parts, JPH::Vec3Arg shift,
-            const JPH::Body& actor, float margin)
+            const JPH::Body& actor, JPH::Vec3 normal, float reach, float margin)
         {
             const auto shape = actor.GetTransformedShape();
             const auto start = parts.front()->GetCenterOfMassPosition() + shift;
@@ -148,9 +148,11 @@ namespace MWPhysics
             JPH::Vec3 best = JPH::Vec3::sZero();
             JPH::ShapeCastSettings settings;
             settings.mUseShrunkenShapeAndConvexRadius = true;
-            for (const auto& direction : { away.NormalizedOr(x), x, -x, y, -y })
+            normal.SetZ(0.f);
+            for (const auto& direction : { normal.NormalizedOr(x), away.NormalizedOr(x), x, -x, y, -y,
+                     (x + y).Normalized(), (x - y).Normalized(), (-x + y).Normalized(), (-x - y).Normalized() })
             {
-                const auto travel = direction * sStepSizeDown;
+                const auto travel = direction * reach;
                 JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
                 for (const auto* body : parts)
                 {
@@ -163,7 +165,7 @@ namespace MWPhysics
                 }
                 if (!hit.HadHit() || hit.mHit.mFraction <= 0.f)
                     continue;
-                const auto offset = direction * ((1.f - hit.mHit.mFraction) * sStepSizeDown + margin);
+                const auto offset = direction * ((1.f - hit.mHit.mFraction) * reach + margin);
                 if (best.IsNearZero() || offset.LengthSq() < best.LengthSq())
                     best = offset;
             }
@@ -188,7 +190,6 @@ namespace MWPhysics
                     bounds.Encapsulate(body->GetWorldSpaceBounds());
                 reach = std::max(reach, bounds.GetSize().Length());
             }
-            const RestingSurface surfaces(clearActors);
             const auto& query = world.GetNarrowPhaseQuery();
             auto best = JPH::Vec3::sZero();
             // Prefer a supported pose clear of solid geometry. Only then
@@ -216,6 +217,10 @@ namespace MWPhysics
                     if (distance > contactDistance && distance < reach)
                         shift.SetZ(shift.GetZ() - distance);
 
+                    // A standing actor can be inside the newly lowered
+                    // hull of a large creature. Keep an already seated save
+                    // anchored when an actor merely walks onto the corpse.
+                    const RestingSurface surfaces(clearActors || !shift.IsNearZero());
                     hits.Reset();
                     for (const auto* body : parts)
                     {
@@ -228,6 +233,7 @@ namespace MWPhysics
                     bool belowSupport = false;
                     auto solid = JPH::Vec3::sZero();
                     const JPH::Body* actor = nullptr;
+                    auto actorNormal = JPH::Vec3::sZero();
                     // Resolve the deepest plane first, then project the correction
                     // onto the other contact planes. A single contact can otherwise
                     // push a body back and forth in a corner or under a boulder.
@@ -239,9 +245,10 @@ namespace MWPhysics
                         const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                         if (other && other->GetObjectLayer() == Layers::ACTOR)
                         {
-                            if (!actor)
+                            if (!actor && (clearActors || hit.mPenetrationDepth > settings.mMaxPenetrationDistance))
                             {
                                 actor = other;
+                                actorNormal = -hit.mPenetrationAxis;
                                 depth.second = hit.mPenetrationDepth;
                             }
                             continue;
@@ -266,16 +273,22 @@ namespace MWPhysics
                     if (depth.first == 0.f && !actor)
                         break;
                     auto step = solid;
-                    if (depth.first == 0.f && actor)
-                        step = -clearStandingActor(parts, shift, *actor, world.GetPhysicsSettings().mSpeculativeContactDistance);
+                    float limit = sStepSizeDown;
+                    const bool separating = depth.first == 0.f && actor;
+                    if (separating)
+                    {
+                        const auto extents = actor->GetWorldSpaceBounds().GetExtent();
+                        limit += std::max(extents.GetX(), extents.GetY());
+                        step = -clearStandingActor(parts, shift, *actor, actorNormal, limit, settings.mSpeculativeContactDistance);
+                    }
                     // A legacy pose can straddle the floor by more than a
                     // step. Keep the search local in the horizontal plane,
                     // but allow the full correction out of a support face.
                     // clipTranslation still stops it at new obstacles.
                     auto search = shift - step;
-                    if (!clearActors && belowSupport && search.GetZ() > 0.f)
+                    if (separating || (!clearActors && belowSupport && search.GetZ() > 0.f))
                         search.SetZ(0.f);
-                    if (step.IsNearZero() || search.LengthSq() > sStepSizeDown * sStepSizeDown)
+                    if (step.IsNearZero() || search.LengthSq() > limit * limit)
                         break;
                     shift -= step;
                 }
@@ -624,8 +637,7 @@ namespace MWPhysics
         if (placement == RagdollStart::Placed || placement == RagdollStart::RestoredWhole
             || placement == RagdollStart::RebuiltWhole)
         {
-            // Saved whole poses already have an anchor. Recheck the floor,
-            // keeping nearby actors out of this query. The previous cell may
+            // Recheck support under whole poses. The previous cell may
             // have unloaded while the body was still in motion.
             const auto offset = fitRestingPose(mWorld, bodies, IgnoreOwner(*this, bodies),
                 placement == RagdollStart::Placed, placement == RagdollStart::RebuiltWhole, reach);
