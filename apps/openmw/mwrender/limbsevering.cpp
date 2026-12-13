@@ -1,9 +1,7 @@
 #include "limbsevering.hpp"
 
 #include <components/debug/debuglog.hpp>
-#include <osg/BufferObject>
 #include <osg/ValueObject>
-#include <osgUtil/CullVisitor>
 
 namespace MWRender
 {
@@ -130,7 +128,7 @@ namespace MWRender
 
         osg::Geometry* sample(unsigned region, unsigned frame)
         {
-            if (frame != ~0u && traversal[region] == frame) return sampled[region];
+            if (frame != CutSurface::sQuery && traversal[region] == frame) return sampled[region];
             traversal[region] = frame;
             sampled[region] = nullptr;
             const auto anchor = bones(anchors[region]);
@@ -219,12 +217,12 @@ namespace MWRender
             append(output[0], body);
         }
     };
-    class LimbSeveringGeometry::Surface final : public osg::Geometry
+    class LimbSeveringGeometry::Surface final : public CutSurface
     {
     public:
         Surface() = default;
         Surface(const Surface& copy, const osg::CopyOp& op)
-            : osg::Geometry(copy, op), source(copy.source), vertices(copy.vertices), side(copy.side), decal(copy.decal)
+            : CutSurface(copy, op), source(copy.source), vertices(copy.vertices), side(copy.side), decal(copy.decal)
         {
         }
         META_Object(MWRender, Surface)
@@ -233,39 +231,8 @@ namespace MWRender
         std::vector<BoundVertex> vertices;
         unsigned side = 0;
         bool decal = false;
-        std::array<osg::ref_ptr<osg::Geometry>, 2> buffers;
-        unsigned lastTraversal = ~0u;
-        mutable std::mutex mutex;
 
-        void prepare()
-        {
-            std::lock_guard lock(mutex);
-            if (buffers[0] && buffers[1])
-            {
-                // Shader recreation replaces the wrapper StateSet; preserve the
-                // live vertex buffers while publishing its current material.
-                for (auto& buffer : buffers)
-                    buffer->setStateSet(getStateSet());
-                return;
-            }
-            for (auto& buffer : buffers)
-            {
-                // Arrays are private, including their buffer objects. Materials
-                // remain immutable and shared with this actor's prepared surface.
-                buffer = new osg::Geometry(*this, osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES);
-                buffer->setCullingActive(false);
-                osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
-                vbo->setUsage(GL_DYNAMIC_DRAW_ARB);
-                buffer->getVertexArray()->setVertexBufferObject(vbo);
-                if (buffer->getNormalArray())
-                    buffer->getNormalArray()->setVertexBufferObject(vbo);
-                if (buffer->getTexCoordArray(7))
-                    buffer->getTexCoordArray(7)->setVertexBufferObject(vbo);
-            }
-            lastTraversal = ~0u;
-        }
-
-        bool pose(osg::Geometry* buffer, unsigned frame) const
+        bool pose(osg::Geometry* buffer, unsigned frame) const override
         {
             std::lock_guard sourceLock(source->mutex);
             const auto* sampled = source->sample(side, frame);
@@ -329,71 +296,6 @@ namespace MWRender
             }
             return false;
         }
-
-        // Picking can precede the first cull after a save or equipment
-        // change. The wrapper arrays describe the joined pose used to cut
-        // the skin. Skin the first query against the restored bones. Once
-        // the surface has been drawn, use its last displayed buffer.
-        osg::Geometry* pickBuffer() const
-        {
-            if (lastTraversal != ~0u)
-                return buffers[lastTraversal % 2].get();
-            auto* buffer = buffers[0].get();
-            return buffer && pose(buffer, ~0u) ? buffer : nullptr;
-        }
-
-        void accept(osg::NodeVisitor& visitor) override
-        {
-            if (!visitor.validNodeMask(*this))
-                return;
-            if (visitor.getVisitorType() == osg::NodeVisitor::INTERSECTION_VISITOR)
-            {
-                std::lock_guard lock(mutex);
-                if (auto* buffer = pickBuffer())
-                {
-                    // Retain the owning fragment in the hit path, but test
-                    // the same posed arrays and bounds used for drawing.
-                    visitor.pushOntoNodePath(this);
-                    buffer->accept(visitor);
-                    visitor.popFromNodePath();
-                    return;
-                }
-            }
-            if (!dynamic_cast<osgUtil::CullVisitor*>(&visitor))
-            {
-                osg::Geometry::accept(visitor);
-                return;
-            }
-            std::lock_guard lock(mutex);
-            const unsigned frame = visitor.getTraversalNumber();
-            auto& buffer = buffers[frame % 2];
-            if (!buffer)
-                return;
-            if (lastTraversal != frame)
-            {
-                if (pose(buffer.get(), frame))
-                    lastTraversal = frame;
-            }
-            buffer->accept(visitor);
-        }
-        void accept(osg::PrimitiveFunctor& functor) const override
-        {
-            std::lock_guard lock(mutex);
-            if (auto* buffer = pickBuffer())
-                buffer->accept(functor);
-            else
-                osg::Geometry::accept(functor);
-        }
-        void accept(osg::PrimitiveIndexFunctor& functor) const override
-        {
-            std::lock_guard lock(mutex);
-            if (auto* buffer = pickBuffer())
-                buffer->accept(functor);
-            else
-                osg::Geometry::accept(functor);
-        }
-
-
     };
 
     namespace
@@ -1132,10 +1034,7 @@ namespace MWRender
             std::fill(source->traversal.begin(), source->traversal.end(), ~0u);
         }
         for (const auto& surface : surfaces)
-        {
-            std::lock_guard lock(surface->mutex);
-            surface->lastTraversal = ~0u;
-        }
+            surface->invalidatePose();
     }
 
     void LimbSeveringGeometry::prepareDrawBuffers()

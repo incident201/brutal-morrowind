@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWRENDER_DECAPITATION_H
 #define OPENMW_MWRENDER_DECAPITATION_H
 
+#include "cutsurface.hpp"
 #include "decapitationcap.hpp"
 #include "decapitationcontour.hpp"
 #include <components/misc/strings/algorithm.hpp>
@@ -9,12 +10,10 @@
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <osg/AlphaFunc>
-#include <osg/BufferObject>
 #include <osg/Material>
 #include <osg/TriangleIndexFunctor>
 #include <osg/ValueObject>
 #include <osg/observer_ptr>
-#include <osgUtil/CullVisitor>
 #include <osgUtil/IntersectionVisitor>
 #include <map>
 #include <mutex>
@@ -405,7 +404,7 @@ namespace MWRender
 
             osg::Geometry* sample(unsigned frame)
             {
-                if (traversal == frame) return sampled;
+                if (frame != CutSurface::sQuery && traversal == frame) return sampled;
                 traversal = frame;
                 sampled = nullptr;
                 if (!bones || !rig) return nullptr;
@@ -438,12 +437,12 @@ namespace MWRender
                 return sampled;
             }
         };
-        class ArticulatedSurface final : public osg::Geometry
+        class ArticulatedSurface final : public CutSurface
         {
         public:
             ArticulatedSurface() = default;
             ArticulatedSurface(const ArticulatedSurface& copy, const osg::CopyOp& op)
-                : osg::Geometry(copy, op), source(copy.source), vertices(copy.vertices), decal(copy.decal)
+                : CutSurface(copy, op), source(copy.source), vertices(copy.vertices), decal(copy.decal)
             {
             }
             osg::Object* cloneType() const override { return new ArticulatedSurface(); }
@@ -455,9 +454,6 @@ namespace MWRender
             std::shared_ptr<ArticulatedSource> source;
             std::vector<BoundVertex> vertices;
             bool decal = false;
-            std::array<osg::ref_ptr<osg::Geometry>, 2> buffers;
-            unsigned lastTraversal = ~0u;
-            mutable std::mutex mutex;
 
             static osg::Vec3f interpolate(const osg::Vec3Array& points, const BoundVertex& vertex)
             {
@@ -466,122 +462,52 @@ namespace MWRender
                     + (points[vertex.indices[2]] - a) * vertex.weights.z();
             }
 
-            void prepare()
+            bool pose(osg::Geometry* buffer, unsigned frame) const override
             {
-                std::lock_guard lock(mutex);
-                if (buffers[0] && buffers[1])
+                if (!source || !source->rig || !source->bones)
+                    return false;
+                std::lock_guard sourceLock(source->mutex);
+                if (const auto* sampled = source->sample(frame))
                 {
-                    // Shader recreation replaces the wrapper StateSet; preserve the
-                    // live vertex buffers while publishing its current material.
-                    for (auto& buffer : buffers)
-                        buffer->setStateSet(getStateSet());
-                    return;
-                }
-                for (auto& buffer : buffers)
-                {
-                    buffer = new osg::Geometry(*this, osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES);
-                    buffer->setCullingActive(false);
-                    osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
-                    vbo->setUsage(GL_DYNAMIC_DRAW_ARB);
-                    buffer->getVertexArray()->setVertexBufferObject(vbo);
-                    if (buffer->getNormalArray())
-                        buffer->getNormalArray()->setVertexBufferObject(vbo);
-                    if (buffer->getTexCoordArray(7))
-                        buffer->getTexCoordArray(7)->setVertexBufferObject(vbo);
-                }
-                lastTraversal = ~0u;
-            }
-
-            void accept(osg::NodeVisitor& visitor) override
-            {
-                if (!visitor.validNodeMask(*this))
-                    return;
-                if (visitor.getVisitorType() == osg::NodeVisitor::INTERSECTION_VISITOR)
-                {
-                    std::lock_guard lock(mutex);
-                    if (lastTraversal != ~0u && buffers[lastTraversal % 2])
-                    {
-                        // Retain the owning fragment in the hit path, but test
-                        // the same posed arrays and bounds used for drawing.
-                        visitor.pushOntoNodePath(this);
-                        buffers[lastTraversal % 2]->accept(visitor);
-                        visitor.popFromNodePath();
-                        return;
-                    }
-                }
-                if (!dynamic_cast<osgUtil::CullVisitor*>(&visitor))
-                {
-                    osg::Geometry::accept(visitor);
-                    return;
-                }
-                std::lock_guard lock(mutex);
-                const unsigned frame = visitor.getTraversalNumber();
-                auto& buffer = buffers[frame % 2];
-                if (!buffer)
-                    return;
-                if (lastTraversal != frame && source && source->rig && source->bones)
-                {
-                    std::lock_guard sourceLock(source->mutex);
-                    if (const auto* sampled = source->sample(frame))
-                    {
-                        const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
-                        const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
-                        const auto* t = dynamic_cast<const osg::Vec4Array*>(sampled->getTexCoordArray(7));
-                        auto* outP = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
-                        auto* outN = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
-                        auto* outT = dynamic_cast<osg::Vec4Array*>(buffer->getTexCoordArray(7));
-                        if (p)
-                            for (std::size_t i = 0; i < vertices.size(); ++i)
+                    const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
+                    const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
+                    const auto* t = dynamic_cast<const osg::Vec4Array*>(sampled->getTexCoordArray(7));
+                    auto* outP = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
+                    auto* outN = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
+                    auto* outT = dynamic_cast<osg::Vec4Array*>(buffer->getTexCoordArray(7));
+                    if (p)
+                        for (std::size_t i = 0; i < vertices.size(); ++i)
+                        {
+                            const auto& vertex = vertices[i];
+                            if (vertex.fixed)
+                                continue;
+                            (*outP)[i] = interpolate(*p, vertex) * source->toLocal;
+                            if (outN && n && n->size() == p->size())
                             {
-                                const auto& vertex = vertices[i];
-                                if (vertex.fixed)
-                                    continue;
-                                (*outP)[i] = interpolate(*p, vertex) * source->toLocal;
-                                if (outN && n && n->size() == p->size())
-                                {
-                                    (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal);
-                                    (*outN)[i].normalize();
-                                }
-                                if (outT && t && t->size() == p->size())
-                                {
-                                    osg::Vec4f tangent;
-                                    for (unsigned j = 0; j < 3; ++j)
-                                        tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
-                                    auto xyz = osg::Matrixd::transform3x3(
-                                        osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal);
-                                    xyz.normalize();
-                                    (*outT)[i] = osg::Vec4f(xyz, tangent.w());
-                                }
+                                (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal);
+                                (*outN)[i].normalize();
                             }
-                        outP->dirty();
-                        if (outN)
-                            outN->dirty();
-                        if (outT)
-                            outT->dirty();
-                        buffer->dirtyBound();
-                        lastTraversal = frame;
-                    }
+                            if (outT && t && t->size() == p->size())
+                            {
+                                osg::Vec4f tangent;
+                                for (unsigned j = 0; j < 3; ++j)
+                                    tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
+                                auto xyz = osg::Matrixd::transform3x3(
+                                    osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal);
+                                xyz.normalize();
+                                (*outT)[i] = osg::Vec4f(xyz, tangent.w());
+                            }
+                        }
+                    outP->dirty();
+                    if (outN)
+                        outN->dirty();
+                    if (outT)
+                        outT->dirty();
+                    buffer->dirtyBound();
+                    return true;
                 }
-                buffer->accept(visitor);
+                return false;
             }
-            void accept(osg::PrimitiveFunctor& functor) const override
-            {
-                std::lock_guard lock(mutex);
-                if (lastTraversal != ~0u && buffers[lastTraversal % 2])
-                    buffers[lastTraversal % 2]->accept(functor);
-                else
-                    osg::Geometry::accept(functor);
-            }
-            void accept(osg::PrimitiveIndexFunctor& functor) const override
-            {
-                std::lock_guard lock(mutex);
-                if (lastTraversal != ~0u && buffers[lastTraversal % 2])
-                    buffers[lastTraversal % 2]->accept(functor);
-                else
-                    osg::Geometry::accept(functor);
-            }
-
-
         };
         std::vector<std::shared_ptr<ArticulatedSource>> articulatedSources;
         std::vector<osg::ref_ptr<ArticulatedSurface>> articulatedSurfaces;

@@ -1267,10 +1267,7 @@ namespace MWRender
                 source->traversal = ~0u;
             }
             for (const auto& surface : mDecapitation->articulatedSurfaces)
-            {
-                std::lock_guard lock(surface->mutex);
-                surface->lastTraversal = ~0u;
-            }
+                surface->invalidatePose();
         }
 
         if (mLimbSevering)
