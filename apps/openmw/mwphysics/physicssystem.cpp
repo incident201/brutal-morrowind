@@ -2081,9 +2081,9 @@ namespace MWPhysics
         osg::Vec3f bestPoint, bestNormal(0.f, 0.f, 1.f);
         float bestFraction = 2.f;
 
-        for (const osg::Vec3f& rayDir : rays)
+        for (std::size_t i = 0; i < rays.size(); ++i)
         {
-            const auto ray = traceSurface(mTaskScheduler->world(), origin, origin + rayDir * reach,
+            const auto ray = traceSurface(mTaskScheduler->world(), origin, origin + rays[i] * reach,
                 Layers::SCENERY | Layers::DYNAMIC_WORLD, Layers::ACTOR | Layers::DYNAMIC_WORLD,
                 JPH::IgnoreSingleBodyFilter(ignoredAttacker ? ignoredAttacker->GetID() : JPH::BodyID()));
             if (ray.fraction >= bestFraction)
@@ -2117,6 +2117,10 @@ namespace MWPhysics
                 bestFraction = float(ray.fraction);
                 break;
             }
+            // The fan fills in missed swings. A shoulder closer to a peripheral
+            // ray must not steal a direct hit on the head under the crosshair.
+            if (i == 0 && bestRagdoll)
+                break;
         }
 
         if (!bestRagdoll)
