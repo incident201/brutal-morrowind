@@ -961,22 +961,25 @@ namespace MWRender
                         && source->bonePoses.contains(cut.child);
                     if (*low >= .5f && !cutThroughPart)
                     {
+                        // Remember this decision in classifyLocal as well.
+                        // A separate jaw or tentacle can curl right back
+                        // through the collar without joining the trunk.
+                        source->islandCuts |= cut.bit;
                         for (auto& vertex : source->islandRegions)
                             vertex |= cut.bit;
                     }
                     else if (*high > .5f)
                     {
                         source->islandCuts |= cut.bit;
-                        // A modular upper limb may be weighted almost entirely
-                        // to the very bone being cut, on *both* sides of the
-                        // plane. On its proximal side that bone contributes to
-                        // the stump, while the paw or hand stays distal.
-                        std::vector<float> joint;
+                        // Some necks and upper limbs are weighted mostly
+                        // to the same bone on both sides of the plane.
+                        // Give that bone's proximal skin to the stump.
+                        // More distant bones keep their full influence.
+                        std::vector<float> joint(points.size());
+                        source->rig->accumulateBoneWeights(cut.child, joint);
                         std::vector<unsigned> protectedRegions;
                         if (cut.bit & Limbs)
                         {
-                            joint.resize(points.size());
-                            source->rig->accumulateBoneWeights(cut.child, joint);
                             // The same plane can pass through the belly
                             // between the knees. Keep edges outside this
                             // joint's influence together.
@@ -988,10 +991,11 @@ namespace MWRender
                                 if (weights[z] <= limit)
                                     protectedRegions[z] = 1;
                         }
-                        else if (cut.bit == Head)
+                        else if (cut.protectForelegs)
                         {
-                            // E.g. a pig's neck plane also intersects its
-                            // forelegs. Keep edges outside the neck together.
+                            // A pig's neck plane can cross the forelegs as
+                            // well. On humanoids, joining the shoulders
+                            // here would bridge the neck itself.
                             protectedRegions.resize(points.size());
                             for (std::size_t z = 0; z < points.size(); ++z)
                                 if (!(source->targets[z] & Head))

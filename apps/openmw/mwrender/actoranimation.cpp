@@ -2048,7 +2048,10 @@ namespace MWRender
                 }
             }
             if (cut.bit == Geometry::Head)
+            {
                 cut.distance = cut.length * (animal ? .75f : .5f);
+                cut.protectForelegs = animal != nullptr;
+            }
             else if (cut.bit & 12u)
             {
                 cut.distance = animal ? cut.length * .59f : std::clamp(cut.length * .48f, 3.f * scale, 16.f * scale);

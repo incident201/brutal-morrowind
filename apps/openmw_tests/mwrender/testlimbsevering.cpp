@@ -465,6 +465,53 @@ namespace
         }
     }
 
+    TEST_F(LimbGeometry, ASeparateTentacleCanFoldBehindTheNeckWithoutBeingCut)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto identityBones = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto collar = descriptor(16, "head", "Bip01 Neck", "Bip01 Head", {}, identity);
+        const auto region = [](std::string_view name) {
+            return name == "Bip01 Head" || name == "Bone03" ? 1u : 0u;
+        };
+        const auto affected = [&](std::string_view name) { return region(name) ? LimbSeveringGeometry::Head : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        const auto neck = skinPatch(*skeleton, box(0), "Bip01 Head", 0.f, 1.f);
+        // The Ascended Sleeper has a separate skin fully owned by the
+        // skull and its children. The tip reaches well below the collar.
+        const auto tentacle = skinPatch(*skeleton, box(12, -18, 5), "Bone03", 1.f, 1.f);
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ neck, tentacle }, { collar }, identityBones, identityBones, region, affected, distal,
+            material, material, 1.f, "Bip01 Pelvis", LimbSeveringGeometry::Head)) << cut.failure;
+        EXPECT_EQ(cut.regions[0]->getNumChildren(), 1u);
+        EXPECT_EQ(cut.regions[1]->getNumChildren(), 2u);
+        EXPECT_EQ(cut.capLoops, 2u);
+        EXPECT_LT(cut.cuts[0].surfaceRadii[0], 3.f);
+        verifyCaps(cut);
+    }
+
+    TEST_F(LimbGeometry, ASharedNeckCanBeWeightedMostlyToTheSkullOnBothSides)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto identityBones = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto collar = descriptor(16, "head", "Bip01 Neck", "Bip01 Head", {}, identity);
+        const auto region = [](std::string_view name) { return name == "Bip01 Head" ? 1u : 0u; };
+        const auto affected = [&](std::string_view name) { return region(name) ? LimbSeveringGeometry::Head : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        const auto neck = skinPatch(*skeleton, box(0), "Bip01 Head", 1.f, 1.f);
+        // Scamps and pack guars have a continuous collar with only a
+        // small patch of trunk influence below the separation plane.
+        std::vector<SceneUtil::RigGeometry::BoneWeights> weights(8, { { 1u, 1.f } });
+        weights[0] = { { 0u, 1.f } };
+        static_cast<SceneUtil::RigGeometry*>(neck.sourceDrawable.get())->setInfluences(weights);
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ neck }, { collar }, identityBones, identityBones, region, affected, distal, material,
+            material, 1.f, "Bip01 Pelvis", LimbSeveringGeometry::Head)) << cut.failure;
+        EXPECT_EQ(cut.regions[0]->getNumChildren(), 1u);
+        EXPECT_EQ(cut.regions[1]->getNumChildren(), 1u);
+        EXPECT_EQ(cut.capLoops, 2u);
+        verifyCaps(cut);
+    }
+
     TEST_F(LimbGeometry, ASharedSeamCannotMoveTheWingToThePelvis)
     {
         const auto identity = osg::Matrixf::identity();
