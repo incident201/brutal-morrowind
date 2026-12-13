@@ -3163,6 +3163,31 @@ namespace MWPhysics
         return result;
     }
 
+    void Ragdoll::moveBy(const osg::Vec3f& offset)
+    {
+        // SetPos and MoveWorld translate the reference, not independent
+        // fragments. Move the entire connected island without sweeping from
+        // the old location, then let it find support at the new location.
+        const auto shift = Misc::Convert::toJolt<JPH::RVec3>(offset);
+        for (std::size_t i = 0; i < mBodies.size(); ++i)
+        {
+            if (fragmentIndex(i) != 0)
+                continue;
+            auto& body = *mBodies[i];
+            auto pose = body.GetCenterOfMassTransform();
+            pose.SetTranslation(pose.GetTranslation() + shift);
+            // A script can pin one axis for several seconds. Do not accumulate
+            // gravity on that axis while preserving motion on the other two.
+            auto velocity = body.GetLinearVelocity();
+            for (int axis = 0; axis < 3; ++axis)
+                if (offset[axis] != 0.f)
+                    velocity.SetComponent(axis, 0.f);
+            mTaskScheduler->restoreRagdollPart(body, pose, velocity, body.GetAngularVelocity());
+            if (body.IsInBroadPhase() && !body.IsActive())
+                mTaskScheduler->bodies().ActivateBody(body.GetID());
+        }
+    }
+
     std::optional<osg::Vec3f> Ragdoll::getActorPosition()
     {
         if (mLastTransforms.empty() || !mBodies.front()->IsInBroadPhase())

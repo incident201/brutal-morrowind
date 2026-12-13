@@ -635,6 +635,16 @@ namespace MWPhysics
         }
     }
 
+    void PhysicsSystem::adjustActorPosition(const MWWorld::Ptr& ptr, const osg::Vec3f& offset)
+    {
+        if (offset == osg::Vec3f())
+            return;
+        if (auto* actor = getActor(ptr))
+            actor->adjustPosition(offset);
+        if (const auto it = mRagdolls.find(ptr.mRef); it != mRagdolls.end())
+            it->second->moveBy(offset);
+    }
+
     Actor* PhysicsSystem::getActor(const MWWorld::Ptr& ptr)
     {
         ActorMap::iterator found = mActors.find(ptr.mRef);

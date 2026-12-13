@@ -277,6 +277,7 @@ namespace MWPhysics
 
         void updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& updated);
 
+        void adjustActorPosition(const MWWorld::Ptr& ptr, const osg::Vec3f& offset);
         Actor* getActor(const MWWorld::Ptr& ptr);
         const Actor* getActor(const MWWorld::ConstPtr& ptr) const;
 

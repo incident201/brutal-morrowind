@@ -1220,12 +1220,12 @@ namespace MWWorld
 
     MWWorld::Ptr World::moveObjectBy(const Ptr& ptr, const osg::Vec3f& vec, bool moveToActive)
     {
-        auto* actor = mPhysics->getActor(ptr);
-        osg::Vec3f newpos = ptr.getRefData().getPosition().asVec3() + vec;
-        if (actor)
-            actor->adjustPosition(vec);
+        const osg::Vec3f newpos = ptr.getRefData().getPosition().asVec3() + vec;
         if (ptr.getClass().isActor())
+        {
+            mPhysics->adjustActorPosition(ptr, vec);
             return moveObject(ptr, newpos, false, moveToActive && ptr != getPlayerPtr());
+        }
         return moveObject(ptr, newpos);
     }
 

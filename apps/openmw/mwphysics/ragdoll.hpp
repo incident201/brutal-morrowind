@@ -66,6 +66,7 @@ namespace MWPhysics
         // Physical transforms and velocities remain the exact latest completed Jolt step.
         std::vector<std::pair<std::string, osg::Matrixf>> getBonePoses(
             std::optional<float> interpolation = std::nullopt, bool onlyChanged = false) const;
+        void moveBy(const osg::Vec3f& offset);
         std::optional<osg::Vec3f> getActorPosition();
         const std::vector<std::pair<std::string, osg::Matrixf>>& getLastBonePoses() const { return mLastPoses; }
         void updatePtr(const MWWorld::Ptr& updated);
