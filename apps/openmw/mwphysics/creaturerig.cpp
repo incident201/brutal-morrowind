@@ -981,7 +981,7 @@ namespace MWPhysics
         // keeping a foot with its ankle. Do not split out an extra
         // pivot between two bodies which already share a joint.
         WorkingParts extractFoldedLimbs(const TemplateData& td, const std::set<std::string, std::less<>>& liveBones,
-            float bodyDiag, WorkingParts& parts)
+            float bodyDiag, WorkingParts& parts, bool aquatic)
         {
             std::set<std::string, std::less<>> intermediate;
             std::set<std::string, std::less<>> movingParents;
@@ -998,17 +998,48 @@ namespace MWPhysics
                 movingParents.insert(td.mBones.at(name).mParentLower);
 
             const float minSpan = std::max(.055f * bodyDiag, 2 * sMinHullThickness);
+            // The extent of a swimmer can be dominated by its tentacles.
+            // Look for separately animated arms in the skin hierarchy so
+            // that a claw on a long arm cannot become a rigid part of the
+            // chest. Include intermediate pivots leading to a retained claw.
+            std::set<std::string, std::less<>> arms;
+            if (aquatic)
+            {
+                const auto arm = [&](const std::string& bone) {
+                    return bone.find("arm") != std::string::npos && !containsAny(bone, { "armor", "armature" })
+                        && liveBones.contains(bone) && td.mSkinBones.contains(bone)
+                        && td.mAnimatedPivots.contains(bone);
+                };
+                for (const auto& name : td.mSkinBones)
+                {
+                    if (!arm(name))
+                        continue;
+                    const auto& node = td.mBones.at(name);
+                    const auto& parent = node.mParentLower;
+                    if (!arm(parent))
+                        continue;
+                    const auto span = node.mBindWorld.getTrans() - td.mBones.at(parent).mBindWorld.getTrans();
+                    if (span.length() >= 2 * sMinHullThickness)
+                    {
+                        arms.insert(name);
+                        arms.insert(parent);
+                    }
+                }
+                if (arms.empty())
+                    return {};
+            }
             WorkingParts segments;
             for (auto& [hub, part] : parts)
             {
                 auto& groups = part.mModelGroups;
-                if (groups.size() < 3)
+                if (groups.size() < (aquatic ? 2 : 3))
                     continue;
                 std::map<std::string, PartBounds, std::less<>> candidates;
                 for (const auto& group : groups)
                 {
                     const auto& name = group.mSource;
-                    if (!group.mSkinned || parts.contains(name) || intermediate.contains(name)
+                    if (!group.mSkinned || parts.contains(name)
+                        || (aquatic ? !arms.contains(name) : intermediate.contains(name))
                         || !liveBones.contains(name) || !td.mAnimatedPivots.contains(name)
                         || containsAny(name, { "finger", "toe", "tail", "clavicle", "dummy", "nub", "hair" }))
                         continue;
@@ -1017,6 +1048,12 @@ namespace MWPhysics
                 std::set<std::string, std::less<>> joints;
                 for (const auto& [name, bounds] : candidates)
                 {
+                    if (aquatic)
+                    {
+                        if (bounds.diagonal() >= 2 * sMinHullThickness)
+                            joints.insert(name);
+                        continue;
+                    }
                     const auto& node = td.mBones.at(name);
                     const auto& parent = node.mParentLower;
                     if (!candidates.contains(parent) || bounds.diagonal() < minSpan
@@ -2002,9 +2039,10 @@ namespace MWPhysics
                 }
             }
 
-            if (skinned && !isUprightBiped && archetype != CreatureArchetype::Aquatic)
+            if (skinned && !isUprightBiped)
             {
-                auto restored = extractFoldedLimbs(td, liveBones, bodyDiag, parts);
+                auto restored
+                    = extractFoldedLimbs(td, liveBones, bodyDiag, parts, archetype == CreatureArchetype::Aquatic);
                 if (!restored.empty())
                 {
                     preserveLayout();
