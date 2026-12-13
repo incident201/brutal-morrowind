@@ -95,6 +95,9 @@ namespace MWWorld
     class World final : public MWBase::World
     {
     private:
+        bool startNpcRagdollImpl(const Ptr& ptr, const osg::Vec3f& kick,
+            const std::optional<osg::Vec3f>& contact, std::string_view savedPose, bool fromSave,
+            bool fitSavedPose, unsigned reconnectLimbs);
         bool releaseNpcEquipment(
             const Ptr& ptr, bool afterKnockdown, const osg::Vec3f* disarmVelocity, int disarmSlot = -1);
         Resource::ResourceSystem* mResourceSystem;

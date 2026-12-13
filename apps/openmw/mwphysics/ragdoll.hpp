@@ -48,6 +48,8 @@ namespace MWPhysics
             const BoneMatrices& current, const osg::Vec3f& actorTranslation, float duration, BoneMotion result = {});
         static std::string encodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
             const BoneMatrices& bones);
+        static void reconnectCreatureLimbs(const CreatureRig& rig, unsigned mask,
+            const BoneMatrices& connected, BoneMatrices& bones);
         enum class BonePose { Rejected, Current, LegacyCreature };
         static BonePose decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
             std::string_view savedPose, BoneMatrices& bones, bool fitWhole);
@@ -151,6 +153,7 @@ namespace MWPhysics
     private:
         struct Part;
         void fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices);
+        void alignFragmentJoints(std::vector<JPH::RMat44>& poses, const std::vector<unsigned>& fragments) const;
         void alignNpcFragments(std::vector<JPH::RMat44>& poses, std::string_view bonePose,
             const JPH::RMat44& frame, const std::vector<unsigned>& fragments) const;
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
@@ -166,7 +169,8 @@ namespace MWPhysics
         PhysicsTaskScheduler* mTaskScheduler;
         std::atomic<bool> mLivingRagdoll{ false };
         std::optional<std::vector<JPH::RMat44>> decodeLimbPose(
-            std::string_view savedPose, unsigned mask, const JPH::RMat44& frame) const;
+            std::string_view savedPose, unsigned mask, const JPH::RMat44& frame,
+            std::string_view bonePose, const std::vector<unsigned>& fragments) const;
         std::vector<std::unique_ptr<Part>> mParts;
         std::size_t mRootPoseIndex = 0;
         std::vector<std::unique_ptr<RagdollEnhancement::ConeTwist>> mJoints;

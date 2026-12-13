@@ -1528,6 +1528,13 @@ namespace MWWorld
     bool World::startNpcRagdoll(const Ptr& ptr, const osg::Vec3f& kick,
         const std::optional<osg::Vec3f>& contact, const std::string& savedPose, bool fromSave, bool fitSavedPose)
     {
+        return startNpcRagdollImpl(ptr, kick, contact, savedPose, fromSave, fitSavedPose, 0);
+    }
+
+    bool World::startNpcRagdollImpl(const Ptr& ptr, const osg::Vec3f& kick,
+        const std::optional<osg::Vec3f>& contact, std::string_view savedPose, bool fromSave, bool fitSavedPose,
+        unsigned reconnectLimbs)
+    {
         // A lethal kick can finish an already fallen, living actor. Keep that
         // body's pose/momentum and deliver this contact once instead of rebuilding it.
         if (!fromSave && contact && Settings::game().mBrutalRagdoll && ptr != getPlayerPtr() && ptr.isInCell()
@@ -1555,10 +1562,13 @@ namespace MWWorld
             for (const auto& name : boneNames)
                 bones.emplace(name, *animation->getBoneWorldMatrix(name));
         }
+        const auto connected = reconnectLimbs ? bones : MWPhysics::Ragdoll::BoneMatrices{};
         using Pose = MWPhysics::Ragdoll::BonePose;
         const auto pose = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
             ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones, fitSavedPose) : Pose::Rejected;
         const bool poseRestored = pose != Pose::Rejected;
+        if (poseRestored && reconnectLimbs && rig)
+            MWPhysics::Ragdoll::reconnectCreatureLimbs(*rig, reconnectLimbs, connected, bones);
         using Spawn = MWPhysics::PhysicsSystem::RagdollSpawn;
         auto spawn = Spawn::Death;
         if (fromSave)
@@ -1870,8 +1880,12 @@ namespace MWWorld
         osg::Vec3f velocity;
         try
         {
+            // LSP1/2 predate the separate connected assembly pose. Recover
+            // the creature's spine and hip pivots from its companion RGB1.
+            const bool legacy = ptr.getType() == ESM::REC_CREA && !savedPose.empty() && !bonePose.empty();
             if (!mPhysics->hasRagdoll(ptr)
-                && !startNpcRagdoll(ptr, initialKick, std::nullopt, {}, !fresh))
+                && !startNpcRagdollImpl(ptr, initialKick, std::nullopt, legacy ? bonePose : std::string_view(),
+                    !fresh, false, legacy ? mask : 0))
             { animation->setLimbsSevered(previousMask); return false; }
             if (fresh)
             {

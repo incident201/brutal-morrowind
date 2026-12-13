@@ -164,7 +164,8 @@ return {
                             end
                             if limbsPending then
                                 severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection or entry.cutDirection,
-                                    entry.limbSavedPose,entry.limbCorpseCut==true,limbPose=='LSP1' and entry.ragdollPose or nil)
+                                    entry.limbSavedPose,entry.limbCorpseCut==true,
+                                    (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil)
                             end
                         end
                     -- Only whole bodies can be fitted to the floor as a unit.

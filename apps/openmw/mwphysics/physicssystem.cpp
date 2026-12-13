@@ -1829,7 +1829,8 @@ namespace MWPhysics
                 found->second->updateDetachedLimbShapes(npc->getDetachedLimbGeometry());
             if (!savedPose.empty())
             {
-                found->second->fitRestoredFragments();
+                if (!found->second->isCreature() || !savedPose.starts_with("LSP3"))
+                    found->second->fitRestoredFragments();
                 for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
                     animation->setBoneWorldMatrix(bone, matrix);
             }

@@ -461,6 +461,35 @@ namespace MWPhysics
         return bytes;
     }
 
+    void Ragdoll::reconnectCreatureLimbs(const CreatureRig& rig, unsigned mask,
+        const BoneMatrices& connected, BoneMatrices& bones)
+    {
+        // A saved fragment can be in another room. Never use its position
+        // as a shoulder or knee pivot when constructing the connected rig.
+        // The separate limb restore will put it back after removing the joint.
+        std::vector<bool> detached(rig.mParts.size());
+        for (std::size_t bit = 0; bit < LimbSevering::RootBones.size(); ++bit)
+        {
+            if (!(mask & (1u << bit)))
+                continue;
+            const auto names = humanoidBoneCandidates(LimbSevering::RootBones[bit]);
+            for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+                for (const auto& name : names)
+                    if (Misc::StringUtils::ciEqual(rig.mParts[i].mBone, name))
+                        detached[i] = true;
+        }
+        for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+        {
+            const auto& part = rig.mParts[i];
+            if (part.mParent < 0 || (!detached[i] && !detached[part.mParent]))
+                continue;
+            detached[i] = true;
+            const auto& parent = rig.mParts[part.mParent].mBone;
+            const auto local = connected.at(part.mBone) * osg::Matrixf::inverse(connected.at(parent));
+            bones.at(part.mBone) = local * bones.at(parent);
+        }
+    }
+
     Ragdoll::BonePose Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
         std::string_view savedPose, BoneMatrices& bones, bool fitWhole)
     {
@@ -2170,7 +2199,8 @@ namespace MWPhysics
     }
 
     std::optional<std::vector<JPH::RMat44>> Ragdoll::decodeLimbPose(
-        std::string_view savedPose, unsigned mask, const JPH::RMat44& frame) const
+        std::string_view savedPose, unsigned mask, const JPH::RMat44& frame,
+        std::string_view bonePose, const std::vector<unsigned>& fragments) const
     {
         using LimbSevering::Orientation;
         if (mCreature && savedPose.starts_with("LSP3"))
@@ -2186,27 +2216,64 @@ namespace MWPhysics
             }
             return result;
         }
-        auto result = LimbSevering::decodePose(savedPose, mask, mBodies.size(), frame);
-        if (result || !mCreature)
-            return result;
+        if (!mCreature)
+            return LimbSevering::decodePose(savedPose, mask, mBodies.size(), frame);
         const auto* rig = findCreatureRig(getPtr());
-        if (!rig || rig->mLegacyPose.empty())
+        if (!rig)
             return {};
-        const auto oldPose = LimbSevering::decodePose(savedPose, mask, rig->mLegacyPose.size(), frame);
-        if (!oldPose)
-            return {};
-        std::vector<JPH::RMat44> pose(mBodies.size());
-        std::vector<bool> restored(mBodies.size());
-        for (std::size_t i = 0; i < oldPose->size(); ++i)
+
+        // 0.5.2 saved the centre of each link in LSP2 (LSP1 for an
+        // eleven-part creature). Prefer the original layout even if two
+        // different skeletons happen to have the same number of links.
+        const auto& layout = rig->mLegacyPose;
+        const auto old = LimbSevering::decodePose(savedPose, mask, layout.size(), frame);
+        std::vector<bool> restored(mBodies.size(), !old);
+        std::vector<JPH::RMat44> pose;
+        if (old)
         {
-            const int index = rig->mLegacyPose[i].mBody;
-            if (index >= 0)
+            pose.resize(mBodies.size());
+            for (std::size_t i = 0; i < old->size(); ++i)
             {
-                pose[index] = (*oldPose)[i];
-                restored[index] = true;
+                const int index = layout[i].mBody;
+                if (index >= 0)
+                {
+                    pose[index] = (*old)[i];
+                    restored[index] = true;
+                }
             }
         }
-        if (!fitLegacyAppendages(*rig, pose, restored, false))
+        else
+        {
+            auto current = LimbSevering::decodePose(savedPose, mask, mBodies.size(), frame);
+            if (!current)
+                return {};
+            pose = std::move(*current);
+        }
+
+        // The old rotation is in a shape frame computed from the animation
+        // at death. Its twist can differ from the frame at load by half a
+        // turn. RGB1 gives the actual bone rotation even in those saves.
+        std::vector<std::string> names;
+        names.reserve(mParts.size());
+        for (const auto& part : mParts)
+            names.push_back(part->mBone);
+        BoneMatrices bones(mLastPoses.begin(), mLastPoses.end());
+        const bool fromBones = !bonePose.empty() && bones.size() == mParts.size()
+            && decodeBonePose(getPtr(), names, bonePose, bones, false) != BonePose::Rejected;
+        if (fromBones)
+        {
+            for (std::size_t i = 0; i < pose.size(); ++i)
+            {
+                const auto& bone = bones.at(names[i]);
+                const auto q = (extractMatrixQuat(bone) * mParts[i]->boneRotationInBody().Conjugated()).Normalized();
+                const auto center = restored[i] ? pose[i].GetTranslation()
+                    : Misc::Convert::toJolt<JPH::RVec3>(bone.getTrans())
+                        - q * Misc::Convert::toJolt<JPH::Vec3>(mParts[i]->mRenderFromBody.getTrans());
+                pose[i] = JPH::RMat44::sRotationTranslation(q, center);
+            }
+            alignFragmentJoints(pose, fragments);
+        }
+        if ((fromBones || old) && !fitLegacyAppendages(*rig, pose, restored, fromBones))
             return {};
         return pose;
     }
@@ -2343,6 +2410,17 @@ namespace MWPhysics
                     if (std::abs(correction.GetW()) < std::abs(rotation.GetW()))
                         rotation = correction;
                 }
+                if (fromBones && !rotation.IsClose(JPH::Quat::sIdentity()))
+                {
+                    // Lifting the tip must not twist the root outside its
+                    // cone. The remaining clearance belongs to the whole
+                    // fragment when the ground is too close to the pivot.
+                    const auto a = pose[def.mParent].GetQuaternion() * joint->parentFrame().GetQuaternion();
+                    const auto b = pose[root].GetQuaternion() * joint->childFrame().GetQuaternion();
+                    auto relative = (a.Conjugated() * rotation * b).Normalized();
+                    if (joint->clampToLimits(relative))
+                        rotation = (a * relative * b.Conjugated()).Normalized();
+                }
                 if (rotation.IsClose(JPH::Quat::sIdentity()))
                     break;
                 for (std::size_t i = root; i < pose.size(); ++i)
@@ -2371,6 +2449,11 @@ namespace MWPhysics
                 poses[i] = JPH::RMat44::sRotationTranslation(rotation.Normalized(), poses[i].GetTranslation());
             }
 
+        alignFragmentJoints(poses, fragments);
+    }
+
+    void Ragdoll::alignFragmentJoints(std::vector<JPH::RMat44>& poses, const std::vector<unsigned>& fragments) const
+    {
         // Assemble each connected chain in parent order before the first
         // solver step. Retain the saved root of every detached fragment.
         for (const auto& link : static_cast<const RagdollController&>(*mController).mLinks)
@@ -2379,13 +2462,25 @@ namespace MWPhysics
                 continue;
             const auto anchor = poses[link.parent] * link.joint->parentFrame().GetTranslation();
             auto& child = poses[link.child];
+            if (mCreature)
+            {
+                // A former broad cone may allow sideways knee flexion
+                // outside the Jolt pyramid. Project in constraint space
+                // before placing descendants or enabling gravity.
+                const auto a = poses[link.parent].GetQuaternion() * link.joint->parentFrame().GetQuaternion();
+                const auto b = link.joint->childFrame().GetQuaternion();
+                auto rotation = (a.Conjugated() * child.GetQuaternion() * b).Normalized();
+                if (link.joint->clampToLimits(rotation))
+                    child = JPH::RMat44::sRotationTranslation(
+                        (a * rotation * b.Conjugated()).Normalized(), child.GetTranslation());
+            }
             child.SetTranslation(anchor - child.GetQuaternion() * link.joint->childFrame().GetTranslation());
         }
     }
 
     void Ragdoll::fitRestoredFragments()
     {
-        if (mCreature || !mLimbPoseRestored)
+        if (!mLimbPoseRestored)
             return;
         // A boot, gauntlet or helmet can change the support of a single
         // fragment. Translating the whole assembly would move distant parts.
@@ -2394,7 +2489,7 @@ namespace MWPhysics
             if (mBodies[i]->IsInBroadPhase() && mBodies[i]->IsDynamic())
                 pieces[mPartFragment[i]].push_back(mBodies[i]);
         for (const auto& piece : pieces)
-            mTaskScheduler->fitRestoredFragment(piece);
+            mTaskScheduler->fitRestoredFragment(piece, mCreature);
     }
 
     bool Ragdoll::detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose,
@@ -2441,7 +2536,7 @@ namespace MWPhysics
         if (!savedPose.empty())
             if (const auto frame = bisectionActorFrame(getPtr()))
             {
-                desiredPose = decodeLimbPose(savedPose, mask, *frame);
+                desiredPose = decodeLimbPose(savedPose, mask, *frame, bonePose, partFragments);
                 if (desiredPose && !mCreature)
                     alignNpcFragments(*desiredPose, bonePose, *frame, partFragments);
             }

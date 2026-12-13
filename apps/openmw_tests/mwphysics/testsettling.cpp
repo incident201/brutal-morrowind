@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <apps/openmw/mwphysics/ragdoll.hpp>
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
@@ -596,6 +597,29 @@ namespace
         EXPECT_GT(tip.GetZ(), .8);
     }
 
+    TEST(CreatureRig, AssembleOldCutsAtTheSavedHipWithoutUsingTheRemoteCalfAsAPivot)
+    {
+        CreatureRig rig;
+        Ragdoll::BoneMatrices connected, saved;
+        const auto add = [&](const char* name, int parent, float liveX, float savedX) {
+            auto& part = rig.mParts.emplace_back();
+            part.mBone = name;
+            part.mParent = parent;
+            connected[name] = osg::Matrixf::translate(liveX, 0, 0);
+            saved[name] = osg::Matrixf::translate(savedX, 0, 0);
+        };
+        add("Bip01 Pelvis", -1, 0, 10);
+        add("Bip01 L Thigh", 0, 1, 13);
+        add("bip01 l calf", 1, 3, 500);
+        add("Bip01 L Foot", 2, 4, 501);
+        add("Bip01 R Calf", 0, 5, 11);
+        Ragdoll::reconnectCreatureLimbs(rig, 1, connected, saved);
+        EXPECT_FLOAT_EQ(saved.at("Bip01 L Thigh").getTrans().x(), 13.f);
+        EXPECT_FLOAT_EQ(saved.at("bip01 l calf").getTrans().x(), 15.f);
+        EXPECT_FLOAT_EQ(saved.at("Bip01 L Foot").getTrans().x(), 16.f);
+        EXPECT_FLOAT_EQ(saved.at("Bip01 R Calf").getTrans().x(), 11.f);
+    }
+
     TEST(CreatureRig, ThinAppendagesRetainTheirLongAxisAndSurfaceNormal)
     {
         osg::Vec3f along(3, -7, 11);
@@ -740,7 +764,11 @@ namespace
         joint.constraint()->SetTargetOrientationCS(target);
         EXPECT_NEAR(joint.constraint()->GetTargetOrientationCS().Dot(target), 1.f, 1.e-5f);
         EXPECT_GT(joint.limitViolation(swing(14.f)), 0.f);
+        auto restored = swing(14.f);
+        EXPECT_TRUE(joint.clampToLimits(restored));
+        EXPECT_NEAR(joint.limitViolation(restored), 0.f, 1.e-4f);
         joint.constraint()->SetTargetOrientationCS(swing(14.f));
+        EXPECT_NEAR(std::abs(joint.constraint()->GetTargetOrientationCS().Dot(restored)), 1.f, 1.e-5f);
         EXPECT_NEAR(joint.limitViolation(joint.constraint()->GetTargetOrientationCS()), 0.f, 1.e-4f);
     }
 
@@ -855,6 +883,35 @@ namespace
             EXPECT_NEAR(body->GetPosition().GetZ(), overlap > envelope ? 3.f : height, .001);
             mScheduler.removeRagdollBodies({ body }, {}, nullptr);
         }
+    }
+
+    TEST_F(JoltWorld, LegacyCreatureFragmentsSleepOnlyOnSupportAndCanWakeIndependently)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        const auto piece = [&](float x, float height) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, height),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(x, 0, height), RagdollStart::Saved);
+            mScheduler.fitRestoredFragment({ body }, true);
+            return body;
+        };
+        auto* torso = piece(0, 1.5f);
+        auto* resting = piece(40, 3.f);
+        auto* falling = piece(-40, 24.f);
+        EXPECT_FALSE(torso->IsActive());
+        EXPECT_NEAR(torso->GetPosition().GetZ(), 3.f, .01);
+        EXPECT_FALSE(resting->IsActive());
+        EXPECT_TRUE(falling->IsActive());
+        EXPECT_NEAR(falling->GetPosition().GetZ(), 24.f, .01);
+        mScheduler.bodies().AddImpulse(resting->GetID(), Vec3(0, 0, 160));
+        step(3);
+        EXPECT_GT(resting->GetPosition().GetZ(), 3.);
+        EXPECT_LT(falling->GetPosition().GetZ(), 24.);
+        EXPECT_FALSE(torso->IsActive());
+        mScheduler.removeRagdollBodies({ torso, resting, falling }, {}, nullptr);
     }
 
     TEST_F(JoltWorld, RestoredLinkAgainstANearlyVerticalWallFindsTheFloor)

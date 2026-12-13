@@ -43,18 +43,23 @@ namespace MWPhysics
         // Its own cylinder must not displace the body being fitted.
         struct IgnoreOwner final : JPH::BodyFilter
         {
-            IgnoreOwner(const PhysicsTaskScheduler& scheduler, const JPH::Body* first)
-                : mScheduler(scheduler), mOwner(scheduler.getUserPointer(first))
+            IgnoreOwner(const PhysicsTaskScheduler& scheduler, const std::vector<JPH::Body*>& parts)
+                : mScheduler(scheduler), mParts(parts), mOwner(scheduler.getUserPointer(parts.front()))
             {
             }
             bool ShouldCollideLocked(const JPH::Body& other) const override
             {
-                if (!mOwner || (other.GetObjectLayer() != Layers::ACTOR && other.GetObjectLayer() != Layers::RAGDOLL))
+                if (other.GetObjectLayer() != Layers::ACTOR && other.GetObjectLayer() != Layers::RAGDOLL)
                     return true;
+                // A registered body without a scene reference can still
+                // appear in its own support sweep.
+                if (!mOwner)
+                    return std::find(mParts.begin(), mParts.end(), &other) == mParts.end();
                 const auto* holder = mScheduler.getUserPointer(&other);
                 return !holder || holder->getPtr() != mOwner->getPtr();
             }
             const PhysicsTaskScheduler& mScheduler;
+            const std::vector<JPH::Body*>& mParts;
             const PtrHolder* mOwner;
         };
 
@@ -472,7 +477,7 @@ namespace MWPhysics
         result["supportContacts"] = supports;
         result["supportPenetration"] = std::max(0.f, deepestSupport);
         result["supportDistance"] = supports || bodies.empty() ? 0.f
-            : supportDistance(mWorld.GetNarrowPhaseQuery(), bodies, JPH::Vec3::sZero(), IgnoreOwner(*this, bodies.front()), true);
+            : supportDistance(mWorld.GetNarrowPhaseQuery(), bodies, JPH::Vec3::sZero(), IgnoreOwner(*this, bodies), true);
         result["supportX"] = support.GetX();
         result["supportY"] = support.GetY();
         result["supportZ"] = support.GetZ();
@@ -603,7 +608,7 @@ namespace MWPhysics
             // Saved whole poses already have an anchor. Recheck the floor,
             // keeping nearby actors out of this query. The previous cell may
             // have unloaded while the body was still in motion.
-            const auto offset = fitRestingPose(mWorld, bodies, IgnoreOwner(*this, bodies.front()),
+            const auto offset = fitRestingPose(mWorld, bodies, IgnoreOwner(*this, bodies),
                 placement == RagdollStart::Placed, placement == RagdollStart::RebuiltWhole);
             if (!offset.IsNearZero())
                 for (auto* body : bodies)
@@ -650,11 +655,22 @@ namespace MWPhysics
             mRagdollTransforms.erase(body);
     }
 
-    void PhysicsTaskScheduler::fitRestoredFragment(const std::vector<JPH::Body*>& parts)
+    void PhysicsTaskScheduler::fitRestoredFragment(const std::vector<JPH::Body*>& parts, bool sleepOnSupport)
     {
         if (parts.empty())
             return;
-        const auto offset = fitRestingPose(mWorld, parts, IgnoreOwner(*this, parts.front()), false);
+        const IgnoreOwner owner(*this, parts);
+        const auto offset = fitRestingPose(mWorld, parts, owner, false);
+        if (sleepOnSupport)
+        {
+            // A legacy limb can be resting independently of the torso.
+            // Preserve a mid-flight save and let gravity finish the fall.
+            const float contact = mWorld.GetPhysicsSettings().mSpeculativeContactDistance;
+            if (offset.GetZ() < -contact)
+                return;
+            if (supportDistance(mWorld.GetNarrowPhaseQuery(), parts, offset, owner, true) <= contact)
+                sleepRagdollBodies(parts);
+        }
         if (offset.IsNearZero())
             return;
         for (auto* body : parts)

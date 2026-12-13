@@ -221,17 +221,26 @@ namespace MWPhysics::RagdollEnhancement
             return finite(result) ? result : JPH::Vec3(0, 0, 0);
         }
 
-        float limitViolation(JPH::QuatArg rotation) const
+        bool clampToLimits(JPH::Quat& rotation) const
         {
-            if (!validRotation(rotation))
-                return std::numeric_limits<float>::max();
             JPH::SwingTwistConstraintPart limits;
             configureLimits(limits, 0.f);
             JPH::Quat swing, twist;
             rotation.GetSwingTwist(swing, twist);
             JPH::uint clamped;
             limits.ClampSwingTwist(swing, twist, clamped);
-            return clamped ? rotationVector((swing * twist).Conjugated() * rotation).Length() : 0.f;
+            if (!clamped)
+                return false;
+            rotation = swing * twist;
+            return true;
+        }
+
+        float limitViolation(JPH::QuatArg rotation) const
+        {
+            if (!validRotation(rotation))
+                return std::numeric_limits<float>::max();
+            JPH::Quat projected = rotation;
+            return clampToLimits(projected) ? rotationVector(projected.Conjugated() * rotation).Length() : 0.f;
         }
 
     private:
