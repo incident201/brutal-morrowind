@@ -411,6 +411,24 @@ namespace MWPhysics
             return new JPH::OffsetCenterOfMassShape(shape, -shape->GetCenterOfMass());
         }
 
+        JPH::ShapeRefC makeDetachedShape(const std::vector<osg::Vec3f>& vertices, const osg::Matrixf& renderFromBody)
+        {
+            JPH::Array<JPH::Vec3> points;
+            points.reserve(vertices.size());
+            for (const auto& vertex : vertices)
+            {
+                const auto point = vertex * renderFromBody;
+                if (std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z()))
+                    points.push_back(Misc::Convert::toJolt<JPH::Vec3>(point));
+            }
+            if (points.size() < 4)
+                return {};
+            const auto shape = JPH::ConvexHullShapeSettings(points, .15f).Create();
+            if (shape.HasError() || !(shape.Get()->GetVolume() > 0.f) || !(shape.Get()->GetInnerRadius() > 0.f))
+                return {};
+            return alignWithBone(shape.Get());
+        }
+
         JPH::ShapeRefC makeCreatureShape(
             std::span<const CreatureHull> hulls, const osg::Matrixf& renderFromBody)
         {
@@ -2253,13 +2271,27 @@ namespace MWPhysics
         mHeadGeometry = geometry;
         DetachedHeadHull hull;
         geometry->accept(hull);
-        fitDetachedShape(head, hull.mPoints);
+        if (const auto shape = makeDetachedShape(hull.mPoints, head.mRenderFromBody))
+            setDetachedShape(head, shape);
     }
 
     void Ragdoll::updateDetachedLimbShapes(const MWRender::LimbSeveringGeometry* geometry)
     {
         if (!geometry || geometry->regions.empty() || geometry->regions.front().get() == mLimbGeometry.get())
             return;
+        std::array<bool, 7> resized{};
+        std::array<float, 7> growth{};
+        const auto resize = [&](std::size_t i, const JPH::Shape* shape) {
+            const auto& body = *mBodies[i];
+            if (!shape || shape == body.GetShape())
+                return;
+            const auto pose = body.GetCenterOfMassTransform();
+            const auto piece = mPartFragment[i];
+            const float oldBottom = shapeBottom(*body.GetShape(), pose);
+            growth[piece] = std::max(growth[piece], oldBottom - shapeBottom(*shape, pose));
+            setDetachedShape(*mParts[i], shape);
+            resized[piece] = true;
+        };
         if (mCreature)
         {
             if (cutMask() != geometry->mask || mCreature->mBind.empty()
@@ -2288,8 +2320,6 @@ namespace MWPhysics
             if (vertices.empty())
                 return;
             mFittedCutMask = geometry->mask;
-            std::array<bool, 7> resized{};
-            std::array<float, 7> growth{};
             for (std::size_t i = 0; i < vertices.size(); ++i)
             {
                 if (!affected[mPartFragment[i]])
@@ -2303,57 +2333,36 @@ namespace MWPhysics
                     const auto hulls = mCreature->mParts[i].fitCutHulls(std::move(vertices[i]));
                     shape = makeCreatureShape(hulls, mParts[i]->mRenderFromBody);
                 }
-                if (shape && shape.GetPtr() != mBodies[i]->GetShape())
-                {
-                    const auto pose = mBodies[i]->GetCenterOfMassTransform();
-                    const auto piece = mPartFragment[i];
-                    const float oldBottom = shapeBottom(*mBodies[i]->GetShape(), pose);
-                    growth[piece] = std::max(growth[piece], oldBottom - shapeBottom(*shape, pose));
-                    setDetachedShape(*mParts[i], shape);
-                    resized[piece] = true;
-                }
+                resize(i, shape);
             }
-            std::array<std::vector<JPH::Body*>, 7> pieces;
-            for (std::size_t i = 0; i < mBodies.size(); ++i)
-                if (resized[mPartFragment[i]] && mBodies[i]->IsInBroadPhase())
-                    pieces[mPartFragment[i]].push_back(mBodies[i]);
-            for (std::size_t i = 0; i < pieces.size(); ++i)
-                if (!pieces[i].empty())
-                    mTaskScheduler->fitFragment(pieces[i], PhysicsTaskScheduler::FragmentFit::Resized, growth[i]);
-            return;
         }
-        // A held limb is kinematic. Wait until it regains its dynamic mass.
-        for (std::size_t i = 0; i < mParts.size(); ++i)
-            if (mPartFragment[i] >= 1 && mPartFragment[i] <= 4 && !mBodies[i]->IsDynamic())
-                return;
-        mLimbGeometry = geometry->regions.front().get();
-        const auto vertices = geometry->getCollisionVertices();
-        for (std::size_t i = 0; i < mParts.size(); ++i)
+        else
         {
-            if (mPartFragment[i] < 1 || mPartFragment[i] > 4)
-                continue;
-            auto& part = *mParts[i];
-            if (const auto it = vertices.find(part.mBone); it != vertices.end())
-                fitDetachedShape(part, it->second);
+            // A held limb is kinematic. Wait until it regains its dynamic mass.
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+                if (mPartFragment[i] >= 1 && mPartFragment[i] <= 4 && !mBodies[i]->IsDynamic())
+                    return;
+            mLimbGeometry = geometry->regions.front().get();
+            const auto vertices = geometry->getCollisionVertices();
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                if (mPartFragment[i] < 1 || mPartFragment[i] > 4)
+                    continue;
+                const auto& part = *mParts[i];
+                if (const auto it = vertices.find(part.mBone); it != vertices.end())
+                    resize(i, makeDetachedShape(it->second, part.mRenderFromBody));
+            }
         }
-    }
-
-    void Ragdoll::fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices)
-    {
-        JPH::Array<JPH::Vec3> points;
-        points.reserve(vertices.size());
-        for (const auto& vertex : vertices)
-        {
-            const auto point = vertex * part.mRenderFromBody;
-            if (std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z()))
-                points.push_back(Misc::Convert::toJolt<JPH::Vec3>(point));
-        }
-        if (points.size() < 4)
-            return;
-        const auto shape = JPH::ConvexHullShapeSettings(points, .15f).Create();
-        if (shape.HasError() || !(shape.Get()->GetVolume() > 0.f) || !(shape.Get()->GetInnerRadius() > 0.f))
-            return;
-        setDetachedShape(part, alignWithBone(shape.Get()));
+        // A new boot or an elongated paw can grow through a one-sided
+        // floor in a single SetShape. Sweep from the old support side
+        // once per piece, preserving the joint frames and velocity.
+        std::array<std::vector<JPH::Body*>, 7> pieces;
+        for (std::size_t i = 0; i < mBodies.size(); ++i)
+            if (resized[mPartFragment[i]] && mBodies[i]->IsInBroadPhase())
+                pieces[mPartFragment[i]].push_back(mBodies[i]);
+        for (std::size_t i = 0; i < pieces.size(); ++i)
+            if (!pieces[i].empty())
+                mTaskScheduler->fitFragment(pieces[i], PhysicsTaskScheduler::FragmentFit::Resized, growth[i]);
     }
 
     void Ragdoll::setDetachedShape(Part& part, const JPH::Shape* selected)

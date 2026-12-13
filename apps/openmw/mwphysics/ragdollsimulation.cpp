@@ -70,7 +70,7 @@ namespace MWPhysics
         // under the entire body. Sweep all the actual shapes instead.
         float supportDistance(const JPH::NarrowPhaseQuery& query, const std::vector<JPH::Body*>& parts,
             JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly, float reach = sStepSizeDown,
-            const JPH::ObjectLayerFilter& surfaces = RestingSurface{})
+            const JPH::ObjectLayerFilter& surfaces = RestingSurface{}, JPH::Vec3* surfacePoint = nullptr)
         {
             struct Support final : JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>
             {
@@ -89,8 +89,11 @@ namespace MWPhysics
                     continue;
                 auto pose = body->GetCenterOfMassTransform();
                 pose.SetTranslation(pose.GetTranslation() + offset);
+                const float previous = support.GetEarlyOutFraction();
                 query.CastShape(JPH::RShapeCast(body->GetShape(), JPH::Vec3::sReplicate(1.f), pose, travel),
                     settings, pose.GetTranslation(), support, {}, surfaces, owner);
+                if (surfacePoint && support.HadHit() && support.GetEarlyOutFraction() < previous)
+                    *surfacePoint = JPH::Vec3(pose.GetTranslation() + support.mHit.mContactPointOn2);
                 if (support.HadHit() && support.mHit.mFraction <= 0.f)
                     return 0.f;
             }
@@ -414,10 +417,17 @@ namespace MWPhysics
                 // miss that face entirely. Sweep just the added depth from
                 // the old support side, respecting stairs and sloped ground.
                 const float sweep = reach + 2.f * contactDistance;
+                auto point = JPH::Vec3::sZero();
                 const float gap = supportDistance(query, parts, JPH::Vec3(0, 0, sweep),
-                    owner, true, sweep, FixedScenery{});
+                    owner, true, sweep, FixedScenery{}, &point);
                 if (gap > 0.f && gap + contactDistance < sweep)
+                {
                     best.SetZ(sweep - gap);
+                    // The replacement can be wholly under a double-sided floor.
+                    // Let clipTranslation return it through that floor, but keep
+                    // the ceiling and walls on the far side of the contact solid.
+                    safeAnchor = point + JPH::Vec3(0, 0, contactDistance);
+                }
             }
             project(best);
             // A corner can trap a limb below the supporting surface. Try

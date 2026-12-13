@@ -1760,6 +1760,32 @@ namespace
         mScheduler.removeRagdollBodies(parts, {}, nullptr);
     }
 
+    TEST_F(JoltWorld, NewFootHullCanReturnThroughTheBackFaceOfItsSupport)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        add(floor.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+
+        // A paw can start wholly below a thin floor after a shape change.
+        // The upward correction encounters the added back face at a
+        // positive fraction, even though the old shape rested above it.
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, -6), Quat::sIdentity(),
+            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3::sZero(), RagdollStart::Saved);
+        mScheduler.fitFragment({ body }, PhysicsTaskScheduler::FragmentFit::Resized, 9.f);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 3.f, .01);
+        step(60);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 3.f, .1);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
     TEST_F(JoltWorld, LegacyCreatureFragmentsSleepOnlyOnSupportAndCanWakeIndependently)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);

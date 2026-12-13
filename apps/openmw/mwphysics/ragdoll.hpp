@@ -170,7 +170,6 @@ namespace MWPhysics
         std::string encodePartPoses(bool allCuts) const;
         struct Part;
         void setDetachedShape(Part& part, const JPH::Shape* shape);
-        void fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices);
         void alignFragmentJoints(std::vector<JPH::RMat44>& poses, const std::vector<unsigned>& fragments) const;
         void alignNpcFragments(std::vector<JPH::RMat44>& poses, std::string_view bonePose,
             const JPH::RMat44& frame, const std::vector<unsigned>& fragments) const;
