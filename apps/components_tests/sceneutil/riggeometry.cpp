@@ -2,6 +2,7 @@
 #include <components/sceneutil/skeleton.hpp>
 
 #include <gtest/gtest.h>
+#include <array>
 #include <chrono>
 #include <iostream>
 #include <osg/MatrixTransform>
@@ -63,6 +64,49 @@ namespace
             return cull->geometry;
         }
     };
+
+    TEST_F(RigGeometryTest, ContactUsesBlendedWeightsOnTheRenderedTriangle)
+    {
+        osg::ref_ptr<osg::MatrixTransform> head = new osg::MatrixTransform;
+        head->setName("Head");
+        skeleton->addChild(head);
+        for (const auto& p : { osg::Vec3(0, 1, 0), osg::Vec3(0, 0, 0) })
+        {
+            positions->push_back(p);
+            normals->push_back(osg::Vec3(0, 0, 1));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+        }
+        source->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        rig->setSourceGeometry(source);
+        SceneUtil::RigGeometry::BoneInfo torso;
+        torso.mName = "bone";
+        torso.mBoundSphere = osg::BoundingSphere(osg::Vec3(), 2);
+        auto skull = torso;
+        skull.mName = "Head";
+        rig->setBoneInfo({ torso, skull });
+        rig->setInfluences({ { { 1, 1.f } }, { { 0, 1.f } }, { { 1, .6f }, { 0, .4f } } });
+        ASSERT_NE(frame(1), nullptr);
+        EXPECT_EQ(rig->getHitBone(0, { .95, .03, 0 }), "Head");
+        EXPECT_EQ(rig->getHitBone(0, { .05, .90, 0 }), "bone");
+        // The closest vertex is dominated by Head. The weighted point is not.
+        EXPECT_EQ(rig->getHitBone(0, { .01, .3, 0 }), "bone");
+        EXPECT_TRUE(rig->getHitBone(1, {}).empty());
+
+        // Iterating the skinning groups does not preserve vertex order.
+        // Cut connectivity must still use the original triangle indices.
+        const auto vertices = rig->collectDominantBoneVertices({ skeleton.get(), skin.get(), rig.get() },
+            [](std::string_view) { return osg::Matrixf::identity(); });
+        ASSERT_EQ(vertices.size(), 3u);
+        std::array<bool, 3> seen{};
+        for (const auto& vertex : vertices)
+        {
+            ASSERT_LT(vertex.mIndex, seen.size());
+            EXPECT_FALSE(seen[vertex.mIndex]);
+            seen[vertex.mIndex] = true;
+            EXPECT_EQ(vertex.mPosition, (*positions)[vertex.mIndex]);
+            EXPECT_EQ(vertex.mBoneName, vertex.mIndex == 1 ? "bone" : "Head");
+        }
+    }
 
     TEST_F(RigGeometryTest, NestedSkinFollowsItsInfluencingBoneOnce)
     {

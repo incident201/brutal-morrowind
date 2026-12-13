@@ -71,6 +71,9 @@ namespace SceneUtil
         void setBonePoseOverrides(BonePoseOverrides overrides);
         void clearBonePoseOverrides();
         std::vector<std::string> getInfluencingBoneNames() const;
+        // The triangle number and point are from the same local-space
+        // intersection against the last published skinning buffer.
+        std::string_view getHitBone(unsigned primitive, const osg::Vec3d& point) const;
         std::vector<unsigned short> getVerticesInfluencedBy(std::string_view bone) const;
         void accumulateBoneWeights(std::string_view bone, std::vector<float>& weights) const;
 
@@ -82,6 +85,7 @@ namespace SceneUtil
             std::string mBoneName;
             osg::Vec3f mPosition;
             float mWeight = 0.f;
+            unsigned short mIndex = 0; // original vertex, including UV duplicates
         };
 
         // Evaluate skinned vertex positions at the supplied bone pose (typically template bind pose)

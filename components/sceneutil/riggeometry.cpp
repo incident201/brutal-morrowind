@@ -1,6 +1,7 @@
 #include "riggeometry.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <osg/MatrixTransform>
@@ -240,6 +241,62 @@ namespace SceneUtil
         return result;
     }
 
+    std::string_view RigGeometry::getHitBone(unsigned primitive, const osg::Vec3d& point) const
+    {
+        const auto* geometry = getGeometry(mLastFrameNumber);
+        if (!geometry || !mData)
+            return {};
+        const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
+        if (!vertices)
+            return {};
+
+        // RigGeometry is a Drawable, so OSG does not reliably supply an
+        // indexList and ratioList. Use the same triangle order as accept().
+        struct Triangle
+        {
+            unsigned wanted = 0, current = 0;
+            std::array<unsigned, 3> indices{};
+            void operator()(unsigned a, unsigned b, unsigned c)
+            {
+                if (current++ == wanted)
+                    indices = { a, b, c };
+            }
+        };
+        osg::TriangleIndexFunctor<Triangle> hit;
+        hit.wanted = primitive;
+        geometry->accept(hit);
+        if (primitive >= hit.current || *std::max_element(hit.indices.begin(), hit.indices.end()) >= vertices->size())
+            return {};
+        const osg::Vec3d a = (*vertices)[hit.indices[0]];
+        const osg::Vec3d u = osg::Vec3d((*vertices)[hit.indices[1]]) - a;
+        const osg::Vec3d v = osg::Vec3d((*vertices)[hit.indices[2]]) - a;
+        const auto normal = u ^ v;
+        const double area = normal.length2();
+        if (area < 1e-16)
+            return {};
+        const double bWeight = (((point - a) ^ v) * normal) / area;
+        const double cWeight = ((u ^ (point - a)) * normal) / area;
+        const std::array<double, 3> barycentric{ 1. - bWeight - cWeight, bWeight, cWeight };
+        // Aggregate across all three corners. Picking the nearest vertex
+        // alone can send the same hit to either side of a blended joint.
+        std::vector<double> weights(mData->mBones.size());
+        for (const auto& [influences, indices] : mData->mInfluences)
+        {
+            double weight = 0;
+            for (std::size_t corner = 0; corner < 3; ++corner)
+                if (std::binary_search(indices.begin(), indices.end(), hit.indices[corner]))
+                    weight += std::clamp(barycentric[corner], 0., 1.);
+            if (weight > 0)
+                for (const auto& [bone, influence] : influences)
+                    if (bone < weights.size())
+                        weights[bone] += weight * influence;
+        }
+        const auto best = std::max_element(weights.begin(), weights.end());
+        if (best == weights.end() || *best <= 0)
+            return {};
+        return mData->mBones[best - weights.begin()].mName;
+    }
+
     std::vector<unsigned short> RigGeometry::getVerticesInfluencedBy(std::string_view name) const
     {
         std::vector<unsigned short> result;
@@ -356,7 +413,7 @@ namespace SceneUtil
                     continue;
                 const osg::Vec3f pos = (*sourcePositions)[vertex] * matrix;
                 if (std::isfinite(pos.x()) && std::isfinite(pos.y()) && std::isfinite(pos.z()))
-                    result.push_back({ ownerName, pos, bestWeight / totalWeight });
+                    result.push_back({ ownerName, pos, bestWeight / totalWeight, vertex });
             }
         }
         return result;
