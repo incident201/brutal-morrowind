@@ -80,6 +80,19 @@ namespace
         EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 2, 0 }));
     }
 
+    TEST(Dismemberment, ParentWeightsAtTheRimDoNotEraseTheWholePaw)
+    {
+        const std::vector<osg::Vec3f> points{ { -1, 0, 0 }, { -1, 1, 0 }, { 1, 0, 0 },
+            { 2, 0, 0 }, { 1, 1, 0 } };
+        const std::vector<std::array<unsigned, 3>> faces{ { 0, 1, 2 }, { 2, 3, 4 } };
+        const std::vector<float> weights{ 0, 0, 0, 1, 1 };
+        const std::vector<unsigned> protectedRegions{ 1, 1, 1, 0, 0 };
+        std::vector<unsigned> regions{ 0, 4, 0, 0, 0 };
+        MWRender::CutIslands islands(points, faces);
+        islands.classify(points, {}, { 1, 0, 0 }, weights, 1, regions, weights, protectedRegions);
+        EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 4, 1, 1, 1 }));
+    }
+
     TEST(Dismemberment, ASharedEdgeWithinTheKneeCannotBecomeAWaistSeam)
     {
         // The tip of a folded leg lies across the cut, with a pair of

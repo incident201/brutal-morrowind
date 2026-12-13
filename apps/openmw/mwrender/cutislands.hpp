@@ -93,9 +93,21 @@ namespace MWRender
                 const float proximal = !mPositive[i] && !joint.empty() ? joint[i] : 0.f;
                 mVotes[root(i)] += detachedWeights[i] - proximal - .5f;
             }
+            bool detached = false;
             for (unsigned i = 0; i < vertices.size(); ++i)
                 if (mVotes[root(i)] > 0.f)
+                {
                     regions[i] |= bit;
+                    detached = true;
+                }
+
+            // A foreleg or paw can begin with a ring weighted entirely
+            // to its parent (e.g. the muskrat). When protecting that ring
+            // erased the whole limb, use the actual plane on this skin.
+            // No bits have been assigned for it yet. Waist partitions
+            // have no joint weights and keep their separate seam rules.
+            if (!detached && !joint.empty() && !protectedRegions.empty())
+                classify(vertices, center, normal, detachedWeights, bit, regions, joint);
         }
     };
 }
