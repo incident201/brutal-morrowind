@@ -712,6 +712,7 @@ namespace MWPhysics
                 bool mHasChildTransform = false;
                 bool mHasDirectDrawable = false;
                 bool mHasInlineController = false;
+                bool mInfluencesSkin = false;
             };
             std::map<std::string, BoneNode, std::less<>> mBones;
             struct Attachment
@@ -800,7 +801,10 @@ namespace MWPhysics
                     = [&](std::string_view name) -> std::optional<osg::Matrixf> {
                     const std::string lower = Misc::StringUtils::lowerCase(name);
                     if (const auto it = mData.mBones.find(lower); it != mData.mBones.end())
+                    {
+                        it->second.mInfluencesSkin = true;
                         return it->second.mBindWorld;
+                    }
                     if (const auto it = mData.mAttachments.find(lower); it != mData.mAttachments.end())
                         it->second.mCarriesMesh = true;
                     return std::nullopt;
@@ -2842,7 +2846,16 @@ namespace MWPhysics
                     else if (const auto merged = welded.find(name); merged != welded.end())
                         owner = merged->second;
                     else if (const auto parent = bind.find(node.mParentLower); parent != bind.end())
+                    {
                         owner = parent->second.mOwner;
+                        // The last two tail joints of TR cattle contribute
+                        // to the skin but never have the largest weight.
+                        // They share a hull with the preceding link. Keep
+                        // their relative pose when restoring that hull.
+                        if (owner >= 0 && node.mInfluencesSkin && td.mAnimatedPivots.contains(name)
+                            && liveBones.contains(name))
+                            rig.mWeldedBones.push_back({ node.mOriginalName, owner, node.mBindLocal });
+                    }
                     bind.emplace(name, CreatureRig::BindBone{ node.mBindWorld, owner });
                 }
                 // Some permanent meshes (TR draugr forearms) are bound
