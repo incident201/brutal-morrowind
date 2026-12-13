@@ -151,7 +151,9 @@ namespace MWPhysics
             const std::vector<JPH::Body*>& bodies, const LimbSevering::Split& split,
             const JPH::Vec3& cutVelocity,
             const std::optional<std::vector<JPH::RMat44>>& desiredPose);
-        void fitRestoredFragment(const std::vector<JPH::Body*>& parts, bool sleepOnSupport = false);
+        enum class FragmentFit { Resting, SleepOnSupport, Resized };
+        void fitFragment(const std::vector<JPH::Body*>& parts, FragmentFit mode = FragmentFit::Resting,
+            float growth = 0.f);
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
             const JPH::Vec3& linear, const JPH::Vec3& angular);
         std::vector<JPH::RMat44> readRigidBodyTransforms(const std::vector<JPH::Body*>& bodies,

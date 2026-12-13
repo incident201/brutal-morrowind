@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <apps/openmw/mwphysics/ragdoll.hpp>
+#include <apps/openmw/mwrender/cutislands.hpp>
 #include <apps/openmw/mwrender/cutlayout.hpp>
+#include <apps/openmw/mwrender/cutplane.hpp>
+#include <apps/openmw/mwrender/limbsevering.hpp>
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
@@ -54,6 +57,169 @@ namespace
     }
 
     using namespace MWPhysics;
+
+    TEST(Dismemberment, APlaneThroughAFoldedLegDoesNotSliceAnUnrelatedPatch)
+    {
+        // The leg crosses the plane at x=0. Its distal half has a split
+        // UV seam. The belly and the other leg also cross the same plane.
+        const std::vector<osg::Vec3f> vertices{ { -1, 0, 0 }, { -1, 1, 0 }, { 1, 0, 0 },
+            { 1, 0, 0 }, { 2, 0, 0 }, { 2, 1, 0 }, { -1, 2, 0 }, { 1, 2, 0 }, { 1, 3, 0 },
+            { -1, 4, 0 }, { 1, 4, 0 }, { -1, 5, 0 } };
+        const std::vector<std::array<unsigned, 3>> triangles{ { 0, 1, 2 }, { 3, 4, 5 }, { 6, 7, 8 }, { 9, 10, 11 } };
+        MWRender::CutIslands islands(vertices, triangles);
+        std::vector<unsigned> regions(vertices.size());
+        std::vector<float> weights(vertices.size());
+        weights[2] = .35f;
+        weights[3] = .35f;
+        weights[4] = weights[5] = 1.f;
+        weights[7] = .6f;
+        islands.classify(vertices, {}, { 1, 0, 0 }, weights, 1, regions);
+        std::fill(weights.begin(), weights.end(), 0.f);
+        weights[10] = 1.f;
+        islands.classify(vertices, {}, { -1, 0, 0 }, weights, 2, regions);
+        EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 2, 0 }));
+    }
+
+    TEST(Dismemberment, SharedHemIncludesPelvisWeightsButNotTwoBoots)
+    {
+        const std::vector<osg::Vec3f> points{ { -1, 0, -1 }, { -2, 0, -1 }, { -1, 0, 3 },
+            { 1, 0, -1 }, { 2, 0, -1 }, { 1, 0, 3 }, { 0, 0, -1 }, { 0, 0, -1 } };
+        const std::array<unsigned char, 8> sides{ 1, 1, 0, 2, 2, 0, 0, 0 };
+        std::vector<std::array<unsigned, 3>> triangles{ { 0, 1, 2 }, { 3, 4, 5 }, { 2, 5, 6 } };
+        const auto covered = [&] {
+            MWRender::CutIslands islands(points, triangles);
+            return islands.joinsShins(points, {}, { 0, 0, -1 }, sides);
+        };
+        EXPECT_FALSE(covered());
+        triangles.push_back({ 0, 2, 6 });
+        EXPECT_FALSE(covered());
+        triangles.push_back({ 3, 5, 7 }); // UV duplicate of vertex 6
+        EXPECT_TRUE(covered());
+    }
+
+    TEST(Dismemberment, AShoulderCanOwnVerticesOnBothSidesOfItsCut)
+    {
+        const std::array<osg::Vec3f, 4> points{ { { -1, 0, 0 }, { -1, 1, 0 }, { 1, 0, 0 }, { 1, 1, 0 } } };
+        const std::array<std::array<unsigned, 3>, 2> faces{ { { 0, 1, 2 }, { 2, 1, 3 } } };
+        const std::array<float, 4> arm{ .9f, .9f, 1.f, 1.f }, shoulder{ .9f, .9f, .8f, .8f };
+        std::array<unsigned, 4> regions{};
+        MWRender::CutIslands islands(points, faces);
+        islands.classify(points, {}, { 1, 0, 0 }, arm, 4u, regions, shoulder);
+        EXPECT_EQ(regions, (std::array<unsigned, 4>{ 0, 0, 4, 4 }));
+    }
+
+    TEST(Dismemberment, TheSectionLimitIsLocalAndScaledPerActor)
+    {
+        CreatureRig rig;
+        rig.mParts.resize(4);
+        const auto box = [&](int part, int parent, osg::Vec3f pos, osg::Vec3f half) {
+            auto& p = rig.mParts[part];
+            p.mParent = parent;
+            p.mBindWorld.makeTranslate(pos);
+            auto& hull = p.mHulls.emplace_back();
+            for (float x : { -half.x(), half.x() })
+                for (float y : { -half.y(), half.y() })
+                    for (float z : { -half.z(), half.z() })
+                        hull.mVertices.emplace_back(x, y, z);
+        };
+        box(0, -1, {}, { 50, 50, 50 });
+        box(1, 0, { 0, 0, 15 }, { 48, 48, 40 });
+        box(2, 1, { 0, 0, 90 }, { 150, 15, 20 });
+        box(3, 1, { 0, 0, 42 }, { 5, 6, 12 });
+        rig.mParts[3].mCenter = { 0, 0, -6 };
+        rig.mAnimalCuts.mMask = 60;
+        rig.mAnimalCuts.mJoints[5].mPart = 1;
+        rig.mAnimalCuts.mJoints[4].mPart = 2;
+        rig.mAnimalCuts.mJoints[3].mPart = rig.mAnimalCuts.mJoints[2].mPart = 3;
+        const auto sections = CreatureSections::measure(rig);
+        EXPECT_FLOAT_EQ(sections.mWidths[5], 100.f);
+        EXPECT_NEAR(sections.mWidths[4], 30.f, .001f);
+        EXPECT_NEAR(sections.mWidths[2], 10.f, .001f);
+        EXPECT_EQ(sections.available(.5f) & 60u, 60u);
+        EXPECT_EQ(sections.available(1.f) & 60u, 28u);
+        EXPECT_EQ(sections.available(3.f) & 60u, 12u);
+        EXPECT_EQ(sections.available(8.f) & 60u, 0u);
+        // The elbow pivot and the centre of mass both fall in a gap.
+        // A missing plane must not turn a scaled-up limb into a free cut.
+        rig.mParts[3].mHulls.clear();
+        rig.mParts[3].mCenter = {};
+        for (float z : { -24.f, 24.f })
+        {
+            box(3, 1, { 0, 0, 42 }, { 5, 6, 8 });
+            for (auto& vertex : rig.mParts[3].mHulls.back().mVertices)
+                vertex.z() += z;
+        }
+        const auto compound = CreatureSections::measure(rig);
+        EXPECT_NEAR(compound.mWidths[2], 10.f, .001f);
+        EXPECT_EQ(compound.available(8.f) & 12u, 0u);
+        CreatureSections asymmetric;
+        asymmetric.mWidths = { 20, 80, 72, 72, 50, 50 };
+        EXPECT_EQ(asymmetric.available(1.f), 60u);
+        asymmetric.mSharedHem = true;
+        EXPECT_EQ(asymmetric.available(.1f), 60u);
+    }
+
+    TEST(Dismemberment, OneSwingUsesOneWorldPlaneEvenOnFoldedLegs)
+    {
+        using MWRender::CutVariation;
+        for (const float facing : { -1.f, 1.f })
+        {
+            const CutVariation::Shaft left{ { 7312, -435, 37 }, { 0, 0, -1 }, 26 };
+            const CutVariation::Shaft right{ { 7328, -430, 37 }, { 0, .6f, -.8f * facing }, 21 };
+            for (unsigned seed = 0; seed < 100; ++seed)
+            {
+                const auto sample = CutVariation::sample(seed, 3);
+                const float f = .15f + sample.height * .08f;
+                std::array<osg::Vec3f, 2> normals;
+                std::array<float, 2> distances;
+                ASSERT_TRUE(sample.paired(left, right, f, .23f, normals, distances));
+                EXPECT_NEAR(std::abs(normals[0] * normals[1]), 1.f, 1e-5f);
+                const auto center = left.pivot + normals[0] * distances[0];
+                unsigned i = 0;
+                for (const auto& shaft : { left, right })
+                {
+                    const auto intersection = shaft.pivot + shaft.axis * (shaft.length * f);
+                    EXPECT_GT(normals[i] * shaft.axis, 0.f);
+                    EXPECT_NEAR((intersection - center) * normals[0], 0.f, .001f);
+                    EXPECT_NEAR((intersection - shaft.pivot) * normals[i], distances[i], .001f);
+                    ++i;
+                }
+            }
+        }
+    }
+
+    TEST(Dismemberment, BoundedVariationIsStableUntilANewJointIsCut)
+    {
+        using Geometry = MWRender::LimbSeveringGeometry;
+        for (const unsigned bit : { 1u, 2u, 4u, 8u, 16u, 32u })
+        {
+            float least = 100.f, greatest = -100.f, tilt = 0.f;
+            for (unsigned seed = 1; seed <= 64; ++seed)
+            {
+                std::vector<Geometry::Cut> cuts(1);
+                auto& cut = cuts.front();
+                cut.bit = bit;
+                cut.normal.set(0, 0, 1);
+                cut.distance = bit == 32 ? 0.f : bit < 4 ? 2.f : 10.f;
+                cut.length = 20;
+                auto repeated = cuts;
+                ASSERT_TRUE(Geometry::placeCuts(cuts, bit, seed, 1, 0, 1, false));
+                ASSERT_TRUE(Geometry::placeCuts(repeated, bit, seed, 1, 0, 1, false));
+                EXPECT_EQ(cut.normal, repeated.front().normal);
+                EXPECT_EQ(cut.distance, repeated.front().distance);
+                EXPECT_GE(cut.normal.z(), .97f);
+                EXPECT_TRUE(cut.frame.valid());
+                least = std::min(least, cut.distance);
+                greatest = std::max(greatest, cut.distance);
+                tilt = std::max(tilt, std::abs(cut.normal.x()));
+                ASSERT_TRUE(Geometry::placeCuts(cuts, bit == 4 ? 8 : 4, seed + 1, 1, 0, 1, false));
+                EXPECT_EQ(cut.normal, repeated.front().normal);
+                EXPECT_EQ(cut.distance, repeated.front().distance);
+            }
+            EXPECT_GT(tilt, .08f);
+            EXPECT_GT(greatest - least, 1.f);
+        }
+    }
 
     TEST(Dismemberment, JointPlanesRoundTripWithTheirOwnReferenceFrames)
     {
@@ -1375,7 +1541,7 @@ namespace
             pose[i].SetTranslation(pose[i].GetTranslation() + RVec3(0, 0, lift));
             mScheduler.restoreRagdollPart(*parts[i], pose[i], Vec3::sZero(), Vec3::sZero());
         }
-        mScheduler.fitRestoredFragment(parts);
+        mScheduler.fitFragment(parts);
         EXPECT_NEAR(parts.front()->GetPosition().GetZ(), 92., .01);
         EXPECT_NEAR(parts.back()->GetPosition().GetZ(), 68., .01);
         EXPECT_NEAR(RagdollEnhancement::projectedSupportLift(parts, pose), 0.f, .01);
@@ -1450,6 +1616,56 @@ namespace
         }
     }
 
+    TEST_F(JoltWorld, ANewCutClearsFloorPenetrationButKeepsAirborneMotion)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        for (float height : { 1.5f, 18.f })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, height),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, height), RagdollStart::Saved);
+            const Vec3 velocity(4, 5, 11);
+            const Vec3 spin(0, 1, 2);
+            mScheduler.bodies().SetLinearAndAngularVelocity(body->GetID(), velocity, spin);
+            mScheduler.fitFragment({ body }, PhysicsTaskScheduler::FragmentFit::Resized);
+            EXPECT_NEAR(body->GetPosition().GetZ(), std::max(height, 3.f), .01);
+            EXPECT_TRUE(body->GetLinearVelocity().IsClose(velocity));
+            EXPECT_TRUE(body->GetAngularVelocity().IsClose(spin));
+            EXPECT_TRUE(body->IsActive());
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+        }
+    }
+
+    TEST_F(JoltWorld, GrowingACutHullAcrossASingleSidedTriangleUsesTheOriginalSupportSide)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        // After fitting the skin the shape is centred below the floor.
+        // Its old bottom was at zero. Keep the two links together.
+        std::vector<JPH::Body*> parts;
+        for (float height : { -2.f, 8.f })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, height),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            parts.push_back(body);
+        }
+        mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3::sZero(), RagdollStart::Saved);
+        mScheduler.fitFragment(parts, PhysicsTaskScheduler::FragmentFit::Resized, 5.f);
+        EXPECT_NEAR(parts.front()->GetPosition().GetZ(), 3.f, .01);
+        EXPECT_NEAR(parts.back()->GetPosition().GetZ(), 13.f, .01);
+        mScheduler.removeRagdollBodies(parts, {}, nullptr);
+    }
+
     TEST_F(JoltWorld, LegacyCreatureFragmentsSleepOnlyOnSupportAndCanWakeIndependently)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
@@ -1460,7 +1676,7 @@ namespace
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
             mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(x, 0, height), RagdollStart::Saved);
-            mScheduler.fitRestoredFragment({ body }, true);
+            mScheduler.fitFragment({ body }, PhysicsTaskScheduler::FragmentFit::SleepOnSupport);
             return body;
         };
         auto* torso = piece(0, 1.5f);

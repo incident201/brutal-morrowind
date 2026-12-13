@@ -5,6 +5,11 @@
 #include "decapitation.hpp"
 #include <memory>
 
+namespace MWPhysics
+{
+    struct CreatureRig;
+}
+
 namespace MWRender
 {
     // A cut is an edge of the skeleton, ordered from the leaves towards
@@ -21,7 +26,7 @@ namespace MWRender
 
         struct Cut
         {
-            unsigned bit = 0;
+            unsigned bit = 0, parentBit = 0;
             std::string name, parent, child;
             // An arm still articulates at the elbow after separation.
             std::string distal;
@@ -34,6 +39,8 @@ namespace MWRender
             std::array<osg::Vec3f, 2> surfaceCenters, surfaceU, surfaceV;
             std::array<float, 2> surfaceRadii{};
         };
+        static bool placeCuts(std::vector<Cut>& cuts, unsigned fresh, unsigned seed, float strength,
+            float offset, float scale, bool animal);
         const Cut* find(unsigned bit) const
         {
             for (const auto& cut : cuts)
@@ -69,7 +76,7 @@ namespace MWRender
             std::vector<Cut> requestedCuts, const BoneWorld& posedBones, const BoneWorld& liveBones,
             const BoneRegion& boneRegion, const BoneTargets& boneTargets, const BoneTargets& distalTargets,
             osg::StateSet* stumpCap, osg::StateSet* fragmentCap,
-            float scale = 1.f, std::string pelvisBone = "Bip01 Pelvis");
+            float scale, std::string pelvisBone, unsigned islandMask);
         void bindDecalSource(osg::Drawable* source, int part, unsigned ordinal,
             const std::string& model, std::uint64_t fingerprint);
         void addDecal(int part, unsigned ordinal, const std::string& model, std::uint64_t fingerprint,
@@ -77,6 +84,8 @@ namespace MWRender
         void clearDecals();
         using CollisionVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
         CollisionVertices getCollisionVertices() const;
+        std::vector<std::vector<osg::Vec3f>> getCreatureCollisionVertices(
+            const MWPhysics::CreatureRig& rig, const std::vector<int>& roots) const;
         void prepareDrawBuffers();
     };
 

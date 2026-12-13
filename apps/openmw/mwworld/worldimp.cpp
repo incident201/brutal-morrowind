@@ -1628,8 +1628,9 @@ namespace MWWorld
     }
 
     bool World::startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
-        bool corpseCut)
+        CutSource source)
     {
+        const bool corpseCut = source == CutSource::Corpse;
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         if (!ptr.getClass().isActor() || ptr == getPlayerPtr() || !ptr.isInCell()
             || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
@@ -1638,17 +1639,18 @@ namespace MWWorld
         auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation)
             return false;
-        const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
+        const auto caps = MWPhysics::classifyDismemberment(ptr, animation,
+            source == CutSource::Restore ? MWPhysics::CutUse::Rebuild : MWPhysics::CutUse::New);
         if (!caps.allowed || !caps.canDecapitate)
             return false;
-        const bool fromSave = cutDirection.length2() <= 1e-6f;
+        const bool freshCut = source != CutSource::Restore && cutDirection.length2() > 1e-6f;
         // Prepare and publish per-instance geometry within the same update action.
         // The next cull sees either a complete intact NPC or both closed cut surfaces.
         if (!animation->setHeadSevered(true))
         {
             // Unsupported cut geometry must not postpone the normal death handoff.
             if (!mPhysics->hasRagdoll(ptr))
-                startNpcRagdoll(ptr, kick, std::nullopt, {}, fromSave);
+                startNpcRagdoll(ptr, kick, std::nullopt, {}, !freshCut);
             return false;
         }
         osg::Vec3f cutVelocity;
@@ -1658,13 +1660,13 @@ namespace MWWorld
             if (existing.size() > 11 && existing[11].x() != 0.f)
                 return true; // No second launch, spin, or random draw on scene retries.
             if (!mPhysics->hasRagdoll(ptr)
-                && !startNpcRagdoll(ptr, kick, std::nullopt, {}, fromSave))
+                && !startNpcRagdoll(ptr, kick, std::nullopt, {}, !freshCut))
             {
                 animation->setHeadSevered(false);
                 return false;
             }
             osg::Vec3f headAngularImpulse;
-            if (cutDirection.length2() > 1e-6f)
+            if (freshCut)
             {
                 // DM Cut sets every remaining/fragment body's velocity to
                 // 250 Source units/s along damage force, replacing old linear motion.
@@ -1692,7 +1694,7 @@ namespace MWWorld
             animation->setHeadSevered(false);
             throw;
         }
-        if (cutDirection.length2() > 1e-6f)
+        if (freshCut)
         {
             // Emit only after a fresh successful geometry/physics transaction.
             // Zero-direction save restores and already-detached retries bypass
@@ -1729,17 +1731,19 @@ namespace MWWorld
     { return mPhysics->getNpcBisectionPoseData(ptr); }
 
     bool World::startNpcBisection(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
-        const std::string& savedPose, bool corpseCut)
+        const std::string& savedPose, CutSource source)
     {
+        const bool corpseCut = source == CutSource::Corpse;
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
-        const bool freshCut = savedPose.empty() && cutDirection.length2() > 1e-6f;
+        const bool freshCut = source != CutSource::Restore && savedPose.empty() && cutDirection.length2() > 1e-6f;
         const osg::Vec3f initialKick = savedPose.empty() ? kick : osg::Vec3f();
         if (!ptr.getClass().isActor() || ptr == getPlayerPtr() || !ptr.isInCell()
             || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation) return false;
-        const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
+        const auto caps = MWPhysics::classifyDismemberment(ptr, animation,
+            source == CutSource::Restore ? MWPhysics::CutUse::Rebuild : MWPhysics::CutUse::New);
         if (!caps.allowed || !caps.canBisect) return false;
         if (!animation->setTorsoSevered(true))
         {
@@ -1844,23 +1848,26 @@ namespace MWWorld
     }
 
     bool World::startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-        const osg::Vec3f& cutDirection, const std::string& savedPose, bool corpseCut, std::string_view bonePose)
+        const osg::Vec3f& cutDirection, const std::string& savedPose, CutSource source, std::string_view bonePose)
     {
+        const bool corpseCut = source == CutSource::Corpse;
         if (!Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment) return false;
         if (!mask || (mask & ~15u) || !ptr.getClass().isActor() || ptr == getPlayerPtr()
             || !ptr.isInCell() || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation) return false;
-        const auto caps = MWPhysics::classifyHumanoidDismemberment(ptr, animation);
-        if (!caps.allowed || ((mask & 3u) && !caps.canSeverLegs) || ((mask & 12u) && !caps.canSeverArms))
-            return false;
+        const auto caps = MWPhysics::classifyDismemberment(ptr, animation,
+            source == CutSource::Restore ? MWPhysics::CutUse::Rebuild : MWPhysics::CutUse::New);
         const unsigned physicalMask = mPhysics->getNpcRagdollStatus(ptr).mLimbsMask;
-        mask |= physicalMask;
-        if (physicalMask == mask) return animation->setLimbsSevered(mask);
         const unsigned newMask = mask & ~physicalMask;
+        if (!caps.allowed || (newMask & ~caps.mask()))
+            return false;
+        mask |= physicalMask;
+        if (!newMask)
+            return animation->setLimbsSevered(mask);
         const unsigned previousMask = animation->getSeveredLimbsMask();
-        const bool fresh = savedPose.empty() && cutDirection.length2() > 1e-6f;
+        const bool fresh = source != CutSource::Restore && savedPose.empty() && cutDirection.length2() > 1e-6f;
         const osg::Vec3f initialKick = savedPose.empty() ? kick : osg::Vec3f();
         if (!animation->setLimbsSevered(mask))
         {

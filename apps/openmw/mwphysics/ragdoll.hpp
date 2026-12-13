@@ -22,6 +22,7 @@
 namespace JPH
 {
     class RagdollSettings;
+    class Shape;
 }
 
 namespace MWRender
@@ -121,7 +122,8 @@ namespace MWPhysics
         bool hasDetachedFragments() const { return mHeadDetached || mTorsoDetached || mSeveredLimbsMask != 0; }
         float minDetachedFragmentDistance(const osg::Vec3f& from) const;
         void syncDetachedFragmentTransforms(unsigned fragment) const;
-        std::string_view classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const;
+        // A single cut bit in the common layout, or zero for no valid joint.
+        unsigned classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const;
         std::vector<osg::Vec3f> getHeadState() const;
         // Nearest unobstructed collision surface in the kick cone, using the
         // current physical pose. Returns its distance, or a negative value.
@@ -167,10 +169,12 @@ namespace MWPhysics
         unsigned cutMask() const;
         std::string encodePartPoses(bool allCuts) const;
         struct Part;
+        void setDetachedShape(Part& part, const JPH::Shape* shape);
         void fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices);
         void alignFragmentJoints(std::vector<JPH::RMat44>& poses, const std::vector<unsigned>& fragments) const;
         void alignNpcFragments(std::vector<JPH::RMat44>& poses, std::string_view bonePose,
             const JPH::RMat44& frame, const std::vector<unsigned>& fragments) const;
+        std::optional<std::size_t> cutPart(unsigned bit) const;
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
         bool isDescendantOf(std::size_t part, std::size_t root) const;
         void makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass);
@@ -232,7 +236,8 @@ namespace MWPhysics
         std::vector<osg::Vec3f> mHeadDetachPartVelocities;
         UnsupportedExtremityBones mUnsupportedExtremityBones;
         bool mRegistered = false;
-        bool mCreature = false;
+        unsigned mFittedCutMask = 0;
+        const CreatureRig* mCreature = nullptr; // model cache, shared by all instances
         float mTotalMass = 0.f; // Immutable dynamic mass; held fragments temporarily have zero inverse mass.
         float mKickScale = 1.f;
         bool mWaterEnabled = false;

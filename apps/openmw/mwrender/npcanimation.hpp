@@ -218,8 +218,8 @@ namespace MWRender
         bool collectCutSources(CutSources& out) override;
         void commitCutSources(const CutSources& sources) override;
         void bindCutDecals(LimbSeveringGeometry& geometry) override;
-        bool rebuildSeveredTorso() override;
-        bool rebuildSeveredHead(bool prewarmOnly = false) override;
+        bool rebuildStandaloneTorso() override;
+        bool rebuildStandaloneHead(bool prewarmOnly = false) override;
         bool canPrewarmDecapitationMaterial() const override;
         bool hasPendingDecapitationWarm() const override { return bool(mDecapitationRenderPrewarm); }
         unsigned getLimbReplacedPartMask() const override;

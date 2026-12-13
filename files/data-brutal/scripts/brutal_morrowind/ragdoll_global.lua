@@ -117,7 +117,7 @@ return {
             for key, entry in pairs(pending) do
                 local actor = entry.actor
                 if not settings.get('dismemberment') then
-                    entry.decapitate,entry.bisect,entry.limbs=nil,nil,nil
+                    entry.decapitate,entry.bisect,entry.limbs,entry.cutState=nil,nil,nil,nil
                 end
                 if not settings.get('ragdollEnabled') then pending[key]=nil
                 else
@@ -129,7 +129,7 @@ return {
                 else
                 local fresh=not entry.fromSave
                 if fresh and (entry.age>FRESH_WINDOW or equipmentKey(actor)~=entry.equipment) then
-                    entry.decapitate,entry.bisect,entry.limbs=nil,nil,nil
+                    entry.decapitate,entry.bisect,entry.limbs,entry.cutState=nil,nil,nil,nil
                     entry.velocity=util.vector3(0,0,0)
                 end
                 -- Early pose announcements only supply anatomy to simultaneous cut
@@ -152,7 +152,7 @@ return {
                     local limbPose = entry.limbs and type(entry.limbSavedPose)=='string'
                         and entry.limbSavedPose:match('^LSP[123]')
                     if not state and entry.fromSave and limbPose=='LSP3' and type(entry.limbAssembly)=='string'
-                        and entry.limbAssembly:sub(1,4)=='RGB1' then
+                        and entry.limbAssembly:match('^RGB[12]') then
                         -- Fit the original connected skeleton before restoring its
                         -- separate pieces. The current death animation can have
                         -- different shoulder and neck pivots and joint limits.
@@ -171,7 +171,8 @@ return {
                             -- The limb snapshot covers the whole ragdoll. Queue it last, after
                             -- removing the neck and spine joints, so it never pulls them apart.
                             if decapPending then
-                                decapitate(actor,entry.velocity,entry.decapDirection,entry.corpseCut==true,entry.headCutPoseData)
+                                decapitate(actor,entry.velocity,entry.decapDirection,entry.corpseCut==true,
+                                    entry.headCutPoseData,entry.fromSave)
                             end
                             if entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData then
                                 -- Old saves without a neck frame need the connected pose first.
@@ -179,12 +180,12 @@ return {
                             else
                                 if waistPending then
                                     bisect(actor,entry.velocity,entry.torsoDirection,
-                                        not limbPose and entry.torsoPose or nil,entry.corpseCut==true)
+                                        not limbPose and entry.torsoPose or nil,entry.corpseCut==true,entry.fromSave)
                                 end
                                 if limbsPending then
                                     severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection,
                                         entry.limbSavedPose,entry.limbCorpseCut==true,
-                                        (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil)
+                                        (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil,entry.fromSave)
                                 end
                             end
                         end

@@ -120,8 +120,6 @@ namespace MWRender
         std::shared_ptr<CreatureBloodDecals> mCreatureBloodDecals;
         void prewarmCreatureBloodDecals();
         void rebuildCreatureBloodDecals();
-        void transferCreatureBloodDecalsToHead(DecapitationGeometry& target, bool bindSources = false);
-        void transferCreatureBloodDecalsToTorso(BisectionGeometry& target, bool bindSources = false);
         void transferCreatureBloodDecalsToLimbs(LimbSeveringGeometry& target, bool bindSources = false);
         void updateCutBloodFlow(float dt);
         void emitCutBloodFlow(osg::NodeVisitor& visitor);
@@ -132,6 +130,12 @@ namespace MWRender
         std::unique_ptr<DecapitationGeometry> mDecapitation;
         std::unique_ptr<BisectionGeometry> mBisection;
         std::unique_ptr<LimbSeveringGeometry> mLimbSevering;
+        std::unique_ptr<CutLayout> mStandaloneCut;
+        unsigned mCutSeed = 0;
+        unsigned cutSeed();
+        void rememberSingleCut();
+        std::vector<std::pair<osg::Vec3f, float>> waistCandidates(const osg::Matrixf& pelvis, const osg::Vec3f& axis,
+            float scale, const std::vector<float>& offsets);
         int mDecapitationFailure = 0;
         int mBisectionFailure = 0;
         int mLimbSeveringFailure = 0;
@@ -145,8 +149,10 @@ namespace MWRender
         virtual bool hasPendingDecapitationWarm() const { return false; }
         virtual unsigned getLimbReplacedPartMask() const { return 0; }
         virtual std::vector<const osg::Node*> getDismembermentExcludedRoots() const;
-        virtual bool rebuildSeveredHead(bool prewarmOnly = false);
-        virtual bool rebuildSeveredTorso();
+        // Modular NPCs can use existing part boundaries for a single cut.
+        // Continuous creature skins always use the shared partition.
+        virtual bool rebuildStandaloneHead(bool = false) { return false; }
+        virtual bool rebuildStandaloneTorso() { return false; }
         virtual bool collectCutSources(CutSources& out);
         virtual void commitCutSources(const CutSources&) {}
         virtual void bindCutDecals(LimbSeveringGeometry& geometry);

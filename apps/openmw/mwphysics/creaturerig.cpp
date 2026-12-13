@@ -48,6 +48,7 @@
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwrender/actoranimation.hpp"
 #include "../mwrender/animation.hpp"
+#include "../mwrender/cutislands.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/livecellref.hpp"
 #include "../mwworld/ptr.hpp"
@@ -682,7 +683,57 @@ namespace MWPhysics
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
             std::set<std::string, std::less<>> mSkinBones; // lowercased
             std::set<std::string, std::less<>> mAnimatedPivots;
+            bool mSharedHem = false;
         };
+
+        bool hasSharedHem(const SceneUtil::RigGeometry& mesh, const TemplateData& data,
+            std::span<const SceneUtil::RigGeometry::DominantVertex> skin, std::string_view left, std::string_view right)
+        {
+            const auto geometry = mesh.getSourceGeometry();
+            if (!geometry || !geometry->getVertexArray())
+                return false;
+            const auto count = geometry->getVertexArray()->getNumElements();
+            if (count < 3 || count > 65535)
+                return false;
+            const auto& l = data.mBones.find(left)->second;
+            const auto& r = data.mBones.find(right)->second;
+            const auto thighL = data.mBones.find(l.mParentLower);
+            const auto thighR = data.mBones.find(r.mParentLower);
+            if (thighL == data.mBones.end() || thighR == data.mBones.end())
+                return false;
+            const osg::Vec3f knees = (l.mBindWorld.getTrans() + r.mBindWorld.getTrans()) * .5f;
+            const osg::Vec3f hips = (thighL->second.mBindWorld.getTrans() + thighR->second.mBindWorld.getTrans()) * .5f;
+            // Some digitigrade skeletons label the link just below the
+            // pelvis "Calf". Follow the whole leg and never count the
+            // connection across the groin as a skirt (e.g. the Vermai).
+            const auto foot = [&](std::string_view calf) {
+                std::string name(calf.substr(0, calf.size() - 4));
+                if (const auto it = data.mBones.find(name + "foot"); it != data.mBones.end())
+                    return osg::Vec3f(it->second.mBindWorld.getTrans());
+                return osg::Vec3f(knees + (knees - hips));
+            };
+            auto down = (foot(left) + foot(right)) * .5f - hips;
+            const float length = down.normalize();
+            if (length < .1f)
+                return false;
+            const auto section = hips + down * std::max(.5f * length, (knees - hips) * down);
+            LocalGroup group;
+            group.mPoints.resize(count, hips);
+            std::vector<unsigned char> sides(count);
+            for (const auto& v : skin)
+            {
+                group.mPoints[v.mIndex] = v.mPosition;
+                if (Misc::StringUtils::ciEqual(v.mBoneName, left))
+                    sides[v.mIndex] = 1;
+                else if (Misc::StringUtils::ciEqual(v.mBoneName, right))
+                    sides[v.mIndex] = 2;
+            }
+            osg::TriangleIndexFunctor<RigidTriangles> triangles;
+            triangles.mGroup = &group;
+            geometry->accept(triangles);
+            MWRender::CutIslands islands(group.mPoints, group.mTriangles);
+            return islands.joinsShins(group.mPoints, section, down, sides);
+        }
 
         class TemplateExtractor : public osg::NodeVisitor
         {
@@ -722,6 +773,19 @@ namespace MWPhysics
                             mData.mSkinBones.insert(lower);
                             byBone[lower].push_back(dv.mPosition);
                         }
+                    }
+                    if (!mData.mSharedHem)
+                    {
+                        std::string_view left, right;
+                        for (const auto& [name, points] : byBone)
+                        {
+                            if (name.ends_with(" l calf"))
+                                left = name;
+                            else if (name.ends_with(" r calf"))
+                                right = name;
+                        }
+                        if (!left.empty() && !right.empty())
+                            mData.mSharedHem = hasSharedHem(*rig, mData, domVerts, left, right);
                     }
                     for (auto& [lower, pts] : byBone)
                     {
@@ -1151,8 +1215,10 @@ namespace MWPhysics
             return segments;
         }
 
-        std::optional<CreatureRig> buildRuntimeCreatureRig(
-            const MWWorld::Ptr& ptr, const MWRender::Animation& animation, const std::string& modelKey)
+        enum class CutModel { Excluded, Humanoid, Automatic };
+
+        std::optional<CreatureRig> buildRuntimeCreatureRig(const MWWorld::Ptr& ptr,
+            const MWRender::Animation& animation, const std::string& modelKey, CutModel cutModel)
         {
             const auto* record = ptr.get<ESM::Creature>()->mBase;
             if (!record || record->mModel.empty())
@@ -2256,6 +2322,7 @@ namespace MWPhysics
                 // between groups without clipping a guessed skirt plane.
                 std::vector<LocalGroup> localGroups;
                 localGroups.reserve(parts[lower].mModelGroups.size());
+                std::size_t vertexCount = 0;
                 for (const auto& mg : parts[lower].mModelGroups)
                 {
                     LocalGroup lg;
@@ -2271,6 +2338,7 @@ namespace MWPhysics
                     }
                     if (lg.mPoints.size() == mg.mPoints.size())
                         lg.mTriangles = mg.mTriangles;
+                    vertexCount += lg.mPoints.size();
                     if (!lg.mPoints.empty())
                         localGroups.push_back(std::move(lg));
                 }
@@ -2287,6 +2355,7 @@ namespace MWPhysics
                 const float radius = bodyDiag * .03f / meanScale;
                 const float thickness = foot ? 2.f * partMinThickness : partMinThickness;
                 const bool simplify = archetype != CreatureArchetype::Aquatic;
+                part.mHasGeometry = vertexCount >= 4;
                 part.mHulls = buildPartHulls(localGroups, radius, thickness, simplify);
 
                 std::vector<CreatureHullFit::Child> children;
@@ -2562,6 +2631,28 @@ namespace MWPhysics
                 rig.mTotalMass += worldMass;
             }
 
+            if (cutModel == CutModel::Automatic && (rig.mArchetype == CreatureArchetype::Quadruped
+                    || rig.mArchetype == CreatureArchetype::Generic))
+                rig.mAnimalCuts = CreatureCuts::build(rig, animation);
+            if (cutModel == CutModel::Humanoid || rig.mAnimalCuts.mMask
+                || (cutModel == CutModel::Automatic && rig.mHumanoid.mHeight > 0.f))
+            {
+                for (const auto& name : td.mOrder)
+                {
+                    const auto& node = td.mBones.at(name);
+                    auto& bind = rig.mBind;
+                    int owner = -1;
+                    if (const auto part = std::find(ordered.begin(), ordered.end(), name); part != ordered.end())
+                        owner = static_cast<int>(part - ordered.begin());
+                    else if (const auto merged = welded.find(name); merged != welded.end())
+                        owner = merged->second;
+                    else if (const auto parent = bind.find(node.mParentLower); parent != bind.end())
+                        owner = parent->second.mOwner;
+                    bind.emplace(name, CreatureRig::BindBone{ node.mBindWorld, owner });
+                }
+                rig.mSections = CreatureSections::measure(rig);
+                rig.mSections.mSharedHem = !rig.mAnimalCuts.mMask && td.mSharedHem;
+            }
             return rig;
         }
 
@@ -2735,18 +2826,32 @@ namespace MWPhysics
         return {};
     }
 
-    DismemberCapabilities classifyHumanoidDismemberment(
-        const MWWorld::Ptr& ptr, const MWRender::Animation* animation)
+    DismemberCapabilities classifyDismemberment(
+        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use)
     {
         DismemberCapabilities caps;
         if (ptr.isEmpty() || !animation || ptr == MWMechanics::getPlayer())
             return caps;
 
-        const auto computeTorsoScale = [&]() {
+        const auto computeTorsoScale = [&](const CreatureRig* rig = nullptr) {
             const std::string pName = resolveHumanoidBoneName(*animation, "Bip01 Pelvis");
             const std::string nName = resolveHumanoidBoneName(*animation, "Bip01 Neck");
             if (!pName.empty() && !nName.empty())
             {
+                // A bisected corpse may have its upper body in a different
+                // cell. Its arm thickness still follows the intact model.
+                if (rig && use == CutUse::Rebuild)
+                {
+                    const auto p = rig->mBind.find(Misc::StringUtils::lowerCase(pName));
+                    const auto n = rig->mBind.find(Misc::StringUtils::lowerCase(nName));
+                    if (p != rig->mBind.end() && n != rig->mBind.end())
+                    {
+                        const float length = (n->second.mWorld.getTrans() - p->second.mWorld.getTrans()).length();
+                        const auto* node = ptr.getRefData().getBaseNode();
+                        const float scale = node ? node->getScale().x() : ptr.getCellRef().getScale();
+                        return std::clamp(length * scale / 45.f, .5f, 3.f);
+                    }
+                }
                 const auto p = animation->getBoneWorldMatrix(pName);
                 const auto n = animation->getBoneWorldMatrix(nName);
                 if (p && n)
@@ -2765,10 +2870,8 @@ namespace MWPhysics
             caps.canDecapitate = true;
             caps.canBisect = true;
             caps.canSeverArms = true;
-            if (const auto* actorAnim = dynamic_cast<const MWRender::ActorAnimation*>(animation))
-                caps.canSeverLegs = actorAnim->canSeverLegs();
-            else
-                caps.canSeverLegs = true;
+            const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(animation);
+            caps.canSeverLegs = use == CutUse::Rebuild || !actor || actor->canSeverLegs();
             caps.torsoScale = computeTorsoScale();
             return caps;
         }
@@ -2795,29 +2898,53 @@ namespace MWPhysics
         if (!rig)
             return caps;
 
+        const auto* node = ptr.getRefData().getBaseNode();
+        const float scale = node ? node->getScale().x() : ptr.getCellRef().getScale();
+        const auto sized = [&]() {
+            // Size gates govern a new cut, never reconstruction of an
+            // existing wound (including a pose imported from 0.5.2).
+            const unsigned mask = use == CutUse::New ? rig->mSections.available(scale) : 63u;
+            caps.canSeverLegs &= (mask & 3u) == 3u;
+            caps.canSeverArms &= (mask & 12u) == 12u;
+            caps.canDecapitate &= (mask & 16u) != 0;
+            caps.canBisect &= (mask & 32u) != 0;
+            caps.allowed = caps.mask() != 0;
+            return caps;
+        };
         if (const auto found = knownFleshyHumanoids().find(key); found != knownFleshyHumanoids().end())
         {
-            caps.allowed = true;
             caps.canDecapitate = found->second.canDecapitate;
             caps.canBisect = found->second.canBisect;
             caps.canSeverArms = found->second.canSeverArms;
             caps.canSeverLegs = found->second.canSeverLegs;
-            caps.torsoScale = computeTorsoScale();
-            return caps;
+            caps.torsoScale = computeTorsoScale(rig);
+            return sized();
         }
 
-        const auto* node = ptr.getRefData().getBaseNode();
-        const float scale = node ? node->getScale().x() : ptr.getCellRef().getScale();
+        // The same mesh can back a living animal and an undead variant.
+        // Eligibility is per record, while the joint mapping is per model.
+        if (const unsigned cuts = rig->mAnimalCuts.mMask)
+        {
+            if (record->mData.mType == ESM::Creature::Undead || key.find("undead") != std::string::npos
+                || key.find("skeleton") != std::string::npos)
+                return caps;
+            caps.animal = rig;
+            caps.canDecapitate = cuts & 16u;
+            caps.canBisect = cuts & 32u;
+            caps.canSeverLegs = (cuts & 3u) == 3u;
+            caps.canSeverArms = (cuts & 12u) == 12u;
+            caps.torsoScale = std::clamp(rig->mBodyExtent * scale / 130.f, .25f, 4.f);
+            return sized();
+        }
         if (!rig->mHumanoid.fits(scale))
             return caps;
 
-        caps.allowed = true;
         caps.canDecapitate = true;
         caps.canBisect = true;
         caps.canSeverArms = true;
         caps.canSeverLegs = true;
         caps.torsoScale = std::clamp(rig->mHumanoid.mSpine * scale / 45.f, .5f, 3.f);
-        return caps;
+        return sized();
     }
 
     bool CreatureRig::hasScatteredMeshes(const MWRender::Animation& animation) const
@@ -2834,6 +2961,17 @@ namespace MWPhysics
                 return true;
         }
         return false;
+    }
+
+    std::vector<CreatureHull> CreatureRigPart::fitCutHulls(std::vector<osg::Vec3f> vertices) const
+    {
+        std::sort(vertices.begin(), vertices.end());
+        vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
+        if (vertices.size() < 4)
+            return {};
+        std::vector<LocalGroup> groups(1);
+        groups.front().mPoints = std::move(vertices);
+        return buildPartHulls(groups, mRadius, std::clamp(mRadius * .08f, .4f, sMinHullThickness), false);
     }
 
     std::vector<CreatureHull> CreatureRigPart::fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const
@@ -2927,7 +3065,9 @@ namespace MWPhysics
                 return nullptr; // Retry next sampling frame; do not cache a deferred model as unsupported.
             *buildBudget = false;
         }
-        std::optional<CreatureRig> built = buildRuntimeCreatureRig(ptr, *animation, key);
+        const CutModel cutModel = dismemberBlacklist().contains(key) ? CutModel::Excluded
+            : knownFleshyHumanoids().contains(key) ? CutModel::Humanoid : CutModel::Automatic;
+        std::optional<CreatureRig> built = buildRuntimeCreatureRig(ptr, *animation, key, cutModel);
 
         std::lock_guard lock(rigMutex);
         auto [it, inserted] = rigCache.emplace(key, std::move(built));

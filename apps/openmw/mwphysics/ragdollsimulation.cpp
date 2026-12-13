@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 
+#include <Jolt/Physics/Body/MassProperties.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 
@@ -68,7 +69,8 @@ namespace MWPhysics
         // misses stair edges and can mistake a gap under one part for a gap
         // under the entire body. Sweep all the actual shapes instead.
         float supportDistance(const JPH::NarrowPhaseQuery& query, const std::vector<JPH::Body*>& parts,
-            JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly, float reach = sStepSizeDown)
+            JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly, float reach = sStepSizeDown,
+            const JPH::ObjectLayerFilter& surfaces = RestingSurface{})
         {
             struct Support final : JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>
             {
@@ -78,7 +80,6 @@ namespace MWPhysics
                         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>::AddHit(hit);
                 }
             } support;
-            const RestingSurface surfaces;
             const JPH::Vec3 travel(0, 0, -reach);
             JPH::ShapeCastSettings settings;
             settings.mUseShrunkenShapeAndConvexRadius = true;
@@ -267,7 +268,7 @@ namespace MWPhysics
         // buoyancy carry a quest corpse away before it has ever been touched.
         RestingPose fitRestingPose(const JPH::PhysicsSystem& world, const std::vector<JPH::Body*>& parts,
             const IgnoreOwner& owner, std::optional<JPH::Vec3> safeAnchor, bool rebuilt = false,
-            float reach = sStepSizeDown)
+            float reach = sStepSizeDown, bool resized = false)
         {
             const bool clearActors = safeAnchor.has_value();
             // A 0.5.2 rigid assembly could have been captured airborne
@@ -303,16 +304,21 @@ namespace MWPhysics
                     if (attempt > 0 && (shift - previous).LengthSq() < 1.e-6f)
                         break;
                     previous = shift;
-                    const float distance = supportDistance(query, parts, shift, owner, false, reach);
-                    if (distance == reach && !shift.IsNearZero())
-                        break; // Do not move off a ledge to make room for an actor.
-                    if (distance > contactDistance && distance < reach)
-                        shift.SetZ(shift.GetZ() - distance);
+                    // A cut changes the collision surface at the joint. Free a new
+                    // hull intersecting the floor without landing a flying fragment.
+                    if (!resized)
+                    {
+                        const float distance = supportDistance(query, parts, shift, owner, false, reach);
+                        if (distance == reach && !shift.IsNearZero())
+                            break; // Do not move off a ledge to make room for an actor.
+                        if (distance > contactDistance && distance < reach)
+                            shift.SetZ(shift.GetZ() - distance);
+                    }
 
                     // A standing actor can be inside the newly lowered
                     // hull of a large creature. Keep an already seated save
                     // anchored when an actor merely walks onto the corpse.
-                    const RestingSurface surfaces(clearActors || !shift.IsNearZero());
+                    const RestingSurface surfaces(!resized && (clearActors || !shift.IsNearZero()));
                     hits.Reset();
                     for (const auto* body : parts)
                     {
@@ -401,12 +407,24 @@ namespace MWPhysics
                 }
             };
 
+            if (resized && reach > contactDistance)
+            {
+                // A new hull can grow through a thin, one-sided floor in a
+                // single SetShape. From underneath, an overlap query can
+                // miss that face entirely. Sweep just the added depth from
+                // the old support side, respecting stairs and sloped ground.
+                const float sweep = reach + 2.f * contactDistance;
+                const float gap = supportDistance(query, parts, JPH::Vec3(0, 0, sweep),
+                    owner, true, sweep, FixedScenery{});
+                if (gap > 0.f && gap + contactDistance < sweep)
+                    best.SetZ(sweep - gap);
+            }
             project(best);
             // A corner can trap a limb below the supporting surface. Try
             // nearby approaches, always sweeping from the original pose.
             // Overhead objects can be intentional (a hanging trophy or an
             // anchored corpse). Do not move a body around or on top of them.
-            if (buried || (bestDepth.first == 0.f && bestDepth.second > 0.f))
+            if (!resized && (buried || (bestDepth.first == 0.f && bestDepth.second > 0.f)))
             {
                 const auto x = JPH::Vec3::sAxisX(), y = JPH::Vec3::sAxisY();
                 for (const auto& direction : { x, -x, y, -y, x + y, x - y, -x + y, -x - y })
@@ -594,8 +612,9 @@ namespace MWPhysics
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         JPH::CollideShapeSettings settings;
         settings.mMaxSeparationDistance = mWorld.GetPhysicsSettings().mPenetrationSlop * 2.f;
-        for (const auto* body : bodies)
+        for (std::size_t link = 0; link < bodies.size(); ++link)
         {
+            const auto* body = bodies[link];
             if (!body->IsInBroadPhase())
                 continue;
             if (body->IsDynamic())
@@ -637,11 +656,19 @@ namespace MWPhysics
                 const auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                 if (!other)
                     continue;
-                if (Layers::group(other->GetObjectLayer()) & Layers::SCENERY)
+                const auto normal = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                const float up = normal.GetZ();
+                const bool scenery = Layers::group(other->GetObjectLayer()) & Layers::SCENERY;
+                // A folded limb can rest on another link even when the
+                // knee is high above the hip. Report actual supports by
+                // physical link index. Ignore overlapping joint neighbours
+                // which the ragdoll collision filter excludes.
+                if (up > .5f && (scenery || (other->GetObjectLayer() == Layers::RAGDOLL
+                        && body->GetCollisionGroup().CanCollide(other->GetCollisionGroup()))))
+                    result["body" + std::to_string(link) + (scenery ? ".ground" : ".bodySupport")] = 1;
+                if (scenery)
                 {
                     sceneryPenetration = std::max(sceneryPenetration, static_cast<double>(hit.mPenetrationDepth));
-                    const auto normal = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-                    const float up = normal.GetZ();
                     if (up > .5f)
                     {
                         ++supports;
@@ -889,13 +916,15 @@ namespace MWPhysics
             mRagdollTransforms.erase(body);
     }
 
-    void PhysicsTaskScheduler::fitRestoredFragment(const std::vector<JPH::Body*>& parts, bool sleepOnSupport)
+    void PhysicsTaskScheduler::fitFragment(const std::vector<JPH::Body*>& parts, FragmentFit mode, float growth)
     {
         if (parts.empty())
             return;
         const IgnoreOwner owner(*this, parts);
-        const auto offset = fitRestingPose(mWorld, parts, owner, std::nullopt).mTranslation;
-        if (sleepOnSupport)
+        const bool resized = mode == FragmentFit::Resized;
+        const auto offset = fitRestingPose(mWorld, parts, owner, std::nullopt, false,
+            resized ? growth : sStepSizeDown, resized).mTranslation;
+        if (mode == FragmentFit::SleepOnSupport)
         {
             // A legacy limb can be resting independently of the torso.
             // Preserve a mid-flight save and let gravity finish the fall.
@@ -1066,25 +1095,63 @@ namespace MWPhysics
             const float headLift = corpseCut ? float(55) : float(Misc::BrutalHeadSeparationSpeed);
             detachedBody->AddImpulse(JPH::Vec3(0, 0, headLift)
                 / inverseMass(*detachedBody));
-            result.headAngularExpected += detachedBody->GetInverseInertia().Multiply3x3(headAngularImpulse);
-            result.unclampedHeadAngularSpeed = result.headAngularExpected.Length();
-            result.headAngularExpected = RagdollEnhancement::clampMagnitude(
-                result.headAngularExpected, detachedBody->GetMotionProperties()->GetMaxAngularVelocity());
-            detachedBody->AddAngularImpulse(headAngularImpulse);
-            // Match rigid-body kinematics for any child parts attached to the head
-            // (e.g. scamp ears) so internal head joints experience zero tear on frame 0.
-            const JPH::Vec3 headOrigin = centerOfMass(*detachedBody);
-            const JPH::Vec3 headLin = detachedBody->GetLinearVelocity();
-            const JPH::Vec3 headAng = detachedBody->GetAngularVelocity();
-            for (std::size_t i = 0; i < bodies.size(); ++i)
+            if (isCreature)
             {
-                JPH::Body* body = bodies[i];
-                if (body != detachedBody && split.detached(i))
-                {
-                    body->SetLinearVelocityClamped(headLin + headAng.Cross(centerOfMass(*body) - headOrigin));
-                    body->SetAngularVelocityClamped(headAng);
-                    mWorld.GetBodyInterface().ActivateBody(body->GetID());
-                }
+                // Some heads carry articulated jaws, horns or ears. Spinning
+                // those around the skull's COM injects linear momentum into the
+                // whole piece. Use the complete detached island's mass frame.
+                const JPH::Vec3 origin = centerOfMass(*detachedBody);
+                JPH::Vec3 offset = JPH::Vec3::sZero();
+                float totalMass = 0.f;
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                    if (split.detached(i) && inverseMass(*bodies[i]) > 0)
+                    {
+                        const float mass = 1.f / inverseMass(*bodies[i]);
+                        offset += (centerOfMass(*bodies[i]) - origin) * mass;
+                        totalMass += mass;
+                    }
+                offset /= totalMass;
+                JPH::Mat44 inertia = JPH::Mat44::sZero();
+                float limit = detachedBody->GetMotionProperties()->GetMaxAngularVelocity();
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                    if (split.detached(i) && inverseMass(*bodies[i]) > 0)
+                    {
+                        const auto& body = *bodies[i];
+                        JPH::MassProperties part;
+                        part.mMass = 1.f / inverseMass(body);
+                        part.mInertia = body.GetInverseInertia().Inversed3x3();
+                        part.Translate(centerOfMass(body) - origin - offset);
+                        inertia += part.mInertia;
+                        limit = std::min(limit, body.GetMotionProperties()->GetMaxAngularVelocity());
+                    }
+                // Bound the *added* rotational energy by the translational
+                // work of the cut. In particular a human torque on a tiny
+                // animal must not propel its ears across the room.
+                const auto linear = detachedBody->GetLinearVelocity();
+                auto delta = inertia.Inversed3x3().Multiply3x3(headAngularImpulse);
+                result.unclampedHeadAngularSpeed = (result.angularBefore + delta).Length();
+                const float energy = delta.Dot(headAngularImpulse);
+                const float budget = totalMass * cutVelocity.LengthSq();
+                if (energy > budget)
+                    delta *= std::sqrt(budget / energy);
+                const auto spin = RagdollEnhancement::clampMagnitude(result.angularBefore + delta, limit);
+                result.headAngularExpected = spin;
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                    if (split.detached(i) && inverseMass(*bodies[i]) > 0)
+                    {
+                        auto* body = bodies[i];
+                        body->SetLinearVelocityClamped(linear + spin.Cross(centerOfMass(*body) - origin - offset));
+                        body->SetAngularVelocityClamped(spin);
+                        mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                    }
+            }
+            else
+            {
+                result.headAngularExpected += detachedBody->GetInverseInertia().Multiply3x3(headAngularImpulse);
+                result.unclampedHeadAngularSpeed = result.headAngularExpected.Length();
+                result.headAngularExpected = RagdollEnhancement::clampMagnitude(
+                    result.headAngularExpected, detachedBody->GetMotionProperties()->GetMaxAngularVelocity());
+                detachedBody->AddAngularImpulse(headAngularImpulse);
             }
         }
         mWorld.GetBodyInterface().ActivateBody(detachedBody->GetID());

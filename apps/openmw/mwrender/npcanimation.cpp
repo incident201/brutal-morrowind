@@ -3,6 +3,7 @@
 #include "npcblood.hpp"
 #include "decapitation.hpp"
 #include "bisection.hpp"
+#include "cutplane.hpp"
 #include "limbsevering.hpp"
 #include "../mwphysics/ragdoll.hpp"
 #include "playerviewcollision.hpp"
@@ -3282,10 +3283,14 @@ namespace MWRender
             // Compile the actual split exterior/cap layouts and material paths during
             // scene/equipment setup; preparation performs no visible scene mutation.
             const int failure=mDecapitationFailure;
-            rebuildSeveredHead(true);
+            rebuildStandaloneHead(true);
             mDecapitationFailure=failure;
         }
-        if (mDecapitation && !rebuildSeveredHead())
+        // Removing a helmet or cuirass can uncover a skin which crosses
+        // the saved seam. Partition that skin instead of relocating the
+        // cut or keeping the unequipped item on the old fragment.
+        const bool refreshPartition = mLimbSevering != nullptr;
+        if (mDecapitation && !rebuildStandaloneHead() && !rebuildCuts(CutLayout::Head))
         {
             // Keep the previous closed fragment rather than expose a rebuilt intact head
             // or a newly uncovered body-part mesh stretching to the detached head.
@@ -3336,7 +3341,7 @@ namespace MWRender
             }
             Log(Debug::Warning) << "Decapitation equipment rebuild rejected unsupported geometry";
         }
-        if (mBisection && !rebuildSeveredTorso())
+        if (mBisection && !rebuildStandaloneTorso() && !rebuildCuts(CutLayout::Waist))
         {
             // Keep the last complete pair if a newly equipped custom mesh cannot
             // produce a closed cut. Never expose an intact bridge between halves.
@@ -3379,7 +3384,7 @@ namespace MWRender
             }
             Log(Debug::Warning) << "Bisection equipment rebuild rejected unsupported geometry";
         }
-        if (mLimbSevering && !rebuildCuts(mLimbSevering->mask))
+        if (refreshPartition && !rebuildCuts(mLimbSevering->mask))
         {
             const auto& nodes = getNodeMap();
             const auto touchesSeveredChild = [&](osg::Node* root) {
@@ -5834,7 +5839,7 @@ namespace MWRender
         transferBloodDecalsToLimbs(geometry, true);
     }
 
-    bool NpcAnimation::rebuildSeveredTorso()
+    bool NpcAnimation::rebuildStandaloneTorso()
     {
         const auto started = std::chrono::steady_clock::now();
         mBisectionFailure = 1;
@@ -5847,7 +5852,8 @@ namespace MWRender
         const auto lowerNode = nodes.find("Bip01 Pelvis"), upperNode = nodes.find("Bip01 Spine1");
         if (!pelvis || !actualSpine || !actualNeck || lowerNode == nodes.end() || upperNode == nodes.end())
             return false;
-        const osg::Matrixf spine = mBisection ? mBisection->spineInPelvis * *pelvis : *actualSpine;
+        const osg::Matrixf spine = mStandaloneCut
+            ? (*mStandaloneCut)[CutLayout::Waist].childInParent * *pelvis : *actualSpine;
         const osg::Matrixf correction = osg::Matrixf::inverse(*actualSpine) * spine;
         osg::Vec3f axis = ((*actualNeck) * correction).getTrans() - pelvis->getTrans();
         if (axis.normalize() < .1f) return false;
@@ -5952,13 +5958,18 @@ namespace MWRender
             std::unique_ptr<BisectionGeometry> prepared;
             // Strict intersections can coincide with a source seam or vertex.
             // Search only inside a narrow anatomical band around the waist joint.
-            for (float offset : { 0.f, .125f, -.125f, .5f, -.5f, 1.f, -1.f, 2.f, -2.f })
+            const auto candidates = waistCandidates(*pelvis, axis, 1.f, { 0.f, .125f, -.125f, .5f, -.5f, 1.f, -1.f, 2.f, -2.f });
+            for (const auto& [normal, offset] : candidates)
             {
                 auto candidate = std::make_unique<BisectionGeometry>();
-                if (candidate->build(snapshots, boneWorld, liveBoneWorld, boneSide, limbSide, *pelvis, spine, axis,
-                        offset, mDecapitationCapState, mDecapitationHeadCapState))
-                { prepared = std::move(candidate); break; }
-                mBisectionFailure = candidate->failure;
+                if (candidate->build(snapshots, boneWorld, liveBoneWorld, boneSide, limbSide, *pelvis, spine, normal,
+                        offset, mDecapitationCapState, mDecapitationHeadCapState)
+                    && !candidate->openCutEdges && !candidate->seamTearEdges && !candidate->uncappedOpaqueMeshes)
+                {
+                    prepared = std::move(candidate);
+                    break;
+                }
+                mBisectionFailure = candidate->failure ? candidate->failure : 4;
             }
             if (!prepared)
             {
@@ -5997,7 +6008,7 @@ namespace MWRender
         }
     }
 
-    bool NpcAnimation::rebuildSeveredHead(bool prewarmOnly)
+    bool NpcAnimation::rebuildStandaloneHead(bool prewarmOnly)
     {
         const auto preparationStart=std::chrono::steady_clock::now();
         const int previousFailure=mDecapitationFailure;
@@ -6008,7 +6019,9 @@ namespace MWRender
         const auto& nodes=getNodeMap();
         auto neckNode=nodes.find("Bip01 Neck"), headNode=nodes.find("Bip01 Head");
         if (!neck || !actualHead || neckNode==nodes.end() || headNode==nodes.end()) return false;
-        const auto attemptBuild = [&](const osg::Matrixf& head, bool logRejection) -> bool {
+        bool varied = false;
+        const auto attemptBuild = [&](const osg::Matrixf& head, bool logRejection, bool vary) -> bool {
+        varied = false;
         const osg::Matrixf correction=osg::Matrixf::inverse(*actualHead)*head;
         const std::function<std::optional<osg::Matrixf>(std::string_view)> boneWorld=
             [&](std::string_view name)->std::optional<osg::Matrixf>
@@ -6330,6 +6343,51 @@ namespace MWRender
                 }
                 insideNeck = cutDistance > neckMinimum + .05f && cutDistance < ceiling - .05f
                     && hasClosedCutContour(neckTriangles, neck->getTrans() + cutAxis * cutDistance, cutAxis);
+                // Resolve the original aperture before trying a tilted plane.
+                // Reproject every retained shoulder/helmet point on the new
+                // normal. A clearance measured on the old axis is insufficient.
+                const auto tryNeck = [&](const osg::Vec3f& normal, float distance, bool exact) {
+                    const auto projection = [&](const osg::Vec3f& p) -> float { return (p - neck->getTrans()) * normal; };
+                    float retained = -1.e6f;
+                    float minimum = std::numeric_limits<float>::max(), maximum = -minimum, chin = minimum;
+                    for (const auto& p : retainedPoints)
+                        retained = std::max(retained, projection(p));
+                    for (const auto& p : neckPoints)
+                    {
+                        minimum = std::min(minimum, projection(p));
+                        maximum = std::max(maximum, projection(p));
+                    }
+                    for (const auto& p : headPoints)
+                        chin = std::min(chin, projection(p));
+                    const float low = std::max(minimum + .05f, retained + .15f);
+                    const float high = std::min({ maximum, chin, projection(head.getTrans()) }) - .05f;
+                    if (exact)
+                    {
+                        // Allow the float round trip of the joint transform.
+                        if (distance < low - .025f || distance > high + .025f)
+                            return false;
+                    }
+                    else
+                    {
+                        if (high - low < .1f)
+                            return false;
+                        distance = std::clamp(distance, low, high);
+                    }
+                    if (!hasClosedCutContour(neckTriangles, neck->getTrans() + normal * distance, normal))
+                        return false;
+                    cutAxis = normal;
+                    cutDistance = distance;
+                    prepared->retainedVertexMaximum = retained;
+                    return true;
+                };
+                if (mStandaloneCut && !prewarmOnly)
+                {
+                    const auto& plane = (*mStandaloneCut)[CutLayout::Head];
+                    auto normal = osg::Matrixf::transform3x3(plane.normalInParent, *neck);
+                    normal.normalize();
+                    insideNeck = tryNeck(normal, plane.distance, true);
+                    return true;
+                }
                 if (!insideNeck)
                 {
                     searchDiagnostics = {};
@@ -6355,6 +6413,18 @@ namespace MWRender
                             Log(Debug::Info) << "Decapitation posed plane accepted: clearance=" << posed.clearance
                                 << " normal=" << cutAxis.x() << "," << cutAxis.y() << "," << cutAxis.z();
                     }
+                }
+                if (insideNeck && vary)
+                {
+                    const auto variation = CutVariation::sample(cutSeed(), CutLayout::Head);
+                    const auto ref = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *neck);
+                    for (const float strength : { 1.f, .45f })
+                        if (tryNeck(variation.tilt(cutAxis, ref, .13f * strength),
+                                cutDistance + neckLength * .12f * variation.height * strength, false))
+                        {
+                            varied = true;
+                            break;
+                        }
                 }
                 return true;
             };
@@ -6469,7 +6539,11 @@ namespace MWRender
             : mRestoredHeadInNeck ? *mRestoredHeadInNeck * *neck : *actualHead;
         // A replacement helmet/neck mesh can need a different anatomical snapshot.
         // Retry through the same contour/closure guards before retaining old geometry.
-        const bool canNeutralFallback = !prewarmOnly;
+        const bool canNeutralFallback = !prewarmOnly && !mStandaloneCut;
+        const auto buildPose = [&](const osg::Matrixf& pose, bool logRejection) {
+            return attemptBuild(pose, logRejection, canNeutralFallback)
+                || (varied && attemptBuild(pose, logRejection, false));
+        };
         osg::Vec3f neckPos, neckScale, actualHeadPos, actualHeadScale;
         osg::Quat neckRot, neckSo, actualHeadRot, actualHeadSo;
         neck->decompose(neckPos, neckRot, neckScale, neckSo);
@@ -6477,7 +6551,7 @@ namespace MWRender
         const float maxAnatomicalNeck = 9.0f * std::max(1.f, std::max({ neckScale.x(), neckScale.y(), neckScale.z() }));
         const float rawNeckLen = (posedHead.getTrans() - neckPos).length();
         const bool headDisplaced = canNeutralFallback && rawNeckLen > maxAnatomicalNeck;
-        if (!headDisplaced && attemptBuild(posedHead, !canNeutralFallback))
+        if (!headDisplaced && buildPose(posedHead, !canNeutralFallback && !mStandaloneCut))
             return true;
         if (canNeutralFallback)
         {
@@ -6496,7 +6570,7 @@ namespace MWRender
                 const osg::Matrixf neutralHead = osg::Matrixf::scale(actualHeadScale)
                     * osg::Matrixf::rotate(neckRot)
                     * osg::Matrixf::translate(neckPos + neckUp * neutralLen);
-                if (attemptBuild(neutralHead, true))
+                if (buildPose(neutralHead, true))
                     return true;
             }
         }

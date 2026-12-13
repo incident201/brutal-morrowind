@@ -7,6 +7,9 @@
 #include "constants.hpp"
 #include "creaturerig.hpp"
 #include <components/esm3/loadcrea.hpp>
+#include "../mwbase/environment.hpp"
+#include "../mwbase/world.hpp"
+#include "../mwrender/animation.hpp"
 #include "../mwrender/limbsevering.hpp"
 #include "../mwworld/livecellref.hpp"
 #include "../mwmechanics/actorutil.hpp"
@@ -406,6 +409,40 @@ namespace MWPhysics
         JPH::ShapeRefC alignWithBone(const JPH::Shape* shape)
         {
             return new JPH::OffsetCenterOfMassShape(shape, -shape->GetCenterOfMass());
+        }
+
+        JPH::ShapeRefC makeCreatureShape(
+            std::span<const CreatureHull> hulls, const osg::Matrixf& renderFromBody)
+        {
+            JPH::StaticCompoundShapeSettings compound;
+            JPH::ShapeRefC single;
+            for (const auto& hull : hulls)
+            {
+                if (hull.mVertices.size() < 4)
+                    continue;
+                JPH::Array<JPH::Vec3> points;
+                points.reserve(hull.mVertices.size());
+                for (const auto& vLocal : hull.mVertices)
+                {
+                    const auto vertex = Misc::Convert::toJolt<JPH::Vec3>(vLocal * renderFromBody);
+                    if (RagdollEnhancement::finite(vertex))
+                        points.push_back(vertex);
+                }
+                if (points.size() < 4)
+                    continue;
+                auto convex = JPH::ConvexHullShapeSettings(points, .12f).Create();
+                if (convex.HasError() || convex.Get()->GetInnerRadius() <= 0.f || convex.Get()->GetVolume() <= 0.f)
+                    continue;
+                single = convex.Get();
+                compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), single);
+            }
+            if (compound.mSubShapes.size() > 1)
+            {
+                auto result = compound.Create();
+                if (!result.HasError())
+                    return alignWithBone(result.Get());
+            }
+            return single ? alignWithBone(single) : JPH::ShapeRefC{};
         }
 
         JPH::ShapeRefC makeHeadShape(float radius)
@@ -1095,12 +1132,31 @@ namespace MWPhysics
             applyImpact(part, point, contact ? mImpulse : kick * 27.2f, 0, true);
         }
         mPartFragment.assign(mParts.size(), 0u);
-        if (const auto head = findPartByCanonicalBone("Bip01 Head"))
+        if (const auto head = cutPart(HeadFragment))
         {
             mHeadPart = *head;
             mHasHeadPart = true;
         }
         recordInitialPose(bones);
+    }
+
+    std::optional<std::size_t> Ragdoll::cutPart(unsigned bit) const
+    {
+        if (mCreature && mCreature->mAnimalCuts.mMask)
+        {
+            if (!bit)
+                return 0;
+            if (!(mCreature->mAnimalCuts.mMask & bit))
+                return {};
+            return mCreature->mAnimalCuts.joint(bit).mPart;
+        }
+        if (!bit)
+            return findPartByCanonicalBone("Bip01 Pelvis");
+        if (bit == BisectionFragment)
+            return findPartByCanonicalBone("Bip01 Spine1");
+        if (bit == HeadFragment)
+            return findPartByCanonicalBone("Bip01 Head");
+        return findPartByCanonicalBone(LimbSevering::RootBones[std::countr_zero(bit)]);
     }
 
     std::optional<std::size_t> Ragdoll::findPartByCanonicalBone(std::string_view canonical) const
@@ -1136,7 +1192,19 @@ namespace MWPhysics
             names.reserve(rig->mParts.size());
             for (const auto& part : rig->mParts)
                 names.push_back(part.mBone);
-            mAssemblyPose = encodeBonePose(getPtr(), names, bones);
+            mAssemblyPose = encodeBonePose(getPtr(), names, bones, true);
+            if (!mAssemblyPose.empty() && !rig->mWeldedBones.empty())
+            {
+                const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr());
+                if (animation)
+                {
+                    std::vector<osg::Matrixf> welded;
+                    for (const auto& bone : rig->mWeldedBones)
+                        if (const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation->getNode(bone.mBone)))
+                            welded.emplace_back(node->getMatrix());
+                    mAssemblyPose += encodeWeldedPose(*rig, welded);
+                }
+            }
         }
         getBonePoses(1.f);
         mInitialCOMVelocity=getDynamics()[1]; // measured from all part masses, before their first step
@@ -1159,7 +1227,7 @@ namespace MWPhysics
         const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
         const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, RagdollStart placement,
         std::optional<float> savedBottom)
-        : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(true)
+        : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(&rig)
     {
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
         {
@@ -1309,46 +1377,14 @@ namespace MWPhysics
 
             const auto bodyWorld = JPH::RMat44::sRotationTranslation(JPH::Quat::sFromTo(JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld)),
                 Misc::Convert::toJolt<JPH::RVec3>(center));
-            const JPH::RMat44 worldToBody = bodyWorld.InversedRotationTranslation();
             const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.GetQuaternion()))
                 * osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.GetTranslation()));
             part->mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
 
             // Keep each fitted convex piece. Concave creature parts then
             // participate in sweeps, contacts and buoyancy with the same shape.
-            JPH::StaticCompoundShapeSettings compound;
-            JPH::ShapeRefC single;
-            for (const auto& hull : posedHulls.empty() ? def.mHulls : posedHulls)
-            {
-                if (hull.mVertices.size() < 4)
-                    continue;
-                JPH::Array<JPH::Vec3> points;
-                points.reserve(hull.mVertices.size());
-                for (const auto& vLocal : hull.mVertices)
-                {
-                    const osg::Vec3f vWorld = vLocal * bone;
-                    const JPH::Vec3 vertex(worldToBody * Misc::Convert::toJolt<JPH::RVec3>(vWorld));
-                    if (RagdollEnhancement::finite(vertex))
-                        points.push_back(vertex);
-                }
-                if (points.size() < 4)
-                    continue;
-                auto convex = JPH::ConvexHullShapeSettings(points, .12f).Create();
-                if (convex.HasError() || convex.Get()->GetInnerRadius() <= 0.f || convex.Get()->GetVolume() <= 0.f)
-                    continue;
-                single = convex.Get();
-                compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), single);
-            }
-            if (compound.mSubShapes.size() > 1)
-            {
-                auto result = compound.Create();
-                if (result.HasError())
-                    throw std::runtime_error("Invalid creature compound: " + def.mBone);
-                part->mShape = alignWithBone(result.Get());
-            }
-            else if (single)
-                part->mShape = alignWithBone(single);
-            else
+            part->mShape = makeCreatureShape(posedHulls.empty() ? def.mHulls : posedHulls, part->mRenderFromBody);
+            if (!part->mShape)
                 part->mShape = new JPH::CapsuleShape(std::max(def.mHalfLength * size, .05f),
                     std::max(def.mRadius * size, 1.5f));
 
@@ -2081,7 +2117,7 @@ namespace MWPhysics
             applyImpact(part, point, impactImpulse, 0, true);
         }
         mPartFragment.assign(mParts.size(), 0u);
-        if (const auto head = findPartByCanonicalBone("Bip01 Head"))
+        if (const auto head = cutPart(HeadFragment))
         {
             mHeadPart = *head;
             mHasHeadPart = true;
@@ -2222,8 +2258,62 @@ namespace MWPhysics
 
     void Ragdoll::updateDetachedLimbShapes(const MWRender::LimbSeveringGeometry* geometry)
     {
-        if (mCreature || !geometry || geometry->regions.empty() || geometry->regions.front().get() == mLimbGeometry.get())
+        if (!geometry || geometry->regions.empty() || geometry->regions.front().get() == mLimbGeometry.get())
             return;
+        if (mCreature)
+        {
+            if (cutMask() != geometry->mask || mCreature->mBind.empty()
+                || std::any_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return !body->IsDynamic(); }))
+                return;
+            std::vector<int> roots{ 0 };
+            std::array<bool, 7> affected{};
+            for (const auto& cut : geometry->cuts)
+            {
+                const auto part = cutPart(cut.bit);
+                if (!part || !*part)
+                    return;
+                roots.push_back(static_cast<int>(*part));
+                if (!(mFittedCutMask & cut.bit))
+                {
+                    affected[mPartFragment[*part]] = true;
+                    affected[mPartFragment[mCreature->mParts[*part].mParent]] = true;
+                }
+            }
+            // Detached creature pieces have no interchangeable equipment.
+            // Never change a distant, sleeping fragment during a later cut.
+            mLimbGeometry = geometry->regions.front().get();
+            if (mFittedCutMask == geometry->mask)
+                return;
+            auto vertices = geometry->getCreatureCollisionVertices(*mCreature, roots);
+            if (vertices.empty())
+                return;
+            mFittedCutMask = geometry->mask;
+            std::array<bool, 7> resized{};
+            std::array<float, 7> growth{};
+            for (std::size_t i = 0; i < vertices.size(); ++i)
+            {
+                if (!affected[mPartFragment[i]] || vertices[i].empty())
+                    continue;
+                const auto hulls = mCreature->mParts[i].fitCutHulls(std::move(vertices[i]));
+                if (const auto shape = makeCreatureShape(hulls, mParts[i]->mRenderFromBody))
+                {
+                    const auto pose = mBodies[i]->GetCenterOfMassTransform();
+                    const auto piece = mPartFragment[i];
+                    const float oldBottom = shapeBottom(*mBodies[i]->GetShape(), pose);
+                    growth[piece] = std::max(growth[piece], oldBottom - shapeBottom(*shape, pose));
+                    setDetachedShape(*mParts[i], shape);
+                    resized[piece] = true;
+                }
+            }
+            std::array<std::vector<JPH::Body*>, 7> pieces;
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+                if (resized[mPartFragment[i]] && mBodies[i]->IsInBroadPhase())
+                    pieces[mPartFragment[i]].push_back(mBodies[i]);
+            for (std::size_t i = 0; i < pieces.size(); ++i)
+                if (!pieces[i].empty())
+                    mTaskScheduler->fitFragment(pieces[i], PhysicsTaskScheduler::FragmentFit::Resized, growth[i]);
+            return;
+        }
         // A held limb is kinematic. Wait until it regains its dynamic mass.
         for (std::size_t i = 0; i < mParts.size(); ++i)
             if (mPartFragment[i] >= 1 && mPartFragment[i] <= 4 && !mBodies[i]->IsDynamic())
@@ -2255,10 +2345,14 @@ namespace MWPhysics
         const auto shape = JPH::ConvexHullShapeSettings(points, .15f).Create();
         if (shape.HasError() || !(shape.Get()->GetVolume() > 0.f) || !(shape.Get()->GetInnerRadius() > 0.f))
             return;
+        setDetachedShape(part, alignWithBone(shape.Get()));
+    }
+
+    void Ragdoll::setDetachedShape(Part& part, const JPH::Shape* selected)
+    {
         // Keep the frame of the grip, joint and saved pose. The new shell
         // changes the inertia while the physical mass remains the same.
         auto& body = *part.mBody;
-        const auto selected = alignWithBone(shape.Get());
         auto properties = selected->GetMassProperties();
         properties.ScaleToMass(1.f / inverseMass(body));
         const auto& before = body.GetShape()->GetLocalBounds();
@@ -2339,7 +2433,7 @@ namespace MWPhysics
         mPartFragment = std::move(split.after);
         mHeadDetached = true;
         if (!mCreature && cutVelocity.length2() == 0.f)
-            mTaskScheduler->fitRestoredFragment({ head });
+            mTaskScheduler->fitFragment({ head });
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
@@ -2387,8 +2481,8 @@ namespace MWPhysics
     std::string Ragdoll::getBisectionPoseData() const
     {
         if (!mTorsoDetached || !mRegistered) return {};
-        const auto pelvisIdx = findPartByCanonicalBone("Bip01 Pelvis");
-        const auto torsoIdx = findPartByCanonicalBone("Bip01 Spine1");
+        const auto pelvisIdx = cutPart(0);
+        const auto torsoIdx = cutPart(BisectionFragment);
         if (!pelvisIdx || !torsoIdx) return {};
         const auto actorFrame = bisectionActorFrame(getPtr());
         if (!actorFrame) return {};
@@ -2418,8 +2512,8 @@ namespace MWPhysics
             if (!std::isfinite(cutVelocity[i]) || !std::isfinite(upperSeparation[i])) return false;
         if (mTorsoDetached) return true;
         if (!mRegistered) return false;
-        const auto pelvisIdx = findPartByCanonicalBone("Bip01 Pelvis");
-        const auto torsoIdx = findPartByCanonicalBone("Bip01 Spine1");
+        const auto pelvisIdx = cutPart(0);
+        const auto torsoIdx = cutPart(BisectionFragment);
         if (!pelvisIdx || !torsoIdx) return false;
         const int parentIdx = mParts[*torsoIdx]->mParent;
         if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= mParts.size()) return false;
@@ -2606,7 +2700,7 @@ namespace MWPhysics
         // A projected limb can change the support of the entire
         // assembly. Leave separately restored fragments at their anchors.
         if (fitWhole)
-            mTaskScheduler->fitRestoredFragment(mBodies);
+            mTaskScheduler->fitFragment(mBodies);
         // Keep the original connected frame for rebuilding the joints.
         // Publish and save the corrected body transforms from now on.
         getBonePoses(1.f);
@@ -2807,7 +2901,8 @@ namespace MWPhysics
             if (mBodies[i]->IsInBroadPhase() && mBodies[i]->IsDynamic())
                 pieces[mPartFragment[i]].push_back(mBodies[i]);
         for (const auto& piece : pieces)
-            mTaskScheduler->fitRestoredFragment(piece, mCreature);
+            mTaskScheduler->fitFragment(piece, mCreature ? PhysicsTaskScheduler::FragmentFit::SleepOnSupport
+                                                       : PhysicsTaskScheduler::FragmentFit::Resting);
     }
 
     bool Ragdoll::detachLimbs(unsigned mask, const osg::Vec3f& cutVelocity, const std::string& savedPose,
@@ -2827,7 +2922,7 @@ namespace MWPhysics
         for (std::size_t bit = 0; bit < LimbSevering::RootBones.size(); ++bit)
         {
             if (!(newMask & (1u << bit))) continue;
-            const auto rootIdx = findPartByCanonicalBone(LimbSevering::RootBones[bit]);
+            const auto rootIdx = cutPart(1u << bit);
             if (!rootIdx) return false;
             const int parentIdx = mParts[*rootIdx]->mParent;
             if (parentIdx < 0 || static_cast<std::size_t>(parentIdx) >= mParts.size()) return false;
@@ -2921,8 +3016,12 @@ namespace MWPhysics
         for (std::size_t i = 0; i < transforms.size(); ++i)
         {
             auto& pose = transforms[i];
-            const auto rotation = pose.GetQuaternion() * (mCreature ? mParts[i]->boneRotationInBody() : mBoneInBody[i]);
-            pose = JPH::RMat44::sRotationTranslation(rotation.Normalized(), pose.GetTranslation());
+            const auto orientation = pose.GetQuaternion();
+            auto position = pose.GetTranslation();
+            if (allCuts)
+                position += orientation * Misc::Convert::toJolt<JPH::Vec3>(mParts[i]->mRenderFromBody.getTrans());
+            const auto rotation = orientation * (mCreature ? mParts[i]->boneRotationInBody() : mBoneInBody[i]);
+            pose = JPH::RMat44::sRotationTranslation(rotation.Normalized(), position);
         }
         return LimbSevering::encodePose(mask, transforms, *frame,
             allCuts ? LimbSevering::Orientation::FragmentBone : LimbSevering::Orientation::Bone);
@@ -2945,8 +3044,13 @@ namespace MWPhysics
         {
             auto& part = (*poses)[i];
             const auto offset = mCreature ? mParts[i]->boneRotationInBody() : mBoneInBody[i];
-            const auto rotation = part.GetQuaternion() * offset.Conjugated();
-            part = JPH::RMat44::sRotationTranslation(rotation.Normalized(), part.GetTranslation());
+            const auto rotation = (part.GetQuaternion() * offset.Conjugated()).Normalized();
+            // The centre of a compound collider can change when welded
+            // meshes have a different animation or equipment is removed.
+            // Reconstruct COM from the stable bone pivot, not vice versa.
+            const auto center = part.GetTranslation()
+                - rotation * Misc::Convert::toJolt<JPH::Vec3>(mParts[i]->mRenderFromBody.getTrans());
+            part = JPH::RMat44::sRotationTranslation(rotation, center);
         }
         for (std::size_t i = 0; i < poses->size(); ++i)
             mTaskScheduler->restoreRagdollPart(*mBodies[i], (*poses)[i], JPH::Vec3::sZero(), JPH::Vec3::sZero());
@@ -2962,24 +3066,29 @@ namespace MWPhysics
         return true;
     }
 
-    std::string_view Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const
+    unsigned Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const
     {
         if (part >= mParts.size() || (fragmentIndex(part) != 0 && fragmentIndex(part) != LimbSevering::UpperBody))
-            return {};
+            return 0;
+        if (mCreature && mCreature->mAnimalCuts.mMask)
+        {
+            const unsigned zone = mCreature->mAnimalCuts.mZones[part];
+            return zone & ~cutMask();
+        }
         if (mHasHeadPart && isDescendantOf(part, mHeadPart))
-            return "head";
+            return 16u;
         if (const auto lArm = findPartByCanonicalBone("Bip01 L UpperArm"); lArm && isDescendantOf(part, *lArm))
-            return "leftArm";
+            return LimbSevering::LeftArm;
         if (const auto rArm = findPartByCanonicalBone("Bip01 R UpperArm"); rArm && isDescendantOf(part, *rArm))
-            return "rightArm";
+            return LimbSevering::RightArm;
         if (const auto lLeg = findPartByCanonicalBone("Bip01 L Thigh"); lLeg && isDescendantOf(part, *lLeg))
-            return "leftLeg";
+            return LimbSevering::LeftLeg;
         if (const auto lCalf = findPartByCanonicalBone("Bip01 L Calf"); lCalf && isDescendantOf(part, *lCalf))
-            return "leftLeg";
+            return LimbSevering::LeftLeg;
         if (const auto rLeg = findPartByCanonicalBone("Bip01 R Thigh"); rLeg && isDescendantOf(part, *rLeg))
-            return "rightLeg";
+            return LimbSevering::RightLeg;
         if (const auto rCalf = findPartByCanonicalBone("Bip01 R Calf"); rCalf && isDescendantOf(part, *rCalf))
-            return "rightLeg";
+            return LimbSevering::RightLeg;
         const auto pelvis = findPartByCanonicalBone("Bip01 Pelvis");
         const auto spine = findPartByCanonicalBone("Bip01 Spine1");
         if ((pelvis && part == *pelvis) || (spine && part == *spine))
@@ -2991,12 +3100,12 @@ namespace MWPhysics
                 const osg::Vec3f headPos = Misc::Convert::toOsg(mLastTransforms[mHeadPart].GetTranslation());
                 const osg::Vec3f spinePos = Misc::Convert::toOsg(mLastTransforms[*spine].GetTranslation());
                 if ((hitPoint - headPos).length2() < (hitPoint - spinePos).length2())
-                    return "head";
+                    return 16u;
             }
             if (!mTorsoDetached)
-                return "waist";
+                return 32u;
         }
-        return {};
+        return 0;
     }
 
     void Ragdoll::sleep(RagdollStart placement)
@@ -3453,6 +3562,8 @@ namespace MWPhysics
         state["placementShift"] = mInitialPlacement.length();
         state["placementLift"] = mInitialPlacement.z();
         state["limbsMask"] = mSeveredLimbsMask;
+        if (hasDetachedFragments())
+            state["fragmentBottom"] = bottom();
         state["limbConstraintCount"] = mJoints.size();
         state["limbDetachTransformError"] = mLimbDetachErrors[0];
         state["limbDetachVelocityError"] = mLimbDetachErrors[1];

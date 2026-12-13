@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <optional>
 #include <memory>
@@ -1833,8 +1834,13 @@ namespace MWPhysics
             return false;
         const auto* animation = dynamic_cast<MWRender::NpcAnimation*>(
             MWBase::Environment::get().getWorld()->getAnimation(ptr));
-        return found->second->detachHead(cutVelocity, headAngularImpulse, corpseCut,
-            animation ? animation->getDetachedHeadNode() : nullptr);
+        if (!found->second->detachHead(cutVelocity, headAngularImpulse, corpseCut,
+                animation ? animation->getDetachedHeadNode() : nullptr))
+            return false;
+        if (const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(ptr)))
+            found->second->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
+        return true;
     }
 
     bool PhysicsSystem::detachNpcRagdollTorso(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
@@ -1844,10 +1850,14 @@ namespace MWPhysics
             || !ptr.getClass().getCreatureStats(ptr).isDead()) return false;
         const auto found = mRagdolls.find(ptr.mRef);
         if (found == mRagdolls.end() || !found->second->detachTorso(cutVelocity, upperSeparation, savedPose, corpseCut)) return false;
-        if (!savedPose.empty())
-            if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+        if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+        {
+            if (const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(animation))
+                found->second->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
+            if (!savedPose.empty())
                 for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
                     animation->setBoneWorldMatrix(bone, matrix);
+        }
         return true;
     }
 
@@ -1866,8 +1876,8 @@ namespace MWPhysics
         if (found == mRagdolls.end() || !found->second->detachLimbs(mask, cutVelocity, savedPose, bonePose)) return false;
         if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
         {
-            if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
-                found->second->updateDetachedLimbShapes(npc->getDetachedLimbGeometry());
+            if (const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(animation))
+                found->second->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
             if (!savedPose.empty())
             {
                 if (!found->second->isCreature() || !savedPose.starts_with("LSP3"))
@@ -2154,20 +2164,25 @@ namespace MWPhysics
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
             && (meleeWeaponCut || werewolfAttacker))
         {
-            const std::string_view zone = bestRagdoll->classifyCorpseHitZone(bestPart, bestPoint);
-            if (!zone.empty())
+            const unsigned zone = bestRagdoll->classifyCorpseHitZone(bestPart, bestPoint);
+            if (zone)
             {
                 const auto world = MWBase::Environment::get().getWorld();
                 const auto* animation = world ? world->getAnimation(bestPtr) : nullptr;
-                const auto caps = animation ? MWPhysics::classifyHumanoidDismemberment(bestPtr, animation)
+                const auto caps = animation ? MWPhysics::classifyDismemberment(bestPtr, animation)
                                             : MWPhysics::DismemberCapabilities{};
-                if (caps.allowed)
+                // A covered joint or an oversized cross-section should
+                // not consume a dismemberment roll in the Lua handler.
+                if (zone & caps.mask())
                 {
+                    constexpr std::array<std::string_view, 6> names{
+                        "leftLeg", "rightLeg", "leftArm", "rightArm", "head", "waist" };
                     const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash"
                         : attackType == ESM::Weapon::AT_Chop                          ? "chop"
                                                                                       : "thrust";
                     MWBase::Environment::get().getLuaManager()->corpseMeleeHit(
-                        attacker, bestPtr, weapon, kind, charged, weak, zone, caps.canSeverLegs, bestPoint, pushDir);
+                        attacker, bestPtr, weapon, kind, charged, weak, names[std::countr_zero(zone)],
+                        caps.canSeverLegs, bestPoint, pushDir);
                 }
             }
         }
@@ -2444,12 +2459,11 @@ namespace MWPhysics
             // Looting armor rebuilds the visible cut even on a sleeping
             // corpse. The new shape may no longer be supported by the floor.
             if (ragdoll->hasDetachedFragments())
-                if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
+                if (const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(animation))
                 {
-                    if (ragdoll->isHeadDetached())
-                        ragdoll->updateDetachedHeadShape(npc->getDetachedHeadNode());
-                    if (ragdoll->getSeveredLimbsMask())
-                        ragdoll->updateDetachedLimbShapes(npc->getDetachedLimbGeometry());
+                    if (ragdoll->isHeadDetached() && !ragdoll->isCreature())
+                        ragdoll->updateDetachedHeadShape(actor->getDetachedHeadNode());
+                    ragdoll->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
                 }
             auto poses = ragdoll->getBonePoses(std::nullopt, true);
             // The sleeping pose was already published. Avoid computing every

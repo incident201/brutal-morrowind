@@ -1038,20 +1038,21 @@ namespace MWLua
             result["groundPoint"] = stats.mBrutalSlideGroundPoint;
             return result;
         };
-        // Read-only diagnosis of perceived player height against ordinary actors.
-        actor["canBrutalDismember"] = [](const Object& object) {
+        const auto cutMask = [](const Object& object) -> unsigned {
             const auto& ptr = object.ptr();
             if (ptr.isEmpty() || !ptr.getClass().isActor())
-                return false;
+                return 0;
             const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
-            return MWPhysics::classifyHumanoidDismemberment(ptr, animation).allowed;
+            return MWPhysics::classifyDismemberment(ptr, animation).mask();
         };
+        actor["getBrutalCutMask"] = cutMask;
+        actor["canBrutalDismember"] = [cutMask](const Object& object) { return cutMask(object) != 0; };
         actor["isHeadSevered"] = [](const Object& object) {
             const auto& ptr=object.ptr();
             if(!ptr.getClass().isActor())return false;
             const auto* animation=dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
-            return animation&&animation->getDecapitationStats().at("severed")!=0;
+            return animation && animation->isHeadSevered();
         };
         actor["getCutState"] = [](const Object& object) {
             return MWBase::Environment::get().getWorld()->getNpcCutState(object.ptr());

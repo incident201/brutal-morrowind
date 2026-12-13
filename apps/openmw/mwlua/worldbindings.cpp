@@ -76,6 +76,14 @@ namespace sol
 namespace MWLua
 {
 
+    static MWBase::World::CutSource cutSource(sol::optional<bool> corpse, sol::optional<bool> restore)
+    {
+        using Source = MWBase::World::CutSource;
+        if (restore.value_or(false))
+            return Source::Restore;
+        return corpse.value_or(false) ? Source::Corpse : Source::Attack;
+    }
+
     static void checkGameInitialized(LuaUtil::LuaState* lua)
     {
         if (MWBase::Environment::get().getStateManager()->getState() == MWBase::StateManager::State_NoGame)
@@ -631,10 +639,11 @@ namespace MWLua
         };
         api["startNpcDecapitation"] =
             [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<Misc::FiniteVec3f> direction,
-                sol::optional<bool> corpseCutValue, sol::optional<std::string> headCutPoseValue) {
+                sol::optional<bool> corpseCutValue, sol::optional<std::string> headCutPoseValue,
+                sol::optional<bool> fromSave) {
                 const osg::Vec3f kick = value;
                 const osg::Vec3f cutDirection = direction ? osg::Vec3f(*direction) : osg::Vec3f();
-                const bool corpseCut = corpseCutValue.value_or(false);
+                const auto source = cutSource(corpseCutValue, fromSave);
                 if (kick.length2() > 1000.f * 1000.f)
                     throw std::runtime_error("Decapitation velocity change must be <= 1000 units/s");
                 if (cutDirection.length2() > 1000.f * 1000.f)
@@ -643,7 +652,7 @@ namespace MWLua
                 if (headCutPose.size() > 68)
                     throw std::runtime_error("Head cut pose exceeds size bound");
                 context.mLuaManager->addAction(
-                    [object, kick, cutDirection, corpseCut, headCutPose] {
+                    [object, kick, cutDirection, source, headCutPose] {
                         const auto ptr = object.ptrOrEmpty();
                         if (!ptr.isEmpty())
                         {
@@ -651,30 +660,31 @@ namespace MWLua
                             if (!headCutPose.empty())
                                 if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
                                     animation->restoreHeadCutPoseData(headCutPose);
-                            world->startNpcDecapitation(ptr, kick, cutDirection, corpseCut);
+                            world->startNpcDecapitation(ptr, kick, cutDirection, source);
                         }
                     },
                     "StartNpcDecapitation");
             };
         api["startNpcBisection"] = [context](const GObject& object, Misc::FiniteVec3f value,
                                        sol::optional<Misc::FiniteVec3f> direction, sol::optional<std::string> savedPose,
-                                       sol::optional<bool> corpseCutValue) {
+                                       sol::optional<bool> corpseCutValue, sol::optional<bool> fromSave) {
             const osg::Vec3f kick = value;
             const osg::Vec3f cutDirection = direction ? osg::Vec3f(*direction) : osg::Vec3f();
-            const bool corpseCut = corpseCutValue.value_or(false);
+            const auto source = cutSource(corpseCutValue, fromSave);
             if (kick.length2() > 1000.f * 1000.f || cutDirection.length2() > 1000.f * 1000.f)
                 throw std::runtime_error("Bisection velocity and direction must be <= 1000 units/s");
             std::string pose = savedPose.value_or("");
             if (!pose.empty() && pose.size() != 60)
                 pose = "!"; // Bounded invalid restore intent; never a fresh launch.
-            context.mLuaManager->addAction([object, kick, cutDirection, pose=std::move(pose), corpseCut] {
+            context.mLuaManager->addAction([object, kick, cutDirection, pose=std::move(pose), source] {
                 const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty()) MWBase::Environment::get().getWorld()->startNpcBisection(ptr, kick, cutDirection, pose, corpseCut);
+                if (!ptr.isEmpty())
+                    MWBase::Environment::get().getWorld()->startNpcBisection(ptr, kick, cutDirection, pose, source);
             }, "StartNpcBisection");
         };
         api["startNpcLimbSevering"] = [context](const GObject& object, unsigned mask, Misc::FiniteVec3f value,
             sol::optional<Misc::FiniteVec3f> direction, sol::optional<std::string> savedPose,
-            sol::optional<bool> corpse, sol::optional<std::string> bonePose) {
+            sol::optional<bool> corpse, sol::optional<std::string> bonePose, sol::optional<bool> fromSave) {
             const osg::Vec3f kick = value;
             const osg::Vec3f cutDirection = direction ? osg::Vec3f(*direction) : osg::Vec3f();
             if (!mask || (mask & ~15u) || kick.length2() > 1000.f * 1000.f
@@ -683,13 +693,13 @@ namespace MWLua
             std::string pose = savedPose.value_or("");
             if (pose.size() > 2048 || (bonePose && bonePose->size() > MWPhysics::Ragdoll::MaxPoseBytes))
                 throw std::runtime_error("Severed-limb pose exceeds bounded save size");
-            const bool corpseCut = corpse.value_or(false);
-            context.mLuaManager->addAction([object, mask, kick, cutDirection, pose = std::move(pose), corpseCut,
+            const auto source = cutSource(corpse, fromSave);
+            context.mLuaManager->addAction([object, mask, kick, cutDirection, pose = std::move(pose), source,
                                                bones = bonePose.value_or("")] {
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty())
                     MWBase::Environment::get().getWorld()->startNpcLimbSevering(
-                        ptr, mask, kick, cutDirection, pose, corpseCut, bones);
+                        ptr, mask, kick, cutDirection, pose, source, bones);
             }, "StartNpcLimbSevering");
         };
         api["getNpcRagdollEnhancementState"] = [lua=context.mLua](const GObject& object) -> sol::object {

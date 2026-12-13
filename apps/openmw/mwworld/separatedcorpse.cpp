@@ -33,6 +33,11 @@ namespace MWWorld
         constexpr unsigned limbBits = CutLayout::Limbs;
         static_assert(head == CutLayout::Head);
 
+        bool isAssemblyPose(std::string_view pose)
+        {
+            return pose.starts_with("RGB1") || pose.starts_with("RGB2");
+        }
+
         unsigned maskOf(std::string_view layout)
         {
             return layout.size() < 5 ? 0u : static_cast<unsigned char>(layout[4]);
@@ -59,8 +64,9 @@ namespace MWWorld
 
     std::string SeparatedCorpse::encodeLocal() const
     {
-        if (!CutLayout::decode(layout, maskOf(layout)) || !assemblyPose.starts_with("RGB1")
-            || assemblyPose.size() > 2048 || !localPose.starts_with("FSP1") || localPose.size() > 2048)
+        if (!CutLayout::decode(layout, maskOf(layout)) || !isAssemblyPose(assemblyPose)
+            || assemblyPose.size() + localPose.size() + layout.size() + 6 > MWPhysics::Ragdoll::MaxPoseBytes
+            || !localPose.starts_with("FSP1") || localPose.size() > 2048)
             return {};
         std::string bytes("CUT1");
         bytes.push_back(static_cast<char>(assemblyPose.size() & 255));
@@ -80,7 +86,7 @@ namespace MWWorld
         bytes.remove_prefix(6);
         const unsigned mask = maskOf(bytes);
         const std::size_t layoutSize = CutLayout::byteSize(mask);
-        if (assemblySize < 36 || assemblySize > 2048 || bytes.size() < layoutSize + assemblySize + 40
+        if (assemblySize < 36 || bytes.size() < layoutSize + assemblySize + 40
             || bytes.size() > layoutSize + assemblySize + 2048 || !CutLayout::decode(bytes.substr(0, layoutSize), mask))
             return {};
         SeparatedCorpse result;
@@ -89,7 +95,7 @@ namespace MWWorld
         bytes.remove_prefix(layoutSize);
         result.assemblyPose = bytes.substr(0, assemblySize);
         result.localPose = bytes.substr(assemblySize);
-        if (!result.assemblyPose.starts_with("RGB1") || !result.localPose.starts_with("FSP1"))
+        if (!isAssemblyPose(result.assemblyPose) || !result.localPose.starts_with("FSP1"))
             return {};
         return result;
     }
@@ -140,10 +146,8 @@ namespace MWWorld
         const unsigned mask = maskOf(record.layout);
         if (mask)
         {
-            const auto caps = MWPhysics::classifyHumanoidDismemberment(owner, animation);
-            if (!caps.allowed || ((mask & head) && !caps.canDecapitate)
-                || ((mask & CutLayout::Waist) && !caps.canBisect) || ((mask & 3u) && !caps.canSeverLegs)
-                || ((mask & 12u) && !caps.canSeverArms))
+            const auto caps = MWPhysics::classifyDismemberment(owner, animation, MWPhysics::CutUse::Rebuild);
+            if (mask & ~caps.mask())
                 return false;
         }
         if (!startNpcRagdollImpl(owner, {}, std::nullopt, record.assemblyPose, true, false, 0, true))
@@ -166,9 +170,9 @@ namespace MWWorld
         // Recreate surfaces while the anatomy is connected. Apply the
         // physical pose only after removing the corresponding joints.
         if (!record.headCut.empty()
-            && (!animation->restoreHeadCutPoseData(record.headCut) || !startNpcDecapitation(owner, {}, {}, false)))
+            && (!animation->restoreHeadCutPoseData(record.headCut) || !startNpcDecapitation(owner, {}, {}, CutSource::Restore)))
             return false;
-        if (record.limbs && !startNpcLimbSevering(owner, record.limbs, {}, {}, {}, false))
+        if (record.limbs && !startNpcLimbSevering(owner, record.limbs, {}, {}, {}, CutSource::Restore))
             return false;
         return mPhysics->restoreSeparatedPose(owner, record);
     }
@@ -411,11 +415,11 @@ namespace MWWorld
         }
         ownerCell = reader.getHNRefId("CELL");
         reader.getHNT(limbs, "MASK");
-        assemblyPose = readPose(reader, "RIGP", 2048);
+        assemblyPose = readPose(reader, "RIGP", MWPhysics::Ragdoll::MaxPoseBytes);
         if (reader.peekNextSub("HEAD"))
             headCut = readPose(reader, "HEAD", 68);
         if (!id.isSet() || ownerCell.empty() || (limbs & ~limbBits) || assemblyPose.size() < 36
-            || !assemblyPose.starts_with("RGB1")
+            || !isAssemblyPose(assemblyPose)
             || (!headCut.empty() && (headCut.size() != 68 || !headCut.starts_with("HCP1"))))
             reader.fail("Invalid separated corpse record");
         const auto cut = limbs | (headCut.empty() ? 0u : head);

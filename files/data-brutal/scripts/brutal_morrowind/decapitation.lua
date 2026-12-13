@@ -103,10 +103,12 @@ function M.consider(attack, aliveBefore, deadAfter, victimCanDismember, victimIs
     return true, value < chance, value
 end
 function M.considerBisection(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
+    if attack.brutalWaistAllowed == false then return false, false end
     local slide = attack.brutalSlideAttack == true
     -- Slide finishers share the broad native leg boundary: lower contacts cut
     -- at the knees; every confirmed upper contact splits at the waist.
     local upperSlide = slide and attack.brutalLegHit == false
+        and (not attack.brutalAnimalContact or attack.brutalAnimalContact == 32)
     local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,
         upperSlide or (not slide and attack.brutalWaistHit == true
             and attack.brutalHeadHit ~= true and attack.brutalLegHit ~= true))
@@ -124,12 +126,15 @@ function M.considerLegs(attack, aliveBefore, deadAfter, victimCanDismember, vict
     local value = roll()
     if value >= chance then return true, 0, value end
     local u = value / chance
+    if attack.brutalAnimalContact == 1 or attack.brutalAnimalContact == 2 then
+        return true, attack.brutalAnimalContact, value
+    end
     return true, u < 1/3 and 1 or u < 2/3 and 2 or 3, value
 end
 function M.considerArm(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer)
     local mask = attack.brutalClosestArm
     local hit = mask == 4 or mask == 8
-    if isWerewolfAttack(attack) then
+    if isWerewolfAttack(attack) or (attack.brutalLegHit == true and attack.brutalLegsAllowed == false) then
         hit = hit and attack.brutalArmHit == true
     end
     local ok, chance = eligible(attack, aliveBefore, deadAfter, victimCanDismember, victimIsPlayer,

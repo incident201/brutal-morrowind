@@ -63,6 +63,7 @@
 #include <components/terrain/terraingrid.hpp>
 
 #include <components/esm3/loadcell.hpp>
+#include <components/sceneutil/riggeometry.hpp>
 #include <components/esm3/loadstat.hpp>
 #include <components/esm4/loadcell.hpp>
 
@@ -71,6 +72,7 @@
 #include <components/detournavigator/navmeshcacheitem.hpp>
 
 #include "../mwworld/cellstore.hpp"
+#include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/groundcoverstore.hpp"
@@ -1042,8 +1044,8 @@ namespace MWRender
             if (hitPtr)
             {
                 int part=-1;
-                if (const auto* npc=dynamic_cast<const NpcAnimation*>(
-                    MWBase::Environment::get().getWorld()->getAnimation(*hitPtr)))
+                const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(*hitPtr);
+                if (const auto* npc = dynamic_cast<const NpcAnimation*>(animation))
                 {
                     part=npc->getPartForNodePath(intersection.nodePath);
                     if (melee && part == ESM::PRT_Shield && Settings::game().mDarkMessiahNpcCombat
@@ -1053,6 +1055,21 @@ namespace MWRender
                         if (((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
                                 || stats.mBrutalBlockAttackBracing) && npc->hasNpcGuardMeshForCombat())
                             return; // Combat tests the published shield on the segment to the body hit.
+                    }
+                }
+                else if (melee && animation && hitPtr->getType() == ESM::REC_CREA && Settings::game().mBrutalEnabled
+                    && Settings::game().mBrutalDismemberment && Settings::game().mBrutalRagdoll)
+                {
+                    if (const auto* rig = MWPhysics::classifyDismemberment(*hitPtr, animation).animal)
+                    {
+                        const auto& cuts = rig->mAnimalCuts;
+                        if (const auto* skin = dynamic_cast<const SceneUtil::RigGeometry*>(intersection.drawable.get()))
+                            part = cuts.hitPart(*rig, skin->getHitBone(intersection.primitiveIndex,
+                                intersection.getLocalIntersectPoint()));
+                        else
+                            for (auto it = intersection.nodePath.rbegin(); it != intersection.nodePath.rend(); ++it)
+                                if ((part = cuts.hitPart(*rig, (*it)->getName())) >= 0)
+                                    break;
                     }
                 }
                 // Carried weapons must not substitute for a body target.

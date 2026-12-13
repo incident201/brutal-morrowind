@@ -322,13 +322,16 @@ namespace MWBase
         virtual bool startNpcRagdoll(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
             bool fromSave = false, bool fitSavedPose = false) = 0;
+        // A zero direction is also valid for a new cut. Only restore
+        // existing wounds without applying the current section size limit.
+        enum class CutSource { Attack, Corpse, Restore };
         virtual bool startNpcDecapitation(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, bool corpseCut = false) = 0;
+            const osg::Vec3f& cutDirection, CutSource source = CutSource::Attack) = 0;
         virtual bool startNpcBisection(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false) = 0;
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, CutSource source = CutSource::Attack) = 0;
         virtual std::string getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual bool startNpcLimbSevering(const MWWorld::Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false,
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, CutSource source = CutSource::Attack,
             std::string_view bonePose = {}) = 0;
         virtual std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const = 0;
         // A shared cut mesh and its constraint islands are restored as one transaction.

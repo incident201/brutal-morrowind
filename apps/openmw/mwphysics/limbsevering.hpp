@@ -100,11 +100,11 @@ namespace MWPhysics::LimbSevering
             out.push_back(static_cast<char>((value >> shift) & 0xff));
     }
 
-    // All versions store centre-of-mass positions. LSP3 expresses the rotation
+    // LSP1-3 store centre-of-mass positions. LSP3 expresses the rotation
     // of each NIF bone instead of the pose-dependent frame used to fit its hull.
     enum class Orientation { Body, Bone, FragmentBone };
 
-    // FSP1 carries every removed joint, even when both arms and both legs
+    // FSP1 uses bone pivots and carries every removed joint, even when both arms and both legs
     // are intact. Older limb payloads deliberately retain the four-bit mask.
     inline bool validPoseMask(unsigned mask, Orientation orientation)
     {

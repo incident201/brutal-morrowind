@@ -452,12 +452,12 @@ namespace MWWorld
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
             bool fromSave = false, bool fitSavedPose = false) override;
         bool startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
-            bool corpseCut = false) override;
+            CutSource source = CutSource::Attack) override;
         bool startNpcBisection(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
-            const std::string& savedPose = {}, bool corpseCut = false) override;
+            const std::string& savedPose = {}, CutSource source = CutSource::Attack) override;
         std::string getNpcBisectionPoseData(const Ptr& ptr) const override;
         bool startNpcLimbSevering(const Ptr& ptr, unsigned mask, const osg::Vec3f& kick,
-            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false,
+            const osg::Vec3f& cutDirection, const std::string& savedPose = {}, CutSource source = CutSource::Attack,
             std::string_view bonePose = {}) override;
         std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const Ptr& ptr) const override;
         std::string getNpcCutState(const Ptr& ptr) const override;

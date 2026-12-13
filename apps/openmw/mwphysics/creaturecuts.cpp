@@ -1,0 +1,534 @@
+#include "creaturecuts.hpp"
+
+#include "creaturerig.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numbers>
+#include <string_view>
+
+#include <osg/Vec2f>
+
+#include <components/esm3/loadarmo.hpp>
+#include <components/misc/strings/algorithm.hpp>
+
+#include "../mwrender/animation.hpp"
+
+namespace MWPhysics
+{
+    namespace
+    {
+        // A named chain starts at the hit zone, separates at a physical
+        // joint and follows a visual segment (possibly welded) to its tip.
+        // Entries are ordered left/right hind, then left/right fore.
+        struct Chain
+        {
+            std::string_view start, joint, tip;
+        };
+        struct Quadruped
+        {
+            std::string_view skull, spine;
+            std::array<Chain, 4> limbs;
+        };
+
+        // These are skeleton signatures, not actor or model IDs. Several
+        // Tamriel Data families share numbered bones with unrelated rigs.
+        // Require the whole set of pivots and check the physical hierarchy.
+        constexpr Quadruped sQuadrupeds[]{ { "Head", "Back", // mammoth
+                                               { { { "Leg_rear_3_L", "Leg_rear_2_L", "Leg_rear_1_L" },
+                                                   { "Leg_rear_3_R", "Leg_rear_2_R", "Leg_rear_1_R" },
+                                                   { "Leg_front_3_L", "Leg_front_2_L", "Leg_front_1_L" },
+                                                   { "Leg_front_3_R", "Leg_front_2_R", "Leg_front_1_R" } } } },
+            { "Head", "Back2", // sabre cat, middle hind link welded into the hip
+                { { { "Leg_R_3_L", "Leg_R_1_L", "Foot_R_L" }, { "Leg_R_3_R", "Leg_R_1_R", "Foot_R_R" },
+                    { "Leg_F_3_L", "Leg_F_2_L", "Leg_F_1_L" }, { "Leg_F_3_R", "Leg_F_2_R", "Leg_F_1_R" } } } },
+            { "Head01", {}, // pig
+                { { { "BackLeg01.L", "BackLeg02.L", "BackLeg03.L" }, { "BackLeg01.R", "BackLeg02.R", "BackLeg03.R" },
+                    { "FrontLeg01.L", "FrontLeg02.L", "FrontLeg03.L" },
+                    { "FrontLeg01.R", "FrontLeg02.R", "FrontLeg03.R" } } } },
+            { "Head", "Spine03", // deer
+                { { { "BackLeg01.L", "BackLeg02.L", "BackLeg03.L" }, { "BackLeg01.R", "BackLeg02.R", "BackLeg03.R" },
+                    { "FrontLeg01.L", "FrontLeg02.L", "FrontLeg03.L" },
+                    { "FrontLeg01.R", "FrontLeg02.R", "FrontLeg03.R" } } } },
+            { "Head", "Body05", // river newt
+                { { { "Leg02.L", "Leg03.L", "Leg04.L" }, { "Leg02.R", "Leg03.R", "Leg04.R" },
+                    { "Arm1.L", "Arm1.L", "Arm2.L" }, { "Arm1.R", "Arm1.R", "Arm2.R" } } } },
+            { "Bone06", "Bone02", // horse
+                { { { "Bone38", "Bone40", "Bone41" }, { "Bone10", "Bone12", "Bone13" },
+                    { "Bone32", "Bone34", "Bone35" }, { "Bone16", "Bone18", "Bone19" } } } },
+            { "Bone04", "Bone02", // elk, antlers below Bone04
+                { { { "Bone22", "Bone24", "Bone25" }, { "Bone12", "Bone14", "Bone15" },
+                    { "Bone27", "Bone29", "Bone30" }, { "Bone17", "Bone19", "Bone20" } } } },
+            { "Bone05", {}, // mule, both pairs attach directly to the root
+                { { { "Bone24", "Bone26", "Bone27" }, { "Bone19", "Bone21", "Bone22" },
+                    { "Bone14", "Bone16", "Bone17" }, { "Bone09", "Bone11", "Bone12" } } } },
+            { "Bone14", {}, // goat
+                { { { "Bone17", "Bone19", "Bone20" }, { "Bone01", "Bone03", "Bone04" },
+                    { "Bone23", "Bone24", "Bone25" }, { "Bone07", "Bone08", "Bone09" } } } } };
+
+        CreatureCuts namedQuadruped(const CreatureRig& rig, const MWRender::Animation& animation)
+        {
+            const auto& parts = rig.mParts;
+            const auto find = [&](std::string_view name) {
+                for (std::size_t i = 0; i < parts.size(); ++i)
+                    if (Misc::StringUtils::ciEqual(parts[i].mBone, name))
+                        return static_cast<int>(i);
+                return -1;
+            };
+            const auto below = [&](int part, int ancestor) {
+                while (part >= 0 && part != ancestor)
+                    part = parts[part].mParent;
+                return part >= 0;
+            };
+            for (const auto& model : sQuadrupeds)
+            {
+                const int head = find(model.skull);
+                if (head < 1 || parts[head].mParent < 0)
+                    continue;
+                const int spine = model.spine.empty() ? -1 : find(model.spine);
+                if (!model.spine.empty() && (spine <= 0 || !below(head, spine)))
+                    continue;
+                CreatureCuts cuts;
+                const auto add = [&](unsigned bit, int part, std::string_view next) {
+                    if (part <= 0 || parts[part].mParent < 0 || !parts[part].mHasGeometry)
+                        return;
+                    cuts.mJoints[std::countr_zero(bit)] = { part, parts[parts[part].mParent].mBone, std::string(next) };
+                    cuts.mMask |= bit;
+                };
+                add(16, head, model.skull);
+                add(32, spine, model.skull);
+                std::array<int, 4> starts{};
+                for (unsigned i = 0; i < starts.size(); ++i)
+                {
+                    const auto& [start, joint, tip] = model.limbs[i];
+                    const int part = find(joint);
+                    if (part <= 0 || !animation.getNode(std::string(tip)) || !animation.getNode(std::string(start)))
+                        continue;
+                    // Some exports weld a shoulder into the ribcage.
+                    // Never treat that whole ribcage as a limb contact.
+                    const int upper = find(start);
+                    starts[i] = upper > 0 && below(part, upper) ? upper : part;
+                    if (spine > 0 && below(starts[i], spine) != (i >= 2))
+                        continue;
+                    add(1u << i, part, tip);
+                }
+                if ((cuts.mMask & 15u) != 15u)
+                    continue;
+                cuts.mZones.resize(parts.size());
+                for (std::size_t i = 0; i < parts.size(); ++i)
+                {
+                    unsigned bit = i == 0 ? 32u : cuts.mZones[parts[i].mParent];
+                    if (int(i) == head)
+                        bit = 16;
+                    if (parts[i].mIsTail)
+                        bit = 0;
+                    for (unsigned j = 0; j < starts.size(); ++j)
+                        if (int(i) == starts[j])
+                            bit = 1u << j;
+                    cuts.mZones[i] = bit & cuts.mMask;
+                }
+                return cuts;
+            }
+            return {};
+        }
+
+        float sectionWidth(
+            const CreatureRigPart* parent, const CreatureRigPart& child, const osg::Vec3f& center, osg::Vec3f normal)
+        {
+            if (normal.normalize() < .001f)
+                return 0.f;
+            const auto across = std::abs(normal.z()) < .9f ? osg::Vec3f(0, 0, 1) : osg::Vec3f(1, 0, 0);
+            auto u = normal ^ across;
+            u.normalize();
+            const auto v = normal ^ u;
+            std::vector<osg::Vec2f> section;
+            // Each Jolt hull is convex. Chords between opposite sides
+            // include every edge crossing and no points outside the rim.
+            // Work on separate pieces: do not bridge the space under a jaw.
+            for (const auto* part : { parent, &child })
+            {
+                if (!part)
+                    continue;
+                for (const auto& hull : part->mHulls)
+                {
+                    std::vector<osg::Vec3f> positive, negative;
+                    for (const auto& p : hull.mVertices)
+                    {
+                        const osg::Vec3f local = p * part->mBindWorld - center;
+                        const float z = local * normal;
+                        (z > 0.f ? positive : negative).emplace_back(local * u, local * v, z);
+                    }
+                    for (const auto& a : positive)
+                        for (const auto& b : negative)
+                        {
+                            const auto point = a + (b - a) * (a.z() / (a.z() - b.z()));
+                            section.emplace_back(point.x(), point.y());
+                        }
+                }
+            }
+            if (section.empty())
+                return 0.f;
+            // A protruding horn or a long, flat fin is not a thick neck.
+            float result = std::numeric_limits<float>::max();
+            constexpr int samples = 16;
+            for (int i = 0; i < samples; ++i)
+            {
+                const float a = std::numbers::pi_v<float> * i / samples;
+                const osg::Vec2f dir(std::cos(a), std::sin(a));
+                float lo = section.front() * dir, hi = lo;
+                for (auto p : section)
+                {
+                    lo = std::min(lo, p * dir);
+                    hi = std::max(hi, p * dir);
+                }
+                result = std::min(result, hi - lo);
+            }
+            return result;
+        }
+    }
+
+    CreatureSections CreatureSections::measure(const CreatureRig& rig)
+    {
+        CreatureSections result;
+        const auto& parts = rig.mParts;
+        const auto& cuts = rig.mAnimalCuts;
+        const auto lookup = [&](std::string_view canonical) {
+            for (const auto& name : humanoidBoneCandidates(canonical))
+                for (std::size_t i = 0; i < parts.size(); ++i)
+                    if (Misc::StringUtils::ciEqual(name, parts[i].mBone))
+                        return static_cast<int>(i);
+            return -1;
+        };
+        constexpr std::array<std::string_view, 6> names{ "Bip01 L Calf", "Bip01 R Calf", "Bip01 L UpperArm",
+            "Bip01 R UpperArm", "Bip01 Head", "Bip01 Spine1" };
+        const int head = cuts.mMask ? cuts.joint(16).mPart : lookup(names[4]);
+        for (unsigned i = 0; i < names.size(); ++i)
+        {
+            const unsigned bit = 1u << i;
+            if (cuts.mMask && !(cuts.mMask & bit))
+                continue;
+            const int part = cuts.mMask ? cuts.joint(bit).mPart : lookup(names[i]);
+            if (part <= 0 || parts[part].mParent < 0)
+                continue;
+            const auto& child = parts[part];
+            const auto& parent = parts[child.mParent];
+            const auto origin = child.mBindWorld.getTrans();
+            const auto base = parent.mBindWorld.getTrans();
+            osg::Vec3f point = origin, normal = origin - base;
+            if (bit == 32)
+            {
+                if (head > 0)
+                    normal = parts[head].mBindWorld.getTrans() - base;
+            }
+            else if (bit == 16)
+            {
+                // A welded neck can be several joints away from the
+                // physical parent. Measure at the actual visual joint.
+                if (cuts.mMask)
+                {
+                    const auto& joint = cuts.joint(bit);
+                    if (const auto it = rig.mBind.find(Misc::StringUtils::lowerCase(joint.mParent));
+                        it != rig.mBind.end())
+                        normal = origin - it->second.mWorld.getTrans();
+                }
+                point -= normal * (cuts.mMask ? .25f : .16f);
+            }
+            else
+            {
+                const auto end
+                    = std::find_if(parts.begin(), parts.end(), [part](const auto& p) { return p.mParent == part; });
+                normal
+                    = (end == parts.end() ? child.mCenter * child.mBindWorld : osg::Vec3f(end->mBindWorld.getTrans()))
+                    - origin;
+                if (cuts.mMask)
+                {
+                    const auto& joint = cuts.joint(bit);
+                    if (const auto it = rig.mBind.find(Misc::StringUtils::lowerCase(joint.mNext));
+                        it != rig.mBind.end())
+                        normal = it->second.mWorld.getTrans() - origin;
+                }
+                point += normal * ((bit & 3u) ? .18f : cuts.mMask ? .59f : .48f);
+            }
+            // Some NIFs keep a dummy end bone at the joint itself.
+            if (normal.length2() < 1e-6f)
+                normal = origin - base;
+            auto& width = result.mWidths[i];
+            // Do not measure the whole chest behind a small forelimb.
+            const auto* neighbour = bit == 32 ? &parent : nullptr;
+            width = sectionWidth(neighbour, child, point, normal);
+            // A projecting jaw or pair of tusks is a separate shape.
+            // Taking their span together with the shoulder includes air
+            // and can disallow a normal kagouti's neck.
+            if (bit == 16)
+                width = std::max(width, sectionWidth(nullptr, parent, point, normal));
+            // Modular skins can end on either side of the joint. Sample
+            // inside the neighbouring solid when the centre is in the gap.
+            if (width < .01f)
+                width = sectionWidth(neighbour, child, child.mCenter * child.mBindWorld, normal);
+            if (width < .01f)
+            {
+                // In a compound the centre of mass can lie in empty space
+                // between solids. A convex hull always contains the mean of
+                // its vertices, even if its pivot is outside the visible skin.
+                for (const auto& hull : child.mHulls)
+                {
+                    if (hull.mVertices.empty())
+                        continue;
+                    osg::Vec3f mean;
+                    for (const auto& p : hull.mVertices)
+                        mean += p;
+                    mean /= static_cast<float>(hull.mVertices.size());
+                    width = std::max(width, sectionWidth(nullptr, child, mean * child.mBindWorld, normal));
+                }
+            }
+        }
+        return result;
+    }
+
+    unsigned CreatureSections::available(float scale) const
+    {
+        // World units. The measuring plane follows the local anatomy,
+        // independent of the corpse pose, random tilt or overall height.
+        constexpr float maxThickness = 72.f;
+        unsigned mask = 0;
+        for (unsigned i = 0; i < mWidths.size(); ++i)
+            if (mWidths[i] * std::abs(scale) <= maxThickness)
+                mask |= 1u << i;
+        for (unsigned pair : { 3u, 12u })
+            if ((mask & pair) != pair)
+                mask &= ~pair;
+        return mSharedHem ? mask & ~3u : mask;
+    }
+
+    CreatureCuts CreatureCuts::build(const CreatureRig& rig, const MWRender::Animation& animation)
+    {
+        const auto& parts = rig.mParts;
+        if (parts.size() < 2 || parts.size() > 64
+            || std::any_of(parts.begin(), parts.end(), [](const auto& p) { return p.mIsRider; }))
+            return {};
+
+        // Resolve one skeleton prefix for the entire animal. In particular,
+        // never mix the rider's Bip01 with a mount's A_Bip01 or BBip01.
+        const auto root = Misc::StringUtils::lowerCase(parts.front().mBone);
+        const auto prefixEnd = root.find("bip01 ");
+        // The bovine skeleton has a BBip01 root and Bip01 limbs. Its
+        // skull is welded to Neck2. The two horn branches stay with it.
+        const bool bovine = root == "bbip01";
+        if (rig.mArchetype == CreatureArchetype::Generic || (!bovine && prefixEnd == std::string::npos))
+            return namedQuadruped(rig, animation);
+        const auto prefix = bovine ? "Bip01 " : parts.front().mBone.substr(0, prefixEnd + 6);
+        const auto index = [&](std::string_view suffix) {
+            const std::string name = prefix + std::string(suffix);
+            for (std::size_t i = 0; i < parts.size(); ++i)
+                if (Misc::StringUtils::ciEqual(parts[i].mBone, name))
+                    return static_cast<int>(i);
+            return -1;
+        };
+        const auto below = [&](int part, int ancestor) {
+            while (part >= 0 && part != ancestor)
+                part = parts[part].mParent;
+            return part >= 0;
+        };
+        const auto visual = [&](std::initializer_list<std::string_view> candidates) {
+            for (const auto name : candidates)
+                if (auto key = prefix + std::string(name); animation.getNode(key))
+                    return key;
+            return std::string{};
+        };
+        int head = index(bovine ? "Neck2" : "Head");
+        if (head < 0)
+        {
+            // The Redoran hound uses an unprefixed skull above a jaw named
+            // "Jaw (Bip01 Head)". The jaw must stay attached to the skull.
+            for (std::size_t i = 0; i < parts.size(); ++i)
+                if (Misc::StringUtils::ciEqual(parts[i].mBone, "Head"))
+                    head = static_cast<int>(i);
+        }
+        if (head < 1)
+            return {};
+        CreatureCuts cuts;
+        const auto add = [&](unsigned bit, int part, const std::string& parent, const std::string& next) {
+            if (part <= 0 || parts[part].mParent < 0 || parent.empty() || next.empty())
+                return;
+            cuts.mJoints[std::countr_zero(bit)] = { part, parent, next };
+            cuts.mMask |= bit;
+        };
+        const std::string neck = bovine ? visual({ "Neck1" }) : visual({ "Neck2", "Neck1", "Neck" });
+        add(16, head, neck, parts[head].mBone);
+        const int spine = index("Spine1") > 0 ? index("Spine1") : index("Spine2");
+        const int hip = index("L Thigh");
+        const int fore = index("L UpperArm");
+        if (spine > 0 && below(head, spine) && below(fore, spine) && below(index("R UpperArm"), spine)
+            && !below(hip, spine) && !below(index("R Thigh"), spine))
+            add(32, spine, parts[parts[spine].mParent].mBone, parts[head].mBone);
+
+        // Alits and kagouti walk on the two physical UpperArm -> Forearm
+        // chains. The unused thigh nodes in their NIFs have no Jolt bodies.
+        const bool twoLegged = index("Spine") == 0 && hip < 0 && index("R Thigh") < 0;
+        // Some digitigrade legs have a short calf pivot followed by
+        // a much longer weight-bearing segment (the nix-hound's Foot).
+        // Slice this length of skin, clear of the bent hock.
+        const int leftCalf = index("L Calf"), rightCalf = index("R Calf");
+        const auto longFoot = [&](int calf, int foot) {
+            if (foot <= 0 || parts[foot].mParent != calf)
+                return false;
+            const auto& end = parts[foot];
+            const osg::Vec3f hock = end.mBindWorld.getTrans();
+            return !parts[calf].mHasGeometry
+                || (end.mCenter * end.mBindWorld - hock).length()
+                > 1.5f * (hock - parts[calf].mBindWorld.getTrans()).length();
+        };
+        const bool atFoot = leftCalf > 0 && rightCalf > 0
+            && (bovine || longFoot(leftCalf, index("L Foot")) || longFoot(rightCalf, index("R Foot")));
+        for (const unsigned side : { 0u, 1u })
+        {
+            const std::string tag = side ? "R " : "L ";
+            const int shoulder = index(tag + "UpperArm"), elbow = index(tag + "Forearm");
+            if (shoulder > 0 && elbow > 0 && parts[elbow].mParent == shoulder)
+            {
+                if (twoLegged || bovine)
+                    add((twoLegged ? 1u : 4u) << side, elbow, parts[shoulder].mBone, visual({ tag + "Hand" }));
+                else if ((parts[elbow].mBindWorld.getTrans() - parts[shoulder].mBindWorld.getTrans()).length()
+                    > rig.mBodyExtent * .035f)
+                {
+                    auto pivot = visual({ tag + "Clavicle" });
+                    if (pivot.empty() && parts[shoulder].mParent >= 0)
+                        pivot = parts[parts[shoulder].mParent].mBone;
+                    add(4u << side, shoulder, pivot, parts[elbow].mBone);
+                }
+            }
+            const int thigh = index(tag + "Thigh"), calf = index(tag + "Calf");
+            if (thigh > 0 && calf > 0 && parts[calf].mParent == thigh)
+            {
+                if (atFoot)
+                {
+                    const int foot = index(tag + "Foot");
+                    if (foot > 0 && parts[foot].mParent == calf && parts[foot].mHasGeometry)
+                        add(1u << side, foot, parts[calf].mBone, visual({ tag + "Toe1", tag + "Toe0", tag + "Toe" }));
+                }
+                else
+                    add(1u << side, calf, parts[thigh].mBone, visual({ tag + "Foot" }));
+            }
+        }
+        // Some skeletons (including the horker) drive a single broad
+        // fluke with two hind-leg chains. There is no gap through the skin
+        // at the knees. Do not cut the same fan twice or leave half a rim.
+        if ((cuts.mMask & 3u) == 3u && !twoLegged && !atFoot)
+        {
+            const auto& left = parts[leftCalf];
+            const auto& right = parts[rightCalf];
+            auto axis = right.mBindWorld.getTrans() - left.mBindWorld.getTrans();
+            const float distance = axis.normalize();
+            const auto span = [&](const CreatureRigPart& part) {
+                std::pair<float, float> result{ std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::lowest() };
+                for (const auto& hull : part.mHulls)
+                    for (const auto& v : hull.mVertices)
+                    {
+                        const float x = (v * part.mBindWorld) * axis;
+                        result.first = std::min(result.first, x);
+                        result.second = std::max(result.second, x);
+                    }
+                return result;
+            };
+            const auto a = span(left), b = span(right);
+            if (distance < .01f
+                || (b.first - a.second < distance * .3f && a.second - a.first + b.second - b.first > distance * 1.5f))
+                cuts.mMask &= ~3u;
+        }
+        // A mirrored pair is a single gameplay option. Never select its
+        // missing side, even when the visible skeleton contains a dummy.
+        for (const unsigned pair : { 3u, 12u })
+            if ((cuts.mMask & pair) != pair)
+                cuts.mMask &= ~pair;
+        if (!cuts.mMask)
+            return {};
+
+        cuts.mZones.resize(parts.size());
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            const auto& part = parts[i];
+            unsigned zone = i == 0 ? 32u : cuts.mZones[part.mParent];
+            // Some models animate the jaw, tusks or horns on Ponytail
+            // links under the skull. Only a true tail is a non-cut zone.
+            if (below(static_cast<int>(i), head))
+                zone = 16;
+            else if (part.mIsTail)
+                zone = 0;
+            for (unsigned side : { 0u, 1u })
+            {
+                const std::string tag = side ? "R " : "L ";
+                if (int(i) == index(tag + "UpperArm"))
+                    zone = (twoLegged ? 1u : 4u) << side;
+                if (int(i) == index(tag + "Thigh"))
+                    zone = 1u << side;
+            }
+            cuts.mZones[i] = zone & cuts.mMask;
+        }
+        return cuts;
+    }
+
+    namespace
+    {
+        constexpr std::array<int, 6> sAnimalParts{ ESM::PRT_LKnee, ESM::PRT_RKnee, ESM::PRT_LUpperarm,
+            ESM::PRT_RUpperarm, ESM::PRT_Head, ESM::PRT_Cuirass };
+    }
+
+    int CreatureCuts::hitPart(const CreatureRig& rig, std::string_view bone) const
+    {
+        const auto resolve = [&](std::size_t index) -> int {
+            if (mZones[index])
+                return sAnimalParts[std::countr_zero(mZones[index])];
+            return rig.mParts[index].mIsTail ? ESM::PRT_Tail : -1;
+        };
+        for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+            if (Misc::StringUtils::ciEqual(rig.mParts[i].mBone, bone))
+                return resolve(i);
+        for (const auto& welded : rig.mWeldedBones)
+            if (welded.mParent >= 0 && Misc::StringUtils::ciEqual(welded.mBone, bone))
+                return resolve(welded.mParent);
+        return -1;
+    }
+
+    unsigned CreatureCuts::contact(
+        const CreatureRig& rig, const MWRender::Animation& animation, const osg::Vec3f& point, int hit) const
+    {
+        if (hit == ESM::PRT_Tail)
+            return 0;
+        for (unsigned i = 0; i < sAnimalParts.size(); ++i)
+            if (hit == sAnimalParts[i])
+                return (1u << i) & mMask;
+        // Bounds-based combat and unweighted attachments supply no
+        // triangle. Use the animated hulls only for these contacts.
+        float best = std::numeric_limits<float>::max();
+        unsigned zone = 0;
+        for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+        {
+            const auto& part = rig.mParts[i];
+            const auto pose = animation.getBoneWorldMatrix(part.mBone);
+            if (!pose)
+                continue;
+            const auto local = point * osg::Matrixf::inverse(*pose);
+            for (const auto& hull : part.mHulls)
+            {
+                osg::BoundingBoxf bounds;
+                for (const auto& v : hull.mVertices)
+                    bounds.expandBy(v);
+                if (!bounds.valid())
+                    continue;
+                osg::Vec3f closest;
+                for (int j = 0; j < 3; ++j)
+                    closest[j] = std::clamp(local[j], bounds._min[j], bounds._max[j]);
+                const float score
+                    = (closest * *pose - point).length2() + .01f * (hull.mCenter * *pose - point).length2();
+                if (score < best)
+                {
+                    zone = mZones[i];
+                    best = score;
+                }
+            }
+        }
+        return zone;
+    }
+}

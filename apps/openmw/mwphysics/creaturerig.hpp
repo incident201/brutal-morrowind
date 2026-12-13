@@ -1,6 +1,8 @@
 #ifndef OPENMW_MWPHYSICS_CREATURERIG_H
 #define OPENMW_MWPHYSICS_CREATURERIG_H
+#include "creaturecuts.hpp"
 #include <array>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -57,6 +59,7 @@ namespace MWPhysics
         float mSwing1 = 45.f, mSwing2 = 35.f, mTwist = 20.f;
         osg::Vec3f mBindBendAxisParent; // natural hinge axis in parent bone-local space when mHasBendAxis
         bool mHasBendAxis = false;
+        bool mHasGeometry = false; // enough source vertices for a hull, not just a joint pivot
         bool mHasDistalBone = false; // a joint or skinned child defines the end of the segment
         bool mIsWing = false;
         bool mIsTail = false;
@@ -66,6 +69,7 @@ namespace MWPhysics
         // A welded child can have its own animation. Only such parts keep
         // their source points, shared by every instance of the model.
         std::shared_ptr<const CreatureHullFit> mHullFit;
+        std::vector<CreatureHull> fitCutHulls(std::vector<osg::Vec3f> vertices) const;
         std::vector<CreatureHull> fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const;
     };
 
@@ -114,6 +118,17 @@ namespace MWPhysics
             }
         };
         HumanoidDimensions mHumanoid;
+        // The entire joined skin, including nonphysical neck, claw and tail
+        // links. Shared by all instances using this model.
+        struct BindBone
+        {
+            osg::Matrixf mWorld;
+            int mOwner = -1;
+        };
+        std::map<std::string, BindBone, std::less<>> mBind;
+
+        CreatureCuts mAnimalCuts;
+        CreatureSections mSections;
         CreatureArchetype mArchetype = CreatureArchetype::Generic;
         float mTotalMass = 0.f;
         float mBodyExtent = 100.f;
@@ -130,6 +145,13 @@ namespace MWPhysics
         bool canSeverArms = false;
         bool canSeverLegs = false;
         float torsoScale = 1.f; // Pelvis..Neck distance normalized to human ~45 units
+        const CreatureRig* animal = nullptr;
+
+        unsigned mask() const
+        {
+            return (canSeverLegs ? 3u : 0u) | (canSeverArms ? 12u : 0u)
+                | (canDecapitate ? 16u : 0u) | (canBisect ? 32u : 0u);
+        }
     };
 
     // Candidate bone names matching a canonical Bip01 humanoid bone (exact name first, then known aliases).
@@ -139,10 +161,11 @@ namespace MWPhysics
     // Frost Giant ("Bip01 Head nolook"), Riekling ("B_Bip01 *"), and TR aliases.
     std::string resolveHumanoidBoneName(const MWRender::Animation& animation, std::string_view canonical);
 
-    // Unified native predicate for who can be dismembered (NPCs and upright fleshy humanoid creatures),
+    // Unified native predicate for who can be dismembered (NPCs, humanoids and animals),
     // which cuts are allowed, and the skeleton's torso scale relative to a human (~45 units).
-    DismemberCapabilities classifyHumanoidDismemberment(
-        const MWWorld::Ptr& ptr, const MWRender::Animation* animation);
+    enum class CutUse { New, Rebuild };
+    DismemberCapabilities classifyDismemberment(
+        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use = CutUse::New);
 
     // Build (and cache per model path) the geometry-driven creature ragdoll blueprint directly from
     // the creature's loaded OSG template (works for vanilla, expansions, Tamriel Rebuilt, and mods).

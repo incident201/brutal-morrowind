@@ -140,27 +140,22 @@ namespace MWLua
             unsigned closestArm = 0;
         };
 
-        MeleeLimbContact classifyMeleeLimbContact(const MWWorld::Ptr& attacker,
-            const MWWorld::Ptr& victim, const osg::Vec3f& hitPosition, int contactPart)
+        MeleeLimbContact classifyMeleeLimbContact(const MWRender::Animation& animation,
+            const MWPhysics::DismemberCapabilities& caps, const osg::Vec3f& hitPosition, int contactPart)
         {
             MeleeLimbContact result;
-            const auto world = MWBase::Environment::get().getWorld();
-            if (attacker != world->getPlayerPtr() || victim.isEmpty() || !victim.getClass().isActor()
-                || victim == attacker) return result;
-            const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(world->getAnimation(victim));
-            if (!animation) return result;
-            const auto caps = MWPhysics::classifyHumanoidDismemberment(victim, animation);
-            if (!caps.allowed) return result;
             result.legsAllowed = caps.canSeverLegs;
-            const auto bone = [animation](const char* name) -> std::optional<osg::Vec3f> {
-                const std::string resolved = MWPhysics::resolveHumanoidBoneName(*animation, name);
+            const auto bone = [&animation](const char* name) -> std::optional<osg::Vec3f> {
+                const std::string resolved = MWPhysics::resolveHumanoidBoneName(animation, name);
                 if (resolved.empty()) return {};
-                if (const auto m = animation->getBoneWorldMatrix(resolved)) return osg::Vec3f(m->getTrans());
+                if (const auto m = animation.getBoneWorldMatrix(resolved)) return osg::Vec3f(m->getTrans());
                 return {};
             };
             const auto pelvis = bone("Bip01 Pelvis"), neck = bone("Bip01 Neck");
             const auto leftFoot = bone("Bip01 L Foot"), rightFoot = bone("Bip01 R Foot");
-            if (caps.canSeverLegs && pelvis && neck && leftFoot && rightFoot)
+            // Coverage changes what may detach, not where the blow landed.
+            // A slide into the hem must not turn into a waist finisher.
+            if (pelvis && neck && leftFoot && rightFoot)
                 if (const auto region = LimbContact::legs(*pelvis, *neck, *leftFoot, *rightFoot))
                     result.legHit = region->contains(hitPosition, contactPart);
             if (caps.canSeverArms)
@@ -227,23 +222,16 @@ namespace MWLua
         }
 
         MeleeWaistContact classifyMeleeWaistContact(const MWWorld::Ptr& attacker,
-            const MWWorld::Ptr& victim, const osg::Vec3f& hitPosition, int contactPart)
+            const MWRender::Animation& animation, const osg::Vec3f& hitPosition, int contactPart)
         {
             MeleeWaistContact result;
-            auto world = MWBase::Environment::get().getWorld();
-            if (attacker != world->getPlayerPtr() || victim.isEmpty() || !victim.getClass().isActor()
-                || victim == attacker) return result;
-            const auto* animation = world->getAnimation(victim);
-            if (!animation) return result;
-            const auto caps = MWPhysics::classifyHumanoidDismemberment(victim, animation);
-            if (!caps.allowed || !caps.canBisect) return result;
-            const std::string pName = MWPhysics::resolveHumanoidBoneName(*animation, "Bip01 Pelvis");
-            const std::string wName = MWPhysics::resolveHumanoidBoneName(*animation, "Bip01 Spine1");
-            const std::string nName = MWPhysics::resolveHumanoidBoneName(*animation, "Bip01 Neck");
+            const std::string pName = MWPhysics::resolveHumanoidBoneName(animation, "Bip01 Pelvis");
+            const std::string wName = MWPhysics::resolveHumanoidBoneName(animation, "Bip01 Spine1");
+            const std::string nName = MWPhysics::resolveHumanoidBoneName(animation, "Bip01 Neck");
             if (pName.empty() || wName.empty() || nName.empty()) return result;
-            const auto pelvis = animation->getBoneWorldMatrix(pName);
-            const auto waist = animation->getBoneWorldMatrix(wName);
-            const auto neck = animation->getBoneWorldMatrix(nName);
+            const auto pelvis = animation.getBoneWorldMatrix(pName);
+            const auto waist = animation.getBoneWorldMatrix(wName);
+            const auto neck = animation.getBoneWorldMatrix(nName);
             if (!pelvis || !waist || !neck) return result;
             const auto region = WaistContact::make(pelvis->getTrans(), waist->getTrans(), neck->getTrans());
             if (!region) return result;
@@ -266,25 +254,17 @@ namespace MWLua
 
         // Classify the same aimed contact that selected the melee victim as a neck/head blow.
         MeleeHeadContact classifyMeleeHeadContact(const MWWorld::Ptr& attacker,
-            const MWWorld::Ptr& victim, const osg::Vec3f& hitPosition, int contactPart)
+            const MWRender::Animation& animation, float scale, const osg::Vec3f& hitPosition, int contactPart)
         {
             MeleeHeadContact result;
-            auto world = MWBase::Environment::get().getWorld();
-            if (attacker != world->getPlayerPtr() || victim.isEmpty() || !victim.getClass().isActor()
-                || victim == attacker)
-                return result;
-            const auto [origin,direction]=MWMechanics::getMeleeAim(attacker);
-            result.origin=origin;
-            result.direction=direction;
-            const auto* targetAnimation=world->getAnimation(victim);
-            if(!targetAnimation)return result;
-            const auto caps = MWPhysics::classifyHumanoidDismemberment(victim, targetAnimation);
-            if (!caps.allowed || !caps.canDecapitate) return result;
-            const std::string hName = MWPhysics::resolveHumanoidBoneName(*targetAnimation, "Bip01 Head");
-            const std::string nName = MWPhysics::resolveHumanoidBoneName(*targetAnimation, "Bip01 Neck");
+            const auto [origin, direction] = MWMechanics::getMeleeAim(attacker);
+            result.origin = origin;
+            result.direction = direction;
+            const std::string hName = MWPhysics::resolveHumanoidBoneName(animation, "Bip01 Head");
+            const std::string nName = MWPhysics::resolveHumanoidBoneName(animation, "Bip01 Neck");
             if (hName.empty() || nName.empty()) return result;
-            const auto head=targetAnimation->getBoneWorldMatrix(hName);
-            const auto neck=targetAnimation->getBoneWorldMatrix(nName);
+            const auto head=animation.getBoneWorldMatrix(hName);
+            const auto neck=animation.getBoneWorldMatrix(nName);
             if(!head || !neck)return result;
             result.head=head->getTrans();result.neck=neck->getTrans();
             result.axis=result.head-result.neck;
@@ -295,8 +275,8 @@ namespace MWLua
             // Any blow into the neck or head counts: a head, hair or neck mesh, a contact at or
             // above the base of the neck (collars and pauldrons), or an aim line passing close
             // to the neck-to-skull segment. A chest-high blow stays below all three.
-            const float neckMargin = 3.f * caps.torsoScale;
-            const float aimTolerance = 12.f * caps.torsoScale;
+            const float neckMargin = 3.f * scale;
+            const float aimTolerance = 12.f * scale;
             if(contactPart==ESM::PRT_Head || contactPart==ESM::PRT_Hair || contactPart==ESM::PRT_Neck
                 || (hitPosition-result.neck)*result.axis>=-neckMargin)
             {
@@ -1046,8 +1026,36 @@ namespace MWLua
                 && Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
                 && Settings::game().mBrutalRagdoll;
             MeleeHeadContact headContact;
-            if (classifyAnatomy)
-                headContact = classifyMeleeHeadContact(attacker, victim, hitPos, contactPart);
+            MeleeWaistContact waistContact;
+            MeleeLimbContact limbContact;
+            if (classifyAnatomy && attacker == MWMechanics::getPlayer() && !victim.isEmpty()
+                && victim.getClass().isActor() && victim != attacker)
+            {
+                const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(victim);
+                const auto caps = MWPhysics::classifyDismemberment(victim, animation);
+                data["brutalWaistAllowed"] = caps.canBisect;
+                if (caps.animal)
+                {
+                    const unsigned zone = caps.animal->mAnimalCuts.contact(
+                        *caps.animal, *animation, hitPos, contactPart) & caps.mask();
+                    if (zone == 16)
+                        headContact.point = hitPos;
+                    waistContact.hit = zone == 32;
+                    limbContact.legsAllowed = caps.canSeverLegs;
+                    limbContact.legHit = zone & 3u;
+                    limbContact.armHit = zone & 12u;
+                    limbContact.closestArm = zone & 12u;
+                    data["brutalAnimalContact"] = zone;
+                }
+                else if (caps.allowed)
+                {
+                    if (caps.canDecapitate)
+                        headContact = classifyMeleeHeadContact(attacker, *animation, caps.torsoScale, hitPos, contactPart);
+                    if (caps.canBisect)
+                        waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
+                    limbContact = classifyMeleeLimbContact(*animation, caps, hitPos, contactPart);
+                }
+            }
             data["brutalContactPart"] = contactPart;
             if (rangedContact)
             {
@@ -1059,12 +1067,6 @@ namespace MWLua
             data["brutalContactExact"] = rangedContact
                 || (sourceType == MWMechanics::DamageSourceType::Melee && brutalAttackId != 0
                     && Settings::game().mBrutalMeleeGeometry);
-            MeleeWaistContact waistContact;
-            if (classifyAnatomy)
-                waistContact = classifyMeleeWaistContact(attacker, victim, hitPos, contactPart);
-            MeleeLimbContact limbContact;
-            if (classifyAnatomy)
-                limbContact = classifyMeleeLimbContact(attacker, victim, hitPos, contactPart);
             // All legs count, not just the knee plane. Keep lower hits from the
             // generous waist/head-aim fallbacks, including covered skirt legs.
             if (limbContact.legHit)
