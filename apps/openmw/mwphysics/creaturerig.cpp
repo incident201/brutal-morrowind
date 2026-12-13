@@ -968,6 +968,92 @@ namespace MWPhysics
             { swing1 = 55.f; swing2 = 45.f; twist = 25.f; }
         }
 
+        struct WorkingPart
+        {
+            std::vector<LocalGroup> mModelGroups;
+            bool mPinned = false;
+            bool mHoldsRigid = false;
+        };
+        using WorkingParts = std::map<std::string, WorkingPart, std::less<>>;
+
+        // The old whole-model size budget can fuse an entire leg
+        // into a large animal. Recover independently weighted chains,
+        // keeping a foot with its ankle. Do not split out an extra
+        // pivot between two bodies which already share a joint.
+        WorkingParts extractFoldedLimbs(const TemplateData& td, const std::set<std::string, std::less<>>& liveBones,
+            float bodyDiag, WorkingParts& parts)
+        {
+            std::set<std::string, std::less<>> intermediate;
+            std::set<std::string, std::less<>> movingParents;
+            for (const auto& [name, part] : parts)
+            {
+                auto parent = td.mBones.at(name).mParentLower;
+                while (!parent.empty() && !parts.contains(parent))
+                {
+                    intermediate.insert(parent);
+                    parent = td.mBones.at(parent).mParentLower;
+                }
+            }
+            for (const auto& name : td.mAnimatedPivots)
+                movingParents.insert(td.mBones.at(name).mParentLower);
+
+            const float minSpan = std::max(.055f * bodyDiag, 2 * sMinHullThickness);
+            WorkingParts segments;
+            for (auto& [hub, part] : parts)
+            {
+                auto& groups = part.mModelGroups;
+                if (groups.size() < 3)
+                    continue;
+                std::map<std::string, PartBounds, std::less<>> candidates;
+                for (const auto& group : groups)
+                {
+                    const auto& name = group.mSource;
+                    if (!group.mSkinned || parts.contains(name) || intermediate.contains(name)
+                        || !liveBones.contains(name) || !td.mAnimatedPivots.contains(name)
+                        || containsAny(name, { "finger", "toe", "tail", "clavicle", "dummy", "nub", "hair" }))
+                        continue;
+                    candidates[name].add(group);
+                }
+                std::set<std::string, std::less<>> joints;
+                for (const auto& [name, bounds] : candidates)
+                {
+                    const auto& node = td.mBones.at(name);
+                    const auto& parent = node.mParentLower;
+                    if (!candidates.contains(parent) || bounds.diagonal() < minSpan
+                        || candidates.at(parent).diagonal() < minSpan)
+                        continue;
+                    const auto arm = node.mBindWorld.getTrans() - td.mBones.at(parent).mBindWorld.getTrans();
+                    if (arm.length() < 2 * sMinHullThickness)
+                        continue;
+                    joints.insert(parent);
+                    if (movingParents.contains(name))
+                        joints.insert(name);
+                }
+                if (joints.empty() || parts.size() + segments.size() + joints.size() > LimbSevering::MaxParts)
+                    continue;
+                std::vector<std::string> assignment;
+                assignment.reserve(groups.size());
+                for (const auto& group : groups)
+                {
+                    auto name = group.mSource;
+                    while (!name.empty() && name != hub && !joints.contains(name))
+                        name = td.mBones.at(name).mParentLower;
+                    assignment.push_back(joints.contains(name) ? name : std::string());
+                }
+                if (std::none_of(assignment.begin(), assignment.end(), [](const auto& name) { return name.empty(); }))
+                    continue;
+                for (std::size_t i = 0; i < groups.size(); ++i)
+                {
+                    if (assignment[i].empty())
+                        continue;
+                    auto& target = segments[assignment[i]];
+                    target.mModelGroups.emplace_back(std::exchange(groups[i], LocalGroup{}));
+                }
+                std::erase_if(groups, [](const auto& group) { return group.mPoints.empty(); });
+            }
+            return segments;
+        }
+
         std::optional<CreatureRig> buildRuntimeCreatureRig(
             const MWWorld::Ptr& ptr, const MWRender::Animation& animation, const std::string& modelKey)
         {
@@ -1176,14 +1262,7 @@ namespace MWPhysics
                 return (centroid - nodeOrigin).length() > (centroid - parentOrigin).length() * 1.5f + 12.f;
             };
 
-            struct WorkingPart
-            {
-                std::string mLower;
-                std::vector<LocalGroup> mModelGroups;
-                bool mPinned = false;
-                bool mHoldsRigid = false;
-            };
-            std::map<std::string, WorkingPart, std::less<>> parts;
+            WorkingParts parts;
             for (const auto& lower : td.mOrder)
             {
                 const auto& node = td.mBones.at(lower);
@@ -1195,7 +1274,6 @@ namespace MWPhysics
                 if (target.empty())
                     continue;
                 auto& wp = parts[target];
-                wp.mLower = target;
                 for (const auto& g : node.mModelGroups)
                     wp.mModelGroups.push_back(g);
             }
@@ -1227,7 +1305,6 @@ namespace MWPhysics
                         if (dist < 3.0f)
                         {
                             auto& dst = parts[parent];
-                            dst.mLower = parent;
                             auto& src = parts[lower].mModelGroups;
                             dst.mModelGroups.insert(dst.mModelGroups.end(),
                                 std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
@@ -1339,7 +1416,6 @@ namespace MWPhysics
             }
             if (rootBone.empty() || !liveBones.contains(rootBone))
                 return std::nullopt;
-            parts[rootBone].mLower = rootBone;
             parts[rootBone].mPinned = true;
 
             // Pin the 11 canonical humanoid bones on upright bipeds (guarantees dismemberment!),
@@ -1349,7 +1425,6 @@ namespace MWPhysics
             {
                 for (const auto& [_, lower] : resolvedBiped)
                 {
-                    parts[lower].mLower = lower;
                     parts[lower].mPinned = true;
                 }
             }
@@ -1443,7 +1518,6 @@ namespace MWPhysics
                 const std::string parent = nearestLiveAncestor(td.mBones.at(lower).mParentLower);
                 if (!parent.empty() && !td.mBones.at(parent).mParentLower.empty())
                 {
-                    parts[parent].mLower = parent;
                     parts[parent].mHoldsRigid = true;
                 }
             }
@@ -1632,6 +1706,12 @@ namespace MWPhysics
                         omittedHubs.insert(hub);
             }
 
+            std::string removedMarker;
+            const auto isSpineSegment = [](const std::string& bone) {
+                return bone.starts_with("back")
+                    || containsAny(bone, { "torso", "chest", "spine", "rump", "pelvis", "hips", "thorax", "belly" });
+            };
+
             // Retain the former order only for models whose layout changes.
             const auto poseLayout = [&](bool legacy = false) {
                 std::vector<CreatureRig::SavedBone> layout;
@@ -1646,6 +1726,21 @@ namespace MWPhysics
                     auto ancestor = nearestPart(name);
                     while (legacy && omittedHubs.contains(ancestor))
                         ancestor = nearestPart(ancestor);
+                    // A marker can be the only common ancestor of the
+                    // forelegs and the chest. After removing the marker,
+                    // use the closest segment of the spine. Attaching both
+                    // shoulders to the hips locks the back when they fold.
+                    if (!legacy && skinned && !removedMarker.empty() && ancestor == rootBone
+                        && td.mBones.at(name).mParentLower == removedMarker)
+                    {
+                        const auto point = td.mBones.at(name).mBindWorld.getTrans();
+                        auto distance = [&](const auto& other) {
+                            return (td.mBones.at(other).mBindWorld.getTrans() - point).length2();
+                        };
+                        for (const auto& [other, index] : indices)
+                            if (isSpineSegment(other) && distance(other) < distance(ancestor))
+                                ancestor = other;
+                    }
                     const auto parent = indices.find(ancestor);
                     indices.emplace(name, static_cast<int>(layout.size()));
                     layout.push_back({ name, parent == indices.end() ? 0 : parent->second });
@@ -1688,15 +1783,14 @@ namespace MWPhysics
                 {
                     preserveLayout();
                     remappedHolders = true;
-                    std::map<std::string, WorkingPart, std::less<>> rebuilt;
-                    rebuilt[rootBone].mLower = rootBone;
+                    WorkingParts rebuilt;
+                    rebuilt.try_emplace(rootBone);
                     for (auto& [owner, part] : parts)
                     {
                         for (auto& group : part.mModelGroups)
                         {
                             const auto& pivot = pivotFor(owner, group);
                             auto& target = rebuilt[pivot];
-                            target.mLower = pivot;
                             target.mModelGroups.emplace_back(std::move(group));
                         }
                     }
@@ -1851,7 +1945,7 @@ namespace MWPhysics
                 if (!added.empty() && parts.size() + added.size() <= budget)
                 {
                     preserveLayout();
-                    std::map<std::string, WorkingPart, std::less<>> segments;
+                    WorkingParts segments;
                     for (auto& [bone, part] : parts)
                     {
                         for (auto& group : part.mModelGroups)
@@ -1859,7 +1953,6 @@ namespace MWPhysics
                             if (const auto it = reassigned.find(sourceBone(group)); it != reassigned.end())
                             {
                                 auto& target = segments[it->second];
-                                target.mLower = it->second;
                                 target.mModelGroups.emplace_back(std::exchange(group, LocalGroup{}));
                             }
                         }
@@ -1868,7 +1961,6 @@ namespace MWPhysics
                     for (auto& [bone, groups] : attachments)
                     {
                         auto& target = segments[bone];
-                        target.mLower = bone;
                         for (auto& group : groups)
                             target.mModelGroups.emplace_back(std::move(group));
                     }
@@ -1879,28 +1971,44 @@ namespace MWPhysics
             // Some models have a ground-level node with no skin or just
             // a tiny marker mesh (e.g. a silt strider) as the lowest
             // common ancestor of their torso and legs. It is an animation
-            // handle, not a physical part. Use the largest attached body as
-            // the hub and attach the other branches to it at their pivots.
+            // handle. Use the largest attached trunk segment as the hub
+            // and attach the other branches to it at their pivots.
             if (!isUprightBiped && parts.size() > 1 && partDiag(parts.at(rootBone)) < .005f * bodyDiag)
             {
                 std::string hub;
+                bool hasTorso = false;
                 float largest = 0.f;
                 for (const auto& [name, part] : parts)
                 {
                     if (name == rootBone || nearestPart(name) != rootBone)
                         continue;
                     const float size = partDiag(part);
-                    if (size > largest)
+                    // A long wing or thigh can be the largest child of an
+                    // animation marker. Prefer a real torso when available.
+                    const bool torso = skinned && isSpineSegment(name);
+                    if ((torso && !hasTorso) || (torso == hasTorso && size > largest))
                     {
                         hub = name;
+                        hasTorso = torso;
                         largest = size;
                     }
                 }
                 if (!hub.empty())
                 {
                     preserveLayout();
+                    removedMarker = rootBone;
                     parts.erase(rootBone);
                     rootBone = hub;
+                }
+            }
+
+            if (skinned && !isUprightBiped && archetype != CreatureArchetype::Aquatic)
+            {
+                auto restored = extractFoldedLimbs(td, liveBones, bodyDiag, parts);
+                if (!restored.empty())
+                {
+                    preserveLayout();
+                    parts.merge(restored);
                 }
             }
 
@@ -1932,7 +2040,6 @@ namespace MWPhysics
                         continue;
                     preserveLayout();
                     auto& target = parts[name];
-                    target.mLower = name;
                     auto& groups = part.mModelGroups;
                     for (auto& group : groups)
                         if (group.mSkinned && group.mSource == name)

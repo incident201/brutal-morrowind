@@ -721,6 +721,34 @@ namespace MWPhysics
             [](const auto& part) { return part.mIsRider; });
         if (!legacy.contains(root))
             return BonePose::Rejected;
+        // A shoulder that used to hang from the control root can be
+        // several body lengths away from its new torso anchor. Keep the
+        // connected death pose at the saved reference if the joint cannot
+        // reach either its bind or its animated position. Do not apply
+        // this to separated limbs, which can legitimately be far away.
+        if (fitWhole && !mounted)
+        {
+            for (const auto& old : rig->mLegacyPose)
+            {
+                if (old.mBody <= 0)
+                    continue;
+                const auto& part = rig->mParts[old.mBody];
+                if (old.mParent >= 0 && rig->mLegacyPose[old.mParent].mBody == part.mParent)
+                    continue;
+                const auto& parent = rig->mParts[part.mParent];
+                const auto restored = legacy.find(parent.mBone);
+                if (restored == legacy.end())
+                    continue;
+                const auto& torso = restored->second;
+                const auto bind = part.mBindWorld.getTrans() * osg::Matrixf::inverse(parent.mBindWorld) * torso;
+                const auto live = bones.at(part.mBone).getTrans() * osg::Matrixf::inverse(bones.at(parent.mBone)) * torso;
+                const auto saved = legacy.at(part.mBone).getTrans();
+                const float length = std::max((bind - torso.getTrans()).length(), (live - torso.getTrans()).length());
+                const float reach = (parent.mRadius + parent.mHalfLength) * torso.getScale().x();
+                if ((saved - torso.getTrans()).length() > length + reach)
+                    return BonePose::LegacyCreature;
+            }
+        }
         // Replacing rigid mesh holders with animated legs changes both
         // sides of the old contacts. Restoring those rotations one by one
         // can trap a leg through the chest. Keep the saved root and seat a
