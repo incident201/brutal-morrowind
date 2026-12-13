@@ -5713,8 +5713,12 @@ namespace MWRender
     {
         if (!mPtr.getClass().hasInventoryStore(mPtr)) return true;
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+        // The transformation equips the werewolf's skin in the robe
+        // slot. It has separate legs and no fabric spanning the knees.
+        const auto robe = inventory.getSlot(MWWorld::InventoryStore::Slot_Robe);
         return inventory.getSlot(MWWorld::InventoryStore::Slot_Skirt) == inventory.end()
-            && inventory.getSlot(MWWorld::InventoryStore::Slot_Robe) == inventory.end();
+            && (robe == inventory.end()
+                || (mNpcType == Type_Werewolf && robe->getCellRef().getRefId() == "werewolfrobe"));
     }
 
     unsigned NpcAnimation::getLimbReplacedPartMask() const
@@ -5733,7 +5737,7 @@ namespace MWRender
 
     bool NpcAnimation::collectCutSources(CutSources& out)
     {
-        if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mNpcType == Type_Werewolf || mViewMode != VM_Normal)
+        if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mViewMode != VM_Normal)
             return false;
         for (int part = 0; part < ESM::PRT_Count; ++part)
         {

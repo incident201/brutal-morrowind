@@ -38,6 +38,8 @@ namespace MWRender
             std::array<osg::ref_ptr<osg::Group>, 2> caps{ new osg::Group, new osg::Group };
             std::array<osg::Vec3f, 2> surfaceCenters, surfaceU, surfaceV;
             std::array<float, 2> surfaceRadii{};
+
+            bool applyFrame();
         };
         static bool placeCuts(std::vector<Cut>& cuts, unsigned fresh, unsigned seed, float strength,
             float offset, float scale, bool animal);

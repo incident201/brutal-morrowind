@@ -36,6 +36,8 @@ bisected corpse can lose its head and arms. The lower half can lose its legs.
 The same cuts also work in reverse order. An NPC wearing a skirt or robe
 can lose a leg once the garment is removed. Creatures with a built-in robe
 that joins the legs keep both legs. Other cuts remain available.
+Transformed Bloodmoon NPCs have separate paws. The hidden item in their
+robe slot supplies their skin, so it leaves the paws exposed.
 
 Melee hits on a corpse use the part under the crosshair when the central
 ray connects. The rest of the swing can still hit if that ray misses.
@@ -44,7 +46,7 @@ update. If the skin cannot be closed, the corpse falls normally. A later
 change of pose or clothing cannot replay the strike.
 
 The engine varies cut position and angle within the skin around each joint.
-Both knees share a plane when they are cut in one strike. Removing equipment,
+Both legs share a plane when they are cut in one strike. Removing equipment,
 making a later cut or loading a nextgen save reuses the recorded planes.
 The 0.5.2 save format did not record every plane, so the exact pose and
 position of an old wound can change on import.

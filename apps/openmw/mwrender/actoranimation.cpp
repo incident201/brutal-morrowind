@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <tuple>
@@ -58,6 +59,7 @@
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/drawstate.hpp"
+#include "../mwmechanics/npcstats.hpp"
 #include "../mwmechanics/weapontype.hpp"
 #include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/ragdoll.hpp"
@@ -1744,13 +1746,45 @@ namespace MWRender
         // even after the other fragments have moved. The two sides of each
         // rim are then skinned into their own live joint frames.
         osg::Matrixf modelScale;
-        if (creature)
+        const bool werewolf = npc && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
+        std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> wolfBind;
+        if (werewolf)
+        {
+            // The transformation uses one skinned NIF on the NPC rig.
+            // Recover its authored joint frames, independent of how the
+            // knees and arms folded against the body after the fall.
+            const auto model = Misc::ResourceHelpers::correctActorModelPath(
+                VFS::Path::toNormalized(getActorSkeleton(false, false, false, true)), mResourceSystem->getVFS());
+            const auto root = mResourceSystem->getSceneManager()->getTemplate(model);
+            const auto collect = [&](const auto& self, const osg::Node& node, osg::Matrixf pose) -> void {
+                if (const auto* transform = dynamic_cast<const osg::MatrixTransform*>(&node))
+                {
+                    pose = transform->getMatrix() * pose;
+                    wolfBind.emplace(node.getName(), pose);
+                }
+                if (const auto* group = node.asGroup())
+                    for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                        self(self, *group->getChild(i), pose);
+            };
+            collect(collect, *root, {});
+            const auto pelvis = wolfBind.find(pelvisBone);
+            if (pelvis == wolfBind.end())
+                return false;
+            const float size = pelvisWorld->getScale().x() / pelvis->second.getScale().x();
+            modelScale.makeScale(size, size, size);
+        }
+        else if (creature)
         {
             const float size = pelvisWorld->getScale().x() / creature->mParts.front().mBindWorld.getScale().x();
             modelScale.makeScale(size, size, size);
         }
         const Geometry::BoneWorld posedBones = [&](std::string_view name) -> std::optional<osg::Matrixf> {
-            if (creature)
+            if (werewolf)
+            {
+                if (const auto node = wolfBind.find(name); node != wolfBind.end())
+                    return node->second * modelScale;
+            }
+            else if (creature)
             {
                 const auto& bind = creature->mBind;
                 if (const auto node = bind.find(Misc::StringUtils::lowerCase(name)); node != bind.end())
@@ -1896,7 +1930,14 @@ namespace MWRender
         // neck and skull is a seam. A separate jaw stays with the head.
         // Whole creature meshes can carry pelvic and thigh weights
         // through a single belt. Follow connected skin across the waist.
+        // The Bloodmoon transformation also uses a continuous animal
+        // skin. A local plane through its bent knee can cross the tail
+        // or a paw on the opposite side.
         unsigned islandMask = animal ? mask : (creature ? mask & Geometry::Waist : 0u);
+        // The mane and foreleg share a patch near the shoulder.
+        // Cut the neck at its own joint on the NPC skeleton.
+        if (werewolf)
+            islandMask = mask & ~Geometry::Head;
         if (creature && !animal && (mask & Geometry::Head))
         {
             const auto& head = std::find_if(cuts.begin(), cuts.end(),
@@ -1916,6 +1957,13 @@ namespace MWRender
             const auto next = *posedBones(nextBones[i]);
             const bool limb = cut.bit & Geometry::Limbs;
             cut.normal = next.getTrans() - (limb ? cut.childWorld : cut.parentWorld).getTrans();
+            if (werewolf && (cut.bit & 3u))
+            {
+                // In the digitigrade stance the ankle points backwards
+                // under the thigh. Follow the knee-to-toe axis instead.
+                if (const auto toe = posedBones(cut.bit == 1u ? "Bip01 L Toe0" : "Bip01 R Toe0"))
+                    cut.normal = toe->getTrans() - cut.childWorld.getTrans();
+            }
             cut.length = cut.normal.normalize();
             if (cut.length < .1f)
                 return false;
@@ -1952,8 +2000,8 @@ namespace MWRender
                 const float bend = npc && thigh.normalize() > .1f
                     ? std::clamp((.7f - thigh * cut.normal) / .7f, 0.f, 1.f) : 0.f;
                 const bool atFoot = animal && Misc::StringUtils::ciEndsWith(cut.child, " Foot");
-                cut.distance = animal ? cut.length * (atFoot ? .32f : .18f) : std::clamp(cut.length * (.075f + .165f * bend),
-                    .75f * scale, (2.5f + 3.5f * bend) * scale);
+                cut.distance = animal || werewolf ? cut.length * (atFoot ? .32f : .18f)
+                    : std::clamp(cut.length * (.075f + .165f * bend), .75f * scale, (2.5f + 3.5f * bend) * scale);
             }
             // Preserve a selected plane in its joint frame through later
             // cuts and equipment swaps, regardless of the live orientation.
@@ -1964,22 +2012,14 @@ namespace MWRender
                 // Keep the original frame byte-for-byte, even after many
                 // inventory changes or save cycles in far exterior cells.
                 cut.frame = previous ? previous->frame : (*layout)[cut.bit];
-                cut.distance = cut.frame.distance;
-                cut.normal = osg::Matrixf::transform3x3(cut.frame.normalInParent, cut.parentWorld);
-                if (cut.normal.normalize() < .001f)
+                if (!cut.applyFrame())
                     return false;
             }
             else
             {
                 const osg::Matrixd inverse = osg::Matrixd::inverse(cut.parentWorld);
                 cut.frame.childInParent = osg::Matrixd(cut.childWorld) * inverse;
-                cut.frame.distance = cut.distance;
-                cut.frame.normalInParent = osg::Matrixd::transform3x3(cut.normal, inverse);
-                if (cut.frame.normalInParent.normalize() < .001f)
-                    return false;
             }
-            cut.center = (cut.bit == Geometry::Head ? cut.parentWorld : cut.childWorld).getTrans()
-                + cut.normal * cut.distance;
         }
 
         try
@@ -2036,9 +2076,16 @@ namespace MWRender
             // mesh, first reduce the tilt, then try the joint and adjacent
             // cross-sections. No new random draws or detached nodes on retry.
             for (const auto& [strength, offset] : { std::pair{ 1.f, 0.f }, { .45f, 0.f }, { 0.f, 0.f },
-                     { 0.f, 1.f }, { 0.f, -1.f }, { 0.f, 2.f }, { 0.f, 3.f }, { 0.f, 4.f }, { 0.f, 5.f }, { 0.f, 8.f } })
+                     { 0.f, 1.f }, { 0.f, -1.f }, { 0.f, -1.5f }, { 0.f, 2.f }, { 0.f, 3.f }, { 0.f, 4.f },
+                     { 0.f, 5.f }, { 0.f, 8.f } })
             {
-                if (offset > 1.f && (npc || (offset > 2.f && !(animal && (fresh & Geometry::Limbs)))))
+                // A cuirass may open into a wide armhole above the belt
+                // (female Dragonbone). Find the intact rim slightly lower
+                // instead of bridging across the missing chest surface.
+                if (offset < -1.f && !(npc && fresh == Geometry::Waist))
+                    continue;
+                const bool paw = werewolf && (fresh & 3u);
+                if (offset > 1.f && ((npc && !paw) || (offset > 2.f && !(animal && (fresh & Geometry::Limbs)))))
                     break;
                 auto candidates = cuts;
                 if (fresh && !Geometry::placeCuts(candidates, fresh, cutSeed(), strength, offset, scale, animal))

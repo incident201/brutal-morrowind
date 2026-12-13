@@ -252,6 +252,24 @@ namespace
         }
     }
 
+    TEST(Dismemberment, FreshAndRestoredCutsUseExactlyTheSamePlaneOnABentJoint)
+    {
+        using Geometry = MWRender::LimbSeveringGeometry;
+        std::vector<Geometry::Cut> cuts(1);
+        auto& cut = cuts.front();
+        cut.bit = 8;
+        cut.parentWorld.makeRotate(.73f, osg::Vec3f(.1f, 1.f, -.6f));
+        cut.childWorld.makeTranslate(12.f, -5.f, 31.f);
+        cut.normal.set(0, 0, 1);
+        cut.distance = 9.f;
+        cut.length = 20.f;
+        ASSERT_TRUE(Geometry::placeCuts(cuts, cut.bit, 53, 1, 0, 1, false));
+        auto normal = osg::Matrixf::transform3x3(cut.frame.normalInParent, cut.parentWorld);
+        normal.normalize();
+        EXPECT_EQ(cut.normal, normal);
+        EXPECT_EQ(cut.center, osg::Vec3f(cut.childWorld.getTrans() + normal * cut.frame.distance));
+    }
+
     TEST(Dismemberment, JointPlanesRoundTripWithTheirOwnReferenceFrames)
     {
         using MWRender::CutLayout;

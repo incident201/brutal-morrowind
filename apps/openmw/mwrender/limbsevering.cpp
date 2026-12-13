@@ -557,6 +557,16 @@ namespace MWRender
         committed = false;
     }
 
+    bool LimbSeveringGeometry::Cut::applyFrame()
+    {
+        distance = frame.distance;
+        normal = osg::Matrixf::transform3x3(frame.normalInParent, parentWorld);
+        if (normal.normalize() < .001f)
+            return false;
+        center = (bit == Head ? parentWorld : childWorld).getTrans() + normal * distance;
+        return true;
+    }
+
     bool LimbSeveringGeometry::placeCuts(std::vector<Cut>& cuts, unsigned fresh, unsigned seed, float strength,
         float offset, float scale, bool animal)
     {
@@ -607,10 +617,12 @@ namespace MWRender
                     cut.distance = std::clamp(cut.distance + delta * cut.length * (animal ? .09f : .065f),
                         .025f * cut.length, (animal ? .88f : .35f) * cut.length);
             }
-            cut.center = (cut.bit == Head ? cut.parentWorld : cut.childWorld).getTrans() + cut.normal * cut.distance;
             cut.frame.distance = cut.distance;
             cut.frame.normalInParent = osg::Matrixd::transform3x3(cut.normal, osg::Matrixd::inverse(cut.parentWorld));
-            if (cut.frame.normalInParent.normalize() < .001f)
+            // Round-trip the joint frame before choosing the contour. A
+            // vertex exactly on its edge must classify the same after a
+            // later cut, an equipment swap or loading the saved frame.
+            if (cut.frame.normalInParent.normalize() < .001f || !cut.applyFrame())
                 return false;
         }
         return true;

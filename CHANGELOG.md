@@ -14,6 +14,7 @@ Brutal Morrowind nextgen (unreleased)
     Added dismemberment for animals including rats, guar, nix-hounds and supported Tamriel Rebuilt creatures. Thick sections on large creatures resist cuts.
     Cut height and angle vary between strikes. A strike through both legs uses one plane.
     Skirts and robes protect the legs from dismemberment, including robes built into creature models.
+    Transformed Bloodmoon NPCs can lose limbs. Detached paws and boots keep contact with thin floors.
     Fixed common shirts blocking neck cuts and late cuts launching falling bodies a second time (#127).
     Clothing now follows inventory changes on separated bodies even far from the map origin.
     Fixed Centurion Archers staying upright after death. Restored collision for the Sphere Centurion's ball and missing scrib legs (#128).
