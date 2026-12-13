@@ -1975,7 +1975,8 @@ namespace MWPhysics
             std::set<std::string, std::less<>> riderBones;
             // Restore articulated limbs hidden by the overall size of a
             // winged creature or the combined bounds of a mount and rider.
-            if (!isUprightBiped && (skinned || remappedHolders))
+            const bool flyer = archetype == CreatureArchetype::Flyer;
+            if (!isUprightBiped && (skinned || remappedHolders || flyer))
             {
                 std::map<std::string, std::string, std::less<>> reassigned;
                 std::set<std::string, std::less<>> added;
@@ -2113,9 +2114,11 @@ namespace MWPhysics
                         }
                     }
                 }
-                // Keep the existing rigid-body budget. Removing redundant
-                // holders frees slots for a complete chain of moving segments.
-                const std::size_t budget = skinned ? LimbSevering::MaxParts : sMaxParts;
+                // A rigid flyer's wingspan can hide entire chains of leg
+                // joints under the normal size threshold. Welding a folded
+                // leg into one lever can pin the thorax against the floor.
+                // Keep all linked pivots together or leave the rig intact.
+                const std::size_t budget = skinned || flyer ? LimbSevering::MaxParts : sMaxParts;
                 if (!added.empty() && parts.size() + added.size() <= budget)
                 {
                     preserveLayout();
