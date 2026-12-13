@@ -179,6 +179,17 @@ namespace MWPhysics
         std::vector<unsigned char> mDirtyContacts;
         std::vector<std::pair<std::size_t, std::size_t>> mCollisionPairs, mPendingCollisionPairs;
 
+        // During construction keep Jolt's bind filter shared unless it
+        // excludes a pair known to belong to separate articulated chains.
+        void enableIndependentPair(unsigned a, unsigned b)
+        {
+            if (mAnatomy->IsCollisionEnabled(a, b))
+                return;
+            JPH::Ref<JPH::GroupFilterTable> table = new JPH::GroupFilterTable(*mAnatomy);
+            table->EnableCollision(a, b);
+            mAnatomy = table;
+        }
+
         unsigned fragmentIndex(std::size_t part) const
         {
             if (part < mPartFragment.size()) return mPartFragment[part];

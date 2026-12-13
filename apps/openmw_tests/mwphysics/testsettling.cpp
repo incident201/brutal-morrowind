@@ -573,6 +573,37 @@ namespace
         EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 2));
     }
 
+    TEST_F(JoltWorld, IndependentLegsCollideAfterLeavingOverlappingBindPose)
+    {
+        auto* hip = add(new JPH::SphereShape(3), RVec3(0, 0, 50), Layers::RAGDOLL);
+        auto* left = add(new JPH::SphereShape(5), RVec3(-7, 0, 20), Layers::RAGDOLL);
+        auto* right = add(new JPH::SphereShape(5), RVec3(7, 0, 20), Layers::RAGDOLL);
+        JPH::Ref<JPH::GroupFilterTable> bind = new JPH::GroupFilterTable(3);
+        bind->DisableCollision(0, 1);
+        bind->DisableCollision(0, 2);
+        bind->DisableCollision(1, 2);
+
+        RagdollController rig;
+        rig.mCreature = true;
+        rig.mBodies = { hip, left, right };
+        rig.mAnatomy = bind;
+        rig.enableIndependentPair(1, 2);
+        EXPECT_FALSE(bind->IsCollisionEnabled(1, 2));
+        EXPECT_FALSE(rig.mAnatomy->IsCollisionEnabled(0, 2));
+        RagdollControlConfig config;
+        config.enabled = true;
+        rig.configure(config, &mWorld);
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_TRUE(rig.mFilter->IsCollisionEnabled(1, 2));
+        left->SetLinearVelocity(Vec3(60, 0, 0));
+        right->SetLinearVelocity(Vec3(-60, 0, 0));
+        step(24);
+        EXPECT_GT(right->GetPosition().GetX() - left->GetPosition().GetX(), 9.8);
+        config.selfCollision = false;
+        rig.configure(config, &mWorld);
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(1, 2));
+    }
+
     TEST_F(JoltWorld, RestoredCreatureArmsShallowContactsOnlyOnItsFirstActiveStep)
     {
         auto* anchor = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);

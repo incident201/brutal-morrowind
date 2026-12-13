@@ -1237,10 +1237,11 @@ namespace MWPhysics
         const auto idxRSh = findRole(HumanoidRole::RUpperArm);
         const auto idxLTh = findRole(HumanoidRole::LThigh);
         const auto idxRTh = findRole(HumanoidRole::RThigh);
+        const auto idxLCalf = findRole(HumanoidRole::LCalf);
+        const auto idxRCalf = findRole(HumanoidRole::RCalf);
         const bool uprightBiped = isBipedRig;
         bool humanoidAnatomical = uprightBiped && idxPelvis && idxSpine && idxHead && idxLSh && idxRSh && idxLTh && idxRTh
-            && findRole(HumanoidRole::LForearm) && findRole(HumanoidRole::RForearm)
-            && findRole(HumanoidRole::LCalf) && findRole(HumanoidRole::RCalf);
+            && findRole(HumanoidRole::LForearm) && findRole(HumanoidRole::RForearm) && idxLCalf && idxRCalf;
         JPH::Vec3 torsoR(1, 0, 0), torsoF(0, 1, 0), torsoU(0, 0, 1);
         // Define the torso frame in bind space. On reload a rotated
         // shoulder or a folded leg must not move any joint's limit cone.
@@ -1526,6 +1527,13 @@ namespace MWPhysics
             settings.DisableParentChildCollisions(bind.data());
             creatureControl->mAnatomy = static_cast<const JPH::GroupFilterTable*>(
                 settings.mParts.front().mCollisionGroup.GetGroupFilter());
+
+            // Opposite boots may touch in the bind pose. Permanently
+            // excluding the lower legs lets them pass through each other
+            // as the knees fold, trapping them between pelvis and ground.
+            if (humanoidAnatomical && rig.mParts[*idxLCalf].mParent == static_cast<int>(*idxLTh)
+                && rig.mParts[*idxRCalf].mParent == static_cast<int>(*idxRTh))
+                creatureControl->enableIndependentPair(*idxLCalf, *idxRCalf);
 
             // The collision hull may cover only the tip of a long limb.
             // Account for the span to its furthest pivot as a uniform link.
