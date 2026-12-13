@@ -268,6 +268,7 @@ namespace MWRender
             std::vector<Snapshot>& output;
             const std::function<std::optional<osg::Matrixf>(std::string_view)>& bones;
             osg::Matrixf headCorrection;
+            std::optional<osg::Vec3d> referenceOrigin;
             bool hair, helmet, failed = false;
             std::string headBone = "Bip01 Head";
             osg::Node* partRoot = nullptr;
@@ -297,7 +298,7 @@ namespace MWRender
                 osg::ref_ptr<osg::Geometry> geometry;
                 bool world = false, plainGeometry = false;
                 if (auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(&drawable))
-                { geometry = rig->snapshotWorldGeometry(path, bones); world = true; }
+                { geometry = rig->snapshotWorldGeometry(path, bones, false, false, referenceOrigin); world = true; }
                 else if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable))
                 {
                     geometry = new osg::Geometry(*morph->getSourceGeometry(), osg::CopyOp::DEEP_COPY_ALL);
@@ -322,7 +323,9 @@ namespace MWRender
                 if (!v || v->empty()) { failed = true; return; }
                 if (!world)
                 {
-                    osg::Matrixf matrix = SceneUtil::computeLocalToWorldUnmasked(path);
+                    auto matrix = SceneUtil::computeLocalToWorldUnmasked(path);
+                    if (referenceOrigin)
+                        matrix.setTrans(matrix.getTrans() - *referenceOrigin);
                     for (auto* node : path)
                         if (Misc::StringUtils::ciEqual(node->getName(), headBone))
                         { matrix *= headCorrection; break; }

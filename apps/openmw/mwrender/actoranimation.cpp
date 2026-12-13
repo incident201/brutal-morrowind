@@ -1558,13 +1558,13 @@ namespace MWRender
         };
 
         bool snapshotCollectedDrawable(const CollectedDrawable& item,
-            const DecapitationGeometry::BoneWorld& bones, DecapitationGeometry::Snapshot& out)
+            const CutSources& sources, DecapitationGeometry::Snapshot& out)
         {
             osg::ref_ptr<osg::Geometry> geometry;
             bool world = false;
             if (auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(item.drawable.get()))
             {
-                geometry = rig->snapshotWorldGeometry(item.path, bones);
+                geometry = rig->snapshotWorldGeometry(item.path, sources.posed, false, false, sources.origin);
                 world = true;
             }
             else if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(item.drawable.get()))
@@ -1597,7 +1597,8 @@ namespace MWRender
                 return false;
             if (!world)
             {
-                osg::Matrixf matrix = SceneUtil::computeLocalToWorldUnmasked(item.path);
+                auto matrix = SceneUtil::computeLocalToWorldUnmasked(item.path);
+                matrix.setTrans(matrix.getTrans() - sources.origin);
                 for (auto& p : *v)
                     p = p * matrix;
                 if (n)
@@ -1647,7 +1648,7 @@ namespace MWRender
             if (!relevant)
                 continue;
             DecapitationGeometry::Snapshot snap;
-            if (!snapshotCollectedDrawable(item, out.posed, snap))
+            if (!snapshotCollectedDrawable(item, out, snap))
                 return false;
             snap.bodySkin = true;
             out.snapshots.push_back(std::move(snap));
@@ -1681,8 +1682,8 @@ namespace MWRender
         auto liveNodes = std::make_shared<WeakBoneMap>();
         for (const auto& [name, node] : nodes)
             liveNodes->emplace(name, node.get());
-        const LimbSeveringGeometry::BoneWorld liveBones
-            = [liveNodes](std::string_view name) -> std::optional<osg::Matrixf> {
+        const auto resolveBone = [liveNodes](std::string_view name, const osg::Vec3d& origin)
+            -> std::optional<osg::Matrixf> {
             const auto found = liveNodes->find(std::string(name));
             osg::ref_ptr<osg::MatrixTransform> node;
             if (found == liveNodes->end() || !found->second.lock(node))
@@ -1690,8 +1691,21 @@ namespace MWRender
             const auto paths = node->getParentalNodePaths();
             if (paths.empty())
                 return {};
-            return SceneUtil::computeLocalToWorldUnmasked(paths.front());
+            auto matrix = SceneUtil::computeLocalToWorldUnmasked(paths.front());
+            matrix.setTrans(matrix.getTrans() - origin);
+            return osg::Matrixf(matrix);
         };
+        const LimbSeveringGeometry::BoneWorld liveBones
+            = [resolveBone](std::string_view name) { return resolveBone(name, {}); };
+        const auto pelvisWorld = liveBones(pelvisBone);
+        if (!pelvisWorld)
+            return false;
+        // In Vos a single world-space float step is almost the entire
+        // contour weld tolerance. Subtract the same origin from bones,
+        // skin and rigid garments before rounding any of them to float.
+        // Keep liveBones in world space for rendering the moving islands.
+        const osg::Vec3d origin = pelvisWorld->getTrans();
+        const auto relativeBone = [&](std::string_view name) { return resolveBone(name, origin); };
         const auto descendant = [&](std::string_view name, std::string_view ancestor) {
             const auto found = nodes.find(std::string(name));
             if (found == nodes.end())
@@ -1715,7 +1729,7 @@ namespace MWRender
         };
         std::vector<Join> joins;
         const auto reconnect = [&](const std::string& child, const std::string& parent, const osg::Matrixf& local) {
-            const auto actual = liveBones(child), pivot = liveBones(parent);
+            const auto actual = relativeBone(child), pivot = relativeBone(parent);
             if (actual && pivot)
                 joins.push_back({ child, osg::Matrixd::inverse(*actual) * local * *pivot });
         };
@@ -1732,10 +1746,7 @@ namespace MWRender
         osg::Matrixf modelScale;
         if (creature)
         {
-            const auto root = liveBones(pelvisBone);
-            if (!root)
-                return false;
-            const float size = root->getScale().x() / creature->mParts.front().mBindWorld.getScale().x();
+            const float size = pelvisWorld->getScale().x() / creature->mParts.front().mBindWorld.getScale().x();
             modelScale.makeScale(size, size, size);
         }
         const Geometry::BoneWorld posedBones = [&](std::string_view name) -> std::optional<osg::Matrixf> {
@@ -1745,7 +1756,7 @@ namespace MWRender
                 if (const auto node = bind.find(Misc::StringUtils::lowerCase(name)); node != bind.end())
                     return node->second.mWorld * modelScale;
             }
-            const auto actual = liveBones(name);
+            const auto actual = relativeBone(name);
             if (!actual)
                 return {};
             osg::Matrixd matrix(*actual);
@@ -1974,7 +1985,7 @@ namespace MWRender
         try
         {
             mLimbSeveringFailure = 2;
-            CutSources sources{ mask, posedBones, boneTargets, boneRegion, {}, {} };
+            CutSources sources{ mask, posedBones, boneTargets, boneRegion, origin, {}, {} };
             if (!collectCutSources(sources) || sources.snapshots.empty())
                 return false;
             // RigGeometry was sampled in the assembled pose. Bring rigid
@@ -2000,7 +2011,7 @@ namespace MWRender
                     }
                 }
                 for (auto node = snap.sourcePath.rbegin(); node != snap.sourcePath.rend(); ++node)
-                    if (const auto actual = liveBones((*node)->getName()))
+                    if (const auto actual = relativeBone((*node)->getName()))
                     {
                         const auto correction = osg::Matrixd::inverse(*actual) * *posedBones((*node)->getName());
                         for (auto& p : *static_cast<osg::Vec3Array*>(snap.geometry->getVertexArray()))

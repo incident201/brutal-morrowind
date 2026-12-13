@@ -97,6 +97,7 @@ namespace MWRender
         LimbSeveringGeometry::BoneWorld posed;
         LimbSeveringGeometry::BoneTargets targets;
         LimbSeveringGeometry::BoneRegion region;
+        osg::Vec3d origin;
         std::vector<DecapitationGeometry::Snapshot> snapshots;
         std::vector<osg::ref_ptr<osg::Node>> originals;
     };

@@ -5783,6 +5783,7 @@ namespace MWRender
             const bool helmet = mPartslots[part] == MWWorld::InventoryStore::Slot_Helmet;
             DecapitationGeometry::SnapshotVisitor visitor(out.snapshots, out.posed, osg::Matrixf::identity(),
                 part == ESM::PRT_Hair || helmet, helmet);
+            visitor.referenceOrigin = out.origin;
             visitor.snapshot(node);
             if (visitor.failed)
                 return false;
