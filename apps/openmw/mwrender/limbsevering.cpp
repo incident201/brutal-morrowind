@@ -630,6 +630,7 @@ namespace MWRender
             std::vector<osg::Vec3f> vertices;
             Faces faces;
             std::vector<float> weights;
+            std::vector<unsigned> protectedRegions;
             for (std::size_t n = 0; n < sources.size(); ++n)
             {
                 const auto& source = *sources[n];
@@ -651,18 +652,34 @@ namespace MWRender
                             break;
                         }
                 weights.insert(weights.end(), upper.begin(), upper.end());
+                // A folded hind knee can project forward through the waist
+                // plane (Durzog). An edge within a limb is never a waist
+                // seam, even when the limb shares the torso's drawable.
+                for (const auto bits : source.distal)
+                    protectedRegions.push_back(bits & (cut.bit | LimbSeveringGeometry::BelowWaist));
             }
             if (faces.empty())
                 return;
             std::vector<unsigned> regions(vertices.size());
             CutIslands islands(vertices, faces);
-            islands.classify(vertices, cut.center, cut.normal, weights, cut.bit, regions);
+            islands.classify(vertices, cut.center, cut.normal, weights, cut.bit, regions, {}, protectedRegions);
             // Modular halves can meet at an open rim with no connecting
             // triangle. Leave those to the ordinary bone and rim handling.
             if (std::none_of(faces.begin(), faces.end(), [&](const auto& tri) {
                     return regions[tri[0]] != regions[tri[1]] || regions[tri[0]] != regions[tri[2]];
                 }))
                 return;
+            // A broad skin blend across the hips can bridge the trunk
+            // while a separate drawable (e.g. a minotaur's belt) still
+            // crosses the plane. Keep the trunk's original skin partition
+            // if the extra links have pulled limbs onto the wrong side.
+            for (std::size_t j = 0; j < regions.size(); ++j)
+                if (protectedRegions[j] && (protectedRegions[j] & cut.bit) != regions[j])
+                {
+                    std::fill(regions.begin(), regions.end(), 0);
+                    islands.classify(vertices, cut.center, cut.normal, weights, cut.bit, regions);
+                    break;
+                }
             // The wing membrane of a Winged Twilight joins the hips to
             // the fingers. Connectivity through that membrane can outvote
             // even an entire hand. If the graph contradicts an unambiguous
@@ -876,12 +893,21 @@ namespace MWRender
                         // plane. On its proximal side that bone contributes to
                         // the stump, while the paw or hand stays distal.
                         std::vector<float> joint;
+                        std::vector<unsigned> protectedRegions;
                         if (cut.bit & Limbs)
                         {
                             joint.resize(points.size());
                             source->rig->accumulateBoneWeights(cut.child, joint);
+                            // The same plane can pass through the belly
+                            // between the knees. Keep edges outside this
+                            // joint's influence together.
+                            protectedRegions.resize(points.size());
+                            for (std::size_t z = 0; z < points.size(); ++z)
+                                if (weights[z] <= .0001f)
+                                    protectedRegions[z] = 1;
                         }
-                        islands.classify(points, cut.center, cut.normal, weights, cut.bit, source->islandRegions, joint);
+                        islands.classify(points, cut.center, cut.normal, weights, cut.bit, source->islandRegions, joint,
+                            protectedRegions);
                         if (!alphaDecor && std::any_of(triangles.triangles.begin(), triangles.triangles.end(),
                                 [&](const auto& tri) {
                                     if (tri[0] >= weights.size() || tri[1] >= weights.size() || tri[2] >= weights.size())

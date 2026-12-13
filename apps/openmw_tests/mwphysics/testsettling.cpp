@@ -80,6 +80,21 @@ namespace
         EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 2, 0 }));
     }
 
+    TEST(Dismemberment, ASharedEdgeWithinTheKneeCannotBecomeAWaistSeam)
+    {
+        // The tip of a folded leg lies across the cut, with a pair of
+        // blended vertices also belonging to the adjacent thigh.
+        const std::vector<osg::Vec3f> vertices{ { -2, 0, 0 }, { -2, 1, 0 }, { 1, 0, 0 },
+            { 1, 1, 0 }, { -1, 2, 0 }, { 1, 2, 0 }, { 1, 3, 0 } };
+        const std::vector<std::array<unsigned, 3>> faces{ { 0, 1, 2 }, { 1, 2, 3 }, { 4, 5, 6 } };
+        MWRender::CutIslands islands(vertices, faces);
+        const std::vector<float> weights{ 0, 0, .6f, .6f, 0, 1, 1 };
+        const std::vector<unsigned> protectedRegions{ 64, 64, 64, 64, 0, 0, 0 };
+        std::vector<unsigned> regions(vertices.size());
+        islands.classify(vertices, {}, { 1, 0, 0 }, weights, 32, regions, {}, protectedRegions);
+        EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 0, 0, 0, 0, 32, 32 }));
+    }
+
     TEST(Dismemberment, SharedHemIncludesPelvisWeightsButNotTwoBoots)
     {
         const std::vector<osg::Vec3f> points{ { -1, 0, -1 }, { -2, 0, -1 }, { -1, 0, 3 },

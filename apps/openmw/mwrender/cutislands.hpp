@@ -33,13 +33,15 @@ namespace MWRender
             return i;
         }
 
-        void partition(std::span<const osg::Vec3f> vertices, const osg::Vec3f& center, const osg::Vec3f& normal)
+        void partition(std::span<const osg::Vec3f> vertices, const osg::Vec3f& center, const osg::Vec3f& normal,
+            std::span<const unsigned> protectedRegions = {})
         {
             std::iota(mRoots.begin(), mRoots.end(), 0u);
             for (std::size_t i = 0; i < vertices.size(); ++i)
                 mPositive[i] = (vertices[i] - center) * normal >= 0.f;
             for (const auto& [a, b] : mEdges)
-                if (mPositive[a] == mPositive[b])
+                if (mPositive[a] == mPositive[b]
+                    || (!protectedRegions.empty() && (protectedRegions[a] & protectedRegions[b])))
                 {
                     const unsigned x = root(a), y = root(b);
                     mRoots[std::max(x, y)] = std::min(x, y);
@@ -82,9 +84,9 @@ namespace MWRender
 
         void classify(std::span<const osg::Vec3f> vertices, const osg::Vec3f& center, const osg::Vec3f& normal,
             std::span<const float> detachedWeights, unsigned bit, std::span<unsigned> regions,
-            std::span<const float> joint = {})
+            std::span<const float> joint = {}, std::span<const unsigned> protectedRegions = {})
         {
-            partition(vertices, center, normal);
+            partition(vertices, center, normal, protectedRegions);
             std::fill(mVotes.begin(), mVotes.end(), 0.f);
             for (unsigned i = 0; i < vertices.size(); ++i)
             {
