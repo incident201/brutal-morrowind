@@ -814,7 +814,7 @@ namespace MWRender
         }
     }
 
-    void ActorAnimation::refreshCreatureBloodDecals()
+    void ActorAnimation::refreshBloodDecals()
     {
         prewarmCreatureBloodDecals();
         rebuildCreatureBloodDecals();
@@ -956,7 +956,7 @@ namespace MWRender
             for (auto& record : mCreatureBloodDecals->records)
                 record.patch.remove();
             mCreatureBloodDecals->records = std::move(*records);
-            refreshCreatureBloodDecals();
+            refreshBloodDecals();
             return true;
         }
         catch (const std::exception&)
@@ -1029,6 +1029,27 @@ namespace MWRender
                 mBloodDecals = std::make_shared<BloodDecals>();
                 mBloodDecals->states = store->woundStates();
             }
+    }
+
+    void NpcAnimation::refreshBloodDecals()
+    {
+        prewarmBloodDecals();
+        rebuildBloodDecals();
+        refreshCutBloodDecals();
+    }
+
+    void NpcAnimation::refreshCutBloodDecals()
+    {
+        if (mDecapitation)
+        {
+            transferBloodDecalsToHead(*mDecapitation);
+            mDecapitation->prepareDrawBuffers();
+        }
+        if (mLimbSevering)
+        {
+            transferBloodDecalsToLimbs(*mLimbSevering);
+            mLimbSevering->prepareDrawBuffers();
+        }
     }
 
     void NpcAnimation::rebuildBloodDecals()
@@ -1130,16 +1151,7 @@ namespace MWRender
                 ++blood.evicted;
             }
             blood.records.push_back(std::move(record));
-            if (mDecapitation)
-            {
-                transferBloodDecalsToHead(*mDecapitation);
-                mDecapitation->prepareDrawBuffers();
-            }
-            if (mLimbSevering)
-            {
-                transferBloodDecalsToLimbs(*mLimbSevering);
-                mLimbSevering->prepareDrawBuffers();
-            }
+            refreshCutBloodDecals();
             ++blood.added;
             blood.lastDistance = best.distance;
             blood.lastMilliseconds
@@ -1180,17 +1192,7 @@ namespace MWRender
             for (auto& record : mBloodDecals->records)
                 record.patch.remove();
             mBloodDecals->records = std::move(*records);
-            rebuildBloodDecals();
-            if (mDecapitation)
-            {
-                transferBloodDecalsToHead(*mDecapitation);
-                mDecapitation->prepareDrawBuffers();
-            }
-            if (mLimbSevering)
-            {
-                transferBloodDecalsToLimbs(*mLimbSevering);
-                mLimbSevering->prepareDrawBuffers();
-            }
+            refreshBloodDecals();
             return true;
         }
         catch (const std::exception&)
@@ -1303,7 +1305,7 @@ namespace MWRender
         // Prepare replacements before removing the old overlays. In particular,
         // clearing an empty record must still remove all previously frozen blood.
         std::array<std::vector<osg::ref_ptr<osg::Geometry>>, 2> replacements;
-        if (mBloodDecals)
+        if (mBloodDecals && Settings::game().mNpcBloodDecals)
             for (const auto& record : mBloodDecals->records)
             {
                 if (record.style >= mBloodDecals->states.size() || !mBloodDecals->states[record.style])

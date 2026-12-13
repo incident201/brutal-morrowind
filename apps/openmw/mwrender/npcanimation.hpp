@@ -199,6 +199,7 @@ namespace MWRender
         std::shared_ptr<WeaponBloodView> mWeaponBloodView;
         void updateWeaponBlood(float dt);
         void rebuildBloodDecals();
+        void refreshCutBloodDecals();
         bool useBrutalStaffSet() const override;
         void prewarmBloodDecals();
         void transferBloodDecalsToHead(DecapitationGeometry& target, bool bindSources = false);
@@ -639,6 +640,7 @@ namespace MWRender
         bool addBloodDecal(const osg::Vec3f& position, const osg::Vec3f& outward,
             std::string_view kind, bool power, int hitPart = -1) override;
         std::string getBloodDecalData() const override;
+        void refreshBloodDecals() override;
         bool restoreBloodDecals(std::string_view data, bool merge = false) override;
         std::map<std::string, double> getBloodDecalStats() const override;
         // Blood left on a held melee weapon by a hit at this world point.

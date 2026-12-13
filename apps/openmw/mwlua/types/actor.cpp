@@ -691,8 +691,6 @@ namespace MWLua
                 const auto reload = [world](const MWWorld::Ptr& ptr) {
                     if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(ptr)))
                         animation->reloadBrutalAnimations();
-                    else if (auto* creature = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
-                        creature->refreshCreatureBloodDecals();
                 };
                 if (!MWMechanics::brutalDualWield())
                 {
@@ -713,8 +711,19 @@ namespace MWLua
                     std::vector<MWWorld::Ptr> actors;
                     mechanics->getActorsInRange(player.getRefData().getPosition().asVec3(), 1e7f, actors);
                     for (const auto& ptr : actors)
-                        if (ptr != player && (ptr.getClass().isNpc() || oldBlood != g.mNpcBloodDecals))
+                    {
+                        if (ptr == player)
+                            continue;
+                        if (oldNpc != g.mBrutalClassicNpcAnimations && ptr.getClass().isNpc())
                             reload(ptr);
+                        else if (oldBlood != g.mNpcBloodDecals)
+                        {
+                            // A skeleton reload stops an existing ragdoll.
+                            // Decals only need the current skin and its cuts.
+                            if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
+                                animation->refreshBloodDecals();
+                        }
+                    }
                 }
             }, "SetBrutalOption");
         };
