@@ -5,6 +5,7 @@
 #include "../mwphysics/creaturerig.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadarmo.hpp>
 #include <osg/ValueObject>
 
 namespace MWRender
@@ -226,7 +227,10 @@ namespace MWRender
                     const bool fixed = !(affected & cut.bit) || (cut.bit == Waist && (protectedDistal & BelowWaist))
                         || ((cut.bit & Limbs) && (rig || snapshot.part >= 0 || (cut.bit & 12u))
                             && !(triangleOwners & (1u << (ci + 1))));
-                    const bool distalPart = (cut.bit == Head && snapshot.hair) || (protectedDistal & cut.bit);
+                    // A modular face can dip below the collar. Keep the
+                    // chin on the skull, never as a second stump.
+                    const bool distalPart = (cut.bit == Head && (snapshot.hair || snapshot.part == ESM::PRT_Head))
+                        || (protectedDistal & cut.bit);
                     const auto op = fixed ? Keep : distalPart ? Transfer : Clip;
                     operations |= op;
                     for (auto index : face)
@@ -901,7 +905,10 @@ namespace MWRender
                         break;
                     }
                 if (source->rigidAnchor.empty()) { failure = 13; return false; }
-                std::fill(source->targets.begin(), source->targets.end(), boneTargets(source->rigidAnchor));
+                // Vanilla attaches the rigid neck to a separate "Neck"
+                // node below Bip01 Neck, alongside the clavicles.
+                const auto targets = boneTargets(source->rigidAnchor) | (snapshot.part == ESM::PRT_Neck ? Head : 0u);
+                std::fill(source->targets.begin(), source->targets.end(), targets);
                 std::fill(source->distal.begin(), source->distal.end(), distalTargets(source->rigidAnchor));
                 std::fill(source->owners.begin(), source->owners.end(), 1u << boneRegion(source->rigidAnchor));
             }
@@ -916,8 +923,6 @@ namespace MWRender
                 // joint. Clip them at the same plane as the skin.
                 if (source->rig || snapshot.part < 0)
                     source->islandCuts = islandMask & mask & ~(Head | Waist);
-                if (source->rig && snapshot.part >= 0)
-                    source->islandCuts |= islandMask & Head;
                 source->islandRegions.resize(positions->size());
             }
             if (islandMask && !source->rig && snapshot.part < 0)
@@ -935,7 +940,11 @@ namespace MWRender
                 for (std::size_t ci = 0; ci < cuts.size(); ++ci)
                 {
                     const auto& cut = cuts[ci];
-                    if (!(islandMask & cut.bit) || cut.bit == Waist)
+                    // A modular neck and its overlapping chest skin may
+                    // have less than half their weight on the head even at
+                    // the very top (Better Bodies). Let classifyLocal cut
+                    // both at the collar using their neck influences.
+                    if (!(islandMask & cut.bit) || cut.bit == Waist || (cut.bit == Head && snapshot.part >= 0))
                         continue;
                     std::fill(weights.begin(), weights.end(), 0.f);
                     for (const auto& [name, bone] : source->bonePoses)

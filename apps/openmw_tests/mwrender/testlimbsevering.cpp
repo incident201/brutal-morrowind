@@ -1,5 +1,6 @@
 #include "apps/openmw/mwrender/cutislands.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
+#include <components/esm3/loadarmo.hpp>
 #include <components/sceneutil/skeleton.hpp>
 #include <gtest/gtest.h>
 
@@ -410,6 +411,58 @@ namespace
         mesh.sourceDrawable = rig.get();
         mesh.sourcePath = { &skeleton, rig.get() };
         return mesh;
+    }
+
+    TEST_F(LimbGeometry, AModularNeckIsCutEvenIfTheChinAlsoCrossesThePlane)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto identityBones = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto collar = descriptor(16, "head", "Bip01 Neck", "Bip01 Head", {}, identity);
+        const auto region = [](std::string_view name) { return name == "Bip01 Head" || name == "Head" ? 1u : 0u; };
+        const auto affected = [&](std::string_view name) { return region(name) ? LimbSeveringGeometry::Head : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        const auto rigid = [&](const char* name, int slot, osg::Geometry* geometry) {
+            osg::ref_ptr<osg::Group> node = new osg::Group;
+            node->setName(name);
+            root->addChild(node);
+            node->addChild(geometry);
+            DecapitationGeometry::Snapshot mesh;
+            mesh.part = slot;
+            mesh.geometry = geometry;
+            mesh.sourceDrawable = geometry;
+            mesh.sourcePath = { node, geometry };
+            return mesh;
+        };
+        // Better Bodies extends both the neck and chest above the
+        // collar with less than 50% influence from the head. Vanilla
+        // can also attach a rigid part to Neck below Bip01 Neck.
+        auto blended = skinPatch(*skeleton, box(0), "Bip01 Head", .01f, .35f);
+        blended.part = ESM::PRT_Cuirass;
+        const auto face = rigid("Head", ESM::PRT_Head, box(8, -1, 5));
+        for (const auto& neck : { blended, rigid("Neck", ESM::PRT_Neck, box(0)) })
+        {
+            LimbSeveringGeometry cut;
+            ASSERT_TRUE(cut.build({ neck, face }, { collar }, identityBones, identityBones, region, affected, distal,
+                material, material, 1.f, "Bip01 Pelvis", LimbSeveringGeometry::Head)) << cut.failure;
+            ASSERT_EQ(cut.regions[0]->getNumChildren(), 1u);
+            ASSERT_EQ(cut.regions[1]->getNumChildren(), 2u);
+            EXPECT_EQ(cut.seamFallbacks, 0u);
+            EXPECT_EQ(cut.openCutEdges, 0u);
+            EXPECT_EQ(cut.capLoops, 2u);
+            const auto* stump = cut.regions[0]->getChild(0)->asGeometry();
+            for (const auto& point : *static_cast<const osg::Vec3Array*>(stump->getVertexArray()))
+            {
+                EXPECT_LE(point.z(), .001f);
+                EXPECT_LE(std::abs(point.x()), 2.001f);
+            }
+            for (const auto& side : cut.cuts[0].caps)
+            {
+                ASSERT_EQ(side->getNumChildren(), 1u);
+                const auto* cap = side->getChild(0)->asGeometry();
+                for (const auto& point : *static_cast<const osg::Vec3Array*>(cap->getVertexArray()))
+                    EXPECT_LE(std::abs(point.x()), 2.001f);
+            }
+        }
     }
 
     TEST_F(LimbGeometry, ASharedSeamCannotMoveTheWingToThePelvis)
