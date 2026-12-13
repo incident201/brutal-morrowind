@@ -1073,13 +1073,14 @@ namespace MWPhysics
                 if (floor.mHit)
                     return floor.mHitPos.z() + sGroundOffset;
             }
-            if (!fitSavedPose)
+            // The initial standing capsule can sit far above the origin
+            // of a flying creature. Snapping it to the floor before a
+            // preplaced death animation starts can bury the entire mesh.
+            // Some 0.5.2 saves already contain that low origin. Check the
+            // authored side only at its original XY and preserve a corpse
+            // that actually came to rest on a lower floor.
+            if (!fitSavedPose && spawn != PhysicsSystem::RagdollSpawn::MissingPose)
                 return {};
-
-            // Both save formats anchor the reference at retainedBottom().
-            // Some 0.5.2 placements recorded an already buried mesh there.
-            // Check the authored side only at its original XY and preserve
-            // a corpse that actually came to rest on a lower floor.
             if (ptr.getCellRef().hasContentFile() && ptr.get<ESM::Creature>()->mBase->mData.mHealth == 0)
             {
                 const auto origin = ptr.getCellRef().getPosition().asVec3();
@@ -1092,7 +1093,7 @@ namespace MWPhysics
                         return floor.mHitPos.z() + sGroundOffset;
                 }
             }
-            return pos.z();
+            return fitSavedPose ? std::optional<float>(pos.z()) : std::nullopt;
         }
     }
 
