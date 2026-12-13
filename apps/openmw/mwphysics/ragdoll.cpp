@@ -98,69 +98,6 @@ namespace MWPhysics
 
     namespace
     {
-        JPH::Quat extractMatrixQuat(const osg::Matrixf& m)
-        {
-            JPH::Vec3 x(m(0, 0), m(0, 1), m(0, 2));
-            JPH::Vec3 y(m(1, 0), m(1, 1), m(1, 2));
-            if (x.LengthSq() < float(1e-10))
-                x = JPH::Vec3::sAxisX();
-            else
-                x = x.Normalized();
-            y -= x * y.Dot(x);
-            if (y.LengthSq() < float(1e-10))
-            {
-                const JPH::Vec3 fallback = std::abs(x.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
-                y = fallback.Cross(x).Normalized();
-            }
-            else
-                y = y.Normalized();
-            const JPH::Vec3 z = x.Cross(y).Normalized();
-            auto basis = JPH::Mat44::sIdentity();
-            basis.SetAxisX(x);
-            basis.SetAxisY(y);
-            basis.SetAxisZ(z);
-            return basis.GetQuaternion().Normalized();
-        }
-
-        JPH::Quat makeJointQuat(JPH::Vec3 xAxis, JPH::Vec3 zHint)
-        {
-            if (xAxis.LengthSq() < float(1e-8))
-                xAxis = JPH::Vec3::sAxisX();
-            else
-                xAxis = xAxis.Normalized();
-            JPH::Vec3 zAxis = zHint - xAxis * zHint.Dot(xAxis);
-            if (zAxis.LengthSq() < float(1e-6))
-            {
-                const JPH::Vec3 fallback = std::abs(xAxis.GetZ()) < float(0.9) ? JPH::Vec3(0, 0, 1) : JPH::Vec3(0, 1, 0);
-                zAxis = fallback - xAxis * fallback.Dot(xAxis);
-            }
-            zAxis = zAxis.Normalized();
-            const JPH::Vec3 yAxis = zAxis.Cross(xAxis).Normalized();
-            zAxis = xAxis.Cross(yAxis).Normalized();
-            auto basis = JPH::Mat44::sIdentity();
-            basis.SetAxisX(xAxis);
-            basis.SetAxisY(yAxis);
-            basis.SetAxisZ(zAxis);
-            return basis.GetQuaternion().Normalized();
-        }
-
-        struct CreatureJointBasis
-        {
-            JPH::Quat mParent, mChild;
-        };
-
-        CreatureJointBasis creatureJointBasis(const CreatureRigPart& parent, const CreatureRigPart& child)
-        {
-            const auto parentQ = extractMatrixQuat(parent.mBindWorld);
-            const auto childQ = extractMatrixQuat(child.mBindWorld);
-            const auto x = childQ * Misc::Convert::toJolt<JPH::Vec3>(child.mAxis);
-            const auto z = child.mHasBendAxis
-                ? parentQ * Misc::Convert::toJolt<JPH::Vec3>(child.mBindBendAxisParent)
-                : JPH::Vec3::sAxisZ();
-            const auto frame = makeJointQuat(x, z);
-            return { parentQ.Conjugated() * frame, childQ.Conjugated() * frame };
-        }
-
         // Old mixed rigs applied the mount's joint limits to its rider. A
         // saved spine may be folded right through the seat. Project the saved
         // direction into the same swing/twist cone used by the live joint.
@@ -1303,31 +1240,29 @@ namespace MWPhysics
             }
             creatureControl->mAnatomy = anatomy;
 
-            std::vector<float> armSq(mParts.size(), 0.f);
+            // The collision hull may cover only the tip of a long limb.
+            // Account for the span to its furthest pivot as a uniform link.
+            // Its mean squared lever is L^2 / 3. Use the parallel-axis
+            // theorem so a long link resists bending without also resisting
+            // axial spin. Stabilize the hierarchy with these moments in place.
+            std::vector<JPH::Vec3> arms(mParts.size(), JPH::Vec3::sZero());
             for (std::size_t i = 1; i < mParts.size(); ++i)
             {
-                const auto joint = Misc::Convert::toJolt<JPH::RVec3>(boneAt(rig.mParts[i]).getTrans());
-                for (std::size_t j : {i, static_cast<std::size_t>(mParts[i]->mParent)})
-                    armSq[j] = std::max(armSq[j], JPH::Vec3(mParts[j]->mBody->GetCenterOfMassPosition() - joint).LengthSq());
+                const auto pivot = Misc::Convert::toJolt<JPH::RVec3>(boneAt(rig.mParts[i]).getTrans());
+                for (std::size_t j : { i, static_cast<std::size_t>(mParts[i]->mParent) })
+                {
+                    const auto& body = *mParts[j]->mBody;
+                    const auto arm = body.GetRotation().Conjugated() * JPH::Vec3(body.GetCenterOfMassPosition() - pivot);
+                    if (arm.LengthSq() > arms[j].LengthSq())
+                        arms[j] = arm;
+                }
             }
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+                settings.mParts[i].mMassPropertiesOverride.Translate(arms[i] * std::sqrt(1.f / 3.f));
             if (settings.Stabilize())
                 for (std::size_t i = 0; i < mParts.size(); ++i)
-                {
-                    auto& properties = settings.mParts[i].mMassPropertiesOverride;
-                    JPH::Mat44 rotation;
-                    JPH::Vec3 principal;
-                    if (properties.DecomposePrincipalMomentsOfInertia(rotation, principal))
-                    {
-                        // Thin skin patches can be far from their bone pivots.
-                        // Bound the lever/inertia ratio, including for parts
-                        // whose collision shape covers only the tip of a limb.
-                        const float minI = properties.mMass * armSq[i] * .2f;
-                        principal = JPH::Vec3::sMax(principal, JPH::Vec3::sReplicate(minI));
-                        properties.mInertia = rotation * JPH::Mat44::sScale(principal) * rotation.Inversed3x3();
-                    }
                     mParts[i]->mBody->GetMotionProperties()->SetMassProperties(
-                        JPH::EAllowedDOFs::All, properties);
-                }
+                        JPH::EAllowedDOFs::All, settings.mParts[i].mMassPropertiesOverride);
         }
         for (const auto& part : mParts)
         {

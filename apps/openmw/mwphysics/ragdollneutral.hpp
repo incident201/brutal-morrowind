@@ -1,11 +1,55 @@
 #ifndef OPENMW_MWPHYSICS_RAGDOLLNEUTRAL_H
 #define OPENMW_MWPHYSICS_RAGDOLLNEUTRAL_H
+#include "creaturerig.hpp"
+
+#include <components/misc/convert.hpp>
+#include <components/physicshelpers/shapetransform.hpp>
+
 #include <array>
 #include <Jolt/Jolt.h>
 #include <Jolt/Math/Quat.h>
 
 namespace MWPhysics
 {
+    inline JPH::Quat extractMatrixQuat(const osg::Matrixf& transform)
+    {
+        const auto frame = PhysicsSystemHelpers::decomposeShapeTransform(transform);
+        return frame ? frame->mRotation : JPH::Quat::sIdentity();
+    }
+
+    inline JPH::Quat makeJointQuat(JPH::Vec3 x, JPH::Vec3Arg zHint)
+    {
+        x = x.NormalizedOr(JPH::Vec3::sAxisX());
+        auto y = zHint.Cross(x);
+        if (y.LengthSq() < 1.e-6f)
+            y = (std::abs(x.GetZ()) < .9f ? JPH::Vec3::sAxisZ() : JPH::Vec3::sAxisY()).Cross(x);
+        y = y.Normalized();
+        auto basis = JPH::Mat44::sIdentity();
+        basis.SetAxisX(x);
+        basis.SetAxisY(y);
+        basis.SetAxisZ(x.Cross(y));
+        return basis.GetQuaternion().Normalized();
+    }
+
+    struct CreatureJointBasis
+    {
+        JPH::Quat mParent, mChild;
+    };
+
+    inline CreatureJointBasis creatureJointBasis(const CreatureRigPart& parent, const CreatureRigPart& child)
+    {
+        // Transform directions with the full signed basis first. A mirrored
+        // NIF limb cannot be oriented by a rotation quaternion alone.
+        const auto x = Misc::Convert::toJolt<JPH::Vec3>(osg::Matrixf::transform3x3(child.mAxis, child.mBindWorld));
+        const auto z = child.mHasBendAxis
+            ? Misc::Convert::toJolt<JPH::Vec3>(
+                osg::Matrixf::transform3x3(child.mBindBendAxisParent, parent.mBindWorld)).NormalizedOr(JPH::Vec3::sAxisZ())
+            : JPH::Vec3::sAxisZ();
+        const auto frame = makeJointQuat(x, z);
+        return { extractMatrixQuat(parent.mBindWorld).Conjugated() * frame,
+            extractMatrixQuat(child.mBindWorld).Conjugated() * frame };
+    }
+
     // Creature hips use a 68 degree half cone for flexion. Aim the cone
     // forward so the knees can reach the chest without permitting the
     // same excursion behind the pelvis. Mirroring changes only abduction.

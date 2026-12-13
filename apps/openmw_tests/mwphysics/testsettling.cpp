@@ -592,6 +592,25 @@ namespace
         }
     }
 
+    TEST(CreatureRig, MirroredBonesUseTheVisibleSegmentAndHinge)
+    {
+        CreatureRigPart parent, child;
+        child.mAxis.set(.6f, 0.f, .8f);
+        child.mHasBendAxis = true;
+        child.mBindBendAxisParent.set(0.f, 1.f, 0.f);
+        for (const float side : { 1.f, -1.f })
+        {
+            parent.mBindWorld = osg::Matrixf::scale(2.f, side * 2.f, 2.f);
+            child.mBindWorld = osg::Matrixf::scale(1.f, 1.f, side) * osg::Matrixf::translate(12.f, 5.f, 2.f);
+            const auto frame = creatureJointBasis(parent, child);
+            const auto a = extractMatrixQuat(parent.mBindWorld) * frame.mParent;
+            const auto b = extractMatrixQuat(child.mBindWorld) * frame.mChild;
+            EXPECT_TRUE(a.RotateAxisX().IsClose(Vec3(.6f, 0.f, side * .8f)));
+            EXPECT_TRUE(b.RotateAxisZ().IsClose(Vec3(0.f, side, 0.f)));
+            EXPECT_NEAR(std::abs(a.Dot(b)), 1.f, 1.e-5f);
+        }
+    }
+
     TEST(CreatureRig, FitOnlyTheAxesNeededByTheAnimatedPose)
     {
         using RagdollEnhancement::fitCreatureJoint;
