@@ -68,7 +68,6 @@
 #include "../mwworld/ptr.hpp"
 
 #include "actorutil.hpp"
-#include "bisection.hpp"
 #include "decapitation.hpp"
 #include "decapitationplane.hpp"
 #include "cutplane.hpp"
@@ -637,7 +636,6 @@ namespace MWRender
         clearDetachedVisibility();
         clearCutBloodFlow();
         mDecapitation.reset();
-        mBisection.reset();
         mLimbSevering.reset();
         mStandaloneCut.reset();
         for (const auto& [k, v] : mItemLights)
@@ -746,11 +744,6 @@ namespace MWRender
         {
             roots.push_back(mDecapitation->lower.get());
             roots.push_back(mDecapitation->upper.get());
-        }
-        if (mBisection)
-        {
-            roots.push_back(mBisection->lower.get());
-            roots.push_back(mBisection->upper.get());
         }
         if (mLimbSevering)
         {
@@ -1003,8 +996,6 @@ namespace MWRender
     {
         if (fragment == MWPhysics::Ragdoll::HeadFragment && mDecapitation)
             return { mDecapitation->upper.get() };
-        if (fragment == MWPhysics::Ragdoll::BisectionFragment && mBisection)
-            return { mBisection->upper.get() };
         std::vector<osg::Node*> nodes;
         if (mLimbSevering)
         {
@@ -1099,7 +1090,7 @@ namespace MWRender
     {
         if (!mDismemberedVisibility)
             return;
-        if (!mDecapitation && !mBisection && !mLimbSevering)
+        if (!mDecapitation && !mLimbSevering)
         {
             clearDetachedVisibility();
             return;
@@ -1129,13 +1120,12 @@ namespace MWRender
         const auto layout = CutLayout::decode(data, mask);
         if (!layout || cutMask())
             return false;
-        if (!mPtr.getClass().isNpc() || (mask != CutLayout::Head && mask != CutLayout::Waist))
+        if (!mPtr.getClass().isNpc() || mask != CutLayout::Head)
             return rebuildCuts(mask, &*layout);
 
         mStandaloneCut = std::make_unique<CutLayout>(*layout);
-        if (mask == CutLayout::Head)
-            mRestoredHeadInNeck = (*layout)[mask].childInParent;
-        if (mask == CutLayout::Head ? setHeadSevered(true) : setTorsoSevered(true))
+        mRestoredHeadInNeck = (*layout)[mask].childInParent;
+        if (setHeadSevered(true))
             return true;
         mStandaloneCut.reset();
         mRestoredHeadInNeck.reset();
@@ -1195,9 +1185,7 @@ namespace MWRender
     {
         if (mLimbSevering)
             return mLimbSevering->mask;
-        if (mDecapitation)
-            return LimbSeveringGeometry::Head;
-        return mBisection ? LimbSeveringGeometry::Waist : 0u;
+        return mDecapitation ? LimbSeveringGeometry::Head : 0u;
     }
 
     bool ActorAnimation::isHeadSevered() const
@@ -1215,49 +1203,19 @@ namespace MWRender
         return cutMask() & LimbSeveringGeometry::Limbs;
     }
 
-    // A single seam may use a specialized renderer (e.g. for the full
-    // neck/helmet clearance search). Its plane must survive the transition
-    // to the shared mesh partition when another joint is cut.
-    void ActorAnimation::rememberSingleCut()
+    // Retain the neck/helmet clearance solution if another cut later
+    // moves the head into the shared mesh partition.
+    void ActorAnimation::rememberHeadCut()
     {
-        if (mStandaloneCut || (!mDecapitation && !mBisection))
+        if (mStandaloneCut || !mDecapitation)
             return;
-        const auto bit = mDecapitation ? CutLayout::Head : CutLayout::Waist;
         mStandaloneCut = std::make_unique<CutLayout>();
-        mStandaloneCut->mask = bit;
-        auto& plane = (*mStandaloneCut)[bit];
-        const auto bind = [&](const auto& cut, const osg::Matrixf& local) {
-            plane.childInParent = local;
-            plane.distance = cut.cutDistance;
-            plane.normalInParent = cut.surfaceU[0] ^ cut.surfaceV[0];
-            plane.normalInParent.normalize();
-        };
-        if (mDecapitation)
-            bind(*mDecapitation, mDecapitation->headInNeck);
-        else
-            bind(*mBisection, mBisection->spineInPelvis);
-    }
-
-    std::vector<std::pair<osg::Vec3f, float>> ActorAnimation::waistCandidates(const osg::Matrixf& pelvis,
-        const osg::Vec3f& axis, float scale, const std::vector<float>& offsets)
-    {
-        if (mStandaloneCut)
-        {
-            const auto& plane = (*mStandaloneCut)[CutLayout::Waist];
-            auto normal = osg::Matrixf::transform3x3(plane.normalInParent, pelvis);
-            normal.normalize();
-            return { { normal, plane.distance } };
-        }
-        const auto variation = CutVariation::sample(cutSeed(), CutLayout::Waist);
-        const auto ref = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), pelvis);
-        std::vector<std::pair<osg::Vec3f, float>> candidates;
-        candidates.reserve(offsets.size() + 2);
-        for (float strength : { 1.f, .45f })
-            candidates.emplace_back(variation.tilt(axis, ref, .23f * strength),
-                offsets.front() + variation.height * 3.5f * strength * scale);
-        for (const float offset : offsets)
-            candidates.emplace_back(axis, offset);
-        return candidates;
+        mStandaloneCut->mask = CutLayout::Head;
+        auto& plane = (*mStandaloneCut)[CutLayout::Head];
+        plane.childInParent = mDecapitation->headInNeck;
+        plane.distance = mDecapitation->cutDistance;
+        plane.normalInParent = mDecapitation->surfaceU[0] ^ mDecapitation->surfaceV[0];
+        plane.normalInParent.normalize();
     }
 
     unsigned ActorAnimation::cutSeed()
@@ -1280,10 +1238,9 @@ namespace MWRender
         mStandaloneCut.reset();
         clearCutBloodFlow();
         mDecapitation.reset();
-        mBisection.reset();
         mLimbSevering.reset();
         mRestoredHeadInNeck.reset();
-        mDecapitationFailure = mBisectionFailure = mLimbSeveringFailure = 0;
+        mDecapitationFailure = mLimbSeveringFailure = 0;
         refreshDetachedVisibilityNodes();
     }
 
@@ -1313,7 +1270,7 @@ namespace MWRender
             Log(Debug::Warning) << "Procedural head separation unavailable, stage " << mDecapitationFailure;
         if (result)
         {
-            rememberSingleCut();
+            rememberHeadCut();
             mRestoredHeadInNeck.reset();
             refreshDetachedVisibilityNodes();
         }
@@ -1324,18 +1281,10 @@ namespace MWRender
     {
         if (severed == isTorsoSevered())
             return true;
-        if (cutMask() & ~LimbSeveringGeometry::Waist)
-            return rebuildCuts(cutMask() ^ LimbSeveringGeometry::Waist);
-        if (!severed)
-        {
-            clearCuts();
-            return true;
-        }
-        // restoreCutLayout retries the recorded section against the joined
-        // skin. A fresh placement here would replace the saved plane.
-        if (!rebuildStandaloneTorso())
-            return !mStandaloneCut && rebuildCuts(LimbSeveringGeometry::Waist);
-        rememberSingleCut();
+        const unsigned mask = cutMask() ^ LimbSeveringGeometry::Waist;
+        if (mask)
+            return rebuildCuts(mask);
+        clearCuts();
         return true;
     }
 
@@ -1364,6 +1313,7 @@ namespace MWRender
         {
             out["severed"] = 1;
             out["cutDistance"] = cut->distance;
+            out["surfaceRadius"] = std::max(cut->surfaceRadii[0], cut->surfaceRadii[1]);
             out["lowerAttached"] = cut->caps[0]->getNumParents();
             out["upperAttached"] = cut->caps[1]->getNumParents();
         }
@@ -1433,53 +1383,12 @@ namespace MWRender
     {
         if (mLimbSevering && isTorsoSevered())
             return combinedCutStats(LimbSeveringGeometry::Waist);
-        std::map<std::string, double> out{ { "severed", mBisection ? 1. : 0. }, { "failure", mBisectionFailure } };
-        if (mBisection)
-        {
-            const auto& cut = *mBisection;
-            out["sourceTriangles"] = cut.sourceTriangles;
-            out["resultTriangles"] = cut.resultTriangles;
-            out["capTriangles"] = cut.capTriangles;
-            out["capLoops"] = cut.capLoops;
-            out["openCutEdges"] = cut.openCutEdges;
-            out["seamTearEdges"] = cut.seamTearEdges;
-            out["uncappedOpaqueMeshes"] = cut.uncappedOpaqueMeshes;
-            out["protectedTriangles"] = cut.protectedTriangles;
-            out["articulatedSurfaces"] = cut.articulatedSurfaces;
-            out["decalTriangles"] = cut.decalTriangles;
-            out["cutDistance"] = cut.cutDistance;
-            out["surfaceRadius"] = cut.surfaceRadius;
-            out["reconstructionError"] = cut.reconstructionError;
-            out["preparationMilliseconds"] = cut.preparationMilliseconds;
-            out["lowerAttached"] = cut.lower->getNumParents();
-            out["upperAttached"] = cut.upper->getNumParents();
-            out["replacedParts"] = cut.originals.size();
-        }
-        return out;
+        return { { "severed", 0. }, { "failure", mLimbSeveringFailure } };
     }
 
     std::map<std::string, osg::Vec3f> ActorAnimation::getBisectionSurfacesForAudit() const
     {
-        if (mLimbSevering)
-            return cutSurfaces(LimbSeveringGeometry::Waist);
-        std::map<std::string, osg::Vec3f> out;
-        if (!mBisection)
-            return out;
-        for (unsigned side = 0; side < 2; ++side)
-        {
-            const auto world = getBoneWorldMatrix(mBisection->anchors[side]);
-            if (!world)
-                continue;
-            const auto u = osg::Matrixf::transform3x3(mBisection->surfaceU[side], *world),
-                       v = osg::Matrixf::transform3x3(mBisection->surfaceV[side], *world);
-            auto normal = u ^ v;
-            normal.normalize();
-            const std::string prefix = side ? "upper" : "lower";
-            out[prefix + "Center"] = mBisection->surfaceCenters[side] * *world;
-            out[prefix + "Normal"] = normal;
-            out[prefix + "Radius"] = osg::Vec3f(mBisection->surfaceRadius, 0, 0);
-        }
-        return out;
+        return mLimbSevering ? cutSurfaces(LimbSeveringGeometry::Waist) : std::map<std::string, osg::Vec3f>{};
     }
 
     std::map<std::string, double> ActorAnimation::getLimbSeveringStats() const
@@ -1814,8 +1723,6 @@ namespace MWRender
                 reconnect(cut.child, cut.parent, cut.frame.childInParent);
         if (mDecapitation)
             reconnect(mDecapitation->headBone, mDecapitation->neckBone, mDecapitation->headInNeck);
-        if (mBisection)
-            reconnect(mBisection->anchors[1], mBisection->anchors[0], mBisection->spineInPelvis);
         // Use the unbent creature skin to choose the contour. A settled
         // quadruped can have its entire shoulder folded over its abdomen.
         // Subsequent cuts and restoration must pick the very same edges
@@ -1975,7 +1882,9 @@ namespace MWRender
         // An articulated face (e.g. the Ascended Sleeper) can fold
         // tentacles back through the neck plane. Only the skin joining
         // neck and skull is a seam. A separate jaw stays with the head.
-        unsigned islandMask = animal ? mask : 0u;
+        // Whole creature meshes can carry pelvic and thigh weights
+        // through a single belt. Follow connected skin across the waist.
+        unsigned islandMask = animal ? mask : (creature ? mask & Geometry::Waist : 0u);
         if (creature && !animal && (mask & Geometry::Head))
         {
             const auto& head = std::find_if(cuts.begin(), cuts.end(),
@@ -2064,7 +1973,7 @@ namespace MWRender
         try
         {
             mLimbSeveringFailure = 2;
-            CutSources sources{ mask, posedBones, boneTargets, {}, {} };
+            CutSources sources{ mask, posedBones, boneTargets, boneRegion, {}, {} };
             if (!collectCutSources(sources) || sources.snapshots.empty())
                 return false;
             // RigGeometry was sampled in the assembled pose. Bring rigid
@@ -2172,7 +2081,6 @@ namespace MWRender
             // All surfaces and caps now exist, hidden. Publish the entire
             // partition together, after restoring the true original masks.
             mDecapitation.reset();
-            mBisection.reset();
             mLimbSevering.reset();
             mStandaloneCut.reset();
             commitCutSources(sources);
@@ -2191,7 +2099,7 @@ namespace MWRender
                 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             mLimbSevering = std::move(prepared);
             mRestoredHeadInNeck.reset();
-            mDecapitationFailure = mBisectionFailure = mLimbSeveringFailure = 0;
+            mDecapitationFailure = mLimbSeveringFailure = 0;
             refreshDetachedVisibilityNodes();
             return true;
         }

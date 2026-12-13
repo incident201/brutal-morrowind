@@ -43,7 +43,6 @@ namespace SceneUtil
 namespace MWRender
 {
     struct DecapitationGeometry;
-    struct BisectionGeometry;
     struct LimbSeveringGeometry;
     struct CutSources;
     struct CutLayout;
@@ -128,16 +127,12 @@ namespace MWRender
 
         std::optional<osg::Matrixf> mRestoredHeadInNeck;
         std::unique_ptr<DecapitationGeometry> mDecapitation;
-        std::unique_ptr<BisectionGeometry> mBisection;
         std::unique_ptr<LimbSeveringGeometry> mLimbSevering;
         std::unique_ptr<CutLayout> mStandaloneCut;
         unsigned mCutSeed = 0;
         unsigned cutSeed();
-        void rememberSingleCut();
-        std::vector<std::pair<osg::Vec3f, float>> waistCandidates(const osg::Matrixf& pelvis, const osg::Vec3f& axis,
-            float scale, const std::vector<float>& offsets);
+        void rememberHeadCut();
         int mDecapitationFailure = 0;
-        int mBisectionFailure = 0;
         int mLimbSeveringFailure = 0;
         osg::ref_ptr<osg::StateSet> mDecapitationCapState;
         osg::ref_ptr<osg::StateSet> mDecapitationHeadCapState;
@@ -152,7 +147,6 @@ namespace MWRender
         // Modular NPCs can use existing part boundaries for a single cut.
         // Continuous creature skins always use the shared partition.
         virtual bool rebuildStandaloneHead(bool = false) { return false; }
-        virtual bool rebuildStandaloneTorso() { return false; }
         virtual bool collectCutSources(CutSources& out);
         virtual void commitCutSources(const CutSources&) {}
         virtual void bindCutDecals(LimbSeveringGeometry& geometry);

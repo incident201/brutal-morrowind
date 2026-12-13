@@ -51,7 +51,6 @@ namespace MWRender
     class PlayerViewCollision;
     struct PlayerViewGaze;
     struct DecapitationGeometry;
-    struct BisectionGeometry;
     struct LimbSeveringGeometry;
     class ClippedRenderPrewarm;
 
@@ -203,7 +202,6 @@ namespace MWRender
         bool useBrutalStaffSet() const override;
         void prewarmBloodDecals();
         void transferBloodDecalsToHead(DecapitationGeometry& target, bool bindSources = false);
-        void transferBloodDecalsToTorso(BisectionGeometry& target, bool bindSources = false);
         void transferBloodDecalsToLimbs(LimbSeveringGeometry& target, bool bindSources = false);
         std::unique_ptr<GarmentCoverage> mGarmentCoverage;
         bool mGarmentCoveragePrepared = false, mGarmentWasRagdoll = false;
@@ -218,7 +216,6 @@ namespace MWRender
         bool collectCutSources(CutSources& out) override;
         void commitCutSources(const CutSources& sources) override;
         void bindCutDecals(LimbSeveringGeometry& geometry) override;
-        bool rebuildStandaloneTorso() override;
         bool rebuildStandaloneHead(bool prewarmOnly = false) override;
         bool canPrewarmDecapitationMaterial() const override;
         bool hasPendingDecapitationWarm() const override { return bool(mDecapitationRenderPrewarm); }

@@ -96,6 +96,7 @@ namespace MWRender
         unsigned mask;
         LimbSeveringGeometry::BoneWorld posed;
         LimbSeveringGeometry::BoneTargets targets;
+        LimbSeveringGeometry::BoneRegion region;
         std::vector<DecapitationGeometry::Snapshot> snapshots;
         std::vector<osg::ref_ptr<osg::Node>> originals;
     };

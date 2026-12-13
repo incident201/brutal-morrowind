@@ -13,7 +13,6 @@
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwworld/class.hpp"
 #include "decapitation.hpp"
-#include "bisection.hpp"
 #include "limbsevering.hpp"
 #include "griparms.hpp"
 #include "npcanimation.hpp"
@@ -582,12 +581,6 @@ namespace MWRender
         };
         if (outlet == BloodPoolOutlet::Neck && mDecapitation)
             return sample(mDecapitation->neckBone, mDecapitation->surfaceCenters[0], mDecapitation->surfaceRadius);
-        if ((outlet == BloodPoolOutlet::LowerWaist || outlet == BloodPoolOutlet::UpperWaist) && mBisection)
-        {
-            const bool upper = outlet == BloodPoolOutlet::UpperWaist;
-            return sample(mBisection->anchors[upper], mBisection->surfaceCenters[upper],
-                mBisection->surfaceRadius);
-        }
         if (mLimbSevering)
             for (const auto& cut : mLimbSevering->cuts)
             {
@@ -1052,7 +1045,7 @@ namespace MWRender
             if (part != ESM::PRT_Weapon && part != ESM::PRT_Shield && mObjectParts[part])
             {
                 SurfacesVisitor visitor(surfaces, part, mPartModels[part]);
-                if (mDecapitation || mBisection || mLimbSevering)
+                if (mDecapitation || mLimbSevering)
                     visitor.setNodeMaskOverride(~0u);
                 visitor.collect(mObjectParts[part]->getNode(), mPtr.getRefData().getBaseNode());
             }
@@ -1077,7 +1070,7 @@ namespace MWRender
         const auto start = std::chrono::steady_clock::now();
         try
         {
-            const bool severed = mDecapitation || mBisection || mLimbSevering;
+            const bool severed = mDecapitation || mLimbSevering;
             std::vector<Surface> surfaces;
             for (int part = 0; part < ESM::PRT_Count; ++part)
                 if (part != ESM::PRT_Weapon && part != ESM::PRT_Shield && part != ESM::PRT_Hair && mObjectParts[part]
@@ -1142,11 +1135,6 @@ namespace MWRender
                 transferBloodDecalsToHead(*mDecapitation);
                 mDecapitation->prepareDrawBuffers();
             }
-            if (mBisection)
-            {
-                transferBloodDecalsToTorso(*mBisection);
-                mBisection->prepareDrawBuffers();
-            }
             if (mLimbSevering)
             {
                 transferBloodDecalsToLimbs(*mLimbSevering);
@@ -1198,11 +1186,6 @@ namespace MWRender
                 transferBloodDecalsToHead(*mDecapitation);
                 mDecapitation->prepareDrawBuffers();
             }
-            if (mBisection)
-            {
-                transferBloodDecalsToTorso(*mBisection);
-                mBisection->prepareDrawBuffers();
-            }
             if (mLimbSevering)
             {
                 transferBloodDecalsToLimbs(*mLimbSevering);
@@ -1251,7 +1234,7 @@ namespace MWRender
             { "evicted", double(b.evicted) }, { "lastDistance", b.lastDistance },
             { "lastMilliseconds", b.lastMilliseconds }, { "limit", double(MaxWounds) },
             { "frozenHead", double(frozenHead) }, { "frozenNeck", double(frozenNeck) },
-            { "bisectedTriangles", mBisection ? double(mBisection->decalTriangles) : 0. },
+            { "bisectedTriangles", isTorsoSevered() && mLimbSevering ? double(mLimbSevering->decalTriangles) : 0. },
             { "limbTriangles", mLimbSevering ? double(mLimbSevering->decalTriangles) : 0. },
             { "lastPart", b.records.empty() ? -1. : double(b.records.back().part) },
             { "garmentCoverage", mGarmentCoverage ? 1. : 0. },
@@ -1259,33 +1242,6 @@ namespace MWRender
             { "cutFlowAge", mCutBloodFlow ? mCutBloodFlow->age : 0. },
             { "cutFlowBursts", mCutBloodFlow ? double(mCutBloodFlow->bursts) : 0. },
             { "cutFlowCores", mCutBloodFlow ? double(mCutBloodFlow->cores) : 0. } };
-    }
-
-    void NpcAnimation::transferBloodDecalsToTorso(BisectionGeometry& target, bool bindSources)
-    {
-        if (bindSources)
-        {
-            std::vector<Surface> surfaces;
-            for (auto part : { ESM::PRT_Cuirass, ESM::PRT_Groin, ESM::PRT_Skirt })
-                if (mObjectParts[part])
-                {
-                    SurfacesVisitor visitor(surfaces, part, mPartModels[part]);
-                    visitor.setNodeMaskOverride(~0u);
-                    visitor.collect(mObjectParts[part]->getNode(), mPtr.getRefData().getBaseNode());
-                }
-            for (const auto& surface : surfaces)
-                target.bindDecalSource(surface.drawable, surface.part, surface.ordinal, surface.model, surface.fingerprint);
-        }
-        target.clearDecals();
-        if (!mBloodDecals || !Settings::game().mNpcBloodDecals) return;
-        for (const auto& record : mBloodDecals->records)
-            if (record.style < mBloodDecals->states.size() && mBloodDecals->states[record.style])
-            {
-                SceneUtil::SurfaceDecals::PatchData patch{ record.anchors, mBloodDecals->states[record.style], Mask_Effect };
-                for (auto& anchor : patch.vertices)
-                    anchor.weights /= anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
-                target.addDecal(record.part, record.ordinal, record.model, record.fingerprint, patch);
-            }
     }
 
     void NpcAnimation::transferBloodDecalsToLimbs(LimbSeveringGeometry& target, bool bindSources)
