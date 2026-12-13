@@ -2099,7 +2099,13 @@ namespace MWRender
                     auto& path = snap.sourcePath;
                     for (auto node = path.rbegin(); node != path.rend(); ++node)
                     {
-                        const auto it = creature->mBind.find(Misc::StringUtils::lowerCase((*node)->getName()));
+                        // TR reuses the same mesh holder name on helmets,
+                        // shoulders and belts. Walk up this instance's path
+                        // until the named transform is actually on it.
+                        const auto& name = (*node)->getName();
+                        if (getNode(name) != *node)
+                            continue;
+                        const auto it = creature->mBind.find(Misc::StringUtils::lowerCase(name));
                         if (it != creature->mBind.end() && it->second.mOwner >= 0)
                         {
                             path.erase(node.base(), path.end());
