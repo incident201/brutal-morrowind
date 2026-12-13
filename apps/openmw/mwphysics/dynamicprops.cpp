@@ -16,6 +16,53 @@
 
 namespace MWPhysics
 {
+    int propCollisionSteps(const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps)
+    {
+        if (!body.IsActive() || !body.IsDynamic())
+            return currentSteps;
+
+        // Jolt rotates before LinearCast. A contact at one end of a shaft
+        // can spin it across a thin surface even if it entered the step
+        // without any angular velocity. Resolve both the incoming motion
+        // and the arc of a tip to within a diameter per collision step.
+        const auto* shape = body.GetShape();
+        const float diameter = 2.f * shape->GetInnerRadius();
+        const float covered = diameter * currentSteps;
+        const float travelSq = body.GetLinearVelocity().LengthSq() * dt * dt;
+        const auto turn = body.GetAngularVelocity() * dt;
+        const auto bounds = shape->GetLocalBounds();
+        const auto corner = JPH::Vec3::sMax(bounds.mMin.Abs(), bounds.mMax.Abs());
+        if (std::max(travelSq, turn.LengthSq() * corner.LengthSq()) <= covered * covered)
+            return currentSteps;
+
+        // Spinning about a shaft's own axis moves its tips very little.
+        // Test the corners in local space. Opposite corners have equal speed.
+        const auto local = body.GetRotation().Conjugated() * turn;
+        const auto arc = [&](JPH::Vec3Arg r) { return local.Cross(r).LengthSq(); };
+        const float arcSq = std::max({ arc(corner), arc(corner * JPH::Vec3(-1, 1, 1)),
+            arc(corner * JPH::Vec3(1, -1, 1)), arc(corner * JPH::Vec3(1, 1, -1)) });
+        const float distanceSq = std::max(travelSq, arcSq);
+        if (distanceSq <= covered * covered)
+            return currentSteps;
+
+        // LinearCast already covers translation through open space. Pay for
+        // extra world steps only near contact or within rotational reach.
+        const auto& physics = world.GetPhysicsSettings();
+        JPH::CollideShapeSettings settings;
+        settings.mMaxSeparationDistance = physics.mSpeculativeContactDistance + physics.mPenetrationSlop + std::sqrt(arcSq);
+        settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+        const auto layer = body.GetObjectLayer();
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        world.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1), body.GetCenterOfMassTransform(),
+            settings, body.GetCenterOfMassPosition(), hits, world.GetDefaultBroadPhaseLayerFilter(layer),
+            world.GetDefaultLayerFilter(layer), JPH::IgnoreSingleBodyFilter(body.GetID()));
+        if (!hits.HadHit())
+            return currentSteps;
+        if (distanceSq >= JPH::Square(diameter * maxCollisionSteps))
+            return maxCollisionSteps;
+        return static_cast<int>(std::ceil(std::sqrt(distanceSq) / diameter));
+    }
+
     void PhysicsTaskScheduler::setWater(bool enabled, float height)
     {
         mWaterHeight = height;

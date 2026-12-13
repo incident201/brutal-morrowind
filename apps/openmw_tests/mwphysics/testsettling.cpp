@@ -716,6 +716,37 @@ namespace
         EXPECT_FALSE(needsRotationSubstep(*body, dt));
     }
 
+    TEST_F(JoltWorld, ShaftContactResolvesIncomingMotionBeforeTheFirstAngularImpulse)
+    {
+        constexpr float dt = 1.f / 60;
+        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), Layers::WORLD);
+        auto* shaft = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 30), Layers::PROP);
+        shaft->SetLinearVelocity(Vec3(0, 0, -780));
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1); // Free flight.
+        mScheduler.bodies().SetPosition(shaft->GetID(), RVec3(0, 0, 1.4), JPH::EActivation::Activate);
+        EXPECT_TRUE(shaft->GetAngularVelocity().IsNearZero());
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 7);
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 8), 8);
+        shaft->SetLinearVelocity(Vec3(0, 0, -1800));
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), maxCollisionSteps);
+        mScheduler.bodies().DeactivateBody(shaft->GetID());
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1);
+    }
+
+    TEST_F(JoltWorld, RotationAboutAShaftOnlyAddsStepsWhenTheTipsCanReachSomething)
+    {
+        constexpr float dt = 1.f / 60;
+        auto* shaft = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 7), Layers::PROP);
+        auto rotation = Quat::sRotation(Vec3::sAxisZ(), .8f);
+        mScheduler.bodies().SetRotation(shaft->GetID(), rotation, JPH::EActivation::Activate);
+        shaft->SetAngularVelocity(rotation * Vec3(35, 0, 0));
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1);
+        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), Layers::WORLD);
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), maxCollisionSteps);
+        shaft->SetAngularVelocity(rotation * Vec3(0, 35, 0));
+        EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1);
+    }
+
     TEST_F(JoltWorld, RotationalSpeedAndEnergyUsePhysicalLinkSizeAndPrincipalAxes)
     {
         auto* body = add(new JPH::BoxShape(Vec3(1, 2, 8)), RVec3(0, 0, 10), Layers::RAGDOLL);

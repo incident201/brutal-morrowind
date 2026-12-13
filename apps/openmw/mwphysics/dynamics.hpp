@@ -38,6 +38,9 @@ namespace MWPhysics
 
     constexpr float activeDynamicsStep = 1.f / 120.f;
     constexpr float rotatingLinkStep = 1.f / 240.f;
+    constexpr int maxCollisionSteps = 8;
+
+    int propCollisionSteps(const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps);
 
     // The outer update caps the number of motor and fluid updates. On a
     // long frame the remaining interval can still exceed the contact step,
@@ -45,7 +48,7 @@ namespace MWPhysics
     inline int dynamicsCollisionSteps(float dt, float maxStep, bool rotatingLink)
     {
         const float target = rotatingLink ? std::min(maxStep, rotatingLinkStep) : maxStep;
-        return std::clamp(static_cast<int>(std::ceil(dt / target)), 1, 8);
+        return std::clamp(static_cast<int>(std::ceil(dt / target)), 1, maxCollisionSteps);
     }
 
     // LinearCast follows the centre of mass. A thin child can still sweep
