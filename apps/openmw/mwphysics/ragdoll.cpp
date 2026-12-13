@@ -464,7 +464,7 @@ namespace MWPhysics
         }
 
         JPH::ShapeRefC makeCreatureShape(
-            std::span<const CreatureHull> hulls, const osg::Matrixf& renderFromBody)
+            std::span<const CreatureHull> hulls, const osg::Matrixf& renderFromBody, bool useVolumeCenter = false)
         {
             JPH::StaticCompoundShapeSettings compound;
             JPH::ShapeRefC single;
@@ -492,9 +492,9 @@ namespace MWPhysics
             {
                 auto result = compound.Create();
                 if (!result.HasError())
-                    return alignWithBone(result.Get());
+                    return useVolumeCenter ? JPH::ShapeRefC(result.Get()) : alignWithBone(result.Get());
             }
-            return single ? alignWithBone(single) : JPH::ShapeRefC{};
+            return single && !useVolumeCenter ? alignWithBone(single) : single;
         }
 
         JPH::ShapeRefC makeHeadShape(float radius)
@@ -2376,8 +2376,22 @@ namespace MWPhysics
             const auto pose = body.GetCenterOfMassTransform();
             const auto piece = mPartFragment[i];
             const float oldBottom = shapeBottom(*body.GetShape(), pose);
-            growth[piece] = std::max(growth[piece], oldBottom - shapeBottom(*shape, pose));
+            const auto delta = shape->GetCenterOfMass() - body.GetShape()->GetCenterOfMass();
+            const auto velocity = body.GetPointVelocity(pose * delta);
             setDetachedShape(*mParts[i], shape);
+            const auto next = body.GetCenterOfMassTransform();
+            growth[piece] = std::max(growth[piece], oldBottom - shapeBottom(*shape, next));
+            if (!delta.IsNearZero())
+            {
+                // SetShape preserves the body origin. Keep the rendered
+                // bone, elbow and velocity field in the same world pose.
+                auto& local = mParts[i]->mRenderFromBody;
+                local.setTrans(local.getTrans() - Misc::Convert::toOsg(delta));
+                static_cast<RagdollController*>(mController.get())->notifyShapeChanged(i, delta);
+                mTaskScheduler->restoreRagdollPart(*mBodies[i], next, velocity, body.GetAngularVelocity());
+                if (i < mLastTransforms.size())
+                    mLastTransforms[i] = next;
+            }
             resized[piece] = true;
         };
         if (mCreature)
@@ -2432,7 +2446,14 @@ namespace MWPhysics
                 if (!vertices[i].empty())
                 {
                     const auto hulls = mCreature->mParts[i].fitCutHulls(std::move(vertices[i]));
-                    shape = makeCreatureShape(hulls, mParts[i]->mRenderFromBody);
+                    // On a cut through a long limb the old mass centre can
+                    // be entirely outside the remaining skin (nix-hound).
+                    // Let Jolt use the volume of the new hull or compound.
+                    const bool limb = mPartFragment[i] >= 1 && mPartFragment[i] <= 4;
+                    auto boneInShape = mParts[i]->mRenderFromBody;
+                    const auto previous = mBodies[i]->GetShape()->GetCenterOfMass();
+                    boneInShape.setTrans(boneInShape.getTrans() + Misc::Convert::toOsg(previous));
+                    shape = makeCreatureShape(hulls, boneInShape, limb);
                 }
                 resize(i, shape);
             }
@@ -2468,8 +2489,7 @@ namespace MWPhysics
 
     void Ragdoll::setDetachedShape(Part& part, const JPH::Shape* selected)
     {
-        // Keep the frame of the grip, joint and saved pose. The new shell
-        // changes the inertia while the physical mass remains the same.
+        // Recompute inertia for the new shape while retaining the link's mass.
         auto& body = *part.mBody;
         auto properties = selected->GetMassProperties();
         properties.ScaleToMass(1.f / inverseMass(body));

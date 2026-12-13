@@ -240,6 +240,14 @@ namespace MWPhysics::RagdollEnhancement
         const JPH::Mat44& childFrame() const { return mChildFrame; }
         JPH::Vec3 spans() const { return mSpans; }
 
+        void notifyShapeChanged(const JPH::Body& body, JPH::Vec3Arg delta)
+        {
+            auto& frame = &body == &mParent ? mParentFrame : mChildFrame;
+            frame.SetTranslation(frame.GetTranslation() - delta);
+            mConstraint->NotifyShapeChanged(body.GetID(), delta);
+            mConstraint->ResetWarmStart();
+        }
+
         void configureLimits(JPH::SwingTwistConstraintPart& limits, float width) const
         {
             setLimits(limits, mSpans, width, mSwingType);

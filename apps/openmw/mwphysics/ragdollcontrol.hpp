@@ -202,6 +202,23 @@ namespace MWPhysics
             return fragmentIndex(a) == fragmentIndex(b);
         }
 
+        void notifyShapeChanged(std::size_t part, JPH::Vec3Arg delta)
+        {
+            // Jolt keeps anchors in the centre of mass frame. Update the
+            // live constraint and both frames used by settings changes.
+            for (auto& link : mLinks)
+            {
+                if (link.parent != part && link.child != part)
+                    continue;
+                auto& baseline = link.parent == part ? link.baselineA : link.baselineB;
+                auto& enhanced = link.parent == part ? link.enhancedA : link.enhancedB;
+                baseline.SetTranslation(baseline.GetTranslation() - delta);
+                enhanced.SetTranslation(enhanced.GetTranslation() - delta);
+                link.joint->notifyShapeChanged(*mBodies[part], delta);
+                link.configureDrive(mCreature, mWorld->GetGravity().Length());
+            }
+        }
+
         // Preserve the same contact envelope as the resting pose fit.
         // Waking a sleeping arm on a shallow contact can roll a balanced
         // head off it, even when neither shape has changed since saving.

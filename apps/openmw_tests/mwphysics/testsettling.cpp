@@ -1042,6 +1042,51 @@ namespace
         EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
     }
 
+    TEST_F(JoltWorld, ResizingALimbPreservesTheElbowAcrossProfileChanges)
+    {
+        auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::RAGDOLL);
+        auto* lower = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        const auto a = JPH::Mat44::sIdentity();
+        const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        const Vec3 limits(.8f, .4f, .5f);
+        RagdollEnhancement::ConeTwist joint(*upper, *lower, a, b);
+        joint.configure(a, b, limits);
+        mWorld.AddConstraint(joint.constraint());
+        RagdollController rig;
+        rig.mCreature = true;
+        rig.mBodies = { upper, lower };
+        rig.mPartFragment = { 3, 3 };
+        auto& link = rig.mLinks.emplace_back();
+        link.joint = &joint;
+        link.parent = 0;
+        link.child = 1;
+        link.baselineA = link.enhancedA = a;
+        link.baselineB = link.enhancedB = b;
+        link.baselineSpans = link.enhancedSpans = limits;
+        RagdollControlConfig config;
+        config.enabled = true;
+        rig.configure(config, &mWorld);
+        const auto move = [&](unsigned index, Vec3 delta) {
+            auto* body = rig.mBodies[index];
+            JPH::Ref<JPH::Shape> shape = new JPH::OffsetCenterOfMassShape(body->GetShape(), delta);
+            mWorld.GetBodyInterface().SetShape(body->GetID(), shape, true, JPH::EActivation::Activate);
+            rig.notifyShapeChanged(index, delta);
+        };
+        move(0, Vec3(2, 0, 0));
+        move(1, Vec3(0, -3, 0));
+        const RVec3 elbow(0, 0, 10);
+        for (bool enabled : { true, false, true })
+        {
+            config.enabled = enabled;
+            rig.configure(config, &mWorld);
+            EXPECT_TRUE((upper->GetCenterOfMassTransform() * joint.parentFrame().GetTranslation()).IsClose(elbow));
+            EXPECT_TRUE((lower->GetCenterOfMassTransform() * joint.childFrame().GetTranslation()).IsClose(elbow));
+            EXPECT_TRUE((upper->GetCenterOfMassTransform() * joint.constraint()->GetLocalSpacePosition1()).IsClose(elbow));
+            EXPECT_TRUE((lower->GetCenterOfMassTransform() * joint.constraint()->GetLocalSpacePosition2()).IsClose(elbow));
+        }
+        mWorld.RemoveConstraint(joint.constraint());
+    }
+
     TEST_F(JoltWorld, DetachedPawKeepsElbowStopsWithoutDrivingBackToTheStandingPose)
     {
         auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::RAGDOLL);
