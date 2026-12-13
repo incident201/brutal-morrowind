@@ -21,6 +21,8 @@ Brutal Morrowind nextgen (unreleased)
     Fixed common shirts blocking neck cuts and late cuts launching falling bodies a second time (#127).
     Clothing now follows inventory changes on separated bodies even far from the map origin.
     Fixed Centurion Archers staying upright after death. Restored collision for the Sphere Centurion's ball and missing scrib legs (#128).
+    Fixed floating armor on Tamriel Rebuilt's Dremora Sharpshooter. Hircine's spear now falls independently of his body.
+    Improved ground contact for cuts near moving joints. Loading a save preserves the tail pose of Tamriel Rebuilt cattle.
     Direct melee hits on a corpse take priority over contacts at the edge of the swing.
 
 Brutal Morrowind 0.5.2

@@ -72,6 +72,15 @@ creatures it also checks the direction of the neck and the position of the
 knees. If a candidate cut would leave an existing wound edge on a third
 piece, the engine tries another plane for the new cut.
 
+At a moving cut edge, the collision shape follows the link carrying the
+largest share of the skin weight when that share exceeds half. This keeps
+the edge of a short torso in contact with the ground as the thigh turns.
+
+Some creatures have rigid details built into their model. The Dremora
+Sharpshooter's belt follows the pelvis. Hircine's spear has its own
+animation and drops onto the scenery as a separate Jolt body. It cannot
+support the corpse or turn into an extra inventory item.
+
 ## Jump magic and levitation
 
 With kinetic movement, ordinary jumps keep the existing Acrobatics curve.
