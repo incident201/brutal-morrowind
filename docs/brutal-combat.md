@@ -51,6 +51,15 @@ making a later cut or loading a nextgen save reuses the recorded planes.
 The 0.5.2 save format did not record every plane, so the exact pose and
 position of an old wound can change on import.
 
+With NPC blood decals enabled, a narrow, irregular stain follows the
+moving skin and clothing on each side of the wound. The game rebuilds
+this detail from the cut contour when clothing changes or a save loads.
+The stain has no collision shape and cannot intercept a hit.
+
+Separated pieces collide with each other, including when self-collision
+within a body is disabled. A detached limb retains joint limits and
+friction. Its joints stop pulling it back towards the standing pose.
+
 Eligible animals use the struck limb. Available cuts depend on the joints in
 the skeleton, their connection to the visible skin and the thickness at each
 joint after scaling. For example, a mammoth can lose a foot while its neck

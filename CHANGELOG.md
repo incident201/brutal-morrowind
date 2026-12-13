@@ -13,6 +13,8 @@ Brutal Morrowind nextgen (unreleased)
     Corpses can now be cut at the waist, neck and limbs in any order (#108). Removing equipment and reloading preserve earlier cuts.
     Added dismemberment for animals including rats, guar, nix-hounds and supported Tamriel Rebuilt creatures. Thick sections on large creatures resist cuts.
     Cut height and angle vary between strikes. A strike through both legs uses one plane.
+    A thin, uneven blood stain follows the skin and clothing at the edge of each cut when NPC blood decals are enabled.
+    Improved seams on bent knees and shoulders with Better Bodies and Robert's Bodies. Detached pieces collide with one another immediately.
     Skirts and robes protect the legs from dismemberment, including robes built into creature models.
     Transformed Bloodmoon NPCs can lose limbs. Detached paws and boots keep contact with thin floors.
     Fixed common shirts blocking neck cuts and late cuts launching falling bodies a second time (#127).
