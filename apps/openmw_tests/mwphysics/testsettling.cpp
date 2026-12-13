@@ -80,7 +80,7 @@ namespace
         EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 2, 0 }));
     }
 
-    TEST(Dismemberment, ParentWeightsAtTheRimDoNotEraseTheWholePaw)
+    TEST(Dismemberment, MissingPawRimCannotDetachAProtectedTail)
     {
         const std::vector<osg::Vec3f> points{ { -1, 0, 0 }, { -1, 1, 0 }, { 1, 0, 0 },
             { 2, 0, 0 }, { 1, 1, 0 } };
@@ -90,7 +90,10 @@ namespace
         std::vector<unsigned> regions{ 0, 4, 0, 0, 0 };
         MWRender::CutIslands islands(points, faces);
         islands.classify(points, {}, { 1, 0, 0 }, weights, 1, regions, weights, protectedRegions);
-        EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 4, 1, 1, 1 }));
+        // The only path to the paw cuts a protected edge. Keep
+        // existing assignments intact and let the caller retry a
+        // neighbouring plane rather than detaching part of the tail.
+        EXPECT_EQ(regions, (std::vector<unsigned>{ 0, 4, 0, 0, 0 }));
     }
 
     TEST(Dismemberment, ASharedEdgeWithinTheKneeCannotBecomeAWaistSeam)

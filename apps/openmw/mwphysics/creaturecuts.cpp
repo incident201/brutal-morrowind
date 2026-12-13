@@ -251,7 +251,8 @@ namespace MWPhysics
                         it != rig.mBind.end())
                         normal = it->second.mWorld.getTrans() - origin;
                 }
-                point += normal * ((bit & 3u) ? .18f : cuts.mMask ? .59f : .48f);
+                const bool atFoot = cuts.mMask && Misc::StringUtils::ciEndsWith(child.mBone, " Foot");
+                point += normal * ((bit & 3u) ? (atFoot ? .32f : .18f) : cuts.mMask ? .59f : .48f);
             }
             // Some NIFs keep a dummy end bone at the joint itself.
             if (normal.length2() < 1e-6f)
@@ -379,21 +380,32 @@ namespace MWPhysics
         // Alits and kagouti walk on the two physical UpperArm -> Forearm
         // chains. The unused thigh nodes in their NIFs have no Jolt bodies.
         const bool twoLegged = index("Spine") == 0 && hip < 0 && index("R Thigh") < 0;
-        // Some digitigrade legs have a short calf pivot followed by
-        // a much longer weight-bearing segment (the nix-hound's Foot).
-        // Slice this length of skin, clear of the bent hock.
+        // A short calf (nix-hound) or an ankle that doubles back on
+        // itself (rodents) puts the knee plane through the belly and
+        // tail. Cut the weight-bearing length below the hock instead.
         const int leftCalf = index("L Calf"), rightCalf = index("R Calf");
-        const auto longFoot = [&](int calf, int foot) {
-            if (foot <= 0 || parts[foot].mParent != calf)
-                return false;
-            const auto& end = parts[foot];
-            const osg::Vec3f hock = end.mBindWorld.getTrans();
-            return !parts[calf].mHasGeometry
-                || (end.mCenter * end.mBindWorld - hock).length()
-                > 1.5f * (hock - parts[calf].mBindWorld.getTrans()).length();
+        const std::array feet{ index("L Foot"), index("R Foot") };
+        const std::array toes{ visual({ "L Toe1", "L Toe0", "L Toe" }), visual({ "R Toe1", "R Toe0", "R Toe" }) };
+        const auto hasFoot = [&](unsigned side, int calf) {
+            const int foot = feet[side];
+            return calf > 0 && foot > 0 && parts[foot].mParent == calf && parts[foot].mHasGeometry && !toes[side].empty();
         };
-        const bool atFoot = leftCalf > 0 && rightCalf > 0
-            && (bovine || longFoot(leftCalf, index("L Foot")) || longFoot(rightCalf, index("R Foot")));
+        const auto useFoot = [&](unsigned side, int calf) {
+            const auto& end = parts[feet[side]];
+            const osg::Vec3f hock = end.mBindWorld.getTrans();
+            const osg::Vec3f shin = hock - parts[calf].mBindWorld.getTrans();
+            if (!parts[calf].mHasGeometry || (end.mCenter * end.mBindWorld - hock).length2() > 2.25f * shin.length2())
+                return true;
+            const auto tip = rig.mBind.find(Misc::StringUtils::lowerCase(toes[side]));
+            if (tip == rig.mBind.end())
+                return false;
+            const osg::Vec3f paw = tip->second.mWorld.getTrans() - hock;
+            return shin * paw < 0.f && paw.length2() > .25f * shin.length2();
+        };
+        // The vanilla rat welds only one paw into the calf. Keep both
+        // physical roots at the same anatomical level for paired cuts.
+        const bool atFoot = hasFoot(0, leftCalf) && hasFoot(1, rightCalf)
+            && (bovine || useFoot(0, leftCalf) || useFoot(1, rightCalf));
         for (const unsigned side : { 0u, 1u })
         {
             const std::string tag = side ? "R " : "L ";
@@ -415,11 +427,7 @@ namespace MWPhysics
             if (thigh > 0 && calf > 0 && parts[calf].mParent == thigh)
             {
                 if (atFoot)
-                {
-                    const int foot = index(tag + "Foot");
-                    if (foot > 0 && parts[foot].mParent == calf && parts[foot].mHasGeometry)
-                        add(1u << side, foot, parts[calf].mBone, visual({ tag + "Toe1", tag + "Toe0", tag + "Toe" }));
-                }
+                    add(1u << side, feet[side], parts[calf].mBone, toes[side]);
                 else
                     add(1u << side, calf, parts[thigh].mBone, visual({ tag + "Foot" }));
             }

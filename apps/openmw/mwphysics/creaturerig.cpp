@@ -2784,11 +2784,11 @@ namespace MWPhysics
                 rig.mTotalMass += worldMass;
             }
 
-            if (cutModel == CutModel::Automatic && (rig.mArchetype == CreatureArchetype::Quadruped
-                    || rig.mArchetype == CreatureArchetype::Generic))
-                rig.mAnimalCuts = CreatureCuts::build(rig, animation);
-            if (cutModel == CutModel::Humanoid || rig.mAnimalCuts.mMask
-                || (cutModel == CutModel::Automatic && rig.mHumanoid.mHeight > 0.f))
+            const bool animal = cutModel == CutModel::Automatic
+                && (rig.mArchetype == CreatureArchetype::Quadruped || rig.mArchetype == CreatureArchetype::Generic);
+            const bool humanoid = cutModel == CutModel::Humanoid
+                || (cutModel == CutModel::Automatic && rig.mHumanoid.mHeight > 0.f);
+            if (humanoid || animal)
             {
                 for (const auto& name : td.mOrder)
                 {
@@ -2802,6 +2802,15 @@ namespace MWPhysics
                     else if (const auto parent = bind.find(node.mParentLower); parent != bind.end())
                         owner = parent->second.mOwner;
                     bind.emplace(name, CreatureRig::BindBone{ node.mBindWorld, owner });
+                }
+                // Resolve visual pivots first. The toes can be welded to a
+                // physical paw even when they define the weight-bearing axis.
+                if (animal)
+                    rig.mAnimalCuts = CreatureCuts::build(rig, animation);
+                if (!humanoid && !rig.mAnimalCuts.mMask)
+                {
+                    rig.mBind.clear();
+                    return rig;
                 }
                 rig.mSections = CreatureSections::measure(rig);
                 rig.mSections.mSharedHem = !rig.mAnimalCuts.mMask && td.mSharedHem;

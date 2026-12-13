@@ -919,9 +919,16 @@ namespace MWRender
                     }
                     if (!alphaDecor && (cut.bit & Limbs))
                     {
+                        // The ankle and toe can share a wide blend ring.
+                        // A trace of toe influence on the ankle is not an
+                        // entire toe vertex. Measure only the distal bones.
+                        std::fill(weights.begin(), weights.end(), 0.f);
+                        for (const auto& [name, bone] : source->bonePoses)
+                            if (bone.distal & cut.bit)
+                                source->rig->accumulateBoneWeights(name, weights);
                         const auto k = std::countr_zero(cut.bit);
                         for (std::size_t z = 0; z < points.size(); ++z)
-                            if ((source->distal[z] & cut.bit) && weights[z] > .5f)
+                            if (weights[z] > 0.f)
                             {
                                 distalSkin[k] += weights[z];
                                 if (source->islandRegions[z] & cut.bit)
