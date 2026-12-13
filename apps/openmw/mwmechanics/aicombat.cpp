@@ -128,10 +128,6 @@ namespace MWMechanics
         // body farther out), gives an item up after these seconds and searches again at this interval.
         constexpr float BrutalPickupReach = 46.f;
         constexpr float BrutalPickupTableReach = 62.f;
-        // Above this height over the NPC's feet the item lies on a table, a crate or a shelf, and
-        // the standing reach is played instead of the crouch; higher items are out of reach.
-        constexpr float BrutalPickupTableHeight = 25.f;
-        constexpr float BrutalPickupMaxHeight = 105.f;
         constexpr float BrutalPickupWeaponGiveUp = 8.f;
         constexpr float BrutalPickupShieldGiveUp = 4.f;
         constexpr float BrutalPickupRescan = .75f;
@@ -447,7 +443,7 @@ namespace MWMechanics
         // A loose melee or thrown weapon (or a shield) the NPC may take, whoever owns it: one fighting
         // for its life does not ask. Items with a script a quest may rely on stay; so does what the
         // player holds and what lies higher than a table.
-        bool isBrutalPickupCandidate(const MWWorld::Ptr& actor, const MWWorld::Ptr& item, bool shield)
+        bool isBrutalPickupCandidate(const MWWorld::Ptr& item, bool shield)
         {
             if (shield ? !isShield(item) : item.getType() != ESM::Weapon::sRecordId)
                 return false;
@@ -457,13 +453,8 @@ namespace MWMechanics
                 if (weaponClass != ESM::WeaponType::Melee && weaponClass != ESM::WeaponType::Thrown)
                     return false;
             }
-            if ((item.getClass().hasItemHealth(item) && item.getClass().getItemHealth(item) <= 0)
-                || !item.getClass().getScript(item).empty())
-                return false;
-            if (MWBase::Environment::get().getWorld()->getHeldObject() == item)
-                return false;
-            const float height = item.getRefData().getPosition().pos[2] - actor.getRefData().getPosition().pos[2];
-            return height > -80.f && height < BrutalPickupMaxHeight;
+            return (!item.getClass().hasItemHealth(item) || item.getClass().getItemHealth(item) > 0)
+                && item.getClass().getScript(item).empty();
         }
 
         bool isBrutalPickupPresent(const MWWorld::Ptr& item)
@@ -484,14 +475,15 @@ namespace MWMechanics
                 return {};
             const osg::Vec3f origin = actor.getRefData().getPosition().asVec3();
             std::vector<MWWorld::Ptr> items;
-            MWBase::Environment::get().getWorld()->getLooseEquipmentInRange(origin, radius, items);
+            const auto world = MWBase::Environment::get().getWorld();
+            world->getLooseEquipmentInRange(origin, radius, items);
             for (auto it = sBrutalPickupClaims.begin(); it != sBrutalPickupClaims.end();)
                 it = it->second.second < now ? sBrutalPickupClaims.erase(it) : std::next(it);
             const MWWorld::WorldModel* model = MWBase::Environment::get().getWorldModel();
             std::erase_if(rejected, [&](const auto& entry) {
                 const auto item = model->getPtr(entry.item);
                 return now >= entry.retryAt || !isBrutalPickupPresent(item)
-                    || (item.getRefData().getPosition().asVec3() - entry.position).length2() > 24.f * 24.f;
+                    || (world->getLooseEquipmentPosition(item) - entry.position).length2() > 24.f * 24.f;
             });
             const ESM::RefNum self = actor.getCellRef().getRefNum();
             auto& inventory = actor.getClass().getInventoryStore(actor);
@@ -501,7 +493,7 @@ namespace MWMechanics
             float bestScore = -std::numeric_limits<float>::max();
             for (const MWWorld::Ptr& item : items)
             {
-                if (!isBrutalPickupPresent(item) || !isBrutalPickupCandidate(actor, item, shield))
+                if (!isBrutalPickupPresent(item) || !isBrutalPickupCandidate(item, shield))
                     continue;
                 const ESM::RefNum number = item.getCellRef().getRefNum();
                 if (number.isSet())
@@ -513,7 +505,9 @@ namespace MWMechanics
                     if (claim != sBrutalPickupClaims.end() && claim->second.first != self)
                         continue;
                 }
-                osg::Vec3f offset = item.getRefData().getPosition().asVec3() - origin;
+                osg::Vec3f offset = world->getLooseEquipmentPosition(item) - origin;
+                if (!canReachBrutalPickupHeight(offset.z()))
+                    continue;
                 offset.z() = 0.f;
                 const float nearness = 1.f - .5f * std::min(offset.length() / radius, 1.f);
                 float score = -offset.length();
@@ -1426,7 +1420,8 @@ namespace MWMechanics
         CharacterController& characterController, AiCombatStorage& storage, float duration, bool externalAI)
     {
         auto& stats = actor.getClass().getCreatureStats(actor);
-        const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+        const auto world = MWBase::Environment::get().getWorld();
+        const double now = world->getTimeManager()->getSimulationTime();
         const auto self = actor.getCellRef().getRefNum();
         const auto finish = [&](bool reject) {
             if (storage.mBrutalPickupItem.isSet())
@@ -1565,7 +1560,7 @@ namespace MWMechanics
             model->registerPtr(item);
             storage.mBrutalPickupItem = item.getCellRef().getRefNum();
             storage.mBrutalPickupShield = wantShield;
-            storage.mBrutalPickupLastPos = item.getRefData().getPosition().asVec3();
+            storage.mBrutalPickupLastPos = world->getLooseEquipmentPosition(item);
             storage.mBrutalPickupStill = 0.f;
             storage.mBrutalPickupTime = 0.f;
             storage.mBrutalPickupStall = 0.f;
@@ -1584,7 +1579,7 @@ namespace MWMechanics
                                 << item.getCellRef().getRefId();
             return finish(true);
         }
-        const osg::Vec3f itemPos = item.getRefData().getPosition().asVec3();
+        const osg::Vec3f itemPos = world->getLooseEquipmentPosition(item);
         storage.mBrutalPickupStill
             = (itemPos - storage.mBrutalPickupLastPos).length() > 1.5f ? 0.f : storage.mBrutalPickupStill + duration;
         storage.mBrutalPickupLastPos = itemPos;
@@ -1593,7 +1588,7 @@ namespace MWMechanics
         storage.stopAttack();
         storage.stopCombatMove();
         osg::Vec3f toItem = itemPos - actor.getRefData().getPosition().asVec3();
-        const bool table = toItem.z() > BrutalPickupTableHeight;
+        const bool table = toItem.z() > sBrutalPickupTableHeight;
         toItem.z() = 0.f;
         const float reach = table ? BrutalPickupTableReach : BrutalPickupReach;
         const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();

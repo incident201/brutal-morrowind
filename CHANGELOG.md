@@ -4,6 +4,7 @@ Brutal Morrowind nextgen (unreleased)
     Updated the engine to OpenMW 0.52 RC2. Import recipe 51 is unchanged.
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
     Ragdolls use joint motors, self-collision and the visible surfaces of solid stairs and rocks.
+    Disarmed NPCs now reach for the physical weapon even when its model origin is below the floor.
     NPCs can push or walk around fallen bodies. Improved first-person camera clearance during knockdowns and death.
     Carried objects and severed parts stay in hand through doors. Parts in other cells share the original inventory.
     Water applies buoyancy and drag to bodies, loose items and physical projectiles.

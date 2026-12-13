@@ -5780,8 +5780,6 @@ namespace MWMechanics
     {
         constexpr std::string_view BrutalPickupGroup = "brutal_npc_pickup";
         constexpr std::string_view BrutalPickupTableGroup = "brutal_npc_pickup_table";
-        // Higher than this over the feet, the item lies on a table, a crate or a shelf.
-        constexpr float BrutalPickupTableHeight = 25.f;
 
         bool hasPickupClip(const MWRender::Animation& animation, std::string_view group)
         {
@@ -5805,12 +5803,12 @@ namespace MWMechanics
         if (actorCell != itemCell && (!actorCell->isExterior() || !itemCell->isExterior()
                 || actorCell->getCell()->getWorldSpace() != itemCell->getCell()->getWorldSpace()))
             return false;
-        const osg::Vec3f actorPos = mPtr.getRefData().getPosition().asVec3();
-        const osg::Vec3f itemPos = item.getRefData().getPosition().asVec3();
-        const float height = itemPos.z() - actorPos.z();
-        if (height <= -80.f || height >= 105.f || (itemPos - actorPos).length2() > 160.f * 160.f)
-            return false;
         const auto world = MWBase::Environment::get().getWorld();
+        const osg::Vec3f actorPos = mPtr.getRefData().getPosition().asVec3();
+        const osg::Vec3f itemPos = world->getLooseEquipmentPosition(item);
+        const float height = itemPos.z() - actorPos.z();
+        if (!canReachBrutalPickupHeight(height) || (itemPos - actorPos).length2() > 160.f * 160.f)
+            return false;
         const osg::Vec3f from = getMeleeAim(mPtr).first;
         const osg::Vec3f to = itemPos + osg::Vec3f(0.f, 0.f, 2.f);
         const auto* rays = world->getRayCasting();
@@ -6425,8 +6423,10 @@ namespace MWMechanics
     {
         if (!canBrutalPickup() || !hasClearBrutalPickupReach(item))
             return false;
-        const float height = item.getRefData().getPosition().pos[2] - mPtr.getRefData().getPosition().pos[2];
-        const std::string_view group = height > BrutalPickupTableHeight && hasPickupClip(*mAnimation, BrutalPickupTableGroup)
+        const auto position = MWBase::Environment::get().getWorld()->getLooseEquipmentPosition(item);
+        const float height = position.z() - mPtr.getRefData().getPosition().pos[2];
+        const std::string_view group
+            = height > sBrutalPickupTableHeight && hasPickupClip(*mAnimation, BrutalPickupTableGroup)
             ? BrutalPickupTableGroup
             : BrutalPickupGroup;
         if (!stagger(group))

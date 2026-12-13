@@ -475,6 +475,7 @@ namespace MWWorld
         void releaseNpcRagdollEquipment(const Ptr& ptr, bool afterKnockdown) override;
         bool disarmNpcWeapon(const Ptr& ptr, const osg::Vec3f& velocity) override;
         bool disarmNpcShield(const Ptr& ptr, const osg::Vec3f& velocity) override;
+        osg::Vec3f getLooseEquipmentPosition(const Ptr& item) const override;
         void getLooseEquipmentInRange(const osg::Vec3f& center, float radius, std::vector<Ptr>& out) override;
         std::vector<RagdollDroppedItem> getNpcRagdollDroppedItems(const Ptr& ptr) const override;
         std::vector<osg::Vec3f> getReleasedEquipmentState(const Ptr& ptr) const override;

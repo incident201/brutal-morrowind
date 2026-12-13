@@ -1953,13 +1953,23 @@ namespace MWWorld
     std::map<std::string, double> World::getNpcRagdollEnhancementState(const Ptr& ptr) const
     { return mPhysics->getNpcRagdollEnhancementState(ptr); }
 
+    osg::Vec3f World::getLooseEquipmentPosition(const Ptr& item) const
+    {
+        // A dropped weapon's mesh origin can be below the floor or
+        // above knee height even while the shaft lies flat. Use the
+        // same point for pursuit, the reach ray and the pickup clip.
+        if (const auto* object = mPhysics->getObject(item); object && object->isDynamic())
+            return Misc::Convert::toOsg(object->getCollisionObject()->GetCenterOfMassPosition());
+        return item.getRefData().getPosition().asVec3();
+    }
+
     void World::getLooseEquipmentInRange(const osg::Vec3f& center, float radius, std::vector<Ptr>& out)
     {
         const float radius2 = radius * radius;
         const auto visit = [&](const Ptr& item) {
             if (item.getCellRef().getCount() > 0 && item.getRefData().isEnabled()
                 && item.getRefData().getBaseNode()
-                && (item.getRefData().getPosition().asVec3() - center).length2() <= radius2)
+                && (getLooseEquipmentPosition(item) - center).length2() <= radius2)
                 out.push_back(item);
             return true;
         };

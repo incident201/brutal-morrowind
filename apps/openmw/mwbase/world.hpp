@@ -352,6 +352,8 @@ namespace MWBase
         virtual void releaseNpcRagdollEquipment(const MWWorld::Ptr& ptr, bool afterKnockdown = false) = 0;
         virtual bool disarmNpcWeapon(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity) = 0;
         virtual bool disarmNpcShield(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity) = 0;
+        /// Physical pickup point for a loose weapon or piece of armor.
+        virtual osg::Vec3f getLooseEquipmentPosition(const MWWorld::Ptr& item) const = 0;
         /// Enabled weapons and armor lying in the active cells within \a radius of \a center.
         virtual void getLooseEquipmentInRange(
             const osg::Vec3f& center, float radius, std::vector<MWWorld::Ptr>& out) = 0;

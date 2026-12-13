@@ -20,6 +20,13 @@ namespace MWRender
 namespace MWMechanics
 {
     inline constexpr float sNpcGuardContactMargin = 4.f;
+    // Above this height over the feet the NPC reaches instead of crouching.
+    inline constexpr float sBrutalPickupTableHeight = 25.f;
+    inline constexpr bool canReachBrutalPickupHeight(float height)
+    {
+        return height > -80.f && height < 105.f;
+    }
+
     inline constexpr float sBrutalLethalMagicWindow = 3.f;
 
     struct BrutalLethalMagicResult
