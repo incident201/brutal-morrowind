@@ -12,6 +12,11 @@
 #include <apps/openmw/mwphysics/joltfilters.hpp>
 #include <apps/openmw/mwphysics/joltlisteners.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
+#include <apps/openmw/mwphysics/object.hpp>
+#include <apps/openmw/mwclass/misc.hpp>
+#include <apps/openmw/mwworld/livecellref.hpp>
+#include <components/esm3/loadmisc.hpp>
+#include <components/resource/physicsshape.hpp>
 #include <components/terrain/landgrid.hpp>
 #include <apps/openmw/mwphysics/superkick.hpp>
 #include <apps/openmw/mwphysics/water.hpp>
@@ -108,6 +113,65 @@ namespace
                 mScheduler.destroyCollisionObject(body);
         }
     };
+
+    TEST_F(JoltWorld, PublishSleepingPropOnceAndRefreshItOnWakeOrExternalMove)
+    {
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("test_item");
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = item.mId;
+        MWWorld::LiveCellRef<ESM::Miscellaneous> live(ref, &item);
+        auto source = std::make_shared<Resource::PhysicsShape>();
+        source->mCollisionShape = new JPH::BoxShape(Vec3(1, 2, 3));
+        auto object = std::make_shared<Object>(
+            MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
+        mScheduler.addSleepingProp(object, {}, 2.f);
+        EXPECT_EQ(mScheduler.readDynamicObjectTransforms().size(), 1u);
+        EXPECT_TRUE(mScheduler.readDynamicObjectTransforms().empty());
+
+        const auto id = object->getPhysicsBody();
+        auto& bodies = mWorld.GetBodyInterface();
+        const RVec3 destination(512, -331, 42);
+        bodies.SetPosition(id, destination, JPH::EActivation::DontActivate);
+        const auto moved = mScheduler.readDynamicObjectTransforms();
+        ASSERT_EQ(moved.size(), 1u);
+        EXPECT_TRUE(moved.front().authoritativeChanged);
+        EXPECT_EQ(moved.front().rendered.GetTranslation(), destination);
+        EXPECT_TRUE(mScheduler.readDynamicObjectTransforms().empty());
+
+        mScheduler.wakeDynamicProp(object);
+        EXPECT_EQ(mScheduler.readDynamicObjectTransforms().size(), 1u);
+        bodies.SetPosition(id, RVec3(50, 20, 10), JPH::EActivation::Activate);
+        bodies.DeactivateBody(id);
+        const auto last = mScheduler.readDynamicObjectTransforms();
+        ASSERT_EQ(last.size(), 1u);
+        EXPECT_EQ(last.front().authoritative, last.front().rendered);
+        EXPECT_EQ(last.front().rendered.GetTranslation(), RVec3(50, 20, 10));
+        EXPECT_TRUE(mScheduler.readDynamicObjectTransforms().empty());
+    }
+
+    TEST(DynamicItemRender, OffsetRootFollowsTheRotatingCenterOfMass)
+    {
+        const RVec3 center(12, -30, 5);
+        const Vec3 offset(11, -9, 6);
+        DynamicTransformHistory history(JPH::RMat44::sTranslation(center));
+        const auto end = JPH::RMat44::sRotationTranslation(Quat::sRotation(Vec3::sAxisZ(), JPH::JPH_PI / 2), center);
+        history.advance(end);
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float alpha = i / 10.f;
+            const auto pose = dynamicItemRoot(history.rendered(alpha), offset, 1.7f);
+            EXPECT_LT((pose * (offset * 1.7f) - center).Length(), .001);
+            EXPECT_LT((pose.Multiply3x3(Vec3::sAxisX())
+                - Quat::sRotation(Vec3::sAxisZ(), alpha * JPH::JPH_PI / 2) * Vec3::sAxisX()).Length(), .001);
+            EXPECT_EQ(history.current(), end);
+        }
+        history.reset(end);
+        EXPECT_EQ(history.rendered(0.f), end);
+    }
 
     TEST_F(JoltWorld, ReleasedItemExcludesAllGripContactsUntilTheShapesSeparate)
     {

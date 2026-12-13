@@ -42,6 +42,7 @@ namespace MWPhysics
         auto* body = object.getCollisionObject();
         if (auto it = mDynamicTransforms.find(body); it != mDynamicTransforms.end())
         {
+            it->second.publishedSleep = false;
             it->second.history.reset(body->GetCenterOfMassTransform());
             it->second.wallOffset = JPH::Vec3::sZero();
         }
@@ -97,6 +98,7 @@ namespace MWPhysics
         const float distance = normal.Dot(prop.wallOffset - delta);
         if (distance > 0.f)
             bodies().SetPosition(body.GetID(), body.GetPosition() + normal * distance, JPH::EActivation::DontActivate);
+        prop.publishedSleep = false;
         prop.history.reset(body.GetCenterOfMassTransform());
         prop.wallOffset = JPH::Vec3::sZero();
     }
@@ -317,16 +319,24 @@ namespace MWPhysics
     std::vector<PhysicsTaskScheduler::DynamicObjectTransform> PhysicsTaskScheduler::readDynamicObjectTransforms()
     {
         std::vector<DynamicObjectTransform> result;
-        result.reserve(mDynamicTransforms.size());
-        for (const auto& [body, prop] : mDynamicTransforms)
+        for (auto& [body, prop] : mDynamicTransforms)
         {
+            if (prop.atPublishedRest(*body))
+                continue;
             auto* object = static_cast<Object*>(getUserPointer(body));
             const bool missile = mSettlingMissiles.contains(body);
-            const bool settled = missile && body->IsDynamic() && !body->IsActive();
-            DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, missile, settled };
+            const bool asleep = !body->IsActive() && body->IsDynamic();
+            // Always publish the final transform and saved motion once. A
+            // sleeping body must not freeze on an interpolated in-flight pose.
+            if (asleep)
+                prop.history.reset(body->GetCenterOfMassTransform());
+            DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, missile, missile && asleep };
             if (object->takeDynamicTransforms(prop.history.rendered(mRagdollInterpolation),
                     snapshot.authoritative, snapshot.rendered, snapshot.authoritativeChanged))
             {
+                prop.publishedSleep = asleep && !missile;
+                if (result.empty())
+                    result.reserve(mDynamicTransforms.size());
                 if (snapshot.ptr.getRefData().getReleasedEquipment())
                     snapshot.ptr.getRefData().setReleasedMotion(releasedMotion(*body));
                 result.push_back(std::move(snapshot));
@@ -337,6 +347,8 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::disableDynamicObjects(bool props, bool equipment)
     {
+        if (!props && !equipment)
+            return;
         for (auto it = mDynamicTransforms.begin(); it != mDynamicTransforms.end();)
         {
             auto* object = static_cast<Object*>(getUserPointer((it++)->first));

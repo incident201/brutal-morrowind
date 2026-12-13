@@ -264,6 +264,13 @@ namespace MWPhysics
             DynamicTransformHistory history;
             float waterDensity;
             JPH::Vec3 wallOffset = JPH::Vec3::sZero();
+            bool publishedSleep = false;
+
+            bool atPublishedRest(const JPH::Body& body) const
+            {
+                return publishedSleep && !body.IsActive() && body.IsDynamic()
+                    && history.current() == body.GetCenterOfMassTransform();
+            }
         };
         void placeWakingProp(JPH::Body& body, DynamicProp& prop);
         std::unordered_map<JPH::Body*, DynamicProp> mDynamicTransforms;

@@ -590,7 +590,8 @@ namespace MWPhysics
                 }
             }
             for (const auto& [body, prop] : mDynamicTransforms)
-                static_cast<Object*>(getUserPointer(body))->captureDynamicTransform();
+                if (!prop.publishedSleep)
+                    static_cast<Object*>(getUserPointer(body))->captureDynamicTransform();
         }
 
         mRagdollInterpolation = std::clamp(timeAccum / dt, 0.f, 1.f);
@@ -652,7 +653,12 @@ namespace MWPhysics
         for (auto& [body, history] : mRagdollTransforms)
             history.advance(body->GetCenterOfMassTransform());
         for (auto& [body, prop] : mDynamicTransforms)
+        {
+            if (prop.atPublishedRest(*body))
+                continue;
+            prop.publishedSleep = false;
             prop.history.advance(body->GetCenterOfMassTransform());
+        }
     }
 
     void PhysicsTaskScheduler::resetSimulation(const ActorMap& actors)
