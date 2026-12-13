@@ -43,6 +43,16 @@ namespace MWRender
         osg::Vec3d correction(const osg::Vec3d& eye) const;
     };
 
+    struct PlayerViewSkin
+    {
+        osg::observer_ptr<SceneUtil::RigGeometry> mRig;
+        std::vector<std::array<unsigned, 3>> mFaces;
+        std::vector<JPH::Vec3> mVertices;
+        JPH::AABox mBounds;
+
+        JPH::Vec3 escapeFromInside(JPH::Vec3Arg eye, float radius) const;
+    };
+
     // Camera queries only. A shield or a long weapon welded to an arm can
     // support the whole body during a fall. These shapes never enter the world.
     class PlayerViewCollision
@@ -59,17 +69,10 @@ namespace MWRender
             JPH::TransformedShape mShape;
             JPH::AABox mBounds;
         };
-        struct Skin
-        {
-            osg::observer_ptr<SceneUtil::RigGeometry> mRig;
-            std::vector<std::array<unsigned, 3>> mFaces;
-            std::vector<JPH::Vec3> mVertices;
-            JPH::AABox mBounds;
-        };
         struct Attachment
         {
             osg::observer_ptr<osg::Node> mSource;
-            std::vector<Skin> mSkins;
+            std::vector<PlayerViewSkin> mSkins;
             std::vector<Piece> mPieces;
         };
         std::array<Attachment, ESM::PRT_Count> mParts;

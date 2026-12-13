@@ -3,6 +3,7 @@
 #include "../mwphysics/raycasting.hpp"
 #include "decapitation.hpp"
 #include "npcanimation.hpp"
+#include <Jolt/Geometry/ClosestPoint.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollideSphereVsTriangles.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <tuple>
 
 namespace MWRender
@@ -174,6 +176,42 @@ namespace MWRender
         return (mHighestForward * along - lateral * across) * (inside + .02);
     }
 
+    JPH::Vec3 PlayerViewSkin::escapeFromInside(JPH::Vec3Arg eye, float radius) const
+    {
+        if (!mBounds.Contains(eye))
+            return JPH::Vec3::sZero();
+
+        // A second impact during get-up can carry the eye all the way
+        // through a skinned cuirass between two spine hulls. A triangle
+        // contact alone misses the interior once the near plane fits inside.
+        // Use the winding of the posed surface, also for mirrored equipment.
+        double halfAngle = 0.;
+        float nearest = std::numeric_limits<float>::max();
+        auto exit = JPH::Vec3::sZero();
+        for (const auto& face : mFaces)
+        {
+            if (std::max({ face[0], face[1], face[2] }) >= mVertices.size())
+                continue;
+            const auto a = mVertices[face[0]] - eye;
+            const auto b = mVertices[face[1]] - eye;
+            const auto c = mVertices[face[2]] - eye;
+            if ((b - a).Cross(c - a).IsNearZero())
+                continue;
+            const double la = a.Length(), lb = b.Length(), lc = c.Length();
+            halfAngle += std::atan2(a.Dot(b.Cross(c)), la * lb * lc + a.Dot(b) * lc + b.Dot(c) * la + c.Dot(a) * lb);
+            JPH::uint32 feature;
+            const auto delta = JPH::ClosestPoint::GetClosestPointOnTriangle(a, b, c, feature);
+            if (delta.LengthSq() < nearest)
+            {
+                nearest = delta.LengthSq();
+                exit = delta;
+            }
+        }
+        if (std::abs(halfAngle) <= osg::PI)
+            return JPH::Vec3::sZero();
+        return exit + exit.NormalizedOr(JPH::Vec3::sZero()) * (radius + .015f);
+    }
+
     osg::Vec3d PlayerViewCollision::resolve(const NpcAnimation& player, const osg::Vec3d& eye, float radius,
         const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze)
     {
@@ -209,6 +247,14 @@ namespace MWRender
             }
             if (!hits.HadHit() || hits.mHit.mPenetrationDepth <= 0.f)
             {
+                // Only test solid interiors for otherwise clear candidates.
+                for (const auto& attachment : mParts)
+                    for (const auto& skin : attachment.mSkins)
+                    {
+                        const auto escape = skin.escapeFromInside(JPH::Vec3(origin), radius);
+                        if (!escape.IsNearZero())
+                            return osg::Vec3d(Misc::Convert::toOsg(escape));
+                    }
                 // A loose prop can enter the near plane between frames.
                 const auto hit = world.castSphere(point, point, radius, mask);
                 if (hit.mHit)

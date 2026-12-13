@@ -5,6 +5,33 @@
 
 namespace
 {
+    TEST(PlayerViewSkin, EscapesDeepInsideACuirassBetweenTheSpineHulls)
+    {
+        using JPH::Vec3;
+        MWRender::PlayerViewSkin skin;
+        skin.mVertices = { Vec3(8, 0, 0), Vec3(0, 8, 0), Vec3(-8, 0, 0), Vec3(0, -8, 0),
+            Vec3(0, 0, 8), Vec3(0, 0, -8) };
+        for (const auto& vertex : skin.mVertices)
+            skin.mBounds.Encapsulate(vertex);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            skin.mFaces.push_back({ i, (i + 1) % 4, 4 });
+            skin.mFaces.push_back({ (i + 1) % 4, i, 5 });
+        }
+        const Vec3 eye(1, 1, 1);
+        const float radius = 1.72f;
+        const auto delta = skin.escapeFromInside(eye, radius);
+        EXPECT_NEAR(delta.Length(), 5.f / std::sqrt(3.f) + radius, .02f);
+        EXPECT_GT(delta.Dot(eye), 0.f);
+        EXPECT_TRUE(skin.escapeFromInside(eye + delta, radius).IsNearZero());
+        EXPECT_TRUE(skin.escapeFromInside(Vec3(6, 6, 6), radius).IsNearZero());
+        for (auto& face : skin.mFaces)
+            std::swap(face[1], face[2]);
+        EXPECT_TRUE(skin.escapeFromInside(eye, radius).IsClose(delta));
+        skin.mFaces.resize(1);
+        EXPECT_TRUE(skin.escapeFromInside(eye, radius).IsNearZero());
+    }
+
     TEST(PlayerViewGaze, DoesNotMoveTheEyeWhenTheNeckIsClearOrUnavailable)
     {
         const osg::Vec3d eye(178.5, 94., -564.);
