@@ -131,6 +131,21 @@ namespace MWPhysics
         constexpr std::size_t BisectionPoseBytes = 4 + 14 * sizeof(float);
         constexpr float BisectionPoseMaximumOffset = 131072;
 
+        // A scatter animation can leave the original pivot far above
+        // both visible bones. Use the same convex pieces as the solver;
+        // the nearest points remain meaningful even across a small gap.
+        JPH::RVec3 scatteredJoint(const JPH::Body& parent, const JPH::Body& child)
+        {
+            const auto base = parent.GetCenterOfMassPosition();
+            const auto delta = JPH::Vec3(child.GetCenterOfMassPosition() - base);
+            JPH::CollideShapeSettings options;
+            options.mMaxSeparationDistance = delta.Length() + sCollisionMargin;
+            JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            child.GetTransformedShape().CollideShape(parent.GetShape(), JPH::Vec3::sReplicate(1.f),
+                parent.GetCenterOfMassTransform(), options, base, hits);
+            return base + .5f * (hits.HadHit() ? hits.mHit.mContactPointOn1 + hits.mHit.mContactPointOn2 : delta);
+        }
+
         std::optional<JPH::RMat44> bisectionActorFrame(const MWWorld::Ptr& ptr)
         {
             const auto* root = ptr.getRefData().getBaseNode();
@@ -1148,6 +1163,7 @@ namespace MWPhysics
                 humanoidAnatomical = false;
         }
 
+        bool scattered = false;
         osg::Vec3f animatedMomentum;
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
         {
@@ -1160,6 +1176,11 @@ namespace MWPhysics
 
             auto localCenter = def.mCenter;
             const auto posedHulls = def.fitAnimatedHulls(actor, localCenter);
+            // Ordinary limb flexion leaves the torso near its pivot.
+            // A disassembled death mesh can move it by more than its
+            // entire length, invalidating the upright anatomical frame.
+            if (def.mParent < 0 && placement != RagdollStart::Active && isBipedRig && !posedHulls.empty())
+                scattered = localCenter.length() > def.mCenter.length() + 2.f * (def.mRadius + def.mHalfLength);
             const osg::Vec3f center = localCenter * bone;
             osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, bone);
             for (int i = 0; i < 3; ++i)
@@ -1359,6 +1380,13 @@ namespace MWPhysics
         creatureControl->mStartFromAnimation = placement == RagdollStart::Active;
         // Stabilize the complete hierarchy before computing momentum. Jolt
         // redistributes mass along the chain while retaining its total.
+        std::vector<JPH::RVec3> pivots(mParts.size());
+        for (std::size_t i = 1; i < mParts.size(); ++i)
+        {
+            const auto& part = rig.mParts[i];
+            pivots[i] = scattered ? scatteredJoint(*mParts[part.mParent]->mBody, *mParts[i]->mBody)
+                                  : Misc::Convert::toJolt<JPH::RVec3>(boneAt(part).getTrans());
+        }
         JPH::RagdollSettings settings;
         {
             settings.mSkeleton = new JPH::Skeleton;
@@ -1393,7 +1421,7 @@ namespace MWPhysics
             std::vector<JPH::Vec3> arms(mParts.size(), JPH::Vec3::sZero());
             for (std::size_t i = 1; i < mParts.size(); ++i)
             {
-                const auto pivot = Misc::Convert::toJolt<JPH::RVec3>(boneAt(rig.mParts[i]).getTrans());
+                const auto pivot = pivots[i];
                 for (std::size_t j : { i, static_cast<std::size_t>(mParts[i]->mParent) })
                 {
                     const auto& body = *mParts[j]->mBody;
@@ -1689,8 +1717,8 @@ namespace MWPhysics
             JPH::Body& child = *mParts[i]->mBody;
             const JPH::RMat44& parentWorld = parent.GetCenterOfMassTransform();
             const JPH::RMat44& childWorld = child.GetCenterOfMassTransform();
-            JPH::Vec3 jointPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(def).getTrans());
-            if (humanoidAnatomical && partRoles[i] == HumanoidRole::Spine)
+            JPH::Vec3 jointPos(pivots[i]);
+            if (!scattered && humanoidAnatomical && partRoles[i] == HumanoidRole::Spine)
             {
                 const JPH::Vec3 parentBonePos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(parentDef).getTrans());
                 if ((jointPos - parentBonePos).Length() < float(3.f * humanScale))
@@ -1699,7 +1727,7 @@ namespace MWPhysics
             const JPH::Vec3 childAxis = childWorld.GetAxisY();
             const auto jointWorld = JPH::RMat44::sRotationTranslation(
                 JPH::Quat::sFromTo(JPH::Vec3::sAxisX(), childAxis), JPH::RVec3(jointPos));
-            const HumanoidRole role = humanoidAnatomical ? partRoles[i] : HumanoidRole::None;
+            const HumanoidRole role = humanoidAnatomical && !scattered ? partRoles[i] : HumanoidRole::None;
             const bool elbow = role == HumanoidRole::LForearm || role == HumanoidRole::RForearm;
             const bool knee = role == HumanoidRole::LCalf || role == HumanoidRole::RCalf;
             auto joint = std::make_unique<RagdollEnhancement::ConeTwist>(parent, child,
@@ -1833,7 +1861,9 @@ namespace MWPhysics
                         break;
                 }
             }
-            else
+            // The baseline frames above are already centered on the
+            // scattered bones. Bind-pose drives would reassemble the pile.
+            else if (!scattered)
             {
                 // Universal bind-pose joint frame for ALL non-biped creatures (quadrupeds,
                 // arthropods, flyers, swimmers, netches, centurions) and extra biped appendages

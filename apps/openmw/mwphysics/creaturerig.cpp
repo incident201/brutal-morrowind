@@ -2672,6 +2672,22 @@ namespace MWPhysics
         return caps;
     }
 
+    bool CreatureRig::hasScatteredMeshes(const MWRender::Animation& animation) const
+    {
+        for (const auto& bone : mWeldedBones)
+        {
+            const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation.getNode(bone.mBone));
+            if (!node)
+                continue;
+            const auto& part = mParts[bone.mParent];
+            const auto offset = bone.mBindLocal.getTrans();
+            const auto motion = osg::Vec3f(node->getMatrix().getTrans()) - offset;
+            if (motion.length() > offset.length() + 2.f * (part.mRadius + part.mHalfLength))
+                return true;
+        }
+        return false;
+    }
+
     std::vector<CreatureHull> CreatureRigPart::fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const
     {
         if (!mHullFit)

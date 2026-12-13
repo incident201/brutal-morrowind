@@ -1563,6 +1563,7 @@ namespace MWWorld
                 bones.emplace(name, *animation->getBoneWorldMatrix(name));
         }
         const auto connected = reconnectLimbs ? bones : MWPhysics::Ragdoll::BoneMatrices{};
+        const auto liveRoot = bones.at(boneNames.front()).getTrans();
         using Pose = MWPhysics::Ragdoll::BonePose;
         std::vector<osg::Matrixf> welded;
         const auto pose = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
@@ -1595,8 +1596,21 @@ namespace MWWorld
                 // Apply the local transforms before the world poses of
                 // physical descendants. A death animation can scatter the
                 // individual meshes of an otherwise connected skeleton.
+                if (rig && fitSavedPose && welded.empty() && !rig->mWeldedBones.empty())
+                {
+                    // A legacy save contains only physical bones. A new
+                    // death animation may have scattered their attached
+                    // meshes even though the saved root is lying elsewhere.
+                    const auto& root = rig->mParts.front();
+                    const auto offset = liveRoot - bones.at(root.mBone).getTrans();
+                    if (offset.length() > root.mRadius + root.mHalfLength && rig->hasScatteredMeshes(*animation))
+                        for (const auto& bone : rig->mWeldedBones)
+                            animation->setBoneLocalMatrix(bone.mBone, bone.mBindLocal);
+                }
                 for (std::size_t i = 0; i < welded.size(); ++i)
                     animation->setBoneLocalMatrix(rig->mWeldedBones[i].mBone, welded[i]);
+                if (rig && rig->mRootPoseIndex > 0 && rig->mRootPoseIndex < boneNames.size())
+                    std::rotate(boneNames.begin(), boneNames.begin() + 1, boneNames.begin() + rig->mRootPoseIndex + 1);
                 for (const auto& name : boneNames)
                     animation->setBoneWorldMatrix(name, bones.at(name));
             }

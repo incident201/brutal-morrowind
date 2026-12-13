@@ -90,6 +90,7 @@ namespace MWPhysics
             osg::Matrixf mBindLocal;
         };
         std::vector<WeldedBone> mWeldedBones;
+        bool hasScatteredMeshes(const MWRender::Animation& animation) const;
         // Some old rigs saved a rigid mesh under the pivot, or an
         // animation control above it, instead of the torso itself.
         std::string mLegacyRootHolder;
