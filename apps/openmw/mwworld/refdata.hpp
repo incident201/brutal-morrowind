@@ -24,6 +24,7 @@ namespace ESM
     class CellRef;
     struct ObjectState;
     struct ReleasedEquipmentState;
+    struct ReleasedEquipmentMotion;
 }
 
 namespace ESM4
@@ -50,7 +51,8 @@ namespace MWWorld
         std::shared_ptr<MWLua::LocalScripts> mLuaScripts;
         ESM::Position mPosition;
         ESM::AnimationState mAnimationState;
-        std::shared_ptr<const ESM::ReleasedEquipmentState> mReleasedEquipment;
+        struct ReleasedEquipment;
+        std::unique_ptr<ReleasedEquipment> mReleasedEquipment;
         std::unique_ptr<CustomData> mCustomData;
         unsigned int mFlags;
 
@@ -109,8 +111,9 @@ namespace MWWorld
         /// Set base node (can be a null pointer).
         void setBaseNode(osg::ref_ptr<SceneUtil::PositionAttitudeTransform> base);
 
-        const std::shared_ptr<const ESM::ReleasedEquipmentState>& getReleasedEquipment() const
-        { return mReleasedEquipment; }
+        const ESM::ReleasedEquipmentState* getReleasedEquipment() const;
+        const ESM::ReleasedEquipmentMotion* getReleasedMotion() const;
+        void setReleasedMotion(const ESM::ReleasedEquipmentMotion& motion);
         void setReleasedEquipment(std::shared_ptr<const ESM::ReleasedEquipmentState> value);
 
         void setLocals(const ESM::Script& script);

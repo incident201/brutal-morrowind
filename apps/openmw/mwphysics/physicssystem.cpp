@@ -978,7 +978,7 @@ namespace MWPhysics
     void PhysicsSystem::addReleasedEquipment(const MWWorld::Ptr& ptr)
     {
         if (!Settings::game().mBrutalEquipmentPhysics) return;
-        const auto& release = ptr.getRefData().getReleasedEquipment();
+        const auto* release = ptr.getRefData().getReleasedEquipment();
         if (!release || !release->valid())
             throw std::runtime_error("Invalid released equipment descriptor");
         if (mObjects.contains(ptr.mRef))

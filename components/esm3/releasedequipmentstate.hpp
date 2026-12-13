@@ -12,6 +12,20 @@ namespace ESM
     class ESMReader;
     class ESMWriter;
 
+    // Linear velocity is measured at the physical centre of mass, in
+    // world space. A stationary item can also be at the top of its arc.
+    struct ReleasedEquipmentMotion
+    {
+        enum class State : uint8_t { Unknown, Asleep, Moving };
+        State mState = State::Unknown;
+        std::array<float, 3> mLinear{};
+        std::array<float, 3> mAngular{};
+
+        bool operator==(const ReleasedEquipmentMotion&) const = default;
+        void load(ESMReader& esm);
+        void save(ESMWriter& esm) const;
+    };
+
     // Saved only on released world equipment. Posed arrays retain the drawable's
     // native local frame; mTransform maps it to the item's proper rigid frame.
     // Mesh topology, UVs and materials remain in VFS.

@@ -29,6 +29,14 @@ namespace
 namespace MWWorld
 {
 
+    // Keep the large mesh snapshot immutable and shared across cell
+    // transfers. Only a released world reference needs a motion record.
+    struct RefData::ReleasedEquipment
+    {
+        std::shared_ptr<const ESM::ReleasedEquipmentState> mShape;
+        ESM::ReleasedEquipmentMotion mMotion;
+    };
+
     void RefData::setLuaScripts(std::shared_ptr<MWLua::LocalScripts>&& scripts)
     {
         mChanged = true;
@@ -48,7 +56,8 @@ namespace MWWorld
         mBrutalCorpsePositionRepaired = refData.mBrutalCorpsePositionRepaired;
 
         mAnimationState = refData.mAnimationState;
-        mReleasedEquipment = refData.mReleasedEquipment;
+        mReleasedEquipment = refData.mReleasedEquipment
+            ? std::make_unique<ReleasedEquipment>(*refData.mReleasedEquipment) : nullptr;
 
         mCustomData = refData.mCustomData ? refData.mCustomData->clone() : nullptr;
         mLuaScripts = refData.mLuaScripts;
@@ -118,7 +127,6 @@ namespace MWWorld
         : mBaseNode(nullptr)
         , mPosition(objectState.mPosition)
         , mAnimationState(objectState.mAnimationState)
-        , mReleasedEquipment(objectState.mReleasedEquipment)
         , mCustomData(nullptr)
         , mFlags(objectState.mFlags) // Loading from a savegame -> assume changed
         , mDeletedByContentFile(deletedByContentFile)
@@ -126,6 +134,9 @@ namespace MWWorld
         , mPhysicsPostponed(false)
         , mChanged(true)
     {
+        if (objectState.mReleasedEquipment)
+            mReleasedEquipment = std::make_unique<ReleasedEquipment>(
+                objectState.mReleasedEquipment, objectState.mReleasedMotion);
         // Brutal 0.5.2 used bit 3 before OpenMW assigned it to paused local scripts.
         const auto repairFlag = objectState.mVersion == 38 ? Flag_LocalScriptDisabled : Flag_BrutalCorpsePositionRepair;
         mBrutalCorpsePositionRepaired = (mFlags & repairFlag) != 0;
@@ -164,7 +175,8 @@ namespace MWWorld
             objectState.mFlags |= Flag_BrutalCorpsePositionRepair;
 
         objectState.mAnimationState = mAnimationState;
-        objectState.mReleasedEquipment = mReleasedEquipment;
+        objectState.mReleasedEquipment = mReleasedEquipment ? mReleasedEquipment->mShape : nullptr;
+        objectState.mReleasedMotion = mReleasedEquipment ? mReleasedEquipment->mMotion : ESM::ReleasedEquipmentMotion{};
     }
 
     RefData& RefData::operator=(const RefData& refData)
@@ -205,7 +217,27 @@ namespace MWWorld
     void RefData::setReleasedEquipment(std::shared_ptr<const ESM::ReleasedEquipmentState> value)
     {
         mChanged = true;
-        mReleasedEquipment = std::move(value);
+        mReleasedEquipment = value ? std::make_unique<ReleasedEquipment>(std::move(value),
+            ESM::ReleasedEquipmentMotion{ ESM::ReleasedEquipmentMotion::State::Moving }) : nullptr;
+    }
+
+    const ESM::ReleasedEquipmentState* RefData::getReleasedEquipment() const
+    {
+        return mReleasedEquipment ? mReleasedEquipment->mShape.get() : nullptr;
+    }
+
+    const ESM::ReleasedEquipmentMotion* RefData::getReleasedMotion() const
+    {
+        return mReleasedEquipment ? &mReleasedEquipment->mMotion : nullptr;
+    }
+
+    void RefData::setReleasedMotion(const ESM::ReleasedEquipmentMotion& motion)
+    {
+        if (mReleasedEquipment && mReleasedEquipment->mMotion != motion)
+        {
+            mReleasedEquipment->mMotion = motion;
+            mChanged = true;
+        }
     }
 
     SceneUtil::PositionAttitudeTransform* RefData::getBaseNode()

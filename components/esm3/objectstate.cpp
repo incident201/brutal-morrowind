@@ -48,6 +48,39 @@ namespace ESM
         }
     }
 
+    void ReleasedEquipmentMotion::load(ESMReader& esm)
+    {
+        *this = {};
+        if (!esm.peekNextSub("RMOT"))
+            return;
+        uint8_t active;
+        esm.getHNT("RMOT", active);
+        if (active > 1)
+            esm.fail("Invalid released equipment activation state");
+        mState = active ? State::Moving : State::Asleep;
+        if (active)
+        {
+            esm.getHNT("RVEC", mLinear);
+            esm.getHNT("RANG", mAngular);
+            for (int i = 0; i < 3; ++i)
+                if (!std::isfinite(mLinear[i]) || !std::isfinite(mAngular[i]) || std::abs(mLinear[i]) > 1e6f
+                    || std::abs(mAngular[i]) > 1e6f)
+                    esm.fail("Invalid released equipment velocity");
+        }
+    }
+
+    void ReleasedEquipmentMotion::save(ESMWriter& esm) const
+    {
+        if (mState == State::Unknown)
+            return;
+        esm.writeHNT("RMOT", static_cast<uint8_t>(mState == State::Moving));
+        if (mState == State::Moving)
+        {
+            esm.writeHNT("RVEC", mLinear);
+            esm.writeHNT("RANG", mAngular);
+        }
+    }
+
     bool ReleasedEquipmentState::valid() const
     {
         if (mModel.empty() || mModel.size() > 4096 || !std::isfinite(mMass) || mMass < .05f || mMass > 500.f
@@ -184,11 +217,13 @@ namespace ESM
         mAnimationState.load(esm);
 
         mReleasedEquipment.reset();
+        mReleasedMotion = {};
         if (esm.peekNextSub("RELS"))
         {
             auto state = std::make_shared<ReleasedEquipmentState>();
             state->load(esm);
             mReleasedEquipment = std::move(state);
+            mReleasedMotion.load(esm);
         }
 
         // FIXME: assuming "false" as default would make more sense, but also break compatibility with older save files
@@ -222,7 +257,10 @@ namespace ESM
         mAnimationState.save(esm);
 
         if (!inInventory && mReleasedEquipment)
+        {
             mReleasedEquipment->save(esm);
+            mReleasedMotion.save(esm);
+        }
 
         if (!mHasCustomState)
             esm.writeHNT("HCUS", false);
@@ -242,6 +280,7 @@ namespace ESM
         mHasCustomState = true;
         mAnimationState = {};
         mReleasedEquipment.reset();
+        mReleasedMotion = {};
     }
 
     const NpcState& ObjectState::asNpcState() const

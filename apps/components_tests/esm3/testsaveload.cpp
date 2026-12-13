@@ -19,6 +19,7 @@
 #include <components/esm3/loadscpt.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/esm3/player.hpp>
+#include <components/esm3/objectstate.hpp>
 #include <components/esm3/projectilestate.hpp>
 #include <components/esm3/quickkeys.hpp>
 
@@ -251,6 +252,74 @@ namespace ESM
                 std::generate_n(iterator, count, [&] { return generateRandomString(distribution(mRandom)); });
             }
         };
+
+        TEST_F(Esm3SaveLoadRecordTest, releasedEquipmentRetainsMotionOnlyInWorld)
+        {
+            using Motion = ReleasedEquipmentMotion;
+            using State = Motion::State;
+            auto shape = std::make_shared<ReleasedEquipmentState>();
+            shape->mModel = "test.nif";
+            auto& drawable = shape->mDrawables.emplace_back();
+            drawable.mSourceVertexCount = 3;
+            drawable.mVertices = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+            ASSERT_TRUE(shape->valid());
+            ObjectState original;
+            original.blank();
+            original.mRef.mRefID = RefId::stringRefId("test shield");
+            original.mReleasedEquipment = shape;
+            original.mHasCustomState = false;
+            ObjectState restored;
+            const auto roundTrip = [&](FormatVersion version, bool inInventory = false) {
+                auto stream = std::make_unique<std::stringstream>();
+                ESMWriter writer;
+                writer.setFormatVersion(version);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                original.save(writer, inInventory);
+                writer.endRecord(fakeRecordId);
+                writer.close();
+                ESMReader reader;
+                reader.open(std::move(stream), "stream");
+                ASSERT_EQ(reader.getRecName().toInt(), fakeRecordId);
+                reader.getRecHeader();
+                restored.mRef.loadId(reader, true);
+                restored.load(reader);
+                EXPECT_FALSE(restored.mHasCustomState);
+                EXPECT_FALSE(reader.hasMoreSubs());
+                if (inInventory)
+                    EXPECT_FALSE(restored.mReleasedEquipment);
+                else
+                {
+                    ASSERT_TRUE(restored.mReleasedEquipment);
+                    EXPECT_EQ(restored.mReleasedEquipment->mModel, shape->mModel);
+                }
+                EXPECT_EQ(restored.mReleasedMotion, inInventory ? Motion{} : original.mReleasedMotion);
+            };
+
+            original.mReleasedMotion = { State::Moving, { 31.f, 0.f, -4.f }, { 0.3f, -2.f, 0.f } };
+            roundTrip(CurrentSaveGameFormatVersion);
+            // 0.5.2 ends the shape directly before HCUS, even for an item that was falling.
+            original.mReleasedMotion = {};
+            roundTrip(38);
+            original.mReleasedMotion.mState = State::Asleep;
+            roundTrip(CurrentSaveGameFormatVersion);
+            // A drop can start with zero velocity.
+            original.mReleasedMotion.mState = State::Moving;
+            roundTrip(CurrentSaveGameFormatVersion);
+            roundTrip(CurrentSaveGameFormatVersion, true);
+        }
+
+        TEST_F(Esm3SaveLoadRecordTest, releasedEquipmentRejectsInvalidMotion)
+        {
+            ReleasedEquipmentMotion motion;
+            motion.mState = ReleasedEquipmentMotion::State::Moving;
+            ReleasedEquipmentMotion result;
+            motion.mLinear[0] = std::numeric_limits<float>::quiet_NaN();
+            EXPECT_THROW(saveAndLoadRecord(motion, CurrentSaveGameFormatVersion, result), std::runtime_error);
+            motion.mLinear[0] = 0.f;
+            motion.mAngular[1] = std::numeric_limits<float>::max();
+            EXPECT_THROW(saveAndLoadRecord(motion, CurrentSaveGameFormatVersion, result), std::runtime_error);
+        }
 
         TEST_F(Esm3SaveLoadRecordTest, brutalProjectileSurvivesWindUpMigration)
         {

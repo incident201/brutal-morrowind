@@ -4057,7 +4057,7 @@ namespace MWRender
         Resource::ResourceSystem* resourceSystem, bool animated, bool allowLight)
         : Animation(ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), resourceSystem)
     {
-        const auto& released = ptr.getRefData().getReleasedEquipment();
+        const auto* released = ptr.getRefData().getReleasedEquipment();
         if (released || !model.empty())
         {
             setObjectRoot(released ? released->mModel : model, false, false, false);

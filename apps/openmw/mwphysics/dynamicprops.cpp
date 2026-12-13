@@ -9,6 +9,7 @@
 #include "../mwworld/class.hpp"
 #include "../mwworld/surfacematerial.hpp"
 
+#include <components/esm3/releasedequipmentstate.hpp>
 #include <components/misc/convert.hpp>
 #include <stdexcept>
 
@@ -130,7 +131,67 @@ namespace MWPhysics
     {
         object->commitPositionChange();
         object->makeReleasedDynamic(mass, vertices, {}, {});
-        trackDynamicProp(*object, object->getCollisionObject());
+        auto* body = object->getCollisionObject();
+        trackDynamicProp(*object, body);
+        using State = ESM::ReleasedEquipmentMotion::State;
+        const auto* motion = object->getPtr().getRefData().getReleasedMotion();
+        if (!motion)
+            return;
+        if (motion->mState == State::Moving)
+        {
+            const auto& v = motion->mLinear;
+            const auto& w = motion->mAngular;
+            body->SetLinearVelocityClamped(JPH::Vec3(v[0], v[1], v[2]));
+            body->SetAngularVelocityClamped(JPH::Vec3(w[0], w[1], w[2]));
+        }
+        else
+        {
+            bodies().DeactivateBody(body->GetID());
+            if (motion->mState == State::Unknown)
+                mUnverifiedEquipment.push_back(body->GetID());
+        }
+    }
+
+    void PhysicsTaskScheduler::checkReleasedSupport()
+    {
+        // 0.5.2 did not save equipment motion. Wait until the rest of the
+        // cell has joined the broad phase before checking support. Starting
+        // a resting shield awake can knock its owner over a second time.
+        for (const auto id : mUnverifiedEquipment)
+        {
+            const auto* body = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(id);
+            if (!body || !body->IsInBroadPhase() || body->IsActive() || !body->IsDynamic())
+                continue;
+            JPH::CollideShapeSettings settings;
+            settings.mMaxSeparationDistance = mWorld.GetPhysicsSettings().mSpeculativeContactDistance;
+            JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+            mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
+                body->GetCenterOfMassTransform(), settings, body->GetCenterOfMassPosition(), hits, {},
+                MaskedObjectLayerFilter(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD),
+                JPH::IgnoreSingleBodyFilter(id));
+            if (std::none_of(hits.mHits.begin(), hits.mHits.end(), [](const auto& hit) {
+                    return hit.mPenetrationAxis.GetZ() < 0.f;
+                }))
+                bodies().ActivateBody(id);
+        }
+        mUnverifiedEquipment.clear();
+    }
+
+    namespace
+    {
+        ESM::ReleasedEquipmentMotion releasedMotion(const JPH::Body& body)
+        {
+            using State = ESM::ReleasedEquipmentMotion::State;
+            // A carried item will be released on load. The hand's
+            // kinematic velocity is not the item's launch velocity.
+            if (!body.IsDynamic())
+                return { State::Moving };
+            if (!body.IsActive())
+                return { State::Asleep };
+            const auto v = body.GetLinearVelocity();
+            const auto w = body.GetAngularVelocity();
+            return { State::Moving, { v.GetX(), v.GetY(), v.GetZ() }, { w.GetX(), w.GetY(), w.GetZ() } };
+        }
     }
 
     void PhysicsTaskScheduler::setReleasedObjectMotion(const std::shared_ptr<Object>& object,
@@ -153,6 +214,7 @@ namespace MWPhysics
         if (launch.LengthSq() > 400.f * 400.f)
             launch = launch.Normalized() * 400.f;
         bodies().SetLinearAndAngularVelocity(body->GetID(), launch, spin);
+        object->getPtr().getRefData().setReleasedMotion(releasedMotion(*body));
         for (auto* grip : gripBodies)
             if (grip && bodiesOverlap(*body, *grip, .05f))
                 mContacts->exclude(mWorld, *body, *grip);
@@ -264,7 +326,11 @@ namespace MWPhysics
             DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, missile, settled };
             if (object->takeDynamicTransforms(prop.history.rendered(mRagdollInterpolation),
                     snapshot.authoritative, snapshot.rendered, snapshot.authoritativeChanged))
+            {
+                if (snapshot.ptr.getRefData().getReleasedEquipment())
+                    snapshot.ptr.getRefData().setReleasedMotion(releasedMotion(*body));
                 result.push_back(std::move(snapshot));
+            }
         }
         return result;
     }
@@ -296,7 +362,8 @@ namespace MWPhysics
         std::erase_if(mDynamicImpacts, [body](const auto& impact) { return impact.item == body; });
         mSettlingMissiles.erase(body);
         mImpactSoundCooldowns.erase(body);
-        mDynamicTransforms.erase(body);
+        if (mDynamicTransforms.erase(body) != 0 && !mUnverifiedEquipment.empty())
+            std::erase(mUnverifiedEquipment, body->GetID());
         mRagdollTransforms.erase(body);
         forgetSuperKickObject(body);
     }

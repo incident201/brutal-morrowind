@@ -268,6 +268,8 @@ namespace MWPhysics
         void placeWakingProp(JPH::Body& body, DynamicProp& prop);
         std::unordered_map<JPH::Body*, DynamicProp> mDynamicTransforms;
         void trackDynamicProp(const Object& object, JPH::Body* body);
+        std::vector<JPH::BodyID> mUnverifiedEquipment;
+        void checkReleasedSupport();
         // Loose missiles retired back to static once Jolt naturally puts them to sleep.
         std::unordered_set<const JPH::Body*> mSettlingMissiles;
         void applyWaterToDynamicProps(float dt);
