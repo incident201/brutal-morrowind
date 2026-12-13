@@ -2989,7 +2989,7 @@ namespace MWPhysics
         if (onlyChanged && publish)
             mLastPublishedTransforms = rendered;
         if (rendered == mLastRenderedTransforms)
-            return publish ? mLastPoses : std::vector<std::pair<std::string, osg::Matrixf>>();
+            return publish ? getLastBonePoses() : std::vector<std::pair<std::string, osg::Matrixf>>();
         mLastRenderedTransforms = std::move(rendered);
         mLastPoses.clear();
         mLastPoses.reserve(mParts.size());
@@ -3001,11 +3001,15 @@ namespace MWPhysics
                 *osg::Matrixf::rotate(Misc::Convert::toOsg(body.GetQuaternion()))
                 *osg::Matrixf::translate(Misc::Convert::toOsg(body.GetTranslation())));
         }
-        // Preserve the saved body indices and the physical hierarchy. Only
-        // the matrices published to the scene graph need NIF parent order.
-        if (mRootPoseIndex > 0 && mRootPoseIndex < mLastPoses.size())
-            std::rotate(mLastPoses.begin(), mLastPoses.begin() + 1, mLastPoses.begin() + mRootPoseIndex + 1);
-        return mLastPoses;
+        return getLastBonePoses();
+    }
+
+    std::vector<std::pair<std::string, osg::Matrixf>> Ragdoll::getLastBonePoses() const
+    {
+        auto result = mLastPoses;
+        if (mRootPoseIndex > 0 && mRootPoseIndex < result.size())
+            std::rotate(result.begin(), result.begin() + 1, result.begin() + mRootPoseIndex + 1);
+        return result;
     }
 
     namespace

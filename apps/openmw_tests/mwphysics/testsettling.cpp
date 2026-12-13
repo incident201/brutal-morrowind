@@ -424,6 +424,34 @@ namespace
         EXPECT_EQ(feet.boots[0]->body->GetObjectLayer(), Layers::FOOT);
     }
 
+    TEST_F(JoltWorld, CreatureImpactReachesTheLastPhysicalLinkOnlyOnce)
+    {
+        RagdollController rig;
+        rig.mWorld = &mWorld;
+        rig.mCreature = true;
+        rig.mConfig.enabled = true;
+        rig.mConfig.limbResponse = false;
+        for (int i = 0; i < 19; ++i)
+            rig.mBodies.push_back(add(new JPH::SphereShape(2), RVec3(10 * i, 0, 20), Layers::RAGDOLL));
+
+        auto* tip = rig.mBodies.back();
+        const auto initial = Vec3(tip->GetCenterOfMassPosition());
+        const RagdollImpact hit{ 101, rig.mBodies.size() - 1, initial + Vec3::sAxisY(), Vec3(4, 0, 0) };
+        EXPECT_TRUE(rig.impact(hit));
+        EXPECT_FALSE(rig.impact(hit));
+        EXPECT_FALSE(rig.impact({ 102, rig.mBodies.size(), initial, Vec3(4, 0, 0) }));
+        EXPECT_EQ(rig.mImpactCount, 1u);
+        EXPECT_EQ(rig.mDuplicateCount, 1u);
+        EXPECT_EQ(rig.mInvalidCount, 1u);
+        EXPECT_NEAR(tip->GetLinearVelocity().GetX(), 4.f, 1e-5f);
+        EXPECT_LT(tip->GetAngularVelocity().GetZ(), 0.f);
+        for (std::size_t i = 0; i < rig.mBodies.size() - 1; ++i)
+        {
+            EXPECT_TRUE(rig.mBodies[i]->GetLinearVelocity().IsNearZero());
+            EXPECT_TRUE(rig.mBodies[i]->GetAngularVelocity().IsNearZero());
+        }
+    }
+
     TEST_F(JoltWorld, AnimatedCreatureResolvesFoldedLimbsButRespectsBindAndRestoredOverlaps)
     {
         auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);

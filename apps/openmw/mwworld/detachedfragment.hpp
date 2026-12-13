@@ -2,6 +2,7 @@
 #define OPENMW_MWWORLD_DETACHEDFRAGMENT_H
 
 #include <algorithm>
+#include <cstddef>
 #include <vector>
 
 namespace MWWorld
@@ -14,6 +15,7 @@ namespace MWWorld
         bool mHeadDetached = false;
         bool mTorsoDetached = false;
         unsigned mLimbsMask = 0;
+        std::size_t mParts = 0;
     };
 
     // Shared by distance and visibility queries. Keep this a project-owned type:

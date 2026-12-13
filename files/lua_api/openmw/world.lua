@@ -47,14 +47,29 @@
 -- @return #table, #nil
 
 ---
+-- Returns the physical part count and dismemberment flags without reading any
+-- mesh or contact diagnostics. Returns nil if the actor has no active ragdoll.
+-- @function [parent=#world] getNpcRagdollStatus
+-- @param openmw.core#GameObject actor
+-- @return #table, #nil
+
+---
+-- Returns the detailed state of an NPC or creature ragdoll. The bones array
+-- uses the same one-based physical part indices as applyNpcRagdollImpact.
+-- Add one to the zero-based part from a BrutalRagdollKicked event to index it.
+-- @function [parent=#world] getNpcRagdollState
+-- @param openmw.core#GameObject actor
+-- @return #table, #nil
+
+---
 -- Brutal engine extension. Queues one world-space point impulse on an existing
--- native NPC ragdoll with enhancement enabled. Jolt applies the primary J and
--- its r-cross-J once; a small compensated procedural angular response is optional.
+-- NPC or creature ragdoll. With enhancement enabled Jolt applies the primary
+-- impulse and its angular response once. A small secondary response is optional.
 -- Repeated event IDs are ignored within the controller's bounded 64-event cache.
 -- Queueing does not return an application receipt; inspect diagnostics later.
 -- @function [parent=#world] applyNpcRagdollImpact
 -- @param openmw.core#GameObject actor
--- @param #number part Physical body index, 1..11.
+-- @param #number part Physical body index, 1 through getNpcRagdollStatus(actor).parts.
 -- @param openmw.util#Vector3 point Finite world contact point.
 -- @param openmw.util#Vector3 impulse Finite mass*game-units/s, magnitude <=200000.
 -- @param #number eventId Exact positive integer <=9007199254740991.

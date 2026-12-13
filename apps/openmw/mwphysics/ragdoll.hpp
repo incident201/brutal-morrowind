@@ -79,7 +79,9 @@ namespace MWPhysics
             std::optional<float> interpolation = std::nullopt, bool onlyChanged = false) const;
         void moveBy(const osg::Vec3f& offset);
         std::optional<osg::Vec3f> getActorPosition();
-        const std::vector<std::pair<std::string, osg::Matrixf>>& getLastBonePoses() const { return mLastPoses; }
+        // The scene graph needs parent-first order. Hits and Lua use physical part indices.
+        std::vector<std::pair<std::string, osg::Matrixf>> getLastBonePoses() const;
+        const std::vector<std::pair<std::string, osg::Matrixf>>& getLastPartPoses() const { return mLastPoses; }
         void updatePtr(const MWWorld::Ptr& updated);
         MWWorld::Ptr getPtr() const;
         const std::vector<JPH::Body*>& getCollisionBodies() const { return mBodies; }

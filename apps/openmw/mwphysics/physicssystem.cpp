@@ -1897,7 +1897,7 @@ namespace MWPhysics
         if (found == mRagdolls.end())
             return {};
         const auto& body = *found->second;
-        return { true, body.isHeadDetached(), body.isTorsoDetached(), body.getSeveredLimbsMask() };
+        return { true, body.isHeadDetached(), body.isTorsoDetached(), body.getSeveredLimbsMask(), body.partCount() };
     }
 
     MWWorld::Ptr PhysicsSystem::kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
@@ -3021,7 +3021,7 @@ namespace MWPhysics
         const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
         if (!animation)
             return {};
-        const auto& poses = found->second->getLastBonePoses();
+        const auto& poses = found->second->getLastPartPoses();
         std::vector<osg::Vec3f> state;
         state.emplace_back(static_cast<float>(found->second->partCount()), found->second->maxJointError(),
             found->second->retainedBottom());

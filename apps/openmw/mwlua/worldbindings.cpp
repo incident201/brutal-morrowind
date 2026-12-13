@@ -1,5 +1,6 @@
 #include "worldbindings.hpp"
 #include "../mwphysics/creaturerig.hpp"
+#include "../mwphysics/limbsevering.hpp"
 #include "../mwphysics/physicssystem.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwphysics/ragdoll.hpp"
@@ -744,9 +745,18 @@ namespace MWLua
         api["applyNpcRagdollImpact"] = [context](const GObject& object, int part,
             Misc::FiniteVec3f pointValue, Misc::FiniteVec3f impulseValue, double eventId) {
             const osg::Vec3f point = pointValue, impulse = impulseValue;
-            if (part < 1 || part > 11 || impulse.length2() > 200000.f * 200000.f
-                || !std::isfinite(eventId) || eventId < 1 || eventId > 9007199254740991.0 || std::floor(eventId) != eventId)
-                throw std::runtime_error("Ragdoll impact requires part1..11, bounded impulse and a positive integer event ID");
+            const auto& target = object.ptr();
+            const auto status = MWBase::Environment::get().getWorld()->getNpcRagdollStatus(target);
+            // The start action may itself still be queued. In that case the
+            // actual rig length is checked when the impact action executes.
+            const auto maxParts = target.getType() == ESM::REC_CREA ? MWPhysics::LimbSevering::MaxParts
+                                                                  : MWPhysics::LimbSevering::PartCount;
+            const auto limit = status.mExists ? status.mParts : maxParts;
+            if (part < 1 || static_cast<std::size_t>(part) > limit)
+                throw std::runtime_error("Ragdoll impact part is outside the physical body array");
+            if (impulse.length2() > 200000.f * 200000.f || !std::isfinite(eventId) || eventId < 1
+                || eventId > 9007199254740991.0 || std::floor(eventId) != eventId)
+                throw std::runtime_error("Ragdoll impact requires a bounded impulse and a positive integer event ID");
             context.mLuaManager->addAction([object, part, point, impulse, id=std::uint64_t(eventId)] {
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty()) MWBase::Environment::get().getWorld()->applyNpcRagdollImpact(ptr, part - 1, point, impulse, id);
@@ -763,22 +773,33 @@ namespace MWLua
                 return sol::nil;
             sol::table result(lua->unsafeState(), sol::create);
             const auto* rig = MWPhysics::findCreatureRig(ptr);
+            const auto addBone = [&](const std::string& name, std::size_t index) {
+                const auto matrix = animation->getBoneWorldMatrix(name);
+                if (!matrix)
+                    return;
+                sol::table bone(lua->unsafeState(), sol::create);
+                bone["transform"] = LuaUtil::asTransform(*matrix);
+                if (rig && index < rig->mParts.size())
+                {
+                    const auto parent = rig->mParts[index].mParent;
+                    bone["parent"] = parent < 0 ? std::string() : rig->mParts[parent].mBone;
+                    bone["part"] = index + 1;
+                }
+                result[name] = std::move(bone);
+            };
+            // An empty selection requests every physical bone. Use the rig
+            // definition as an independent check on the published pose order.
+            if (names.size() == 0 && rig)
+                for (std::size_t i = 0; i < rig->mParts.size(); ++i)
+                    addBone(rig->mParts[i].mBone, i);
             for (std::size_t i = 1; i <= names.size(); ++i)
             {
                 const auto name = names.get<std::string>(i);
-                const auto matrix = animation->getBoneWorldMatrix(name);
-                if (!matrix)
-                    continue;
-                sol::table bone(lua->unsafeState(), sol::create);
-                bone["transform"] = LuaUtil::asTransform(*matrix);
+                std::size_t part = 0;
                 if (rig)
-                    for (const auto& part : rig->mParts)
-                        if (part.mBone == name)
-                        {
-                            bone["parent"] = part.mParent < 0 ? std::string() : rig->mParts[part.mParent].mBone;
-                            break;
-                        }
-                result[name] = std::move(bone);
+                    while (part < rig->mParts.size() && rig->mParts[part].mBone != name)
+                        ++part;
+                addBone(name, part);
             }
             return result;
         };
@@ -806,6 +827,7 @@ namespace MWLua
             result["headDetached"] = status.mHeadDetached;
             result["torsoDetached"] = status.mTorsoDetached;
             result["limbsMask"] = status.mLimbsMask;
+            result["parts"] = status.mParts;
             return result;
         };
         api["getNpcRagdollState"] = [lua=context.mLua](const GObject& object) -> sol::object {
