@@ -36,6 +36,7 @@ namespace MWPhysics
         settings.mEnhancedInternalEdgeRemoval = true;
     }
 
+    constexpr float activeDynamicsStep = 1.f / 120.f;
     constexpr float rotatingLinkStep = 1.f / 240.f;
 
     // The outer update caps the number of motor and fluid updates. On a

@@ -1143,8 +1143,8 @@ namespace MWPhysics
                 effectiveContact, motion, surfaceVertices, unsupportedBones,
                 Ragdoll::KickProfile::Chest, placement);
         ragdoll->setWater(mWaterEnabled, mWaterHeight);
-        if (rig && spawn == RagdollSpawn::LegacyPose)
-            ragdoll->restoreLegacyAppendages(*rig, fitSavedPose);
+        if (rig && (fitSavedPose || spawn == RagdollSpawn::LegacyPose))
+            ragdoll->fitRestoredCreature(*rig, spawn == RagdollSpawn::LegacyPose, fitSavedPose);
         ragdoll->configureEnhancement();
         // An older rig can leave the replacement pose standing above the
         // floor. Let gravity settle it without replaying the lethal impact.

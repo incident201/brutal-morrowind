@@ -2548,30 +2548,51 @@ namespace MWPhysics
         return pose;
     }
 
-    void Ragdoll::restoreLegacyAppendages(const CreatureRig& rig, bool fitWhole)
+    void Ragdoll::fitRestoredCreature(const CreatureRig& rig, bool legacyLayout, bool fitWhole)
     {
-        if (std::none_of(rig.mParts.begin(), rig.mParts.end(), [](const auto& part) { return part.mIsTail; }))
+        auto& controller = static_cast<RagdollController&>(*mController);
+        // Earlier solvers could save an elbow, neck or hip well beyond
+        // the new anatomical limit. Resolve these poses while still at
+        // rest, before a light touch can release the constraint error.
+        if (fitWhole)
+            for (const auto& link : controller.mLinks)
+                controller.mRestoredAngularViolation = std::max(controller.mRestoredAngularViolation,
+                    link.joint->limitViolation(link.joint->relativeRotation()));
+        // Preserve corrections small enough for a body to traverse in
+        // one ordinary simulation step, including residuals on reload.
+        const bool align = !mBodies.empty() && controller.mRestoredAngularViolation
+            > mBodies.front()->GetMotionProperties()->GetMaxAngularVelocity() * activeDynamicsStep;
+        const bool fitTail = legacyLayout
+            && std::any_of(rig.mParts.begin(), rig.mParts.end(), [](const auto& part) { return part.mIsTail; });
+        if (!align && !fitTail)
             return;
-        std::vector<bool> restored(mBodies.size());
-        for (const auto& old : rig.mLegacyPose)
-            if (old.mBody >= 0)
-                restored[old.mBody] = true;
         std::vector<JPH::RMat44> pose;
         pose.reserve(mBodies.size());
         for (const auto* body : mBodies)
             pose.push_back(body->GetCenterOfMassTransform());
-        if (!fitLegacyAppendages(rig, pose, restored, true))
-            throw std::runtime_error("Incomplete creature joint chain during pose migration");
+        if (fitTail)
+        {
+            std::vector<bool> restored(mBodies.size());
+            for (const auto& old : rig.mLegacyPose)
+                if (old.mBody >= 0)
+                    restored[old.mBody] = true;
+            if (!fitLegacyAppendages(rig, pose, restored, true))
+                throw std::runtime_error("Incomplete creature joint chain during pose migration");
+        }
+        if (align)
+            alignFragmentJoints(pose, mPartFragment);
+        const float lift = fitWhole ? RagdollEnhancement::projectedSupportLift(mBodies, pose) : 0.f;
         for (std::size_t i = 0; i < pose.size(); ++i)
         {
-            if (!rig.mParts[i].mIsTail)
+            if (!align && !rig.mParts[i].mIsTail && lift == 0.f)
                 continue;
-            const auto q = pose[i].GetQuaternion().Normalized();
-            mTaskScheduler->bodies().SetPositionAndRotation(mBodies[i]->GetID(),
-                pose[i].GetTranslation() - q * mBodies[i]->GetShape()->GetCenterOfMass(), q,
-                JPH::EActivation::DontActivate);
+            pose[i].SetTranslation(pose[i].GetTranslation() + JPH::RVec3(0, 0, lift));
+            const auto displacement = pose[i].GetTranslation() - mBodies[i]->GetCenterOfMassPosition();
+            controller.mRestoredJointCorrection = std::max(
+                controller.mRestoredJointCorrection, static_cast<float>(displacement.Length()));
+            mTaskScheduler->restoreRagdollPart(*mBodies[i], pose[i], JPH::Vec3::sZero(), JPH::Vec3::sZero());
         }
-        // A replacement tail can change the support of the entire
+        // A projected limb can change the support of the entire
         // assembly. Leave separately restored fragments at their anchors.
         if (fitWhole)
             mTaskScheduler->fitRestoredFragment(mBodies);

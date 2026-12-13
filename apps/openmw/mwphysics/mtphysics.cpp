@@ -620,7 +620,7 @@ namespace MWPhysics
 
         const bool active = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
             [](const auto& entry) { return entry.first->IsActive() && entry.first->IsDynamic(); });
-        const float maxStep = active ? std::min(mDefaultPhysicsDt, 1.f / 120.f) : mDefaultPhysicsDt;
+        const float maxStep = active ? std::min(mDefaultPhysicsDt, activeDynamicsStep) : mDefaultPhysicsDt;
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, 8);
         const float subDt = dt / steps;
         for (int step = 0; step < steps; ++step)

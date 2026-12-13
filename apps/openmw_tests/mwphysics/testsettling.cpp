@@ -1063,6 +1063,40 @@ namespace
         mScheduler.removeRagdollBodies({ upper, lower }, { &joint }, nullptr);
     }
 
+    TEST_F(JoltWorld, StraighteningASavedLimbPreservesItsStoreyAndItsJoint)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -150, -150, 0 }, { 150, -150, 0 }, { 0, 150, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        add(floor.Get(), RVec3(0, 0, 64), Layers::WORLD);
+        std::vector<JPH::Body*> parts;
+        for (float x : { 0.f, 24.f })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, 0, 68),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            parts.push_back(mScheduler.createPhysicsBody(settings));
+            mBodies.push_back(parts.back());
+        }
+        mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3(0, 0, 64), RagdollStart::RestoredWhole);
+        std::array pose{ JPH::RMat44::sTranslation(RVec3(0, 0, 68)), JPH::RMat44::sTranslation(RVec3(0, 0, 44)) };
+        const float lift = RagdollEnhancement::projectedSupportLift(parts, pose);
+        EXPECT_FLOAT_EQ(lift, 24.f);
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            pose[i].SetTranslation(pose[i].GetTranslation() + RVec3(0, 0, lift));
+            mScheduler.restoreRagdollPart(*parts[i], pose[i], Vec3::sZero(), Vec3::sZero());
+        }
+        mScheduler.fitRestoredFragment(parts);
+        EXPECT_NEAR(parts.front()->GetPosition().GetZ(), 92., .01);
+        EXPECT_NEAR(parts.back()->GetPosition().GetZ(), 68., .01);
+        EXPECT_NEAR(RagdollEnhancement::projectedSupportLift(parts, pose), 0.f, .01);
+        mScheduler.removeRagdollBodies(parts, {}, nullptr);
+    }
+
     TEST_F(JoltWorld, ImportedCreatureUsesThePosedCompoundToClearAThinFloor)
     {
         JPH::MeshShapeSettings mesh;

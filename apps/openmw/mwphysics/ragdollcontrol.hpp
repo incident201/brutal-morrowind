@@ -171,6 +171,8 @@ namespace MWPhysics
         float mMaxSoftTorque = 0, mMaxToneTorque = 0, mMaxAddedAngularSpeed = 0;
         float mMaxSelfPenetration = 0, mCurrentSelfPenetration = 0;
         float mInitialAngularViolation = 0;
+        float mRestoredAngularViolation = 0;
+        float mRestoredJointCorrection = 0;
         std::array<std::uint64_t, 64> mSeen{};
         std::size_t mSeenCursor = 0;
         bool mConfigured = false;
@@ -971,7 +973,8 @@ namespace MWPhysics
                 {"maxToneTorque", mMaxToneTorque}, {"maxAddedAngularSpeed", mMaxAddedAngularSpeed},
                 {"maxSelfPenetration", reportedMaxSelfPen}, {"selfPenetration", combinedPenetration},
                 {"enabledPairPenetration", liveSelfPen}, {"pendingPairPenetration", pendingSelfPen},
-                {"initialAngularViolation", mInitialAngularViolation}, {"activeBodies", active} };
+                {"initialAngularViolation", mInitialAngularViolation}, {"activeBodies", active},
+                {"restoredAngularViolation", mRestoredAngularViolation}, {"restoredJointCorrection", mRestoredJointCorrection} };
             unsigned availableHandProxies = 0, activeHandProxies = 0;
             unsigned availableFootProxies = 0, activeFootProxies = 0;
             for (const auto& shape : mShapes)

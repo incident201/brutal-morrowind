@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <span>
 #include <vector>
 
 #include <Jolt/Jolt.h>
@@ -23,6 +25,23 @@ namespace MWPhysics::RagdollEnhancement
     inline bool finite(const JPH::Quat& value)
     {
         return finite(value.GetX()) && finite(value.GetY()) && finite(value.GetZ()) && finite(value.GetW());
+    }
+
+    // Start the support sweep on the original side of a thin floor
+    // even if straightening a bent joint extends a link below it. Use
+    // one translation for the chain so its new anchors stay connected.
+    inline float projectedSupportLift(std::span<JPH::Body* const> bodies, std::span<const JPH::RMat44> pose)
+    {
+        JPH_ASSERT(bodies.size() == pose.size());
+        float before = std::numeric_limits<float>::max();
+        float after = before;
+        for (std::size_t i = 0; i < pose.size(); ++i)
+        {
+            const auto& shape = *bodies[i]->GetShape();
+            before = std::min(before, shapeBottom(shape, bodies[i]->GetCenterOfMassTransform()));
+            after = std::min(after, shapeBottom(shape, pose[i]));
+        }
+        return std::max(0.f, before - after);
     }
 
     // Stabilize redistributes mass along the chain. For a fine tail or
