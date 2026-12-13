@@ -1,0 +1,343 @@
+#include "apps/openmw/mwrender/limbsevering.hpp"
+#include <components/sceneutil/skeleton.hpp>
+#include <gtest/gtest.h>
+
+namespace
+{
+    using MWRender::DecapitationGeometry;
+    using MWRender::LimbSeveringGeometry;
+
+    osg::ref_ptr<osg::Geometry> box(float x, float low = -4, float high = 4, bool open = false)
+    {
+        osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> points = new osg::Vec3Array;
+        for (float z : { low, high })
+            for (int y : { -1, 1 })
+                for (int s : { -1, 1 })
+                    points->push_back(osg::Vec3f(x + 2 * s, 2 * y, z));
+        geometry->setVertexArray(points);
+        osg::ref_ptr<osg::DrawElementsUInt> triangles = new osg::DrawElementsUInt(GL_TRIANGLES);
+        for (const std::array<unsigned, 3> tri :
+            { std::array<unsigned, 3>{ 0, 1, 3 }, { 0, 3, 2 }, { 4, 6, 7 }, { 4, 7, 5 }, { 0, 4, 5 }, { 0, 5, 1 },
+                { 2, 3, 7 }, { 2, 7, 6 }, { 0, 2, 6 }, { 0, 6, 4 }, { 1, 5, 7 }, { 1, 7, 3 } })
+            for (auto index : tri)
+                triangles->push_back(index);
+        if (open)
+            triangles->erase(triangles->begin() + 12, triangles->begin() + 15);
+        geometry->addPrimitiveSet(triangles);
+        return geometry;
+    }
+
+    LimbSeveringGeometry::Cut descriptor(unsigned bit, std::string name, std::string parent, std::string child,
+        const osg::Vec3f& center, const osg::Matrixf& world)
+    {
+        LimbSeveringGeometry::Cut cut;
+        cut.bit = bit;
+        cut.name = std::move(name);
+        cut.parent = std::move(parent);
+        cut.child = std::move(child);
+        cut.parentWorld = world;
+        cut.childWorld = world;
+        cut.center = center * world;
+        cut.normal = osg::Matrixf::transform3x3(osg::Vec3f(0, 0, 1), world);
+        cut.normal.normalize();
+        cut.length = 20;
+        return cut;
+    }
+
+    void verifyCaps(const LimbSeveringGeometry& geometry)
+    {
+        for (const auto& cut : geometry.cuts)
+            for (unsigned side = 0; side < 2; ++side)
+            {
+                ASSERT_TRUE(cut.caps[side]->getNumChildren() > 0);
+                for (unsigned i = 0; i < cut.caps[side]->getNumChildren(); ++i)
+                {
+                    const auto* cap = cut.caps[side]->getChild(i)->asGeometry();
+                    ASSERT_TRUE(cap && cap->getStateSet());
+                    const auto* points = static_cast<const osg::Vec3Array*>(cap->getVertexArray());
+                    const auto world = side ? cut.childWorld : cut.parentWorld;
+                    for (std::size_t j = 0; j < points->size(); j += 3)
+                    {
+                        const auto a = (*points)[j] * world, b = (*points)[j + 1] * world, c = (*points)[j + 2] * world;
+                        const float winding = ((b - a) ^ (c - a)) * cut.normal * (side ? -1 : 1);
+                        EXPECT_GT(winding, 0) << cut.name << " side " << side << " vertex " << j;
+                    }
+                }
+            }
+        ASSERT_TRUE(geometry.reconstructionError < .02f);
+    }
+
+    struct LimbGeometry : testing::Test
+    {
+        osg::ref_ptr<osg::Group> root = new osg::Group, attachment = new osg::Group;
+        void SetUp() override
+        {
+            root->setName("Bip01 L Thigh");
+            root->setNodeMask(37);
+        }
+
+        const osg::Matrixf world
+            = osg::Matrixf::rotate(.91, osg::Vec3f(1, 2, 3)) * osg::Matrixf::translate(1700, -900, 333);
+        const LimbSeveringGeometry::BoneWorld bones
+            = [this](std::string_view) { return std::optional<osg::Matrixf>(world); };
+        const LimbSeveringGeometry::BoneRegion owner = [](std::string_view) { return 0u; };
+        const LimbSeveringGeometry::BoneTargets targets = [](std::string_view) { return 1u; };
+        const LimbSeveringGeometry::BoneTargets distal = [](std::string_view) { return 0u; };
+        osg::ref_ptr<osg::StateSet> material = new osg::StateSet;
+        DecapitationGeometry::Snapshot snapshot(osg::Geometry* geometry) const
+        {
+            root->addChild(geometry);
+            osg::ref_ptr<osg::Geometry> copy = new osg::Geometry(*geometry, osg::CopyOp::DEEP_COPY_ALL);
+            for (auto& p : *static_cast<osg::Vec3Array*>(copy->getVertexArray()))
+                p = p * world;
+            DecapitationGeometry::Snapshot result;
+            result.geometry = copy;
+            result.sourceDrawable = geometry;
+            result.sourcePath = { root, geometry };
+            return result;
+        }
+        const LimbSeveringGeometry::Cut left = descriptor(1, "leftLeg", "Bip01 L Thigh", "Bip01 L Calf", {}, world);
+    };
+
+    TEST_F(LimbGeometry, CutTransfersWoundsAndRestoresOriginalVisibility)
+    {
+        LimbSeveringGeometry cut;
+        auto geometry = box(0);
+        const auto mesh = snapshot(geometry);
+        const bool built = cut.build(
+            { mesh }, { left }, bones, bones, owner, targets, distal, material, material, 1.f, "Bip01 Pelvis", 0);
+        ASSERT_TRUE(built) << cut.failure;
+        ASSERT_TRUE(cut.mask == 1 && cut.capLoops == 2 && cut.seamFallbacks == 0);
+        ASSERT_TRUE(cut.resultTriangles > cut.sourceTriangles);
+        verifyCaps(cut);
+        SceneUtil::SurfaceDecals::Anchor anchor;
+        anchor.indices = { 0, 4, 5 };
+        anchor.weights = osg::Vec3f(.5, .25, .25);
+        auto b = anchor, c = anchor;
+        b.weights = osg::Vec3f(.1, .8, .1);
+        c.weights = osg::Vec3f(.2, .1, .7);
+        cut.bindDecalSource(geometry, 1, 0, "skin", 5);
+        cut.addDecal(1, 0, "skin", 5, { { anchor, b, c }, material, ~0u });
+        ASSERT_TRUE(cut.decalTriangles > 0);
+        cut.prepareDrawBuffers();
+        cut.originals.emplace_back(root, root->getNodeMask());
+        root->setNodeMask(0);
+        for (auto& region : cut.regions)
+            attachment->addChild(region);
+        for (auto& face : cut.cuts[0].caps)
+            attachment->addChild(face);
+        cut.committed = true;
+        cut.restore();
+        ASSERT_TRUE(root->getNodeMask() == 37 && attachment->getNumChildren() == 0);
+        cut.clearDecals();
+        ASSERT_TRUE(cut.decalTriangles == 0);
+        // Hidden staging is rolled back without changing the still-visible source.
+        root->setNodeMask(19);
+        for (auto& region : cut.regions)
+        {
+            region->setNodeMask(0);
+            attachment->addChild(region);
+        }
+        cut.restore();
+        ASSERT_TRUE(root->getNodeMask() == 19 && attachment->getNumChildren() == 0);
+        root->setNodeMask(37);
+    }
+
+    TEST_F(LimbGeometry, ShortGapInAnOpenSleeveIsJoinedBeforeCapping)
+    {
+        LimbSeveringGeometry cut;
+        auto geometry = box(0, -4, 4, true);
+        ASSERT_TRUE(cut.build({ snapshot(geometry) }, { left }, bones, bones, owner, targets, distal, material,
+            material, 1.f, "Bip01 Pelvis", 0));
+        EXPECT_EQ(cut.openCutEdges, 0u);
+        EXPECT_EQ(cut.uncappedOpaqueMeshes, 0u);
+        EXPECT_EQ(cut.capLoops, 2u);
+        EXPECT_EQ(cut.seamFallbacks, 0u);
+        verifyCaps(cut);
+    }
+
+    TEST_F(LimbGeometry, ModularMeshesCanEndAtSeparateRims)
+    {
+        LimbSeveringGeometry cut;
+        // No triangle crosses the selected plane: each modular part ends at its joint rim.
+        auto proximal = box(0, -4, -.1f), distalMesh = box(0, .1f, 4);
+        ASSERT_TRUE(cut.build({ snapshot(proximal), snapshot(distalMesh) }, { left }, bones, bones, owner, targets,
+            distal, material, material, 1.f, "Bip01 Pelvis", 0));
+        ASSERT_TRUE(cut.seamFallbacks == 2);
+        verifyCaps(cut);
+    }
+
+    TEST_F(LimbGeometry, SelfCrossingRimStillProducesTwoCaps)
+    {
+        // A folded skin can produce a closed edge graph with a self-crossing
+        // projected rim. Its signed area cancels, so ordinary cap preparation
+        // produces no usable triangles even though contour validation succeeded.
+        osg::ref_ptr<osg::Geometry> folded = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> points = new osg::Vec3Array;
+        for (float z : { -4.f, 4.f })
+            for (const auto& xy : { osg::Vec2f(-2, -2), osg::Vec2f(2, 2), osg::Vec2f(-2, 2), osg::Vec2f(2, -2) })
+                points->push_back(osg::Vec3f(xy.x(), xy.y(), z));
+        folded->setVertexArray(points);
+        osg::ref_ptr<osg::DrawElementsUInt> indices = new osg::DrawElementsUInt(GL_TRIANGLES);
+        for (unsigned i = 0; i < 4; ++i)
+            for (unsigned index : { i, (i + 1) % 4, i + 4, (i + 1) % 4, (i + 1) % 4 + 4, i + 4 })
+                indices->push_back(index);
+        folded->addPrimitiveSet(indices);
+        const auto mesh = snapshot(folded);
+        auto atFold = left;
+        atFold.center = osg::Vec3f(0, 0, .7f) * world;
+        std::vector<MWRender::CutSegment> segments;
+        osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> triangles;
+        mesh.geometry->accept(triangles);
+        const auto* posed = static_cast<const osg::Vec3Array*>(mesh.geometry->getVertexArray());
+        for (const auto& tri : triangles.triangles)
+            MWRender::appendCutSegment(
+                { (*posed)[tri[0]], (*posed)[tri[1]], (*posed)[tri[2]] }, atFold.center, atFold.normal, segments);
+        std::vector<osg::Vec3f> contourPoints;
+        std::vector<std::vector<int>> loops;
+        ASSERT_TRUE(MWRender::buildCutContours(segments, contourPoints, loops) == 0 && loops.size() == 1);
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build(
+            { mesh }, { atFold }, bones, bones, owner, targets, distal, material, material, 1.f, "Bip01 Pelvis", 0));
+        ASSERT_TRUE(cut.seamFallbacks == 2 && cut.capTriangles > 0 && cut.capLoops == 2);
+        verifyCaps(cut);
+    }
+
+    TEST_F(LimbGeometry, BothLegsShareOneSkinAndKeepFoldedExtremities)
+    {
+        // Both legs in a single skinned source must be partitioned once, without
+        // duplicated torso surfaces or a plane amputating the opposite leg.
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        osg::ref_ptr<SceneUtil::RigGeometry> rig = new SceneUtil::RigGeometry;
+        auto geometry = box(-6), other = box(6);
+        auto* points = static_cast<osg::Vec3Array*>(geometry->getVertexArray());
+        const auto* extra = static_cast<const osg::Vec3Array*>(other->getVertexArray());
+        points->insert(points->end(), extra->begin(), extra->end());
+        auto* indices = static_cast<osg::DrawElementsUInt*>(geometry->getPrimitiveSet(0));
+        for (unsigned index : *static_cast<const osg::DrawElementsUInt*>(other->getPrimitiveSet(0)))
+            indices->push_back(index + 8);
+        for (const auto& bent : { box(-6, 14, 18), box(-6, -18, -14) })
+        {
+            const unsigned offset = points->size();
+            const auto* bentPoints = static_cast<const osg::Vec3Array*>(bent->getVertexArray());
+            points->insert(points->end(), bentPoints->begin(), bentPoints->end());
+            for (unsigned index : *static_cast<const osg::DrawElementsUInt*>(bent->getPrimitiveSet(0)))
+                indices->push_back(index + offset);
+        }
+        rig->setSourceGeometry(geometry);
+        rig->setTransform(osg::Matrixf::identity());
+        rig->setBoneInfo({ { "Bip01 L Thigh", {}, osg::Matrixf::identity() },
+            { "Bip01 R Thigh", {}, osg::Matrixf::identity() }, { "Bip01 L Foot", {}, osg::Matrixf::identity() },
+            { "Bip01 L Calf", {}, osg::Matrixf::identity() }, { "Bip01 R Calf", {}, osg::Matrixf::identity() } });
+        std::vector<SceneUtil::RigGeometry::BoneWeights> weights(32);
+        // Each joint spans thigh and calf weights. The last two boxes
+        // are the upper thigh and foot folded across the same plane.
+        constexpr std::array<unsigned, 8> ownerBone{ 0, 3, 1, 4, 0, 0, 2, 2 };
+        for (unsigned i = 0; i < weights.size(); ++i)
+            weights[i] = { { ownerBone[i / 4], 1.f } };
+        rig->setInfluences(weights);
+        skeleton->addChild(rig);
+        DecapitationGeometry::Snapshot mesh;
+        mesh.geometry = geometry;
+        mesh.sourceDrawable = rig.get();
+        mesh.sourcePath = { skeleton.get(), rig.get() };
+        const auto identity = osg::Matrixf::identity();
+        const LimbSeveringGeometry::BoneWorld identityBones
+            = [identity](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const LimbSeveringGeometry::BoneTargets legTargets
+            = [](std::string_view name) { return name.starts_with("Bip01 R ") ? 2u : 1u; };
+        const LimbSeveringGeometry::BoneTargets foot
+            = [](std::string_view name) { return name == "Bip01 L Foot" ? 1u : 0u; };
+        const LimbSeveringGeometry::BoneRegion legOwner = [](std::string_view name) {
+            if (name == "Bip01 R Calf")
+                return 2u;
+            return name == "Bip01 L Foot" || name == "Bip01 L Calf" ? 1u : 0u;
+        };
+        const auto l = descriptor(1, "leftLeg", "Bip01 L Thigh", "Bip01 L Calf", { -6, 0, 0 }, identity);
+        const auto r = descriptor(2, "rightLeg", "Bip01 R Thigh", "Bip01 R Calf", { 6, 0, 0 }, identity);
+        // Moving the calf skin entirely onto the thighs used to leave
+        // a cap floating over an empty detached limb.
+        LimbSeveringGeometry missingCalves;
+        EXPECT_FALSE(missingCalves.build({ mesh }, { l, r }, identityBones, identityBones, owner, legTargets, foot,
+            material, material, 1.f, "Bip01 Pelvis", 0));
+        EXPECT_EQ(missingCalves.failure, 10);
+
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ mesh }, { l, r }, identityBones, identityBones, legOwner, legTargets, foot, material,
+            material, 1.f, "Bip01 Pelvis", 0))
+            << cut.failure << " caps " << cut.capLoops << " articulation " << cut.articulatedSurfaces << " triangles "
+            << cut.resultTriangles << " reconstruction " << cut.reconstructionError;
+        ASSERT_TRUE(cut.mask == 3 && cut.sources.size() == 1 && cut.sourceTriangles == 48);
+        ASSERT_TRUE(cut.articulatedSurfaces == 3 && cut.capLoops == 4 && cut.regions.size() == 3);
+        verifyCaps(cut);
+        const auto countZ = [&](unsigned region, bool positive) {
+            const auto* partGeometry = cut.regions[region]->getChild(0)->asGeometry();
+            const auto* p = static_cast<const osg::Vec3Array*>(partGeometry->getVertexArray());
+            return std::count_if(
+                p->begin(), p->end(), [&](const auto& v) { return positive ? v.z() > 10 : v.z() < -10; });
+        };
+        ASSERT_TRUE(countZ(0, true) == 36 && countZ(1, true) == 0); // Bent upper thigh remains on body.
+        ASSERT_TRUE(countZ(0, false) == 0 && countZ(1, false) == 36); // Folded foot follows detached calf.
+    }
+
+    TEST_F(LimbGeometry, AShirtAcrossTwoJointsIsPartitionedOnce)
+    {
+        root->setName("Bip01 Spine1");
+        const auto shirt = box(0, -6, 6);
+        auto collar = descriptor(16, "head", "Bip01 Neck", "Bip01 Head", { 0, 0, 3 }, world);
+        auto waist = descriptor(32, "waist", "Bip01 Pelvis", "Bip01 Spine1", { 0, 0, -2 }, world);
+        const auto region = [](std::string_view name) {
+            if (name == "Bip01 Head")
+                return 1u;
+            if (name == "Bip01 Neck" || name == "Bip01 Spine1")
+                return 2u;
+            return 0u;
+        };
+        const auto affected = [](std::string_view) { return 16u | 32u; };
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ snapshot(shirt) }, { collar, waist }, bones, bones, region, affected, distal, material,
+            material, 1.f, "Bip01 Pelvis", 0))
+            << cut.failure;
+        ASSERT_EQ(cut.regions.size(), 3u);
+        EXPECT_EQ(cut.sources.size(), 1u);
+        EXPECT_EQ(cut.sourceTriangles, 12u);
+        EXPECT_EQ(cut.capLoops, 4u);
+        EXPECT_EQ(cut.seamTearEdges, 0u);
+        EXPECT_EQ(cut.openCutEdges, 0u);
+        verifyCaps(cut);
+        double area = 0;
+        for (unsigned i = 0; i < cut.regions.size(); ++i)
+        {
+            ASSERT_EQ(cut.regions[i]->getNumChildren(), 1u);
+            const auto* mesh = cut.regions[i]->getChild(0)->asGeometry();
+            ASSERT_NE(mesh, nullptr);
+            const auto* vertices = dynamic_cast<const osg::Vec3Array*>(mesh->getVertexArray());
+            ASSERT_NE(vertices, nullptr);
+            ASSERT_EQ(vertices->size() % 3, 0u);
+            for (const auto& v : *vertices)
+            {
+                if (i == 0)
+                {
+                    EXPECT_LE(v.z(), -1.999f);
+                }
+                if (i == 1)
+                {
+                    EXPECT_GE(v.z(), 2.999f);
+                }
+                if (i == 2)
+                {
+                    EXPECT_GE(v.z(), -2.001f);
+                    EXPECT_LE(v.z(), 3.001f);
+                }
+            }
+            for (std::size_t j = 0; j < vertices->size(); j += 3)
+            {
+                const auto& a = (*vertices)[j];
+                area += .5 * (((*vertices)[j + 1] - a) ^ ((*vertices)[j + 2] - a)).length();
+            }
+        }
+        // No duplicated or missing triangle patches between the three pieces.
+        EXPECT_NEAR(area, 2 * 4 * 4 + 4 * 4 * 12, .08);
+    }
+}

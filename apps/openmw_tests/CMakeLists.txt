@@ -19,6 +19,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     mwrender/testbrutalblood.cpp
     mwrender/testcutsurface.cpp
+    mwrender/testlimbsevering.cpp
     mwrender/testplayerview.cpp
     mwrender/testreleasedequipment.cpp
 

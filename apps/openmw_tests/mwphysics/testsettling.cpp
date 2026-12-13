@@ -1434,6 +1434,52 @@ namespace
         mScheduler.removeRagdollBodies({ body }, {}, nullptr);
     }
 
+    TEST(LimbPose, AllLegacyLimbMasksRestoreInAnExteriorWithoutAcceptingMalformedPoses)
+    {
+        using namespace MWPhysics::LimbSevering;
+        const auto frame = JPH::RMat44::sRotationTranslation(
+            Quat::sRotation(Vec3::sAxisZ(), .8f), RVec3(96515, 115568, 1474));
+        std::array<JPH::RMat44, PartCount> parts;
+        for (std::size_t i = 0; i < parts.size(); ++i)
+            parts[i] = frame * JPH::RMat44::sRotationTranslation(
+                Quat::sRotation(Vec3::sAxisX(), .13f * i), RVec3(i * 230, i * 70, 12));
+        for (unsigned mask = 1; mask <= 15; ++mask)
+        {
+            const auto pose = encodePose(mask, parts, frame);
+            ASSERT_EQ(pose.size(), 316u);
+            const auto restored = decodePose(pose, mask, frame);
+            ASSERT_TRUE(restored);
+            for (std::size_t i = 0; i < parts.size(); ++i)
+            {
+                EXPECT_LT((parts[i].GetTranslation() - (*restored)[i].GetTranslation()).Length(), .04);
+                EXPECT_NEAR(std::abs(parts[i].GetQuaternion().Dot((*restored)[i].GetQuaternion())), 1.f, .00001f);
+            }
+            EXPECT_FALSE(decodePose(pose, mask ^ 1, frame));
+            EXPECT_FALSE(decodePose(pose + "x", mask, frame));
+            EXPECT_FALSE(decodePose(pose.substr(0, pose.size() - 1), mask, frame));
+            auto bad = pose;
+            bad.replace(8, 4, 4, char(255));
+            EXPECT_FALSE(decodePose(bad, mask, frame));
+            bad = pose;
+            bad.replace(8 + 3 * sizeof(float), 4 * sizeof(float), 4 * sizeof(float), char(0));
+            EXPECT_FALSE(decodePose(bad, mask, frame));
+        }
+        EXPECT_TRUE(encodePose(16, parts, frame).empty());
+        parts[0] = frame * JPH::RMat44::sTranslation(RVec3(MaximumOffset * 2, 0, 0));
+        EXPECT_TRUE(encodePose(1, parts, frame).empty());
+    }
+
+    TEST(LimbPose, SeparationSpeedIsIndependentOfTheImpactAndZeroOnLoad)
+    {
+        using namespace MWPhysics::LimbSevering;
+        const Vec3 direction(12, -6, 9);
+        const auto velocity = separationVelocity(direction);
+        EXPECT_NEAR(velocity.Length(), 40.f, .0001f);
+        EXPECT_NEAR(velocity.Normalized().Dot(direction.Normalized()), 1.f, .00001f);
+        EXPECT_EQ(separationVelocity(Vec3::sZero()).LengthSq(), 0.f);
+        EXPECT_EQ(separationVelocity(Vec3(std::numeric_limits<float>::quiet_NaN(), 0, 0)).LengthSq(), 0.f);
+    }
+
     TEST(LimbPose, BoneRotationsHaveAnExplicitFormatEvenOnAnElevenLinkCreature)
     {
         using namespace MWPhysics::LimbSevering;
