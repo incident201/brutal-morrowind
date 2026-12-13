@@ -900,6 +900,26 @@ namespace
         EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 3));
     }
 
+    TEST_F(JoltWorld, AnInterlockedThinLimbWaitsForClearanceEvenBelowTheWorldLimit)
+    {
+        auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);
+        auto* arm = add(new JPH::SphereShape(2), RVec3(9, 0, 20), Layers::RAGDOLL);
+        RagdollController rig;
+        rig.mCreature = true;
+        rig.mBodies = { chest, arm };
+        rig.mAnatomy = new JPH::GroupFilterTable(2);
+        RagdollControlConfig config;
+        config.enabled = true;
+        rig.configure(config, &mWorld);
+        rig.beforeStep(1.f / 120);
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 1));
+        ASSERT_EQ(rig.mPendingCollisionPairs.size(), 1u);
+        mWorld.GetBodyInterface().SetPosition(arm->GetID(), RVec3(13, 0, 20), JPH::EActivation::Activate);
+        rig.afterStep(&mWorld, .05f);
+        EXPECT_TRUE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_TRUE(rig.mPendingCollisionPairs.empty());
+    }
+
     TEST_F(JoltWorld, SeveringACreatureKeepsAnatomicalExclusionsOnTheSurvivingLinks)
     {
         auto* root = add(new JPH::SphereShape(5), RVec3(0, 0, 20), Layers::RAGDOLL);

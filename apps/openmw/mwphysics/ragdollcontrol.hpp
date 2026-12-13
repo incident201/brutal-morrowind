@@ -360,8 +360,16 @@ namespace MWPhysics
             std::erase_if(mPendingCollisionPairs, [&](const auto& pair) {
                 auto* a = mBodies[pair.first];
                 auto* b = mBodies[pair.second];
-                if ((!a->IsActive() && !b->IsActive())
-                    || (!aabbClear(a, b, std::max(0.f, minDistance)) && separation(a, b) < minDistance))
+                if (!a->IsActive() && !b->IsActive())
+                    return false;
+                // The world's penetration limit may exceed the entire
+                // width of a forearm. A saved arm embedded past its own
+                // radius must clear the torso before contacts can push it
+                // out on the wrong side of the elbow.
+                const float clearance = minDistance < 0.f
+                    ? std::max(minDistance, -std::min(a->GetShape()->GetInnerRadius(), b->GetShape()->GetInnerRadius()))
+                    : minDistance;
+                if (!aabbClear(a, b, std::max(0.f, clearance)) && separation(a, b) < clearance)
                     return false;
                 allowCollision(a, b, true);
                 mCollisionPairs.push_back(pair);
