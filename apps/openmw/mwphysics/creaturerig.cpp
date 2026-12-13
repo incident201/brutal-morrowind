@@ -54,6 +54,30 @@
 
 namespace MWPhysics
 {
+    struct CreatureHullFit
+    {
+        struct Group
+        {
+            std::string mSource;
+            bool mSkinned = false;
+            std::vector<osg::Vec3f> mPoints;
+            std::vector<std::array<unsigned, 3>> mTriangles;
+            std::string mPivot{};
+        };
+
+        struct Child
+        {
+            std::size_t mGroup;
+            std::string mBone;
+            osg::Matrixf mPartToBone;
+        };
+        std::vector<Group> mGroups;
+        std::vector<Child> mChildren;
+        float mFallbackRadius;
+        float mMinThickness;
+        bool mSimplify;
+    };
+
     // Use the same eigensolver as Jolt's principal inertia calculation.
     // Pivot selection needs the largest principal axis first.
     std::array<osg::Vec3f, 3> creaturePrincipalAxes(
@@ -321,14 +345,7 @@ namespace MWPhysics
             return outA.size() >= 6 && outB.size() >= 6;
         }
 
-        struct LocalGroup
-        {
-            std::string mSource;
-            bool mSkinned = false;
-            std::vector<osg::Vec3f> mPoints;
-            std::vector<std::array<unsigned, 3>> mTriangles;
-            std::string mPivot{};
-        };
+        using LocalGroup = CreatureHullFit::Group;
 
         struct PartBounds
         {
@@ -2013,6 +2030,7 @@ namespace MWPhysics
                 {
                     LocalGroup lg;
                     lg.mSource = mg.mSource;
+                    lg.mPivot = mg.mPivot;
                     lg.mSkinned = mg.mSkinned;
                     lg.mPoints.reserve(mg.mPoints.size());
                     for (const auto& mp : mg.mPoints)
@@ -2043,7 +2061,7 @@ namespace MWPhysics
                     localGroups.clear();
                     for (const auto& mg : parts[lower].mModelGroups)
                     {
-                        LocalGroup lg{ mg.mSource, mg.mSkinned, {}, {} };
+                        LocalGroup lg{ mg.mSource, mg.mSkinned, {}, {}, mg.mPivot };
                         lg.mPoints.reserve(mg.mPoints.size());
                         for (const auto& mp : mg.mPoints)
                         {
@@ -2065,9 +2083,37 @@ namespace MWPhysics
                 // A flat foot bearing the entire chain can pivot across a
                 // one-sided triangle during the angular part of a step.
                 // Give only those thin soles a load-bearing contact patch.
-                part.mHulls = buildPartHulls(localGroups, (bodyDiag * 0.03f) / meanScale,
-                    foot ? 2.f * partMinThickness : partMinThickness,
-                    archetype != CreatureArchetype::Aquatic);
+                const float radius = bodyDiag * .03f / meanScale;
+                const float thickness = foot ? 2.f * partMinThickness : partMinThickness;
+                const bool simplify = archetype != CreatureArchetype::Aquatic;
+                part.mHulls = buildPartHulls(localGroups, radius, thickness, simplify);
+
+                std::vector<CreatureHullFit::Child> children;
+                for (std::size_t g = 0; g < localGroups.size(); ++g)
+                {
+                    const auto& group = localGroups[g];
+                    const auto& source = group.mSkinned ? group.mSource : group.mPivot;
+                    if (source.empty() || source == lower || !liveBones.contains(source))
+                        continue;
+                    // Stop at the next physical bone. Its motion is handled
+                    // by a joint and must never deform this body's hull.
+                    auto ancestor = source;
+                    bool animated = false;
+                    while (!ancestor.empty() && !parts.contains(ancestor))
+                    {
+                        animated |= td.mAnimatedPivots.contains(ancestor);
+                        ancestor = td.mBones.at(ancestor).mParentLower;
+                    }
+                    if (ancestor != lower || !animated)
+                        continue;
+                    const auto& node = td.mBones.at(source);
+                    osg::Matrixf inverse;
+                    if (inverse.invert(node.mBindWorld))
+                        children.push_back({ g, node.mOriginalName, part.mBindWorld * inverse });
+                }
+                if (!children.empty())
+                    part.mHullFit = std::make_shared<const CreatureHullFit>(CreatureHullFit{
+                        std::move(localGroups), std::move(children), radius, thickness, simplify });
 
                 // Volume-weighted COM, total volume, and bounding principal dimensions in bone-local space.
                 float volSum = 0.f;
@@ -2629,6 +2675,64 @@ namespace MWPhysics
         caps.canSeverLegs = true;
         caps.torsoScale = computeTorsoScale();
         return caps;
+    }
+
+    std::vector<CreatureHull> CreatureRigPart::fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const
+    {
+        if (!mHullFit)
+            return {};
+        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(actor);
+        const auto* owner = animation ? animation->getNode(mBone) : nullptr;
+        if (!owner)
+            return {};
+
+        // Evaluate each welded child in its parent's local frame. Taking
+        // the relative path avoids subtracting two large world positions
+        // on the mainland. No live node or pose is kept in the model cache.
+        const auto& fit = *mHullFit;
+        std::vector<CreatureHullFit::Group> groups;
+        float movement2 = 0.f;
+        for (const auto& child : fit.mChildren)
+        {
+            const auto* node = animation->getNode(child.mBone);
+            if (!node)
+                continue;
+            const auto paths = node->getParentalNodePaths();
+            if (paths.empty())
+                continue;
+            const auto& path = paths.front();
+            const auto it = std::find(path.begin(), path.end(), owner);
+            if (it == path.end())
+                continue;
+            const auto local = SceneUtil::computeLocalToWorldUnmasked(osg::NodePath(it + 1, path.end()));
+            const auto deform = child.mPartToBone * osg::Matrixf(local);
+            if (groups.empty())
+                groups = fit.mGroups;
+            for (auto& point : groups[child.mGroup].mPoints)
+            {
+                const osg::Vec3f posed = point * deform;
+                if (!isFiniteVec(posed))
+                    return {};
+                movement2 = std::max(movement2, (posed - point).length2());
+                point = posed;
+            }
+        }
+        // Keep the cached hull for changes smaller than its contact skin.
+        if (movement2 < .25f * fit.mMinThickness * fit.mMinThickness)
+            return {};
+
+        auto hulls = buildPartHulls(groups, fit.mFallbackRadius, fit.mMinThickness, fit.mSimplify);
+        osg::Vec3f weighted;
+        float volume = 0.f;
+        for (const auto& hull : hulls)
+        {
+            weighted += hull.mCenter * hull.mVolume;
+            volume += hull.mVolume;
+        }
+        if (volume <= 1.e-3f || !std::isfinite(volume) || !isFiniteVec(weighted))
+            return {};
+        center = weighted / volume;
+        return hulls;
     }
 
     const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr, bool* buildBudget)

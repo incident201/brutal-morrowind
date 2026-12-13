@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWPHYSICS_CREATURERIG_H
 #define OPENMW_MWPHYSICS_CREATURERIG_H
 #include <array>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,8 @@ namespace MWPhysics
         float mMinThickness = 1.f;
     };
 
+    struct CreatureHullFit;
+
     // One rigid body of a creature ragdoll, derived directly from the model's visible geometry
     // and bind-pose skeleton in runtime (cached per model path).
     struct CreatureRigPart
@@ -58,6 +61,11 @@ namespace MWPhysics
         bool mIsTail = false;
         bool mIsAppendage = false; // tail, tentacle, antenna, long thin limb tip
         bool mIsThin = false;      // very high aspect ratio (e.g. netch tentacle, whip tail)
+
+        // A welded child can have its own animation. Only such parts keep
+        // their source points, shared by every instance of the model.
+        std::shared_ptr<const CreatureHullFit> mHullFit;
+        std::vector<CreatureHull> fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const;
     };
 
     struct CreatureRig

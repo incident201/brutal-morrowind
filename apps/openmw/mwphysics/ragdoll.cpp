@@ -1080,7 +1080,9 @@ namespace MWPhysics
             if (!std::isfinite(size) || size <= 1e-3f)
                 throw std::runtime_error("Invalid creature bone scale: " + def.mBone);
 
-            const osg::Vec3f center = def.mCenter * bone;
+            auto localCenter = def.mCenter;
+            const auto posedHulls = def.fitAnimatedHulls(actor, localCenter);
+            const osg::Vec3f center = localCenter * bone;
             osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, bone);
             for (int i = 0; i < 3; ++i)
                 if (!std::isfinite(center[i]) || !std::isfinite(axisWorld[i]))
@@ -1103,7 +1105,7 @@ namespace MWPhysics
             // participate in sweeps, contacts and buoyancy with the same shape.
             JPH::StaticCompoundShapeSettings compound;
             JPH::ShapeRefC single;
-            for (const auto& hull : def.mHulls)
+            for (const auto& hull : posedHulls.empty() ? def.mHulls : posedHulls)
             {
                 if (hull.mVertices.size() < 4)
                     continue;
