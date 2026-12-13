@@ -1688,10 +1688,18 @@ namespace MWRender
             if (VFS::Path::Normalized vampireHead = getVampireHead(mNpc->mRace, isFemale); !vampireHead.empty())
                 mHeadModel = std::move(vampireHead);
 
-        bool is1stPerson = mViewMode == VM_FirstPerson && !useFullBodyFirstPerson();
-        bool isBeast = (race->mData.mFlags & ESM::Race::Beast) != 0;
-        mBeastRace = isBeast && !isWerewolf;
+        mBeastRace = (race->mData.mFlags & ESM::Race::Beast) && !isWerewolf;
+        loadNpcAnimations(true);
+        updateBodyAwareness();
+        updatePlayerShadow();
+    }
 
+    void NpcAnimation::loadNpcAnimations(bool rebuildSkeleton)
+    {
+        const bool is1stPerson = mViewMode == VM_FirstPerson && !useFullBodyFirstPerson();
+        const bool isWerewolf = mNpcType == Type_Werewolf;
+        const bool isFemale = !mNpc->isMale();
+        const bool isBeast = mBeastRace;
         std::string_view base;
         if (!isWerewolf)
         {
@@ -1724,29 +1732,32 @@ namespace MWRender
             smodel = Misc::ResourceHelpers::correctActorModelPath(model, mResourceSystem->getVFS());
         }
 
-        setObjectRoot(smodel, true, true, false);
-
-        mStableCrossbowEyeLocal = osg::Vec3f(0.f, 0.f, 124.37f);
-        if (mViewmodelSet == BrutalViewmodel_Crossbow && mObjectRoot)
+        if (rebuildSkeleton)
         {
-            const osg::Node* cam = getNode("Camera");
-            if (!cam)
-                cam = getNode("Head");
-            if (cam)
+            setObjectRoot(smodel, true, true, false);
+
+            mStableCrossbowEyeLocal = osg::Vec3f(0.f, 0.f, 124.37f);
+            if (mViewmodelSet == BrutalViewmodel_Crossbow && mObjectRoot)
             {
-                osg::Matrixf local;
-                const osg::Node* cur = cam;
-                while (cur && cur != mObjectRoot.get())
+                const osg::Node* cam = getNode("Camera");
+                if (!cam)
+                    cam = getNode("Head");
+                if (cam)
                 {
-                    if (const auto* mt = dynamic_cast<const osg::MatrixTransform*>(cur))
-                        local = local * mt->getMatrix();
-                    cur = cur->getNumParents() > 0 ? cur->getParent(0) : nullptr;
+                    osg::Matrixf local;
+                    const osg::Node* cur = cam;
+                    while (cur && cur != mObjectRoot.get())
+                    {
+                        if (const auto* mt = dynamic_cast<const osg::MatrixTransform*>(cur))
+                            local = local * mt->getMatrix();
+                        cur = cur->getNumParents() > 0 ? cur->getParent(0) : nullptr;
+                    }
+                    if (cur == mObjectRoot.get())
+                        mStableCrossbowEyeLocal = local.getTrans();
                 }
-                if (cur == mObjectRoot.get())
-                    mStableCrossbowEyeLocal = local.getTrans();
             }
+            updateParts();
         }
-        updateParts();
 
         if (!base.empty())
             addAnimSource(base, smodel);
@@ -1828,8 +1839,6 @@ namespace MWRender
         }
 
         mWeaponAnimationTime->updateStartTime();
-        updateBodyAwareness();
-        updatePlayerShadow();
     }
 
     bool NpcAnimation::skipAdditionalAnimation(const VFS::Path::Normalized& kf) const
@@ -3103,6 +3112,15 @@ namespace MWRender
 
     void NpcAnimation::reloadBrutalAnimations()
     {
+        if (isRagdollPose() && mPtr != MWMechanics::getPlayer())
+        {
+            // NPC animation packs share the skeleton. The physics pose already
+            // stopped its clips. Replace only the sources for the next recovery
+            // or resurrection, keeping the live bones, equipment and cuts.
+            clearAnimSources();
+            loadNpcAnimations(false);
+            return;
+        }
         rebuild();
         if (MWRender::Camera* camera = MWBase::Environment::get().getWorld()->getCamera();
             camera && camera->getTrackingPtr() == mPtr)

@@ -580,6 +580,7 @@ namespace MWRender
         float mAimingFactor;
 
         void updateNpcBase();
+        void loadNpcAnimations(bool rebuildSkeleton);
 
         NpcType getNpcType() const;
 
