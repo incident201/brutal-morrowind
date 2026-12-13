@@ -45,7 +45,18 @@ namespace MWPhysics
             ? Misc::Convert::toJolt<JPH::Vec3>(
                 osg::Matrixf::transform3x3(child.mBindBendAxisParent, parent.mBindWorld)).NormalizedOr(JPH::Vec3::sAxisZ())
             : JPH::Vec3::sAxisZ();
-        const auto frame = makeJointQuat(x, z);
+        auto frame = makeJointQuat(x, z);
+        if (parent.mIsThin && !child.mIsThin && !child.mHasDistalBone && !child.mIsRider)
+        {
+            // A broad claw at the end of a thin limb can be widest across
+            // the grip. Twisting around that axis swings its whole mass into
+            // the torso. Align twist with the lever from pivot to mass center
+            // and carry the bend plane along by the shortest rotation.
+            const auto lever = Misc::Convert::toJolt<JPH::Vec3>(
+                osg::Matrixf::transform3x3(child.mCenter, child.mBindWorld));
+            const auto axis = frame.RotateAxisX();
+            frame = (JPH::Quat::sFromTo(axis, lever.NormalizedOr(axis)) * frame).Normalized();
+        }
         return { extractMatrixQuat(parent.mBindWorld).Conjugated() * frame,
             extractMatrixQuat(child.mBindWorld).Conjugated() * frame };
     }

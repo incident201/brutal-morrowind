@@ -2404,6 +2404,7 @@ namespace MWPhysics
                 }
                 const float halfSpan = std::max(0.5f * (maxA - minA), 1.f);
                 part.mAxis = primaryAxis;
+                part.mHasDistalBone = axisFromSkeleton || !childrenOf[i].empty();
                 part.mRadius = std::max(maxRad * 0.78f, 1.2f);
                 part.mHalfLength = std::max(halfSpan - part.mRadius, 0.1f);
                 part.mIsRider = riderBones.contains(lower);

@@ -990,6 +990,34 @@ namespace
         }
     }
 
+    TEST(CreatureRig, TerminalClawTwistsAboutTheLeverWithoutMovingItsMassCenter)
+    {
+        CreatureRigPart parent, child;
+        parent.mIsThin = true;
+        child.mAxis.set(.6f, .8f, 0.f);
+        child.mCenter.set(150.f, 0.f, 0.f);
+        for (const float side : { 1.f, -1.f })
+        {
+            child.mBindWorld = osg::Matrixf::scale(side, 1.f, 1.f) * osg::Matrixf::translate(7.f, 8.f, 9.f);
+            child.mHasDistalBone = false;
+            const auto joint = creatureJointBasis(parent, child);
+            const auto a = extractMatrixQuat(parent.mBindWorld) * joint.mParent;
+            const auto b = extractMatrixQuat(child.mBindWorld) * joint.mChild;
+            EXPECT_NEAR(std::abs(a.Dot(b)), 1.f, 1.e-5f);
+            const Vec3 lever(side * 150.f, 0.f, 0.f);
+            EXPECT_TRUE((Quat::sRotation(b.RotateAxisX(), JPH::DegreesToRadians(25.f)) * lever)
+                            .IsClose(lever, 1.e-7f));
+
+            child.mHasDistalBone = true;
+            const auto authored = creatureJointBasis(parent, child);
+            EXPECT_TRUE(authored.mParent.RotateAxisX().IsClose(Vec3(side * .6f, .8f, 0.f)));
+        }
+        child.mHasDistalBone = false;
+        child.mBindWorld.makeIdentity();
+        child.mCenter.set(0.f, 0.f, 0.f);
+        EXPECT_TRUE(creatureJointBasis(parent, child).mParent.RotateAxisX().IsClose(Vec3(.6f, .8f, 0.f)));
+    }
+
     TEST(CreatureRig, BipedLimitFollowsTheBoneWhenReloadingARotatedBody)
     {
         CreatureRigPart hip;

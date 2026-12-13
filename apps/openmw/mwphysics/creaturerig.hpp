@@ -57,6 +57,7 @@ namespace MWPhysics
         float mSwing1 = 45.f, mSwing2 = 35.f, mTwist = 20.f;
         osg::Vec3f mBindBendAxisParent; // natural hinge axis in parent bone-local space when mHasBendAxis
         bool mHasBendAxis = false;
+        bool mHasDistalBone = false; // a joint or skinned child defines the end of the segment
         bool mIsWing = false;
         bool mIsTail = false;
         bool mIsAppendage = false; // tail, tentacle, antenna, long thin limb tip
