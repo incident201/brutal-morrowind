@@ -25,6 +25,35 @@ namespace MWPhysics::RagdollEnhancement
         return finite(value.GetX()) && finite(value.GetY()) && finite(value.GetZ()) && finite(value.GetW());
     }
 
+    // Stabilize redistributes mass along the chain. For a fine tail or
+    // tentacle the resulting mass can be much larger than its hull would
+    // carry at the mean density. Give it at least the axial moment of a
+    // square section at that density, retaining Jolt's principal axes.
+    inline void setLinkMass(JPH::MotionProperties& motion, const JPH::MassProperties& props, float volume,
+        float meanSpecificVolume)
+    {
+        motion.SetMassProperties(JPH::EAllowedDOFs::All, props);
+        // Jolt orders moments largest first. Limit their ratio for the
+        // iterative solver so that an off-centre contact on a thin link
+        // cannot turn into a large twist while bending barely responds.
+        const auto inverse = motion.GetInverseInertiaDiagonal();
+        constexpr float maxRatio = 64.f;
+        float minimum = 1.f / (inverse.GetX() * maxRatio);
+        const float targetVolume = props.mMass * meanSpecificVolume;
+        if (targetVolume > volume)
+        {
+            // Longest side of Jolt's equivalent solid box. Only compute
+            // this side, since roundoff can make the shortest side imaginary.
+            const auto diagonal = inverse.Reciprocal();
+            const float length = std::sqrt(6.f * (diagonal.GetX() + diagonal.GetY() - diagonal.GetZ()) / props.mMass);
+            const float area = targetVolume / std::max(length, std::cbrt(targetVolume));
+            minimum = std::max(minimum, props.mMass * area / 6.f);
+        }
+        if (inverse.GetZ() * minimum > 1.f)
+            motion.SetInverseInertia(JPH::Vec3::sMin(inverse, JPH::Vec3::sReplicate(1.f / minimum)),
+                motion.GetInertiaRotation());
+    }
+
     inline bool validRotation(const JPH::Quat& value)
     {
         return finite(value) && finite(value.LengthSq()) && value.LengthSq() > float(1e-12);

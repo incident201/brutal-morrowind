@@ -1361,11 +1361,12 @@ namespace MWPhysics
                 || (rig.mArchetype == CreatureArchetype::Aquatic && rig.mParts.size() >= 10))
             {
                 auto* motionProperties = part->mBody->GetMotionProperties();
-                // Long strider limbs can carry the weight of the entire
-                // creature on a single contact at the end of the lever.
-                const bool giant = rig.mBodyExtent * size > 1000.f;
-                motionProperties->SetNumVelocityStepsOverride(giant ? 32 : 22);
-                motionProperties->SetNumPositionStepsOverride(giant ? 16 : 10);
+                // Long strider limbs and articulated tentacles can bear
+                // the entire creature on a single contact at the tip.
+                const bool longLevers = rig.mBodyExtent * size > 1000.f
+                    || (rig.mArchetype == CreatureArchetype::Aquatic && rig.mParts.size() >= 10);
+                motionProperties->SetNumVelocityStepsOverride(longLevers ? 32 : 22);
+                motionProperties->SetNumPositionStepsOverride(longLevers ? 16 : 10);
             }
 
             // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
@@ -1546,9 +1547,21 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mParts.size(); ++i)
                 settings.mParts[i].mMassPropertiesOverride.Translate(arms[i] * std::sqrt(1.f / 3.f));
             if (settings.Stabilize())
+            {
+                float mass = 0.f;
+                float volume = 0.f;
                 for (std::size_t i = 0; i < mParts.size(); ++i)
-                    mParts[i]->mBody->GetMotionProperties()->SetMassProperties(
-                        JPH::EAllowedDOFs::All, settings.mParts[i].mMassPropertiesOverride);
+                {
+                    mass += settings.mParts[i].mMassPropertiesOverride.mMass;
+                    volume += mParts[i]->mBody->GetShape()->GetVolume();
+                }
+                for (std::size_t i = 0; i < mParts.size(); ++i)
+                {
+                    auto& body = *mParts[i]->mBody;
+                    RagdollEnhancement::setLinkMass(*body.GetMotionProperties(),
+                        settings.mParts[i].mMassPropertiesOverride, body.GetShape()->GetVolume(), volume / mass);
+                }
+            }
         }
         for (const auto& part : mParts)
         {

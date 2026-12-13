@@ -600,6 +600,47 @@ namespace
         EXPECT_FALSE(needsRotationSubstep(*body, dt));
     }
 
+    TEST_F(JoltWorld, LinkStabilizationPreservesOrdinaryInertiaAndLimitsThinAxialResponse)
+    {
+        for (float halfLength : { 3.f, 120.f })
+        {
+            auto* body = add(new JPH::BoxShape(Vec3(1, 2, halfLength)), RVec3(0, 0, halfLength), Layers::RAGDOLL);
+            auto& motion = *body->GetMotionProperties();
+            auto props = body->GetShape()->GetMassProperties();
+            props.ScaleToMass(12.f);
+            props.Rotate(JPH::Mat44::sRotationX(0.61f));
+            motion.SetMassProperties(JPH::EAllowedDOFs::All, props);
+            const auto before = motion.GetInverseInertiaDiagonal();
+            const auto axes = motion.GetInertiaRotation();
+            const auto volume = body->GetShape()->GetVolume();
+            RagdollEnhancement::setLinkMass(motion, props, volume, volume / props.mMass);
+            const auto after = motion.GetInverseInertiaDiagonal();
+            EXPECT_FLOAT_EQ(motion.GetInverseMass(), 1.f / props.mMass);
+            EXPECT_FLOAT_EQ(std::abs(axes.Dot(motion.GetInertiaRotation())), 1.f);
+            EXPECT_FLOAT_EQ(before.GetX(), after.GetX());
+            EXPECT_FLOAT_EQ(before.GetY(), after.GetY());
+            if (halfLength == 3.f)
+                EXPECT_FLOAT_EQ(before.GetZ(), after.GetZ());
+            else
+            {
+                EXPECT_GT(before.GetZ(), after.GetZ());
+                EXPECT_FLOAT_EQ(after.GetZ(), 64.f * after.GetX());
+            }
+        }
+    }
+
+    TEST_F(JoltWorld, LinkStabilizationGivesRedistributedMassATransverseSection)
+    {
+        auto* body = add(new JPH::BoxShape(Vec3(1, 1, 5)), RVec3::sZero(), Layers::RAGDOLL);
+        auto& motion = *body->GetMotionProperties();
+        auto props = body->GetShape()->GetMassProperties();
+        props.ScaleToMass(6.f);
+        const float volume = body->GetShape()->GetVolume();
+        RagdollEnhancement::setLinkMass(motion, props, volume, 4.f * volume / props.mMass);
+        // At the mean density this link occupies a 4 x 4 x 10 box.
+        EXPECT_FLOAT_EQ(motion.GetInverseInertiaDiagonal().GetZ(), 1.f / 16.f);
+    }
+
     TEST_F(JoltWorld, FallingLimbsStayAboveTheMeshOnLongFrames)
     {
         constexpr float maxStep = 1.f / 120.f;
