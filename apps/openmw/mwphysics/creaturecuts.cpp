@@ -216,23 +216,26 @@ namespace MWPhysics
             const auto origin = child.mBindWorld.getTrans();
             const auto base = parent.mBindWorld.getTrans();
             osg::Vec3f point = origin, normal = origin - base;
-            if (bit == 32)
+            if (bit == 32 || bit == 16)
             {
-                if (head > 0)
+                // A welded pelvis or skull can be several pivots away
+                // from the physical joint. Match the visual cut frame.
+                if (bit == 32 && head > 0)
                     normal = parts[head].mBindWorld.getTrans() - base;
-            }
-            else if (bit == 16)
-            {
-                // A welded neck can be several joints away from the
-                // physical parent. Measure at the actual visual joint.
                 if (cuts.mMask)
                 {
                     const auto& joint = cuts.joint(bit);
-                    if (const auto it = rig.mBind.find(Misc::StringUtils::lowerCase(joint.mParent));
-                        it != rig.mBind.end())
-                        normal = origin - it->second.mWorld.getTrans();
+                    const auto from = rig.mBind.find(Misc::StringUtils::lowerCase(joint.mParent));
+                    const auto to = rig.mBind.find(Misc::StringUtils::lowerCase(joint.mNext));
+                    if (from != rig.mBind.end() && to != rig.mBind.end())
+                    {
+                        normal = to->second.mWorld.getTrans() - from->second.mWorld.getTrans();
+                        if (bit == 16)
+                            point = from->second.mWorld.getTrans() + normal * .75f;
+                    }
                 }
-                point -= normal * (cuts.mMask ? .25f : .16f);
+                else if (bit == 16)
+                    point -= normal * .16f;
             }
             else
             {
@@ -355,13 +358,23 @@ namespace MWPhysics
             cuts.mMask |= bit;
         };
         const std::string neck = bovine ? visual({ "Neck1" }) : visual({ "Neck2", "Neck1", "Neck" });
-        add(16, head, neck, parts[head].mBone);
+        // The physical skull may include the last neck segment. Use
+        // the actual head pivot for the visible section, clear of the
+        // shoulders and forelegs, even when both share one Jolt body.
+        const auto skull = bovine ? visual({ "Head", "Head." }) : std::string{};
+        add(16, head, neck, skull.empty() ? parts[head].mBone : skull);
         const int spine = index("Spine1") > 0 ? index("Spine1") : index("Spine2");
         const int hip = index("L Thigh");
         const int fore = index("L UpperArm");
         if (spine > 0 && below(head, spine) && below(fore, spine) && below(index("R UpperArm"), spine)
             && !below(hip, spine) && !below(index("R Thigh"), spine))
-            add(32, spine, parts[parts[spine].mParent].mBone, parts[head].mBone);
+        {
+            // BBip01 is a controller on the ground. Its welded pelvis
+            // defines the axis of the trunk.
+            const auto pelvis = bovine ? visual({ "Pelvis", "Spine" }) : std::string{};
+            const auto& parent = parts[parts[spine].mParent];
+            add(32, spine, pelvis.empty() ? parent.mBone : pelvis, parts[head].mBone);
+        }
 
         // Alits and kagouti walk on the two physical UpperArm -> Forearm
         // chains. The unused thigh nodes in their NIFs have no Jolt bodies.
