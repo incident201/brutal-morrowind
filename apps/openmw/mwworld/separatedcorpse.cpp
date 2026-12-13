@@ -35,7 +35,7 @@ namespace MWWorld
 
         bool isAssemblyPose(std::string_view pose)
         {
-            return pose.starts_with("RGB1") || pose.starts_with("RGB2");
+            return pose.starts_with("RGB1") || pose.starts_with("RGB2") || pose.starts_with("RGB3");
         }
 
         unsigned maskOf(std::string_view layout)

@@ -234,7 +234,7 @@ namespace MWPhysics
         // A welded child can animate scale as well as orientation. Store
         // the three affine columns, in local space to avoid losing precision
         // at large world coordinates. No saved matrix may be singular.
-        bool validWeldedTransform(const osg::Matrixf& matrix)
+        bool validPoseTransform(const osg::Matrixf& matrix)
         {
             for (int row = 0; row < 4; ++row)
                 for (int col = 0; col < 3; ++col)
@@ -254,6 +254,40 @@ namespace MWPhysics
                 if (!std::isfinite(scale[i]) || scale[i] <= 1e-4f || scale[i] > 1e3f)
                     return false;
             return true;
+        }
+
+        constexpr std::size_t AffineBytes = 12 * sizeof(float);
+
+        void appendTransform(std::string& bytes, const osg::Matrixf& matrix)
+        {
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 3; ++col)
+                    appendBisectionFloat(bytes, matrix(row, col));
+        }
+
+        bool readTransform(std::string_view& bytes, osg::Matrixf& matrix)
+        {
+            if (bytes.size() < AffineBytes)
+                return false;
+            std::size_t cursor = 0;
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 3; ++col)
+                {
+                    std::uint32_t bits = 0;
+                    for (unsigned shift = 0; shift < 32; shift += 8)
+                        bits |= std::uint32_t(static_cast<unsigned char>(bytes[cursor++])) << shift;
+                    matrix(row, col) = std::bit_cast<float>(bits);
+                }
+            bytes.remove_prefix(cursor);
+            return validPoseTransform(matrix);
+        }
+
+        bool validAssemblyScale(const osg::Matrixf& matrix)
+        {
+            osg::Vec3f position, scale;
+            osg::Quat rotation, orientation;
+            matrix.decompose(position, rotation, scale, orientation);
+            return validBoneScale(scale);
         }
 
         std::string encodeBonePoseImpl(
@@ -574,22 +608,73 @@ namespace MWPhysics
         return bytes;
     }
 
+    // Race width and height scale different axes. In a rotated limb's
+    // frame this includes shear. Storing only the three scale factors
+    // changes the shape when the same bone is reconstructed after loading.
+    std::string Ragdoll::encodeNpcAssembly(const BoneMatrices& bones, const JPH::RMat44& frame)
+    {
+        if (!LimbSevering::finiteRigid(frame))
+            return {};
+        const auto& names = getRequiredBones();
+        std::string bytes("RGB3");
+        bytes.reserve(8 + names.size() * AffineBytes);
+        LimbSevering::appendUnsigned(bytes, static_cast<std::uint32_t>(names.size()));
+        const auto inverse = frame.InversedRotationTranslation();
+        const auto rotation = osg::Matrixf::rotate(Misc::Convert::toOsg(inverse.GetQuaternion()));
+        for (const auto& name : names)
+        {
+            const auto it = bones.find(name);
+            if (it == bones.end())
+                return {};
+            auto local = it->second * rotation;
+            const auto position = Misc::Convert::toJolt<JPH::RVec3>(it->second.getTrans());
+            local.setTrans(Misc::Convert::toOsg(inverse * position));
+            if (!validPoseTransform(local) || !validAssemblyScale(local))
+                return {};
+            appendTransform(bytes, local);
+        }
+        return bytes;
+    }
+
+    bool Ragdoll::decodeNpcAssembly(std::string_view bytes, const JPH::RMat44& frame, BoneMatrices& bones)
+    {
+        const auto& names = getRequiredBones();
+        std::string header("RGB3");
+        LimbSevering::appendUnsigned(header, static_cast<std::uint32_t>(names.size()));
+        if (bytes.size() != header.size() + names.size() * AffineBytes || !bytes.starts_with(header)
+            || !LimbSevering::finiteRigid(frame))
+            return false;
+        bytes.remove_prefix(header.size());
+        const auto rotation = osg::Matrixf::rotate(Misc::Convert::toOsg(frame.GetQuaternion()));
+        BoneMatrices decoded;
+        for (const auto& name : names)
+        {
+            osg::Matrixf local;
+            if (!readTransform(bytes, local) || !validAssemblyScale(local))
+                return false;
+            auto world = local * rotation;
+            const auto position = Misc::Convert::toJolt<JPH::RVec3>(local.getTrans());
+            world.setTrans(Misc::Convert::toOsg(frame * position));
+            decoded.emplace(name, world);
+        }
+        bones = std::move(decoded);
+        return true;
+    }
+
     std::string Ragdoll::encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms)
     {
         constexpr std::size_t maxLinks = 64;
         constexpr std::size_t maxCore = 12 + maxLinks * 10 * sizeof(float);
         if (transforms.empty() || transforms.size() != rig.mWeldedBones.size()
-            || transforms.size() > (MaxPoseBytes - maxCore - 8) / (12 * sizeof(float)))
+            || transforms.size() > (MaxPoseBytes - maxCore - 8) / AffineBytes)
             return {};
         std::string bytes = "WLD1" + poseTag(rig.mWeldedBones);
-        bytes.reserve(8 + transforms.size() * 12 * sizeof(float));
+        bytes.reserve(8 + transforms.size() * AffineBytes);
         for (const auto& matrix : transforms)
         {
-            if (!validWeldedTransform(matrix))
+            if (!validPoseTransform(matrix))
                 return {};
-            for (int row = 0; row < 4; ++row)
-                for (int col = 0; col < 3; ++col)
-                    appendBisectionFloat(bytes, matrix(row, col));
+            appendTransform(bytes, matrix);
         }
         return bytes;
     }
@@ -597,24 +682,14 @@ namespace MWPhysics
     bool Ragdoll::decodeWeldedPose(const CreatureRig& rig, std::string_view data, std::vector<osg::Matrixf>& transforms)
     {
         const auto count = rig.mWeldedBones.size();
-        if (!count || data.size() != 8 + count * 12 * sizeof(float)
+        if (!count || data.size() != 8 + count * AffineBytes
             || !data.starts_with("WLD1") || data.substr(4, 4) != poseTag(rig.mWeldedBones))
             return false;
         std::vector<osg::Matrixf> decoded(count);
-        std::size_t cursor = 8;
+        data.remove_prefix(8);
         for (auto& matrix : decoded)
-        {
-            for (int row = 0; row < 4; ++row)
-                for (int col = 0; col < 3; ++col)
-                {
-                    std::uint32_t bits = 0;
-                    for (unsigned shift = 0; shift < 32; shift += 8)
-                        bits |= std::uint32_t(static_cast<unsigned char>(data[cursor++])) << shift;
-                    matrix(row, col) = std::bit_cast<float>(bits);
-                }
-            if (!validWeldedTransform(matrix))
+            if (!readTransform(data, matrix))
                 return false;
-        }
         transforms = std::move(decoded);
         return true;
     }
@@ -699,6 +774,12 @@ namespace MWPhysics
             return BonePose::Rejected;
         const auto* rig = findCreatureRig(actor);
         const bool hasScale = savedPose.starts_with("RGB2");
+        if (savedPose.starts_with("RGB3"))
+        {
+            if (rig || boneNames != getRequiredBones() || !decodeNpcAssembly(savedPose, *frame, bones))
+                return BonePose::Rejected;
+            return BonePose::Current;
+        }
         if (hasScale && !rig)
             return BonePose::Rejected;
         const auto decode = [&](const std::string& tag, const auto& names, BoneMatrices& target) {
@@ -1203,7 +1284,10 @@ namespace MWPhysics
         // Preserve the connected skeleton used to fit the joints. Never
         // size a new capsule from a detached head and a neck in another cell.
         if (!mCreature)
-            mAssemblyPose = encodeBonePose(getPtr(), getRequiredBones(), bones);
+        {
+            if (const auto frame = bisectionActorFrame(getPtr()))
+                mAssemblyPose = encodeNpcAssembly(bones, *frame);
+        }
         else if (const auto* rig = findCreatureRig(getPtr()))
         {
             std::vector<std::string> names;

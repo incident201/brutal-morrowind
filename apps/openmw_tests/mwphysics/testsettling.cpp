@@ -1213,6 +1213,32 @@ namespace
         }
     }
 
+    TEST(LimbPose, RotatedNonUniformNpcScaleSurvivesAssemblyRestore)
+    {
+        Ragdoll::BoneMatrices bones;
+        for (const auto& name : Ragdoll::getRequiredBones())
+            bones[name] = osg::Matrixf::rotate(.66f, osg::Vec3f(0, 1, 0))
+                * osg::Matrixf::scale(1.25f, 1.25f, 1.f) * osg::Matrixf::translate(48.f, -80.f, 15.f);
+        const auto frame = JPH::RMat44::sRotationTranslation(Quat::sRotation(Vec3::sAxisZ(), .75f), RVec3(50, -67, 10));
+        const auto bytes = Ragdoll::encodeNpcAssembly(bones, frame);
+        ASSERT_TRUE(bytes.starts_with("RGB3"));
+        Ragdoll::BoneMatrices restored;
+        ASSERT_TRUE(Ragdoll::decodeNpcAssembly(bytes, frame, restored));
+        for (const auto& [name, pose] : bones)
+            for (int i = 0; i < 16; ++i)
+                EXPECT_NEAR(pose.ptr()[i], restored.at(name).ptr()[i], 1.e-5f);
+
+        const auto saved = restored;
+        auto corrupt = bytes;
+        std::fill(corrupt.end() - 48, corrupt.end(), '\0');
+        EXPECT_FALSE(Ragdoll::decodeNpcAssembly(corrupt, frame, restored));
+        EXPECT_FALSE(Ragdoll::decodeNpcAssembly(bytes.substr(1), frame, restored));
+        EXPECT_FALSE(Ragdoll::decodeNpcAssembly(bytes + "x", frame, restored));
+        EXPECT_EQ(saved, restored);
+        bones.begin()->second = osg::Matrixf::scale(0.f, 1.f, 1.f);
+        EXPECT_TRUE(Ragdoll::encodeNpcAssembly(bones, frame).empty());
+    }
+
     TEST(CreatureRig, WeldedMeshesKeepTheirLocalPoseAndScaleAndRequireTheSameBones)
     {
         CreatureRig rig;

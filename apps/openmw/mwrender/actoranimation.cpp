@@ -43,6 +43,7 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/lightutil.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/util.hpp>
@@ -1794,11 +1795,21 @@ namespace MWRender
             const auto pelvis = npcBind.find(pelvisBone);
             if (pelvis == npcBind.end())
                 return false;
-            const float size = pelvisWorld->getScale().x() / pelvis->second.getScale().x();
+            const auto* baseNode = mPtr.getRefData().getBaseNode();
+            if (!baseNode)
+                return false;
+            const float size = baseNode->getScale().x();
             modelScale.makeScale(size, size, size);
-            auto relativePelvis = *pelvisWorld;
-            relativePelvis.setTrans(osg::Vec3f());
-            toSkeleton = osg::Matrixd::inverse(relativePelvis) * pelvis->second * modelScale;
+            // Live legs already include race width and height. Inverting
+            // the complete pelvis matrix here would stretch them again
+            // along a different axis each time the body rolls. Only rotate
+            // and translate the live points into the authored pelvis frame.
+            osg::Vec3f translation, scale;
+            osg::Quat current, bind, orientation;
+            pelvisWorld->decompose(translation, current, scale, orientation);
+            pelvis->second.decompose(translation, bind, scale, orientation);
+            toSkeleton = osg::Matrixd::rotate(current.inverse()) * osg::Matrixd::rotate(bind);
+            toSkeleton.setTrans((pelvis->second * modelScale).getTrans());
         }
         else if (creature)
         {
