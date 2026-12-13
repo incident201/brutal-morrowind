@@ -1,6 +1,8 @@
 #include "apps/openmw/mwrender/cutsurface.hpp"
+#include "apps/openmw/mwrender/decapitation.hpp"
 
 #include <gtest/gtest.h>
+#include <osg/MatrixTransform>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/IntersectionVisitor>
 #include <osgUtil/LineSegmentIntersector>
@@ -51,6 +53,46 @@ namespace
         using osgUtil::CullVisitor::apply;
         void apply(osg::Geometry& geometry) override { mDraw = &geometry; }
     };
+
+    TEST(CutSurface, DistantHeadCanBePickedUnderScaledBones)
+    {
+        auto triangle = [] {
+            osg::ref_ptr<osg::Geometry> mesh = new osg::Geometry;
+            osg::ref_ptr<osg::Vec3Array> points = new osg::Vec3Array;
+            points->push_back({ -5, -5, 0 });
+            points->push_back({ 5, -5, 0 });
+            points->push_back({ 0, 5, 0 });
+            mesh->setVertexArray(points);
+            mesh->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+            return mesh;
+        };
+        // A rotated, non-uniformly scaled bone spans the torso and a
+        // detached head. Their separation amplifies even a small scale
+        // difference when OSG estimates the transformed bounding sphere.
+        const auto rotation = osg::Matrix::rotate(osg::DegreesToRadians(45.), 0., 0., 1.);
+        const auto frame = rotation * osg::Matrix::scale(1.05, 1., 1.);
+        osg::ref_ptr<osg::MatrixTransform> spine = new osg::MatrixTransform(frame);
+        osg::ref_ptr<osg::MatrixTransform> head = new osg::MatrixTransform;
+        MWRender::DecapitationGeometry cut;
+        spine->addChild(triangle());
+        spine->addChild(head);
+        head->addChild(cut.upper);
+        cut.upper->addChild(triangle());
+        const osg::Vec3d at(6600, 0, 0);
+        head->setMatrix(osg::Matrix::translate(at) * osg::Matrix::inverse(frame));
+
+        const auto pick = [&](double x) {
+            osg::ref_ptr<osgUtil::LineSegmentIntersector> ray
+                = new osgUtil::LineSegmentIntersector(osg::Vec3d(x, 0, 40), osg::Vec3d(x, 0, -20));
+            osgUtil::IntersectionVisitor visitor(ray);
+            spine->accept(visitor);
+            return ray->containsIntersections();
+        };
+        EXPECT_TRUE(pick(at.x()));
+        EXPECT_FALSE(pick(at.x() + 16));
+        cut.upper->setNodeMask(0);
+        EXPECT_FALSE(pick(at.x()));
+    }
 
     TEST(CutSurface, IntersectsTheRestoredPoseBeforeFirstCull)
     {

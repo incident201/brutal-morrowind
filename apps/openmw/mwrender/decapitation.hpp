@@ -244,6 +244,14 @@ namespace MWRender
         std::string neckBone = "Bip01 Neck";
         std::string headBone = "Bip01 Head";
 
+        DecapitationGeometry()
+        {
+            // Like a detached limb, the head can be several cells away.
+            // A scaled ancestor's bounding sphere can exclude the visible
+            // head. Keep testing its own mesh for both drawing and picking.
+            upper->setCullingActive(false);
+        }
+
         void restore()
         {
             if (!committed) return;
