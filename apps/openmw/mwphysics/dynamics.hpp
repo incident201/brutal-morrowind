@@ -36,6 +36,17 @@ namespace MWPhysics
         settings.mEnhancedInternalEdgeRemoval = true;
     }
 
+    constexpr float rotatingLinkStep = 1.f / 240.f;
+
+    // The outer update caps the number of motor and fluid updates. On a
+    // long frame the remaining interval can still exceed the contact step,
+    // even after halving it for a rotating limb.
+    inline int dynamicsCollisionSteps(float dt, float maxStep, bool rotatingLink)
+    {
+        const float target = rotatingLink ? std::min(maxStep, rotatingLinkStep) : maxStep;
+        return std::clamp(static_cast<int>(std::ceil(dt / target)), 1, 8);
+    }
+
     // LinearCast follows the centre of mass. A thin child can still sweep
     // through a triangle on a rotating wing or tail. Bound its arc over the
     // next step by the distance to the farthest corner about the actual COM.

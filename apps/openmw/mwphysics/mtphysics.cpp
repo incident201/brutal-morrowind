@@ -629,10 +629,11 @@ namespace MWPhysics
             mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
             // Collision steps affect the entire world. Recheck after each
             // update, since a hit may wake or accelerate individual links.
-            const bool extra = subDt > 1.f / 240.f
+            const bool rotatingLink = subDt > rotatingLinkStep
                 && std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
                     [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
-            const auto error = mWorld.Update(subDt, extra ? 2 : 1, mAllocator.get(), mJobs.get());
+            const int collisionSteps = dynamicsCollisionSteps(subDt, maxStep, rotatingLink);
+            const auto error = mWorld.Update(subDt, collisionSteps, mAllocator.get(), mJobs.get());
             if (error != JPH::EPhysicsUpdateError::None)
                 Log(Debug::Error) << "Jolt physics update failed with flags " << static_cast<unsigned>(error);
             for (auto* action : mRagdollActions)

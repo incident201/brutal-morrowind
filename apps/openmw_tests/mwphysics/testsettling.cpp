@@ -565,6 +565,37 @@ namespace
         EXPECT_FALSE(needsRotationSubstep(*body, dt));
     }
 
+    TEST_F(JoltWorld, FallingLimbsStayAboveTheMeshOnLongFrames)
+    {
+        constexpr float maxStep = 1.f / 120.f;
+        constexpr float dt = .2f / 8;
+        EXPECT_EQ(dynamicsCollisionSteps(maxStep, maxStep, false), 1);
+        EXPECT_EQ(dynamicsCollisionSteps(maxStep, maxStep, true), 2);
+        EXPECT_EQ(dynamicsCollisionSteps(dt, maxStep, false), 3);
+        EXPECT_EQ(dynamicsCollisionSteps(dt, maxStep, true), 6);
+        EXPECT_EQ(dynamicsCollisionSteps(1.f, maxStep, true), 8);
+
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        JPH::StaticCompoundShapeSettings parts;
+        for (const float x : { -20.f, 20.f })
+            parts.AddShape(Vec3(x, 0, 0), Quat::sIdentity(), new JPH::SphereShape(1));
+        const auto shape = parts.Create();
+        ASSERT_FALSE(shape.HasError());
+        auto* limb = add(shape.Get(), RVec3(0, 0, 2.1), Layers::RAGDOLL);
+        // The centre hardly moves. With just two collision steps, the tip
+        // is already behind the one-sided triangle at the second query.
+        limb->SetAngularVelocity(Vec3(0, 12, 0));
+        const int steps = dynamicsCollisionSteps(dt, maxStep, needsRotationSubstep(*limb, dt));
+        ASSERT_EQ(mWorld.Update(dt, steps, &mTemp, &mJobs), JPH::EPhysicsUpdateError::None);
+        const auto tip = limb->GetWorldTransform() * Vec3(20, 0, 0);
+        EXPECT_GT(tip.GetZ(), .8);
+    }
+
     TEST(CreatureRig, ThinAppendagesRetainTheirLongAxisAndSurfaceNormal)
     {
         osg::Vec3f along(3, -7, 11);
