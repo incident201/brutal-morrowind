@@ -10,7 +10,10 @@ Brutal Morrowind nextgen (unreleased)
     Water applies buoyancy and drag to bodies, loose items and physical projectiles.
     Fixed displaced pre-placed corpses, including the missing tax collector in affected older saves.
     Saves from Brutal Morrowind 0.5.2 can be loaded. Keep a separate slot for use with 0.5.2.
-    Restored combined head and limb cuts on reload when the saved shoulder pose obstructs the neck on seamless models.
+    Corpses can now be cut at the waist, neck and limbs in any order (#108). Removing equipment and reloading preserve earlier cuts.
+    Added dismemberment for animals including rats, guar, nix-hounds and supported Tamriel Rebuilt creatures. Thick sections on large creatures resist cuts.
+    Cut height and angle vary between strikes. A strike through both legs uses one plane.
+    Skirts and robes protect the legs from dismemberment, including robes built into creature models.
 
 Brutal Morrowind 0.5.2
 ----------------------------

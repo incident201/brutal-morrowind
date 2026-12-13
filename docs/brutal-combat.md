@@ -2,7 +2,7 @@
 
 This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
-clinch, and AI pursuit) introduced from 0.3.4 through 0.5.2. For the current
+clinch, and AI pursuit) introduced since 0.3.4. For the current
 Dark Messiah import recipe version (51 in 0.5.2), see `CHANGELOG.md` and
 `tools/dm-import/dm_import.py`.
 
@@ -27,8 +27,27 @@ With dismemberment enabled, eligible lethal player claw hits select head, arm,
 waist or legs from the actual hit location and use a 100% cut chance without
 requiring a charged attack or a particular attack direction. Corpse claw cuts
 also require corpse dismemberment to be enabled. Explicit arm contacts take
-priority over overlapping hip-height leg classification. Existing cut-state
-restrictions, including the combined-bisection limitation, still apply.
+priority over overlapping hip-height leg classification.
+
+## Dismemberment
+
+An existing wound only blocks a repeat cut at that joint. The upper half of a
+bisected corpse can lose its head and arms. The lower half can lose its legs.
+The same cuts also work in reverse order. An NPC wearing a skirt or robe
+can lose a leg once the garment is removed. Creatures with a built-in robe
+that joins the legs keep both legs. Other cuts remain available.
+
+The engine varies cut position and angle within the skin around each joint.
+Both knees share a plane when they are cut in one strike. Removing equipment,
+making a later cut or loading a nextgen save reuses the recorded planes.
+The 0.5.2 save format did not record every plane, so the exact pose and
+position of an old wound can change on import.
+
+Eligible animals use the struck limb. Available cuts depend on the joints in
+the skeleton, their connection to the visible skin and the thickness at each
+joint after scaling. For example, a mammoth can lose a foot while its neck
+and trunk remain intact. Animals with a single tail fluke have no separate
+hind-leg cuts. Creatures without suitable flesh or joints can still ragdoll.
 
 ## Jump magic and levitation
 
