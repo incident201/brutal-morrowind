@@ -24,6 +24,7 @@
 #include <components/nif/node.hpp>
 #include <components/nif/parent.hpp>
 #include <components/nif/property.hpp>
+#include <components/physicshelpers/rigidsurface.hpp>
 #include <components/physicshelpers/shapetransform.hpp>
 #include <components/vfs/manager.hpp>
 
@@ -336,6 +337,7 @@ namespace NifJolt
         surface.mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
         if (surface.mIndexedTriangles.empty())
             return;
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(surface);
         auto created = surface.Create();
         if (created.IsValid())
             mShape->mRigidSurface = created.Get();

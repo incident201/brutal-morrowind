@@ -5,6 +5,7 @@
 #include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
+#include <apps/openmw/mwclass/misc.hpp>
 #include <apps/openmw/mwphysics/actorconvexcallback.hpp>
 #include <apps/openmw/mwphysics/bodypush.hpp>
 #include <apps/openmw/mwphysics/creaturerig.hpp>
@@ -13,17 +14,17 @@
 #include <apps/openmw/mwphysics/joltlisteners.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <apps/openmw/mwphysics/object.hpp>
-#include <apps/openmw/mwclass/misc.hpp>
+#include <apps/openmw/mwphysics/ragdollenhancement.hpp>
+#include <apps/openmw/mwphysics/stepper.hpp>
+#include <apps/openmw/mwphysics/superkick.hpp>
+#include <apps/openmw/mwphysics/trace.h>
+#include <apps/openmw/mwphysics/walkingfeet.hpp>
+#include <apps/openmw/mwphysics/water.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
 #include <components/esm3/loadmisc.hpp>
+#include <components/physicshelpers/rigidsurface.hpp>
 #include <components/resource/physicsshape.hpp>
 #include <components/terrain/landgrid.hpp>
-#include <apps/openmw/mwphysics/superkick.hpp>
-#include <apps/openmw/mwphysics/water.hpp>
-#include <apps/openmw/mwphysics/walkingfeet.hpp>
-#include <apps/openmw/mwphysics/ragdollenhancement.hpp>
-#include <apps/openmw/mwphysics/trace.h>
-#include <apps/openmw/mwphysics/stepper.hpp>
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -1513,15 +1514,163 @@ namespace
         EXPECT_LE(body->GetLinearVelocity().GetX(), 1.f);
     }
 
+    TEST_F(JoltWorld, OnlyOpenComponentsGetReverseTrianglesAndKeepSharedEdges)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { 0, 0, 0 }, { 0, 10, 0 }, { 0, 10, 10 }, { 0, 0, 10 }, { 20, 0, 0 }, { 20, 10, 0 },
+            { 20, 0, 10 }, { 30, 0, 0 } };
+        // Closed tetrahedron and a wall made of two triangles, interleaved.
+        mesh.mIndexedTriangles
+            = { { 4, 5, 6, 0 }, { 0, 1, 2, 0 }, { 4, 6, 7, 0 }, { 4, 7, 5, 0 }, { 0, 2, 3, 0 }, { 5, 7, 6, 0 } };
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        ASSERT_EQ(mesh.mIndexedTriangles.size(), 8u);
+        EXPECT_EQ(mesh.mTriangleVertices.size(), 12u);
+        const auto& a = mesh.mIndexedTriangles[6];
+        const auto& b = mesh.mIndexedTriangles[7];
+        EXPECT_EQ(a.mIdx[0], b.mIdx[0]);
+        EXPECT_EQ(a.mIdx[1], b.mIdx[2]);
+        EXPECT_GE(a.mIdx[0], 8u);
+        EXPECT_FALSE(mesh.Create().HasError());
+    }
+
+    TEST_F(JoltWorld, BothSidesOfAnOpenStairKeepTheRiserEdgeActive)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices
+            = { { -30, -30, 0 }, { 0, -30, 0 }, { 0, 30, 0 }, { -30, 30, 0 }, { 0, -30, -30 }, { 0, 30, -30 } };
+        mesh.mIndexedTriangles = { { 0, 1, 2, 0 }, { 0, 2, 3, 0 }, { 1, 4, 5, 0 }, { 1, 5, 2, 0 } };
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+
+        // A calf rolling over the nose of a stair can touch the reverse of
+        // the riser too. Projecting that contact along the riser's normal
+        // instead of the edge normal pushes the entire calf sideways.
+        JPH::SphereShape sphere(5);
+        const RVec3 center(-.1, 0, 4.9);
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> contacts;
+        mWorld.GetNarrowPhaseQuery().CollideShape(
+            &sphere, Vec3::sReplicate(1), JPH::RMat44::sTranslation(center), {}, center, contacts);
+        ASSERT_TRUE(contacts.HadHit());
+        for (const auto& hit : contacts.mHits)
+            EXPECT_LT(hit.mPenetrationAxis.Normalized().GetZ(), -.99f);
+    }
+
+    TEST_F(JoltWorld, NewlyAnimatedLimbCanReturnToTheActorSideOfAnOpenSurface)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { 0, -100, -100 }, { 0, 100, -100 }, { 0, 100, 100 }, { 0, -100, 100 } };
+        mesh.mIndexedTriangles = { { 0, 1, 2, 0 }, { 0, 2, 3, 0 } };
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        for (float side : { -1.f, 1.f })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(2), RVec3(-side * 6, 0, 10), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* limb = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(limb);
+            mScheduler.addRagdollBodies({ limb }, {}, nullptr, Vec3(side * 20, 0, 10), RagdollStart::Active);
+            EXPECT_NEAR(side * limb->GetPosition().GetX(), 2., .02);
+            mScheduler.removeRagdollBodies({ limb }, {}, nullptr);
+        }
+    }
+
+    TEST_F(JoltWorld, APlacedBodyCanClearOverlappingRocksWithoutCrossingTheirCeiling)
+    {
+        JPH::MeshShapeSettings mesh;
+        // Two overlapping sheets of rock and an overhang in one NIF.
+        // The authored pose intersects both rocks, but not the ceiling.
+        for (const float height : { 0.f, 6.f, 26.f })
+        {
+            const auto v = static_cast<JPH::uint32>(mesh.mTriangleVertices.size());
+            mesh.mTriangleVertices.emplace_back(-100, -100, height);
+            mesh.mTriangleVertices.emplace_back(100, -100, height);
+            mesh.mTriangleVertices.emplace_back(0, 100, height);
+            if (height == 26.f)
+                mesh.mIndexedTriangles.emplace_back(v, v + 2, v + 1, 0);
+            else
+                mesh.mIndexedTriangles.emplace_back(v, v + 1, v + 2, 0);
+        }
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(0, 0, 3), Quat::sIdentity(),
+            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3(0, 0, -1), RagdollStart::Placed);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 10., .1);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, APlacedBodyCanRestAgainstTheFloorAndUnderAnOverhang)
+    {
+        add(new JPH::BoxShape(Vec3(80, 80, 5)), RVec3(-55, 0, -5), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(75, 80, 5)), RVec3(55, 0, 12), Layers::WORLD);
+        std::vector<JPH::Body*> parts;
+        for (const auto& center : { RVec3(-55, 0, 2), RVec3(55, 0, 4) })
+        {
+            JPH::BodyCreationSettings settings(
+                new JPH::SphereShape(4), center, Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            parts.push_back(body);
+            mBodies.push_back(body);
+        }
+        const auto span = (parts[0]->GetPosition() - parts[1]->GetPosition()).Length();
+        mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3(0, 0, 4), RagdollStart::Placed);
+        mScheduler.sleepRagdollBodies(parts);
+        EXPECT_NEAR(parts[0]->GetPosition().GetZ(), 4., .1);
+        EXPECT_LE(parts[1]->GetPosition().GetZ(), 3.1);
+        EXPECT_NEAR((parts[0]->GetPosition() - parts[1]->GetPosition()).Length(), span, .001);
+        EXPECT_NEAR(parts[0]->GetRotation().Dot(parts[1]->GetRotation()), 1.f, 1.e-5f);
+        mScheduler.removeRagdollBodies(parts, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, BothSidesOfADetailedWallBlockSlowContactAndContinuousCasts)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { 0, -100, -100 }, { 0, 100, -100 }, { 0, 100, 100 }, { 0, -100, 100 } };
+        mesh.mIndexedTriangles = { { 0, 1, 2, 0 }, { 0, 2, 3, 0 } };
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        mWorld.SetGravity(Vec3::sZero());
+        int lane = -70;
+        for (auto layer : { Layers::PROP, Layers::RAGDOLL })
+            for (float speed : { 50.f, 2160.f })
+                for (float side : { -1.f, 1.f })
+                {
+                    auto* body = add(new JPH::SphereShape(1), RVec3(side * 9, lane, lane), layer);
+                    body->SetLinearVelocity(Vec3(-side * speed, 0, 0));
+                    step(24, 1.f / 60);
+                    EXPECT_GE(side * body->GetPosition().GetX(), .85);
+                    EXPECT_GE(side * body->GetLinearVelocity().GetX(), -.01f);
+                    lane += 20;
+                }
+    }
+
     TEST_F(JoltWorld, WakingBooksClearOnlyTheAuthoredSideOfTheWall)
     {
         JPH::MeshShapeSettings mesh;
         mesh.mTriangleVertices = { { 0, -100, -100 }, { 0, 100, -100 }, { 0, 0, 100 } };
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
-        const auto shape = mesh.Create();
-        ASSERT_FALSE(shape.HasError());
         for (auto layer : { Layers::WORLD, Layers::RIGID_SURFACE })
         {
+            if (layer == Layers::RIGID_SURFACE)
+            {
+                mesh.ClearCachedResult();
+                PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+            }
+            const auto shape = mesh.Create();
+            ASSERT_FALSE(shape.HasError());
             const float x = layer == Layers::WORLD ? 10.f : 210.f;
             add(shape.Get(), RVec3(x, 0, 0), layer);
             if (layer == Layers::RIGID_SURFACE)

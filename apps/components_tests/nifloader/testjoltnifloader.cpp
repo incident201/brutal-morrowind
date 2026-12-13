@@ -185,7 +185,7 @@ namespace
         ASSERT_NE(shape->mCollisionShape, nullptr);
         ASSERT_NE(shape->mRigidSurface, nullptr);
         EXPECT_EQ(getTriangles(shape->mCollisionShape).size(), 2u);
-        EXPECT_EQ(getTriangles(shape->mRigidSurface).size(), 6u);
+        EXPECT_EQ(getTriangles(shape->mRigidSurface).size(), 12u);
         const Resource::PhysicsShapeInstance instance(shape);
         EXPECT_EQ(instance.mRigidSurface.GetPtr(), shape->mRigidSurface.GetPtr());
 

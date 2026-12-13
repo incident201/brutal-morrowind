@@ -123,6 +123,7 @@ add_component_dir (physicshelpers
     heightfield
     aabb
     shapetransform
+    rigidsurface
     )
 
 add_component_dir (vfs

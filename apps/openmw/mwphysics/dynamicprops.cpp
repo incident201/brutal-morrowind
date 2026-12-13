@@ -11,6 +11,7 @@
 
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/misc/convert.hpp>
+#include <components/physicshelpers/rigidsurface.hpp>
 #include <stdexcept>
 
 namespace MWPhysics
@@ -72,6 +73,10 @@ namespace MWPhysics
             JPH::SubShapeID remainder;
             const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
             if (!leaf || leaf->GetSubType() != JPH::EShapeSubType::Mesh)
+                continue;
+            if (other->GetObjectLayer() == Layers::RIGID_SURFACE
+                && PhysicsSystemHelpers::getSurfaceSide(static_cast<const JPH::MeshShape&>(*leaf), remainder)
+                    == PhysicsSystemHelpers::SurfaceSide::Back)
                 continue;
             const auto point = origin + hit.mContactPointOn2;
             const auto normal = other->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
