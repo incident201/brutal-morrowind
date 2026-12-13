@@ -2374,6 +2374,28 @@ namespace MWPhysics
                 }
             }
 
+            // The very end of a tapered tail can be a single vertex,
+            // too small for its own joint. If the preceding link just
+            // became physical, its tip has to follow that link as well.
+            // Keeping it on an earlier vertebra extends the wrong hull.
+            for (auto& [bone, part] : parts)
+            {
+                if (!isTail(bone))
+                    continue;
+                auto& groups = part.mModelGroups;
+                if (std::ranges::none_of(groups, [&](const auto& g) { return g.mSource == bone; }))
+                    continue;
+                for (auto& group : groups)
+                {
+                    if (!group.mSkinned || !isTail(group.mSource) || parts.contains(group.mSource))
+                        continue;
+                    const auto owner = nearestPart(group.mSource);
+                    if (owner != bone && isTail(owner))
+                        parts.at(owner).mModelGroups.emplace_back(std::exchange(group, LocalGroup{}));
+                }
+                std::erase_if(groups, [](const auto& group) { return group.mPoints.empty(); });
+            }
+
             if (skinned)
                 for (const auto& [name, groups] : td.mMaterialSurfaces)
                     if (isDescendantOfRoot(name))
