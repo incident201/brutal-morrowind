@@ -2277,7 +2277,11 @@ namespace MWPhysics
 
     void Ragdoll::updateDetachedLimbShapes(const MWRender::LimbSeveringGeometry* geometry)
     {
-        if (!geometry || geometry->regions.empty() || geometry->regions.front().get() == mLimbGeometry.get())
+        // Combined restoration publishes the complete skin before it
+        // removes the joints. Cache the skin only once its last physical
+        // split is committed, or the limbs keep their intact capsules.
+        if (!geometry || geometry->regions.empty() || cutMask() != geometry->mask
+            || geometry->regions.front().get() == mLimbGeometry.get())
             return;
         std::array<bool, 7> resized{};
         std::array<float, 7> growth{};
@@ -2294,7 +2298,7 @@ namespace MWPhysics
         };
         if (mCreature)
         {
-            if (cutMask() != geometry->mask || mCreature->mBind.empty()
+            if (mCreature->mBind.empty()
                 || std::any_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return !body->IsDynamic(); }))
                 return;
             std::vector<int> roots{ 0 };
@@ -2428,13 +2432,6 @@ namespace MWPhysics
         split.separate(mHeadPart, LimbSevering::Head,
             [&](std::size_t i, std::size_t root) { return isDescendantOf(i, root); });
         auto controller = splitController(split, mBodies, mHeadPart);
-        if (!mSeveredLimbsMask && !mTorsoDetached)
-            for (std::size_t a = 0; a < mBodies.size(); ++a)
-                if (split.detached(a))
-                    for (std::size_t b = 0; b < mBodies.size(); ++b)
-                        if (!split.detached(b))
-                            controller->mHeadCollisionPending.emplace_back(mBodies[a], mBodies[b]);
-
         updateDetachedHeadShape(geometry);
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
         // Scale creature cut launch velocity by mass-based momentum (mKickScale) so heavy

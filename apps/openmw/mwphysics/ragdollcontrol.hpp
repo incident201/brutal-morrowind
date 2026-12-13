@@ -139,7 +139,6 @@ namespace MWPhysics
         std::vector<RagdollShapeControl> mShapes;
         std::vector<std::pair<JPH::Body*, float>> mWaterBodies; // body, density relative to water
         JPH::Body* mDetachedHead = nullptr;
-        std::vector<std::pair<JPH::Body*, JPH::Body*>> mHeadCollisionPending;
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
         bool mTorsoDetached = false;
         bool mCreature = false;
@@ -148,7 +147,6 @@ namespace MWPhysics
         std::vector<unsigned> mPartFragment;
         // Populated only before the locked controller handoff, cleared by inherit.
         std::vector<RagdollEnhancement::ConeTwist*> mRemovedConstraints;
-        std::vector<std::pair<std::size_t, std::size_t>> mFragmentCollisionPending;
         std::atomic<unsigned int> mFragmentCollisionPairsEnabled{ 0 };
         RagdollControlConfig mConfig;
         std::uint64_t mGeneration = 0;
@@ -330,7 +328,7 @@ namespace MWPhysics
                 for (std::size_t b = a + 1; b < mBodies.size(); ++b)
                 {
                     if (fragmentIndex(a) == 6 || fragmentIndex(b) == 6) continue;
-                    if (!sameFragment(a, b)) continue; // Independently rearmed after physical clearance.
+                    if (!sameFragment(a, b)) continue; // Detached pieces collide even without self-collision.
                     const bool candidate = config.enabled && config.selfCollision && collisionCandidate(a, b);
                     bool enable = false;
                     if (candidate)
@@ -834,39 +832,28 @@ namespace MWPhysics
                 if (link.joint != removed && std::find(mRemovedConstraints.begin(), mRemovedConstraints.end(),
                         link.joint) == mRemovedConstraints.end()) mLinks.push_back(link);
             mRemovedConstraints.clear();
-            const bool hadHead = old.mDetachedHead != nullptr;
-            if (mDetachedHead && !mTorsoDetached && !mSeveredLimbsMask)
-                for (std::size_t a = 0; a < mBodies.size(); ++a)
-                    if (fragmentIndex(a) == 6)
-                        for (std::size_t b = 0; b < mBodies.size(); ++b)
-                            if (fragmentIndex(b) != 6)
-                                allowCollision(mBodies[a], mBodies[b], false);
-            if (mTorsoDetached || mSeveredLimbsMask)
-            {
-                // The surviving links/shapes already have their configured frames
-                // and inertia. Do not run a throwable reconfiguration after commit.
-                mConfigured = old.mConfigured;
-                mCurrentSelfPenetration = old.mCurrentSelfPenetration;
-                mMaxSelfPenetration = old.mMaxSelfPenetration;
-                for (const auto& pair : old.mCollisionPairs)
-                    if (sameFragment(pair.first, pair.second)) mCollisionPairs.push_back(pair);
-                for (const auto& pair : old.mPendingCollisionPairs)
-                    if (sameFragment(pair.first, pair.second)) mPendingCollisionPairs.push_back(pair);
-                for (const auto& pair : old.mFragmentCollisionPending)
-                    if (!sameFragment(pair.first, pair.second)) mFragmentCollisionPending.push_back(pair);
-                if (hadHead && mDetachedHead)
-                    mHeadCollisionPending = old.mHeadCollisionPending;
-                else if (mDetachedHead)
-                    mHeadCollisionPending.clear();
-                for (std::size_t a = 0; a < mBodies.size(); ++a)
-                    for (std::size_t b = a + 1; b < mBodies.size(); ++b)
-                        if (!sameFragment(a, b) && old.sameFragment(a, b))
-                        {
-                            allowCollision(mBodies[a], mBodies[b], false);
-                            mFragmentCollisionPending.emplace_back(a, b);
-                        }
-            }
-            // Keep head-contact rearming atomic with the locked detach transaction.
+            // The surviving links/shapes keep their joint frames, inertia
+            // and anatomical exclusions across the locked handoff.
+            mConfigured = old.mConfigured;
+            mCurrentSelfPenetration = old.mCurrentSelfPenetration;
+            mMaxSelfPenetration = old.mMaxSelfPenetration;
+            for (const auto& pair : old.mCollisionPairs)
+                if (sameFragment(pair.first, pair.second)) mCollisionPairs.push_back(pair);
+            for (const auto& pair : old.mPendingCollisionPairs)
+                if (sameFragment(pair.first, pair.second)) mPendingCollisionPairs.push_back(pair);
+
+            // Once the joint is gone, Jolt must be able to separate even
+            // touching pieces. Waiting for an air gap lets them fall asleep
+            // inside one another, especially when reloading a split torso.
+            for (std::size_t a = 0; a < mBodies.size(); ++a)
+                for (std::size_t b = a + 1; b < mBodies.size(); ++b)
+                    if (!sameFragment(a, b))
+                    {
+                        allowCollision(mBodies[a], mBodies[b], true);
+                        ++mFragmentCollisionPairsEnabled;
+                        if (fragmentIndex(a) == 6 || fragmentIndex(b) == 6)
+                            ++mHeadCollisionPairsEnabled;
+                    }
             flushCollisionFilters(world);
         }
 
@@ -907,38 +894,6 @@ namespace MWPhysics
                 }
             if (!active)
                 return;
-            // Keep detached-fragment and severed-head clearance responsive every step
-            // (guarded by O(1) AABB check first; only a few pairs exist briefly after a cut).
-            if (!mFragmentCollisionPending.empty())
-            {
-                for (auto it = mFragmentCollisionPending.begin(); it != mFragmentCollisionPending.end();)
-                {
-                    const auto [a, b] = *it;
-                    const bool clear = aabbClear(mBodies[a], mBodies[b], float(.01))
-                        || [&]() {
-                            const auto distance = separation(mBodies[a], mBodies[b]);
-                            return std::isfinite(distance) && distance < std::numeric_limits<float>::max() && distance >= float(.01);
-                        }();
-                    if (!clear) { ++it; continue; }
-                    allowCollision(mBodies[a], mBodies[b], true);
-                    ++mFragmentCollisionPairsEnabled;
-                    it = mFragmentCollisionPending.erase(it);
-                }
-            }
-            flushCollisionFilters(world);
-            if (mDetachedHead && !mHeadCollisionPending.empty())
-                for (auto it = mHeadCollisionPending.begin(); it != mHeadCollisionPending.end();)
-                {
-                    auto* headBody = it->first;
-                    auto* otherBody = it->second;
-                    bool clear = aabbClear(headBody, otherBody, float(.01));
-                    if (!clear && mConfig.enabled)
-                        clear = separation(headBody, otherBody) >= float(.01);
-                    if (!clear) { ++it; continue; }
-                    allowCollision(headBody, otherBody, true);
-                    mHeadCollisionPairsEnabled.fetch_add(1, std::memory_order_relaxed);
-                    it = mHeadCollisionPending.erase(it);
-                }
             mPendingCheckAccum += dt;
             const bool runPendingChecks = mPendingCheckAccum >= float(0.04);
             if (runPendingChecks)
@@ -964,6 +919,21 @@ namespace MWPhysics
                     if (!aabbClear(mBodies[a], mBodies[b], float(0)))
                         pendingSelfPen = std::max(pendingSelfPen, -separation(mBodies[a], mBodies[b]));
             }
+            float fragmentPenetration = 0, waistPenetration = 0, headPenetration = 0;
+            if (mTorsoDetached || mDetachedHead || mSeveredLimbsMask)
+                for (std::size_t a = 0; a < mBodies.size(); ++a)
+                    for (std::size_t b = a + 1; b < mBodies.size(); ++b)
+                    {
+                        const unsigned fa = fragmentIndex(a), fb = fragmentIndex(b);
+                        if (fa == fb || aabbClear(mBodies[a], mBodies[b], 0.f))
+                            continue;
+                        const float depth = -separation(mBodies[a], mBodies[b]);
+                        fragmentPenetration = std::max(fragmentPenetration, depth);
+                        if (fa == 6 || fb == 6)
+                            headPenetration = std::max(headPenetration, depth);
+                        if ((fa == 0 && fb == 5) || (fa == 5 && fb == 0))
+                            waistPenetration = std::max(waistPenetration, depth);
+                    }
             const float combinedPenetration = std::max(pendingSelfPen, liveSelfPen);
             const float reportedMaxSelfPen = std::max(mMaxSelfPenetration, combinedPenetration);
             std::map<std::string, double> result{ {"enabled", mConfig.enabled}, {"softStops", mConfig.enabled && mConfig.softStops},
@@ -979,7 +949,8 @@ namespace MWPhysics
                 {"lastKickVelocityZ", mLastKickVelocity.GetZ()}, {"lastKickPointX", mLastKickPoint.GetX()},
                 {"lastKickPointY", mLastKickPoint.GetY()}, {"lastKickPointZ", mLastKickPoint.GetZ()},
                 {"fragmentCollisionPairsEnabled", mFragmentCollisionPairsEnabled.load(std::memory_order_relaxed)},
-                {"fragmentCollisionPairsPending", double(mFragmentCollisionPending.size())},
+                {"fragmentPenetration", fragmentPenetration}, {"waistPenetration", waistPenetration},
+                {"headPenetration", headPenetration},
                 {"limbsMask", mSeveredLimbsMask},
                 {"invalidCount", double(mInvalidCount)}, {"impactCapHits", double(mImpactCapHits)},
                 {"motorLimitHits", double(mMotorLimitHits)},
