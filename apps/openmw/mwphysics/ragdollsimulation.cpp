@@ -45,12 +45,24 @@ namespace MWPhysics
         // Its own cylinder must not displace the body being fitted.
         struct IgnoreOwner final : JPH::BodyFilter
         {
-            IgnoreOwner(const PhysicsTaskScheduler& scheduler, const std::vector<JPH::Body*>& parts)
+            IgnoreOwner(const PhysicsTaskScheduler& scheduler, const std::vector<JPH::Body*>& parts,
+                bool separateFragments = false)
                 : mScheduler(scheduler), mParts(parts), mOwner(scheduler.getUserPointer(parts.front()))
+                , mSeparateFragments(separateFragments)
             {
             }
+            bool isSibling(const JPH::Body* other) const
+            {
+                if (!mSeparateFragments || !mOwner || !other || other->GetObjectLayer() != Layers::RAGDOLL)
+                    return false;
+                const auto* holder = mScheduler.getUserPointer(other);
+                return holder && holder->getPtr() == mOwner->getPtr();
+            }
+
             bool ShouldCollideLocked(const JPH::Body& other) const override
             {
+                if (mSeparateFragments && other.GetObjectLayer() == Layers::RAGDOLL)
+                    return std::find(mParts.begin(), mParts.end(), &other) == mParts.end();
                 if (other.GetObjectLayer() != Layers::ACTOR && other.GetObjectLayer() != Layers::RAGDOLL)
                     return true;
                 // A registered body without a scene reference can still
@@ -63,6 +75,7 @@ namespace MWPhysics
             const PhysicsTaskScheduler& mScheduler;
             const std::vector<JPH::Body*>& mParts;
             const PtrHolder* mOwner;
+            const bool mSeparateFragments;
         };
 
         // Sleeping bodies have no current manifold. A ray from the pelvis
@@ -331,6 +344,7 @@ namespace MWPhysics
                             pose.GetTranslation(), hits, {}, surfaces, owner);
                     }
                     std::pair<float, float> depth{};
+                    bool deepSibling = false;
                     bool belowSupport = false;
                     auto solid = JPH::Vec3::sZero();
                     const JPH::Body* actor = nullptr;
@@ -354,6 +368,10 @@ namespace MWPhysics
                             }
                             continue;
                         }
+                        // A bent paw can be embedded in the belly when the
+                        // two hulls first become independent. Separate them
+                        // before the solver can drive the paw through the floor.
+                        deepSibling |= hit.mPenetrationDepth > contactDistance && owner.isSibling(other);
                         depth.first = std::max(depth.first, hit.mPenetrationDepth);
                         const auto n = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
                         belowSupport |= n.GetZ() < -.5f && hit.mPenetrationDepth > contactDistance;
@@ -374,7 +392,7 @@ namespace MWPhysics
                         }
                         solid += n * std::max(0.f, hit.mPenetrationDepth - n.Dot(solid));
                     }
-                    if (!clearActors && attempt == 0 && shift.IsNearZero() && !belowSupport)
+                    if (!clearActors && attempt == 0 && shift.IsNearZero() && !belowSupport && !deepSibling)
                     {
                         // An intact pose is already supported. Keep even deliberate overhead contacts.
                         bestDepth = {};
@@ -389,6 +407,10 @@ namespace MWPhysics
                     if (depth.first == 0.f && !actor)
                         break;
                     auto step = solid;
+                    // The correction is subtracted below. Let gravity settle
+                    // a resized piece downwards through normal contact steps.
+                    if (resized && step.GetZ() > 0.f)
+                        step.SetZ(0.f);
                     float limit = sStepSizeDown;
                     const bool separating = depth.first == 0.f && actor;
                     if (separating)
@@ -930,8 +952,8 @@ namespace MWPhysics
     {
         if (parts.empty())
             return;
-        const IgnoreOwner owner(*this, parts);
         const bool resized = mode == FragmentFit::Resized;
+        const IgnoreOwner owner(*this, parts, resized);
         const auto offset = fitRestingPose(mWorld, parts, owner, std::nullopt, false,
             resized ? growth : sStepSizeDown, resized).mTranslation;
         if (mode == FragmentFit::SleepOnSupport)

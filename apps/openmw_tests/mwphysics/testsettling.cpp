@@ -977,9 +977,11 @@ namespace
         EXPECT_TRUE(cut.mFilter->IsCollisionEnabled(1, 2));
         EXPECT_FALSE(cut.mFilter->IsCollisionEnabled(0, 2));
         EXPECT_NEAR(cut.snapshot().at("fragmentPenetration"), 1.f, .01f);
+        EXPECT_EQ(cut.overlappingIslands(), 3u);
         step(12);
         EXPECT_GT((tip->GetPosition() - root->GetPosition()).Length(), 9.9f);
         EXPECT_LT(cut.snapshot().at("fragmentPenetration"), .1f);
+        EXPECT_EQ(cut.overlappingIslands(), 0u);
         EXPECT_NEAR((tip->GetLinearVelocity() - root->GetLinearVelocity()).Length(), 0.f, .1f);
         config.selfCollision = false;
         cut.configure(config, &mWorld);
@@ -1037,6 +1039,39 @@ namespace
         EXPECT_NEAR(joint.constraint()->GetTargetOrientationCS().GetRotationAngle(Vec3::sAxisX()),
             .5f - link.softWidth, 1.e-4f);
         link.drive(true, false, 0.f, 0.f);
+        EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
+    }
+
+    TEST_F(JoltWorld, DetachedPawKeepsElbowStopsWithoutDrivingBackToTheStandingPose)
+    {
+        auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::RAGDOLL);
+        auto* lower = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        const auto a = JPH::Mat44::sIdentity();
+        const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        RagdollEnhancement::ConeTwist joint(*upper, *lower, a, b);
+        joint.configure(a, b, Vec3(.8f, .4f, .5f));
+        RagdollController rig;
+        rig.mCreature = true;
+        rig.mBodies = { upper, lower };
+        auto& link = rig.mLinks.emplace_back();
+        link.joint = &joint;
+        link.parent = 0;
+        link.child = 1;
+        link.elbow = true;
+        RagdollControlConfig config;
+        config.enabled = config.neutralPose = config.softStops = true;
+        config.toneStrength = config.softStrength = 1.f;
+        rig.configure(config, &mWorld);
+        rig.beforeStep(1.f / 120);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::PositionAndVelocity);
+        rig.mPartFragment = { 3, 3 };
+        rig.beforeStep(1.f / 120);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::Off);
+        EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
+        mWorld.GetBodyInterface().SetRotation(lower->GetID(), Quat::sRotation(Vec3::sAxisY(), .5f),
+            JPH::EActivation::Activate);
+        rig.beforeStep(1.f / 120);
+        EXPECT_EQ(joint.constraint()->GetSwingMotorState(), JPH::EMotorState::PositionAndVelocity);
         EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
     }
 

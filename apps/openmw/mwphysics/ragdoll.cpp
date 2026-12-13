@@ -3169,11 +3169,27 @@ namespace MWPhysics
         mTorsoPoseRestored = isTorsoDetached();
         // Preserve the saved support on each island independently. A part
         // saved mid-flight still needs gravity when the scene starts.
-        std::vector<JPH::Body*> resting;
+        std::array<std::vector<JPH::Body*>, LimbSevering::FragmentCount> resting;
         for (std::size_t i = 0; i < mBodies.size(); ++i)
             if (!(moving & (1u << mPartFragment[i])))
-                resting.push_back(mBodies[i]);
-        mTaskScheduler->sleepRagdollBodies(resting);
+                resting[mPartFragment[i]].push_back(mBodies[i]);
+        for (const auto& piece : resting)
+            mTaskScheduler->fitFragment(piece, PhysicsTaskScheduler::FragmentFit::Resized, 0.f);
+
+        // A restored hull may have changed, e.g. after unequipping armour.
+        // Leave only the affected islands awake to resolve residual contacts.
+        auto& controller = *static_cast<RagdollController*>(mController.get());
+        const unsigned wake = controller.overlappingIslands();
+        for (std::size_t i = 0; i < resting.size(); ++i)
+        {
+            if (wake & (1u << i))
+            {
+                for (auto* body : resting[i])
+                    controller.activate(body);
+            }
+            else if (!resting[i].empty())
+                mTaskScheduler->sleepRagdollBodies(resting[i]);
+        }
         return true;
     }
 

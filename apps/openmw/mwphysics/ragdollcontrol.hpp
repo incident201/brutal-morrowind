@@ -202,6 +202,21 @@ namespace MWPhysics
             return fragmentIndex(a) == fragmentIndex(b);
         }
 
+        // Preserve the same contact envelope as the resting pose fit.
+        // Waking a sleeping arm on a shallow contact can roll a balanced
+        // head off it, even when neither shape has changed since saving.
+        unsigned overlappingIslands() const
+        {
+            unsigned mask = 0;
+            const float distance = mWorld->GetPhysicsSettings().mSpeculativeContactDistance;
+            for (std::size_t a = 0; a < mBodies.size(); ++a)
+                for (std::size_t b = a + 1; b < mBodies.size(); ++b)
+                    if (mFilter->IsCollisionEnabled(a, b) && !aabbClear(mBodies[a], mBodies[b], 0.f)
+                        && separation(mBodies[a], mBodies[b]) < -distance)
+                        mask |= (1u << fragmentIndex(a)) | (1u << fragmentIndex(b));
+            return mask;
+        }
+
         void activate(JPH::Body* body) const
         {
             if (body->IsInBroadPhase() && body->IsDynamic() && !body->IsActive())
@@ -401,8 +416,13 @@ namespace MWPhysics
                 if ((!a.IsActive() && !b.IsActive()) || !link.joint->constraint()->GetEnabled())
                     continue;
                 const auto frag = fragmentIndex(link.child);
+                // An isolated limb has no muscle tone pulling it back to
+                // the standing pose. That drive can walk a loose elbow
+                // across the floor. Keep the joint's limits and friction.
+                const bool detached = (frag >= 1 && frag <= 4) || frag == LimbSevering::Head;
                 link.drive(mCreature, frag < mFootWoken.size() && mFootWoken[frag],
-                    mConfig.softStops ? mConfig.softStrength : 0.f, mConfig.neutralPose ? mConfig.toneStrength : 0.f);
+                    mConfig.softStops ? mConfig.softStrength : 0.f,
+                    mConfig.neutralPose && !detached ? mConfig.toneStrength : 0.f);
             }
         }
 
