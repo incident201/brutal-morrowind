@@ -1674,6 +1674,29 @@ namespace MWPhysics
             && rootSpan.GetZ() > std::max(rootSpan.GetX(), rootSpan.GetY()) * float(1.35)
             && rootSpan.GetZ() > totalSpan.GetZ() * float(0.50);
 
+        // A rigid hem has to roll over its support edge before gravity
+        // takes over. Equate the change in potential energy to the kinetic
+        // energy of the whole rig about that edge. Angular damping costs
+        // an additional damping * angle along the way to the balance point.
+        const auto tipOver = [&](JPH::Vec3 com, JPH::Vec3 direction) {
+            const auto pitchAxis = JPH::Vec3::sAxisZ().Cross(direction);
+            const auto& rootBody = *mParts.front()->mBody;
+            const auto orient = JPH::RMat44::sRotation(JPH::Quat::sFromTo(direction, -JPH::Vec3::sAxisZ()));
+            const auto base = rootBody.GetCenterOfMassTransform();
+            const auto center = JPH::RMat44::sTranslation(-JPH::RVec3(com));
+            const float radius = std::max(0.f, -shapeBottom(*rootBody.GetShape(), orient * center * base));
+            const float height = std::max(0.f, com.GetZ() - shapeBottom(*rootBody.GetShape(), base));
+            const auto pivot = com + direction * radius - JPH::Vec3::sAxisZ() * height;
+            const float lift = std::hypot(radius, height) - height;
+            float moment = 0.f;
+            for (const auto& part : mParts)
+                moment += pitchAxis.Dot(inertiaAbout(*part->mBody, pivot).Multiply3x3(pitchAxis));
+            const float gravity = mTaskScheduler->world().GetGravity().Length();
+            const float damping = rootBody.GetMotionProperties()->GetAngularDamping();
+            const float speed = moment > 0.f ? std::sqrt(2.f * totalMass * gravity * lift / moment) : 0.f;
+            return std::pair{ pivot, speed + damping * std::atan2(radius, height) };
+        };
+
         if (kick.length2() > 0.f)
         {
             float weighted = 0;
@@ -1755,7 +1778,7 @@ namespace MWPhysics
                         {
                             const JPH::Vec3 pitchAxis = JPH::Vec3(0, 0, 1).Cross(along);
                             const float currentPitch = spin.Dot(pitchAxis);
-                            constexpr float minToppleSpin = float(2.6);
+                            const float minToppleSpin = tipOver(com, along).second;
                             if (currentPitch < minToppleSpin)
                                 spin += pitchAxis * (minToppleSpin - currentPitch);
                         }
@@ -1776,10 +1799,17 @@ namespace MWPhysics
                 {
                     along /= speed;
                     const JPH::Vec3 axis = JPH::Vec3(0, 0, 1).Cross(along);
-                    const float minPitch = tallUprightColumn ? float(2.6) : float(1.4);
-                    const float maxPitch = tallUprightColumn ? float(3.2) : float(2.4);
-                    spin = axis * std::min(maxPitch, std::max(minPitch, speed * float(0.015)))
-                        + along * float(0.35);
+                    if (tallUprightColumn)
+                    {
+                        const auto [pivot, minimum] = tipOver(com, along);
+                        const auto arm = com - pivot;
+                        const float pitch = arm.LengthSq() > 0.f
+                            ? arm.Cross(Misc::Convert::toJolt<JPH::Vec3>(kick)).Dot(axis) / arm.LengthSq()
+                            : 0.f;
+                        spin = axis * std::max(minimum, pitch);
+                    }
+                    else
+                        spin = axis * std::clamp(speed * 0.015f, 1.4f, 2.4f) + along * 0.35f;
                 }
             }
             for (std::size_t i = 0; i < mParts.size(); ++i)
@@ -1802,16 +1832,13 @@ namespace MWPhysics
                 com /= totalMass;
             const float yaw = actor.getRefData().getPosition().rot[2];
             const JPH::Vec3 backward(-std::sin(yaw), -std::cos(yaw), 0);
-            const float rollSign = (actor.getCellRef().getRefNum().mIndex & 1u) ? float(1) : float(-1);
-            const JPH::Vec3 pitchAxis = JPH::Vec3(0, 0, 1).Cross(backward);
-            const JPH::Vec3 spin = pitchAxis * float(2.6) + backward * (rollSign * float(0.35));
-            const JPH::Vec3 basePivot(com.GetX(), com.GetY(), totalMin.GetZ());
-            for (std::size_t i = 0; i < mParts.size(); ++i)
+            const auto [pivot, rate] = tipOver(com, backward);
+            const auto spin = JPH::Vec3::sAxisZ().Cross(backward) * rate;
+            for (const auto& part : mParts)
             {
-                JPH::Body* body = mParts[i]->mBody;
-                body->SetLinearVelocityClamped(body->GetLinearVelocity()
-                    + spin.Cross(centerOfMass(*body) - basePivot));
-                body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
+                auto& body = *part->mBody;
+                body.SetLinearVelocityClamped(body.GetLinearVelocity() + spin.Cross(centerOfMass(body) - pivot));
+                body.SetAngularVelocityClamped(body.GetAngularVelocity() + spin);
             }
         }
         for (std::size_t i = 0; i < mParts.size(); ++i)
