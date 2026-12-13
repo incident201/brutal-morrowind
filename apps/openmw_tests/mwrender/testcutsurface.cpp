@@ -104,6 +104,47 @@ namespace
         EXPECT_TRUE(surface->hit(9.f));
     }
 
+    TEST(CutSurface, RimFollowsThePosedSkinAndLeavesDistantFoldsClean)
+    {
+        osg::ref_ptr<MovingTriangle> skin = new MovingTriangle;
+        const std::array<osg::Vec3f, 3> contour{ { { -1, -.02f, 0 }, { -1, .02f, 0 }, { 1, 0, 0 } } };
+        auto& points = *static_cast<osg::Vec3Array*>(skin->getVertexArray());
+        points[0] = contour[0];
+        points[1] = contour[1];
+        points[2] = osg::Vec3f(-1, 0, -2);
+        osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+        // The same plane also crosses an unrelated patch elsewhere.
+        const osg::Vec3f u(1, 0, 0), v(0, 1, 0);
+        rim->add(*skin, osg::Matrixd::translate(10, 0, 0), contour, {}, u, v, 1.f, .75f);
+        EXPECT_EQ(rim->getVertexArray()->getNumElements(), 0u);
+        rim->add(*skin, {}, contour, {}, u, v, 1.f, .75f);
+        const auto& uv = *static_cast<const osg::Vec2Array*>(rim->getTexCoordArray(0));
+        ASSERT_EQ(uv.size(), 3u);
+        EXPECT_NEAR(uv[0].x(), uv[1].x(), .01f);
+        EXPECT_FLOAT_EQ(uv[0].y(), 0.f);
+        EXPECT_GT(uv[2].y(), 1.f);
+
+        // Drive the draw buffers directly without a game settings manager.
+        rim->prepare();
+        osg::ref_ptr<CaptureDraw> visitor = new CaptureDraw;
+        for (unsigned frame : { 1u, 2u, 3u })
+        {
+            skin->mX = float(frame * 5);
+            visitor->setTraversalNumber(frame);
+            rim->CutSurface::accept(*visitor);
+            ASSERT_TRUE(visitor->mDraw);
+            const auto& posed = *static_cast<const osg::Vec3Array*>(visitor->mDraw->getVertexArray());
+            EXPECT_FLOAT_EQ(posed[0].x(), skin->mX - 1.f);
+            EXPECT_FLOAT_EQ(posed[1].x(), skin->mX + 1.f);
+        }
+        osg::ref_ptr<osgUtil::LineSegmentIntersector> ray
+            = new osgUtil::LineSegmentIntersector(osg::Vec3d(15, 0, 1), osg::Vec3d(15, 0, -1));
+        osgUtil::IntersectionVisitor pick(ray);
+        rim->accept(pick);
+        EXPECT_FALSE(ray->containsIntersections());
+        EXPECT_TRUE(skin->hit(15.f));
+    }
+
     TEST(CutSurface, QueryAfterMotionLeavesBothDrawBuffersIntact)
     {
         osg::ref_ptr<MovingTriangle> surface = new MovingTriangle;

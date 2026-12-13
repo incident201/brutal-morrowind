@@ -826,6 +826,7 @@ namespace MWRender
             std::vector<CutSegment> alphaBodySegments;
             std::vector<HelmetSurface> helmetSurfaces;
             std::vector<std::array<osg::Vec3f,3>> capFootprint;
+            std::array<std::vector<osg::Geometry*>, 2> rimSurfaces;
             float bloodExtent=0.f;
             for (const auto& snapshot : snapshots)
             {
@@ -1003,6 +1004,8 @@ namespace MWRender
                             materialNode = group;
                         }
                         lower->addChild(materialNode);
+                        if (!snapshot.hair)
+                            rimSurfaces[0].push_back(surface);
                         resultTriangles += surface->vertices.size() / 3;
                         articulatedSurfaces.push_back(surface);
                     }
@@ -1021,6 +1024,8 @@ namespace MWRender
                             materialNode = group;
                         }
                         upper->addChild(materialNode);
+                        if (!snapshot.hair && !snapshot.helmet)
+                            rimSurfaces[1].push_back(out);
                         resultTriangles += halves[1].size() / 3;
                     }
                     continue;
@@ -1043,6 +1048,8 @@ namespace MWRender
                         group->setStateSet(new osg::StateSet(**state,osg::CopyOp::DEEP_COPY_USERDATA));
                         group->addChild(materialNode);materialNode=group;
                     }
+                    if (!snapshot.hair)
+                        rimSurfaces[side].push_back(out);
                     (side?upper:lower)->addChild(materialNode);resultTriangles+=halves[side].size()/3;
                 }
             }
@@ -1172,6 +1179,11 @@ namespace MWRender
                 surfaceCenters[side]=surfaceCenter*inverse;
                 surfaceU[side]=osg::Matrixd::transform3x3(u,inverse);
                 surfaceV[side]=osg::Matrixd::transform3x3(side?-v:v,inverse);
+                osg::ref_ptr<CutRim> rim = new CutRim;
+                for (auto* surface : rimSurfaces[side])
+                    rim->add(*surface, osg::Matrixd(side ? head : neck), points, surfaceCenter, u, v,
+                        surfaceRadius, .37f * selectedCutDistance);
+                rim->attach(*(side ? upper : lower));
             }
             failure=10;
             return capLoops>0&&capTriangles>0&&reconstructionError<.02f;

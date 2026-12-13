@@ -5,6 +5,8 @@
 
 #include <array>
 #include <mutex>
+#include <span>
+#include <vector>
 
 namespace MWRender
 {
@@ -32,12 +34,40 @@ namespace MWRender
         virtual bool pose(osg::Geometry* buffer, unsigned frame) const = 0;
 
     private:
+        friend class CutRim;
+        osg::Geometry* drawBuffer(unsigned frame);
         osg::Geometry* pickBuffer() const;
 
         mutable std::mutex mMutex;
         std::array<osg::ref_ptr<osg::Geometry>, 2> mDraw;
         unsigned mLastTraversal = sQuery;
         mutable osg::ref_ptr<osg::Geometry> mPick;
+    };
+
+    // One thin decal per independently moving piece. Each corner refers
+    // directly to its clipped skin triangle, including the moving seam.
+    class CutRim final : public CutSurface
+    {
+    public:
+        CutRim();
+        CutRim(const CutRim& copy, const osg::CopyOp& op);
+        META_Object(MWRender, CutRim)
+
+        void add(osg::Geometry& skin, const osg::Matrixd& toPose, std::span<const osg::Vec3f> contour,
+            const osg::Vec3f& center, const osg::Vec3f& u, const osg::Vec3f& v, float radius, float phase);
+        void attach(osg::Group& parent);
+        void accept(osg::NodeVisitor& visitor) override;
+        void accept(osg::PrimitiveFunctor&) const override {}
+        void accept(osg::PrimitiveIndexFunctor&) const override {}
+
+    private:
+        bool pose(osg::Geometry* buffer, unsigned frame) const override;
+        struct Patch
+        {
+            osg::ref_ptr<osg::Geometry> skin;
+            std::vector<unsigned> corners;
+        };
+        std::vector<Patch> mPatches;
     };
 }
 

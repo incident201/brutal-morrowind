@@ -599,6 +599,8 @@ namespace MWRender
         // Same look as the wounds on bodies: Dark Messiah's DecalModulate,
         // multiplying the already lit surface around a neutral grey.
         const auto texture = decalTexture(*mResourceSystem, image);
+        if (surface == DecalSurface::CutRim)
+            texture->setWrap(osg::Texture::WRAP_S, osg::Texture::REPEAT);
         osg::ref_ptr<osg::Geometry> geometry
             = osg::createTexturedQuadGeometry(osg::Vec3f(), osg::Vec3f(1, 0, 0), osg::Vec3f(0, 0, 1));
         auto* state = geometry->getOrCreateStateSet();
@@ -608,7 +610,7 @@ namespace MWRender
         state->setTextureAttribute(0, new osg::TexMat, flags);
         state->setAttributeAndModes(new osg::BlendFunc(GL_DST_COLOR, GL_SRC_COLOR, GL_ZERO, GL_ONE), flags);
         state->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0, 1, false), flags);
-        const bool wound = surface == DecalSurface::Wound;
+        const bool wound = surface == DecalSurface::Wound || surface == DecalSurface::CutRim;
         const float offset = (SceneUtil::AutoDepth::isReversed() ? 1.f : -1.f) * (wound ? 1.f : 2.f);
         state->setAttributeAndModes(new osg::PolygonOffset(offset, offset), flags);
         state->setMode(
@@ -639,6 +641,58 @@ namespace MWRender
     osg::StateSet* BrutalBlood::weaponState(unsigned style, float fade, float dry)
     {
         return state(style, fade, dry, true);
+    }
+
+    osg::StateSet* BrutalBlood::cutRimState()
+    {
+        if (mCutRimState)
+            return mCutRimState;
+        // A single tile wraps around the circumference. Sample the noise
+        // on a circle so neither the pigment nor the outline has a seam.
+        constexpr int width = 256, height = 64;
+        std::uint32_t seed = 0x7b91u;
+        std::array<Ellipse, 22> spots;
+        for (std::size_t k = 0; k < spots.size(); ++k)
+        {
+            const float size = maskRandom(seed);
+            if (k < 7)
+                spots[k] = { maskRandom(seed), .12f + .15f * maskRandom(seed),
+                    .009f + .026f * size, .17f + .33f * maskRandom(seed) };
+            else
+                spots[k] = { maskRandom(seed), .3f + .53f * maskRandom(seed),
+                    .003f + .007f * size, .018f + .049f * size };
+        }
+        osg::ref_ptr<osg::Image> image = new osg::Image;
+        image->allocateImage(width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+        for (int i = 0; i < width; ++i)
+        {
+            const float angle = 2.f * osg::PIf * (i + .5f) / width;
+            const float x = std::cos(angle), y = std::sin(angle);
+            const float patch = textureNoise(1.7f * x, 1.7f * y, 0x197e2u);
+            const float streak = textureNoise(4.5f * x, 4.5f * y, 0x448cu);
+            for (int j = 0; j < height; ++j)
+            {
+                const float v = float(j) / (height - 1);
+                const float fleck = textureNoise(9.f * x + 5.f * v, 9.f * y - 5.f * v, 0x4bf3u);
+                const float grain = textureNoise(44.f * x + 23.f * v, 44.f * y + 32.f * v, 0x8be4u);
+                const float edge = .06f + .31f * patch + .20f * streak * streak + .16f * fleck;
+                float coverage = smooth((edge - v + .08f * (grain - .5f)) / .22f);
+                const float u = (i + .5f) / width + .012f * (fleck - .5f) + .003f * (grain - .5f);
+                for (const auto& spot : spots)
+                {
+                    const float distance = spot.distance(u - std::round(u - spot.x), v);
+                    coverage = std::max(coverage, .83f * smooth((1.f - distance) * 2.f));
+                }
+                const float alpha = coverage * (.68f + .31f * grain);
+                auto* pixel = image->data(i, j);
+                pixel[0] = static_cast<unsigned char>(53 + 48 * fleck + 25 * grain);
+                pixel[1] = static_cast<unsigned char>(5 + 13 * grain);
+                pixel[2] = static_cast<unsigned char>(10 + 16 * grain);
+                pixel[3] = static_cast<unsigned char>(255 * alpha);
+            }
+        }
+        mCutRimState = createState(image, 0.f, 0.f, DecalSurface::CutRim);
+        return mCutRimState;
     }
 
     osg::StateSet* BrutalBlood::wipeSmearState(float fade, float dry)
@@ -1761,8 +1815,8 @@ namespace MWRender
                 out.u32(m.anchors->size());
                 for (const auto& a : *m.anchors)
                 {
-                    for (auto i : a.indices)
-                        out.u32(i);
+                    for (auto index : a.indices)
+                        out.u32(index);
                     for (unsigned k = 0; k < 3; ++k)
                         out.f32(a.weights[k]);
                     out.f32(a.uv.x());

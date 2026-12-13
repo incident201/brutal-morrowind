@@ -137,6 +137,7 @@ namespace MWRender
         // Immutable render states, shared by every mark of the same look.
         osg::StateSet* weaponState(unsigned style, float fade, float dry);
         osg::StateSet* wipeSmearState(float fade, float dry);
+        osg::StateSet* cutRimState();
         const std::array<osg::ref_ptr<osg::StateSet>, 4>& woundStates();
         bool hasStyle(unsigned style);
 
@@ -215,7 +216,8 @@ namespace MWRender
         {
             World,
             Weapon,
-            Wound
+            Wound,
+            CutRim
         };
         osg::ref_ptr<osg::StateSet> createState(osg::Image* image, float fade, float dry, DecalSurface surface);
 
@@ -226,6 +228,7 @@ namespace MWRender
         SceneAccess mAccess;
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mStates;
         osg::ref_ptr<osg::Image> mWipeSmearImage;
+        osg::ref_ptr<osg::StateSet> mCutRimState;
         std::optional<std::array<osg::ref_ptr<osg::StateSet>, 4>> mWoundStates;
         std::array<int, Style_Count> mStyleAvailable{};
         std::map<ESM::RefNum, ItemBlood> mItems;

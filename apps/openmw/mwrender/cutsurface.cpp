@@ -1,6 +1,16 @@
 #include "cutsurface.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 #include <osg/BufferObject>
+#include <osg/Group>
+
+#include <components/settings/values.hpp>
+
+#include "brutalblood.hpp"
+#include "vismask.hpp"
 
 namespace MWRender
 {
@@ -75,13 +85,16 @@ namespace MWRender
             return;
         }
         std::lock_guard lock(mMutex);
-        const unsigned frame = visitor.getTraversalNumber();
+        if (auto* buffer = drawBuffer(visitor.getTraversalNumber()))
+            buffer->accept(visitor);
+    }
+
+    osg::Geometry* CutSurface::drawBuffer(unsigned frame)
+    {
         auto& buffer = mDraw[frame % 2];
-        if (!buffer)
-            return;
-        if (mLastTraversal != frame && pose(buffer.get(), frame))
+        if (buffer && mLastTraversal != frame && pose(buffer.get(), frame))
             mLastTraversal = frame;
-        buffer->accept(visitor);
+        return buffer.get();
     }
 
     void CutSurface::accept(osg::PrimitiveFunctor& functor) const
@@ -100,5 +113,119 @@ namespace MWRender
             buffer->accept(functor);
         else
             osg::Geometry::accept(functor);
+    }
+
+    CutRim::CutRim()
+    {
+        setName("Blood along cut rim");
+        setNodeMask(Mask_Effect);
+        setUserValue("shaderPrefix", std::string("blooddecal"));
+        setUseDisplayList(false);
+        setUseVertexBufferObjects(true);
+        setCullingActive(false);
+        setVertexArray(new osg::Vec3Array);
+        setTexCoordArray(0, new osg::Vec2Array);
+    }
+
+    CutRim::CutRim(const CutRim& copy, const osg::CopyOp& op)
+        : CutSurface(copy, op)
+        , mPatches(copy.mPatches)
+    {
+    }
+
+    void CutRim::add(osg::Geometry& skin, const osg::Matrixd& toPose, std::span<const osg::Vec3f> contour,
+        const osg::Vec3f& center, const osg::Vec3f& u, const osg::Vec3f& v, float radius, float phase)
+    {
+        const auto* vertices = dynamic_cast<const osg::Vec3Array*>(skin.getVertexArray());
+        if (!vertices || contour.empty() || radius < .01f)
+            return;
+        const float width = std::clamp(.39f * radius, .58f, 3.1f);
+        const float repeats = std::clamp(std::round(radius / 5.f), 1.f, 6.f);
+        auto* uv = static_cast<osg::Vec2Array*>(getTexCoordArray(0));
+        auto* out = static_cast<osg::Vec3Array*>(getVertexArray());
+        Patch patch{ &skin, {} };
+        const osg::Vec3f normal = u ^ v;
+        auto relative = toPose;
+        relative.setTrans(toPose.getTrans() - center);
+        // Keep only triangles near this contour. Measuring distance to its
+        // actual points prevents a stripe across unrelated folds that happen
+        // to cross the same infinite plane.
+        for (unsigned i = 0; i + 2 < vertices->size(); i += 3)
+        {
+            std::array<osg::Vec3f, 3> points;
+            bool nearby = false;
+            for (unsigned j = 0; j < 3; ++j)
+            {
+                const auto p = points[j] = (*vertices)[i + j] * relative;
+                nearby |= std::abs(p * normal) <= width && p.length2() < (radius + width) * (radius + width);
+            }
+            if (!nearby)
+                continue;
+            std::array<float, 3> distances;
+            for (unsigned j = 0; j < 3; ++j)
+            {
+                float d = std::numeric_limits<float>::max();
+                for (const auto& boundary : contour)
+                    d = std::min(d, (points[j] - (boundary - center)).length2());
+                distances[j] = std::sqrt(d) / width;
+            }
+            const unsigned first = std::min_element(distances.begin(), distances.end()) - distances.begin();
+            if (distances[first] >= 1.f)
+                continue;
+            const auto turn = [&](unsigned j) {
+                return std::atan2(points[j] * v, points[j] * u) / (2.f * osg::PIf);
+            };
+            const float start = turn(first);
+            for (unsigned j = 0; j < 3; ++j)
+            {
+                // Unwrap each triangle before interpolation across +/- pi.
+                const float angle = turn(j);
+                uv->push_back({ phase + repeats * (angle - std::round(angle - start)), distances[j] });
+                out->push_back((*vertices)[i + j]);
+                patch.corners.push_back(i + j);
+            }
+        }
+        if (!patch.corners.empty())
+            mPatches.push_back(std::move(patch));
+    }
+
+    void CutRim::attach(osg::Group& parent)
+    {
+        auto* blood = BrutalBlood::get();
+        if (!blood || mPatches.empty())
+            return;
+        setStateSet(blood->cutRimState());
+        addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, getVertexArray()->getNumElements()));
+        prepare();
+        parent.addChild(this);
+    }
+
+    void CutRim::accept(osg::NodeVisitor& visitor)
+    {
+        if (visitor.asCullVisitor() && Settings::game().mNpcBloodDecals)
+            CutSurface::accept(visitor);
+    }
+
+    bool CutRim::pose(osg::Geometry* buffer, unsigned frame) const
+    {
+        auto* output = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
+        auto it = output->begin();
+        for (const auto& patch : mPatches)
+        {
+            const osg::Geometry* mesh = patch.skin;
+            std::unique_lock<std::mutex> lock;
+            if (auto* surface = dynamic_cast<CutSurface*>(patch.skin.get()))
+            {
+                lock = std::unique_lock(surface->mMutex);
+                mesh = surface->drawBuffer(frame);
+            }
+            if (!mesh)
+                return false;
+            const auto& points = *static_cast<const osg::Vec3Array*>(mesh->getVertexArray());
+            for (unsigned corner : patch.corners)
+                *it++ = points[corner];
+        }
+        output->dirty();
+        return true;
     }
 }

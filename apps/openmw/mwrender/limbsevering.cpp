@@ -1152,6 +1152,7 @@ namespace MWRender
                     surfaces.push_back(surface);
                 }
         }
+        std::vector<osg::ref_ptr<CutRim>> rims(regions.size());
         for (std::size_t ci = 0; ci < cuts.size(); ++ci)
         {
             auto& cut = cuts[ci];
@@ -1501,6 +1502,15 @@ namespace MWRender
                 cut.surfaceCenters[side] = surfaceCenter * toLocal;
                 cut.surfaceU[side] = osg::Matrixd::transform3x3(u, toLocal);
                 cut.surfaceV[side] = osg::Matrixd::transform3x3(side ? -v : v, toLocal);
+                const unsigned region = side ? ci + 1 : boneRegion(cut.parent);
+                auto& rim = rims[region];
+                if (!rim)
+                    rim = new CutRim;
+                const auto toPose = osg::Matrixd::inverse(inverse[region]);
+                const float phase = .618034f * std::countr_zero(cut.bit) + .37f * cut.distance;
+                for (const auto& surface : surfaces)
+                    if (surface->side == region && !surface->source->snapshot.hair && !surface->source->snapshot.helmet)
+                        rim->add(*surface, toPose, exterior, surfaceCenter, u, v, cut.surfaceRadii[side], phase);
             }
             if (cut.bit == Head && !helmets.empty()
                 && !DecapitationGeometry::addHelmetSurfaces(helmets, footprint, std::max(cut.surfaceRadii[1], .1f),
@@ -1510,6 +1520,9 @@ namespace MWRender
             if (regions[ci + 1]->getNumChildren() == 0) { failure = 10; return false; }
         }
         if (reconstructionError >= .02f) { failure = 10; return false; }
+        for (std::size_t i = 0; i < regions.size(); ++i)
+            if (rims[i])
+                rims[i]->attach(*regions[i]);
         failure = 0;
         return true;
     }
