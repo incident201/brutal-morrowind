@@ -2075,7 +2075,7 @@ namespace MWRender
                 {
                     cut.normal = fit->mNormal;
                     cut.distance = fit->mOffset * modelScale(0, 0);
-                    cut.narrowWaist = animal && cut.bit == Geometry::Waist;
+                    cut.narrowWaist = cut.bit == Geometry::Waist;
                 }
             }
             // Preserve a selected plane in its joint frame through later

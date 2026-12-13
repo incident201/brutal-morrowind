@@ -249,6 +249,24 @@ namespace
         EXPECT_FALSE(upright.mWaistFit);
     }
 
+    TEST(Dismemberment, AShortFemurLimitsWaistVariationBeforeASeparateKneeCut)
+    {
+        CreatureRig rig;
+        // The Vermai uses Spjne1 for the belt, with the knees very
+        // close to it even though the lower legs point straight down.
+        rig.mBind["bip01 pelvis"].mWorld.makeTranslate(0, -4, 65);
+        rig.mBind["bip01 spjne1"].mWorld.makeTranslate(0, 0, 71);
+        rig.mBind["bip01 neck"].mWorld.makeTranslate(0, 11, 102);
+        auto& knee = rig.mBind["bip01 r calf"].mWorld;
+        knee.makeTranslate(8, 3, 62);
+        const auto fit = CreatureSections::measure(rig).mWaistFit;
+        ASSERT_TRUE(fit);
+        EXPECT_FLOAT_EQ(fit->mOffset, 0.f);
+        EXPECT_LT(fit->mNormal * osg::Vec3f(8, 3, -9), -6.f);
+        knee.makeTranslate(8, 3, 42);
+        EXPECT_FALSE(CreatureSections::measure(rig).mWaistFit);
+    }
+
     TEST(Dismemberment, OneSwingUsesOneWorldPlaneEvenOnFoldedLegs)
     {
         using MWRender::CutVariation;

@@ -244,7 +244,8 @@ namespace MWPhysics
             if (!pelvis)
                 return;
             osg::Vec3f spine = neck - *pelvis;
-            if (spine.normalize() < .1f)
+            const float spineLength = spine.normalize();
+            if (spineLength < .1f)
                 return;
             if (const auto head = humanoidPivot(rig, "Bip01 Head"))
             {
@@ -267,6 +268,11 @@ namespace MWPhysics
                 if (const auto knee = humanoidPivot(rig, bone))
                 {
                     auto leg = *knee - *waist;
+                    // A short femur can put the knee just below the belt
+                    // even when the shin points down. Keep the centre and
+                    // limit variation there so a later leg cut fits too.
+                    if (leg * spine > -.25f * spineLength)
+                        sections.mWaistFit = CreatureSections::Fit{ spine, 0.f };
                     if (leg.normalize() > .1f && leg * spine > -.29f)
                     {
                         spine += lower;
