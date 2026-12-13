@@ -1643,6 +1643,7 @@ namespace MWRender
             // the entire Bloodmoon bear head. Only decals lack volume.
             const std::size_t count = source->owners.size();
             std::vector<int> owners(count, ownerOf(source->rigidAnchor));
+            std::vector<std::vector<float>> linkWeights(parts.size());
             if (source->rig)
             {
                 std::vector<float> strongest(count), weights(count);
@@ -1653,12 +1654,17 @@ namespace MWRender
                         continue;
                     std::fill(weights.begin(), weights.end(), 0.f);
                     source->rig->accumulateBoneWeights(name, weights);
+                    auto& link = linkWeights[part];
+                    link.resize(count);
                     for (std::size_t i = 0; i < count; ++i)
+                    {
+                        link[i] += weights[i];
                         if (weights[i] > strongest[i])
                         {
                             strongest[i] = weights[i];
                             owners[i] = part;
                         }
+                    }
                 }
             }
             for (const auto& surface : surfaces)
@@ -1705,6 +1711,26 @@ namespace MWRender
                             part = roots[side]; // Same frame as Source::boundaryTransform.
                         if (part >= 0)
                             changed[part] = true;
+                        // The rim on a skinned model moves with the clipped
+                        // edge. For example, a short waist can reach skin
+                        // weighted entirely to a thigh. Follow that link
+                        // when it carries most of the interpolated weight
+                        // and is still on this side of the severed joint.
+                        if (!source->rigidRim(v))
+                            for (std::size_t i = 0; i < linkWeights.size(); ++i)
+                            {
+                                const auto& weights = linkWeights[i];
+                                if (weights.empty() || region[i] != side)
+                                    continue;
+                                const float influence = v.weights.x() * weights[v.indices[0]]
+                                    + v.weights.y() * weights[v.indices[1]] + v.weights.z() * weights[v.indices[2]];
+                                if (influence > .5f)
+                                {
+                                    part = static_cast<int>(i);
+                                    changed[i] = true;
+                                    break;
+                                }
+                            }
                     }
                     else
                     {

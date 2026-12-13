@@ -1,3 +1,4 @@
+#include "apps/openmw/mwphysics/creaturerig.hpp"
 #include "apps/openmw/mwrender/cutislands.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
 #include <components/esm3/loadarmo.hpp>
@@ -539,6 +540,40 @@ namespace
             EXPECT_LT(cut.cuts[0].surfaceRadii[0], 3.f);
             verifyCaps(cut);
         }
+    }
+
+    TEST_F(LimbGeometry, WaistRimWeightedToAMovingThighExtendsItsOwnCollider)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto identityBones = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto waist = descriptor(32, "waist", "Pelvis", "Spine", {}, identity);
+        const auto torso = [](std::string_view) { return LimbSeveringGeometry::Waist; };
+        const auto upper = [](std::string_view name) { return name == "Spine" ? 1u : 0u; };
+        // A short trunk can be skinned directly to the thigh on one side,
+        // like the white elk. The cut is one quarter of the way up the box.
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        auto mesh = skinPatch(*skeleton, box(0, -2, 6), "Spine", 0.f, 1.f);
+        auto* skin = static_cast<SceneUtil::RigGeometry*>(mesh.sourceDrawable.get());
+        skin->setBoneInfo({ { "Thigh", {}, identity }, { "Spine", {}, identity } });
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ mesh }, { waist }, identityBones, identityBones, upper, torso, distal, material,
+            material, 1.f, "Pelvis", LimbSeveringGeometry::Waist)) << cut.failure;
+        MWPhysics::CreatureRig rig;
+        for (const auto& name : { "Pelvis", "Spine", "Thigh" })
+        {
+            auto& part = rig.mParts.emplace_back();
+            part.mBone = name;
+            part.mParent = rig.mParts.size() == 1 ? -1 : 0;
+        }
+        rig.mBind["pelvis"].mOwner = 0;
+        rig.mBind["spine"].mOwner = 1;
+        rig.mBind["thigh"].mOwner = 2;
+        const auto vertices = cut.getCreatureCollisionVertices(rig, { 0, 1 }, {});
+        ASSERT_EQ(vertices.size(), 3u);
+        const auto onPlane = [](const osg::Vec3f& point) { return std::abs(point.z()) < .001f; };
+        EXPECT_TRUE(std::any_of(vertices[2].begin(), vertices[2].end(), onPlane));
+        EXPECT_TRUE(std::any_of(vertices[1].begin(), vertices[1].end(), onPlane));
+        EXPECT_FALSE(std::any_of(vertices[0].begin(), vertices[0].end(), onPlane));
     }
 
     TEST_F(LimbGeometry, WaistContourSpansMaterialBoundariesWithDifferentSkinWeights)
