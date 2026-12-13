@@ -347,7 +347,7 @@ namespace MWBase
         virtual std::map<std::string, double> getNpcSuperKickState(const MWWorld::Ptr& ptr) const = 0;
         virtual std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const = 0;
         virtual bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const = 0;
-        virtual std::vector<osg::Vec3f> getNpcRagdollState(const MWWorld::Ptr& ptr) const = 0;
+        virtual MWWorld::RagdollState getNpcRagdollState(const MWWorld::Ptr& ptr) const = 0;
         virtual std::map<std::string, double> getNpcRagdollEnhancementState(const MWWorld::Ptr& ptr) const = 0;
         virtual void releaseNpcRagdollEquipment(const MWWorld::Ptr& ptr, bool afterKnockdown = false) = 0;
         virtual bool disarmNpcWeapon(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity) = 0;

@@ -1945,7 +1945,7 @@ namespace MWWorld
     bool World::isNpcGroundedRagdoll(const Ptr& ptr) const
     { return mPhysics->isNpcGroundedRagdoll(ptr); }
 
-    std::vector<osg::Vec3f> World::getNpcRagdollState(const Ptr& ptr) const
+    MWWorld::RagdollState World::getNpcRagdollState(const Ptr& ptr) const
     {
         return mPhysics->getNpcRagdollState(ptr);
     }

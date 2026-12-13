@@ -833,11 +833,12 @@ namespace MWLua
         api["getNpcRagdollState"] = [lua=context.mLua](const GObject& object) -> sol::object {
             auto world = MWBase::Environment::get().getWorld();
             const auto data = world->getNpcRagdollState(object.ptr());
-            if (data.empty())
+            if (data.mParts == 0)
                 return sol::nil;
             sol::table state(lua->unsafeState(), sol::create);
-            state["parts"] = data[0].x(); state["jointError"] = data[0].y();
-            state["retainedBodyBottom"] = data[0].z();
+            state["parts"] = data.mParts;
+            state["jointError"] = data.mJointError;
+            state["retainedBodyBottom"] = data.mRetainedBodyBottom;
             const auto dynamics=world->getNpcRagdollDynamics(object.ptr());
             if (dynamics.size()>=8) {
                 state["center"]=dynamics[0];state["velocity"]=dynamics[1];state["inheritedVelocity"]=dynamics[2];
@@ -888,11 +889,14 @@ namespace MWLua
                 }
             }
             sol::table bones(lua->unsafeState(), sol::create);
-            for (size_t i=1; i+1<data.size(); i+=2)
+            for (std::size_t i = 0; i < data.mBones.size(); ++i)
             {
+                const auto& pose = data.mBones[i];
                 sol::table bone(lua->unsafeState(), sol::create);
-                bone["physics"] = data[i]; bone["rendered"] = data[i+1];
-                bones[(i+1)/2] = std::move(bone);
+                bone["name"] = pose.mName;
+                bone["physics"] = pose.mPhysics;
+                bone["rendered"] = pose.mRendered;
+                bones[i + 1] = std::move(bone);
             }
             state["bones"] = std::move(bones);
             if (const auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(object.ptr())))

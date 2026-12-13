@@ -387,7 +387,7 @@ namespace MWPhysics
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const;
         bool hasRagdoll(const MWWorld::Ptr& ptr) const { return mRagdolls.contains(ptr.mRef); }
         bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const;
-        std::vector<osg::Vec3f> getNpcRagdollState(const MWWorld::Ptr& ptr) const;
+        MWWorld::RagdollState getNpcRagdollState(const MWWorld::Ptr& ptr) const;
         std::map<std::string, double> getNpcRagdollEnhancementState(const MWWorld::Ptr& ptr) const;
         bool applyNpcRagdollImpact(const MWWorld::Ptr& ptr, std::size_t part, const osg::Vec3f& point,
             const osg::Vec3f& impulse, std::uint64_t id);

@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 #include <vector>
+
+#include <osg/Vec3f>
 
 namespace MWWorld
 {
@@ -16,6 +19,23 @@ namespace MWWorld
         bool mTorsoDetached = false;
         unsigned mLimbsMask = 0;
         std::size_t mParts = 0;
+    };
+
+    // Detailed diagnostics use physical link order, also used for impulses.
+    // Two creatures with the same link count can have different skeletons.
+    struct RagdollState
+    {
+        struct Bone
+        {
+            std::string mName;
+            osg::Vec3f mPhysics;
+            osg::Vec3f mRendered;
+        };
+
+        std::size_t mParts = 0;
+        float mJointError = 0;
+        float mRetainedBodyBottom = 0;
+        std::vector<Bone> mBones;
     };
 
     // Shared by distance and visibility queries. Keep this a project-owned type:

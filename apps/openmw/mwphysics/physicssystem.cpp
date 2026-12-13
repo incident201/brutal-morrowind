@@ -3013,7 +3013,7 @@ namespace MWPhysics
         return bestFallback;
     }
 
-    std::vector<osg::Vec3f> PhysicsSystem::getNpcRagdollState(const MWWorld::Ptr& ptr) const
+    MWWorld::RagdollState PhysicsSystem::getNpcRagdollState(const MWWorld::Ptr& ptr) const
     {
         const auto found = mRagdolls.find(ptr.mRef);
         if (found == mRagdolls.end())
@@ -3022,14 +3022,16 @@ namespace MWPhysics
         if (!animation)
             return {};
         const auto& poses = found->second->getLastPartPoses();
-        std::vector<osg::Vec3f> state;
-        state.emplace_back(static_cast<float>(found->second->partCount()), found->second->maxJointError(),
-            found->second->retainedBottom());
+        MWWorld::RagdollState state;
+        state.mParts = found->second->partCount();
+        state.mJointError = found->second->maxJointError();
+        state.mRetainedBodyBottom = found->second->retainedBottom();
+        state.mBones.reserve(poses.size());
         for (const auto& [bone, matrix] : poses)
         {
-            state.push_back(matrix.getTrans());
             const auto rendered = animation->getBoneWorldMatrix(bone);
-            state.push_back(rendered ? osg::Vec3f(rendered->getTrans()) : osg::Vec3f());
+            state.mBones.push_back(
+                { bone, matrix.getTrans(), rendered ? osg::Vec3f(rendered->getTrans()) : osg::Vec3f() });
         }
         return state;
     }
