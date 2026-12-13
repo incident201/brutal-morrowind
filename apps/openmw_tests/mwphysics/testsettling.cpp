@@ -750,6 +750,29 @@ namespace
         }
     }
 
+    TEST(CreatureRig, BipedLimitFollowsTheBoneWhenReloadingARotatedBody)
+    {
+        CreatureRigPart hip;
+        hip.mAxis.set(-1.f, 0.f, 0.f);
+        hip.mCenter.set(10.f, 0.f, 0.f);
+        const auto frame = makeJointQuat(
+            bipedHipLimitAxis(Vec3::sAxisX(), Vec3::sAxisY(), Vec3::sAxisZ(), 1.f), Vec3::sAxisX());
+        for (const float side : { 1.f, -1.f })
+        {
+            hip.mBindWorld = osg::Matrixf::scale(side * 2.f, 2.f, 2.f) * osg::Matrixf::translate(5.f, -9.f, 8.f);
+            EXPECT_TRUE(creatureDistalAxis(hip).IsClose(side * Vec3::sAxisX()));
+            const auto fold = Quat::sRotation(Vec3::sAxisY(), JPH::DegreesToRadians(113.f));
+            const auto bone = hip.mBindWorld * osg::Matrixf::rotate(Misc::Convert::toOsg(fold));
+            // Body yaw is free to change when a fresh hull is fitted.
+            for (float yaw : { 0.f, 1.4f, -2.7f })
+            {
+                const auto body = Quat::sRotation(Vec3::sAxisZ(), yaw);
+                const auto local = creatureBindToBody(hip, bone, body) * frame;
+                EXPECT_NEAR(std::abs((body * local).Dot(fold * frame)), 1.f, 1.e-5f);
+            }
+        }
+    }
+
     TEST(CreatureRig, FitOnlyTheAxesNeededByTheAnimatedPose)
     {
         using RagdollEnhancement::fitCreatureJoint;

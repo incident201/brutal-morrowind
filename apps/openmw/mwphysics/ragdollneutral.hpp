@@ -50,6 +50,23 @@ namespace MWPhysics
             extractMatrixQuat(child.mBindWorld).Conjugated() * frame };
     }
 
+    inline JPH::Vec3 creatureDistalAxis(const CreatureRigPart& part)
+    {
+        const auto axis = osg::Matrixf::transform3x3(part.mAxis, part.mBindWorld);
+        const auto arm = osg::Matrixf::transform3x3(part.mCenter, part.mBindWorld);
+        return Misc::Convert::toJolt<JPH::Vec3>(axis * arm < 0.f ? -axis : axis).NormalizedOr(-JPH::Vec3::sAxisZ());
+    }
+
+    // Express an anatomical frame defined in the model's bind pose in a
+    // body's local space. The body's axes can be chosen independently of
+    // the visual bone, including when rebuilding from an already bent pose.
+    inline JPH::Quat creatureBindToBody(
+        const CreatureRigPart& part, const osg::Matrixf& bone, JPH::QuatArg body)
+    {
+        return (body.Conjugated() * extractMatrixQuat(bone) * extractMatrixQuat(part.mBindWorld).Conjugated())
+            .Normalized();
+    }
+
     // Creature hips use a 68 degree half cone for flexion. Aim the cone
     // forward so the knees can reach the chest without permitting the
     // same excursion behind the pelvis. Mirroring changes only abduction.

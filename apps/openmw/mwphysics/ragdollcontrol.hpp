@@ -1010,10 +1010,12 @@ namespace MWPhysics
             result["activeHandProxies"] = activeHandProxies;
             result["availableFootProxies"] = availableFootProxies;
             result["activeFootProxies"] = activeFootProxies;
+            float maxViolation = 0.f;
             for (const auto& link : mLinks)
             {
                 const std::string prefix = "joint" + std::to_string(link.child) + ".";
                 const auto current = link.joint->relativeRotation();
+                maxViolation = std::max(maxViolation, link.joint->limitViolation(current));
                 const auto rotation = RagdollEnhancement::rotationVector(current);
                 const auto neutral = RagdollEnhancement::rotationVector(link.neutral);
                 const auto frame = link.joint->parent().GetCenterOfMassTransform() * link.joint->parentFrame();
@@ -1032,6 +1034,7 @@ namespace MWPhysics
                     result[prefix + "allowedAxis" + std::to_string(axis)] =
                         link.joint->allowedTorqueWorld(frame.GetColumn3(axis)).LengthSq() > float(.5);
             }
+            result["maxAngularViolation"] = maxViolation;
             return result;
         }
 

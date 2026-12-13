@@ -1242,14 +1242,16 @@ namespace MWPhysics
             && findRole(HumanoidRole::LForearm) && findRole(HumanoidRole::RForearm)
             && findRole(HumanoidRole::LCalf) && findRole(HumanoidRole::RCalf);
         JPH::Vec3 torsoR(1, 0, 0), torsoF(0, 1, 0), torsoU(0, 0, 1);
+        // Define the torso frame in bind space. On reload a rotated
+        // shoulder or a folded leg must not move any joint's limit cone.
         float humanScale = 1.f;
         if (humanoidAnatomical)
         {
-            const JPH::Vec3 midHip = (Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxLTh]).getTrans())
-                + Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxRTh]).getTrans())) * float(0.5);
-            const JPH::Vec3 headPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxHead]).getTrans());
-            const JPH::Vec3 lShPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxLSh]).getTrans());
-            const JPH::Vec3 rShPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(rig.mParts[*idxRSh]).getTrans());
+            const JPH::Vec3 midHip = (Misc::Convert::toJolt<JPH::Vec3>(rig.mParts[*idxLTh].mBindWorld.getTrans())
+                + Misc::Convert::toJolt<JPH::Vec3>(rig.mParts[*idxRTh].mBindWorld.getTrans())) * float(0.5);
+            const JPH::Vec3 headPos = Misc::Convert::toJolt<JPH::Vec3>(rig.mParts[*idxHead].mBindWorld.getTrans());
+            const JPH::Vec3 lShPos = Misc::Convert::toJolt<JPH::Vec3>(rig.mParts[*idxLSh].mBindWorld.getTrans());
+            const JPH::Vec3 rShPos = Misc::Convert::toJolt<JPH::Vec3>(rig.mParts[*idxRSh].mBindWorld.getTrans());
             const JPH::Vec3 midSh = (lShPos + rShPos) * float(0.5);
             const JPH::Vec3 upVec = (midSh - midHip).LengthSq() > float(100) ? (midSh - midHip) : (headPos - midHip);
             const float upLen = upVec.Length();
@@ -1262,7 +1264,10 @@ namespace MWPhysics
                 {
                     torsoR = rVec.Normalized();
                     torsoF = torsoU.Cross(torsoR).Normalized();
-                    humanScale = std::clamp(static_cast<float>((headPos - midHip).Length()) / 58.f, 0.35f, 4.f);
+                    const auto& hips = rig.mParts[*idxPelvis];
+                    const float scale = static_cast<float>(
+                        boneAt(hips).getScale().x() / std::max(hips.mBindWorld.getScale().x(), 1.e-6));
+                    humanScale = std::clamp((headPos - midHip).Length() * scale / 58.f, 0.35f, 4.f);
                 }
                 else
                     humanoidAnatomical = false;
@@ -1809,12 +1814,6 @@ namespace MWPhysics
                 body->SetAngularVelocityClamped(body->GetAngularVelocity() + spin);
             }
         }
-        const auto distalAxisOf = [](const JPH::RMat44& bodyWorld, const JPH::Vec3& jointPos) {
-            JPH::Vec3 axis = bodyWorld.GetRotation() * JPH::Vec3(0, 1, 0);
-            if (axis.Dot(JPH::Vec3(bodyWorld.GetTranslation()) - jointPos) < 0)
-                axis = -axis;
-            return axis.LengthSq() > float(1e-8) ? axis.Normalized() : JPH::Vec3(0, 0, -1);
-        };
         for (std::size_t i = 0; i < mParts.size(); ++i)
         {
             const auto& def = rig.mParts[i];
@@ -1855,9 +1854,8 @@ namespace MWPhysics
             control.enhancedSpans = control.baselineSpans;
             control.neutral = JPH::Quat(0, 0, 0, 1);
 
-            const JPH::Vec3 childDistal = distalAxisOf(childWorld, jointPos);
-            const JPH::Vec3 parentJointPos = Misc::Convert::toJolt<JPH::Vec3>(boneAt(parentDef).getTrans());
-            const JPH::Vec3 parentDistal = distalAxisOf(parentWorld, parentJointPos);
+            const auto childDistal = creatureDistalAxis(def);
+            const auto parentDistal = creatureDistalAxis(parentDef);
 
             auto setAnatomical = [&](JPH::Vec3 xLim, JPH::Vec3 xNeut, const JPH::Vec3& zHint,
                 float s1Deg, float s2Deg, float twDeg, bool hinge) {
@@ -1872,8 +1870,12 @@ namespace MWPhysics
                 const JPH::Quat qChild = hinge
                     ? makeJointQuat(childDistal, zLim)
                     : (JPH::Quat::sFromTo(xLim, childDistal) * qLim).Normalized();
-                control.enhancedA = JPH::Mat44::sRotationTranslation(parentWorld.GetQuaternion().Conjugated() * qLim, control.baselineA.GetTranslation());
-                control.enhancedB = JPH::Mat44::sRotationTranslation(childWorld.GetQuaternion().Conjugated() * qChild, control.baselineB.GetTranslation());
+                control.enhancedA = JPH::Mat44::sRotationTranslation(
+                    creatureBindToBody(parentDef, boneAt(parentDef), parent.GetRotation()) * qLim,
+                    control.baselineA.GetTranslation());
+                control.enhancedB = JPH::Mat44::sRotationTranslation(
+                    creatureBindToBody(def, boneAt(def), child.GetRotation()) * qChild,
+                    control.baselineB.GetTranslation());
                 control.neutral = qLim.Conjugated() * qNeut;
                 control.neutral = control.neutral.Normalized();
                 control.enhancedSpans = JPH::Vec3(JPH::DegreesToRadians(s1Deg), JPH::DegreesToRadians(s2Deg), JPH::DegreesToRadians(twDeg));
