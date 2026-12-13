@@ -1058,6 +1058,44 @@ namespace MWPhysics
         mTaskScheduler->disableDynamicObjects(propsDisabled, !Settings::game().mBrutalEquipmentPhysics);
     }
 
+    namespace
+    {
+        std::optional<float> restoredCreatureBottom(const PhysicsSystem& physics, const MWWorld::Ptr& ptr,
+            PhysicsSystem::RagdollSpawn spawn, bool fitSavedPose)
+        {
+            constexpr auto surfaces = Layers::WORLD | Layers::HEIGHTMAP;
+            const auto pos = ptr.getRefData().getPosition().asVec3();
+            if (spawn == PhysicsSystem::RagdollSpawn::RejectedPose)
+            {
+                // A replacement animation may start entirely below a thin floor.
+                const osg::Vec3f up(0, 0, 20);
+                const auto floor = physics.castRay(pos + up, pos - up, surfaces);
+                if (floor.mHit)
+                    return floor.mHitPos.z() + sGroundOffset;
+            }
+            if (!fitSavedPose)
+                return {};
+
+            // Both save formats anchor the reference at retainedBottom().
+            // Some 0.5.2 placements recorded an already buried mesh there.
+            // Check the authored side only at its original XY and preserve
+            // a corpse that actually came to rest on a lower floor.
+            if (ptr.getCellRef().hasContentFile() && ptr.get<ESM::Creature>()->mBase->mData.mHealth == 0)
+            {
+                const auto origin = ptr.getCellRef().getPosition().asVec3();
+                const auto delta = pos - origin;
+                if (delta.z() < -sGroundOffset && std::hypot(delta.x(), delta.y()) < sCollisionMargin)
+                {
+                    const osg::Vec3f up(0, 0, sGroundOffset);
+                    const auto floor = physics.castRay(origin + up, pos, surfaces);
+                    if (floor.mHit && floor.mHitNormal.z() > .5f && !physics.castRay(pos + up, pos - up, surfaces).mHit)
+                        return floor.mHitPos.z() + sGroundOffset;
+                }
+            }
+            return pos.z();
+        }
+    }
+
     void PhysicsSystem::createNpcRagdoll(const MWWorld::Ptr& ptr,
         const std::map<std::string, osg::Matrixf, std::less<>>& bones, const osg::Vec3f& kick,
         const std::optional<osg::Vec3f>& contact, RagdollSpawn spawn, bool fitSavedPose)
@@ -1095,9 +1133,11 @@ namespace MWPhysics
                 ? RagdollStart::RebuiltWhole : RagdollStart::RestoredWhole;
         const auto physicalKick = rig && effectiveContact
             ? effectiveKick * rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f) : effectiveKick;
+        const auto savedBottom = rig && fromSave && spawn != RagdollSpawn::Separated
+            ? restoredCreatureBottom(*this, ptr, spawn, fitSavedPose) : std::nullopt;
         auto ragdoll = rig
             ? std::make_unique<Ragdoll>(ptr, *rig, bones, inherited, physicalKick, mTaskScheduler.get(),
-                effectiveContact, motion, Ragdoll::KickProfile::Chest, placement)
+                effectiveContact, motion, Ragdoll::KickProfile::Chest, placement, savedBottom)
             : std::make_unique<Ragdoll>(ptr, bones, inherited, effectiveKick, mTaskScheduler.get(),
                 effectiveContact, motion, surfaceVertices, unsupportedBones,
                 Ragdoll::KickProfile::Chest, placement);

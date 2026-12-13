@@ -92,7 +92,6 @@
 #include "../mwclass/door.hpp"
 
 #include "../mwphysics/actor.hpp"
-#include "../mwphysics/constants.hpp"
 #include "../mwphysics/joltlayers.hpp"
 #include "../mwphysics/object.hpp"
 #include "../mwphysics/physicssystem.hpp"
@@ -1582,54 +1581,6 @@ namespace MWWorld
             if (!poseRestored)
                 return false;
             spawn = Spawn::Separated;
-        }
-        if (rig && fromSave && spawn != Spawn::Separated)
-        {
-            const auto pos = ptr.getRefData().getPosition().asVec3();
-            std::optional<float> support;
-            constexpr auto surfaces = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP;
-            if (spawn == Spawn::RejectedPose)
-            {
-                // A replacement animation can put a whole hull below a thin
-                // floor, where a ray from its centre would miss the surface.
-                const osg::Vec3f up(0, 0, 20);
-                const auto floor = mPhysics->castRay(pos + up, pos - up, surfaces);
-                if (floor.mHit)
-                    support = floor.mHitPos.z();
-            }
-            if (fitSavedPose && ptr.getCellRef().hasContentFile() && ptr.get<ESM::Creature>()->mBase->mData.mHealth == 0)
-            {
-                // Some 0.5.2 placements recorded the bottom of a buried
-                // mesh as the reference position. Check from the authored
-                // side of the floor, only at the original horizontal anchor.
-                // A corpse that reached a lower floor has its own support.
-                const auto origin = ptr.getCellRef().getPosition().asVec3();
-                const auto delta = pos - origin;
-                if (delta.z() < -MWPhysics::sGroundOffset
-                    && std::hypot(delta.x(), delta.y()) < MWPhysics::sCollisionMargin)
-                {
-                    const osg::Vec3f up(0, 0, MWPhysics::sGroundOffset);
-                    const auto floor = mPhysics->castRay(origin + up, pos, surfaces);
-                    if (floor.mHit && floor.mHitNormal.z() > .5f
-                        && !mPhysics->castRay(pos + up, pos - up, surfaces).mHit)
-                        support = floor.mHitPos.z();
-                }
-            }
-            if (support)
-            {
-                float bottom = std::numeric_limits<float>::max();
-                for (const auto& part : rig->mParts)
-                {
-                    const auto& bone = bones.at(part.mBone);
-                    for (const auto& hull : part.mHulls)
-                        for (const auto& vertex : hull.mVertices)
-                            bottom = std::min(bottom, (vertex * bone).z());
-                }
-                const float lift = *support + MWPhysics::sGroundOffset - bottom;
-                if (lift > 0.f)
-                    for (auto& [name, bone] : bones)
-                        bone.setTrans(bone.getTrans() + osg::Vec3f(0, 0, lift));
-            }
         }
         animation->beginRagdollPose();
         try

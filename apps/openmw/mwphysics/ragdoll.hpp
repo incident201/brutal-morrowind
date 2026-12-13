@@ -63,7 +63,8 @@ namespace MWPhysics
         Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
             const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
-            KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active);
+            KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active,
+            std::optional<float> savedBottom = std::nullopt);
         ~Ragdoll();
         // Render-only interpolation; omitted alpha uses the scheduler's coherent residual clock.
         // Physical transforms and velocities remain the exact latest completed Jolt step.
@@ -160,7 +161,7 @@ namespace MWPhysics
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
         bool isDescendantOf(std::size_t part, std::size_t root) const;
         void makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass);
-        void addToWorld(RagdollStart start);
+        void addToWorld(RagdollStart start, std::optional<float> savedBottom = std::nullopt);
         void setupController(JPH::RagdollSettings& hierarchy);
         void recordInitialPose(const BoneMatrices& bones);
         bool fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,

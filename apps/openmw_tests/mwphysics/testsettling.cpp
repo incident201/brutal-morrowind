@@ -897,6 +897,53 @@ namespace
         mScheduler.removeRagdollBodies(links, {}, nullptr);
     }
 
+    TEST_F(JoltWorld, ImportedCreatureUsesThePosedCompoundToClearAThinFloor)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+
+        // A short lower link is entirely below the triangle. A sweep
+        // down from this pose would stop on the link 40 units above it.
+        JPH::StaticCompoundShapeSettings parts;
+        parts.AddShape(Vec3(0, 0, -4), Quat::sIdentity(), new JPH::SphereShape(2));
+        parts.AddShape(Vec3(0, 0, 46), Quat::sIdentity(), new JPH::SphereShape(6));
+        const auto shape = parts.Create();
+        ASSERT_FALSE(shape.HasError());
+        JPH::BodyCreationSettings settings(shape.Get(), RVec3::sZero(), Quat::sIdentity(),
+            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* body = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(body);
+        mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3::sZero(), RagdollStart::RestoredWhole, 0.f);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 6., .02);
+        mScheduler.sleepRagdollBodies({ body });
+        mScheduler.bodies().ActivateBody(body->GetID());
+        step(60);
+        EXPECT_NEAR(body->GetPosition().GetZ(), 6., .15);
+        mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, ShortenedCreatureFindsItsSavedSupportWithoutPassingAnInterveningFloor)
+    {
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(10, 10, 1)), RVec3(50, 0, 44), Layers::WORLD);
+        for (const float x : { 0.f, 50.f })
+        {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, 146),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            mScheduler.addRagdollBodies({ body }, {}, nullptr, Vec3::sZero(), RagdollStart::RestoredWhole, 2.f);
+            EXPECT_NEAR(body->GetPosition().GetZ(), x > 0 ? 48. : 3., .02);
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+        }
+    }
+
     TEST_F(JoltWorld, RestoredSkinContactsPreserveTheAnchorButBuriedLinksAreLifted)
     {
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);

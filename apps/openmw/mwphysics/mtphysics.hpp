@@ -93,7 +93,7 @@ namespace MWPhysics
 
         void addRagdollBodies(const std::vector<JPH::Body*>& bodies,
             const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action,
-            JPH::Vec3Arg safeAnchor, RagdollStart placement);
+            JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom = std::nullopt);
         void removeRagdollBodies(const std::vector<JPH::Body*>& bodies,
             const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action);
         void sleepRagdollBodies(const std::vector<JPH::Body*>& bodies);

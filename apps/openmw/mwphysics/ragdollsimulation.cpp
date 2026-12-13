@@ -175,12 +175,12 @@ namespace MWPhysics
         // to sleep. Simulating a fall here would also let currents, gravity and
         // buoyancy carry a quest corpse away before it has ever been touched.
         JPH::Vec3 fitRestingPose(const JPH::PhysicsSystem& world,
-            const std::vector<JPH::Body*>& parts, const IgnoreOwner& owner, bool clearActors, bool rebuilt = false)
+            const std::vector<JPH::Body*>& parts, const IgnoreOwner& owner, bool clearActors, bool rebuilt = false,
+            float reach = sStepSizeDown)
         {
             // A 0.5.2 rigid assembly could have been captured airborne
             // during a solver failure. Find the first real support within
             // one body length before putting the rebuilt skeleton to sleep.
-            float reach = sStepSizeDown;
             if (rebuilt)
             {
                 JPH::AABox bounds;
@@ -596,10 +596,29 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::addRagdollBodies(const std::vector<JPH::Body*>& bodies,
         const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action,
-        JPH::Vec3Arg safeAnchor, RagdollStart placement)
+        JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom)
     {
         if (bodies.empty())
             return;
+        float reach = sStepSizeDown;
+        if (savedBottom)
+        {
+            // The final compound hulls follow the restored animation. A
+            // bind-pose estimate can leave a whole link below a thin mesh.
+            // Start the support sweep on the authored side of that mesh.
+            float bottom = std::numeric_limits<float>::max();
+            for (const auto* body : bodies)
+                bottom = std::min(bottom, shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()));
+            const float lift = *savedBottom - bottom;
+            // A shortened limb may now be far above its former support.
+            // Sweep to the saved level, stopping at any intervening floor.
+            if (lift < 0.f)
+                reach -= lift;
+            else if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
+                for (auto* body : bodies)
+                    mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + JPH::Vec3(0, 0, lift),
+                        JPH::EActivation::DontActivate);
+        }
         if (placement == RagdollStart::Active || placement == RagdollStart::Placed)
             sanitizeRagdollSpawn(bodies, safeAnchor);
         if (placement == RagdollStart::Placed || placement == RagdollStart::RestoredWhole
@@ -609,7 +628,7 @@ namespace MWPhysics
             // keeping nearby actors out of this query. The previous cell may
             // have unloaded while the body was still in motion.
             const auto offset = fitRestingPose(mWorld, bodies, IgnoreOwner(*this, bodies),
-                placement == RagdollStart::Placed, placement == RagdollStart::RebuiltWhole);
+                placement == RagdollStart::Placed, placement == RagdollStart::RebuiltWhole, reach);
             if (!offset.IsNearZero())
                 for (auto* body : bodies)
                     mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + offset,

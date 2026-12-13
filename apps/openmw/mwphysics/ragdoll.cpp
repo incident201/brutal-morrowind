@@ -957,7 +957,8 @@ namespace MWPhysics
 
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
         const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
-        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, RagdollStart placement)
+        const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, RagdollStart placement,
+        std::optional<float> savedBottom)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(true)
     {
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
@@ -1790,7 +1791,7 @@ namespace MWPhysics
             mJoints.push_back(std::move(joint));
         }
         setupController(settings);
-        addToWorld(placement);
+        addToWorld(placement, savedBottom);
         try { configureEnhancement(); }
         catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0.f)
@@ -1832,7 +1833,7 @@ namespace MWPhysics
         part.setDamping(.15f, .7f);
     }
 
-    void Ragdoll::addToWorld(RagdollStart placement)
+    void Ragdoll::addToWorld(RagdollStart placement, std::optional<float> savedBottom)
     {
         for (const auto& part : mParts)
             mBodies.push_back(part->mBody);
@@ -1847,7 +1848,7 @@ namespace MWPhysics
             safeAnchor = JPH::Vec3(actorPos.x(), actorPos.y(), anchorZ);
         }
         const auto start = mBodies.front()->GetCenterOfMassPosition();
-        mTaskScheduler->addRagdollBodies(mBodies, mConstraints, mController.get(), safeAnchor, placement);
+        mTaskScheduler->addRagdollBodies(mBodies, mConstraints, mController.get(), safeAnchor, placement, savedBottom);
         mInitialPlacement = Misc::Convert::toOsg(mBodies.front()->GetCenterOfMassPosition() - start);
         mRegistered = true;
     }
