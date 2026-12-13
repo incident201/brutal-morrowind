@@ -16,6 +16,7 @@
 #include <apps/openmw/mwphysics/superkick.hpp>
 #include <apps/openmw/mwphysics/water.hpp>
 #include <apps/openmw/mwphysics/walkingfeet.hpp>
+#include <apps/openmw/mwphysics/ragdollenhancement.hpp>
 #include <apps/openmw/mwphysics/trace.h>
 #include <apps/openmw/mwphysics/stepper.hpp>
 
@@ -895,6 +896,36 @@ namespace
         }
         EXPECT_NEAR((links[0]->GetPosition() - links[1]->GetPosition()).Length(), 20., .001);
         mScheduler.removeRagdollBodies(links, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, AnImportedJointCrossingAOneSidedFloorRecoversItsBuriedLink)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        add(floor.Get(), RVec3(0, 0, 65), Layers::WORLD);
+        const auto link = [&](float z) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(0, 0, z),
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* part = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(part);
+            return part;
+        };
+        auto* upper = link(8.f);
+        auto* lower = link(-36.f);
+        const auto a = JPH::Mat44::sTranslation(Vec3(0, 0, -22));
+        const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 22));
+        RagdollEnhancement::ConeTwist joint(*upper, *lower, a, b);
+        joint.configure(a, b, Vec3::sReplicate(.5f));
+        mScheduler.addRagdollBodies({ upper, lower }, { &joint }, nullptr, Vec3::sZero(),
+            RagdollStart::RestoredWhole, -40.f);
+        EXPECT_NEAR(upper->GetPosition().GetZ(), 48., .01);
+        EXPECT_NEAR(lower->GetPosition().GetZ(), 4., .01);
+        mScheduler.removeRagdollBodies({ upper, lower }, { &joint }, nullptr);
     }
 
     TEST_F(JoltWorld, ImportedCreatureUsesThePosedCompoundToClearAThinFloor)

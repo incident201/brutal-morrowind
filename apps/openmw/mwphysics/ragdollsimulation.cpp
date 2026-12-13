@@ -133,6 +133,46 @@ namespace MWPhysics
             return shift;
         }
 
+        // A 0.5.2 reference can already be underground. If a link is
+        // wholly beyond a one-sided floor, a downward sweep of the saved
+        // pose cannot see that floor. Trace across connected links only,
+        // never from a previous cell or the top of the building.
+        float straddledFloorLift(const JPH::PhysicsSystem& world,
+            const std::vector<RagdollEnhancement::ConeTwist*>& joints)
+        {
+            const FixedScenery scenery;
+            float lift = 0.f;
+            for (const auto* joint : joints)
+            {
+                const auto* high = &joint->parent();
+                const auto* low = &joint->child();
+                if (high->GetCenterOfMassPosition().GetZ() < low->GetCenterOfMassPosition().GetZ())
+                    std::swap(high, low);
+                const auto start = high->GetCenterOfMassPosition();
+                const auto center = low->GetCenterOfMassPosition();
+                auto end = center;
+                end.SetZ(shapeBottom(*low->GetShape(), low->GetCenterOfMassTransform()));
+                const JPH::RRayCast ray(start, JPH::Vec3(end - start));
+                JPH::RayCastResult hit;
+                if (!world.GetNarrowPhaseQuery().CastRay(ray, hit, {}, scenery) || hit.mFraction <= 0.f)
+                    continue;
+                const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
+                if (!other)
+                    continue;
+                const auto point = ray.GetPointOnRay(hit.mFraction);
+                const auto normal = other->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
+                if (normal.GetZ() < .5f)
+                    continue;
+                const auto rotation = JPH::Quat::sFromTo(normal, JPH::Vec3::sAxisZ()) * low->GetRotation();
+                const float support = shapeBottom(*low->GetShape(),
+                    JPH::RMat44::sRotationTranslation(rotation, JPH::RVec3::sZero()));
+                const float depth = normal.Dot(JPH::Vec3(point - center)) - support;
+                if (depth > world.GetPhysicsSettings().mSpeculativeContactDistance)
+                    lift = std::max(lift, depth / normal.GetZ());
+            }
+            return lift;
+        }
+
         // A body under a standing actor often has a vertical separation
         // normal. Flattening it magnifies numerical noise or moves the body
         // further into the actor. Sweep back from the sides instead and keep
@@ -622,12 +662,13 @@ namespace MWPhysics
             float bottom = std::numeric_limits<float>::max();
             for (const auto* body : bodies)
                 bottom = std::min(bottom, shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()));
-            const float lift = *savedBottom - bottom;
+            const float toAnchor = *savedBottom - bottom;
+            const float lift = std::max(toAnchor, straddledFloorLift(mWorld, constraints));
             // A shortened limb may now be far above its former support.
             // Sweep to the saved level, stopping at any intervening floor.
-            if (lift < 0.f)
-                reach -= lift;
-            else if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
+            if (toAnchor < 0.f)
+                reach -= toAnchor;
+            if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
                 for (auto* body : bodies)
                     mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + JPH::Vec3(0, 0, lift),
                         JPH::EActivation::DontActivate);
