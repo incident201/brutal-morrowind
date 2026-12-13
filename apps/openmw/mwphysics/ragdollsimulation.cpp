@@ -587,6 +587,7 @@ namespace MWPhysics
         double sceneryPenetration = 0;
         unsigned supports = 0, walls = 0;
         JPH::RVec3 support = JPH::RVec3::sZero();
+        JPH::Vec3 supportSlip = JPH::Vec3::sZero();
         float deepestSupport = -std::numeric_limits<float>::max();
         // A diagnostic query measures real overlap even for two sleeping
         // islands, which no longer generate contact events each frame.
@@ -639,7 +640,8 @@ namespace MWPhysics
                 if (Layers::group(other->GetObjectLayer()) & Layers::SCENERY)
                 {
                     sceneryPenetration = std::max(sceneryPenetration, static_cast<double>(hit.mPenetrationDepth));
-                    const float up = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
+                    const auto normal = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                    const float up = normal.GetZ();
                     if (up > .5f)
                     {
                         ++supports;
@@ -647,6 +649,12 @@ namespace MWPhysics
                         {
                             deepestSupport = hit.mPenetrationDepth;
                             support = body->GetCenterOfMassPosition() + hit.mContactPointOn2;
+                            // Measure sliding at the link's contact, including
+                            // rotation. A creature rolling over its feet can
+                            // travel a long way with little slip on the floor.
+                            const auto relative = body->GetPointVelocityCOM(hit.mContactPointOn1)
+                                - other->GetPointVelocity(support);
+                            supportSlip = relative - normal * relative.Dot(normal);
                         }
                     }
                     else if (std::abs(up) < .5f)
@@ -680,6 +688,7 @@ namespace MWPhysics
         result["supportPenetration"] = std::max(0.f, deepestSupport);
         result["supportDistance"] = supports || bodies.empty() ? 0.f
             : supportDistance(mWorld.GetNarrowPhaseQuery(), bodies, JPH::Vec3::sZero(), IgnoreOwner(*this, bodies), true);
+        result["supportSlipSpeed"] = supportSlip.Length();
         result["supportX"] = support.GetX();
         result["supportY"] = support.GetY();
         result["supportZ"] = support.GetZ();
