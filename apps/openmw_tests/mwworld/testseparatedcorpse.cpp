@@ -10,6 +10,7 @@
 #include <components/esm3/formatversion.hpp>
 
 #include <apps/openmw/mwworld/separatedcorpse.hpp>
+#include <apps/openmw/mwrender/cutlayout.hpp>
 
 namespace
 {
@@ -78,6 +79,41 @@ namespace
         }
         EXPECT_FALSE(restored.displayOnly);
         EXPECT_EQ(restored.resumeGrip, 0u);
+    }
+
+    TEST(SeparatedCorpseTest, JointPlanesSurviveBothLocalAndRemoteSaves)
+    {
+        auto record = example();
+        MWRender::CutLayout layout;
+        layout.mask = record.limbs | MWRender::CutLayout::Head | MWRender::CutLayout::Waist;
+        for (auto bit : { 4u, 8u, 16u, 32u })
+        {
+            layout[bit].normalInParent.set(0, 0, 1);
+            layout[bit].distance = .1f * bit;
+        }
+        record.layout = layout.encode();
+        record.localPose = "FSP1";
+        record.localPose.resize(12 + 3 * 28 + 1, '\0');
+        const auto encoded = record.encodeLocal();
+        const auto local = SeparatedCorpse::decodeLocal(encoded);
+        ASSERT_TRUE(local);
+        EXPECT_EQ(local->layout, record.layout);
+        EXPECT_EQ(local->assemblyPose, record.assemblyPose);
+        EXPECT_EQ(local->localPose, record.localPose);
+        EXPECT_EQ(local->limbs, record.limbs);
+        EXPECT_TRUE(local->destinations.empty());
+        auto bad = encoded;
+        bad[10] ^= 1;
+        EXPECT_FALSE(SeparatedCorpse::decodeLocal(bad));
+        EXPECT_FALSE(SeparatedCorpse::decodeLocal(encoded.substr(0, 11)));
+        SeparatedCorpse restored;
+        EXPECT_TRUE(roundTrip(record, restored));
+        EXPECT_EQ(restored.layout, record.layout);
+        EXPECT_EQ(restored.destinations, record.destinations);
+        EXPECT_TRUE(restored.localPose.empty());
+        layout.mask ^= 4u;
+        record.layout = layout.encode();
+        EXPECT_ANY_THROW(roundTrip(record, restored));
     }
 
     TEST(SeparatedCorpseTest, MapsTheOriginalReferenceOnlyOnce)

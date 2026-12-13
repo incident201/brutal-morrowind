@@ -74,14 +74,13 @@ function M.considerCorpse(hit, victimCanDismember, victimIsPlayer, state)
         if MELEE[types.Weapon.record(hit.weapon).type] ~= true then return false, false end
     end
     state = state or {}
-    if state.torsoSevered then return false, false end
     local zone = hit.zone
     local cutKind, limbBit = nil, 0
     if zone == 'head' then
         if state.headSevered then return false, false end
         cutKind = 'head'
     elseif zone == 'waist' then
-        if state.headSevered or (state.limbsMask or 0) ~= 0 then return false, false end
+        if state.torsoSevered then return false, false end
         cutKind = 'waist'
     elseif CORPSE_LIMB_BITS[zone] then
         limbBit = CORPSE_LIMB_BITS[zone]

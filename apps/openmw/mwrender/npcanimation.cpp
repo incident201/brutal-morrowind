@@ -3379,7 +3379,7 @@ namespace MWRender
             }
             Log(Debug::Warning) << "Bisection equipment rebuild rejected unsupported geometry";
         }
-        if (mLimbSevering && !rebuildSeveredLimbs(mLimbSevering->mask))
+        if (mLimbSevering && !rebuildCuts(mLimbSevering->mask))
         {
             const auto& nodes = getNodeMap();
             const auto touchesSeveredChild = [&](osg::Node* root) {
@@ -5749,52 +5749,12 @@ namespace MWRender
         return result;
     }
 
-    bool NpcAnimation::setHeadSevered(bool severed)
-    {
-        if (!severed)
-        {
-            mDecapitationReplacedParts.fill(false);
-            const bool ok = ActorAnimation::setHeadSevered(false);
-            if (mLimbSevering)
-                rebuildSeveredLimbs(mLimbSevering->mask);
-            return ok;
-        }
-        const bool hadDecap = bool(mDecapitation);
-        if (!ActorAnimation::setHeadSevered(true))
-            return false;
-        if (!hadDecap && mLimbSevering)
-        {
-            // Reconcile shared seamless torso meshes (e.g. Better Bodies / Robert's Bodies)
-            // now owned by mDecapitation and apply head-bone freezing to limb surfaces.
-            if (!rebuildSeveredLimbs(mLimbSevering->mask))
-                syncDismembermentBoneOverrides();
-        }
-        return true;
-    }
-
     bool NpcAnimation::canSeverLegs() const
     {
         if (!mPtr.getClass().hasInventoryStore(mPtr)) return true;
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         return inventory.getSlot(MWWorld::InventoryStore::Slot_Skirt) == inventory.end()
             && inventory.getSlot(MWWorld::InventoryStore::Slot_Robe) == inventory.end();
-    }
-
-    bool NpcAnimation::setLimbsSevered(unsigned mask)
-    {
-        if (mask == 0)
-        {
-            mLimbReplacedParts.fill(false);
-            const bool ok = ActorAnimation::setLimbsSevered(0);
-            if (mDecapitation)
-            {
-                for (auto& [node, _] : mDecapitation->originals)
-                    node->setNodeMask(0);
-                syncDismembermentBoneOverrides();
-            }
-            return ok;
-        }
-        return ActorAnimation::setLimbsSevered(mask);
     }
 
     unsigned NpcAnimation::getLimbReplacedPartMask() const
@@ -5811,291 +5771,67 @@ namespace MWRender
         return mPtr != MWMechanics::getPlayer() && !mBodyAwareness && mViewMode == VM_Normal;
     }
 
-    bool NpcAnimation::rebuildSeveredLimbs(unsigned mask)
+    bool NpcAnimation::collectCutSources(CutSources& out)
     {
-        const auto started = std::chrono::steady_clock::now();
-        mLimbSeveringFailure = 1;
-        if (!mask || (mask & ~15u) || mBisection || mPtr == MWMechanics::getPlayer()
-            || mBodyAwareness || mNpcType == Type_Werewolf || mViewMode != VM_Normal
-            || ((mask & 3u) && !mLimbSevering && !canSeverLegs())) return false;
-        const auto& nodes = getNodeMap();
-        using WeakBoneMap = std::unordered_map<std::string, osg::observer_ptr<osg::MatrixTransform>,
-            Misc::StringUtils::CiHash, Misc::StringUtils::CiEqual>;
-        auto liveNodes = std::make_shared<WeakBoneMap>();
-        for (const auto& [name, node] : nodes) liveNodes->emplace(name, node.get());
-        const LimbSeveringGeometry::BoneWorld liveBones = [liveNodes](std::string_view name) -> std::optional<osg::Matrixf> {
-            const auto found = liveNodes->find(std::string(name));
-            osg::ref_ptr<osg::MatrixTransform> node;
-            if (found == liveNodes->end() || !found->second.lock(node)) return {};
-            const auto paths = node->getParentalNodePaths();
-            if (paths.empty()) return {};
-            return SceneUtil::computeLocalToWorldUnmasked(paths.front());
-        };
-        const auto descendant = [&](std::string_view name, std::string_view ancestor) {
-            const auto found = nodes.find(std::string(name));
-            if (found == nodes.end()) return false;
-            const auto paths = found->second->getParentalNodePaths();
-            if (paths.empty()) return false;
-            return std::any_of(paths.front().begin(), paths.front().end(), [&](const auto* node) {
-                return Misc::StringUtils::ciEqual(node->getName(), ancestor);
-            });
-        };
-        std::vector<LimbSeveringGeometry::Cut> cuts;
-        std::vector<std::string> nextBones;
-        for (const auto& [bit, name, parent, child, next] : {
-                 std::tuple{ 1u, "leftLeg", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 L Foot" },
-                 std::tuple{ 2u, "rightLeg", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 R Foot" },
-                 std::tuple{ 4u, "leftArm", "Bip01 L Clavicle", "Bip01 L UpperArm", "Bip01 L Forearm" },
-                 std::tuple{ 8u, "rightArm", "Bip01 R Clavicle", "Bip01 R UpperArm", "Bip01 R Forearm" } })
-            if (mask & bit)
-            {
-                if (!liveBones(parent) || !liveBones(child) || !liveBones(next)) return false;
-                LimbSeveringGeometry::Cut cut;
-                cut.bit = bit; cut.name = name; cut.parent = parent; cut.child = child;
-                cuts.push_back(std::move(cut));
-                nextBones.emplace_back(next);
-            }
-        const LimbSeveringGeometry::BoneRegion boneRegion = [&](std::string_view name) {
-            for (unsigned i = 0; i < cuts.size(); ++i)
-                if (descendant(name, cuts[i].child)) return i + 1;
-            return 0u;
-        };
-        const LimbSeveringGeometry::BoneTargets boneTargets = [&](std::string_view name) {
-            unsigned targets = 0;
-            for (const auto& cut : cuts) if (descendant(name, cut.parent)) targets |= cut.bit;
-            return targets;
-        };
-        const LimbSeveringGeometry::BoneTargets distalTargets = [&](std::string_view name) {
-            unsigned targets = 0;
-            for (std::size_t i = 0; i < cuts.size(); ++i)
-                if (descendant(name, nextBones[i])
-                    || (cuts[i].bit == 1u && Misc::StringUtils::ciEqual(name, "Left Ankle"))
-                    || (cuts[i].bit == 2u && Misc::StringUtils::ciEqual(name, "Right Ankle")))
-                    targets |= cuts[i].bit;
-            return targets;
-        };
-        // Reconstruct each original joint while rebuilding equipment on an already
-        // detached ragdoll. Replacement coordinates are then attached to the live
-        // fragment bone, so there is no teleport or double application of its pose.
-        const LimbSeveringGeometry::BoneWorld posedBones = [&](std::string_view name) -> std::optional<osg::Matrixf> {
-            auto result = liveBones(name);
-            if (result && mLimbSevering)
-                for (const auto& previous : mLimbSevering->cuts)
-                    if (descendant(name, previous.child))
-                    {
-                        const auto actual = liveBones(previous.child), parent = liveBones(previous.parent);
-                        if (actual && parent)
-                            *result *= osg::Matrixf::inverse(*actual) * previous.childInParent * *parent;
-                        break;
-                    }
-            if (result && mDecapitation && descendant(name, mDecapitation->headBone))
-            {
-                const auto actualHead = liveBones(mDecapitation->headBone);
-                const auto neck = liveBones(mDecapitation->neckBone);
-                if (actualHead && neck)
-                    *result *= osg::Matrixf::inverse(*actualHead) * mDecapitation->headInNeck * *neck;
-            }
-            return result;
-        };
-        for (std::size_t i = 0; i < cuts.size(); ++i)
+        if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mNpcType == Type_Werewolf || mViewMode != VM_Normal)
+            return false;
+        for (int part = 0; part < ESM::PRT_Count; ++part)
         {
-            auto& cut = cuts[i];
-            cut.parentWorld = *posedBones(cut.parent);
-            cut.childWorld = *posedBones(cut.child);
-            const auto next = posedBones(nextBones[i]);
-            if (!next)
-                return false;
-            if (cut.bit & 12u)
+            if (!mObjectParts[part] || part == ESM::PRT_Shield || part == ESM::PRT_Weapon)
+                continue;
+            const bool head = part == ESM::PRT_Head || part == ESM::PRT_Hair;
+            if (head && !(out.mask & LimbSeveringGeometry::Head))
+                continue;
+            auto node = mObjectParts[part]->getNode();
+            bool relevant = head || ((out.mask & LimbSeveringGeometry::Waist)
+                && (part == ESM::PRT_Cuirass || part == ESM::PRT_Groin || part == ESM::PRT_Skirt));
+            if (!relevant)
             {
-                cut.distal = nextBones[i];
-                cut.toDistal = osg::Matrixd::inverse(*next);
-            }
-            cut.normal = next->getTrans() - cut.childWorld.getTrans();
-            cut.length = cut.normal.normalize();
-            if (cut.length < .1f) return false;
-            // Place leg cuts just below the knee joint and arm cuts near mid-bicep
-            // below the oblique shoulder/armpit seam so torso armholes stay intact
-            // and the upper arm forms a closed cylindrical cross-section.
-            // On a lying ragdoll whose knee is deeply flexed, shift the shin plane
-            // slightly distal so it clears the bent kneecap and folded thigh skin.
-            if (cut.bit & 12u)
-                cut.distance = std::clamp(cut.length * .48f, 3.f, 16.f);
-            else
-            {
-                osg::Vec3f thighDir = cut.childWorld.getTrans() - cut.parentWorld.getTrans();
-                float fraction = .075f;
-                float maxDist = 2.5f;
-                if (thighDir.normalize() > .1f)
-                {
-                    const float bend = std::clamp((.7f - (thighDir * cut.normal)) / .7f, 0.f, 1.f);
-                    fraction = .075f + .165f * bend;
-                    maxDist = 2.5f + 3.5f * bend;
-                }
-                cut.distance = std::clamp(cut.length * fraction, .75f, maxDist);
-            }
-            if (mLimbSevering)
-                for (const auto& previous : mLimbSevering->cuts)
-                    if (previous.bit == cut.bit) cut.distance = previous.distance;
-            cut.center = cut.childWorld.getTrans() + cut.normal * cut.distance;
-        }
-        try
-        {
-            mLimbSeveringFailure = 2;
-            std::vector<DecapitationGeometry::Snapshot> snapshots;
-            std::array<bool, ESM::PRT_Count> replaced{};
-            const auto hasClippableLimbVertices = [&](const DecapitationGeometry::RetainedRigVisitor& retained,
-                                                      osg::Node* partNode) -> bool {
-                for (const auto& [rig, path] : retained.rigs)
-                {
-                    const auto srcGeom = rig->getSourceGeometry();
-                    const auto* verts = srcGeom ? dynamic_cast<const osg::Vec3Array*>(srcGeom->getVertexArray()) : nullptr;
-                    const std::size_t count = verts ? verts->size() : 0;
-                    if (count == 0)
-                        continue;
-                    std::vector<unsigned> owners(count, 0u);
-                    for (const auto& name : rig->getInfluencingBoneNames())
-                    {
-                        const unsigned r = boneRegion(name);
-                        for (unsigned idx : rig->getVerticesInfluencedBy(name))
-                            if (idx < count)
-                                owners[idx] |= 1u << r;
-                    }
-                    for (std::size_t ci = 0; ci < cuts.size(); ++ci)
-                    {
-                        const unsigned regionBit = 1u << (ci + 1);
-                        if (cuts[ci].bit & 12u)
-                        {
-                            for (std::size_t vi = 0; vi < count; ++vi)
-                                if ((owners[vi] & regionBit) && !(owners[vi] & 1u))
-                                    return true;
-                        }
-                        else
-                        {
-                            for (std::size_t vi = 0; vi < count; ++vi)
-                                if (owners[vi] & regionBit)
-                                    return true;
-                        }
-                    }
-                }
-                const auto paths = partNode->getParentalNodePaths();
-                if (!paths.empty())
-                    for (const auto* node : paths.front())
-                        if (boneRegion(node->getName()) != 0)
-                            return true;
-                return false;
-            };
-            for (int part = 0; part < ESM::PRT_Count; ++part)
-            {
-                if (!mObjectParts[part] || part == ESM::PRT_Head || part == ESM::PRT_Hair
-                    || part == ESM::PRT_Shield || part == ESM::PRT_Weapon) continue;
-                bool relevant = false;
-                // A rigged full-body garment can live in any part slot. Inspect
-                // its actual bones so that no skin bridge survives the cut.
+                // Slots are not an anatomical boundary. A robe or continuous
+                // skin can carry weights from several cut joints in any slot.
                 DecapitationGeometry::RetainedRigVisitor retained;
                 retained.setNodeMaskOverride(~0u);
-                retained.snapshot(mObjectParts[part]->getNode());
+                retained.snapshot(node);
                 for (const auto& [rig, path] : retained.rigs)
                     for (const auto& name : rig->getInfluencingBoneNames())
-                        if (boneTargets(name) && !rig->getVerticesInfluencedBy(name).empty()) relevant = true;
-                const auto paths = mObjectParts[part]->getNode()->getParentalNodePaths();
+                        if (out.targets(name) && !rig->getVerticesInfluencedBy(name).empty())
+                            relevant = true;
+                const auto paths = node->getParentalNodePaths();
                 if (!paths.empty())
-                    for (const auto* node : paths.front()) if (boneTargets(node->getName())) relevant = true;
-                if (!relevant) continue;
-                if (mDecapitation && mDecapitationReplacedParts[part])
-                {
-                    // Seamless torso skin (e.g. Better Bodies / Robert's Bodies Tri Chest)
-                    // is owned by mDecapitation for the neck cut and freezes severed shoulder
-                    // weights via ArticulatedSource::limbOverrides. Only reject if the same
-                    // mesh also spans dedicated unblended limb geometry across a limb cut.
-                    if (hasClippableLimbVertices(retained, mObjectParts[part]->getNode()))
-                        return false;
-                    continue;
-                }
-                const std::size_t first = snapshots.size();
-                DecapitationGeometry::SnapshotVisitor visitor(snapshots, posedBones, osg::Matrixf::identity(), false);
-                visitor.snapshot(mObjectParts[part]->getNode());
-                if (visitor.failed) return false;
-                for (std::size_t i = first; i < snapshots.size(); ++i)
-                {
-                    auto& snapshot = snapshots[i];
-                    snapshot.part = part;
-                    if (dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get())) continue;
-                    for (auto node = snapshot.sourcePath.rbegin(); node != snapshot.sourcePath.rend(); ++node)
-                        if (const auto actual = liveBones((*node)->getName()))
-                        {
-                            const auto posed = posedBones((*node)->getName());
-                            const auto correction = osg::Matrixf::inverse(*actual) * *posed;
-                            for (auto& p : *static_cast<osg::Vec3Array*>(snapshot.geometry->getVertexArray())) p = p * correction;
-                            if (auto* normals = dynamic_cast<osg::Vec3Array*>(snapshot.geometry->getNormalArray()))
-                                for (auto& n : *normals) n = osg::Matrixf::transform3x3(n, correction);
-                            if (auto* tangents = dynamic_cast<osg::Vec4Array*>(snapshot.geometry->getTexCoordArray(7)))
-                                for (auto& t : *tangents) t = osg::Vec4f(osg::Matrixf::transform3x3(
-                                    osg::Vec3f(t.x(), t.y(), t.z()), correction), t.w());
-                            break;
-                        }
-                }
-                replaced[part] = snapshots.size() > first;
+                    for (const auto* ancestor : paths.front())
+                        if (out.targets(ancestor->getName()))
+                            relevant = true;
             }
-            if (!prewarmDecapitationMaterial()) { mLimbSeveringFailure = 11; return false; }
-            auto prepared = std::make_unique<LimbSeveringGeometry>();
-            if (!prepared->build(snapshots, cuts, posedBones, liveBones, boneRegion, boneTargets, distalTargets,
-                    mDecapitationCapState, mDecapitationHeadCapState))
-            {
-                mLimbSeveringFailure = prepared->failure;
-                Log(Debug::Warning) << "Procedural limb separation unavailable, stage " << mLimbSeveringFailure;
+            if (!relevant)
+                continue;
+            const auto first = out.snapshots.size();
+            const bool helmet = mPartslots[part] == MWWorld::InventoryStore::Slot_Helmet;
+            DecapitationGeometry::SnapshotVisitor visitor(out.snapshots, out.posed, osg::Matrixf::identity(),
+                part == ESM::PRT_Hair || helmet, helmet);
+            visitor.snapshot(node);
+            if (visitor.failed)
                 return false;
-            }
-            for (const auto& region : prepared->regions) mResourceSystem->getSceneManager()->recreateShaders(region);
-            for (const auto& cut : prepared->cuts)
-                for (const auto& cap : cut.caps) mResourceSystem->getSceneManager()->recreateShaders(cap);
-            transferBloodDecalsToLimbs(*prepared, true);
-            prepared->prepareDrawBuffers();
-            // Stage every attachment while hidden. Allocation or attachment
-            // failure destroys only this candidate; the old visible state remains.
-            for (const auto& anchor : prepared->anchors) if (nodes.find(anchor) == nodes.end()) return false;
-            for (const auto& cut : prepared->cuts)
-                if (nodes.find(cut.parent) == nodes.end() || nodes.find(cut.child) == nodes.end()) return false;
-            for (int part = 0; part < ESM::PRT_Count; ++part)
-                if (replaced[part] && mObjectParts[part])
-                    prepared->originals.emplace_back(mObjectParts[part]->getNode(), 0);
-            for (std::size_t i = 0; i < prepared->regions.size(); ++i)
-            {
-                prepared->regions[i]->setNodeMask(0);
-                if (!nodes.at(prepared->anchors[i])->addChild(prepared->regions[i])) return false;
-            }
-            for (const auto& cut : prepared->cuts)
-            {
-                cut.caps[0]->setNodeMask(0); cut.caps[1]->setNodeMask(0);
-                if (!nodes.at(cut.parent)->addChild(cut.caps[0])
-                    || !nodes.at(cut.child)->addChild(cut.caps[1])) return false;
-            }
-            if (mLimbSevering) mLimbSevering->restore();
-            if (mDecapitation)
-                for (auto& [node, _] : mDecapitation->originals)
-                    node->setNodeMask(0);
-            clearRagdollGarmentCoverage();
-            for (auto& [node, oldMask] : prepared->originals)
-            {
-                oldMask = node->getNodeMask();
-                node->setNodeMask(0);
-            }
-            for (const auto& region : prepared->regions) region->setNodeMask(~0u);
-            for (const auto& cut : prepared->cuts)
-                for (const auto& cap : cut.caps) cap->setNodeMask(~0u);
-            prepared->committed = true;
-            prepared->preparationMilliseconds = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - started).count();
-            mLimbReplacedParts = replaced;
-            mLimbSevering = std::move(prepared);
-            mLimbSeveringFailure = 0;
-            syncDismembermentBoneOverrides();
-            return true;
+            for (std::size_t i = first; i < out.snapshots.size(); ++i)
+                out.snapshots[i].part = part;
+            if (out.snapshots.size() > first)
+                out.originals.emplace_back(node);
         }
-        catch (const std::exception& error)
-        {
-            Log(Debug::Warning) << "Procedural limb separation rejected: " << error.what();
-            return false;
-        }
+        return true;
+    }
+
+    void NpcAnimation::commitCutSources(const CutSources& sources)
+    {
+        clearRagdollGarmentCoverage();
+        mDecapitationReplacedParts.fill(false);
+        mLimbReplacedParts.fill(false);
+        for (const auto& snapshot : sources.snapshots)
+            if (snapshot.part >= 0 && snapshot.part < ESM::PRT_Count)
+                mLimbReplacedParts[snapshot.part] = true;
+    }
+
+    void NpcAnimation::bindCutDecals(LimbSeveringGeometry& geometry)
+    {
+        transferBloodDecalsToLimbs(geometry, true);
     }
 
     bool NpcAnimation::rebuildSeveredTorso()
@@ -6287,18 +6023,6 @@ namespace MWRender
                         for(auto* node:paths.front())
                             if(Misc::StringUtils::ciEqual(node->getName(),"Bip01 Head"))
                             { *world *= correction;break; }
-                        if (mLimbSevering)
-                            for (const auto& previous : mLimbSevering->cuts)
-                                if (std::any_of(paths.front().begin(), paths.front().end(), [&](const auto* n) {
-                                        return Misc::StringUtils::ciEqual(n->getName(), previous.child);
-                                    }))
-                                {
-                                    const auto actual = getBoneWorldMatrix(previous.child);
-                                    const auto parent = getBoneWorldMatrix(previous.parent);
-                                    if (actual && parent)
-                                        *world *= osg::Matrixf::inverse(*actual) * previous.childInParent * *parent;
-                                    break;
-                                }
                     }
                 }
                 return world;
@@ -6510,47 +6234,6 @@ namespace MWRender
                     // Seamless chest-to-head skin (such as Better Bodies Tri Chest) wraps all around
                     // the neck into the head so no unclipped plane exists: slice its neck cylinder
                     // across the decapitation plane while keeping torso and arms live-articulated.
-                    if (mLimbSevering)
-                    {
-                        // Do not take over a part that already has dedicated unblended limb
-                        // geometry clipped by mLimbSevering (e.g. a full-body onesie).
-                        bool conflictsWithLimbs = false;
-                        for (const auto& cand : candidates)
-                        {
-                            const auto srcGeom = cand.rig->getSourceGeometry();
-                            const auto* verts = srcGeom ? dynamic_cast<const osg::Vec3Array*>(srcGeom->getVertexArray()) : nullptr;
-                            const std::size_t count = verts ? verts->size() : 0;
-                            if (count == 0) continue;
-                            std::vector<unsigned> owners(count, 0u);
-                            for (const auto& bName : cand.rig->getInfluencingBoneNames())
-                            {
-                                unsigned region = 0;
-                                for (std::size_t ci = 0; ci < mLimbSevering->cuts.size(); ++ci)
-                                    if (followsBone(bName, mLimbSevering->cuts[ci].child))
-                                    { region = unsigned(ci + 1); break; }
-                                for (unsigned idx : cand.rig->getVerticesInfluencedBy(bName))
-                                    if (idx < count) owners[idx] |= 1u << region;
-                            }
-                            for (std::size_t ci = 0; ci < mLimbSevering->cuts.size() && !conflictsWithLimbs; ++ci)
-                            {
-                                const unsigned regionBit = 1u << (ci + 1);
-                                if (mLimbSevering->cuts[ci].bit & 12u)
-                                {
-                                    for (std::size_t vi = 0; vi < count; ++vi)
-                                        if ((owners[vi] & regionBit) && !(owners[vi] & 1u))
-                                        { conflictsWithLimbs = true; break; }
-                                }
-                                else
-                                {
-                                    for (std::size_t vi = 0; vi < count; ++vi)
-                                        if (owners[vi] & regionBit)
-                                        { conflictsWithLimbs = true; break; }
-                                }
-                            }
-                        }
-                        if (conflictsWithLimbs)
-                            return false;
-                    }
                     const std::size_t firstSnap = snapshots.size();
                     DecapitationGeometry::SnapshotVisitor partVisitor(snapshots, boneWorld, correction, false, false);
                     partVisitor.snapshot(mObjectParts[part]->getNode());
@@ -6761,15 +6444,7 @@ namespace MWRender
                     if (part != ESM::PRT_Head && part != ESM::PRT_Hair && part != ESM::PRT_Neck)
                         replacedBodyPart = true;
                     auto node=mObjectParts[part]->getNode();
-                    osg::Node::NodeMask origMask = node->getNodeMask();
-                    if (origMask == 0 && mLimbSevering)
-                        for (const auto& [limbNode, limbMask] : mLimbSevering->originals)
-                            if (limbNode == node && limbMask != 0)
-                            {
-                                origMask = limbMask;
-                                break;
-                            }
-                    prepared->originals.emplace_back(node, origMask);
+                    prepared->originals.emplace_back(node, node->getNodeMask());
                     node->setNodeMask(0);
                 }
             if (replacedBodyPart)
@@ -6784,7 +6459,7 @@ namespace MWRender
             mDecapitationReplacedParts = replaced;
             mDecapitation=std::move(prepared);
             mDecapitationFailure=0;
-            syncDismembermentBoneOverrides();
+            refreshDetachedVisibilityNodes();
             return true;
         }
         catch(const std::exception& error)

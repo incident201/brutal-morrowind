@@ -1053,6 +1053,9 @@ namespace MWLua
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation&&animation->getDecapitationStats().at("severed")!=0;
         };
+        actor["getCutState"] = [](const Object& object) {
+            return MWBase::Environment::get().getWorld()->getNpcCutState(object.ptr());
+        };
         actor["getHeadCutPoseData"] = [](const Object& object) {
             const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));

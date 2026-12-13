@@ -1533,7 +1533,7 @@ namespace MWWorld
 
     bool World::startNpcRagdollImpl(const Ptr& ptr, const osg::Vec3f& kick,
         const std::optional<osg::Vec3f>& contact, std::string_view savedPose, bool fromSave, bool fitSavedPose,
-        unsigned reconnectLimbs)
+        unsigned reconnectLimbs, bool requirePose)
     {
         // A lethal kick can finish an already fallen, living actor. Keep that
         // body's pose/momentum and deliver this contact once instead of rebuilding it.
@@ -1569,6 +1569,8 @@ namespace MWWorld
         const auto pose = !ptr.getRefData().mBrutalCorpsePositionRepaired && fromSave && !savedPose.empty()
             ? MWPhysics::Ragdoll::decodeBonePose(ptr, boneNames, savedPose, bones, fitSavedPose, &welded) : Pose::Rejected;
         const bool poseRestored = pose != Pose::Rejected;
+        if (requirePose && !poseRestored)
+            return false;
         if (poseRestored && reconnectLimbs && rig)
             MWPhysics::Ragdoll::reconnectCreatureLimbs(*rig, reconnectLimbs, connected, bones);
         using Spawn = MWPhysics::PhysicsSystem::RagdollSpawn;

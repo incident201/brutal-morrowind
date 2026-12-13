@@ -369,6 +369,8 @@ namespace MWPhysics
         std::string getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const;
         bool detachNpcRagdollLimbs(const MWWorld::Ptr& ptr, unsigned mask,
             const osg::Vec3f& cutVelocity, const std::string& savedPose, std::string_view bonePose);
+        std::pair<std::string, std::string> getNpcCutPoses(const MWWorld::Ptr& ptr) const;
+        bool restoreNpcCutPose(const MWWorld::Ptr& ptr, std::string_view pose);
         std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const;
         MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const;
         float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;

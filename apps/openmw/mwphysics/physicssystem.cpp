@@ -1879,6 +1879,25 @@ namespace MWPhysics
         return true;
     }
 
+    std::pair<std::string, std::string> PhysicsSystem::getNpcCutPoses(const MWWorld::Ptr& ptr) const
+    {
+        const auto found = mRagdolls.find(ptr.mRef);
+        if (found == mRagdolls.end())
+            return {};
+        return { found->second->getAssemblyPose(), found->second->getFragmentPose() };
+    }
+
+    bool PhysicsSystem::restoreNpcCutPose(const MWWorld::Ptr& ptr, std::string_view pose)
+    {
+        const auto found = mRagdolls.find(ptr.mRef);
+        if (found == mRagdolls.end() || !found->second->restoreFragmentPose(pose))
+            return false;
+        if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+            for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
+                animation->setBoneWorldMatrix(bone, matrix);
+        return true;
+    }
+
     std::pair<std::string, std::string> PhysicsSystem::getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const
     {
         const auto found = mRagdolls.find(ptr.mRef);

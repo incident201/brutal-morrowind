@@ -620,6 +620,15 @@ namespace MWLua
                       "StartNpcRagdoll");
                   return true; // accepted for queueing; object/state is checked again by the action
               };
+        api["restoreNpcCutState"] = [context](const GObject& object, std::string state) {
+            if (state.empty() || state.size() > MWPhysics::Ragdoll::MaxPoseBytes)
+                throw std::runtime_error("Invalid saved cut state size");
+            context.mLuaManager->addAction([object, state=std::move(state)] {
+                const auto ptr = object.ptrOrEmpty();
+                if (!ptr.isEmpty())
+                    MWBase::Environment::get().getWorld()->restoreNpcCutState(ptr, state);
+            }, "RestoreNpcCutState");
+        };
         api["startNpcDecapitation"] =
             [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<Misc::FiniteVec3f> direction,
                 sol::optional<bool> corpseCutValue, sol::optional<std::string> headCutPoseValue) {

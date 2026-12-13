@@ -215,7 +215,9 @@ namespace MWRender
 
         std::array<bool, ESM::PRT_Count> mDecapitationReplacedParts{};
         std::array<bool, ESM::PRT_Count> mLimbReplacedParts{};
-        bool rebuildSeveredLimbs(unsigned mask) override;
+        bool collectCutSources(CutSources& out) override;
+        void commitCutSources(const CutSources& sources) override;
+        void bindCutDecals(LimbSeveringGeometry& geometry) override;
         bool rebuildSeveredTorso() override;
         bool rebuildSeveredHead(bool prewarmOnly = false) override;
         bool canPrewarmDecapitationMaterial() const override;
@@ -755,8 +757,6 @@ namespace MWRender
         bool getReleasedEquipmentOwnerIsLeft(int slot) const override;
         RagdollExtremityVertices getRagdollExtremityVertices(
             UnsupportedRagdollExtremityBones* unsupportedBones = nullptr) const override;
-        bool setHeadSevered(bool severed) override;
-        bool setLimbsSevered(unsigned mask) override;
         bool canSeverLegs() const override;
         bool useFullBodyFirstPerson() const;
         bool useStableCrossbowCamera() const;

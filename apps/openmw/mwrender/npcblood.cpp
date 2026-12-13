@@ -507,7 +507,7 @@ namespace MWRender
 
     void ActorAnimation::startCutBloodFlow(float intensityScale)
     {
-        if (!mDecapitation)
+        if (!isHeadSevered())
             return;
         if (auto* blood = BrutalBlood::get())
             blood->queueCutPool(mPtr, BloodPoolOutlet::Neck);
@@ -522,7 +522,7 @@ namespace MWRender
 
     void ActorAnimation::startBisectionBloodFlow(float intensityScale)
     {
-        if (!mBisection)
+        if (!isTorsoSevered())
             return;
         if (auto* blood = BrutalBlood::get())
         {
@@ -591,6 +591,16 @@ namespace MWRender
         if (mLimbSevering)
             for (const auto& cut : mLimbSevering->cuts)
             {
+                if (cut.bit == LimbSeveringGeometry::Head && outlet == BloodPoolOutlet::Neck)
+                    return sample(cut.parent, cut.surfaceCenters[0], cut.surfaceRadii[0]);
+                if (cut.bit == LimbSeveringGeometry::Waist
+                    && (outlet == BloodPoolOutlet::LowerWaist || outlet == BloodPoolOutlet::UpperWaist))
+                {
+                    const bool upper = outlet == BloodPoolOutlet::UpperWaist;
+                    return sample(upper ? cut.child : cut.parent, cut.surfaceCenters[upper], cut.surfaceRadii[upper]);
+                }
+                if (!(cut.bit & LimbSeveringGeometry::Limbs))
+                    continue;
                 const auto [stump, fragment] = sLimbPoolOutlets[std::countr_zero(cut.bit)];
                 if (outlet == stump)
                     return sample(cut.parent, cut.surfaceCenters[0], cut.surfaceRadii[0]);
@@ -610,7 +620,7 @@ namespace MWRender
         auto& flow = *mCutBloodFlow;
         if (flow.lastClock < 0)
             flow.age += std::max(0.f, dt);
-        if ((flow.limbs ? !mLimbSevering : flow.torso ? !mBisection : !mDecapitation) || flow.age >= 18
+        if ((flow.limbs ? !mLimbSevering : flow.torso ? !isTorsoSevered() : !isHeadSevered()) || flow.age >= 18
             || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects
             || !Settings::game().mBrutalImpactEffects)
         {
@@ -630,7 +640,7 @@ namespace MWRender
     void ActorAnimation::emitCutBloodFlow(osg::NodeVisitor& visitor)
     {
         if (!mCutBloodFlow || !mCutBloodFlow->active
-            || (mCutBloodFlow->limbs ? !mLimbSevering : mCutBloodFlow->torso ? !mBisection : !mDecapitation))
+            || (mCutBloodFlow->limbs ? !mLimbSevering : mCutBloodFlow->torso ? !isTorsoSevered() : !isHeadSevered()))
             return;
         auto& flow = *mCutBloodFlow;
         if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalBloodEffects

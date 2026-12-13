@@ -45,6 +45,8 @@ namespace MWRender
     struct DecapitationGeometry;
     struct BisectionGeometry;
     struct LimbSeveringGeometry;
+    struct CutSources;
+    struct CutLayout;
 
     class ActorAnimation : public Animation, public MWWorld::ContainerStoreListener
     {
@@ -63,14 +65,17 @@ namespace MWRender
         void removeFromScene() override;
 
         virtual bool canSeverLegs() const;
+        void clearCuts();
+        std::string getCutLayout() const;
+        bool restoreCutLayout(unsigned mask, std::string_view data);
         std::string getHeadCutPoseData() const;
         bool restoreHeadCutPoseData(std::string_view data);
-        virtual bool setHeadSevered(bool severed);
-        virtual bool setTorsoSevered(bool severed);
-        virtual bool setLimbsSevered(unsigned mask);
+        bool setHeadSevered(bool severed);
+        bool setTorsoSevered(bool severed);
+        bool setLimbsSevered(unsigned mask);
         unsigned getSeveredLimbsMask() const;
-        bool isHeadSevered() const { return bool(mDecapitation); }
-        bool isTorsoSevered() const { return bool(mBisection); }
+        bool isHeadSevered() const;
+        bool isTorsoSevered() const;
         std::map<std::string, double> getDecapitationStats() const;
         std::map<std::string, osg::Vec3f> getDecapitationSurfacesForAudit() const;
         std::map<std::string, double> getBisectionStats() const;
@@ -142,8 +147,13 @@ namespace MWRender
         virtual std::vector<const osg::Node*> getDismembermentExcludedRoots() const;
         virtual bool rebuildSeveredHead(bool prewarmOnly = false);
         virtual bool rebuildSeveredTorso();
-        virtual bool rebuildSeveredLimbs(unsigned mask);
-        void syncDismembermentBoneOverrides();
+        virtual bool collectCutSources(CutSources& out);
+        virtual void commitCutSources(const CutSources&) {}
+        virtual void bindCutDecals(LimbSeveringGeometry& geometry);
+        unsigned cutMask() const;
+        bool rebuildCuts(unsigned mask, const CutLayout* restored = nullptr);
+        std::map<std::string, double> combinedCutStats(unsigned bit) const;
+        std::map<std::string, osg::Vec3f> cutSurfaces(unsigned mask) const;
         void refreshDetachedVisibilityNodes();
 
         osg::Group* getBoneByName(std::string_view boneName) const;

@@ -2881,14 +2881,39 @@ namespace MWPhysics
 
     std::string Ragdoll::getLimbSeveringPoseData() const
     {
-        if (!mSeveredLimbsMask || !mRegistered || mBodies.empty() || mBodies.size() > LimbSevering::MaxParts) return {};
+        return encodePartPoses(false);
+    }
+
+    unsigned Ragdoll::cutMask() const
+    {
+        return mSeveredLimbsMask | (isHeadDetached() ? HeadFragment : 0u) | (isTorsoDetached() ? 32u : 0u);
+    }
+
+    std::string Ragdoll::getFragmentPose() const
+    {
+        auto bytes = encodePartPoses(true);
+        if (!bytes.empty())
+        {
+            unsigned moving = 0;
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+                if (mBodies[i]->IsActive() || !mBodies[i]->IsDynamic())
+                    moving |= 1u << mPartFragment[i];
+            bytes.push_back(static_cast<char>(moving));
+        }
+        return bytes;
+    }
+
+    std::string Ragdoll::encodePartPoses(bool allCuts) const
+    {
+        const unsigned mask = allCuts ? cutMask() : mSeveredLimbsMask;
+        if (!mask || !mRegistered || mBodies.empty() || mBodies.size() > LimbSevering::MaxParts) return {};
         const auto frame = bisectionActorFrame(getPtr());
         if (!frame) return {};
         // Body and every fragment are read under one completed-step lock. The
         // stable actor frame avoids turning a saved floor gap vertical on reload.
         auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
-        if (!mCreature)
-            return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame);
+        if (!allCuts && !mCreature)
+            return LimbSevering::encodePose(mask, transforms, *frame);
 
         // Aligning the hull with a bone axis leaves one free rotation about
         // that axis. A different animation at load can change it even when
@@ -2896,10 +2921,45 @@ namespace MWPhysics
         for (std::size_t i = 0; i < transforms.size(); ++i)
         {
             auto& pose = transforms[i];
-            const auto rotation = pose.GetQuaternion() * mParts[i]->boneRotationInBody();
+            const auto rotation = pose.GetQuaternion() * (mCreature ? mParts[i]->boneRotationInBody() : mBoneInBody[i]);
             pose = JPH::RMat44::sRotationTranslation(rotation.Normalized(), pose.GetTranslation());
         }
-        return LimbSevering::encodePose(mSeveredLimbsMask, transforms, *frame, LimbSevering::Orientation::Bone);
+        return LimbSevering::encodePose(mask, transforms, *frame,
+            allCuts ? LimbSevering::Orientation::FragmentBone : LimbSevering::Orientation::Bone);
+    }
+
+    bool Ragdoll::restoreFragmentPose(std::string_view pose)
+    {
+        const auto frame = bisectionActorFrame(getPtr());
+        if (!frame || !mRegistered || pose.empty())
+            return false;
+        const auto moving = static_cast<unsigned char>(pose.back());
+        if (moving >= 1u << LimbSevering::FragmentCount)
+            return false;
+        pose.remove_suffix(1);
+        auto poses = LimbSevering::decodePose(
+            pose, cutMask(), mBodies.size(), *frame, LimbSevering::Orientation::FragmentBone);
+        if (!poses)
+            return false;
+        for (std::size_t i = 0; i < poses->size(); ++i)
+        {
+            auto& part = (*poses)[i];
+            const auto offset = mCreature ? mParts[i]->boneRotationInBody() : mBoneInBody[i];
+            const auto rotation = part.GetQuaternion() * offset.Conjugated();
+            part = JPH::RMat44::sRotationTranslation(rotation.Normalized(), part.GetTranslation());
+        }
+        for (std::size_t i = 0; i < poses->size(); ++i)
+            mTaskScheduler->restoreRagdollPart(*mBodies[i], (*poses)[i], JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        mLimbPoseRestored = mSeveredLimbsMask != 0;
+        mTorsoPoseRestored = isTorsoDetached();
+        // Preserve the saved support on each island independently. A part
+        // saved mid-flight still needs gravity when the scene starts.
+        std::vector<JPH::Body*> resting;
+        for (std::size_t i = 0; i < mBodies.size(); ++i)
+            if (!(moving & (1u << mPartFragment[i])))
+                resting.push_back(mBodies[i]);
+        mTaskScheduler->sleepRagdollBodies(resting);
+        return true;
     }
 
     std::string_view Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const

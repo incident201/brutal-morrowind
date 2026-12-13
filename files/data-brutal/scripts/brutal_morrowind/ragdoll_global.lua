@@ -51,6 +51,19 @@ return {
             if data.poseOnly ~= true then pending[data.actor.id].poseOnly = false end
         end
     end,
+    BrutalRestoreCuts = function(data)
+        if not settings.get('dismemberment') then return end
+        local actor = data.actor
+        if not actor or not actor:isValid() or not types.Actor.objectIsInstance(actor)
+            or types.Player.objectIsInstance(actor) or type(data.cutState)~='string' or #data.cutState>16384
+            or data.cutState:sub(1,4)~='CUT1' then return end
+        local entry = pending[actor.id] or newEntry(actor,data)
+        entry.fromSave, entry.poseOnly, entry.cutState = true, false, data.cutState
+        entry.decapitate, entry.bisect = data.head==true, data.waist==true
+        entry.limbs = data.limbs~=0 and data.limbs or nil
+        entry.age, entry.retry = 0, 0
+        pending[actor.id] = entry
+    end,
     BrutalDecapitationDeath = function(data)
         if not settings.get('dismemberment') then return end
         if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
@@ -64,7 +77,6 @@ return {
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
             entry.decapDirection = data.cutDirection
-            entry.cutDirection = data.cutDirection
             pending[data.actor.id] = entry
         end
     end,
@@ -78,8 +90,8 @@ return {
             entry.fromSave = data.fromSave == true
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
-            entry.cutDirection = data.cutDirection
-            entry.savedPose = data.savedPose
+            entry.torsoPose = data.savedPose
+            entry.torsoDirection = data.cutDirection
             pending[data.actor.id] = entry
         end
     end,
@@ -96,7 +108,6 @@ return {
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
             entry.limbDirection = data.cutDirection
-            entry.cutDirection = data.cutDirection
             pending[data.actor.id] = entry
         end
     end},
@@ -128,6 +139,12 @@ return {
                     -- clearance. Recheck early without changing any geometry guard.
                     entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2
                     local state = world.getNpcRagdollStatus(actor)
+                    if not state and entry.fromSave and entry.cutState and world.restoreNpcCutState then
+                        -- One native action creates all surfaces and Jolt islands. Verify
+                        -- the result on the next tick before considering a legacy retry.
+                        world.restoreNpcCutState(actor, entry.cutState)
+                        entry.cutState, entry.retry = nil, .05
+                    else
                     -- A saved limb pose includes every body, even the detached head. Build
                     -- the neck surfaces first, while the shoulders are still in their
                     -- joined pose. Publishing the floor pose here can fold a shoulder
@@ -144,28 +161,31 @@ return {
                         and (not entry.limbs or (entry.headCutPoseData and not limbPose)) then
                         world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true,entry.limbs)
                     end
-                    if entry.bisect and bisect then
-                        if state and state.torsoDetached then pending[key]=nil
-                        else bisect(actor,entry.velocity,entry.cutDirection,entry.savedPose,entry.corpseCut==true) end
-                    elseif (entry.limbs and severLimbs) or (entry.decapitate and decapitate) then
+                    if (entry.bisect and bisect) or (entry.limbs and severLimbs) or (entry.decapitate and decapitate) then
                         local limbsPending = entry.limbs and severLimbs and not (state and state.limbsMask==entry.limbs)
                         local decapPending = entry.decapitate and decapitate and not (state and state.headDetached)
-                        if not limbsPending and not decapPending then
+                        local waistPending = entry.bisect and bisect and not (state and state.torsoDetached)
+                        if not limbsPending and not decapPending and not waistPending then
                             pending[key]=nil
-                        elseif entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData then
-                            -- On combined save restores, establish the neck cut first while head
-                            -- and neck are still joined; only then snap all bodies (including
-                            -- the detached head) to the saved limb pose on the next fast tick.
-                            entry.retry = 0.025
-                            decapitate(actor,entry.velocity,entry.decapDirection or entry.cutDirection,false,entry.headCutPoseData)
                         else
+                            -- The limb snapshot covers the whole ragdoll. Queue it last, after
+                            -- removing the neck and spine joints, so it never pulls them apart.
                             if decapPending then
-                                decapitate(actor,entry.velocity,entry.decapDirection or entry.cutDirection,entry.corpseCut==true,entry.headCutPoseData)
+                                decapitate(actor,entry.velocity,entry.decapDirection,entry.corpseCut==true,entry.headCutPoseData)
                             end
-                            if limbsPending then
-                                severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection or entry.cutDirection,
-                                    entry.limbSavedPose,entry.limbCorpseCut==true,
-                                    (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil)
+                            if entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData then
+                                -- Old saves without a neck frame need the connected pose first.
+                                entry.retry = 0.025
+                            else
+                                if waistPending then
+                                    bisect(actor,entry.velocity,entry.torsoDirection,
+                                        not limbPose and entry.torsoPose or nil,entry.corpseCut==true)
+                                end
+                                if limbsPending then
+                                    severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection,
+                                        entry.limbSavedPose,entry.limbCorpseCut==true,
+                                        (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil)
+                                end
                             end
                         end
                     -- Only whole bodies can be fitted to the floor as a unit.
@@ -173,6 +193,7 @@ return {
                     -- detached parts may even be in different cells.
                     elseif state or world.startNpcRagdoll(actor,entry.velocity,entry.savedPose,entry.fromSave,nil,true) then
                         pending[key]=nil
+                    end
                     end
                 end
                 end

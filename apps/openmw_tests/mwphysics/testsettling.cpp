@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <apps/openmw/mwphysics/ragdoll.hpp>
+#include <apps/openmw/mwrender/cutlayout.hpp>
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwphysics/ragdollneutral.hpp>
 #include <apps/openmw/mwworld/surfacematerial.hpp>
@@ -54,6 +55,50 @@ namespace
 
     using namespace MWPhysics;
 
+    TEST(Dismemberment, JointPlanesRoundTripWithTheirOwnReferenceFrames)
+    {
+        using MWRender::CutLayout;
+        for (unsigned mask = 1; mask <= CutLayout::All; ++mask)
+        {
+            CutLayout layout;
+            layout.mask = mask;
+            for (unsigned bit = 1; bit <= CutLayout::Waist; bit <<= 1)
+            {
+                layout[bit].normalInParent = osg::Vec3f(0, .6f, .8f);
+                layout[bit].distance = (bit - 3.5f) * .125f;
+                layout[bit].childInParent.makeTranslate(2.f, -3.f, float(bit));
+            }
+            const auto data = layout.encode();
+            ASSERT_FALSE(data.empty());
+            const auto loaded = CutLayout::decode(data, mask);
+            ASSERT_TRUE(loaded);
+            EXPECT_EQ(data, loaded->encode());
+            EXPECT_FALSE(CutLayout::decode(data, mask ^ 1));
+            EXPECT_FALSE(CutLayout::decode(data.substr(0, data.size() - 1), mask));
+            EXPECT_FALSE(CutLayout::decode(data + "?", mask));
+            auto bad = data;
+            bad.replace(5, 4, 4, char(255));
+            EXPECT_FALSE(CutLayout::decode(bad, mask));
+        }
+    }
+
+    TEST(Dismemberment, FragmentPoseIncludesSpineAndHeadEvenWithoutLimbs)
+    {
+        using namespace LimbSevering;
+        const auto frame = JPH::RMat44::sTranslation(JPH::RVec3(3746, -672, 8));
+        const std::vector<JPH::RMat44> parts{ frame, frame, frame };
+        for (unsigned mask = 1; mask <= 63; ++mask)
+        {
+            const auto pose = encodePose(mask, parts, frame, Orientation::FragmentBone);
+            ASSERT_TRUE(decodePose(pose, mask, parts.size(), frame, Orientation::FragmentBone));
+            EXPECT_FALSE(decodePose(pose, mask ^ 1, parts.size(), frame, Orientation::FragmentBone));
+            EXPECT_FALSE(decodePose(pose, mask, parts.size() + 1, frame, Orientation::FragmentBone));
+            EXPECT_FALSE(decodePose(pose, mask, parts.size(), frame, Orientation::Bone));
+            EXPECT_FALSE(decodePose(pose, mask, parts.size(), frame));
+        }
+        EXPECT_TRUE(encodePose(64, parts, frame, Orientation::FragmentBone).empty());
+    }
+
     TEST(Dismemberment, EveryCutOrderPreservesPreviousIslands)
     {
         // Pelvis, chest, head, upper arms, forearms, thighs, calves.
@@ -77,7 +122,9 @@ namespace
                 {
                     ASSERT_EQ(split.affected(i), live[i] == live[root]);
                     if (!split.affected(i))
+                    {
                         ASSERT_EQ(split.after[i], live[i]);
+                    }
                 }
                 live = std::move(split.after);
             }

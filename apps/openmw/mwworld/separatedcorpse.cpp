@@ -12,9 +12,11 @@
 #include <components/settings/values.hpp>
 
 #include "../mwmechanics/creaturestats.hpp"
+#include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/physicssystem.hpp"
 #include "../mwphysics/ragdoll.hpp"
 #include "../mwrender/actoranimation.hpp"
+#include "../mwrender/cutlayout.hpp"
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/vismask.hpp"
 
@@ -27,7 +29,14 @@ namespace MWWorld
     namespace
     {
         constexpr unsigned head = MWPhysics::Ragdoll::HeadFragment;
-        constexpr unsigned limbBits = 15u;
+        using MWRender::CutLayout;
+        constexpr unsigned limbBits = CutLayout::Limbs;
+        static_assert(head == CutLayout::Head);
+
+        unsigned maskOf(std::string_view layout)
+        {
+            return layout.size() < 5 ? 0u : static_cast<unsigned char>(layout[4]);
+        }
 
         bool isCorpse(const Ptr& owner)
         {
@@ -48,6 +57,68 @@ namespace MWWorld
         }
     }
 
+    std::string SeparatedCorpse::encodeLocal() const
+    {
+        if (!CutLayout::decode(layout, maskOf(layout)) || !assemblyPose.starts_with("RGB1")
+            || assemblyPose.size() > 2048 || !localPose.starts_with("FSP1") || localPose.size() > 2048)
+            return {};
+        std::string bytes("CUT1");
+        bytes.push_back(static_cast<char>(assemblyPose.size() & 255));
+        bytes.push_back(static_cast<char>(assemblyPose.size() >> 8));
+        bytes += layout;
+        bytes += assemblyPose;
+        bytes += localPose;
+        return bytes;
+    }
+
+    std::optional<SeparatedCorpse> SeparatedCorpse::decodeLocal(std::string_view bytes)
+    {
+        if (!bytes.starts_with("CUT1") || bytes.size() < 11 || bytes.size() > MWPhysics::Ragdoll::MaxPoseBytes)
+            return {};
+        const unsigned assemblySize = static_cast<unsigned char>(bytes[4])
+            | (static_cast<unsigned char>(bytes[5]) << 8);
+        bytes.remove_prefix(6);
+        const unsigned mask = maskOf(bytes);
+        const std::size_t layoutSize = CutLayout::byteSize(mask);
+        if (assemblySize < 36 || assemblySize > 2048 || bytes.size() < layoutSize + assemblySize + 40
+            || bytes.size() > layoutSize + assemblySize + 2048 || !CutLayout::decode(bytes.substr(0, layoutSize), mask))
+            return {};
+        SeparatedCorpse result;
+        result.limbs = mask & limbBits;
+        result.layout = bytes.substr(0, layoutSize);
+        bytes.remove_prefix(layoutSize);
+        result.assemblyPose = bytes.substr(0, assemblySize);
+        result.localPose = bytes.substr(assemblySize);
+        if (!result.assemblyPose.starts_with("RGB1") || !result.localPose.starts_with("FSP1"))
+            return {};
+        return result;
+    }
+
+    std::string World::getNpcCutState(const Ptr& ptr) const
+    {
+        if (!isCorpse(ptr) || mSeparatedCorpses.contains(ptr.getCellRef().getRefNum()))
+            return {};
+        const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(ptr));
+        if (!animation)
+            return {};
+        SeparatedCorpse record;
+        record.layout = animation->getCutLayout();
+        if (record.layout.empty())
+            return {};
+        std::tie(record.assemblyPose, record.localPose) = mPhysics->getNpcCutPoses(ptr);
+        return record.encodeLocal();
+    }
+
+    bool World::restoreNpcCutState(const Ptr& ptr, std::string_view bytes)
+    {
+        if (!isCorpse(ptr) || ptr == getPlayerPtr() || !Settings::game().mBrutalDismemberment
+            || mSeparatedCorpses.contains(ptr.getCellRef().getRefNum()) || mPhysics->hasRagdoll(ptr)
+            || ptr.getRefData().mBrutalCorpsePositionRepaired || !canStartNpcRagdoll(ptr))
+            return false;
+        const auto record = SeparatedCorpse::decodeLocal(bytes);
+        return record && restoreSeparatedCorpse(ptr, *record);
+    }
+
     bool World::captureSeparatedCorpse(const Ptr& owner, SeparatedCorpse& record) const
     {
         if (!isCorpse(owner))
@@ -56,6 +127,7 @@ namespace MWWorld
         if (!animation || !Settings::game().mBrutalRagdoll || !Settings::game().mBrutalDismemberment
             || !mPhysics->captureSeparatedPose(owner, record, animation->getHeadCutPoseData()))
             return false;
+        record.layout = animation->getCutLayout();
         record.ownerCell = owner.getCell()->getCell()->getId();
         return true;
     }
@@ -63,8 +135,34 @@ namespace MWWorld
     bool World::restoreSeparatedCorpse(const Ptr& owner, const SeparatedCorpse& record)
     {
         auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(owner));
-        if (!animation || !startNpcRagdoll(owner, {}, std::nullopt, record.assemblyPose, true))
+        if (!animation)
             return false;
+        const unsigned mask = maskOf(record.layout);
+        if (mask)
+        {
+            const auto caps = MWPhysics::classifyHumanoidDismemberment(owner, animation);
+            if (!caps.allowed || ((mask & head) && !caps.canDecapitate)
+                || ((mask & CutLayout::Waist) && !caps.canBisect) || ((mask & 3u) && !caps.canSeverLegs)
+                || ((mask & 12u) && !caps.canSeverArms))
+                return false;
+        }
+        if (!startNpcRagdollImpl(owner, {}, std::nullopt, record.assemblyPose, true, false, 0, true))
+            return false;
+        if (mask)
+        {
+            // No intermediate pose or simulation tick may separate the skin
+            // while its other joint boundaries are still being built.
+            if (animation->restoreCutLayout(mask, record.layout)
+                && (!(mask & head) || mPhysics->detachNpcRagdollHead(owner, {}, {}))
+                && (!(mask & CutLayout::Waist) || mPhysics->detachNpcRagdollTorso(owner, {}, {}))
+                && (!record.limbs || mPhysics->detachNpcRagdollLimbs(owner, record.limbs, {}, {}, {}))
+                && (record.localPose.empty() ? mPhysics->restoreSeparatedPose(owner, record)
+                                             : mPhysics->restoreNpcCutPose(owner, record.localPose)))
+                return true;
+            animation->clearCuts();
+            mPhysics->stopNpcRagdoll(owner);
+            return false;
+        }
         // Recreate surfaces while the anatomy is connected. Apply the
         // physical pose only after removing the corresponding joints.
         if (!record.headCut.empty()
@@ -287,6 +385,8 @@ namespace MWWorld
         writer.writeHNT("RIGP", assemblyPose.at(0), assemblyPose.size());
         if (!headCut.empty())
             writer.writeHNT("HEAD", headCut.front(), headCut.size());
+        if (!layout.empty())
+            writer.writeHNT("CPLN", layout.front(), layout.size());
         for (const auto& [bit, destination] : destinations)
         {
             writer.writeHNT("FRAG", bit);
@@ -319,6 +419,12 @@ namespace MWWorld
             || (!headCut.empty() && (headCut.size() != 68 || !headCut.starts_with("HCP1"))))
             reader.fail("Invalid separated corpse record");
         const auto cut = limbs | (headCut.empty() ? 0u : head);
+        if (reader.peekNextSub("CPLN"))
+        {
+            layout = readPose(reader, "CPLN", CutLayout::MaxBytes);
+            if (!CutLayout::decode(layout, cut | (maskOf(layout) & CutLayout::Waist)))
+                reader.fail("Invalid separated cut geometry");
+        }
         unsigned bit = 0;
         while (reader.getHNOT("FRAG", bit))
         {

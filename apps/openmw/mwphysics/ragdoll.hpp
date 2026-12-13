@@ -109,6 +109,8 @@ namespace MWPhysics
             std::string_view bonePose);
         void fitRestoredFragments();
         std::string getLimbSeveringPoseData() const;
+        std::string getFragmentPose() const;
+        bool restoreFragmentPose(std::string_view pose);
         void sleep(RagdollStart placement = RagdollStart::Saved);
         const std::string& getAssemblyPose() const { return mAssemblyPose; }
         void setResidentFragments(bool showOwner, unsigned absent);
@@ -162,6 +164,8 @@ namespace MWPhysics
         std::map<std::string, double> getSuperKickState() const;
         void guardSuperKickSpawn();
     private:
+        unsigned cutMask() const;
+        std::string encodePartPoses(bool allCuts) const;
         struct Part;
         void fitDetachedShape(Part& part, const std::vector<osg::Vec3f>& vertices);
         void alignFragmentJoints(std::vector<JPH::RMat44>& poses, const std::vector<unsigned>& fragments) const;

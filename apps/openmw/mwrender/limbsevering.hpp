@@ -1,18 +1,24 @@
 #ifndef OPENMW_MWRENDER_LIMBSEVERING_H
 #define OPENMW_MWRENDER_LIMBSEVERING_H
 
+#include "cutlayout.hpp"
 #include "decapitation.hpp"
 #include <memory>
 
 namespace MWRender
 {
-    // One transaction replaces all affected modular parts. A shared full-body
-    // skin is sampled only once per fragment, including when both legs are cut.
+    // A cut is an edge of the skeleton, ordered from the leaves towards
+    // the root. A shared mesh is partitioned once even when it covers every
+    // edge, e.g. a robe spanning two shoulders, the neck and the waist.
     struct LimbSeveringGeometry
     {
         using BoneWorld = std::function<std::optional<osg::Matrixf>(std::string_view)>;
         using BoneRegion = std::function<unsigned(std::string_view)>;
         using BoneTargets = std::function<unsigned(std::string_view)>;
+        static constexpr unsigned Limbs = CutLayout::Limbs, Head = CutLayout::Head, Waist = CutLayout::Waist;
+        // A lower appendage folded above the waist must stay on the pelvis.
+        static constexpr unsigned BelowWaist = 64;
+
         struct Cut
         {
             unsigned bit = 0;
@@ -20,13 +26,21 @@ namespace MWRender
             // An arm still articulates at the elbow after separation.
             std::string distal;
             osg::Matrixd toDistal;
-            osg::Matrixf parentWorld, childWorld, childInParent;
+            osg::Matrixf parentWorld, childWorld;
+            CutLayout::Plane frame;
             osg::Vec3f center, normal;
             float distance = 0, length = 0;
             std::array<osg::ref_ptr<osg::Group>, 2> caps{ new osg::Group, new osg::Group };
             std::array<osg::Vec3f, 2> surfaceCenters, surfaceU, surfaceV;
             std::array<float, 2> surfaceRadii{};
         };
+        const Cut* find(unsigned bit) const
+        {
+            for (const auto& cut : cuts)
+                if (cut.bit == bit)
+                    return &cut;
+            return nullptr;
+        }
         struct Source;
         class Surface;
         unsigned mask = 0;
@@ -41,6 +55,8 @@ namespace MWRender
         std::size_t sourceTriangles = 0, resultTriangles = 0, capTriangles = 0, capLoops = 0;
         std::size_t articulatedSurfaces = 0, decalTriangles = 0, seamFallbacks = 0;
         std::size_t openCutEdges = 0, seamTearEdges = 0, uncappedOpaqueMeshes = 0;
+        std::size_t helmetInteriorTriangles = 0;
+        float helmetSurfaceError = 0;
         float reconstructionError = 0;
         double preparationMilliseconds = 0;
         int failure = 0;
@@ -61,13 +77,18 @@ namespace MWRender
         void clearDecals();
         using CollisionVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
         CollisionVertices getCollisionVertices() const;
-        struct FrozenBone
-        {
-            std::string parent;
-            osg::Matrixf relToParent;
-        };
-        void setFrozenBones(const std::map<std::string, FrozenBone, Misc::StringUtils::CiComp>& bones);
         void prepareDrawBuffers();
+    };
+
+    // Temporary, only alive during the cut transaction. A live surface retains
+    // weak bone handles and its own snapshot, never the animation owner.
+    struct CutSources
+    {
+        unsigned mask;
+        LimbSeveringGeometry::BoneWorld posed;
+        LimbSeveringGeometry::BoneTargets targets;
+        std::vector<DecapitationGeometry::Snapshot> snapshots;
+        std::vector<osg::ref_ptr<osg::Node>> originals;
     };
 }
 #endif

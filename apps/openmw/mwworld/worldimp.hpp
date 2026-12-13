@@ -97,7 +97,7 @@ namespace MWWorld
     private:
         bool startNpcRagdollImpl(const Ptr& ptr, const osg::Vec3f& kick,
             const std::optional<osg::Vec3f>& contact, std::string_view savedPose, bool fromSave,
-            bool fitSavedPose, unsigned reconnectLimbs);
+            bool fitSavedPose, unsigned reconnectLimbs, bool requirePose = false);
         bool releaseNpcEquipment(
             const Ptr& ptr, bool afterKnockdown, const osg::Vec3f* disarmVelocity, int disarmSlot = -1);
         Resource::ResourceSystem* mResourceSystem;
@@ -460,6 +460,8 @@ namespace MWWorld
             const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false,
             std::string_view bonePose = {}) override;
         std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const Ptr& ptr) const override;
+        std::string getNpcCutState(const Ptr& ptr) const override;
+        bool restoreNpcCutState(const Ptr& ptr, std::string_view state) override;
         std::string getNpcRagdollPoseData(const Ptr& ptr) const override;
         MWWorld::RagdollStatus getNpcRagdollStatus(const Ptr& ptr) const override;
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,

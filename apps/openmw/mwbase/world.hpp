@@ -331,6 +331,9 @@ namespace MWBase
             const osg::Vec3f& cutDirection, const std::string& savedPose = {}, bool corpseCut = false,
             std::string_view bonePose = {}) = 0;
         virtual std::pair<std::string, std::string> getNpcLimbSeveringPoseData(const MWWorld::Ptr& ptr) const = 0;
+        // A shared cut mesh and its constraint islands are restored as one transaction.
+        virtual std::string getNpcCutState(const MWWorld::Ptr& ptr) const = 0;
+        virtual bool restoreNpcCutState(const MWWorld::Ptr& ptr, std::string_view state) = 0;
         virtual std::string getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const = 0;
         virtual MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const = 0;
         // knockDown: a living ragdoll fall on open ground (Dark Messiah's chancetofall).

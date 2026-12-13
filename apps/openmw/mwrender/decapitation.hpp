@@ -397,14 +397,8 @@ namespace MWRender
             osg::ref_ptr<SceneUtil::RigGeometry> rig;
             std::vector<osg::observer_ptr<osg::Node>> sourcePath;
             BoneWorld bones;
-            struct ParentBoneOverride
-            {
-                std::string parentBone;
-                osg::Matrixf relativeToParent;
-            };
             std::string neckBone = "Bip01 Neck";
             std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> neckOverrides;
-            std::map<std::string, ParentBoneOverride, Misc::StringUtils::CiComp> limbOverrides;
             std::vector<bool> neckVertices;
             osg::ref_ptr<osg::Geometry> sampled;
             osg::Matrixd toLocal, initialInverse;
@@ -433,12 +427,6 @@ namespace MWRender
                 const BoneWorld posed = [&](std::string_view name) -> std::optional<osg::Matrixf> {
                     if (const auto found = neckOverrides.find(std::string(name)); found != neckOverrides.end())
                         return std::optional<osg::Matrixf>(found->second * *anchor);
-                    if (const auto found = limbOverrides.find(std::string(name)); found != limbOverrides.end())
-                    {
-                        if (const auto parent = bones(found->second.parentBone))
-                            return std::optional<osg::Matrixf>(found->second.relativeToParent * *parent);
-                        return {};
-                    }
                     return bones(name);
                 };
                 sampled = rig->snapshotWorldGeometry(path, posed, false, true);
@@ -694,6 +682,93 @@ namespace MWRender
             out->setStateSet(state); out->setUseDisplayList(false); out->setUseVertexBufferObjects(true);
             return out;
         }
+        struct HelmetSurface
+        {
+            const Snapshot* snapshot;
+            std::vector<Vertex> vertices;
+            std::array<int,8> texDimensions;
+        };
+
+        static bool addHelmetSurfaces(const std::vector<HelmetSurface>& helmetSurfaces,
+            const std::vector<std::array<osg::Vec3f, 3>>& capFootprint, float bloodExtent,
+            const osg::Vec3f& center, const osg::Vec3f& normal, const osg::Vec3f& u, const osg::Vec3f& v,
+            const osg::Matrixf& head, osg::Group* upper, osg::StateSet* capState, float& reconstructionError,
+            std::size_t& resultTriangles, std::size_t& helmetInteriorTriangles, float& helmetSurfaceError, int& failure)
+        {
+            const auto headInv = osg::Matrixd::inverse(head);
+            // Some helmets contain an opaque painted cavity floor below the neck.
+            // Partition that original surface by the real cut footprint: recolor only
+            // its body-facing interior, retaining every position and the exterior rim.
+            for(const auto& helmet:helmetSurfaces)
+            {
+                std::vector<Vertex> original,blood;
+                for(std::size_t i=0;i+2<helmet.vertices.size();i+=3)
+                {
+                    std::vector<Vertex> triangle{helmet.vertices[i],helmet.vertices[i+1],helmet.vertices[i+2]};
+                    auto face=(triangle[1].p-triangle[0].p)^(triangle[2].p-triangle[0].p);face.normalize();
+                    if(face*normal>=-1e-6f)
+                    {appendPolygon(original,triangle);continue;}
+                    const auto cutDistanceFn=[&](const osg::Vec3f& point){return (point-center)*normal;};
+                    appendPolygon(original,clipPolygon(triangle,cutDistanceFn,true));
+                    auto below=clipPolygon(triangle,cutDistanceFn,false);
+                    std::vector<std::vector<Vertex>> remaining;
+                    if(below.size()>=3)remaining.push_back(std::move(below));
+                    for(const auto& footprint:capFootprint)
+                    {
+                        std::vector<std::vector<Vertex>> outside;
+                        for(const auto& polygon:remaining)
+                        {
+                            auto inside=polygon;
+                            for(int edge=0;edge<3 && inside.size()>=3;++edge)
+                            {
+                                const auto a=footprint[edge],direction=footprint[(edge+1)%3]-a;
+                                const auto edgeDistance=[&](const osg::Vec3f& point){return (direction^(point-a))*normal;};
+                                auto piece=clipPolygon(inside,edgeDistance,false);
+                                if(piece.size()>=3)outside.push_back(std::move(piece));
+                                inside=clipPolygon(inside,edgeDistance,true);
+                            }
+                            if(inside.size()>=3)
+                            {
+                                for(auto& vertex:inside)
+                                {
+                                    helmetSurfaceError=std::max(helmetSurfaceError,std::abs((vertex.p-triangle[0].p)*face));
+                                    const auto delta=vertex.p-center;
+                                    vertex.uv=osg::Vec2f(.5f+delta*u/(bloodExtent*2),.5f+delta*v/(bloodExtent*2));
+                                    vertex.color=osg::Vec4f(1,1,1,1);
+                                }
+                                appendPolygon(blood,inside);
+                            }
+                        }
+                        if(outside.size()>4096 || original.size()+blood.size()>262144)
+                        {failure=15;return false;}
+                        remaining=std::move(outside);
+                        if(remaining.empty())break;
+                    }
+                    for(const auto& polygon:remaining)appendPolygon(original,polygon);
+                }
+                for(int treated=0;treated<2;++treated)
+                {
+                    const auto& vertices=treated?blood:original;if(vertices.empty())continue;
+                    auto out=makeGeometry(vertices,treated?capState:helmet.snapshot->geometry->getStateSet(),headInv,
+                        treated?std::array<int,8>{}:helmet.texDimensions);
+                    const auto* local=static_cast<const osg::Vec3Array*>(out->getVertexArray());
+                    for(std::size_t i=0;i<local->size();++i)
+                        reconstructionError=std::max(reconstructionError,((*local)[i]*osg::Matrixd(head)-vertices[i].p).length());
+                    osg::ref_ptr<osg::Node> materialNode=out;
+                    if(!treated)for(auto state=helmet.snapshot->statePath.rbegin();state!=helmet.snapshot->statePath.rend();++state)
+                    {
+                        osg::ref_ptr<osg::Group> group=new osg::Group;
+                        group->setStateSet(new osg::StateSet(**state,osg::CopyOp::DEEP_COPY_USERDATA));
+                        group->addChild(materialNode);materialNode=group;
+                    }
+                    upper->addChild(materialNode);resultTriangles+=vertices.size()/3;
+                    if(treated)helmetInteriorTriangles+=vertices.size()/3;
+                }
+            }
+            if(helmetSurfaceError>.01f){failure=14;return false;}
+            return true;
+        }
+
         bool build(const std::vector<Snapshot>& snapshots, const osg::Matrixf& neck,
             const osg::Matrixf& head, osg::StateSet* capState, float selectedCutDistance,
             osg::Vec3f normal, osg::StateSet* headCapState = nullptr, float scale = 1.f,
@@ -746,12 +821,6 @@ namespace MWRender
             std::vector<CutSegment> openBodySegments;
             std::vector<std::vector<CutSegment>> perMeshOpenBodySegments;
             std::vector<CutSegment> alphaBodySegments;
-            struct HelmetSurface
-            {
-                const Snapshot* snapshot;
-                std::vector<Vertex> vertices;
-                std::array<int,8> texDimensions;
-            };
             std::vector<HelmetSurface> helmetSurfaces;
             std::vector<std::array<osg::Vec3f,3>> capFootprint;
             float bloodExtent=0.f;
@@ -1086,76 +1155,10 @@ namespace MWRender
                 failure = 4;
                 return false;
             }
-            // Some helmets contain an opaque painted cavity floor below the neck.
-            // Partition that original surface by the real cut footprint: recolor only
-            // its body-facing interior, retaining every position and the exterior rim.
-            for(const auto& helmet:helmetSurfaces)
-            {
-                std::vector<Vertex> original,blood;
-                for(std::size_t i=0;i+2<helmet.vertices.size();i+=3)
-                {
-                    std::vector<Vertex> triangle{helmet.vertices[i],helmet.vertices[i+1],helmet.vertices[i+2]};
-                    auto face=(triangle[1].p-triangle[0].p)^(triangle[2].p-triangle[0].p);face.normalize();
-                    if(face*normal>=-1e-6f)
-                    {appendPolygon(original,triangle);continue;}
-                    const auto cutDistanceFn=[&](const osg::Vec3f& point){return (point-center)*normal;};
-                    appendPolygon(original,clipPolygon(triangle,cutDistanceFn,true));
-                    auto below=clipPolygon(triangle,cutDistanceFn,false);
-                    std::vector<std::vector<Vertex>> remaining;
-                    if(below.size()>=3)remaining.push_back(std::move(below));
-                    for(const auto& footprint:capFootprint)
-                    {
-                        std::vector<std::vector<Vertex>> outside;
-                        for(const auto& polygon:remaining)
-                        {
-                            auto inside=polygon;
-                            for(int edge=0;edge<3 && inside.size()>=3;++edge)
-                            {
-                                const auto a=footprint[edge],direction=footprint[(edge+1)%3]-a;
-                                const auto edgeDistance=[&](const osg::Vec3f& point){return (direction^(point-a))*normal;};
-                                auto piece=clipPolygon(inside,edgeDistance,false);
-                                if(piece.size()>=3)outside.push_back(std::move(piece));
-                                inside=clipPolygon(inside,edgeDistance,true);
-                            }
-                            if(inside.size()>=3)
-                            {
-                                for(auto& vertex:inside)
-                                {
-                                    helmetSurfaceError=std::max(helmetSurfaceError,std::abs((vertex.p-triangle[0].p)*face));
-                                    const auto delta=vertex.p-center;
-                                    vertex.uv=osg::Vec2f(.5f+delta*u/(bloodExtent*2),.5f+delta*v/(bloodExtent*2));
-                                    vertex.color=osg::Vec4f(1,1,1,1);
-                                }
-                                appendPolygon(blood,inside);
-                            }
-                        }
-                        if(outside.size()>4096 || original.size()+blood.size()>262144)
-                        {failure=15;return false;}
-                        remaining=std::move(outside);
-                        if(remaining.empty())break;
-                    }
-                    for(const auto& polygon:remaining)appendPolygon(original,polygon);
-                }
-                for(int treated=0;treated<2;++treated)
-                {
-                    const auto& vertices=treated?blood:original;if(vertices.empty())continue;
-                    auto out=makeGeometry(vertices,treated?(headCapState?headCapState:capState):helmet.snapshot->geometry->getStateSet(),headInv,
-                        treated?std::array<int,8>{}:helmet.texDimensions);
-                    const auto* local=static_cast<const osg::Vec3Array*>(out->getVertexArray());
-                    for(std::size_t i=0;i<local->size();++i)
-                        reconstructionError=std::max(reconstructionError,((*local)[i]*osg::Matrixd(head)-vertices[i].p).length());
-                    osg::ref_ptr<osg::Node> materialNode=out;
-                    if(!treated)for(auto state=helmet.snapshot->statePath.rbegin();state!=helmet.snapshot->statePath.rend();++state)
-                    {
-                        osg::ref_ptr<osg::Group> group=new osg::Group;
-                        group->setStateSet(new osg::StateSet(**state,osg::CopyOp::DEEP_COPY_USERDATA));
-                        group->addChild(materialNode);materialNode=group;
-                    }
-                    upper->addChild(materialNode);resultTriangles+=vertices.size()/3;
-                    if(treated)helmetInteriorTriangles+=vertices.size()/3;
-                }
-            }
-            if(helmetSurfaceError>.01f){failure=14;return false;}
+            if (!addHelmetSurfaces(helmetSurfaces, capFootprint, bloodExtent, center, normal, u, v,
+                    head, upper, headCapState ? headCapState : capState, reconstructionError, resultTriangles,
+                    helmetInteriorTriangles, helmetSurfaceError, failure))
+                return false;
             osg::Vec3f surfaceCenter;
             for(const auto& point:points)surfaceCenter+=point;
             surfaceCenter/=float(points.size());

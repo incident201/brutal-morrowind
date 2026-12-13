@@ -22,6 +22,7 @@ local headCutPoseData, headCutPoseWait = '', 0
 local torsoPoseWait = 0
 local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, '', 0, false
 local limbAssembly
+local cutState, cutStateWait = nil, 0
 local corpseCutCooldown = 0
 -- A selected cut is only a request. Only a cut the engine actually made is saved
 -- and restored, so a corpse that stayed whole never splits later (on load, on
@@ -47,6 +48,19 @@ local function confirmCuts()
             limbsDone = (native == limbMask)
         end
     end
+end
+local function cutMask()
+    return confirmedLimbMask + (headDone and 16 or 0) + (torsoDone and 32 or 0)
+end
+local function validCutState(data)
+    return type(data)=='string' and #data>=11 and #data<=16384 and data:sub(1,4)=='CUT1'
+        and data:byte(11)==cutMask()
+end
+local function captureCuts()
+    if cutState and not validCutState(cutState) then cutState = nil end
+    if cutMask()==0 or type(types.Actor.getCutState)~='function' then return end
+    local pose = types.Actor.getCutState(self)
+    if validCutState(pose) then cutState = pose end
 end
 local limbSelections, legRoll = 0, nil
 local bisectionEligible, bisectionSelections = 0, 0
@@ -480,8 +494,20 @@ return {
             end
             if corpseCutCooldown > 0 then corpseCutCooldown = math.max(0, corpseCutCooldown - dt) end
             confirmCuts()
+            if cutState and not types.Actor.isDead(self) then cutState = nil end
+            if (restoreLimbs or restoreDecapitation or restoreBisection) and validCutState(cutState)
+                and settings.get('dismemberment') and types.Actor.isDead(self) then
+                restoreLimbs, restoreDecapitation, restoreBisection = false, false, false
+                core.sendGlobalEvent('BrutalRestoreCuts', {actor=self, cutState=cutState, fromSave=true,
+                    head=headDone, waist=torsoDone, limbs=confirmedLimbMask, velocity=util.vector3(0,0,0)})
+            end
+            cutStateWait = math.max(0, cutStateWait-dt)
+            if cutMask()~=0 and (cutStateWait==0 or (cutState and not validCutState(cutState))) then
+                captureCuts()
+                cutStateWait=.25
+            end
             headCutPoseWait = math.max(0, headCutPoseWait-dt)
-            if headDone and headCutPoseWait==0 and type(types.Actor.getHeadCutPoseData)=='function' then
+            if not cutState and headDone and headCutPoseWait==0 and type(types.Actor.getHeadCutPoseData)=='function' then
                 local pose = types.Actor.getHeadCutPoseData(self)
                 if #pose == 68 then headCutPoseData = pose end
                 headCutPoseWait = .25
@@ -503,7 +529,7 @@ return {
                 limbAssembly = nil
             end
             limbPoseWait = math.max(0, limbPoseWait-dt)
-            if confirmedLimbMask~=0 and limbPoseWait==0 then
+            if not cutState and confirmedLimbMask~=0 and limbPoseWait==0 then
                 captureLimbs()
                 limbPoseWait=.25
             end
@@ -512,7 +538,7 @@ return {
                 if confirmedLimbMask~=0 then requestLimbs(confirmedLimbMask,nil,limbPose,true) end
             end
             torsoPoseWait = math.max(0, torsoPoseWait-dt)
-            if torsoSelected and torsoPoseWait==0 and type(types.Actor.getTorsoSeveredPoseData)=='function' then
+            if not cutState and torsoSelected and torsoPoseWait==0 and type(types.Actor.getTorsoSeveredPoseData)=='function' then
                 -- Keep the last active snapshot when the scene/physics unloads
                 -- before a later save. Settled fragments need no active bodies.
                 local pose=types.Actor.getTorsoSeveredPoseData(self)
@@ -544,21 +570,23 @@ return {
             local nativeLimbs = type(types.Actor.getSeveredLimbsMask)=='function'
                 and types.Actor.getSeveredLimbsMask(self) or 0
             if validLimbMask(nativeLimbs) then limbMask, confirmedLimbMask, limbsDone = nativeLimbs, nativeLimbs, true end
-            captureLimbs()
-            if nativeTorso and type(types.Actor.getTorsoSeveredPoseData) == 'function' then
+            captureCuts()
+            if not cutState then captureLimbs() end
+            if not cutState and nativeTorso and type(types.Actor.getTorsoSeveredPoseData) == 'function' then
                 local pose = types.Actor.getTorsoSeveredPoseData(self)
                 if #pose == 60 then torsoPoseData = pose end
             end
-            if nativeCut and type(types.Actor.getHeadCutPoseData)=='function' then
+            if not cutState and nativeCut and type(types.Actor.getHeadCutPoseData)=='function' then
                 local pose = types.Actor.getHeadCutPoseData(self)
                 if #pose == 68 then headCutPoseData = pose end
             end
             return {headSevered = (decapSelected and headDone) or nativeCut == true,
-                headCutPoseData = headCutPoseData,
+                cutState = cutState, headCutPoseData = not cutState and headCutPoseData or nil,
                 torsoSevered = (torsoSelected and torsoDone) or nativeTorso == true,
-                torsoPoseData = torsoPoseData, bloodDecals = bloodDecalData,
+                torsoPoseData = not cutState and torsoPoseData or nil, bloodDecals = bloodDecalData,
                 bloodRestoreSerial = bloodRestoreSerial,
-                limbsMask = confirmedLimbMask, limbPoseData = limbPose, limbAssembly = limbAssembly}
+                limbsMask = confirmedLimbMask, limbPoseData = not cutState and limbPose or nil,
+                limbAssembly = not cutState and limbAssembly or nil}
         end,
         onLoad = function(data)
             bloodDecalData = data and type(data.bloodDecals) == 'string' and data.bloodDecals or ''
@@ -580,11 +608,12 @@ return {
             limbAssembly = data and type(data.limbAssembly)=='string' and #data.limbAssembly<=2048 and data.limbAssembly or nil
             limbPoseWait, limbSelections, legRoll = 0, 0, nil
             corpseEligible, corpseSelections, corpseCutCooldown = 0, 0, 0
-            if torsoSelected then decapSelected, limbMask, confirmedLimbMask = false, 0, 0 end
             restoreLimbs = confirmedLimbMask~=0
             restoreDecapitation = decapSelected
             restoreBisection = torsoSelected
             headDone, torsoDone, limbsDone = decapSelected, torsoSelected, confirmedLimbMask~=0
+            cutState = data and validCutState(data.cutState) and data.cutState or nil
+            cutStateWait = 0
         end,
         onActive = function()
             confirmCuts()
