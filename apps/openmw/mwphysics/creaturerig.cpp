@@ -878,6 +878,53 @@ namespace MWPhysics
             return {};
         }
 
+        // A quadruped can curl up with its feet opposite its head. Equally,
+        // a humanoid can tuck both knees against its chest. Neither pose
+        // changes which cuts the skeleton and the mesh support.
+        CreatureRig::HumanoidDimensions measureHumanoid(
+            const TemplateData& data, const std::set<std::string, std::less<>>& liveBones)
+        {
+            const auto bonePos = [&](std::string_view canonical) -> std::optional<osg::Vec3f> {
+                const auto resolved = resolveTemplateHumanoidBone(data, canonical);
+                if (resolved.empty() || !liveBones.contains(resolved))
+                    return std::nullopt;
+                return data.mBones.at(resolved).mBindWorld.getTrans();
+            };
+            const auto pelvis = bonePos("Bip01 Pelvis");
+            const auto spine1 = bonePos("Bip01 Spine1");
+            const auto neck = bonePos("Bip01 Neck");
+            const auto head = bonePos("Bip01 Head");
+            const auto lUpper = bonePos("Bip01 L UpperArm");
+            const auto rUpper = bonePos("Bip01 R UpperArm");
+            const auto lForearm = bonePos("Bip01 L Forearm");
+            const auto rForearm = bonePos("Bip01 R Forearm");
+            const auto lHand = bonePos("Bip01 L Hand");
+            const auto rHand = bonePos("Bip01 R Hand");
+            const auto lThigh = bonePos("Bip01 L Thigh");
+            const auto rThigh = bonePos("Bip01 R Thigh");
+            const auto lCalf = bonePos("Bip01 L Calf");
+            const auto rCalf = bonePos("Bip01 R Calf");
+            const auto lFoot = bonePos("Bip01 L Foot");
+            const auto rFoot = bonePos("Bip01 R Foot");
+            if (!pelvis || !spine1 || !neck || !head || !lUpper || !rUpper || !lForearm || !rForearm
+                || !lHand || !rHand || !lThigh || !rThigh || !lCalf || !rCalf || !lFoot || !rFoot)
+                return {};
+
+            const osg::Vec3f midThigh = (*lThigh + *rThigh) * 0.5f;
+            const osg::Vec3f midFoot = (*lFoot + *rFoot) * 0.5f;
+            const osg::Vec3f hipOrigin = ((*pelvis - midFoot).length2() < (midThigh - midFoot).length2() * 0.25f)
+                ? midThigh : *pelvis;
+            osg::Vec3f spine = *neck - hipOrigin;
+            osg::Vec3f leg = midFoot - midThigh;
+            const float spineLength = spine.normalize();
+            const float legLength = leg.normalize();
+            const auto shoulder = (*lUpper + *rUpper) * .5f - hipOrigin;
+            if (spine.z() < .5f || shoulder.z() < .45f * spineLength || head->z() <= hipOrigin.z()
+                || spine * leg > -.45f)
+                return {};
+            return { spineLength, legLength, (*lUpper - *rUpper).length(), (*head - midFoot).length() };
+        }
+
         // Joint limits tuned by archetype and anatomical role.
         void assignJointLimits(CreatureArchetype archetype, const std::string& lowerBone,
             bool isWing, bool isAppendage, bool isThin, float& swing1, float& swing2, float& twist)
@@ -2152,6 +2199,8 @@ namespace MWPhysics
 
             // Build geometry-driven hulls and properties for each part.
             rig.mArchetype = archetype;
+            if (archetype == CreatureArchetype::Biped)
+                rig.mHumanoid = measureHumanoid(td, liveBones);
             rig.mBodyExtent = bodyDiag;
             rig.mParts.resize(ordered.size());
             // Physics needs the hub first. To apply world-space matrices we
@@ -2629,73 +2678,6 @@ namespace MWPhysics
             };
             return blocked;
         }
-
-        bool isUprightBip01Humanoid(
-            const MWWorld::Ptr& ptr, const MWRender::Animation& animation, float& outSpineLength)
-        {
-            const auto bonePos = [&](std::string_view canonical) -> std::optional<osg::Vec3f> {
-                const std::string resolved = resolveHumanoidBoneName(animation, canonical);
-                if (resolved.empty()) return std::nullopt;
-                if (const auto m = animation.getBoneWorldMatrix(resolved))
-                    return m->getTrans();
-                return std::nullopt;
-            };
-            const auto pelvis = bonePos("Bip01 Pelvis");
-            const auto spine1 = bonePos("Bip01 Spine1");
-            const auto neck = bonePos("Bip01 Neck");
-            const auto head = bonePos("Bip01 Head");
-            const auto lUpper = bonePos("Bip01 L UpperArm");
-            const auto rUpper = bonePos("Bip01 R UpperArm");
-            const auto lForearm = bonePos("Bip01 L Forearm");
-            const auto rForearm = bonePos("Bip01 R Forearm");
-            const auto lHand = bonePos("Bip01 L Hand");
-            const auto rHand = bonePos("Bip01 R Hand");
-            const auto lThigh = bonePos("Bip01 L Thigh");
-            const auto rThigh = bonePos("Bip01 R Thigh");
-            const auto lCalf = bonePos("Bip01 L Calf");
-            const auto rCalf = bonePos("Bip01 R Calf");
-            const auto lFoot = bonePos("Bip01 L Foot");
-            const auto rFoot = bonePos("Bip01 R Foot");
-            if (!pelvis || !spine1 || !neck || !head || !lUpper || !rUpper || !lForearm || !rForearm
-                || !lHand || !rHand || !lThigh || !rThigh || !lCalf || !rCalf || !lFoot || !rFoot)
-                return false;
-
-            const osg::Vec3f midThigh = (*lThigh + *rThigh) * 0.5f;
-            const osg::Vec3f midFoot = (*lFoot + *rFoot) * 0.5f;
-            const osg::Vec3f hipOrigin = ((*pelvis - midFoot).length2() < (midThigh - midFoot).length2() * 0.25f)
-                ? midThigh : *pelvis;
-            const osg::Vec3f spineVec = *neck - hipOrigin;
-            const float spineLen = spineVec.length();
-            if (!std::isfinite(spineLen) || spineLen < 5.f)
-                return false;
-            const float shoulderSpan = (*lUpper - *rUpper).length();
-            const float bodyHeight = (*head - midFoot).length();
-            if (!std::isfinite(shoulderSpan) || !std::isfinite(bodyHeight)
-                || shoulderSpan > 62.f || bodyHeight > 225.f)
-                return false;
-            outSpineLength = spineLen;
-
-            osg::Vec3f spineDir = spineVec / spineLen;
-            osg::Vec3f legVec = midFoot - midThigh;
-            const float legLen = legVec.normalize();
-            const bool legsBelow = std::isfinite(legLen) && legLen >= 5.f && (spineDir * legVec) <= -0.45f;
-            const bool alive = !ptr.getClass().getCreatureStats(ptr).isDead() && !animation.isRagdollPose();
-            if (alive)
-            {
-                osg::Quat invRot;
-                if (const auto* root = ptr.getRefData().getBaseNode())
-                    invRot = root->getAttitude().inverse();
-                const auto toLocal = [&](const osg::Vec3f& p) { return invRot * (p - hipOrigin); };
-                const osg::Vec3f lNeck = toLocal(*neck);
-                const osg::Vec3f lHead = toLocal(*head);
-                const osg::Vec3f lShoulder = (toLocal(*lUpper) + toLocal(*rUpper)) * 0.5f;
-                const float spineVert = lNeck.z() / spineLen;
-                const float torsoRatio = lShoulder.z() / spineLen;
-                return spineVert >= 0.50f && torsoRatio >= 0.45f
-                    && lNeck.z() > 0.f && lHead.z() > 0.f && legsBelow;
-            }
-            return legsBelow;
-        }
     }
 
     float CreatureRig::kickScale(float actorScale) const
@@ -2789,7 +2771,8 @@ namespace MWPhysics
         if (dismemberBlacklist().contains(key))
             return caps;
 
-        if (!findCreatureRig(ptr))
+        const auto* rig = findCreatureRig(ptr);
+        if (!rig)
             return caps;
 
         if (const auto found = knownFleshyHumanoids().find(key); found != knownFleshyHumanoids().end())
@@ -2803,9 +2786,9 @@ namespace MWPhysics
             return caps;
         }
 
-        float spineLen = 45.f;
-        const bool isHumanoid = isUprightBip01Humanoid(ptr, *animation, spineLen);
-        if (!isHumanoid)
+        const auto* node = ptr.getRefData().getBaseNode();
+        const float scale = node ? node->getScale().x() : ptr.getCellRef().getScale();
+        if (!rig->mHumanoid.fits(scale))
             return caps;
 
         caps.allowed = true;
@@ -2813,7 +2796,7 @@ namespace MWPhysics
         caps.canBisect = true;
         caps.canSeverArms = true;
         caps.canSeverLegs = true;
-        caps.torsoScale = computeTorsoScale();
+        caps.torsoScale = std::clamp(rig->mHumanoid.mSpine * scale / 45.f, .5f, 3.f);
         return caps;
     }
 

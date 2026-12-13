@@ -97,6 +97,22 @@ namespace MWPhysics
         osg::Matrixf mLegacyRootLocal;
         bool mRebuildRigidPose = false;
         std::size_t mRootPoseIndex = 0; // original position of the physical root in NIF traversal order
+        // The size gates still apply per actor, including scaled references.
+        // The measurements themselves belong to the unposed model.
+        struct HumanoidDimensions
+        {
+            float mSpine = 0.f;
+            float mLeg = 0.f;
+            float mShoulders = 0.f;
+            float mHeight = 0.f;
+
+            bool fits(float scale) const
+            {
+                return mSpine * scale >= 5.f && mLeg * scale >= 5.f && mShoulders * scale <= 62.f
+                    && mHeight * scale <= 225.f;
+            }
+        };
+        HumanoidDimensions mHumanoid;
         CreatureArchetype mArchetype = CreatureArchetype::Generic;
         float mTotalMass = 0.f;
         float mBodyExtent = 100.f;
