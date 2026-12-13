@@ -64,6 +64,58 @@ namespace
         }
     };
 
+    TEST_F(RigGeometryTest, NestedSkinFollowsItsInfluencingBoneOnce)
+    {
+        osg::ref_ptr<osg::MatrixTransform> base = new osg::MatrixTransform;
+        base->setName("Root");
+        skeleton->removeChild(skin);
+        skeleton->removeChild(bone);
+        skeleton->addChild(base);
+        base->addChild(bone);
+        bone->addChild(skin);
+        rig->setRootBone("root");
+        skin->setMatrix(osg::Matrix::translate(4, 0, 0));
+        rig->setTransform(osg::Matrixf::translate(-4, 0, 0));
+        const osg::NodePath path{ skeleton, base, bone, skin, rig };
+        for (unsigned i = 1; i <= 3; ++i)
+        {
+            base->setMatrix(osg::Matrix::translate(0, i, 0));
+            bone->setMatrix(osg::Matrix::rotate(i * .6, 0, 0, 1) * osg::Matrix::translate(i * 5, 0, 0));
+            const osg::Matrixf world = bone->getMatrix() * base->getMatrix();
+            const auto pose = [&](std::string_view) { return std::optional(world); };
+            const osg::Vec3f expected = positions->front() * world;
+            const auto* drawn = frame(i);
+            ASSERT_NE(drawn, nullptr);
+            const auto& output = *static_cast<const osg::Vec3Array*>(drawn->getVertexArray());
+            const osg::Vec3f visible = output.front() * SceneUtil::computeLocalToWorldUnmasked(path);
+            EXPECT_LT((visible - expected).length(), 1.e-4f);
+            const auto snapshot = rig->snapshotWorldGeometry(path, pose);
+            ASSERT_TRUE(snapshot);
+            const auto& vertices = *static_cast<const osg::Vec3Array*>(snapshot->getVertexArray());
+            EXPECT_LT((vertices.front() - expected).length(), 1.e-4f);
+            const auto collision = rig->collectDominantBoneVertices(path, pose);
+            ASSERT_EQ(collision.size(), 1u);
+            EXPECT_LT((collision.front().mPosition - expected).length(), 1.e-4f);
+        }
+    }
+
+    TEST_F(RigGeometryTest, SeparateSkinKeepsItsOwnAttachmentOffset)
+    {
+        bone->setMatrix(osg::Matrix::translate(7, 0, 0));
+        skin->setMatrix(osg::Matrix::translate(0, 3, 0));
+        rig->setTransform(osg::Matrixf::translate(0, 0, 2));
+        const osg::NodePath path{ skeleton, skin, rig };
+        const auto* drawn = frame(1);
+        ASSERT_NE(drawn, nullptr);
+        const auto& output = *static_cast<const osg::Vec3Array*>(drawn->getVertexArray());
+        const osg::Vec3f visible = output.front() * SceneUtil::computeLocalToWorldUnmasked(path);
+        EXPECT_EQ(visible, osg::Vec3f(8, 3, 2));
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(bone->getMatrix()); };
+        const auto collision = rig->collectDominantBoneVertices(path, pose);
+        ASSERT_EQ(collision.size(), 1u);
+        EXPECT_EQ(collision.front().mPosition, visible);
+    }
+
     TEST_F(RigGeometryTest, RestingMeshWithoutDecalsDoesNotUploadEitherBufferAgain)
     {
         auto* first = frame(1);

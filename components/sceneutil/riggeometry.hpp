@@ -164,7 +164,7 @@ namespace SceneUtil
         osg::ref_ptr<const osg::Vec4Array> mSourceTangents;
         Skeleton* mSkeleton{ nullptr };
 
-        osg::ref_ptr<osg::RefMatrix> mSkinToSkelMatrix;
+        osg::Matrixf mSkinTransform;
 
         using VertexList = std::vector<unsigned short>;
         struct InfluenceData
@@ -184,7 +184,7 @@ namespace SceneUtil
 
         bool initFromParentSkeleton(osg::NodeVisitor* nv);
 
-        void updateSkinToSkelMatrix(const osg::NodePath& nodePath);
+        osg::Matrixf skinTransform(const osg::NodePath& path, osg::NodePath::const_iterator skeleton) const;
     };
 
 }

@@ -48,6 +48,7 @@ namespace SceneUtil
 
     RigGeometry::RigGeometry(const RigGeometry& copy, const osg::CopyOp& copyop)
         : Drawable(copy, copyop)
+        , mSkinTransform(copy.mData ? copy.mData->mTransform : osg::Matrixf())
         , mData(copy.mData)
     {
         setSourceGeometry(copy.mSourceGeometry);
@@ -142,26 +143,6 @@ namespace SceneUtil
             return dynamic_cast<Skeleton*>(n) != nullptr;
         });
         if (skel == path.end()) return {};
-        // The same compensation as cull(), calculated locally so preparation cannot mutate rendering state.
-        auto skinRoot = path.end();
-        if (!mData->mRootBone.empty())
-            skinRoot = std::find_if(skel + 1, path.end(), [&](osg::Node* n) {
-                return Misc::StringUtils::ciEqual(n->getName(), mData->mRootBone);
-            });
-        if (skinRoot == path.end())
-        {
-            skinRoot = path.end() - 2;
-            if ((*skinRoot)->getName() != getName()) ++skinRoot;
-        }
-        else ++skinRoot;
-        // A directly attached, unnamed rig may have the same name as its
-        // skeleton. Never put the compensation endpoint before its beginning.
-        if (skinRoot <= skel)
-            skinRoot = skel + 1;
-        osg::Matrix compensation;
-        for (auto it = skel + 1; it != skinRoot; ++it)
-            if (const auto* transform = (*it)->asTransform())
-                transform->computeWorldToLocalMatrix(compensation, nullptr);
         osg::Matrixf skeletonInverse, drawableWorld;
         if (referenceOrigin)
         {
@@ -179,7 +160,7 @@ namespace SceneUtil
                 computeLocalToWorldUnmasked(osg::NodePath(path.begin(), skel + 1)));
             drawableWorld = computeLocalToWorldUnmasked(path);
         }
-        const osg::Matrixf suffix = osg::Matrixf(compensation) * mData->mTransform * drawableWorld;
+        const osg::Matrixf suffix = skinTransform(path, skel) * drawableWorld;
         std::vector<osg::Matrixf> matrices;
         for (const auto& info : mData->mBones)
         {
@@ -324,29 +305,10 @@ namespace SceneUtil
         });
         if (skel == path.end())
             return result;
-        auto skinRoot = path.end();
-        if (!mData->mRootBone.empty())
-            skinRoot = std::find_if(skel + 1, path.end(), [&](osg::Node* n) {
-                return Misc::StringUtils::ciEqual(n->getName(), mData->mRootBone);
-            });
-        if (skinRoot == path.end())
-        {
-            skinRoot = path.end() - 2;
-            if ((*skinRoot)->getName() != getName())
-                ++skinRoot;
-        }
-        else
-            ++skinRoot;
-        if (skinRoot <= skel)
-            skinRoot = skel + 1;
-        osg::Matrix compensation;
-        for (auto it = skel + 1; it != skinRoot; ++it)
-            if (const auto* transform = (*it)->asTransform())
-                transform->computeWorldToLocalMatrix(compensation, nullptr);
         const osg::Matrixf skeletonInverse
             = osg::Matrixf::inverse(computeLocalToWorldUnmasked(osg::NodePath(path.begin(), skel + 1)));
         const osg::Matrixf drawableWorld = computeLocalToWorldUnmasked(path);
-        const osg::Matrixf suffix = osg::Matrixf(compensation) * mData->mTransform * drawableWorld;
+        const osg::Matrixf suffix = skinTransform(path, skel) * drawableWorld;
         std::vector<std::optional<osg::Matrixf>> matrices;
         matrices.reserve(mData->mBones.size());
         for (const auto& info : mData->mBones)
@@ -673,7 +635,7 @@ namespace SceneUtil
         osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
         osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
 
-        SkinPose pose{ std::vector<osg::Matrixf>(mNodes.size()), mData->mTransform,
+        SkinPose pose{ std::vector<osg::Matrixf>(mNodes.size()), mSkinTransform,
             { positionSrc->getModifiedCount(), normalSrc ? normalSrc->getModifiedCount() : 0u,
                 tangentSrc ? tangentSrc->getModifiedCount() : 0u } };
         std::vector<Bone*>::const_iterator bone = mNodes.begin();
@@ -685,9 +647,6 @@ namespace SceneUtil
             ++bone;
             ++boneInfo;
         }
-
-        if (mSkinToSkelMatrix)
-            pose.transform = (*mSkinToSkelMatrix) * mData->mTransform;
 
         // Both render buffers keep their last skin pose. A resting corpse can
         // stay active so it can be moved again, with no need to skin or upload
@@ -760,15 +719,10 @@ namespace SceneUtil
 
         mSkeleton->updateBoneMatrices(nv->getTraversalNumber());
 
-        updateSkinToSkelMatrix(nv->getNodePath());
+        const auto& path = nv->getNodePath();
+        mSkinTransform = skinTransform(path, std::find(path.begin(), path.end(), mSkeleton));
 
         osg::BoundingBox box;
-        osg::Matrixf transform;
-        if (mSkinToSkelMatrix)
-            transform = (*mSkinToSkelMatrix) * mData->mTransform;
-        else
-            transform = mData->mTransform;
-
         size_t index = 0;
         for (const BoneInfo& info : mData->mBones)
         {
@@ -777,7 +731,7 @@ namespace SceneUtil
                 continue;
 
             osg::BoundingSpheref bs = info.mBoundSphere;
-            transformBoundingSphere(getBoneMatrix(index-1) * transform, bs);
+            transformBoundingSphere(getBoneMatrix(index-1) * mSkinTransform, bs);
             box.expandBy(bs);
         }
 
@@ -800,41 +754,53 @@ namespace SceneUtil
         }
     }
 
-    void RigGeometry::updateSkinToSkelMatrix(const osg::NodePath& nodePath)
+    osg::Matrixf RigGeometry::skinTransform(
+        const osg::NodePath& path, osg::NodePath::const_iterator skeleton) const
     {
-        if (mSkinToSkelMatrix)
-            mSkinToSkelMatrix->makeIdentity();
-        auto skeletonRoot = std::find(nodePath.begin(), nodePath.end(), mSkeleton);
-        if (skeletonRoot == nodePath.end())
-            return;
-        skeletonRoot++;
-        auto skinRoot = nodePath.end();
+        if (skeleton == path.end() || skeleton + 1 == path.end())
+            return mData->mTransform;
+        const auto begin = skeleton + 1;
+        auto root = path.end();
         if (!mData->mRootBone.empty())
-            skinRoot = std::find_if(skeletonRoot, nodePath.end(),
-                [&](const osg::Node* node) { return Misc::StringUtils::ciEqual(node->getName(), mData->mRootBone); });
-        if (skinRoot == nodePath.end())
+            root = std::find_if(begin, path.end(), [&](const osg::Node* node) {
+                return Misc::StringUtils::ciEqual(node->getName(), mData->mRootBone);
+            });
+
+        // Usually the shape is a direct child of the skin root. Its own
+        // transform is paired with NiSkinData's bind transform. When the
+        // root is absent, stop before the shape's optional transform.
+        auto end = path.end() - 1;
+        if (end != begin && (*(end - 1))->getName() == getName())
+            --end;
+        bool nested = false;
+        if (root != path.end())
         {
-            // Failed to find skin root, cancel out everything up till the trishape.
-            // Our parent node is the trishape's transform
-            skinRoot = nodePath.end() - 2;
-            if ((*skinRoot)->getName() != getName()) // but maybe it can get optimized out
-                skinRoot++;
-        }
-        else
-            skinRoot++;
-        for (auto it = skeletonRoot; it != skinRoot; ++it)
-        {
-            const osg::Node* node = *it;
-            if (const osg::Transform* trans = node->asTransform())
+            // Some skins hang from one of the very bones that deforms
+            // them (e.g. the skeleton's tail). Its animated transform is
+            // already in the weighted vertices. Cancel the entire path to
+            // drawable space, including that bone, exactly once.
+            for (auto it = root + 1; it < end; ++it)
             {
-                const osg::MatrixTransform* matrixTrans = trans->asMatrixTransform();
-                if (matrixTrans && matrixTrans->getMatrix().isIdentity())
-                    continue;
-                if (!mSkinToSkelMatrix)
-                    mSkinToSkelMatrix = new osg::RefMatrix;
-                trans->computeWorldToLocalMatrix(*mSkinToSkelMatrix, nullptr);
+                if ((*it)->asTransform() && std::any_of(mData->mBones.begin(), mData->mBones.end(),
+                        [node = *it](const BoneInfo& bone) {
+                            return Misc::StringUtils::ciEqual(node->getName(), bone.mName);
+                        }))
+                {
+                    nested = true;
+                    break;
+                }
             }
+            end = nested ? path.end() : root + 1;
         }
+        osg::Matrix inverse;
+        for (auto it = begin; it != end; ++it)
+            if (const auto* transform = (*it)->asTransform())
+            {
+                const auto* matrix = transform->asMatrixTransform();
+                if (!matrix || !matrix->getMatrix().isIdentity())
+                    transform->computeWorldToLocalMatrix(inverse, nullptr);
+            }
+        return nested ? osg::Matrixf(inverse) : osg::Matrixf(inverse) * mData->mTransform;
     }
 
     void RigGeometry::setBoneInfo(std::vector<BoneInfo>&& bones)
@@ -866,6 +832,7 @@ namespace SceneUtil
         if (!mData)
             mData = std::make_shared<InfluenceData>();
         mData->mTransform = transform;
+        mSkinTransform = transform;
     }
 
     void RigGeometry::setRootBone(std::string_view name)
