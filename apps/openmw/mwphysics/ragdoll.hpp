@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -163,7 +164,7 @@ namespace MWPhysics
         void setupController(JPH::RagdollSettings& hierarchy);
         void recordInitialPose(const BoneMatrices& bones);
         bool fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
-            const std::vector<bool>& restored, bool fromBones) const;
+            const std::vector<bool>& restored, bool fromBones, std::span<const JPH::RVec3> centers = {}) const;
         void addJoint(size_t parentIndex, size_t childIndex, const osg::Vec3f& position,
             float swing1, float swing2, float twist);
         PhysicsTaskScheduler* mTaskScheduler;

@@ -2260,6 +2260,7 @@ namespace MWPhysics
         for (const auto& part : mParts)
             names.push_back(part->mBone);
         BoneMatrices bones(mLastPoses.begin(), mLastPoses.end());
+        std::vector<JPH::RVec3> centers;
         const bool fromBones = !bonePose.empty() && bones.size() == mParts.size()
             && decodeBonePose(getPtr(), names, bonePose, bones, false) != BonePose::Rejected;
         if (fromBones)
@@ -2273,9 +2274,17 @@ namespace MWPhysics
                         - q * Misc::Convert::toJolt<JPH::Vec3>(mParts[i]->mRenderFromBody.getTrans());
                 pose[i] = JPH::RMat44::sRotationTranslation(q, center);
             }
+            // Alignment moves the new links. Keep the centres of the
+            // original, longer links as guides for the intermediate ones.
+            if (old)
+            {
+                centers.reserve(pose.size());
+                for (const auto& link : pose)
+                    centers.push_back(link.GetTranslation());
+            }
             alignFragmentJoints(pose, fragments);
         }
-        if ((fromBones || old) && !fitLegacyAppendages(*rig, pose, restored, fromBones))
+        if ((fromBones || old) && !fitLegacyAppendages(*rig, pose, restored, fromBones, centers))
             return {};
         return pose;
     }
@@ -2307,7 +2316,7 @@ namespace MWPhysics
     }
 
     bool Ragdoll::fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
-        const std::vector<bool>& restored, bool fromBones) const
+        const std::vector<bool>& restored, bool fromBones, std::span<const JPH::RVec3> centers) const
     {
         std::vector<const RagdollEnhancement::ConeTwist*> joints(mBodies.size());
         for (const auto& link : static_cast<const RagdollController&>(*mController).mLinks)
@@ -2332,11 +2341,13 @@ namespace MWPhysics
             // The old link covered several bones. Its orientation describes
             // that entire hull, not the new child's frame. Aim at the saved
             // centre line and continue the last segment along its parent.
-            JPH::Vec3 guide(pivot - pose[part.mParent].GetTranslation());
+            JPH::Vec3 guide = centers.empty() ? JPH::Vec3(pivot - pose[part.mParent].GetTranslation())
+                                              : pose[part.mParent].GetAxisY();
             for (std::size_t next = i; next < pose.size(); ++next)
                 if (restored[next] && rig.mParts[next].mIsTail && isDescendantOf(next, i))
                 {
-                    guide = JPH::Vec3(pose[next].GetTranslation() - pivot);
+                    const auto target = centers.empty() ? pose[next].GetTranslation() : centers[next];
+                    guide = JPH::Vec3(target - pivot);
                     break;
                 }
             const auto neutral = anchor * local.InversedRotationTranslation();
@@ -2349,6 +2360,14 @@ namespace MWPhysics
                 rotation = (JPH::Quat::sFromTo(axis, guide) * rotation).Normalized();
             if (rig.mParts[part.mParent].mIsTail)
             {
+                // Local Y follows the segment, even when the centre of
+                // its tapered hull is near the joint. Carry the last
+                // tangent through a tip that had no old body of its own.
+                if (!centers.empty() && guide.LengthSq() > .001f)
+                {
+                    const auto tangent = rotation * JPH::Vec3::sAxisY();
+                    rotation = (JPH::Quat::sFromTo(tangent, guide) * rotation).Normalized();
+                }
                 // A legacy hinge could carry the bend of several links.
                 // Project its orientation into the actual Jolt joint cone.
                 JPH::SwingTwistConstraintPart limits;
