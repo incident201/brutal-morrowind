@@ -288,6 +288,18 @@ namespace MWMechanics
         bool mBrutalGuardPress{ false }; // Attack pressed while the guard is up.
         std::uint64_t mBrutalWallSwing = 0;
         bool mBrutalWallBodyHit = false;
+        struct PendingSwordMiss
+        {
+            std::string mTextKey;
+            std::uint64_t mSwing;
+            int mAttackType;
+            float mStrength;
+            float mWindUp;
+            bool mFast;
+            bool mLeft;
+            bool mSlashRight;
+        };
+        std::optional<PendingSwordMiss> mPendingSwordMiss;
         float mBrutalGuardHeld{ 0.f };
         bool mBrutalChargedHold = false;
         bool mBrutalGuardCharge = false;
@@ -417,7 +429,7 @@ namespace MWMechanics
 
         void prepareHit();
         void resolveMeleeHit(std::vector<MeleeFollowThrough>* followThrough = nullptr);
-        void applyMeleeImpact(int attackType);
+        void applyMeleeImpact(int attackType, const std::string* swordKey = nullptr);
         bool canPlayGroundFinisher() const;
         std::optional<osg::Vec3f> groundFinisherContact(
             const MWWorld::Ptr& target, bool lockedTarget, int attackType) const;
@@ -564,7 +576,8 @@ namespace MWMechanics
         void resetBrutalFastContinuation();
         bool startBrutalChargedHold();
         void updateBrutalFast(bool& animPlaying, float& complete);
-        void brutalFastHit(std::string_view action);
+        void brutalFastHit(std::string_view action, const std::string* swordKey);
+        void finishSwordWallSweep(bool blocked) override;
         bool brutalBounce();
         void updateBrutalWallSweep();
         void brutalGuardAttack();

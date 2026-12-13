@@ -1626,7 +1626,18 @@ namespace MWMechanics
             return;
         std::string_view evt = key->second;
 
-        MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, key->second);
+        const bool ownKey = evt.starts_with(groupname) && evt.substr(groupname.size(), 2) == ": ";
+        const auto action = ownKey ? evt.substr(groupname.size() + 2) : std::string_view{};
+        const bool meleeHit = action == "chop hit" || action == "slash hit" || action == "slashright hit"
+            || action == "thrust hit" || action == "neutral hit" || action == "hit";
+        const bool fastHit = mBrutalFast == BrutalFast::Attack && action.starts_with("fast")
+            && (action.ends_with(" hit") || action.ends_with(" hit left"));
+        const bool checkWall = ((meleeHit && mReadyToHit) || fastHit) && groupname == mCurrentWeapon
+            && mPtr == getPlayer() && Settings::game().mBrutalWallBounce && brutalDmFirstPerson()
+            && isBrutalWallWeapon() && dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
+        const auto* swordKey = checkWall ? &key->second : nullptr;
+        if (!swordKey)
+            MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, key->second);
 
         if (evt.substr(0, 7) == "sound: ")
         {
@@ -1691,13 +1702,8 @@ namespace MWMechanics
             return;
         }
 
-        if (evt.substr(0, groupname.size()) != groupname || evt.substr(groupname.size(), 2) != ": ")
-        {
-            // Not ours, skip it
+        if (!ownKey)
             return;
-        }
-
-        std::string_view action = evt.substr(groupname.size() + 2);
         if (groupname == sBowKick)
         {
             if (action == "hit")
@@ -1777,12 +1783,10 @@ namespace MWMechanics
         {
             if (mBrutalFast == BrutalFast::Attack && action.ends_with(" swing"))
                 playSwishSound();
-            else if (mBrutalFast == BrutalFast::Attack
-                && (action.ends_with(" hit") || action.ends_with(" hit left")))
-                brutalFastHit(action);
+            else if (fastHit)
+                brutalFastHit(action, swordKey);
         }
-        else if (action == "chop hit" || action == "slash hit" || action == "slashright hit"
-            || action == "thrust hit" || action == "neutral hit" || action == "hit")
+        else if (meleeHit)
         {
             int attackType = -1;
             if (action == "hit")
@@ -1808,8 +1812,9 @@ namespace MWMechanics
             // and processing multiple hit keys for a single attack
             if (mReadyToHit)
             {
-                ++mBrutalAcceptedStrikes;
-                applyMeleeImpact(attackType);
+                if (!swordKey)
+                    ++mBrutalAcceptedStrikes;
+                applyMeleeImpact(attackType, swordKey);
                 mBrutalWallBodyHit = !mAttackVictim.isEmpty();
                 mReadyToHit = false;
                 mBrutalOffhandType = hasBrutalOffhandDagger() || brutalStaffSecondStrike() ? attackType : -1;
@@ -2106,7 +2111,7 @@ namespace MWMechanics
             mAttackStrength = 0.f;
     }
 
-    void CharacterController::applyMeleeImpact(int attackType)
+    void CharacterController::applyMeleeImpact(int attackType, const std::string* swordKey)
     {
         if (mBrutalStrokeInterrupted)
             return;
@@ -2123,10 +2128,50 @@ namespace MWMechanics
         std::vector<MeleeFollowThrough> contacts;
         resolveMeleeHit(sweep ? &contacts : nullptr);
         const auto& cls = mPtr.getClass();
+        if (swordKey)
+        {
+            // Actor aim, reach, guard and accuracy belong to the hit key. A
+            // confirmed target wins as usual. On an empty swing the rendered
+            // blade can still find a wall *in this frame*. Wait for its sweep
+            // before sending a miss to Lua, spending stamina or moving props.
+            if (mAttackVictim.isEmpty() && contacts.empty())
+            {
+                const auto& stats = cls.getCreatureStats(mPtr);
+                mPendingSwordMiss.emplace(PendingSwordMiss{ *swordKey, mBrutalWallSwing, attackType, mAttackStrength,
+                    mAttackWindUp, stats.mBrutalFastStrike, stats.mBrutalOffhandStrike, stats.mBrutalSlashRight });
+                return;
+            }
+            ++mBrutalAcceptedStrikes;
+            MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, *swordKey);
+        }
         cls.hit(mPtr, mAttackStrength, mAttackWindUp, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess, mAttackContactPart);
         for (const auto& contact : contacts)
             cls.hit(mPtr, strength, mAttackWindUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
                 contact.mPart, false, &weapon);
+    }
+
+    void CharacterController::finishSwordWallSweep(bool blocked)
+    {
+        if (!mPendingSwordMiss)
+            return;
+        const auto miss = std::exchange(mPendingSwordMiss, std::nullopt);
+        if (blocked || miss->mSwing != mBrutalWallSwing || mBrutalStrokeInterrupted)
+            return;
+        const auto& cls = mPtr.getClass();
+        auto& stats = cls.getCreatureStats(mPtr);
+        if (stats.isDead())
+            return;
+
+        ++mBrutalAcceptedStrikes;
+        MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, miss->mTextKey);
+        // Fast attacks clear these transient flags immediately after the key.
+        const bool fast = std::exchange(stats.mBrutalFastStrike, miss->mFast);
+        const bool left = std::exchange(stats.mBrutalOffhandStrike, miss->mLeft);
+        const bool right = std::exchange(stats.mBrutalSlashRight, miss->mSlashRight);
+        cls.hit(mPtr, miss->mStrength, miss->mWindUp, miss->mAttackType, {}, {}, true, -1);
+        stats.mBrutalSlashRight = right;
+        stats.mBrutalOffhandStrike = left;
+        stats.mBrutalFastStrike = fast;
     }
 
     bool CharacterController::brutalStaffSecondStrike() const
@@ -7465,7 +7510,7 @@ namespace MWMechanics
         prepareHit();
     }
 
-    void CharacterController::brutalFastHit(std::string_view action)
+    void CharacterController::brutalFastHit(std::string_view action, const std::string* swordKey)
     {
         const MWWorld::Class& cls = mPtr.getClass();
         CreatureStats& stats = cls.getCreatureStats(mPtr);
@@ -7486,8 +7531,9 @@ namespace MWMechanics
         stats.mBrutalOffhandStrike = action.ends_with(" left") && hasBrutalOffhandDagger();
         stats.mBrutalComboMultiplier = .7f / 1.5f; // first_basic.qct HitPow against the charged swing.
         stats.mBrutalFastStrike = true;
-        ++mBrutalAcceptedStrikes;
-        applyMeleeImpact(thrust ? ESM::Weapon::AT_Thrust : chop ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Slash);
+        if (!swordKey)
+            ++mBrutalAcceptedStrikes;
+        applyMeleeImpact(thrust ? ESM::Weapon::AT_Thrust : chop ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Slash, swordKey);
         mBrutalWallBodyHit = !mAttackVictim.isEmpty();
         stats.mBrutalFastStrike = false;
         stats.mBrutalComboMultiplier = 1.f;

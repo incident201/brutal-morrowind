@@ -142,6 +142,9 @@ namespace MWRender
                 std::string_view groupname, SceneUtil::TextKeyMap::ConstIterator key, const SceneUtil::TextKeyMap& map)
                 = 0;
 
+            // The first-person weapon is sampled after the pose and camera callbacks.
+            virtual void finishSwordWallSweep(bool /*blocked*/) {}
+
             virtual ~TextKeyListener() = default;
         };
 

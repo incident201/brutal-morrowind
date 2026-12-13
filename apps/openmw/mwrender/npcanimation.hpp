@@ -721,6 +721,11 @@ namespace MWRender
             const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted);
         osg::ref_ptr<osg::Callback> makeHeldObjectCullCallback() const;
         bool sampleSwordWallContact(float duration, const osg::FrameStamp& frameStamp);
+        void finishSwordWallSweep(bool blocked)
+        {
+            if (mTextKeyListener)
+                mTextKeyListener->finishSwordWallSweep(blocked);
+        }
         bool consumeSwordWallContact(std::uint64_t swing, std::string& key);
         const SwordWallContact& getSwordWallContactForAudit() const { return mSwordWallContact; }
         void recordWeaponCycleForAudit(const WeaponCycleState& state) { mWeaponCycleState = state; }

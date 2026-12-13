@@ -3490,7 +3490,11 @@ namespace MWWorld
         // The camera callback runs after the scene's UPDATE callbacks: both the evaluated
         // weapon and the final camera/FOV must be ready before testing visible contact.
         auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(mPlayer->getPlayer()));
-        if (!animation || !animation->sampleSwordWallContact(mTimeManager->isPaused() ? 0.f : duration, frameStamp))
+        if (!animation)
+            return;
+        const bool blocked = animation->sampleSwordWallContact(mTimeManager->isPaused() ? 0.f : duration, frameStamp);
+        animation->finishSwordWallSweep(blocked);
+        if (!blocked)
             return;
         const auto& contact = animation->getSwordWallContactForAudit();
         spawnBrutalImpact("wall_sparks", contact.position + contact.normal * .6f, contact.normal, 1.5f, false);
