@@ -35,6 +35,7 @@ namespace MWRender
             CutLayout::Plane frame;
             osg::Vec3f center, normal;
             float distance = 0, length = 0;
+            bool narrowWaist = false;
             std::array<osg::ref_ptr<osg::Group>, 2> caps{ new osg::Group, new osg::Group };
             std::array<osg::Vec3f, 2> surfaceCenters, surfaceU, surfaceV;
             std::array<float, 2> surfaceRadii{};

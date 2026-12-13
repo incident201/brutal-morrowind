@@ -654,12 +654,12 @@ namespace MWRender
             {
                 const auto variation = CutVariation::sample(seed, cut.bit);
                 const auto reference = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), cut.parentWorld);
-                const float slope = cut.bit == Head ? .13f : .23f;
+                const float slope = cut.narrowWaist ? .055f : cut.bit == Head ? .13f : .23f;
                 cut.normal = variation.tilt(cut.normal, reference, slope * strength);
                 const float delta = variation.height * strength
                     + (animal && (cut.bit & Limbs) ? offset : std::min(offset, cut.bit == Head ? 2.f : 1.5f));
                 if (cut.bit == Waist)
-                    cut.distance += delta * std::min(.075f * cut.length, 3.5f * scale);
+                    cut.distance += delta * std::min(.075f * cut.length * (cut.narrowWaist ? .25f : 1.f), 3.5f * scale);
                 else if (cut.bit == Head)
                     cut.distance += delta * cut.length * .09f;
                 else if (cut.bit & 12u)
@@ -980,9 +980,21 @@ namespace MWRender
                             // The same plane can pass through the belly
                             // between the knees. Keep edges outside this
                             // joint's influence together.
+                            // A small foreleg influence on an animal's
+                            // belly does not turn it into a second elbow.
+                            const float limit = (cut.bit & 12u) && snapshot.part < 0 ? .2f : .0001f;
                             protectedRegions.resize(points.size());
                             for (std::size_t z = 0; z < points.size(); ++z)
-                                if (weights[z] <= .0001f)
+                                if (weights[z] <= limit)
+                                    protectedRegions[z] = 1;
+                        }
+                        else if (cut.bit == Head)
+                        {
+                            // E.g. a pig's neck plane also intersects its
+                            // forelegs. Keep edges outside the neck together.
+                            protectedRegions.resize(points.size());
+                            for (std::size_t z = 0; z < points.size(); ++z)
+                                if (!(source->targets[z] & Head))
                                     protectedRegions[z] = 1;
                         }
                         islands.classify(points, cut.center, cut.normal, weights, cut.bit, source->islandRegions, joint,
@@ -1140,7 +1152,9 @@ namespace MWRender
                 }
             // Only a new vertex on a cut contour may occur on both sides.
             // If an original vertex away from the seam has two owners,
-            // a shared edge will open when the pieces move.
+            // a shared edge will open when the pieces move. A contour
+            // vertex must also stay on one of its two pieces. A third
+            // owner would pull the skin away from the cap at that joint.
             std::vector<unsigned char> assigned(positions->size());
             for (unsigned region = 0; region < regions.size(); ++region)
                 for (const auto& vertex : pieces[region])
@@ -1149,6 +1163,9 @@ namespace MWRender
                         const unsigned k = vertex.weights.x() == 1.f ? 0 : vertex.weights.y() == 1.f ? 1 : 2;
                         assigned[vertex.indices[k]] |= 1u << region;
                     }
+                    else if (region != unsigned(vertex.fixedCut + 1)
+                        && region != source->cuts[vertex.fixedCut].parentRegion)
+                        ++seamTearEdges;
             for (auto bits : assigned)
                 if (std::popcount(bits) > 1)
                     ++seamTearEdges;

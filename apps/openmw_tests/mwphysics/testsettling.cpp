@@ -190,6 +190,65 @@ namespace
         EXPECT_EQ(asymmetric.available(.1f), 60u);
     }
 
+    TEST(Dismemberment, ShortTrunkFitsTheWaistBetweenTheTwoPairsOfLegs)
+    {
+        CreatureRig rig;
+        rig.mParts.resize(6);
+        rig.mAnimalCuts.mMask = 47;
+        rig.mAnimalCuts.mJoints[5] = { 1, "Hips", "Chest" };
+        rig.mParts[1].mParent = 0;
+        const auto fit = [&](float back, float front, float scale) {
+            rig.mBind["hips"].mWorld.makeTranslate(0, -8 * scale, 0);
+            rig.mBind["chest"].mWorld.makeTranslate(0, 22 * scale, 0);
+            for (int i = 0; i < 4; ++i)
+            {
+                auto& part = rig.mParts[i + 2];
+                part.mParent = i < 2 ? 0 : 1;
+                part.mBindWorld.makeTranslate((i % 2 ? -5 : 5) * scale, (i < 2 ? back : front) * scale, -6 * scale);
+                rig.mAnimalCuts.mJoints[i].mPart = i + 2;
+            }
+            return CreatureSections::measure(rig).mWaistFit;
+        };
+        EXPECT_FALSE(fit(-14, 14, 1));
+        EXPECT_FALSE(fit(2, 1, 1));
+        const auto narrow = fit(-4, 1, 1);
+        ASSERT_TRUE(narrow);
+        EXPECT_FLOAT_EQ(narrow->mOffset, 0);
+        const auto offset = fit(-12, 1, 1);
+        ASSERT_TRUE(offset);
+        EXPECT_GT(offset->mOffset, -12);
+        EXPECT_LT(offset->mOffset, -3);
+        EXPECT_NEAR(offset->mNormal.y(), 1.f, .00001f);
+        const auto scaled = fit(-12, 1, 3);
+        ASSERT_TRUE(scaled);
+        EXPECT_NEAR(scaled->mOffset, 3.f * offset->mOffset, .0001f);
+    }
+
+    TEST(Dismemberment, HunchedSpineLeavesTheKneesAndShouldersClear)
+    {
+        CreatureRig rig;
+        const auto pivot = [&](const char* name, osg::Vec3f position) {
+            rig.mBind[name].mWorld.makeTranslate(position);
+        };
+        pivot("bip01 pelvis", {});
+        pivot("bip01 spine1", { 0, 0, 15 });
+        pivot("bip01 neck1", { 0, 30, 30 });
+        pivot("bip01 head", { 0, 40, 30 });
+        pivot("bip01 l calf", { -8, 28, -10 });
+        const auto sections = CreatureSections::measure(rig);
+        ASSERT_TRUE(sections.mNeckFit);
+        ASSERT_TRUE(sections.mWaistFit);
+        const auto& neck = *sections.mNeckFit;
+        EXPECT_GT(neck.mNormal * osg::Vec3f(0, 10, 0), neck.mOffset);
+        EXPECT_LT(neck.mNormal * osg::Vec3f(15, 8, -8), neck.mOffset);
+        EXPECT_LT(sections.mWaistFit->mNormal * osg::Vec3f(-8, 28, -25), -5.f);
+        pivot("bip01 neck1", { 0, 0, 40 });
+        pivot("bip01 head", { 0, 0, 50 });
+        const auto upright = CreatureSections::measure(rig);
+        EXPECT_FALSE(upright.mNeckFit);
+        EXPECT_FALSE(upright.mWaistFit);
+    }
+
     TEST(Dismemberment, OneSwingUsesOneWorldPlaneEvenOnFoldedLegs)
     {
         using MWRender::CutVariation;

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <bit>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +24,15 @@ namespace MWPhysics
         // The narrowest diameter across each unposed section, before
         // applying the individual creature reference's scale.
         std::array<float, 6> mWidths{};
+
+        // An adjusted plane in the authored skeleton, shared by the
+        // thickness test and the renderer. Offset is in model units.
+        struct Fit
+        {
+            osg::Vec3f mNormal;
+            float mOffset;
+        };
+        std::optional<Fit> mWaistFit, mNeckFit;
         bool mSharedHem = false;
         static CreatureSections measure(const CreatureRig& rig);
         unsigned available(float scale) const;

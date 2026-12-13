@@ -7,6 +7,7 @@
 #include <limits>
 #include <numbers>
 #include <string_view>
+#include <utility>
 
 #include <osg/Vec2f>
 
@@ -186,6 +187,95 @@ namespace MWPhysics
             }
             return result;
         }
+
+        // A short trunk can put a foreleg almost exactly on the spine
+        // joint. Find the free interval between the two pairs of limbs.
+        std::optional<CreatureSections::Fit> fitAnimalWaist(
+            const CreatureRig& rig, const osg::Vec3f& origin, osg::Vec3f axis)
+        {
+            const float length = axis.normalize();
+            if ((rig.mAnimalCuts.mMask & 15u) != 15u || length < .001f)
+                return {};
+            std::array<osg::Vec3f, 4> limbs;
+            for (unsigned i = 0; i < limbs.size(); ++i)
+            {
+                const auto part = rig.mAnimalCuts.joint(1u << i).mPart;
+                limbs[i] = rig.mParts[part].mBindWorld.getTrans() - origin;
+            }
+            const auto interval = [&](const osg::Vec3f& normal) {
+                return std::pair{ std::max(limbs[0] * normal, limbs[1] * normal) / length,
+                    std::min(limbs[2] * normal, limbs[3] * normal) / length };
+            };
+            const auto [back, front] = interval(axis);
+            if (front <= back || front >= .22f)
+                return {};
+
+            // Split the angle between the spine and the actual stance.
+            // If the joints almost touch (e.g. rats), leave the centre on
+            // the authored seam and only reduce the random tilt and travel.
+            osg::Vec3f normal = axis;
+            auto stance = limbs[2] + limbs[3] - limbs[0] - limbs[1];
+            if (stance.normalize() > .001f && stance * axis > .5f)
+            {
+                normal += stance;
+                normal.normalize();
+            }
+            const auto [lo, hi] = interval(normal);
+            if (hi - lo < .28f)
+                return CreatureSections::Fit{ axis, 0.f };
+            const float fraction = std::clamp(std::max(hi - .24f, (hi + lo) * .5f), -.29f, 0.f);
+            return CreatureSections::Fit{ normal, length * fraction };
+        }
+
+        std::optional<osg::Vec3f> humanoidPivot(const CreatureRig& rig, std::string_view canonical)
+        {
+            for (const auto& name : humanoidBoneCandidates(canonical))
+                if (const auto it = rig.mBind.find(Misc::StringUtils::lowerCase(name)); it != rig.mBind.end())
+                    return it->second.mWorld.getTrans();
+            return {};
+        }
+
+        // A hunched creature can have a nearly horizontal neck above
+        // large shoulders and knees bent forward past the spine. Work in
+        // the bind pose so the choice never depends on which cut came first.
+        void fitHumanoidTorso(const CreatureRig& rig, const osg::Vec3f& neck, CreatureSections& sections)
+        {
+            const auto pelvis = humanoidPivot(rig, "Bip01 Pelvis");
+            if (!pelvis)
+                return;
+            osg::Vec3f spine = neck - *pelvis;
+            if (spine.normalize() < .1f)
+                return;
+            if (const auto head = humanoidPivot(rig, "Bip01 Head"))
+            {
+                auto skull = *head - neck;
+                const float length = skull.normalize();
+                if (length > .1f && spine * skull > .4f && spine * skull < .89f)
+                {
+                    skull += spine * 1.35f;
+                    skull.normalize();
+                    sections.mNeckFit = CreatureSections::Fit{ skull, .68f * length };
+                }
+            }
+            const auto waist = humanoidPivot(rig, "Bip01 Spine1");
+            if (!waist)
+                return;
+            auto lower = *waist - *pelvis;
+            if (lower.normalize() <= .1f || lower * spine <= .45f)
+                return;
+            for (const auto* bone : { "Bip01 L Calf", "Bip01 R Calf" })
+                if (const auto knee = humanoidPivot(rig, bone))
+                {
+                    auto leg = *knee - *waist;
+                    if (leg.normalize() > .1f && leg * spine > -.29f)
+                    {
+                        spine += lower;
+                        spine.normalize();
+                        sections.mWaistFit = CreatureSections::Fit{ spine, 0.f };
+                        break;
+                    }
+                }
+        }
     }
 
     CreatureSections CreatureSections::measure(const CreatureRig& rig)
@@ -202,6 +292,9 @@ namespace MWPhysics
         };
         constexpr std::array<std::string_view, 6> names{ "Bip01 L Calf", "Bip01 R Calf", "Bip01 L UpperArm",
             "Bip01 R UpperArm", "Bip01 Head", "Bip01 Spine1" };
+        const auto neck = cuts.mMask ? std::nullopt : humanoidPivot(rig, "Bip01 Neck");
+        if (neck)
+            fitHumanoidTorso(rig, *neck, result);
         const int head = cuts.mMask ? cuts.joint(16).mPart : lookup(names[4]);
         for (unsigned i = 0; i < names.size(); ++i)
         {
@@ -232,10 +325,22 @@ namespace MWPhysics
                         normal = to->second.mWorld.getTrans() - from->second.mWorld.getTrans();
                         if (bit == 16)
                             point = from->second.mWorld.getTrans() + normal * .75f;
+                        else
+                            result.mWaistFit = fitAnimalWaist(rig, origin, normal);
                     }
                 }
                 else if (bit == 16)
                     point -= normal * .16f;
+                if (bit == 32 && result.mWaistFit)
+                {
+                    normal = result.mWaistFit->mNormal;
+                    point = origin + normal * result.mWaistFit->mOffset;
+                }
+                else if (bit == 16 && neck && result.mNeckFit)
+                {
+                    normal = result.mNeckFit->mNormal;
+                    point = *neck + normal * result.mNeckFit->mOffset;
+                }
             }
             else
             {

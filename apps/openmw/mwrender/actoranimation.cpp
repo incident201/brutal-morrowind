@@ -1919,8 +1919,12 @@ namespace MWRender
             {
                 // In the stock skeleton both clavicles are children of Neck.
                 // A folded shoulder must never become part of a head cut.
-                const bool parent = cut.bit == Geometry::Head ? Misc::StringUtils::ciEqual(name, cut.parent)
-                                                              : descendant(name, cut.parent);
+                // Some creatures have several links between Neck1 and
+                // Head. Include the chain without including its branches.
+                const bool parent = cut.bit == Geometry::Head
+                    ? Misc::StringUtils::ciEqual(name, cut.parent)
+                        || (creature && !animal && descendant(name, cut.parent) && descendant(cut.child, name))
+                    : descendant(name, cut.parent);
                 if (cut.bit == Geometry::Waist || parent || descendant(name, cut.child))
                     targets |= cut.bit;
             }
@@ -2059,6 +2063,17 @@ namespace MWRender
                 const bool atFoot = animal && Misc::StringUtils::ciEndsWith(cut.child, " Foot");
                 cut.distance = animal || werewolf ? cut.length * (atFoot ? .32f : .18f)
                     : std::clamp(cut.length * (.075f + .165f * bend), .75f * scale, (2.5f + 3.5f * bend) * scale);
+            }
+            if (creature && !limb)
+            {
+                const auto& sections = creature->mSections;
+                const auto& fit = cut.bit == Geometry::Head ? sections.mNeckFit : sections.mWaistFit;
+                if (fit)
+                {
+                    cut.normal = fit->mNormal;
+                    cut.distance = fit->mOffset * modelScale(0, 0);
+                    cut.narrowWaist = animal && cut.bit == Geometry::Waist;
+                }
             }
             // Preserve a selected plane in its joint frame through later
             // cuts and equipment swaps, regardless of the live orientation.

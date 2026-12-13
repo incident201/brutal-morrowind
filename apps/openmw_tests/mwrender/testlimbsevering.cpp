@@ -573,6 +573,32 @@ namespace
         }
     }
 
+    TEST_F(LimbGeometry, AClosedContourCannotLeaveItsStumpOnAThirdFragment)
+    {
+        // The narrow sleeve crosses the first plane entirely behind the
+        // second. Both rings close, but the first stump would follow the
+        // pelvis while its cap follows the independently moving spine.
+        root->setName("Bip01 Spine1");
+        const auto sleeve = box(-5, -1, 6);
+        const auto torso = box(0, -8, -2);
+        auto collar = descriptor(16, "head", "Bip01 Neck", "Bip01 Head", { 0, 0, 3 }, world);
+        auto waist = descriptor(32, "waist", "Bip01 Pelvis", "Bip01 Spine1", {}, world);
+        waist.normal = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), world);
+        const auto region = [](std::string_view name) {
+            if (name == "Bip01 Head")
+                return 1u;
+            return name == "Bip01 Neck" || name == "Bip01 Spine1" ? 2u : 0u;
+        };
+        const auto affected = [](std::string_view) { return 16u | 32u; };
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ snapshot(sleeve), snapshot(torso) }, { collar, waist }, bones, bones, region, affected,
+            distal, material, material, 1.f, "Bip01 Pelvis", 0))
+            << cut.failure;
+        EXPECT_EQ(cut.openCutEdges, 0u);
+        EXPECT_EQ(cut.capLoops, 4u);
+        EXPECT_GT(cut.seamTearEdges, 0u);
+    }
+
     TEST_F(LimbGeometry, AShirtAcrossTwoJointsIsPartitionedOnce)
     {
         root->setName("Bip01 Spine1");

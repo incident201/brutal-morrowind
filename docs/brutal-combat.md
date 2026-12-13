@@ -66,6 +66,12 @@ joint after scaling. For example, a mammoth can lose a foot while its neck
 and trunk remain intact. Animals with a single tail fluke have no separate
 hind-leg cuts. Creatures without suitable flesh or joints can still ragdoll.
 
+A short trunk leaves less room to vary the waist cut. The engine checks
+the space between the pairs of legs in the model's rest pose. On hunched
+creatures it also checks the direction of the neck and the position of the
+knees. If a candidate cut would leave an existing wound edge on a third
+piece, the engine tries another plane for the new cut.
+
 ## Jump magic and levitation
 
 With kinetic movement, ordinary jumps keep the existing Acrobatics curve.
