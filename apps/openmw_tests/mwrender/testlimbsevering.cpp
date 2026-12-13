@@ -1,3 +1,4 @@
+#include "apps/openmw/mwrender/cutislands.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
 #include <components/sceneutil/skeleton.hpp>
 #include <gtest/gtest.h>
@@ -43,6 +44,23 @@ namespace
         cut.normal.normalize();
         cut.length = 20;
         return cut;
+    }
+
+    TEST(LimbGeometry, AConflictAcrossTheUvSeamOfAFoldedKneeKeepsOneOwner)
+    {
+        const std::vector<osg::Vec3f> points{
+            { 0, 0, 1 }, { 1, 0, 1 }, { 0, 1, 1 }, { 0, 1, 1 }, { 1, 1, 1 }, { 1, 2, 1 }, { 0, 0, -1 }
+        };
+        const std::vector<std::array<unsigned, 3>> triangles{ { 0, 1, 2 }, { 3, 4, 5 }, { 0, 1, 6 } };
+        MWRender::CutIslands graph(points, triangles);
+        std::vector<unsigned> regions(points.size(), 8u);
+        // The small plate on the far side of the UV split votes to stay
+        // with the thigh. Its shared edge may never split into two owners.
+        const std::vector<float> votes{ 2, 2, 1, -1, -1, -1, -1 };
+        graph.classifyVotes(points, {}, { 0, 0, 1 }, votes, 1u, regions);
+        EXPECT_EQ(regions, (std::vector<unsigned>{ 9, 9, 9, 9, 9, 9, 8 }));
+        graph.classifyVotes(points, {}, { 0, 0, -1 }, votes, 2u, regions);
+        EXPECT_EQ(regions, (std::vector<unsigned>{ 11, 11, 11, 11, 11, 11, 8 }));
     }
 
     void verifyCaps(const LimbSeveringGeometry& geometry)

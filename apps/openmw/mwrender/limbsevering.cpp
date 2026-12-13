@@ -79,7 +79,6 @@ namespace MWRender
             std::string parent, child;
             osg::Matrixd inverseParent, inverseChild;
             osg::Vec3f center, normal;
-            float proximalRadius;
         };
         DecapitationGeometry::Snapshot snapshot;
         osg::ref_ptr<SceneUtil::RigGeometry> rig;
@@ -188,72 +187,100 @@ namespace MWRender
             return (detached ? cut.inverseChild : cut.inverseParent) * osg::Matrixd(*current) * toLocal[region];
         }
 
-        void partition(const std::vector<BoundVertex>& input, std::vector<std::vector<BoundVertex>>& output,
-            std::vector<std::vector<CutSegment>>* segments = nullptr) const
+        // Whole sleeves, boots, and folded limbs can project through
+        // another joint's plane. A decision made independently for each
+        // triangle tears their shared edges. Vote over each connected
+        // patch on one side of the plane, including duplicated UV seams.
+        void classifyLocal(std::span<const osg::Vec3f> points, std::span<const std::array<unsigned, 3>> faces)
         {
-            unsigned affected = 0, protectedDistal = ~0u, triangleOwners = 0;
-            unsigned anyDetached = 0, allDetached = ~0u;
-            for (const auto& vertex : input)
-                for (unsigned index : vertex.indices)
-                    if (index < targets.size())
+            islandRegions.resize(points.size());
+            for (auto& mask : islandRegions)
+                mask &= islandCuts;
+            std::optional<CutIslands> graph;
+            std::vector<float> votes;
+            for (std::size_t ci = 0; ci < cuts.size(); ++ci)
+            {
+                const auto& cut = cuts[ci];
+                if ((islandCuts & cut.bit) || !(clippableCuts & cut.bit))
+                    continue;
+                if (std::ranges::none_of(targets, [&](unsigned target) { return target & cut.bit; }))
+                    continue;
+
+                enum Operation : unsigned { Keep = 1, Transfer = 2, Clip = 4 };
+                unsigned operations = 0;
+                votes.assign(points.size(), 0.f);
+                for (const auto& face : faces)
+                {
+                    if (face[0] >= points.size() || face[1] >= points.size() || face[2] >= points.size())
+                        continue;
+                    unsigned affected = 0, protectedDistal = ~0u, triangleOwners = 0;
+                    for (auto index : face)
                     {
                         affected |= targets[index];
                         protectedDistal &= distal[index];
                         triangleOwners |= owners[index];
-                        if (islandCuts)
-                        {
-                            anyDetached |= islandRegions[index];
-                            allDetached &= islandRegions[index];
-                        }
+                    }
+                    // A thigh plate can project through the shin when
+                    // crouching. It never belongs to the lower leg.
+                    const bool fixed = !(affected & cut.bit) || (cut.bit == Waist && (protectedDistal & BelowWaist))
+                        || ((cut.bit & Limbs) && (rig || snapshot.part >= 0 || (cut.bit & 12u))
+                            && !(triangleOwners & (1u << (ci + 1))));
+                    const bool distalPart = (cut.bit == Head && snapshot.hair) || (protectedDistal & cut.bit);
+                    const auto op = fixed ? Keep : distalPart ? Transfer : Clip;
+                    operations |= op;
+                    for (auto index : face)
+                    {
+                        const bool positive = (points[index] - cut.center) * cut.normal >= 0.f;
+                        votes[index] += (op == Transfer || (op == Clip && positive)) ? 1.f : -1.f;
+                    }
+                }
+                if (operations == Keep)
+                    continue;
+                if (operations == Transfer)
+                    for (auto& bits : islandRegions)
+                        bits |= cut.bit;
+                else if (operations == Clip)
+                {
+                    for (std::size_t i = 0; i < points.size(); ++i)
+                        if ((points[i] - cut.center) * cut.normal >= 0.f)
+                            islandRegions[i] |= cut.bit;
+                }
+                else
+                {
+                    if (!graph)
+                        graph.emplace(points, faces);
+                    graph->classifyVotes(points, cut.center, cut.normal, votes, cut.bit, islandRegions);
+                }
+            }
+        }
+
+        void partition(const std::vector<BoundVertex>& input, std::vector<std::vector<BoundVertex>>& output,
+            std::vector<std::vector<CutSegment>>* segments = nullptr) const
+        {
+            unsigned anyDetached = 0, allDetached = ~0u;
+            for (const auto& vertex : input)
+                for (const auto index : vertex.indices)
+                    if (index < islandRegions.size())
+                    {
+                        anyDetached |= islandRegions[index];
+                        allDetached &= islandRegions[index];
                     }
             std::vector<BoundVertex> body = input;
             for (std::size_t ci = 0; ci < cuts.size() && !body.empty(); ++ci)
             {
                 const auto& cut = cuts[ci];
                 osg::Vec3f normal = cut.normal;
-                if (islandCuts & cut.bit)
+                if (!(anyDetached & cut.bit))
+                    continue;
+                if (allDetached & cut.bit)
                 {
-                    if (!(anyDetached & cut.bit))
-                        continue;
-                    if (allDetached & cut.bit)
-                    {
-                        append(output[ci + 1], body);
-                        return;
-                    }
-                    // Both vertex labels occur in this triangle. Apart from
-                    // the joint plane, no edge of it was split by the graph.
-                    const unsigned index = input.front().indices.front();
-                    const auto* positions = static_cast<const osg::Vec3Array*>(snapshot.geometry->getVertexArray());
-                    if ((((*positions)[index] - cut.center) * normal >= 0.f) != bool(islandRegions[index] & cut.bit))
-                        normal = -normal;
+                    append(output[ci + 1], body);
+                    return;
                 }
-                else
-                {
-                    if (!(affected & cut.bit) || !(clippableCuts & cut.bit)) continue;
-                    if (cut.bit == Waist && (protectedDistal & BelowWaist))
-                        continue;
-                    if (cut.bit == Head && snapshot.hair)
-                    {
-                        append(output[ci + 1], body);
-                        return;
-                    }
-                    if ((cut.bit & Limbs) && ((cut.bit & 12u) || rig) && !(triangleOwners & (1u << (ci + 1))))
-                        continue;
-                    const bool entirelyBody = triangleOwners == (1u << cut.parentRegion);
-                    // A deeply bent knee can put the upper thigh in front of the
-                    // calf plane. Only its joint neighbourhood may be clipped.
-                    if ((cut.bit & Limbs) && entirelyBody && std::all_of(body.begin(), body.end(), [&](const auto& vertex) {
-                            return (vertex.vertex.p - cut.center).length2() > cut.proximalRadius * cut.proximalRadius;
-                        })) continue;
-                    // A folded forearm/foot is already wholly distal to this joint.
-                    // Do not let its world-space position cause a second plane cut.
-                    if (protectedDistal & cut.bit)
-                    {
-                        append(output[ci + 1], body);
-                        body.clear();
-                        break;
-                    }
-                }
+                const unsigned index = input.front().indices.front();
+                const auto* positions = static_cast<const osg::Vec3Array*>(snapshot.geometry->getVertexArray());
+                if ((((*positions)[index] - cut.center) * normal >= 0.f) != bool(islandRegions[index] & cut.bit))
+                    normal = -normal;
                 if (segments)
                     for (std::size_t i = 1; i + 1 < body.size(); ++i)
                         appendCutSegment({ body[0].vertex.p, body[i].vertex.p, body[i + 1].vertex.p },
@@ -791,7 +818,7 @@ namespace MWRender
             source->traversal.resize(regions.size(), ~0u);
             for (const auto& cut : cuts)
                 source->cuts.push_back({ cut.bit, boneRegion(cut.parent), cut.parent, cut.child, osg::Matrixd::inverse(cut.parentWorld),
-                    osg::Matrixd::inverse(cut.childWorld), cut.center, cut.normal, std::max(8.f, cut.length * .4f) });
+                    osg::Matrixd::inverse(cut.childWorld), cut.center, cut.normal });
             source->rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
             auto* geometry = snapshot.geometry.get();
             const bool alphaDecor = snapshot.alphaDecor
@@ -861,10 +888,15 @@ namespace MWRender
                 // A rigid claw or a separate skin fully owned by the foot
                 // belongs to the limb even if a distant torso plane happens
                 // to cross it. Only a shared skin needs graph partitioning.
-                source->islandCuts = islandMask & mask & ~(Head | Waist);
+                // Rigid NPC clothes can extend across their attachment
+                // joint. Clip them at the same plane as the skin.
+                if (source->rig || snapshot.part < 0)
+                    source->islandCuts = islandMask & mask & ~(Head | Waist);
+                if (source->rig && snapshot.part >= 0)
+                    source->islandCuts |= islandMask & Head;
                 source->islandRegions.resize(positions->size());
             }
-            if (islandMask && !source->rig)
+            if (islandMask && !source->rig && snapshot.part < 0)
             {
                 source->islandCuts |= islandMask & Waist;
                 for (auto region = boneRegion(source->rigidAnchor); region; region = source->cuts[region - 1].parentRegion)
@@ -892,7 +924,9 @@ namespace MWRender
                     // Rigid decorations and modular parts attached by a
                     // single joint have no continuous skin across this cut.
                     const auto [low, high] = std::minmax_element(weights.begin(), weights.end());
-                    if (*low >= .5f)
+                    const bool cutThroughPart = snapshot.part >= 0 && (cut.bit & Limbs)
+                        && source->bonePoses.contains(cut.child);
+                    if (*low >= .5f && !cutThroughPart)
                     {
                         for (auto& vertex : source->islandRegions)
                             vertex |= cut.bit;
@@ -920,7 +954,7 @@ namespace MWRender
                         }
                         islands.classify(points, cut.center, cut.normal, weights, cut.bit, source->islandRegions, joint,
                             protectedRegions);
-                        if (!alphaDecor && std::any_of(triangles.triangles.begin(), triangles.triangles.end(),
+                        if (snapshot.part < 0 && !alphaDecor && std::any_of(triangles.triangles.begin(), triangles.triangles.end(),
                                 [&](const auto& tri) {
                                     if (tri[0] >= weights.size() || tri[1] >= weights.size() || tri[2] >= weights.size())
                                         return false;
@@ -1011,6 +1045,7 @@ namespace MWRender
                             nearby[ci][side].push_back((*positions)[i]);
                             nearest[ci][side] = std::min(nearest[ci][side], std::abs(distance));
                         }
+            source->classifyLocal({ &positions->front(), positions->size() }, triangles);
             std::array<int, 8> dimensions{};
             for (unsigned unit = 0; unit < 8; ++unit)
                 if (const auto* array = geometry->getTexCoordArray(unit); array && array->getNumElements() == positions->size())
@@ -1070,6 +1105,20 @@ namespace MWRender
                         perMeshOpenSegments[ci].push_back(std::move(meshSegments[ci]));
                     }
                 }
+            // Only a new vertex on a cut contour may occur on both sides.
+            // If an original vertex away from the seam has two owners,
+            // a shared edge will open when the pieces move.
+            std::vector<unsigned char> assigned(positions->size());
+            for (unsigned region = 0; region < regions.size(); ++region)
+                for (const auto& vertex : pieces[region])
+                    if (vertex.fixedCut < 0)
+                    {
+                        const unsigned k = vertex.weights.x() == 1.f ? 0 : vertex.weights.y() == 1.f ? 1 : 2;
+                        assigned[vertex.indices[k]] |= 1u << region;
+                    }
+            for (auto bits : assigned)
+                if (std::popcount(bits) > 1)
+                    ++seamTearEdges;
             for (unsigned region = 0; region < regions.size(); ++region)
                 if (!pieces[region].empty())
                 {

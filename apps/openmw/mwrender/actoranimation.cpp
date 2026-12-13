@@ -30,6 +30,7 @@
 #include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadligh.hpp>
+#include <components/esm3/loadrace.hpp>
 
 #include <components/resource/imagemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
@@ -1740,38 +1741,41 @@ namespace MWRender
                 reconnect(cut.child, cut.parent, cut.frame.childInParent);
         if (mDecapitation)
             reconnect(mDecapitation->headBone, mDecapitation->neckBone, mDecapitation->headInNeck);
-        // Use the unbent creature skin to choose the contour. A settled
-        // quadruped can have its entire shoulder folded over its abdomen.
-        // Subsequent cuts and restoration must pick the very same edges
-        // even after the other fragments have moved. The two sides of each
-        // rim are then skinned into their own live joint frames.
+        // Pick contours on the authored skeleton. In a fallen pose a
+        // bent neck can cross the chest or a shoulder can fold through
+        // the abdomen. Re-skin the result on the actual moving bones.
         osg::Matrixf modelScale;
+        osg::Matrixd toSkeleton;
         const bool werewolf = npc && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
-        std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> wolfBind;
-        if (werewolf)
+        std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> npcBind;
+        if (npc)
         {
-            // The transformation uses one skinned NIF on the NPC rig.
-            // Recover its authored joint frames, independent of how the
-            // knees and arms folded against the body after the fall.
+            const auto& base = *mPtr.get<ESM::NPC>()->mBase;
+            const auto& race = *MWBase::Environment::get().getESMStore()->get<ESM::Race>().find(base.mRace);
+            const bool beast = (race.mData.mFlags & ESM::Race::Beast) != 0;
             const auto model = Misc::ResourceHelpers::correctActorModelPath(
-                VFS::Path::toNormalized(getActorSkeleton(false, false, false, true)), mResourceSystem->getVFS());
+                VFS::Path::toNormalized(getActorSkeleton(false, !base.isMale(), beast, werewolf)),
+                mResourceSystem->getVFS());
             const auto root = mResourceSystem->getSceneManager()->getTemplate(model);
             const auto collect = [&](const auto& self, const osg::Node& node, osg::Matrixf pose) -> void {
                 if (const auto* transform = dynamic_cast<const osg::MatrixTransform*>(&node))
                 {
                     pose = transform->getMatrix() * pose;
-                    wolfBind.emplace(node.getName(), pose);
+                    npcBind.emplace(node.getName(), pose);
                 }
                 if (const auto* group = node.asGroup())
                     for (unsigned i = 0; i < group->getNumChildren(); ++i)
                         self(self, *group->getChild(i), pose);
             };
             collect(collect, *root, {});
-            const auto pelvis = wolfBind.find(pelvisBone);
-            if (pelvis == wolfBind.end())
+            const auto pelvis = npcBind.find(pelvisBone);
+            if (pelvis == npcBind.end())
                 return false;
             const float size = pelvisWorld->getScale().x() / pelvis->second.getScale().x();
             modelScale.makeScale(size, size, size);
+            auto relativePelvis = *pelvisWorld;
+            relativePelvis.setTrans(osg::Vec3f());
+            toSkeleton = osg::Matrixd::inverse(relativePelvis) * pelvis->second * modelScale;
         }
         else if (creature)
         {
@@ -1779,9 +1783,14 @@ namespace MWRender
             modelScale.makeScale(size, size, size);
         }
         const Geometry::BoneWorld posedBones = [&](std::string_view name) -> std::optional<osg::Matrixf> {
-            if (werewolf)
+            if (npc)
             {
-                if (const auto node = wolfBind.find(name); node != wolfBind.end())
+                // Both shins have to meet one physical plane even when
+                // the knees are bent differently. Bring the two live legs
+                // into the same pelvis frame with one rigid transform.
+                const bool liveLeg = !werewolf && (mask & 3u)
+                    && (descendant(name, "Bip01 L Thigh") || descendant(name, "Bip01 R Thigh"));
+                if (const auto node = npcBind.find(name); node != npcBind.end() && !liveLeg)
                     return node->second * modelScale;
             }
             else if (creature)
@@ -1797,7 +1806,7 @@ namespace MWRender
             for (const auto& join : joins)
                 if (descendant(name, join.child))
                     matrix *= join.correction;
-            return osg::Matrixf(matrix);
+            return osg::Matrixf(matrix * toSkeleton);
         };
 
         std::vector<LimbSeveringGeometry::Cut> cuts;
@@ -1928,16 +1937,15 @@ namespace MWRender
         // An articulated face (e.g. the Ascended Sleeper) can fold
         // tentacles back through the neck plane. Only the skin joining
         // neck and skull is a seam. A separate jaw stays with the head.
-        // Whole creature meshes can carry pelvic and thigh weights
-        // through a single belt. Follow connected skin across the waist.
-        // The Bloodmoon transformation also uses a continuous animal
-        // skin. A local plane through its bent knee can cross the tail
-        // or a paw on the opposite side.
-        unsigned islandMask = animal ? mask : (creature ? mask & Geometry::Waist : 0u);
-        // The mane and foreleg share a patch near the shoulder.
-        // Cut the neck at its own joint on the NPC skeleton.
+        // Follow connected skin even across material seams. In the
+        // werewolf mesh the mane and foreleg share a patch, so split
+        // its neck at the joint. Humanoid creatures also need this
+        // treatment for digitigrade legs and continuous waist skins.
+        unsigned islandMask = mask;
         if (werewolf)
-            islandMask = mask & ~Geometry::Head;
+            islandMask &= ~Geometry::Head;
+        else if (creature && !animal)
+            islandMask &= Geometry::Waist | 3u;
         if (creature && !animal && (mask & Geometry::Head))
         {
             const auto& head = std::find_if(cuts.begin(), cuts.end(),
@@ -1963,6 +1971,21 @@ namespace MWRender
                 // under the thigh. Follow the knee-to-toe axis instead.
                 if (const auto toe = posedBones(cut.bit == 1u ? "Bip01 L Toe0" : "Bip01 R Toe0"))
                     cut.normal = toe->getTrans() - cut.childWorld.getTrans();
+            }
+            if (creature && !animal && limb)
+            {
+                const bool leg = cut.bit & 3u;
+                const std::string side = cut.bit == 1 || cut.bit == 4 ? "L" : "R";
+                if (const auto tip = posedBones("Bip01 " + side + (leg ? " Toe0" : " Hand")))
+                {
+                    auto axis = tip->getTrans() - cut.childWorld.getTrans();
+                    const float reach = axis.normalize();
+                    // A digitigrade ankle can point back under the thigh.
+                    // On the Vermai the short upper arm is also a poor
+                    // guide to the direction of the whole limb.
+                    if (reach > .01f && (leg || reach > cut.normal.length() * 3.f))
+                        cut.normal = axis * (leg ? cut.normal.length() : reach * .62f);
+                }
             }
             cut.length = cut.normal.normalize();
             if (cut.length < .1f)

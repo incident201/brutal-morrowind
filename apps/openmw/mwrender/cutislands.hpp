@@ -48,6 +48,16 @@ namespace MWRender
                 }
         }
 
+        void assign(unsigned bit, std::span<unsigned> regions, const auto& vote)
+        {
+            std::fill(mVotes.begin(), mVotes.end(), 0.f);
+            for (unsigned i = 0; i < mRoots.size(); ++i)
+                mVotes[root(i)] += vote(i);
+            for (unsigned i = 0; i < mRoots.size(); ++i)
+                if (mVotes[root(i)] > 0.f)
+                    regions[i] |= bit;
+        }
+
     public:
         CutIslands(std::span<const osg::Vec3f> vertices, std::span<const std::array<unsigned, 3>> triangles)
             : mRoots(vertices.size())
@@ -87,15 +97,17 @@ namespace MWRender
             std::span<const float> joint = {}, std::span<const unsigned> protectedRegions = {})
         {
             partition(vertices, center, normal, protectedRegions);
-            std::fill(mVotes.begin(), mVotes.end(), 0.f);
-            for (unsigned i = 0; i < vertices.size(); ++i)
-            {
+            assign(bit, regions, [&](unsigned i) {
                 const float proximal = !mPositive[i] && !joint.empty() ? joint[i] : 0.f;
-                mVotes[root(i)] += detachedWeights[i] - proximal - .5f;
-            }
-            for (unsigned i = 0; i < vertices.size(); ++i)
-                if (mVotes[root(i)] > 0.f)
-                    regions[i] |= bit;
+                return detachedWeights[i] - proximal - .5f;
+            });
+        }
+
+        void classifyVotes(std::span<const osg::Vec3f> vertices, const osg::Vec3f& center, const osg::Vec3f& normal,
+            std::span<const float> votes, unsigned bit, std::span<unsigned> regions)
+        {
+            partition(vertices, center, normal);
+            assign(bit, regions, [&](unsigned i) { return votes[i]; });
         }
     };
 }
