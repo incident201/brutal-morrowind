@@ -62,7 +62,7 @@ namespace MWPhysics
         // misses stair edges and can mistake a gap under one part for a gap
         // under the entire body. Sweep all the actual shapes instead.
         float supportDistance(const JPH::NarrowPhaseQuery& query, const std::vector<JPH::Body*>& parts,
-            JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly)
+            JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly, float reach = sStepSizeDown)
         {
             struct Support final : JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>
             {
@@ -73,7 +73,7 @@ namespace MWPhysics
                 }
             } support;
             const RestingSurface surfaces;
-            const JPH::Vec3 travel(0, 0, -sStepSizeDown);
+            const JPH::Vec3 travel(0, 0, -reach);
             JPH::ShapeCastSettings settings;
             settings.mUseShrunkenShapeAndConvexRadius = true;
             for (const auto* body : parts)
@@ -87,7 +87,7 @@ namespace MWPhysics
                 if (support.HadHit() && support.mHit.mFraction <= 0.f)
                     return 0.f;
             }
-            return support.HadHit() ? sStepSizeDown * support.mHit.mFraction : sStepSizeDown;
+            return support.HadHit() ? reach * support.mHit.mFraction : reach;
         }
 
         JPH::Vec3 clipTranslation(const JPH::NarrowPhaseQuery& query,
@@ -170,8 +170,19 @@ namespace MWPhysics
         // to sleep. Simulating a fall here would also let currents, gravity and
         // buoyancy carry a quest corpse away before it has ever been touched.
         JPH::Vec3 fitRestingPose(const JPH::PhysicsSystem& world,
-            const std::vector<JPH::Body*>& parts, const IgnoreOwner& owner, bool clearActors)
+            const std::vector<JPH::Body*>& parts, const IgnoreOwner& owner, bool clearActors, bool rebuilt = false)
         {
+            // A 0.5.2 rigid assembly could have been captured airborne
+            // during a solver failure. Find the first real support within
+            // one body length before putting the rebuilt skeleton to sleep.
+            float reach = sStepSizeDown;
+            if (rebuilt)
+            {
+                JPH::AABox bounds;
+                for (const auto* body : parts)
+                    bounds.Encapsulate(body->GetWorldSpaceBounds());
+                reach = std::max(reach, bounds.GetSize().Length());
+            }
             const RestingSurface surfaces(clearActors);
             const auto& query = world.GetNarrowPhaseQuery();
             auto best = JPH::Vec3::sZero();
@@ -194,10 +205,10 @@ namespace MWPhysics
                     if (attempt > 0 && (shift - previous).LengthSq() < 1.e-6f)
                         break;
                     previous = shift;
-                    const float distance = supportDistance(query, parts, shift, owner, false);
-                    if (distance == sStepSizeDown && !shift.IsNearZero())
+                    const float distance = supportDistance(query, parts, shift, owner, false, reach);
+                    if (distance == reach && !shift.IsNearZero())
                         break; // Do not move off a ledge to make room for an actor.
-                    if (distance > contactDistance && distance < sStepSizeDown)
+                    if (distance > contactDistance && distance < reach)
                         shift.SetZ(shift.GetZ() - distance);
 
                     hits.Reset();
@@ -252,7 +263,14 @@ namespace MWPhysics
                     auto step = solid;
                     if (depth.first == 0.f && actor)
                         step = -clearStandingActor(parts, shift, *actor, world.GetPhysicsSettings().mSpeculativeContactDistance);
-                    if (step.IsNearZero() || (shift - step).LengthSq() > sStepSizeDown * sStepSizeDown)
+                    // A legacy pose can straddle the floor by more than a
+                    // step. Keep the search local in the horizontal plane,
+                    // but allow the full correction out of a support face.
+                    // clipTranslation still stops it at new obstacles.
+                    auto search = shift - step;
+                    if (!clearActors && belowSupport && search.GetZ() > 0.f)
+                        search.SetZ(0.f);
+                    if (step.IsNearZero() || search.LengthSq() > sStepSizeDown * sStepSizeDown)
                         break;
                     shift -= step;
                 }
@@ -579,13 +597,14 @@ namespace MWPhysics
             return;
         if (placement == RagdollStart::Active || placement == RagdollStart::Placed)
             sanitizeRagdollSpawn(bodies, safeAnchor);
-        if (placement == RagdollStart::Placed || placement == RagdollStart::RestoredWhole)
+        if (placement == RagdollStart::Placed || placement == RagdollStart::RestoredWhole
+            || placement == RagdollStart::RebuiltWhole)
         {
             // Saved whole poses already have an anchor. Recheck the floor,
             // keeping nearby actors out of this query. The previous cell may
             // have unloaded while the body was still in motion.
             const auto offset = fitRestingPose(mWorld, bodies, IgnoreOwner(*this, bodies.front()),
-                placement == RagdollStart::Placed);
+                placement == RagdollStart::Placed, placement == RagdollStart::RebuiltWhole);
             if (!offset.IsNearZero())
                 for (auto* body : bodies)
                     mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + offset,

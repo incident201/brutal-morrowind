@@ -16,7 +16,7 @@ namespace MWPhysics
 {
     // Only an active body can rely on the solver to finish clearing
     // partially buried tips. Saved poses already include their offsets.
-    enum class RagdollStart { Active, Placed, Saved, RestoredWhole };
+    enum class RagdollStart { Active, Placed, Saved, RestoredWhole, RebuiltWhole };
 
     namespace RagdollEnhancement
     {

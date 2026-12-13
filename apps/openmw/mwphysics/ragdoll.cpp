@@ -4,6 +4,7 @@
 // apps/openmw/mwphysics/ragdoll.cpp), GPLv3; see LICENSE.
 // Adapted for OpenMW 0.51: standard dead NPCs only, atomic lifecycle and pose snapshots.
 #include "ragdoll.hpp"
+#include "constants.hpp"
 #include "creaturerig.hpp"
 #include <components/esm3/loadcrea.hpp>
 #include "../mwrender/limbsevering.hpp"
@@ -486,13 +487,58 @@ namespace MWPhysics
             names.push_back(old.mBone);
             legacy.emplace(old.mBone, old.mBody < 0 ? osg::Matrixf::identity() : bones.at(old.mBone));
         }
+        const auto& root = rig->mParts.front().mBone;
+        if (!rig->mLegacyRootHolder.empty())
+            legacy.at(rig->mLegacyRootHolder) = rig->mLegacyRootLocal * bones.at(root);
         if (!decode(creaturePoseTag(rig, true), names, legacy))
             return BonePose::Rejected;
+        if (!rig->mLegacyRootHolder.empty())
+        {
+            legacy.emplace(root, osg::Matrixf::inverse(rig->mLegacyRootLocal) * legacy.at(rig->mLegacyRootHolder));
+            if (fitWhole)
+            {
+                // In some old saves the mesh carrying the torso had already
+                // torn free of its child pivots. A new constraint at one of
+                // those displaced pivots would preserve the gap forever.
+                // Compare in root-local space, allowing for animated joints.
+                const auto savedRoot = osg::Matrixf::inverse(legacy.at(root));
+                const auto liveRoot = osg::Matrixf::inverse(bones.at(root));
+                const auto bindRoot = osg::Matrixf::inverse(rig->mParts.front().mBindWorld);
+                for (const auto& part : rig->mParts)
+                {
+                    if (part.mParent != 0 || !legacy.contains(part.mBone))
+                        continue;
+                    const auto point = legacy.at(part.mBone).getTrans() * savedRoot;
+                    const auto rest = part.mBindWorld.getTrans() * bindRoot;
+                    const auto live = bones.at(part.mBone).getTrans() * liveRoot;
+                    if (std::min((point - rest).length(), (point - live).length()) > part.mRadius)
+                        return BonePose::Rejected;
+                }
+            }
+        }
         const bool mounted = std::any_of(rig->mParts.begin(), rig->mParts.end(),
             [](const auto& part) { return part.mIsRider; });
-        if (!legacy.contains(rig->mParts.front().mBone))
+        if (!legacy.contains(root))
             return BonePose::Rejected;
-        const BoneMatrices reference = mounted ? bones : BoneMatrices{};
+        // Replacing rigid mesh holders with animated legs changes both
+        // sides of the old contacts. Restoring those rotations one by one
+        // can trap a leg through the chest. Keep the saved root and seat a
+        // connected pose from the model's animation in its coordinate frame.
+        const bool refitRigid = fitWhole && rig->mRebuildRigidPose;
+        if (refitRigid && std::none_of(rig->mParts.begin(), rig->mParts.end(), [&](const CreatureRigPart& part) {
+                return part.mParent >= 0 && legacy.contains(part.mBone)
+                    && legacy.contains(rig->mParts[part.mParent].mBone);
+            }))
+        {
+            // With no surviving parent-child pair the old control root
+            // could rotate independently of the visible torso. Retain the
+            // saved location and use the actor's current orientation.
+            auto& torso = legacy.at(root);
+            const auto savedPosition = torso.getTrans();
+            torso = bones.at(root);
+            torso.setTrans(savedPosition);
+        }
+        const BoneMatrices reference = mounted || refitRigid ? bones : BoneMatrices{};
         const auto assemble = [&](bool animateMount) {
             for (const auto& part : rig->mParts)
             {
@@ -504,11 +550,11 @@ namespace MWPhysics
                     continue;
                 const auto& parent = rig->mParts[part.mParent];
                 const auto& parentWorld = bones.at(parent.mBone);
-                if (part.mIsRider || (animateMount && saved == legacy.end() && !part.mIsTail))
+                if (refitRigid || part.mIsRider || (animateMount && saved == legacy.end() && !part.mIsTail))
                 {
                     const auto live = reference.at(part.mBone) * osg::Matrixf::inverse(reference.at(parent.mBone))
                         * parentWorld;
-                    if (saved == legacy.end())
+                    if (refitRigid || saved == legacy.end())
                         target = live;
                     else
                     {
@@ -528,7 +574,7 @@ namespace MWPhysics
             }
         };
         assemble(mounted);
-        if (mounted && fitWhole)
+        if ((mounted || refitRigid) && fitWhole)
         {
             // The old reference records the bottom of the retained hull.
             // Animated struts can be much shorter than the old rigid mesh.
@@ -547,7 +593,7 @@ namespace MWPhysics
             };
             const float floor = actor.getRefData().getPosition().asVec3().z();
             float z = bottom();
-            if (z < floor)
+            if (mounted && z < floor)
             {
                 assemble(false);
                 const float neutral = bottom();
@@ -2485,8 +2531,12 @@ namespace MWPhysics
         return {};
     }
 
-    void Ragdoll::sleep()
+    void Ragdoll::sleep(RagdollStart placement)
     {
+        // A rig rebuilt from an airborne save can touch down on a
+        // single limb. Let gravity finish the landing immediately.
+        if (placement == RagdollStart::RebuiltWhole && mInitialPlacement.z() < -sStepSizeDown)
+            return;
         if (mRegistered)
             mTaskScheduler->sleepRagdollBodies(mBodies);
     }

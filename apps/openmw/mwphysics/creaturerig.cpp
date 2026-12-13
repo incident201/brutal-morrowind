@@ -32,6 +32,7 @@
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/misc/strings/lower.hpp>
+#include <components/nifosg/controller.hpp>
 #include <components/nifosg/nifloader.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
@@ -326,6 +327,7 @@ namespace MWPhysics
             bool mSkinned = false;
             std::vector<osg::Vec3f> mPoints;
             std::vector<std::array<unsigned, 3>> mTriangles;
+            std::string mPivot{};
         };
 
         struct PartBounds
@@ -650,13 +652,15 @@ namespace MWPhysics
             std::map<std::string, BoneNode, std::less<>> mBones;
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
             std::set<std::string, std::less<>> mSkinBones; // lowercased
+            std::set<std::string, std::less<>> mAnimatedPivots;
         };
 
         class TemplateExtractor : public osg::NodeVisitor
         {
         public:
-            TemplateExtractor()
+            explicit TemplateExtractor(const MWRender::Animation& animation)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                , mAnimation(animation)
             {
                 setNodeMaskOverride(~0u);
             }
@@ -720,6 +724,7 @@ namespace MWPhysics
 
                 const osg::Matrixf prevModel = mCurModel;
                 const std::string prevBone = mCurBone;
+                const std::string prevPivot = mCurPivot;
                 const bool prevHidden = mHidden;
                 if (isHiddenMask(transform.getNodeMask()))
                     mHidden = true;
@@ -744,11 +749,23 @@ namespace MWPhysics
                     if (transform.getUpdateCallback() != nullptr)
                         mData.mBones[lower].mHasInlineController = true;
                     mCurBone = lower;
+                    // Mesh holder names can repeat under different limbs. Track
+                    // the animated pivot on this occurrence's path. Visibility
+                    // keys on alternative meshes do not define joints.
+                    bool animated = mAnimation.hasBoneController(transform.getName());
+                    for (auto* cb = transform.getUpdateCallback(); cb && !animated; cb = cb->getNestedCallback())
+                        animated = dynamic_cast<NifOsg::KeyframeController*>(cb) != nullptr;
+                    if (animated)
+                    {
+                        mCurPivot = lower;
+                        mData.mAnimatedPivots.insert(lower);
+                    }
                 }
 
                 traverse(transform);
                 mCurModel = prevModel;
                 mCurBone = prevBone;
+                mCurPivot = prevPivot;
                 mHidden = prevHidden;
             }
 
@@ -803,7 +820,7 @@ namespace MWPhysics
                             return;
                         mData.mBones[mCurBone].mHasDirectDrawable = true;
                         auto& group = mData.mBones[mCurBone].mModelGroups.emplace_back(
-                            LocalGroup{ mCurBone, false, std::move(modelPts), {} });
+                            LocalGroup{ mCurBone, false, std::move(modelPts), {}, mCurPivot });
                         if (verts->size() == group.mPoints.size())
                         {
                             osg::TriangleIndexFunctor<RigidTriangles> triangles;
@@ -824,7 +841,9 @@ namespace MWPhysics
             }
 
             osg::Matrixf mCurModel;
+            const MWRender::Animation& mAnimation;
             std::string mCurBone;
+            std::string mCurPivot;
             bool mHidden = false;
             std::vector<std::pair<const SceneUtil::RigGeometry*, osg::NodePath>> mRigGeoms;
         };
@@ -955,7 +974,7 @@ namespace MWPhysics
             if (!tmpl)
                 return std::nullopt;
 
-            TemplateExtractor extractor;
+            TemplateExtractor extractor(animation);
             extractor.extract(tmpl.get());
             const TemplateData& td = extractor.mData;
 
@@ -1600,14 +1619,59 @@ namespace MWPhysics
                     rig.mLegacyPose = poseLayout();
             };
 
+            // Rigid models can use several nested meshes for one moving
+            // segment. The mesh origins are often at the far end of a wing
+            // or on the opposite side of the model. Only the controlling
+            // transform can serve as a physical pivot for those pieces.
+            bool remappedHolders = false;
+            if (!skinned && !isUprightBiped && !td.mAnimatedPivots.empty())
+            {
+                const auto pivotFor = [&](const std::string& owner, const LocalGroup& group) -> const std::string& {
+                    if (owner == rootBone || td.mAnimatedPivots.contains(owner) || group.mSkinned
+                        || group.mPivot.empty() || !liveBones.contains(group.mPivot)
+                        || !isDescendantOfRoot(group.mPivot))
+                        return owner;
+                    return group.mPivot;
+                };
+                std::set<std::string, std::less<>> pivots{ rootBone };
+                bool changed = false;
+                for (const auto& [owner, part] : parts)
+                    for (const auto& group : part.mModelGroups)
+                    {
+                        const auto& pivot = pivotFor(owner, group);
+                        pivots.insert(pivot);
+                        changed |= pivot != owner;
+                    }
+                if (changed && pivots.size() <= sMaxParts)
+                {
+                    preserveLayout();
+                    remappedHolders = true;
+                    std::map<std::string, WorkingPart, std::less<>> rebuilt;
+                    rebuilt[rootBone].mLower = rootBone;
+                    for (auto& [owner, part] : parts)
+                    {
+                        for (auto& group : part.mModelGroups)
+                        {
+                            const auto& pivot = pivotFor(owner, group);
+                            auto& target = rebuilt[pivot];
+                            target.mLower = pivot;
+                            target.mModelGroups.emplace_back(std::move(group));
+                        }
+                    }
+                    parts = std::move(rebuilt);
+                }
+            }
+
             std::set<std::string, std::less<>> riderBones;
-            // On a mixed rig the rider may be skinned while the mount consists
-            // of rigid meshes attached to animated pivots. A rigid mesh holder
-            // is not a joint, but its animated ancestors can form whole limbs.
-            if (skinned && !isUprightBiped)
+            // Restore articulated limbs hidden by the overall size of a
+            // winged creature or the combined bounds of a mount and rider.
+            if (!isUprightBiped && (skinned || remappedHolders))
             {
                 std::map<std::string, std::string, std::less<>> reassigned;
                 std::set<std::string, std::less<>> added;
+                const auto sourceBone = [skinned](const LocalGroup& group) -> const std::string& {
+                    return skinned ? group.mSource : group.mPivot;
+                };
                 bool articulatedBase = false;
                 for (const auto& [hub, part] : parts)
                 {
@@ -1634,8 +1698,9 @@ namespace MWPhysics
                             }
                             continue;
                         }
-                        const auto bone = nearestLiveAncestor(isStaticLeafGeometryWrapper(group.mSource)
-                            ? node.mParentLower : group.mSource);
+                        const auto bone = !skinned ? group.mPivot
+                            : nearestLiveAncestor(isStaticLeafGeometryWrapper(group.mSource)
+                                ? node.mParentLower : group.mSource);
                         if (bone.empty() || parts.contains(bone) || td.mSkinBones.contains(bone)
                             || hasSkinnedDescendant.contains(bone))
                             continue;
@@ -1671,12 +1736,12 @@ namespace MWPhysics
                     {
                         if (group.mSkinned)
                             continue;
-                        auto name = group.mSource;
+                        auto name = sourceBone(group);
                         while (!name.empty() && name != hub && !joints.contains(name))
                             name = td.mBones.at(name).mParentLower;
                         if (joints.contains(name))
                         {
-                            reassigned[group.mSource] = name;
+                            reassigned[sourceBone(group)] = name;
                             added.insert(name);
                         }
                     }
@@ -1686,7 +1751,7 @@ namespace MWPhysics
                 // merge a forearm or an entire leg into the torso. Restore
                 // paired pivots from the rider's own skeleton.
                 std::map<std::string, std::vector<LocalGroup>, std::less<>> attachments;
-                if (articulatedBase)
+                if (articulatedBase && skinned)
                 {
                     std::set<std::string, std::less<>> pivots;
                     const bool hasClavicle = std::any_of(parts.begin(), parts.end(),
@@ -1738,7 +1803,10 @@ namespace MWPhysics
                         }
                     }
                 }
-                if (!added.empty() && parts.size() + added.size() <= LimbSevering::MaxParts)
+                // Keep the existing rigid-body budget. Removing redundant
+                // holders frees slots for a complete chain of moving segments.
+                const std::size_t budget = skinned ? LimbSevering::MaxParts : sMaxParts;
+                if (!added.empty() && parts.size() + added.size() <= budget)
                 {
                     preserveLayout();
                     std::map<std::string, WorkingPart, std::less<>> segments;
@@ -1746,7 +1814,7 @@ namespace MWPhysics
                     {
                         for (auto& group : part.mModelGroups)
                         {
-                            if (const auto it = reassigned.find(group.mSource); it != reassigned.end())
+                            if (const auto it = reassigned.find(sourceBone(group)); it != reassigned.end())
                             {
                                 auto& target = segments[it->second];
                                 target.mLower = it->second;
@@ -1847,6 +1915,36 @@ namespace MWPhysics
                 if (it != ordered.end())
                     old.mBody = static_cast<int>(it - ordered.begin());
                 old.mBone = td.mBones.at(old.mBone).mOriginalName;
+            }
+
+            if (remappedHolders)
+            {
+                std::vector<bool> retained(ordered.size());
+                for (const auto& old : rig.mLegacyPose)
+                    if (old.mBody >= 0)
+                        retained[old.mBody] = true;
+                if (!retained.front())
+                {
+                    // The discarded control root may have no geometry. Take
+                    // the torso's pose from the rigid mesh that carried it.
+                    for (const auto& old : rig.mLegacyPose)
+                    {
+                        const auto lower = Misc::StringUtils::lowerCase(old.mBone);
+                        const auto& node = td.mBones.at(lower);
+                        if (old.mBody < 0 && node.mParentLower == rootBone && !td.mAnimatedPivots.contains(lower))
+                        {
+                            rig.mLegacyRootHolder = old.mBone;
+                            rig.mLegacyRootLocal = node.mBindWorld * osg::Matrixf::inverse(td.mBones.at(rootBone).mBindWorld);
+                            retained.front() = true;
+                            break;
+                        }
+                    }
+                }
+                // Refitting an entire limb is only necessary if two adjacent
+                // segments are new. Preserve the pose of single replacements.
+                for (std::size_t i = 1; i < ordered.size(); ++i)
+                    if (!retained[i] && parentIdx[i] >= 0 && !retained[parentIdx[i]])
+                        rig.mRebuildRigidPose = true;
             }
 
             // Skirt / hanging-robe filter data for upright bipeds that have real leg geometry.

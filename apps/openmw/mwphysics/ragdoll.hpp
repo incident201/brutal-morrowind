@@ -95,7 +95,7 @@ namespace MWPhysics
             std::string_view bonePose);
         void fitRestoredFragments();
         std::string getLimbSeveringPoseData() const;
-        void sleep();
+        void sleep(RagdollStart placement = RagdollStart::Saved);
         const std::string& getAssemblyPose() const { return mAssemblyPose; }
         void setResidentFragments(bool showOwner, unsigned absent);
         bool hasResidentFragment(unsigned fragment) const;

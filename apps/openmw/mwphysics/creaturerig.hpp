@@ -73,6 +73,10 @@ namespace MWPhysics
             int mBody = -1;
         };
         std::vector<SavedBone> mLegacyPose;
+        // An old rigid body could be a static mesh under the actual pivot.
+        std::string mLegacyRootHolder;
+        osg::Matrixf mLegacyRootLocal;
+        bool mRebuildRigidPose = false;
         std::size_t mRootPoseIndex = 0; // original position of the physical root in NIF traversal order
         CreatureArchetype mArchetype = CreatureArchetype::Generic;
         float mTotalMass = 0.f;

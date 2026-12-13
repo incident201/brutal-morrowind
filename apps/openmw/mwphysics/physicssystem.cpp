@@ -1078,8 +1078,11 @@ namespace MWPhysics
         const auto* rig = findCreatureRig(ptr);
         const auto* baseNode = ptr.getRefData().getBaseNode();
         const bool startAsleep = fromSave && !(rig && spawn == RagdollSpawn::RejectedPose);
-        const auto placement = fitSavedPose ? RagdollStart::RestoredWhole : skipSanitize ? RagdollStart::Saved
+        auto placement = skipSanitize ? RagdollStart::Saved
             : startAsleep ? RagdollStart::Placed : RagdollStart::Active;
+        if (fitSavedPose)
+            placement = rig && spawn == RagdollSpawn::LegacyPose && rig->mRebuildRigidPose
+                ? RagdollStart::RebuiltWhole : RagdollStart::RestoredWhole;
         const auto physicalKick = rig && effectiveContact
             ? effectiveKick * rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f) : effectiveKick;
         auto ragdoll = rig
@@ -1095,7 +1098,7 @@ namespace MWPhysics
         // An older rig can leave the replacement pose standing above the
         // floor. Let gravity settle it without replaying the lethal impact.
         if (startAsleep)
-            ragdoll->sleep();
+            ragdoll->sleep(placement);
         mRagdollAnimation.erase(ptr.mRef);
         if (actor)
             actor->setRagdoll(true);
