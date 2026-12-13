@@ -1491,19 +1491,17 @@ namespace MWRender
             {
                 if (node.getNodeMask() == 0)
                     return !hiddenOriginals.contains(&node);
-                if (node.getNodeMask() != NifOsg::Loader::getHiddenNodeMask())
-                    return false;
-                // Restoring a corpse can precede the first update traversal.
-                // A Dremora's entire body starts hidden in the NIF. Evaluate
-                // only the actor's own animation clock, which is already set
-                // and independent of the frame stamp. Leave the scene intact.
+                // A restore can precede the first traversal of the new
+                // pose. The stale mask can hide the body or still show the
+                // death animation's replacement (a skull or ash pile).
+                // Only the actor's own clock is valid without a frame stamp.
                 for (auto* cb = node.getUpdateCallback(); cb; cb = cb->getNestedCallback())
                 {
                     auto* vis = dynamic_cast<NifOsg::VisController*>(cb);
                     if (vis && vis->getSource().get() == &actorTime)
                         return !vis->calculate(vis->getInputValue(nullptr));
                 }
-                return true;
+                return node.getNodeMask() == NifOsg::Loader::getHiddenNodeMask();
             }
 
             void includeOriginals(const LimbSeveringGeometry* cut)

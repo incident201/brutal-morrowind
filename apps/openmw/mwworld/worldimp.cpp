@@ -1611,6 +1611,14 @@ namespace MWWorld
                 }
                 for (std::size_t i = 0; i < welded.size(); ++i)
                     animation->setBoneLocalMatrix(rig->mWeldedBones[i].mBone, welded[i]);
+                // Drive the skin root in the same frame as the pelvis before
+                // fitting shapes. Rigid siblings of the pelvis otherwise
+                // contribute vertices from the death animation on load.
+                if (rig && rig->mSkinRoot)
+                {
+                    const auto& root = *rig->mSkinRoot;
+                    animation->setBoneWorldMatrix(root.mBone, root.mInRoot * bones.at(rig->mParts.front().mBone));
+                }
                 if (rig && rig->mRootPoseIndex > 0 && rig->mRootPoseIndex < boneNames.size())
                     std::rotate(boneNames.begin(), boneNames.begin() + 1, boneNames.begin() + rig->mRootPoseIndex + 1);
                 for (const auto& name : boneNames)
