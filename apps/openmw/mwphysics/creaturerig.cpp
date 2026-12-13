@@ -993,6 +993,35 @@ namespace MWPhysics
 
             TemplateExtractor extractor(animation);
             extractor.extract(tmpl.get());
+            // Animated effects can share a skin with the creature. A
+            // control-root cluster parked entirely below the origin and
+            // separated by more than its own span from the remaining skin
+            // (e.g. ice spikes) must not extend a flying body's collider.
+            for (auto& [name, node] : extractor.mData.mBones)
+            {
+                if (name != "root" && name != "root bone" && name != "bip01")
+                    continue;
+                if (node.mModelGroups.empty())
+                    continue;
+                PartBounds effects;
+                for (const auto& group : node.mModelGroups)
+                    if (group.mSkinned)
+                        effects.add(group);
+                if (!effects.mPointCount || effects.mBounds.zMax() >= 0.f)
+                    continue;
+                PartBounds body;
+                for (const auto& [other, part] : extractor.mData.mBones)
+                    if (other != name)
+                        for (const auto& group : part.mModelGroups)
+                            if (group.mSkinned)
+                                body.add(group);
+                if (body.mPointCount && body.mBounds.zMin() > 0.f
+                    && body.mBounds.zMin() - effects.mBounds.zMax() > effects.diagonal())
+                {
+                    std::erase_if(node.mModelGroups, [](const LocalGroup& group) { return group.mSkinned; });
+                    extractor.mData.mSkinBones.erase(name);
+                }
+            }
             const TemplateData& td = extractor.mData;
 
             // Compute overall bind-pose bounding box of all visible geometry.
@@ -1586,35 +1615,23 @@ namespace MWPhysics
                 }
             }
 
-            // On aquatic tentacled creatures (e.g. Bull Netch), if a non-root underside hub bone
-            // absorbed multiple tentacle bases into a huge rigid cage (>35% bodyDiag with >=3 child
-            // branches), re-parent its tentacle children straight to the dome and discard the
-            // merged hub tentacle-base geometry so the dome does not grow downward by 300 units.
+            // 0.5.2 omitted large, branching underwater hubs along with
+            // any merged limbs. Keep every surface in the Jolt rig. Only
+            // the decoder for an old pose needs the former bone order.
+            std::set<std::string, std::less<>> omittedHubs;
             if (archetype == CreatureArchetype::Aquatic && parts.size() >= 4)
             {
-                std::map<std::string, int, std::less<>> childBranches;
-                for (const auto& [lower, _] : parts)
-                    if (lower != rootBone)
-                        ++childBranches[nearestPart(lower)];
-                for (const auto& [hub, count] : childBranches)
-                {
-                    if (hub == rootBone || count < 3 || !parts.contains(hub) || parts[hub].mPinned)
-                        continue;
-                    if (partDiag(parts[hub]) > 0.35f * bodyDiag)
-                    {
-                        // Keep only the compact hub bone's own vertices (not merged tentacle segments).
-                        auto& dst = parts[rootBone].mModelGroups;
-                        for (auto& g : parts[hub].mModelGroups)
-                            if (g.mSource == hub)
-                                dst.push_back(std::move(g));
-                        parts.erase(hub);
-                    }
-                }
+                std::map<std::string, int, std::less<>> branches;
+                for (const auto& [name, part] : parts)
+                    if (name != rootBone)
+                        ++branches[nearestPart(name)];
+                for (const auto& [hub, count] : branches)
+                    if (hub != rootBone && count >= 3 && !parts.at(hub).mPinned && partDiag(parts.at(hub)) > .35f * bodyDiag)
+                        omittedHubs.insert(hub);
             }
 
-            // A saved pose indexes the fitted bones, in parent-first order.
             // Retain the former order only for models whose layout changes.
-            const auto poseLayout = [&]() {
+            const auto poseLayout = [&](bool legacy = false) {
                 std::vector<CreatureRig::SavedBone> layout;
                 layout.reserve(parts.size());
                 layout.push_back({ rootBone });
@@ -1622,9 +1639,12 @@ namespace MWPhysics
                 indices.emplace(rootBone, 0);
                 for (const auto& name : td.mOrder)
                 {
-                    if (name == rootBone || !parts.contains(name))
+                    if (name == rootBone || !parts.contains(name) || (legacy && omittedHubs.contains(name)))
                         continue;
-                    const auto parent = indices.find(nearestPart(name));
+                    auto ancestor = nearestPart(name);
+                    while (legacy && omittedHubs.contains(ancestor))
+                        ancestor = nearestPart(ancestor);
+                    const auto parent = indices.find(ancestor);
                     indices.emplace(name, static_cast<int>(layout.size()));
                     layout.push_back({ name, parent == indices.end() ? 0 : parent->second });
                 }
@@ -1633,8 +1653,11 @@ namespace MWPhysics
             CreatureRig rig;
             const auto preserveLayout = [&]() {
                 if (rig.mLegacyPose.empty())
-                    rig.mLegacyPose = poseLayout();
+                    rig.mLegacyPose = poseLayout(true);
             };
+
+            if (!omittedHubs.empty())
+                preserveLayout();
 
             // Rigid models can use several nested meshes for one moving
             // segment. The mesh origins are often at the far end of a wing
@@ -1964,36 +1987,6 @@ namespace MWPhysics
                         rig.mRebuildRigidPose = true;
             }
 
-            // Skirt / hanging-robe filter data for upright bipeds that have real leg geometry.
-            bool filterBipedSkirt = false;
-            osg::Vec3f hipMidModel, legDownModel;
-            float thighLenModel = 0.f, hipWidthModel = 20.f;
-            if (isUprightBiped)
-            {
-                const std::string& lTh = resolvedBiped["Bip01 L Thigh"];
-                const std::string& rTh = resolvedBiped["Bip01 R Thigh"];
-                const std::string& lCa = resolvedBiped["Bip01 L Calf"];
-                const std::string& rCa = resolvedBiped["Bip01 R Calf"];
-                auto countVerts = [&](const std::string& b) {
-                    std::size_t c = 0;
-                    if (auto it = parts.find(b); it != parts.end())
-                        for (const auto& g : it->second.mModelGroups) c += g.mPoints.size();
-                    return c;
-                };
-                if (countVerts(lTh) >= 12 && countVerts(rTh) >= 12)
-                {
-                    const osg::Vec3f lThP = td.mBones.at(lTh).mBindWorld.getTrans();
-                    const osg::Vec3f rThP = td.mBones.at(rTh).mBindWorld.getTrans();
-                    const osg::Vec3f lCaP = td.mBones.at(lCa).mBindWorld.getTrans();
-                    const osg::Vec3f rCaP = td.mBones.at(rCa).mBindWorld.getTrans();
-                    hipMidModel = (lThP + rThP) * 0.5f;
-                    hipWidthModel = std::max((lThP - rThP).length(), 12.f);
-                    legDownModel = ((lCaP + rCaP) * 0.5f) - hipMidModel;
-                    thighLenModel = legDownModel.normalize();
-                    filterBipedSkirt = thighLenModel > 6.f;
-                }
-            }
-
             // Build geometry-driven hulls and properties for each part.
             rig.mArchetype = archetype;
             rig.mBodyExtent = bodyDiag;
@@ -2021,9 +2014,9 @@ namespace MWPhysics
                 const float meanScale = std::max((std::abs(bScale.x()) + std::abs(bScale.y()) + std::abs(bScale.z())) / 3.f, 1e-3f);
                 partBoneScales[i] = meanScale;
 
-                const bool isBipedPelvisOrSpine = isUprightBiped
-                    && (lower == resolvedBiped["Bip01 Pelvis"] || lower == resolvedBiped["Bip01 Spine1"]);
-
+                // Pelvis-weighted vertices below the hip can be actual
+                // anatomy. The compound hull builder preserves the gaps
+                // between groups without clipping a guessed skirt plane.
                 std::vector<LocalGroup> localGroups;
                 localGroups.reserve(parts[lower].mModelGroups.size());
                 for (const auto& mg : parts[lower].mModelGroups)
@@ -2035,14 +2028,6 @@ namespace MWPhysics
                     lg.mPoints.reserve(mg.mPoints.size());
                     for (const auto& mp : mg.mPoints)
                     {
-                        if (filterBipedSkirt && isBipedPelvisOrSpine)
-                        {
-                            const osg::Vec3f rel = mp - hipMidModel;
-                            const float down = rel * legDownModel;
-                            const osg::Vec3f radial = rel - legDownModel * down;
-                            if (down > 0.25f * thighLenModel && radial.length() < std::max(hipWidthModel * 1.45f, 24.f))
-                                continue;
-                        }
                         const osg::Vec3f lp = mp * invBind;
                         if (isFiniteVec(lp))
                             lg.mPoints.push_back(lp);
@@ -2051,27 +2036,6 @@ namespace MWPhysics
                         lg.mTriangles = mg.mTriangles;
                     if (!lg.mPoints.empty())
                         localGroups.push_back(std::move(lg));
-                }
-
-                // Safety fallback if skirt filter removed nearly everything.
-                std::size_t localCount = 0;
-                for (const auto& lg : localGroups) localCount += lg.mPoints.size();
-                if (localCount < 16 && filterBipedSkirt && isBipedPelvisOrSpine)
-                {
-                    localGroups.clear();
-                    for (const auto& mg : parts[lower].mModelGroups)
-                    {
-                        LocalGroup lg{ mg.mSource, mg.mSkinned, {}, {}, mg.mPivot };
-                        lg.mPoints.reserve(mg.mPoints.size());
-                        for (const auto& mp : mg.mPoints)
-                        {
-                            const osg::Vec3f lp = mp * invBind;
-                            if (isFiniteVec(lp))
-                                lg.mPoints.push_back(lp);
-                        }
-                        if (!lg.mPoints.empty())
-                            localGroups.push_back(std::move(lg));
-                    }
                 }
 
                 CreatureRigPart& part = rig.mParts[i];
