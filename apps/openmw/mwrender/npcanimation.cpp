@@ -6472,14 +6472,18 @@ namespace MWRender
             if(!prepared->build(snapshots,*neck,head,state,cutDistance,cutAxis,mDecapitationHeadCapState))
             {
                 mDecapitationFailure=prepared->failure?prepared->failure:12;
-                if(!prewarmOnly && previousFailure!=mDecapitationFailure)
+                // An open collar can be handled by the shared skin partition.
+                // Keep per-mesh diagnostics for explicit geometry audits.
+                if (auditRejection && logRejection && previousFailure != mDecapitationFailure)
                 {
-                Log(Debug::Warning)<<"Decapitation contour diagnostic stage="<<mDecapitationFailure
-                    <<" sourceTriangles="<<prepared->sourceTriangles
-                    <<" plane="<<prepared->diagnosticCenter.x()<<","<<prepared->diagnosticCenter.y()<<","<<prepared->diagnosticCenter.z()
-                    <<" normal="<<prepared->diagnosticNormal.x()<<","<<prepared->diagnosticNormal.y()<<","<<prepared->diagnosticNormal.z();
-                for(const auto& range:prepared->diagnosticRanges)
-                    Log(Debug::Warning)<<"Decapitation snapshot plane range="<<range.x()<<","<<range.y()<<" triangles="<<range.z();
+                    Log(Debug::Warning) << "Decapitation contour diagnostic stage=" << mDecapitationFailure
+                        << " sourceTriangles=" << prepared->sourceTriangles
+                        << " plane=" << prepared->diagnosticCenter.x() << "," << prepared->diagnosticCenter.y() << ","
+                        << prepared->diagnosticCenter.z() << " normal=" << prepared->diagnosticNormal.x() << ","
+                        << prepared->diagnosticNormal.y() << "," << prepared->diagnosticNormal.z();
+                    for (const auto& range : prepared->diagnosticRanges)
+                        Log(Debug::Warning) << "Decapitation snapshot plane range=" << range.x() << "," << range.y()
+                            << " triangles=" << range.z();
                 }
                 return false;
             }

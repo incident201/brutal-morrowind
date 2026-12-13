@@ -1,5 +1,5 @@
 local settings=require('scripts.brutal_morrowind.settings')
--- Activate from the lethal pose; retry briefly if the scene is not ready yet.
+-- A new hit owns one attempt in its contact pose. Only restores can replay cuts.
 -- Ordinary native death notifications and inventory ownership remain intact.
 local world = require('openmw.world')
 local types = require('openmw.types')
@@ -135,9 +135,7 @@ return {
                 -- Early pose announcements only supply anatomy to simultaneous cut
                 -- restores. Whole corpses wait for their local processing-range gate.
                 if entry.retry<=0 and (not entry.poseOnly or entry.decapitate or entry.bisect or entry.limbs) then
-                    -- A moving lethal pose can briefly fail anatomical cut
-                    -- clearance. Recheck early without changing any geometry guard.
-                    entry.retry=(entry.decapitate or entry.bisect or entry.limbs) and entry.age<FRESH_WINDOW and 0.025 or 0.2
+                    entry.retry = 0.2
                     local state = world.getNpcRagdollStatus(actor)
                     if not state and entry.fromSave and entry.cutState and world.restoreNpcCutState then
                         -- One native action creates all surfaces and Jolt islands. Verify
@@ -187,6 +185,12 @@ return {
                                         entry.limbSavedPose,entry.limbCorpseCut==true,
                                         (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil,entry.fromSave)
                                 end
+                            end
+                            if fresh then
+                                -- Native code tries alternative sections now and hands a
+                                -- failed cut to ordinary death physics. Never slice or
+                                -- launch the same body again as it falls in slow motion.
+                                pending[key] = nil
                             end
                         end
                     -- Only whole bodies can be fitted to the floor as a unit.

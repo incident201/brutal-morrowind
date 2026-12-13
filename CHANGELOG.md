@@ -14,6 +14,8 @@ Brutal Morrowind nextgen (unreleased)
     Added dismemberment for animals including rats, guar, nix-hounds and supported Tamriel Rebuilt creatures. Thick sections on large creatures resist cuts.
     Cut height and angle vary between strikes. A strike through both legs uses one plane.
     Skirts and robes protect the legs from dismemberment, including robes built into creature models.
+    Fixed common shirts blocking neck cuts and late cuts launching falling bodies a second time (#127).
+    Direct melee hits on a corpse take priority over contacts at the edge of the swing.
 
 Brutal Morrowind 0.5.2
 ----------------------------

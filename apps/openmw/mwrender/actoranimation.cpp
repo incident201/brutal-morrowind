@@ -1304,6 +1304,11 @@ namespace MWRender
             return rebuildCuts(LimbSeveringGeometry::Head);
         const int previous = mDecapitationFailure;
         const bool result = rebuildStandaloneHead();
+        // Open shirt collars and layered sleeves can cross an otherwise
+        // valid neck plane. Try the same closed partition as a second cut
+        // before rejecting this hit or waiting for the body to move.
+        if (!result && !mStandaloneCut && !mRestoredHeadInNeck && rebuildCuts(LimbSeveringGeometry::Head))
+            return true;
         if (!result && !mStandaloneCut && previous != mDecapitationFailure)
             Log(Debug::Warning) << "Procedural head separation unavailable, stage " << mDecapitationFailure;
         if (result)
@@ -1326,8 +1331,10 @@ namespace MWRender
             clearCuts();
             return true;
         }
+        // restoreCutLayout retries the recorded section against the joined
+        // skin. A fresh placement here would replace the saved plane.
         if (!rebuildStandaloneTorso())
-            return rebuildCuts(LimbSeveringGeometry::Waist);
+            return !mStandaloneCut && rebuildCuts(LimbSeveringGeometry::Waist);
         rememberSingleCut();
         return true;
     }
