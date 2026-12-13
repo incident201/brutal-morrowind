@@ -4,6 +4,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,6 +96,15 @@ namespace MWPhysics
             osg::Matrixf mBindLocal;
         };
         std::vector<WeldedBone> mWeldedBones;
+        // When stationary armor is a sibling of the pelvis, move the
+        // shared skin root with it. Never move a holder full of skinned
+        // shapes independently of their skin root.
+        struct SkinRoot
+        {
+            std::string mBone;
+            osg::Matrixf mInRoot;
+        };
+        std::optional<SkinRoot> mSkinRoot;
         bool hasScatteredMeshes(const MWRender::Animation& animation) const;
         // Some old rigs saved a rigid mesh under the pivot, or an
         // animation control above it, instead of the torso itself.

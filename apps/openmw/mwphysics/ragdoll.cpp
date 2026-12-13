@@ -3331,6 +3331,11 @@ namespace MWPhysics
         auto result = mLastPoses;
         if (mRootPoseIndex > 0 && mRootPoseIndex < result.size())
             std::rotate(result.begin(), result.begin() + 1, result.begin() + mRootPoseIndex + 1);
+        if (mCreature && mCreature->mSkinRoot && !mLastPoses.empty())
+        {
+            const auto& root = *mCreature->mSkinRoot;
+            result.emplace(result.begin(), root.mBone, root.mInRoot * mLastPoses.front().second);
+        }
         return result;
     }
 

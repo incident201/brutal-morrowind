@@ -1744,14 +1744,36 @@ namespace MWPhysics
                 }
                 return false;
             };
-            // Drop unskinned root-sibling props sitting OUTSIDE rootBone's hierarchy
-            // (e.g. Hircine_Spear attached to Bip01 above Pelvis, or floating helper props)
-            // so they never get dumped into Pelvis and turn the corpse into a rigid tripod.
+            CreatureRig rig;
+            // Keep rigid meshes outside the physical hierarchy out of the
+            // root collider so long props cannot support the torso.
             for (auto it = parts.begin(); it != parts.end();)
             {
                 if (it->first != rootBone && !it->second.mPinned && !isDescendantOfRoot(it->first)
                     && !td.mSkinBones.contains(it->first) && !hasSkinnedDescendant.contains(it->first))
+                {
+                    const auto& node = td.mBones.at(it->first);
+                    const auto& root = td.mBones.at(rootBone);
+                    if (skinned && isUprightBiped && !root.mParentLower.empty()
+                        && node.mParentLower == root.mParentLower && liveBones.contains(it->first))
+                    {
+                        // The rigid belt on TR's archer shares a holder with
+                        // the skinned armor. Only follow the pelvis with
+                        // stationary siblings enclosing its bind pivot.
+                        osg::BoundingBoxf box;
+                        for (const auto& group : it->second.mModelGroups)
+                            for (const auto& point : group.mPoints)
+                                box.expandBy(point);
+                        if (!td.mAnimatedPivots.contains(it->first) && box.contains(root.mBindWorld.getTrans()))
+                        {
+                            const auto& parent = td.mBones.at(root.mParentLower);
+                            if (liveBones.contains(root.mParentLower))
+                                rig.mSkinRoot = CreatureRig::SkinRoot{ parent.mOriginalName,
+                                    parent.mBindWorld * osg::Matrixf::inverse(root.mBindWorld) };
+                        }
+                    }
                     it = parts.erase(it);
+                }
                 else
                     ++it;
             }
@@ -1996,7 +2018,6 @@ namespace MWPhysics
                 }
                 return layout;
             };
-            CreatureRig rig;
             const auto preserveLayout = [&]() {
                 if (rig.mLegacyPose.empty())
                     rig.mLegacyPose = poseLayout(true);
@@ -2845,6 +2866,8 @@ namespace MWPhysics
                         owner = static_cast<int>(part - ordered.begin());
                     else if (const auto merged = welded.find(name); merged != welded.end())
                         owner = merged->second;
+                    else if (rig.mSkinRoot && rig.mSkinRoot->mBone == node.mOriginalName)
+                        owner = 0;
                     else if (const auto parent = bind.find(node.mParentLower); parent != bind.end())
                     {
                         owner = parent->second.mOwner;
