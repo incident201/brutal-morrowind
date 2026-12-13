@@ -603,6 +603,9 @@ namespace MWPhysics
                 // torn free of its child pivots. A new constraint at one of
                 // those displaced pivots would preserve the gap forever.
                 // Compare in root-local space, allowing for animated joints.
+                // A control node can animate the entire torso relative
+                // to its origin. This offset belongs to all its branches.
+                const bool marker = rig->mLegacyRootHolder == rig->mLegacyPose.front().mBone;
                 const auto savedRoot = osg::Matrixf::inverse(legacy.at(root));
                 const auto liveRoot = osg::Matrixf::inverse(bones.at(root));
                 const auto bindRoot = osg::Matrixf::inverse(rig->mParts.front().mBindWorld);
@@ -613,7 +616,8 @@ namespace MWPhysics
                     const auto point = legacy.at(part.mBone).getTrans() * savedRoot;
                     const auto rest = part.mBindWorld.getTrans() * bindRoot;
                     const auto live = bones.at(part.mBone).getTrans() * liveRoot;
-                    if (std::min((point - rest).length(), (point - live).length()) > part.mRadius)
+                    const float reach = marker ? rig->mBodyExtent : part.mRadius;
+                    if (std::min((point - rest).length(), (point - live).length()) > reach)
                         return BonePose::Rejected;
                 }
             }

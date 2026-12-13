@@ -1989,6 +1989,22 @@ namespace MWPhysics
                         rig.mRebuildRigidPose = true;
             }
 
+            // The old layout can keep a control root while omitting its
+            // actual torso. The control still defines a saved coordinate
+            // frame for the torso and all the branches attached to it.
+            if (rig.mLegacyRootHolder.empty() && !rig.mLegacyPose.empty()
+                && std::none_of(rig.mLegacyPose.begin(), rig.mLegacyPose.end(),
+                    [](const auto& old) { return old.mBody == 0; }))
+            {
+                const auto& hub = td.mBones.at(rootBone);
+                const auto& marker = rig.mLegacyPose.front().mBone;
+                if (Misc::StringUtils::ciEqual(hub.mParentLower, marker))
+                {
+                    rig.mLegacyRootHolder = marker;
+                    rig.mLegacyRootLocal = td.mBones.at(hub.mParentLower).mBindWorld * osg::Matrixf::inverse(hub.mBindWorld);
+                }
+            }
+
             // Build geometry-driven hulls and properties for each part.
             rig.mArchetype = archetype;
             rig.mBodyExtent = bodyDiag;

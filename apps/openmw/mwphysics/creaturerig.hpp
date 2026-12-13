@@ -90,7 +90,8 @@ namespace MWPhysics
             osg::Matrixf mBindLocal;
         };
         std::vector<WeldedBone> mWeldedBones;
-        // An old rigid body could be a static mesh under the actual pivot.
+        // Some old rigs saved a rigid mesh under the pivot, or an
+        // animation control above it, instead of the torso itself.
         std::string mLegacyRootHolder;
         osg::Matrixf mLegacyRootLocal;
         bool mRebuildRigidPose = false;
