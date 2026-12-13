@@ -2,6 +2,7 @@
 
 #include <bit>
 
+#include <components/nifosg/controller.hpp>
 #include <components/nifosg/nifloader.hpp>
 #include <algorithm>
 #include <array>
@@ -1483,6 +1484,26 @@ namespace MWRender
             std::set<const osg::Node*> excluded;
             osg::Node* rootNode = nullptr;
             std::set<const osg::Node*> hiddenOriginals;
+            const SceneUtil::ControllerSource& actorTime;
+
+            bool isHidden(osg::Node& node) const
+            {
+                if (node.getNodeMask() == 0)
+                    return !hiddenOriginals.contains(&node);
+                if (node.getNodeMask() != NifOsg::Loader::getHiddenNodeMask())
+                    return false;
+                // Restoring a corpse can precede the first update traversal.
+                // A Dremora's entire body starts hidden in the NIF. Evaluate
+                // only the actor's own animation clock, which is already set
+                // and independent of the frame stamp. Leave the scene intact.
+                for (auto* cb = node.getUpdateCallback(); cb; cb = cb->getNestedCallback())
+                {
+                    auto* vis = dynamic_cast<NifOsg::VisController*>(cb);
+                    if (vis && vis->getSource().get() == &actorTime)
+                        return !vis->calculate(vis->getInputValue(nullptr));
+                }
+                return true;
+            }
 
             void includeOriginals(const LimbSeveringGeometry* cut)
             {
@@ -1492,9 +1513,10 @@ namespace MWRender
                             hiddenOriginals.insert(node.get());
             }
 
-            explicit CreatureDrawableCollector(const std::vector<const osg::Node*>& skip)
+            CreatureDrawableCollector(const std::vector<const osg::Node*>& skip, const SceneUtil::ControllerSource& time)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                 , excluded(skip.begin(), skip.end())
+                , actorTime(time)
             {
                 setNodeMaskOverride(~0u);
             }
@@ -1526,8 +1548,7 @@ namespace MWRender
 
             void apply(osg::Node& node) override
             {
-                if ((node.getNodeMask() == 0 && !hiddenOriginals.contains(&node))
-                    || node.getNodeMask() == NifOsg::Loader::getHiddenNodeMask() || excluded.contains(&node)
+                if (isHidden(node) || excluded.contains(&node)
                     || dynamic_cast<SceneUtil::LightSource*>(&node) || isHelperNodeName(node.getName()))
                     return;
                 traverse(node);
@@ -1535,8 +1556,7 @@ namespace MWRender
 
             void apply(osg::Drawable& drawable) override
             {
-                if ((drawable.getNodeMask() == 0 && !hiddenOriginals.contains(&drawable))
-                    || drawable.getNodeMask() == NifOsg::Loader::getHiddenNodeMask() || excluded.contains(&drawable)
+                if (isHidden(drawable) || excluded.contains(&drawable)
                     || isHelperNodeName(drawable.getName()))
                     return;
                 auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(&drawable);
@@ -1623,7 +1643,7 @@ namespace MWRender
 
     bool ActorAnimation::collectCutSources(CutSources& out)
     {
-        CreatureDrawableCollector collector(getDismembermentExcludedRoots());
+        CreatureDrawableCollector collector(getDismembermentExcludedRoots(), *mAnimationTimePtr[0]);
         collector.includeOriginals(mLimbSevering.get());
         collector.collect(mObjectRoot.get());
         for (const auto& item : collector.drawables)

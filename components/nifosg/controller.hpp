@@ -297,9 +297,9 @@ namespace NifOsg
         BoolInterpolator mInterpolator;
         unsigned int mMask{ 0u };
 
+    public:
         bool calculate(float time) const;
 
-    public:
         VisController(const Nif::NiVisController* ctrl, unsigned int mask);
         VisController();
         VisController(const VisController& copy, const osg::CopyOp& copyop);

@@ -2320,7 +2320,20 @@ namespace MWPhysics
             mLimbGeometry = geometry->regions.front().get();
             if (mFittedCutMask == geometry->mask)
                 return;
-            auto vertices = geometry->getCreatureCollisionVertices(*mCreature, roots);
+            // Refit in the same connected pose that sized these bodies,
+            // irrespective of which limb moved first or how it was saved.
+            // RGB2 also preserves the individual scales of creature bones.
+            std::vector<std::string> names;
+            BoneMatrices assembly;
+            for (const auto& part : mCreature->mParts)
+            {
+                names.push_back(part.mBone);
+                assembly.try_emplace(part.mBone);
+            }
+            const auto core = std::string_view(mAssemblyPose).substr(0, 8 + names.size() * 10 * sizeof(float));
+            if (!decodeBonePoseImpl(core, names, JPH::RMat44::sIdentity(), assembly))
+                assembly.clear();
+            auto vertices = geometry->getCreatureCollisionVertices(*mCreature, roots, assembly);
             if (vertices.empty())
                 return;
             mFittedCutMask = geometry->mask;

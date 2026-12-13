@@ -101,13 +101,13 @@ namespace MWRender
         std::string model;
         std::uint64_t fingerprint = 0;
 
-        std::optional<osg::Matrixf> pose(std::string_view name, unsigned region) const
+        std::optional<osg::Matrixf> pose(std::string_view name, unsigned region, const BoneWorld& skeleton) const
         {
             const auto found = bonePoses.find(std::string(name));
-            if (found == bonePoses.end()) return bones(name);
+            if (found == bonePoses.end()) return skeleton(name);
             const auto& bone = found->second;
             if (bone.region == region)
-                return bones(name);
+                return skeleton(name);
             // Walk towards this surface, stopping at the first missing
             // joint. Its stump follows the parent (e.g. the clavicle on a
             // detached chest), never the now independent child or pelvis.
@@ -116,23 +116,24 @@ namespace MWRender
                 const auto& cut = cuts[child - 1];
                 if (cut.parentRegion == region)
                 {
-                    if (const auto parent = bones(cut.parent))
+                    if (const auto parent = skeleton(cut.parent))
                         return osg::Matrixf(osg::Matrixd(bone.world) * cut.inverseParent * osg::Matrixd(*parent));
                     return {};
                 }
                 child = cut.parentRegion;
             }
-            if (const auto anchor = bones(anchors[region]))
+            if (const auto anchor = skeleton(anchors[region]))
                 return osg::Matrixf(osg::Matrixd(bone.world) * initialInverse[region] * osg::Matrixd(*anchor));
             return {};
         }
 
-        osg::Geometry* sample(unsigned region, unsigned frame)
+        osg::Geometry* sample(unsigned region, unsigned frame, const BoneWorld& skeleton,
+            const std::optional<osg::Vec3d>& origin = {})
         {
             if (frame != CutSurface::sQuery && traversal[region] == frame) return sampled[region];
             traversal[region] = frame;
             sampled[region] = nullptr;
-            const auto anchor = bones(anchors[region]);
+            const auto anchor = skeleton(anchors[region]);
             if (!anchor) return nullptr;
             toLocal[region] = osg::Matrixd::inverse(*anchor);
             if (rig)
@@ -146,13 +147,13 @@ namespace MWRender
                     path.push_back(node.get());
                     keepAlive.push_back(std::move(node));
                 }
-                const BoneWorld posed = [&](std::string_view name) { return pose(name, region); };
-                sampled[region] = rig->snapshotWorldGeometry(path, posed, false, true);
+                const BoneWorld posed = [&](std::string_view name) { return pose(name, region, skeleton); };
+                sampled[region] = rig->snapshotWorldGeometry(path, posed, false, true, origin);
             }
             else
             {
                 const auto found = bonePoses.find(rigidAnchor);
-                const auto current = pose(rigidAnchor, region);
+                const auto current = pose(rigidAnchor, region, skeleton);
                 if (found == bonePoses.end() || !current) return nullptr;
                 const auto correction = osg::Matrixd::inverse(found->second.world) * osg::Matrixd(*current);
                 sampled[region] = new osg::Geometry(*snapshot.geometry, osg::CopyOp::DEEP_COPY_ARRAYS);
@@ -171,7 +172,7 @@ namespace MWRender
             return vertex.fixedCut >= 0 && !(skinnedRims & cuts[vertex.fixedCut].bit);
         }
 
-        osg::Matrixd boundaryTransform(const BoundVertex& vertex, unsigned region) const
+        osg::Matrixd boundaryTransform(const BoundVertex& vertex, unsigned region, const BoneWorld& skeleton) const
         {
             const auto& cut = cuts[vertex.fixedCut];
             const bool detached = region == unsigned(vertex.fixedCut + 1);
@@ -182,7 +183,7 @@ namespace MWRender
             // neighbouring fragment as that fragment rolls away.
             if (!detached && region != cut.parentRegion)
                 return initialInverse[region];
-            const auto current = bones(detached ? cut.child : cut.parent);
+            const auto current = skeleton(detached ? cut.child : cut.parent);
             if (!current) return initialInverse[region];
             return (detached ? cut.inverseChild : cut.inverseParent) * osg::Matrixd(*current) * toLocal[region];
         }
@@ -309,7 +310,7 @@ namespace MWRender
         bool pose(osg::Geometry* buffer, unsigned frame) const override
         {
             std::lock_guard sourceLock(source->mutex);
-            const auto* sampled = source->sample(side, frame);
+            const auto* sampled = source->sample(side, frame, source->bones);
             if (sampled)
             {
                 const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
@@ -326,7 +327,7 @@ namespace MWRender
                         // use the same interpolants as the surrounding skin.
                         if (source->rigidRim(vertex))
                         {
-                            const auto transform = source->boundaryTransform(vertex, side);
+                            const auto transform = source->boundaryTransform(vertex, side, source->bones);
                             (*outP)[i] = vertex.vertex.p * transform;
                             if (outN)
                             {
@@ -424,7 +425,7 @@ namespace MWRender
                 for (const auto& [source, links] : mLinks)
                 {
                     std::lock_guard lock(source->mutex);
-                    const auto* sampled = source->sample(mRegion, frame);
+                    const auto* sampled = source->sample(mRegion, frame, source->bones);
                     if (!sampled)
                         return false;
                     const auto& skin = *static_cast<const osg::Vec3Array*>(sampled->getVertexArray());
@@ -1551,7 +1552,8 @@ namespace MWRender
     }
 
     std::vector<std::vector<osg::Vec3f>> LimbSeveringGeometry::getCreatureCollisionVertices(
-        const MWPhysics::CreatureRig& rig, const std::vector<int>& roots) const
+        const MWPhysics::CreatureRig& rig, const std::vector<int>& roots,
+        const std::map<std::string, osg::Matrixf, std::less<>>& assembly) const
     {
         // A paw can have a separate foot, a welded foot or several toes.
         // Leave the untouched hulls alone. Refit the links that exchanged
@@ -1565,7 +1567,9 @@ namespace MWRender
         if (sources.empty())
             return {};
         const auto& live = sources.front()->bones;
+        std::vector<osg::Matrixd> toAssembly;
         std::vector<osg::Matrixf> inverseBones;
+        std::optional<osg::Vec3d> assemblyOrigin;
         for (std::size_t i = 0; i < parts.size(); ++i)
         {
             if (parts[i].mParent >= 0 && !region[i])
@@ -1573,12 +1577,35 @@ namespace MWRender
             const auto pose = live(parts[i].mBone);
             if (!pose)
                 return {};
-            inverseBones.push_back(osg::Matrixf::inverse(*pose));
+            const auto it = assembly.find(parts[i].mBone);
+            const auto& fitted = it != assembly.end() ? it->second : *pose;
+            if (!assemblyOrigin && !assembly.empty())
+                assemblyOrigin = pose->getTrans();
+            toAssembly.push_back(osg::Matrixd::inverse(*pose) * fitted);
+            inverseBones.push_back(osg::Matrixf::inverse(fitted));
         }
-        const auto ownerOf = [&](const std::string& name) {
+        const auto ownerOf = [&](std::string_view name) {
             const auto& bind = rig.mBind;
             const auto it = bind.find(Misc::StringUtils::lowerCase(name));
             return it == bind.end() ? -1 : it->second.mOwner;
+        };
+        // Map each visual helper through its physical owner. Geometry
+        // queries must never write the temporary pose into the scene.
+        const BoneWorld fit = [&](std::string_view name) -> std::optional<osg::Matrixf> {
+            if (const auto it = assembly.find(name); it != assembly.end())
+                return it->second;
+            auto current = live(name);
+            if (!current || assembly.empty())
+                return current;
+            int owner = ownerOf(name);
+            if (owner < 0)
+                for (const auto& link : rig.mWeldedBones)
+                    if (Misc::StringUtils::ciEqual(link.mBone, name))
+                    {
+                        owner = link.mParent;
+                        break;
+                    }
+            return osg::Matrixf(osg::Matrixd(*current) * toAssembly[std::max(0, owner)]);
         };
         for (const auto& source : sources)
         {
@@ -1610,7 +1637,7 @@ namespace MWRender
                     continue;
                 const unsigned side = surface->side;
                 std::lock_guard lock(source->mutex);
-                const auto* sample = source->sample(side, CutSurface::sQuery);
+                const auto* sample = source->sample(side, CutSurface::sQuery, fit, assemblyOrigin);
                 if (!sample)
                     continue;
                 const auto& skin = *static_cast<const osg::Vec3Array*>(sample->getVertexArray());
@@ -1683,7 +1710,7 @@ namespace MWRender
                     if (part >= 0)
                     {
                         const auto point = source->rigidRim(v)
-                            ? v.vertex.p * source->boundaryTransform(v, side) * world : interpolate(skin, v);
+                            ? v.vertex.p * source->boundaryTransform(v, side, fit) * world : interpolate(skin, v);
                         result[part].push_back(point * inverseBones[part]);
                     }
                 }

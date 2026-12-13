@@ -88,7 +88,8 @@ namespace MWRender
         using CollisionVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
         CollisionVertices getCollisionVertices() const;
         std::vector<std::vector<osg::Vec3f>> getCreatureCollisionVertices(
-            const MWPhysics::CreatureRig& rig, const std::vector<int>& roots) const;
+            const MWPhysics::CreatureRig& rig, const std::vector<int>& roots,
+            const std::map<std::string, osg::Matrixf, std::less<>>& assembly) const;
         void prepareDrawBuffers();
     };
 

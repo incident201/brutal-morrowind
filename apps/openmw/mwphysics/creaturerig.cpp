@@ -714,6 +714,13 @@ namespace MWPhysics
                 bool mHasInlineController = false;
             };
             std::map<std::string, BoneNode, std::less<>> mBones;
+            struct Attachment
+            {
+                std::string mName, mParent;
+                osg::Matrixf mLocal;
+                bool mCarriesMesh = false;
+            };
+            std::map<std::string, Attachment, std::less<>> mAttachments;
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
             std::set<std::string, std::less<>> mSkinBones; // lowercased
             std::set<std::string, std::less<>> mAnimatedPivots;
@@ -794,6 +801,8 @@ namespace MWPhysics
                     const std::string lower = Misc::StringUtils::lowerCase(name);
                     if (const auto it = mData.mBones.find(lower); it != mData.mBones.end())
                         return it->second.mBindWorld;
+                    if (const auto it = mData.mAttachments.find(lower); it != mData.mAttachments.end())
+                        it->second.mCarriesMesh = true;
                     return std::nullopt;
                 };
                 for (const auto& [rig, path] : mRigGeoms)
@@ -849,7 +858,18 @@ namespace MWPhysics
             {
                 const bool materialGroup = isMaterialGroup(transform.getName());
                 if (!materialGroup && isIgnoredNodeName(transform.getName()))
+                {
+                    if (const auto* node = dynamic_cast<const osg::MatrixTransform*>(&transform))
+                    {
+                        const auto name = Misc::StringUtils::lowerCase(node->getName());
+                        const bool permanent = node->getNumChildren() > 0
+                            && (name.starts_with("weapon bone") || name.starts_with("shield bone")
+                                || name.starts_with("scabbard") || name.starts_with("quiver"));
+                        mData.mAttachments.try_emplace(name,
+                            TemplateData::Attachment{ node->getName(), mCurBone, node->getMatrix(), permanent });
+                    }
                     return;
+                }
 
                 const osg::Matrixf prevModel = mCurModel;
                 const std::string prevBone = mCurBone;
@@ -2802,6 +2822,18 @@ namespace MWPhysics
                     else if (const auto parent = bind.find(node.mParentLower); parent != bind.end())
                         owner = parent->second.mOwner;
                     bind.emplace(name, CreatureRig::BindBone{ node.mBindWorld, owner });
+                }
+                // Some permanent meshes (TR draugr forearms) are bound
+                // to an equipment attachment. It has no body of its own,
+                // but a death animation can turn it between save and load.
+                // Keep its local transform with the other welded links.
+                for (const auto& [name, node] : td.mAttachments)
+                {
+                    if (!node.mCarriesMesh)
+                        continue;
+                    const auto parent = rig.mBind.find(node.mParent);
+                    if (parent != rig.mBind.end() && parent->second.mOwner >= 0)
+                        rig.mWeldedBones.push_back({ node.mName, parent->second.mOwner, node.mLocal });
                 }
                 // Resolve visual pivots first. The toes can be welded to a
                 // physical paw even when they define the weight-bearing axis.
