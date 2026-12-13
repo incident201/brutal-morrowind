@@ -307,6 +307,30 @@ namespace
         }
     }
 
+    TEST_F(LimbGeometry, AlphaTestedBodyUsesTheSkinIntersectionInsteadOfNearbyVertices)
+    {
+        root->setName("Bip01 Pelvis");
+        const auto waist = descriptor(32, "waist", "Bip01 Pelvis", "Bip01 Spine1", {}, world);
+        const auto torso = [](std::string_view) { return LimbSeveringGeometry::Waist; };
+        auto skin = snapshot(box(0));
+        skin.alphaDecor = skin.bodySkin = true;
+        auto overlay = snapshot(box(9, -1, 1));
+        overlay.alphaDecor = true;
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ skin, overlay }, { waist }, bones, bones, owner, torso, distal, material,
+            material, 1.f, "Bip01 Pelvis", 0)) << cut.failure;
+        EXPECT_EQ(cut.seamFallbacks, 0u);
+        EXPECT_EQ(cut.capLoops, 2u);
+        EXPECT_LT(cut.cuts[0].surfaceRadii[0], 3.f);
+        for (const auto& caps : cut.cuts[0].caps)
+        {
+            const auto* cap = caps->getChild(0)->asGeometry();
+            for (const auto& p : *static_cast<const osg::Vec3Array*>(cap->getVertexArray()))
+                EXPECT_NEAR(p.z(), 0.f, .001f);
+        }
+        verifyCaps(cut);
+    }
+
     TEST_F(LimbGeometry, WideOpenWaistCannotConcealMissingSkin)
     {
         root->setName("Bip01 Pelvis");

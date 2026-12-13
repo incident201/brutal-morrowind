@@ -1649,6 +1649,7 @@ namespace MWRender
             DecapitationGeometry::Snapshot snap;
             if (!snapshotCollectedDrawable(item, out.posed, snap))
                 return false;
+            snap.bodySkin = true;
             out.snapshots.push_back(std::move(snap));
             out.originals.emplace_back(item.drawable);
         }

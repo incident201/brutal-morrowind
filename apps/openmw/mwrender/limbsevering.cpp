@@ -735,7 +735,8 @@ namespace MWRender
         std::vector<std::vector<LoopSet>> closedLoopSets(cuts.size());
         std::array<float, 4> distalSkin{}, retainedSkin{};
         unsigned continuous = 0;
-        std::vector<std::vector<CutSegment>> openOpaqueSegments(cuts.size()), allSegments(cuts.size());
+        std::vector<std::vector<CutSegment>> openSegments(cuts.size()), allSegments(cuts.size());
+        std::vector<std::vector<CutSegment>> alphaSkin(cuts.size());
         std::vector<std::vector<std::vector<CutSegment>>> perMeshOpenSegments(cuts.size());
         std::vector<std::array<std::vector<osg::Vec3f>, 2>> nearby(cuts.size());
         std::vector<std::array<float, 2>> nearest(cuts.size(), { 1e9f, 1e9f });
@@ -1004,8 +1005,14 @@ namespace MWRender
                 source->partition(input, pieces, &meshSegments);
             }
             for (std::size_t ci = 0; ci < cuts.size(); ++ci)
-                if (!meshSegments[ci].empty() && !alphaDecor)
+                if (!meshSegments[ci].empty())
                 {
+                    if (alphaDecor)
+                    {
+                        if (snapshot.bodySkin)
+                            alphaSkin[ci].insert(alphaSkin[ci].end(), meshSegments[ci].begin(), meshSegments[ci].end());
+                        continue;
+                    }
                     allSegments[ci].insert(allSegments[ci].end(), meshSegments[ci].begin(), meshSegments[ci].end());
                     std::vector<osg::Vec3f> meshPoints;
                     std::vector<std::vector<int>> meshLoops;
@@ -1013,7 +1020,7 @@ namespace MWRender
                         closedLoopSets[ci].emplace_back(std::move(meshPoints), std::move(meshLoops));
                     else
                     {
-                        openOpaqueSegments[ci].insert(openOpaqueSegments[ci].end(),
+                        openSegments[ci].insert(openSegments[ci].end(),
                             meshSegments[ci].begin(), meshSegments[ci].end());
                         perMeshOpenSegments[ci].push_back(std::move(meshSegments[ci]));
                     }
@@ -1071,6 +1078,16 @@ namespace MWRender
                     return false;
                 }
             }
+            // Some models (Dagoth Ur) use alpha testing on the entire
+            // body. Prefer the actual skin intersection over an estimated
+            // rim through nearby points on the hands or legs. Keep separate
+            // transparent overlays out of an existing opaque section.
+            if (allSegments[ci].empty() && !alphaSkin[ci].empty())
+            {
+                allSegments[ci] = alphaSkin[ci];
+                openSegments[ci] = alphaSkin[ci];
+                perMeshOpenSegments[ci].push_back(std::move(alphaSkin[ci]));
+            }
             // A claw on a separate node does not prove that the paw
             // itself was separated. A continuous skin requires a real
             // intersection on this joint, never a floating substitute cap.
@@ -1079,13 +1096,13 @@ namespace MWRender
                 failure = 4;
                 return false;
             }
-            if (!openOpaqueSegments[ci].empty())
+            if (!openSegments[ci].empty())
             {
                 std::vector<osg::Vec3f> mergedPoints;
                 std::vector<std::vector<int>> mergedLoops;
-                bool closed = buildCutContours(openOpaqueSegments[ci], mergedPoints, mergedLoops) == 0;
-                if (!closed && closeOpenCutChains(openOpaqueSegments[ci], maxGap))
-                    closed = buildCutContours(openOpaqueSegments[ci], mergedPoints, mergedLoops) == 0;
+                bool closed = buildCutContours(openSegments[ci], mergedPoints, mergedLoops) == 0;
+                if (!closed && closeOpenCutChains(openSegments[ci], maxGap))
+                    closed = buildCutContours(openSegments[ci], mergedPoints, mergedLoops) == 0;
                 if (closed)
                     closedLoopSets[ci].emplace_back(std::move(mergedPoints), std::move(mergedLoops));
                 else
@@ -1472,9 +1489,9 @@ namespace MWRender
                 // to a helper outside the physical skeleton (Draugr Lord).
                 // Only fit it to a detached arm with one unambiguous owner.
                 // Live equipment and the whole corpse keep their usual shape.
+                const bool detachedArm = side && (cuts[side - 1].bit & 12u);
                 int attachment = -1;
-                if (source->rig && side && (cuts[side - 1].bit & 12u)
-                    && std::ranges::find(owners, -1) != owners.end())
+                if (source->rig && detachedArm && std::ranges::find(owners, -1) != owners.end())
                     for (const auto& [name, pose] : source->bonePoses)
                     {
                         const int part = ownerOf(name);
@@ -1511,6 +1528,11 @@ namespace MWRender
                             part = attachment;
                             changed[part] = true;
                         }
+                        // A rigid accessory may already have a valid hand
+                        // owner but was intentionally omitted from the live
+                        // forearm hull so it could not prop up the whole body.
+                        if (detachedArm && !source->rig && part >= 0 && region[part] == side)
+                            changed[part] = true;
                         if (part >= 0 && region[part] != side)
                         {
                             changed[part] = true;
