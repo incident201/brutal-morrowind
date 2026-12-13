@@ -1827,18 +1827,7 @@ namespace MWWorld
         }
         auto pose = MWPhysics::Ragdoll::encodeBonePose(ptr, boneNames, bones, rig != nullptr);
         if (rig && !pose.empty() && !rig->mWeldedBones.empty())
-        {
-            std::vector<osg::Matrixf> welded;
-            welded.reserve(rig->mWeldedBones.size());
-            for (const auto& bone : rig->mWeldedBones)
-            {
-                const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation->getNode(bone.mBone));
-                if (!node)
-                    return pose;
-                welded.emplace_back(node->getMatrix());
-            }
-            pose += MWPhysics::Ragdoll::encodeWeldedPose(*rig, welded);
-        }
+            pose += MWPhysics::Ragdoll::captureWeldedPose(*rig, *animation);
         return pose;
     }
 

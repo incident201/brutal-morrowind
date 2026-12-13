@@ -486,6 +486,31 @@ namespace
         }
     };
 
+    TEST_F(JoltWorld, LooseAnimatedMeshSettlesOnSceneryWithoutSupportingTheCorpse)
+    {
+        const JoltObjectLayerPairFilter pairs;
+        EXPECT_EQ(Layers::group(Layers::LOOSE_MESH), 0);
+        for (const auto other : { Layers::WORLD, Layers::RIGID_SURFACE, Layers::HEIGHTMAP, Layers::DOOR })
+        {
+            EXPECT_TRUE(pairs.ShouldCollide(Layers::LOOSE_MESH, other));
+            EXPECT_TRUE(pairs.ShouldCollide(other, Layers::LOOSE_MESH));
+        }
+        for (const auto other : { Layers::ACTOR, Layers::FOOT, Layers::SLIDING_FOOT, Layers::PROP, Layers::RAGDOLL,
+                 Layers::LOOSE_MESH, Layers::PROJECTILE, Layers::MOVEMENT_HULL, Layers::WATER })
+        {
+            EXPECT_FALSE(pairs.ShouldCollide(Layers::LOOSE_MESH, other));
+            EXPECT_FALSE(pairs.ShouldCollide(other, Layers::LOOSE_MESH));
+        }
+        add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        auto* prop = add(new JPH::BoxShape(Vec3(32, 1, 1)), RVec3(0, 0, 12), Layers::LOOSE_MESH);
+        auto* torso = add(new JPH::BoxShape(Vec3(6, 6, 4)), RVec3(0, 0, 30), Layers::RAGDOLL);
+        step(240);
+        EXPECT_NEAR(prop->GetPosition().GetZ(), 1.f, .3f);
+        EXPECT_NEAR(torso->GetPosition().GetZ(), 4.f, .3f);
+        EXPECT_FALSE(prop->IsActive());
+        EXPECT_FALSE(torso->IsActive());
+    }
+
     TEST_F(JoltWorld, PublishSleepingPropOnceAndRefreshItOnWakeOrExternalMove)
     {
         MWClass::Miscellaneous::registerSelf();

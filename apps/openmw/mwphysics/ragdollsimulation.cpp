@@ -1498,6 +1498,14 @@ namespace MWPhysics
         return result;
     }
 
+    JPH::RMat44 PhysicsTaskScheduler::renderedRagdollTransform(
+        const JPH::Body& body, std::optional<float> interpolation) const
+    {
+        const auto history = mRagdollTransforms.find(&body);
+        return history == mRagdollTransforms.end() ? body.GetCenterOfMassTransform()
+            : history->second.rendered(interpolation.value_or(mRagdollInterpolation));
+    }
+
     std::vector<JPH::RMat44> PhysicsTaskScheduler::readRigidBodyTransforms(
         const std::vector<JPH::Body*>& bodies, std::vector<JPH::Vec3>* linear, std::vector<JPH::Vec3>* angular,
         std::vector<JPH::RMat44>* rendered, std::optional<float> interpolation) const
@@ -1514,16 +1522,11 @@ namespace MWPhysics
         prepare(linear);
         prepare(angular);
         prepare(rendered);
-        const float alpha = interpolation.value_or(mRagdollInterpolation);
         for (auto* body : bodies)
         {
             transforms.push_back(body->GetCenterOfMassTransform());
             if (rendered)
-            {
-                const auto history = mRagdollTransforms.find(body);
-                rendered->push_back(history == mRagdollTransforms.end()
-                    ? transforms.back() : history->second.rendered(alpha));
-            }
+                rendered->push_back(renderedRagdollTransform(*body, interpolation));
             if (linear)
                 linear->push_back(body->GetLinearVelocity());
             if (angular)

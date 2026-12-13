@@ -88,6 +88,12 @@ namespace MWPhysics
         }
         osg::Matrixf mRenderFromBody; // full affine bone offset, including stretch/shear
 
+        osg::Matrixf renderedBone(const JPH::RMat44& transform) const
+        {
+            return mRenderFromBody * osg::Matrixf::rotate(Misc::Convert::toOsg(transform.GetQuaternion()))
+                * osg::Matrixf::translate(Misc::Convert::toOsg(transform.GetTranslation()));
+        }
+
         JPH::Quat boneRotationInBody() const
         {
             osg::Vec3f position, scale;
@@ -659,6 +665,20 @@ namespace MWPhysics
         }
         bones = std::move(decoded);
         return true;
+    }
+
+    std::string Ragdoll::captureWeldedPose(const CreatureRig& rig, const MWRender::Animation& animation)
+    {
+        std::vector<osg::Matrixf> transforms;
+        transforms.reserve(rig.mWeldedBones.size());
+        for (const auto& bone : rig.mWeldedBones)
+        {
+            const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation.getNode(bone.mBone));
+            if (!node)
+                return {};
+            transforms.emplace_back(node->getMatrix());
+        }
+        return encodeWeldedPose(rig, transforms);
     }
 
     std::string Ragdoll::encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms)
@@ -1279,6 +1299,17 @@ namespace MWPhysics
         return false;
     }
 
+    std::string Ragdoll::getAssemblyPose() const
+    {
+        // Joint fitting needs the original connected skeleton. Independent
+        // NIF props continue to move after it was captured. Save their live
+        // local pose, including the transform of their animation root.
+        if (!mLooseMeshes.empty() && !mAssemblyPose.empty())
+            if (const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr()))
+                return mAssemblyPose + captureWeldedPose(*mCreature, *animation);
+        return mAssemblyPose;
+    }
+
     void Ragdoll::recordInitialPose(const BoneMatrices& bones)
     {
         // Preserve the connected skeleton used to fit the joints. Never
@@ -1295,18 +1326,9 @@ namespace MWPhysics
             for (const auto& part : rig->mParts)
                 names.push_back(part.mBone);
             mAssemblyPose = encodeBonePose(getPtr(), names, bones, true);
-            if (!mAssemblyPose.empty() && !rig->mWeldedBones.empty())
-            {
-                const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr());
-                if (animation)
-                {
-                    std::vector<osg::Matrixf> welded;
-                    for (const auto& bone : rig->mWeldedBones)
-                        if (const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation->getNode(bone.mBone)))
-                            welded.emplace_back(node->getMatrix());
-                    mAssemblyPose += encodeWeldedPose(*rig, welded);
-                }
-            }
+            if (!mAssemblyPose.empty() && !rig->mWeldedBones.empty() && mLooseMeshes.empty())
+                if (const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr()))
+                    mAssemblyPose += captureWeldedPose(*rig, *animation);
         }
         getBonePoses(1.f);
         mInitialCOMVelocity=getDynamics()[1]; // measured from all part masses, before their first step
@@ -2194,6 +2216,8 @@ namespace MWPhysics
             mJoints.push_back(std::move(joint));
         }
         setupController(settings);
+        if (!rig.mLooseMeshes.empty())
+            dropLooseMeshes(placement);
         addToWorld(placement, savedBottom);
         // A live impact needs drives immediately. On load PhysicsSystem
         // configures the controller after rebuilding the last tail joint,
@@ -2225,6 +2249,41 @@ namespace MWPhysics
             mHasHeadPart = true;
         }
         recordInitialPose(bones);
+    }
+
+    void Ragdoll::dropLooseMeshes(RagdollStart placement)
+    {
+        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr());
+        if (!animation)
+            return;
+        for (const auto& def : mCreature->mLooseMeshes)
+        {
+            const auto matrix = animation->getBoneWorldMatrix(def.mBone);
+            if (!matrix || !matrix->valid())
+                continue;
+            auto prop = std::make_unique<Part>(getPtr());
+            prop->mBone = def.mBone;
+            prop->mRenderFromBody = *matrix;
+            prop->mRenderFromBody.setTrans(0, 0, 0);
+            prop->mShape = makeCreatureShape(std::span(&def.mHull, 1), prop->mRenderFromBody, true);
+            if (!prop->mShape)
+                continue;
+            // Rendering and interpolation both use the real center of mass,
+            // which can be a long way from an animated mesh's pivot.
+            prop->mRenderFromBody.setTrans(-Misc::Convert::toOsg(prop->mShape->GetCenterOfMass()));
+            JPH::BodyCreationSettings settings(prop->mShape, Misc::Convert::toJolt<JPH::RVec3>(matrix->getTrans()),
+                JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::LOOSE_MESH);
+            configureDynamicBody(settings, 1.f);
+            settings.mFriction = .75f;
+            if (placement == RagdollStart::Active)
+                settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(mInheritedVelocity);
+            prop->create(*mTaskScheduler, settings);
+            const auto anchor = mParts.front()->mBody->GetCenterOfMassPosition();
+            mTaskScheduler->addRagdollBodies({ prop->mBody }, {}, nullptr, JPH::Vec3(anchor), placement);
+            static_cast<RagdollController*>(mController.get())->mWaterBodies.emplace_back(
+                prop->mBody, prop->mRelativeDensity);
+            mLooseMeshes.emplace_back(std::move(prop));
+        }
     }
 
     void Ragdoll::makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass)
@@ -3303,6 +3362,8 @@ namespace MWPhysics
             mMaxSpeed = std::max(mMaxSpeed, float(mLinearVelocities[i].Length()));
             mMaxAngularSpeed = std::max(mMaxAngularSpeed, float(mAngularVelocities[i].Length()));
         }
+        for (const auto& prop : mLooseMeshes)
+            rendered.push_back(mTaskScheduler->renderedRagdollTransform(*prop->mBody, interpolation));
         // Sleeping bodies retain their evaluated matrices. Avoid dirtying every
         // bone and its bounds merely because another render frame has elapsed.
         // Cache-only diagnostics/constructor reads must not consume a pose before
@@ -3318,10 +3379,7 @@ namespace MWPhysics
         for (size_t i = 0; i < mParts.size(); ++i)
         {
             const auto& part = mParts[i];
-            const auto& body=mLastRenderedTransforms[i];
-            mLastPoses.emplace_back(part->mBone,part->mRenderFromBody
-                *osg::Matrixf::rotate(Misc::Convert::toOsg(body.GetQuaternion()))
-                *osg::Matrixf::translate(Misc::Convert::toOsg(body.GetTranslation())));
+            mLastPoses.emplace_back(part->mBone, part->renderedBone(mLastRenderedTransforms[i]));
         }
         return getLastBonePoses();
     }
@@ -3331,6 +3389,12 @@ namespace MWPhysics
         auto result = mLastPoses;
         if (mRootPoseIndex > 0 && mRootPoseIndex < result.size())
             std::rotate(result.begin(), result.begin() + 1, result.begin() + mRootPoseIndex + 1);
+        for (std::size_t i = 0; i < mLooseMeshes.size() && mParts.size() + i < mLastRenderedTransforms.size(); ++i)
+        {
+            const auto& prop = *mLooseMeshes[i];
+            const auto& body = mLastRenderedTransforms[mParts.size() + i];
+            result.emplace_back(prop.mBone, prop.renderedBone(body));
+        }
         if (mCreature && mCreature->mSkinRoot && !mLastPoses.empty())
         {
             const auto& root = *mCreature->mSkinRoot;
@@ -3446,6 +3510,17 @@ namespace MWPhysics
         // Keep the fitted shapes and their joint frames. Only complete
         // connected islands enter or leave the active Jolt scene.
         auto& interface = mTaskScheduler->bodies();
+        // Props remain in the owner's cell when a piece is carried away.
+        for (const auto& prop : mLooseMeshes)
+        {
+            if (showOwner != prop->mBody->IsInBroadPhase())
+            {
+                if (showOwner)
+                    interface.AddBody(prop->mBody->GetID(), JPH::EActivation::Activate);
+                else
+                    interface.RemoveBody(prop->mBody->GetID());
+            }
+        }
         for (auto* body : mBodies)
         {
             const unsigned bit = detachedFragment(body);
@@ -3942,5 +4017,7 @@ namespace MWPhysics
     {
         for (const auto& part : mParts)
             part->updatePtr(updated);
+        for (const auto& prop : mLooseMeshes)
+            prop->updatePtr(updated);
     }
 }

@@ -1755,7 +1755,8 @@ namespace MWPhysics
                     const auto& node = td.mBones.at(it->first);
                     const auto& root = td.mBones.at(rootBone);
                     if (skinned && isUprightBiped && !root.mParentLower.empty()
-                        && node.mParentLower == root.mParentLower && liveBones.contains(it->first))
+                        && node.mParentLower == root.mParentLower && liveBones.contains(it->first)
+                        && liveBones.contains(root.mParentLower))
                     {
                         // The rigid belt on TR's archer shares a holder with
                         // the skinned armor. Only follow the pelvis with
@@ -1764,12 +1765,31 @@ namespace MWPhysics
                         for (const auto& group : it->second.mModelGroups)
                             for (const auto& point : group.mPoints)
                                 box.expandBy(point);
-                        if (!td.mAnimatedPivots.contains(it->first) && box.contains(root.mBindWorld.getTrans()))
+                        if (td.mAnimatedPivots.contains(it->first))
+                        {
+                            // E.g. Hircine's separately animated prop is
+                            // part of the NIF, not an inventory object.
+                            CreatureRig::LooseMesh prop{ node.mOriginalName, {} };
+                            const osg::Matrixf inverse = osg::Matrixf::inverse(node.mBindWorld);
+                            for (const auto& group : it->second.mModelGroups)
+                                for (const auto& point : group.mPoints)
+                                    prop.mHull.mVertices.push_back(point * inverse);
+                            if (prop.mHull.mVertices.size() >= 4)
+                            {
+                                if (rig.mLooseMeshes.empty())
+                                {
+                                    const auto& parent = td.mBones.at(root.mParentLower);
+                                    rig.mWeldedBones.push_back({ parent.mOriginalName, 0, parent.mBindLocal });
+                                }
+                                rig.mWeldedBones.push_back({ node.mOriginalName, 0, node.mBindLocal });
+                                rig.mLooseMeshes.emplace_back(std::move(prop));
+                            }
+                        }
+                        else if (box.contains(root.mBindWorld.getTrans()))
                         {
                             const auto& parent = td.mBones.at(root.mParentLower);
-                            if (liveBones.contains(root.mParentLower))
-                                rig.mSkinRoot = CreatureRig::SkinRoot{ parent.mOriginalName,
-                                    parent.mBindWorld * osg::Matrixf::inverse(root.mBindWorld) };
+                            rig.mSkinRoot = CreatureRig::SkinRoot{ parent.mOriginalName,
+                                parent.mBindWorld * osg::Matrixf::inverse(root.mBindWorld) };
                         }
                     }
                     it = parts.erase(it);

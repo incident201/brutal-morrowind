@@ -53,6 +53,9 @@ namespace MWPhysics
         constexpr JPH::ObjectLayer SLIDING_FOOT = FOOT | (1 << 12);
         constexpr JPH::ObjectLayer MOVEMENT_HULL = 1 << 13;
         constexpr JPH::ObjectLayer RIGID_SURFACE = WORLD | (1 << 14);
+        // Animation-only rigid meshes, independent of both the corpse
+        // and inventory. They settle on scenery and never block queries.
+        constexpr JPH::ObjectLayer LOOSE_MESH = DYNAMIC_WORLD | (1 << 15);
         constexpr JPH::ObjectLayer INACTIVE = 0;
         constexpr JPH::ObjectLayer SCENERY = WORLD | DOOR | HEIGHTMAP;
 
@@ -60,7 +63,7 @@ namespace MWPhysics
         {
             if (layer == MOVEMENT_HULL || layer == RIGID_SURFACE)
                 return WORLD;
-            return (layer & FOOT) ? 0 : layer & ~(HELD | RELEASED);
+            return (layer & FOOT) || layer == LOOSE_MESH ? 0 : layer & ~(HELD | RELEASED);
         }
     }
 
@@ -121,6 +124,12 @@ namespace MWPhysics
         {
             if ((a | b) & Layers::HELD)
                 return false;
+            if (a == Layers::LOOSE_MESH || b == Layers::LOOSE_MESH)
+            {
+                const auto other = a == Layers::LOOSE_MESH ? b : a;
+                return other == Layers::WORLD || other == Layers::RIGID_SURFACE || other == Layers::HEIGHTMAP
+                    || other == Layers::DOOR;
+            }
             if ((a | b) & Layers::FOOT)
             {
                 const auto other = a & Layers::FOOT ? b : a;

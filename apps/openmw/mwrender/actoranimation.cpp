@@ -1644,7 +1644,12 @@ namespace MWRender
 
     bool ActorAnimation::collectCutSources(CutSources& out)
     {
-        CreatureDrawableCollector collector(getDismembermentExcludedRoots(), *mAnimationTimePtr[0]);
+        auto excluded = getDismembermentExcludedRoots();
+        if (const auto* rig = MWPhysics::findCreatureRig(mPtr))
+            for (const auto& prop : rig->mLooseMeshes)
+                if (const auto* node = getNode(prop.mBone))
+                    excluded.push_back(node);
+        CreatureDrawableCollector collector(excluded, *mAnimationTimePtr[0]);
         collector.includeOriginals(mLimbSevering.get());
         collector.collect(mObjectRoot.get());
         for (const auto& item : collector.drawables)

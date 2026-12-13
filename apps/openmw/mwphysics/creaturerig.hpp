@@ -105,6 +105,12 @@ namespace MWPhysics
             osg::Matrixf mInRoot;
         };
         std::optional<SkinRoot> mSkinRoot;
+        struct LooseMesh
+        {
+            std::string mBone;
+            CreatureHull mHull;
+        };
+        std::vector<LooseMesh> mLooseMeshes;
         bool hasScatteredMeshes(const MWRender::Animation& animation) const;
         // Some old rigs saved a rigid mesh under the pivot, or an
         // animation control above it, instead of the torso itself.

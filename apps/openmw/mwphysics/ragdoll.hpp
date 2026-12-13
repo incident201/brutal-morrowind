@@ -27,6 +27,7 @@ namespace JPH
 
 namespace MWRender
 {
+    class Animation;
     struct LimbSeveringGeometry;
 }
 
@@ -56,6 +57,7 @@ namespace MWPhysics
         static void repairLegacyCreatureScale(const CreatureRig& rig, float actorScale, BoneMatrices& bones);
         static std::string encodeNpcAssembly(const BoneMatrices& bones, const JPH::RMat44& frame);
         static bool decodeNpcAssembly(std::string_view bytes, const JPH::RMat44& frame, BoneMatrices& bones);
+        static std::string captureWeldedPose(const CreatureRig& rig, const MWRender::Animation& animation);
         static std::string encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms);
         static bool decodeWeldedPose(const CreatureRig& rig, std::string_view data, std::vector<osg::Matrixf>& transforms);
         static void reconnectCreatureLimbs(const CreatureRig& rig, unsigned mask,
@@ -115,7 +117,7 @@ namespace MWPhysics
         std::string getFragmentPose() const;
         bool restoreFragmentPose(std::string_view pose);
         void sleep(RagdollStart placement = RagdollStart::Saved);
-        const std::string& getAssemblyPose() const { return mAssemblyPose; }
+        std::string getAssemblyPose() const;
         void setResidentFragments(bool showOwner, unsigned absent);
         bool hasResidentFragment(unsigned fragment) const;
         unsigned getSeveredLimbsMask() const { return mSeveredLimbsMask; }
@@ -192,6 +194,9 @@ namespace MWPhysics
             std::string_view savedPose, unsigned mask, const JPH::RMat44& frame,
             std::string_view bonePose, const std::vector<unsigned>& fragments) const;
         std::vector<std::unique_ptr<Part>> mParts;
+        // Outside the articulated skeleton and its stable save indices.
+        std::vector<std::unique_ptr<Part>> mLooseMeshes;
+        void dropLooseMeshes(RagdollStart placement);
         std::size_t mRootPoseIndex = 0;
         std::vector<std::unique_ptr<RagdollEnhancement::ConeTwist>> mJoints;
         std::unique_ptr<RagdollStepAction> mController;

@@ -156,6 +156,7 @@ namespace MWPhysics
             float growth = 0.f);
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
             const JPH::Vec3& linear, const JPH::Vec3& angular);
+        JPH::RMat44 renderedRagdollTransform(const JPH::Body& body, std::optional<float> interpolation) const;
         std::vector<JPH::RMat44> readRigidBodyTransforms(const std::vector<JPH::Body*>& bodies,
             std::vector<JPH::Vec3>* linear = nullptr, std::vector<JPH::Vec3>* angular = nullptr,
             std::vector<JPH::RMat44>* rendered = nullptr, std::optional<float> interpolation = std::nullopt) const;

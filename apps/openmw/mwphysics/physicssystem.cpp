@@ -1179,7 +1179,7 @@ namespace MWPhysics
         const MWWorld::Ptr& owner, MWWorld::SeparatedCorpse& record, std::string headCut) const
     {
         const auto it = mRagdolls.find(owner.mRef);
-        if (it == mRagdolls.end() || it->second->getAssemblyPose().empty())
+        if (it == mRagdolls.end())
             return false;
         const auto& rig = *it->second;
         if (rig.isHeadDetached() != !headCut.empty())
@@ -1191,8 +1191,11 @@ namespace MWPhysics
         const auto& parts = rig.getCollisionBodies();
         if (!record.bodies.empty() && record.bodies.size() != parts.size())
             return false;
+        auto assembly = rig.getAssemblyPose();
+        if (assembly.empty())
+            return false;
         record.headCut = std::move(headCut);
-        record.assemblyPose = rig.getAssemblyPose();
+        record.assemblyPose = std::move(assembly);
         record.limbs = rig.getSeveredLimbsMask();
         record.bodies.resize(parts.size());
         for (std::size_t i = 0; i < parts.size(); ++i)
