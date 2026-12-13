@@ -33,7 +33,9 @@ namespace MWPhysics
         const auto end = position - osg::Vec3f(0, 0, distance);
         ActorTracer support;
         support.doTrace(mColObj, position, end, mColWorld, collisionMask);
-        if (support.mHitObjectLayer == Layers::RAGDOLL && support.mFraction == 0.f && !canStepDown(support))
+        if (support.mHitObjectLayer != Layers::RAGDOLL || support.mFraction != 0.f)
+            return support;
+        if (!canStepDown(support))
         {
             // A rounded limb at the side of the foot can mask the floor
             // on a vertical sweep, especially after placement. Treating
@@ -44,6 +46,27 @@ namespace MWPhysics
             ground.doTrace(mColObj, position, end, mColWorld, collisionMask & ~(Layers::ACTOR | Layers::PROJECTILE));
             if (canStepDown(ground) && ground.mFraction * distance <= 2.f * sGroundOffset)
                 return ground;
+            return support;
+        }
+
+        // A rolling limb can rise into the walker between movement sweeps.
+        // A cast starting inside it has fraction zero, so its end position
+        // is still inside the limb. Find the top of the same link from the
+        // available headroom. Never turn a large body into a staircase.
+        const int mask = collisionMask & ~Layers::PROJECTILE;
+        ActorTracer up;
+        up.doTrace(mColObj, position, position + osg::Vec3f(0, 0, Constants::sStepSizeUp), mColWorld, mask);
+        const auto start = up.mEndPos - osg::Vec3f(0, 0, sCollisionMargin);
+        if (start.z() > position.z())
+        {
+            ActorTracer top;
+            top.doTrace(mColObj, start, position, mColWorld, mask);
+            if (top.mHitObject == support.mHitObject && top.mFraction > 0.f && canStepDown(top)
+                && withinStepOfGround(top.mEndPos, mask))
+            {
+                support = top;
+                support.mFraction = 0.f;
+            }
         }
         return support;
     }

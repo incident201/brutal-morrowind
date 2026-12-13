@@ -386,6 +386,29 @@ namespace
         EXPECT_EQ(stepper.findSupport(start, 64.f, CollisionMask_Default).mHitObject, link);
     }
 
+    TEST_F(JoltWorld, AForearmRollingUnderTheFootCanLiftTheWalkerWithinTheAvailableClearance)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, 0, 54), Layers::ACTOR);
+        auto* arm = add(new JPH::BoxShape(Vec3(12, 8, 8)), RVec3(0, 0, 8), Layers::RAGDOLL);
+        Stepper stepper(&mWorld, actor->GetID());
+        const osg::Vec3f position(0, 0, 54);
+        const auto raised = stepper.findSupport(position, 64.f, CollisionMask_Default);
+        EXPECT_EQ(raised.mHitObject, arm);
+        EXPECT_NEAR(raised.mEndPos.z(), 58.f, .01f);
+        EXPECT_EQ(raised.mFraction, 0.f);
+
+        // A low ceiling and a pile higher than a step both prevent the lift.
+        auto* roof = add(new JPH::BoxShape(Vec3(60, 60, 5)), RVec3(0, 0, 103), Layers::WORLD);
+        const auto blocked = stepper.findSupport(position, 64.f, CollisionMask_Default);
+        EXPECT_LE(blocked.mEndPos.z(), 56.f);
+        mScheduler.bodies().SetPosition(roof->GetID(), RVec3(0, 0, 200), JPH::EActivation::DontActivate);
+        mScheduler.bodies().SetPosition(arm->GetID(), RVec3(0, 0, 32), JPH::EActivation::Activate);
+        const auto tall = stepper.findSupport({ 0, 0, 78 }, 64.f, CollisionMask_Default);
+        EXPECT_EQ(tall.mHitObject, arm);
+        EXPECT_LE(tall.mEndPos.z(), 78.f);
+    }
+
     TEST_F(JoltWorld, OnlyTheUnderlyingFloorCountsTowardTheStepHeight)
     {
         add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
