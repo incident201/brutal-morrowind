@@ -71,6 +71,7 @@ namespace MWRender
         int failure = 0;
         bool committed = false;
 
+        static osg::ref_ptr<osg::Node> visibilityTarget(const osg::NodePath& path);
         LimbSeveringGeometry();
         ~LimbSeveringGeometry();
         void restore();

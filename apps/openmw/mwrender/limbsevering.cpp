@@ -568,6 +568,29 @@ namespace MWRender
         }
     }
 
+    osg::ref_ptr<osg::Node> LimbSeveringGeometry::visibilityTarget(const osg::NodePath& path)
+    {
+        if (path.size() < 2)
+            return {};
+        auto* drawable = path.back();
+        auto* parent = path[path.size() - 2]->asGroup();
+        if (!parent || !drawable)
+            return {};
+        // Static drawables are shared with the NIF template and other
+        // actors. Change only this instance's mask, keeping the drawable
+        // identity and arrays intact for the skin and its existing decals.
+        struct Instance final : osg::Group {};
+        if (dynamic_cast<Instance*>(parent))
+            return parent;
+        if (drawable->getNumParents() < 2)
+            return drawable;
+        osg::ref_ptr<Instance> instance = new Instance;
+        instance->addChild(drawable);
+        if (!parent->replaceChild(drawable, instance))
+            return {};
+        return instance;
+    }
+
     LimbSeveringGeometry::LimbSeveringGeometry() = default;
     LimbSeveringGeometry::~LimbSeveringGeometry() { restore(); }
 

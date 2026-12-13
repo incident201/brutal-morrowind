@@ -46,7 +46,28 @@ namespace
         return cut;
     }
 
-    TEST(LimbGeometry, AConflictAcrossTheUvSeamOfAFoldedKneeKeepsOneOwner)
+    TEST(CutIslands, HidingOneRigidLimbPreservesTheOtherInstancesAndTheTemplate)
+    {
+        auto mesh = box(0);
+        osg::ref_ptr<osg::Group> model = new osg::Group, first = new osg::Group, second = new osg::Group;
+        for (auto& instance : { model, first, second })
+            instance->addChild(mesh);
+        auto target = LimbSeveringGeometry::visibilityTarget({ first, mesh });
+        ASSERT_TRUE(target);
+        ASSERT_NE(target.get(), mesh.get());
+        target->setNodeMask(0);
+        EXPECT_EQ(first->getChild(0)->getNodeMask(), 0u);
+        EXPECT_EQ(second->getChild(0), mesh.get());
+        EXPECT_EQ(model->getChild(0), mesh.get());
+        EXPECT_NE(mesh->getNodeMask(), 0u);
+        EXPECT_EQ(LimbSeveringGeometry::visibilityTarget({ first, target, mesh }), target);
+        auto other = LimbSeveringGeometry::visibilityTarget({ second, mesh });
+        ASSERT_TRUE(other);
+        EXPECT_NE(target, other);
+        EXPECT_NE(other->getNodeMask(), 0u);
+    }
+
+    TEST(CutIslands, AConflictAcrossTheUvSeamOfAFoldedKneeKeepsOneOwner)
     {
         const std::vector<osg::Vec3f> points{
             { 0, 0, 1 }, { 1, 0, 1 }, { 0, 1, 1 }, { 0, 1, 1 }, { 1, 1, 1 }, { 1, 2, 1 }, { 0, 0, -1 }

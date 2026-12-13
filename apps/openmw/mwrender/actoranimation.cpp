@@ -1655,7 +1655,10 @@ namespace MWRender
                 return false;
             snap.bodySkin = true;
             out.snapshots.push_back(std::move(snap));
-            out.originals.emplace_back(item.drawable);
+            auto target = LimbSeveringGeometry::visibilityTarget(item.path);
+            if (!target)
+                return false;
+            out.originals.emplace_back(std::move(target));
         }
         return true;
     }
