@@ -173,6 +173,17 @@ namespace MWPhysics
             return false;
         }
 
+        std::string oppositeBone(std::string name)
+        {
+            if (const auto side = name.find(" l "); side != std::string::npos)
+                name[side + 1] = 'r';
+            else if (const auto right = name.find(" r "); right != std::string::npos)
+                name[right + 1] = 'l';
+            else
+                return {};
+            return name;
+        }
+
         CreatureHull makeFallbackBoxHull(const osg::Vec3f& center, const osg::Vec3f& halfExtents)
         {
             const osg::Vec3f he(std::max(halfExtents.x(), 1.2f), std::max(halfExtents.y(), 1.2f), std::max(halfExtents.z(), 1.2f));
@@ -943,7 +954,11 @@ namespace MWPhysics
             }
             if (isWing)
             {
-                swing1 = 95.f; swing2 = 60.f; twist = 30.f;
+                // A folded wing must also rotate about its long axis to
+                // lay the membrane flat. A narrower twist stop can keep
+                // rocking a load-bearing wing against the floor.
+                swing1 = 95.f;
+                swing2 = twist = 60.f;
                 return;
             }
             if (archetype == CreatureArchetype::Arthropod)
@@ -964,9 +979,7 @@ namespace MWPhysics
             }
             if (archetype == CreatureArchetype::Flyer)
             {
-                if (containsAny(lowerBone, { "wing" }))
-                { swing1 = 90.f; swing2 = 60.f; twist = 30.f; }
-                else if (containsAny(lowerBone, { "tail", "rudder" }))
+                if (containsAny(lowerBone, { "tail", "rudder" }))
                 { swing1 = 55.f; swing2 = 55.f; twist = 30.f; }
                 else
                 { swing1 = 45.f; swing2 = 40.f; twist = 25.f; }
@@ -1657,7 +1670,8 @@ namespace MWPhysics
                 }
             }
 
-            // Size-based merging down to clean structural parts (<= sMaxParts).
+            // Bone indices in old poses follow the original merge budget.
+            std::set<std::string, std::less<>> omittedInLegacy;
             const auto partDiag = [](const WorkingPart& part) {
                 PartBounds bounds;
                 for (const auto& group : part.mModelGroups)
@@ -1763,8 +1777,19 @@ namespace MWPhysics
                     }
                     if (smallest.empty())
                         break;
-                    if (smallestDiag >= minSizeRatio * bodyDiag && parts.size() <= sMaxParts)
-                        break;
+                    if (smallestDiag >= minSizeRatio * bodyDiag)
+                    {
+                        if (parts.size() <= sMaxParts)
+                            break;
+                        // If both sides have substantial skin, keep the last
+                        // pair together. Welding just one wing finger changes
+                        // its parent's hull, hinge axis and lever arm.
+                        if (parts.size() == sMaxParts + 1 && parts.contains(oppositeBone(smallest)))
+                        {
+                            omittedInLegacy.insert(smallest);
+                            break;
+                        }
+                    }
                     const std::string target = nearestPart(smallest);
                     if (target == smallest)
                         break;
@@ -1778,7 +1803,6 @@ namespace MWPhysics
             // 0.5.2 omitted large, branching underwater hubs along with
             // any merged limbs. Keep every surface in the Jolt rig. Only
             // the decoder for an old pose needs the former bone order.
-            std::set<std::string, std::less<>> omittedHubs;
             if (archetype == CreatureArchetype::Aquatic && parts.size() >= 4)
             {
                 std::map<std::string, int, std::less<>> branches;
@@ -1787,7 +1811,7 @@ namespace MWPhysics
                         ++branches[nearestPart(name)];
                 for (const auto& [hub, count] : branches)
                     if (hub != rootBone && count >= 3 && !parts.at(hub).mPinned && partDiag(parts.at(hub)) > .35f * bodyDiag)
-                        omittedHubs.insert(hub);
+                        omittedInLegacy.insert(hub);
             }
 
             std::string removedMarker;
@@ -1805,10 +1829,10 @@ namespace MWPhysics
                 indices.emplace(rootBone, 0);
                 for (const auto& name : td.mOrder)
                 {
-                    if (name == rootBone || !parts.contains(name) || (legacy && omittedHubs.contains(name)))
+                    if (name == rootBone || !parts.contains(name) || (legacy && omittedInLegacy.contains(name)))
                         continue;
                     auto ancestor = nearestPart(name);
-                    while (legacy && omittedHubs.contains(ancestor))
+                    while (legacy && omittedInLegacy.contains(ancestor))
                         ancestor = nearestPart(ancestor);
                     // A marker can be the only common ancestor of the
                     // forelegs and the chest. After removing the marker,
@@ -1837,7 +1861,7 @@ namespace MWPhysics
                     rig.mLegacyPose = poseLayout(true);
             };
 
-            if (!omittedHubs.empty())
+            if (!omittedInLegacy.empty())
                 preserveLayout();
 
             // Rigid models can use several nested meshes for one moving
@@ -2407,13 +2431,8 @@ namespace MWPhysics
                         if (archetype == CreatureArchetype::Quadruped
                             && containsAny(lower, { "thigh", "upperarm", "shoulder", "hip", "upperleg" }))
                         {
-                            std::string other = lower;
-                            auto side = other.find(" l ");
-                            if (side != std::string::npos)
-                                other[side + 1] = 'r';
-                            else if ((side = other.find(" r ")) != std::string::npos)
-                                other[side + 1] = 'l';
-                            if (other != lower && td.mBones.contains(other))
+                            const auto other = oppositeBone(lower);
+                            if (!other.empty() && td.mBones.contains(other))
                             {
                                 // The parent-to-hip offset runs sideways, not
                                 // down the limb. Its cross product gave the
