@@ -1089,7 +1089,7 @@ namespace MWPhysics
         const auto* baseNode = ptr.getRefData().getBaseNode();
         const bool startAsleep = fromSave && !(rig && spawn == RagdollSpawn::RejectedPose);
         auto placement = skipSanitize ? RagdollStart::Saved
-            : startAsleep ? RagdollStart::Placed : RagdollStart::Active;
+            : fromSave ? RagdollStart::Placed : RagdollStart::Active;
         if (fitSavedPose)
             placement = rig && spawn == RagdollSpawn::LegacyPose && rig->mRebuildRigidPose
                 ? RagdollStart::RebuiltWhole : RagdollStart::RestoredWhole;

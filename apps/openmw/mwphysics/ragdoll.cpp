@@ -1278,6 +1278,7 @@ namespace MWPhysics
         auto* creatureControl = static_cast<RagdollController*>(mController.get());
         creatureControl->mGeneration = (std::uint64_t(1) << 62) | ++generation;
         creatureControl->mCreature = true;
+        creatureControl->mStartFromAnimation = placement == RagdollStart::Active;
         // Stabilize the complete hierarchy before computing momentum. Jolt
         // redistributes mass along the chain while retaining its total.
         JPH::RagdollSettings settings;
@@ -1303,19 +1304,8 @@ namespace MWPhysics
                 bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
             }
             settings.DisableParentChildCollisions(bind.data());
-            JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(
-                *static_cast<const JPH::GroupFilterTable*>(settings.mParts.front().mCollisionGroup.GetGroupFilter()));
-            // Remote links (e.g. the tips of folded wings) may touch at
-            // rest, but can collide once separated during motion.
-            for (int i = 1; i < static_cast<int>(mParts.size()); ++i)
-            {
-                const int parent = mParts[i]->mParent;
-                const int grandparent = mParts[parent]->mParent;
-                for (int j = 0; j < i; ++j)
-                    if (j != parent && j != grandparent && mParts[j]->mParent != parent)
-                        anatomy->EnableCollision(i, j);
-            }
-            creatureControl->mAnatomy = anatomy;
+            creatureControl->mAnatomy = static_cast<const JPH::GroupFilterTable*>(
+                settings.mParts.front().mCollisionGroup.GetGroupFilter());
 
             // The collision hull may cover only the tip of a long limb.
             // Account for the span to its furthest pivot as a uniform link.

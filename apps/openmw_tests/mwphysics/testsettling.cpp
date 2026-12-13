@@ -423,6 +423,39 @@ namespace
         EXPECT_EQ(feet.boots[0]->body->GetObjectLayer(), Layers::FOOT);
     }
 
+    TEST_F(JoltWorld, AnimatedCreatureResolvesFoldedLimbsButRespectsBindAndRestoredOverlaps)
+    {
+        auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);
+        auto* hand = add(new JPH::SphereShape(10), RVec3(14, 0, 20), Layers::RAGDOLL);
+        auto* shoulder = add(new JPH::SphereShape(10), RVec3(-14, 0, 20), Layers::RAGDOLL);
+        JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(3);
+        anatomy->DisableCollision(0, 2);
+        RagdollController rig;
+        rig.mCreature = true;
+        rig.mStartFromAnimation = true;
+        rig.mBodies = { chest, hand, shoulder };
+        rig.mAnatomy = anatomy;
+        RagdollControlConfig config;
+        config.enabled = true;
+        rig.configure(config, &mWorld);
+        EXPECT_TRUE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 2));
+        EXPECT_TRUE(rig.mPendingCollisionPairs.empty());
+
+        config.selfCollision = false;
+        rig.configure(config, &mWorld);
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 1));
+        config.selfCollision = true;
+        rig.configure(config, &mWorld);
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 2));
+        ASSERT_EQ(rig.mPendingCollisionPairs.size(), 1u);
+        mWorld.GetBodyInterface().SetPosition(hand->GetID(), RVec3(22, 0, 20), JPH::EActivation::Activate);
+        rig.afterStep(&mWorld, .05f);
+        EXPECT_TRUE(rig.mFilter->IsCollisionEnabled(0, 1));
+        EXPECT_FALSE(rig.mFilter->IsCollisionEnabled(0, 2));
+    }
+
     TEST_F(JoltWorld, RestoredCreatureArmsShallowContactsOnlyOnItsFirstActiveStep)
     {
         auto* anchor = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);

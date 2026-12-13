@@ -143,6 +143,7 @@ namespace MWPhysics
         std::atomic<unsigned int> mHeadCollisionPairsEnabled{ 0 };
         bool mTorsoDetached = false;
         bool mCreature = false;
+        bool mStartFromAnimation = false;
         unsigned mSeveredLimbsMask = 0;
         std::vector<unsigned> mPartFragment;
         // Populated only before the locked controller handoff, cleared by inherit.
@@ -321,7 +322,11 @@ namespace MWPhysics
                     bool enable = false;
                     if (candidate)
                     {
-                        enable = aabbClear(mBodies[a], mBodies[b], 0.f)
+                        // Animated limbs can fold across each other. Resolve them
+                        // on the first step using Jolt's bind-pose exclusions.
+                        // A loaded pose or a live toggle must clear first.
+                        enable = (!mConfigured && mStartFromAnimation)
+                            || aabbClear(mBodies[a], mBodies[b], 0.f)
                             || separation(mBodies[a], mBodies[b]) >= -.15f;
                         (enable ? mCollisionPairs : mPendingCollisionPairs).emplace_back(a, b);
                     }
