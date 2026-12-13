@@ -1865,8 +1865,19 @@ namespace MWPhysics
         }
         setupController(settings);
         addToWorld(placement, savedBottom);
-        try { configureEnhancement(); }
-        catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
+        // A live impact needs drives immediately. On load PhysicsSystem
+        // configures the controller after rebuilding the last tail joint,
+        // so the self-collision filter sees the actual restored contacts.
+        if (placement == RagdollStart::Active)
+        {
+            try { configureEnhancement(); }
+            catch (...)
+            {
+                mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get());
+                mRegistered = false;
+                throw;
+            }
+        }
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0.f)
         {
             const std::size_t chestIdx = (humanoidAnatomical && idxSpine) ? *idxSpine : hitPart;
@@ -2353,8 +2364,10 @@ namespace MWPhysics
         return pose;
     }
 
-    void Ragdoll::restoreLegacyAppendages(const CreatureRig& rig)
+    void Ragdoll::restoreLegacyAppendages(const CreatureRig& rig, bool fitWhole)
     {
+        if (std::none_of(rig.mParts.begin(), rig.mParts.end(), [](const auto& part) { return part.mIsTail; }))
+            return;
         std::vector<bool> restored(mBodies.size());
         for (const auto& old : rig.mLegacyPose)
             if (old.mBody >= 0)
@@ -2374,6 +2387,10 @@ namespace MWPhysics
                 pose[i].GetTranslation() - q * mBodies[i]->GetShape()->GetCenterOfMass(), q,
                 JPH::EActivation::DontActivate);
         }
+        // A replacement tail can change the support of the entire
+        // assembly. Leave separately restored fragments at their anchors.
+        if (fitWhole)
+            mTaskScheduler->fitRestoredFragment(mBodies);
         // Keep the original connected frame for rebuilding the joints.
         // Publish and save the corrected body transforms from now on.
         getBonePoses(1.f);
