@@ -369,6 +369,20 @@ namespace MWPhysics
 {
     namespace
     {
+        void collideBodies(const JPH::Body& a, const JPH::Body& b, JPH::Mat44Arg transformA,
+            JPH::Mat44Arg transformB, JPH::CollideShapeSettings& settings, JPH::CollideShapeCollector& collector,
+            const JPH::ShapeFilter& filter)
+        {
+            // Jolt orders dynamic bodies before scenery. The centre velocity
+            // of a rotating link is a poor hint for motion at its tip. It can
+            // favour an oblique edge normal over both coplanar faces. Let
+            // the mesh's active edge flags distinguish seams from ledges.
+            if (Layers::group(a.GetObjectLayer()) == Layers::RAGDOLL && !b.IsDynamic()
+                && (Layers::group(b.GetObjectLayer()) & Layers::SCENERY))
+                settings.mActiveEdgeMovementDirection = JPH::Vec3::sZero();
+            JPH::PhysicsSystem::sDefaultSimCollideBodyVsBody(a, b, transformA, transformB, settings, collector, filter);
+        }
+
         // Use the same worker pool for independent casts and constraint islands.
         // Each phase has a barrier before changing bodies or publishing results.
         template <class F>
@@ -432,6 +446,7 @@ namespace MWPhysics
         Log(Debug::Info) << PhysicsSystemHelpers::getVersionDescription() << ", " << threads << " worker threads";
         mWorld.Init(131072, 0, 131072, 65536, mLayers, mTrees, mPairs);
         mWorld.SetContactListener(mContacts.get());
+        mWorld.SetSimCollideBodyVsBody(collideBodies);
         // Game units (roughly 70 per metre). The smallest pieces of loose
         // equipment are thinner than a metre-based default penetration slop.
         mWorld.SetGravity(JPH::Vec3(0, 0, -627.2f));

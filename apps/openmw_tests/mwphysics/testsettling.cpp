@@ -1052,6 +1052,50 @@ namespace
         }
     }
 
+    TEST_F(JoltWorld, FallingLimbsFollowTheSurfaceAcrossWeldedEdges)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 100, 100, 0 }, { -100, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 2, 3);
+        const auto ledge = mesh.Create();
+        ASSERT_FALSE(ledge.HasError());
+        mesh.ClearCachedResult();
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+
+        auto* limb = add(new JPH::SphereShape(10), RVec3(3, -3, 8), Layers::RAGDOLL);
+        limb->SetEnhancedInternalEdgeRemoval(false);
+        limb->SetLinearVelocity(Vec3(0, 0, -180));
+        for (auto layer : { Layers::WORLD, Layers::RIGID_SURFACE, Layers::HEIGHTMAP })
+        {
+            const bool held = layer == Layers::RIGID_SURFACE;
+            mScheduler.bodies().SetObjectLayer(limb->GetID(), held ? Layers::RAGDOLL | Layers::HELD : Layers::RAGDOLL);
+            for (const bool welded : { false, true })
+            {
+                auto* surface = add(welded ? floor.Get() : ledge.Get(), RVec3::sZero(), layer);
+                JPH::CollideShapeSettings settings;
+                settings.mActiveEdgeMovementDirection = limb->GetLinearVelocity();
+                settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideOnlyWithActive;
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                mWorld.GetSimCollideBodyVsBody()(*limb, *surface, limb->GetCenterOfMassTransform().ToMat44(),
+                    surface->GetCenterOfMassTransform().ToMat44(), settings, hits, JPH::ShapeFilter{});
+                ASSERT_EQ(hits.mHits.size(), welded ? 2 : 1);
+                for (const auto& hit : hits.mHits)
+                {
+                    const auto normal = hit.mPenetrationAxis.Normalized();
+                    if (welded)
+                        EXPECT_NEAR(normal.GetZ(), -1.f, 1e-5f);
+                    else
+                    {
+                        EXPECT_LT(normal.GetX(), -.3f);
+                        EXPECT_GT(normal.GetY(), .3f);
+                    }
+                }
+            }
+        }
+    }
+
     TEST_F(JoltWorld, InvertedSpeculativeContactDoesNotDiscardOtherTriangles)
     {
         JPH::MeshShapeSettings mesh;
