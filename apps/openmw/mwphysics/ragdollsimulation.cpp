@@ -679,6 +679,11 @@ namespace MWPhysics
                 slideContacts += it->second.slides;
                 bodyPushes += it->second.pushes;
             }
+            // The original enhanced hand/foot proxy may no longer
+            // exist after a cut. Report the live shell in the same pose
+            // as its contacts, including paws resting on another piece.
+            const auto bodyKey = "body" + std::to_string(link);
+            result[bodyKey + ".bottom"] = shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform());
             hits.Reset();
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
                 body->GetCenterOfMassTransform(), settings, body->GetCenterOfMassPosition(), hits,
@@ -697,7 +702,7 @@ namespace MWPhysics
                 // which the ragdoll collision filter excludes.
                 if (up > .5f && (scenery || (other->GetObjectLayer() == Layers::RAGDOLL
                         && body->GetCollisionGroup().CanCollide(other->GetCollisionGroup()))))
-                    result["body" + std::to_string(link) + (scenery ? ".ground" : ".bodySupport")] = 1;
+                    result[bodyKey + (scenery ? ".ground" : ".bodySupport")] = 1;
                 if (scenery)
                 {
                     sceneryPenetration = std::max(sceneryPenetration, static_cast<double>(hit.mPenetrationDepth));
