@@ -11,6 +11,8 @@
 #include <cmath>
 #include <memory>
 
+#include <osg/BoundingBox>
+
 #include <components/lua/utilpackage.hpp>
 #include <components/misc/rng.hpp>
 #include <components/esm3/loadacti.hpp>
@@ -803,6 +805,19 @@ namespace MWLua
                     const auto parent = rig->mParts[index].mParent;
                     bone["parent"] = parent < 0 ? std::string() : rig->mParts[parent].mBone;
                     bone["part"] = index + 1;
+                    // A chain can be connected while entire meshes are
+                    // missing (e.g. the ball under a Sphere Centurion).
+                    // Report collider bounds in the NIF bind frame.
+                    const auto& part = rig->mParts[index];
+                    osg::BoundingBoxf bounds;
+                    for (const auto& hull : part.mHulls)
+                        for (const auto& point : hull.mVertices)
+                            bounds.expandBy(point * part.mBindWorld);
+                    if (bounds.valid())
+                    {
+                        bone["bindMinimum"] = bounds._min;
+                        bone["bindMaximum"] = bounds._max;
+                    }
                 }
                 result[name] = std::move(bone);
             };

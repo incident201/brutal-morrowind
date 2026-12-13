@@ -64,6 +64,7 @@ namespace MWPhysics
             std::vector<osg::Vec3f> mPoints;
             std::vector<std::array<unsigned, 3>> mTriangles;
             std::string mPivot{};
+            bool mMaterialGroup = false;
         };
 
         struct Child
@@ -135,6 +136,14 @@ namespace MWPhysics
         bool isFiniteVec(const osg::Vec3f& v)
         {
             return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z());
+        }
+
+        // The exporter repeats this name on different limbs to group
+        // material slots. Traverse its children with the local
+        // transform intact and keep the enclosing joint as their owner.
+        bool isMaterialGroup(std::string_view name)
+        {
+            return Misc::StringUtils::ciEqual(name, "__NDL_MultiMtl_Node");
         }
 
         bool isIgnoredNodeName(std::string_view name)
@@ -488,6 +497,31 @@ namespace MWPhysics
                 }
             };
 
+            // Armor on two different pivots can turn into a single
+            // convex bridge across both shoulders and trap a forearm
+            // against the chest. Keep each rigid attachment together
+            // across all its materials, both at rest and when refitting.
+            if (groups.size() >= 3
+                && std::any_of(groups.begin(), groups.end(), [](const auto& g) { return g.mMaterialGroup; })
+                && std::any_of(groups.begin(), groups.end(), [](const auto& g) { return g.mSkinned; }))
+            {
+                std::map<std::string_view, std::vector<osg::Vec3f>> sections;
+                for (const auto& group : groups)
+                {
+                    auto& section = sections[group.mMaterialGroup ? group.mPivot : std::string_view{}];
+                    section.insert(section.end(), group.mPoints.begin(), group.mPoints.end());
+                }
+                if (sections.size() >= 3 && sections.size() <= 4
+                    && std::all_of(sections.begin(), sections.end(),
+                        [](const auto& entry) { return entry.second.size() >= 4; }))
+                {
+                    std::vector<CreatureHull> hulls;
+                    for (const auto& [pivot, points] : sections)
+                        hulls.push_back(computeConvexHull(points, minThickness));
+                    consider(std::move(hulls), .82f);
+                }
+            }
+
             // Candidate A: Natural sub-group split (distinct merged sub-bones / rigid attachments).
             if (groups.size() >= 2)
             {
@@ -683,6 +717,7 @@ namespace MWPhysics
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
             std::set<std::string, std::less<>> mSkinBones; // lowercased
             std::set<std::string, std::less<>> mAnimatedPivots;
+            std::map<std::string, std::vector<LocalGroup>, std::less<>> mMaterialSurfaces;
             bool mSharedHem = false;
         };
 
@@ -801,7 +836,7 @@ namespace MWPhysics
                     return;
                 if (dynamic_cast<osg::LightSource*>(&node) != nullptr)
                     return;
-                if (isIgnoredNodeName(node.getName()))
+                if (!isMaterialGroup(node.getName()) && isIgnoredNodeName(node.getName()))
                     return;
                 const bool prevHidden = mHidden;
                 if (isHiddenMask(node.getNodeMask()))
@@ -812,7 +847,8 @@ namespace MWPhysics
 
             void apply(osg::Transform& transform) override
             {
-                if (isIgnoredNodeName(transform.getName()))
+                const bool materialGroup = isMaterialGroup(transform.getName());
+                if (!materialGroup && isIgnoredNodeName(transform.getName()))
                     return;
 
                 const osg::Matrixf prevModel = mCurModel;
@@ -829,7 +865,7 @@ namespace MWPhysics
                     transform.computeLocalToWorldMatrix(localMat, this);
                 mCurModel = osg::Matrixf(localMat) * prevModel;
 
-                if (!transform.getName().empty())
+                if (!materialGroup && !transform.getName().empty())
                 {
                     if (!prevBone.empty())
                         mData.mBones[prevBone].mHasChildTransform = true;
@@ -913,8 +949,11 @@ namespace MWPhysics
                         if (inHandOrWeapon && isWeaponMesh)
                             return;
                         mData.mBones[mCurBone].mHasDirectDrawable = true;
-                        auto& group = mData.mBones[mCurBone].mModelGroups.emplace_back(
-                            LocalGroup{ mCurBone, false, std::move(modelPts), {}, mCurPivot });
+                        const bool grouped = std::any_of(getNodePath().begin(), getNodePath().end(),
+                            [](const auto* node) { return isMaterialGroup(node->getName()); });
+                        auto& groups = grouped ? mData.mMaterialSurfaces[mCurBone] : mData.mBones[mCurBone].mModelGroups;
+                        auto& group = groups.emplace_back(
+                            LocalGroup{ mCurBone, false, std::move(modelPts), {}, mCurPivot, grouped });
                         if (verts->size() == group.mPoints.size())
                         {
                             osg::TriangleIndexFunctor<RigidTriangles> triangles;
@@ -1273,6 +1312,18 @@ namespace MWPhysics
                     extractor.mData.mSkinBones.erase(name);
                 }
             }
+            // Rigid machines consist almost entirely of material groups.
+            // On a skinned model they are rigid attachments (e.g. Hircine's
+            // antlers). Fit those to the finished skeleton below: adding
+            // headgear must not weld the animal's feet or change its pose IDs.
+            const bool skinned = extractor.mData.mSkinBones.size() >= 4;
+            if (!skinned)
+                for (auto& [name, groups] : extractor.mData.mMaterialSurfaces)
+                {
+                    auto& target = extractor.mData.mBones.at(name).mModelGroups;
+                    target.insert(target.end(), std::make_move_iterator(groups.begin()),
+                        std::make_move_iterator(groups.end()));
+                }
             const TemplateData& td = extractor.mData;
 
             // Compute overall bind-pose bounding box of all visible geometry.
@@ -1443,7 +1494,20 @@ namespace MWPhysics
             if (parts.empty())
                 return std::nullopt;
 
-            const bool skinned = td.mSkinBones.size() >= 4;
+            const auto partDiag = [](const WorkingPart& part) {
+                PartBounds bounds;
+                for (const auto& group : part.mModelGroups)
+                    bounds.add(group);
+                return bounds.diagonal();
+            };
+
+            const auto weldTo = [&](const std::string& child, const std::string& parent) {
+                auto source = parts.extract(child);
+                auto& groups = source.mapped().mModelGroups;
+                auto& target = parts[parent].mModelGroups;
+                target.insert(target.end(), std::make_move_iterator(groups.begin()),
+                    std::make_move_iterator(groups.end()));
+            };
 
             // On non-skinned rigid hierarchies, collapse co-located mesh-holder leaves and twin bones
             // (e.g. Bonelord Rob->Spine1, hood->Neck, Skull->Head, ulna/radius forearm pairs,
@@ -1467,11 +1531,7 @@ namespace MWPhysics
                             - td.mBones.at(parent).mBindWorld.getTrans()).length();
                         if (dist < 3.0f)
                         {
-                            auto& dst = parts[parent];
-                            auto& src = parts[lower].mModelGroups;
-                            dst.mModelGroups.insert(dst.mModelGroups.end(),
-                                std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                            parts.erase(lower);
+                            weldTo(lower, parent);
                             collapsed = true;
                         }
                     }
@@ -1494,25 +1554,40 @@ namespace MWPhysics
                 return chain;
             };
 
+            // Skinned models can have detached scene-root props. On
+            // rigid models the named "body" may be just one of several
+            // segments (scrib) or exclude a sibling shell (centurion).
+            // Preserve the name for decoding old poses in the latter case.
+            const auto namedRoot = std::find_if(td.mOrder.begin(), td.mOrder.end(), [&](const auto& lower) {
+                if (!liveBones.contains(lower) || !parts.contains(lower))
+                    return false;
+                return lower == "bip01 pelvis" || lower == "a_bip01 pelvis" || lower == "bbip01 pelvis"
+                    || lower == "b_bip01 pelvis" || lower == "root bone" || lower == "body bone"
+                    || lower == "main bone" || lower == "mian bone" || lower == "body" || lower == "body1"
+                    || lower == "chair" || lower == "root link" || lower == "monster_netchi_bull";
+            });
             std::string rootBone;
             if (isUprightBiped)
                 rootBone = resolvedBiped["Bip01 Pelvis"];
             else
             {
-                // Prefer explicit pelvis/body/root bones ONLY when they actually own geometry
-                // (never pick a 0-vertex floor anchor "Root Bone" 200-600u below a netch or cliff racer!).
-                for (const auto& lower : td.mOrder)
+                if (namedRoot != td.mOrder.end())
                 {
-                    if (!liveBones.contains(lower) || !parts.contains(lower))
-                        continue;
-                    if (lower == "bip01 pelvis" || lower == "a_bip01 pelvis" || lower == "bbip01 pelvis"
-                        || lower == "b_bip01 pelvis" || lower == "root bone" || lower == "body bone"
-                        || lower == "main bone" || lower == "mian bone" || lower == "body" || lower == "body1"
-                        || lower == "chair" || lower == "root link" || lower == "monster_netchi_bull")
-                    {
-                        rootBone = lower;
-                        break;
-                    }
+                    // Ignore control markers below the minimum span for a limb
+                    // (TR butterflies). A real sibling branch, however,
+                    // needs a shared root and its own collision geometry.
+                    const auto outside = [&](const auto& entry) {
+                        auto node = entry.first;
+                        while (!node.empty())
+                        {
+                            if (node == *namedRoot)
+                                return false;
+                            node = td.mBones.at(node).mParentLower;
+                        }
+                        return partDiag(entry.second) >= 2.f * sMinHullThickness;
+                    };
+                    if (skinned || std::none_of(parts.begin(), parts.end(), outside))
+                        rootBone = *namedRoot;
                 }
                 if (rootBone.empty())
                 {
@@ -1728,23 +1803,11 @@ namespace MWPhysics
                     continue;
                 const std::string target = nearestPart(lower);
                 if (target != lower)
-                {
-                    auto& dst = parts[target].mModelGroups;
-                    auto& src = parts[lower].mModelGroups;
-                    dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                    parts.erase(lower);
-                }
+                    weldTo(lower, target);
             }
 
             // Bone indices in old poses follow the original merge budget.
             std::set<std::string, std::less<>> omittedInLegacy;
-            const auto partDiag = [](const WorkingPart& part) {
-                PartBounds bounds;
-                for (const auto& group : part.mModelGroups)
-                    bounds.add(group);
-                return bounds.diagonal();
-            };
-
             const float minSizeRatio = (archetype == CreatureArchetype::Aquatic) ? 0.09f
                 : (archetype == CreatureArchetype::Arthropod) ? 0.12f : 0.15f;
             if (!skinned)
@@ -1778,10 +1841,7 @@ namespace MWPhysics
                         const std::string target = nearestPart(smallestLeaf);
                         if (target == smallestLeaf)
                             break;
-                        auto& dst = parts[target].mModelGroups;
-                        auto& src = parts[smallestLeaf].mModelGroups;
-                        dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                        parts.erase(smallestLeaf);
+                        weldTo(smallestLeaf, target);
                         continue;
                     }
 
@@ -1801,10 +1861,7 @@ namespace MWPhysics
                             auto cit = parts.find(child);
                             if (cit != parts.end() && !cit->second.mPinned && !cit->second.mHoldsRigid)
                             {
-                                auto& dst = pit->second.mModelGroups;
-                                auto& src = cit->second.mModelGroups;
-                                dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                                parts.erase(cit);
+                                weldTo(child, lower);
                                 mergedParent = true;
                                 break;
                             }
@@ -1812,10 +1869,7 @@ namespace MWPhysics
                         const std::string target = nearestPart(lower);
                         if (target != lower)
                         {
-                            auto& dst = parts[target].mModelGroups;
-                            auto& src = pit->second.mModelGroups;
-                            dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                            parts.erase(pit);
+                            weldTo(lower, target);
                             mergedParent = true;
                             break;
                         }
@@ -1859,10 +1913,7 @@ namespace MWPhysics
                     const std::string target = nearestPart(smallest);
                     if (target == smallest)
                         break;
-                    auto& dst = parts[target].mModelGroups;
-                    auto& src = parts[smallest].mModelGroups;
-                    dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
-                    parts.erase(smallest);
+                    weldTo(smallest, target);
                 }
             }
 
@@ -2145,6 +2196,83 @@ namespace MWPhysics
                 }
             }
 
+            // A rigid spine mesh may be a leaf alongside the next
+            // vertebra. Attach its hull to their common joint. Otherwise
+            // both the visible strut and the chest swing independently
+            // from the base, even with zero constraint error.
+            if (!skinned && !isUprightBiped)
+            {
+                for (const auto& name : td.mOrder)
+                {
+                    if (name == rootBone || !parts.contains(name) || !isSpineSegment(name))
+                        continue;
+                    const auto& parent = td.mBones.at(name).mParentLower;
+                    if (parent.empty() || parts.contains(parent) || !liveBones.contains(parent)
+                        || !isSpineSegment(parent))
+                        continue;
+                    bool branch = false;
+                    bool leaf = true;
+                    for (const auto& [other, part] : parts)
+                    {
+                        if (other == name || other == rootBone)
+                            continue;
+                        const auto chain = ancestorsOf(other);
+                        leaf &= std::find(chain.begin(), chain.end(), name) == chain.end();
+                        branch |= std::find(chain.begin(), chain.end(), parent) != chain.end();
+                    }
+                    if (leaf && branch)
+                    {
+                        preserveLayout();
+                        auto node = parts.extract(name);
+                        node.key() = parent;
+                        parts.insert(std::move(node));
+                    }
+                }
+            }
+
+            // The Sphere Centurion's ball and hip share their parent's
+            // pivot. The Archer's two shells and axle share a pivot above
+            // the ground controller. Form one compound for each assembly
+            // so the pieces cannot swing through one another.
+            std::string formerHub;
+            if (!skinned && parts.at(rootBone).mModelGroups.empty())
+            {
+                const auto pivot = [&](const std::string& bone) { return td.mBones.at(bone).mBindWorld.getTrans(); };
+                const auto atPivot = [&](const std::string& a, const std::string& b) {
+                    return (pivot(a) - pivot(b)).length2() < .0001f;
+                };
+                std::vector<std::string> leaves, assembly;
+                for (const auto& [name, part] : parts)
+                {
+                    if (td.mBones.at(name).mParentLower != rootBone)
+                        continue;
+                    if (atPivot(name, rootBone))
+                        assembly.push_back(name);
+                    else if (std::none_of(parts.begin(), parts.end(),
+                        [&](const auto& entry) { return nearestPart(entry.first) == name; }))
+                        leaves.push_back(name);
+                }
+                // A left/right pair alone can be articulated (e.g. wings).
+                if (assembly.empty())
+                {
+                    for (const auto& hub : leaves)
+                    {
+                        for (const auto& leaf : leaves)
+                            if (atPivot(leaf, hub))
+                                assembly.push_back(leaf);
+                        if (assembly.size() >= 3)
+                            break;
+                        assembly.clear();
+                    }
+                }
+                for (const auto& name : assembly)
+                {
+                    if (namedRoot != td.mOrder.end() && name == *namedRoot)
+                        formerHub = name;
+                    weldTo(name, rootBone);
+                }
+            }
+
             // Some models have a ground-level node with no skin or just
             // a tiny marker mesh (e.g. a silt strider) as the lowest
             // common ancestor of their torso and legs. It is an animation
@@ -2226,6 +2354,14 @@ namespace MWPhysics
                 }
             }
 
+            if (skinned)
+                for (const auto& [name, groups] : td.mMaterialSurfaces)
+                    if (isDescendantOfRoot(name))
+                    {
+                        auto& target = parts.at(parts.contains(name) ? name : nearestPart(name)).mModelGroups;
+                        target.insert(target.end(), groups.begin(), groups.end());
+                    }
+
             std::vector<std::string> ordered;
             std::vector<int> parentIdx;
             std::vector<std::vector<int>> childrenOf(parts.size());
@@ -2235,6 +2371,17 @@ namespace MWPhysics
                     childrenOf[part.mParent].push_back(static_cast<int>(ordered.size()));
                 ordered.push_back(std::move(part.mBone));
                 parentIdx.push_back(part.mParent);
+            }
+            if (!formerHub.empty())
+            {
+                // In 0.5.2 the upper support held the world transform.
+                // Reuse the joint layout but account for
+                // the difference between those two NIF coordinate frames.
+                rig.mLegacyPose = poseLayout(true);
+                rig.mLegacyPose.front().mBone = formerHub;
+                const auto& node = td.mBones.at(formerHub);
+                rig.mLegacyRootHolder = node.mOriginalName;
+                rig.mLegacyRootLocal = node.mBindWorld * osg::Matrixf::inverse(td.mBones.at(rootBone).mBindWorld);
             }
             for (auto& old : rig.mLegacyPose)
             {
@@ -2250,6 +2397,8 @@ namespace MWPhysics
                 for (const auto& old : rig.mLegacyPose)
                     if (old.mBody >= 0)
                         retained[old.mBody] = true;
+                if (!retained.front() && !rig.mLegacyRootHolder.empty())
+                    retained.front() = true;
                 if (!retained.front())
                 {
                     // The discarded control root may have no geometry. Take
@@ -2331,6 +2480,7 @@ namespace MWPhysics
                     LocalGroup lg;
                     lg.mSource = mg.mSource;
                     lg.mPivot = mg.mPivot;
+                    lg.mMaterialGroup = mg.mMaterialGroup;
                     lg.mSkinned = mg.mSkinned;
                     lg.mPoints.reserve(mg.mPoints.size());
                     for (const auto& mp : mg.mPoints)

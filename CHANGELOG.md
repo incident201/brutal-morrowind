@@ -15,6 +15,8 @@ Brutal Morrowind nextgen (unreleased)
     Cut height and angle vary between strikes. A strike through both legs uses one plane.
     Skirts and robes protect the legs from dismemberment, including robes built into creature models.
     Fixed common shirts blocking neck cuts and late cuts launching falling bodies a second time (#127).
+    Clothing now follows inventory changes on separated bodies even far from the map origin.
+    Fixed Centurion Archers staying upright after death. Restored collision for the Sphere Centurion's ball and missing scrib legs (#128).
     Direct melee hits on a corpse take priority over contacts at the edge of the swing.
 
 Brutal Morrowind 0.5.2
