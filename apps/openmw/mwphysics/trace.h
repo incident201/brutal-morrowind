@@ -29,6 +29,7 @@ namespace MWPhysics
 
         void doTrace(const JPH::BodyID actor, const osg::Vec3f& start, const osg::Vec3f& end,
             const JPH::PhysicsSystem* world, const int collisionMask);
+        bool clearsSlidePath(const osg::Vec3f& horizontalNormal, float approachSpeed) const;
         void findGround(const Actor* actor, const osg::Vec3f& start, const osg::Vec3f& end,
             const JPH::PhysicsSystem* physicsSystem);
     };

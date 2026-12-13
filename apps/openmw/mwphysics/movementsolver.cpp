@@ -348,9 +348,19 @@ namespace MWPhysics
             float hitHeight = tracer.mHitPoint.z() - tracer.mEndPos.z() + actor.mHalfExtentsZ;
             osg::Vec3f oldPosition = newPosition;
             bool usedStepLogic = false;
+            // Do not run the stair solver over a limb sweeping across a
+            // slide. Its elevated trace can block on a different link and
+            // consume the rest of the step even though both are moving out.
+            bool clearing = false;
+            if (actor.mBrutalSlideFrictionBlend > 0.f && tracer.mHitObjectLayer == Layers::RAGDOLL)
+            {
+                osg::Vec3f normal(tracer.mPlaneNormal.x(), tracer.mPlaneNormal.y(), 0.f);
+                if (normal.normalize() > .001f)
+                    clearing = tracer.clearsSlidePath(normal, -(actor.mLocomotionVelocity * normal));
+            }
             if (!isActor(tracer.mHitObject))
             {
-                if (hitHeight < Constants::sStepSizeUp)
+                if (hitHeight < Constants::sStepSizeUp && !clearing)
                 {
                     // Try to step up onto it.
                     // NOTE: this modifies newPosition and velocity on its own if successful
@@ -433,18 +443,25 @@ namespace MWPhysics
                     {
                         auto* hitActor = isActor(tracer.mHitObject)
                             ? dynamic_cast<Actor*>(Misc::Convert::toPointerFromUserData<PtrHolder>(tracer.mHitObject->GetUserData())) : nullptr;
-                        const bool slideContact = actor.mBrutalSlideFrictionBlend > 0.f
-                            && actor.mIsOnGround && !actor.mIsOnSlope
-                            && !actor.mInert && !actor.mFlying && !underwater && actor.mStuckFrames == 0 && hitActor
-                            && hitActor->canReceiveSlideKnockdown()
-                            && actor.mSlideActorContactTime < PlayerKinetics::SlideActorContactDuration;
+                        const float approach = -(actor.mLocomotionVelocity * horizontalNormal);
+                        const bool slideContact = actor.mBrutalSlideFrictionBlend > 0.f && actor.mIsOnGround
+                            && !actor.mIsOnSlope && !actor.mInert && !actor.mFlying && !underwater
+                            && actor.mStuckFrames == 0
+                            && actor.mSlideActorContactTime < PlayerKinetics::SlideActorContactDuration
+                            && ((hitActor && hitActor->canReceiveSlideKnockdown()) || (bodyInWay && clearing));
                         if (slideContact)
                         {
-                            // A witnessed foot contact queues a living knockdown.
-                            // Keep only the glide/exit's friction-decayed momentum until
-                            // that short handoff completes; the sweep below still
-                            // blocks actual travel against the standing hull.
+                            // Keep only the friction-decayed momentum through
+                            // knockdown and momentary contact with a yielding
+                            // link. The sweep still blocks actual travel.
                             touchedSlideActor = true;
+                            if (bodyInWay)
+                            {
+                                const float speed = std::min(approach, -(origVelocity * horizontalNormal));
+                                if (speed > 0.f && speed >= actor.mBodyPush.speed)
+                                    actor.mBodyPush
+                                        = { tracer.mHitObject, tracer.mHitPoint, -horizontalNormal, speed, time };
+                            }
                         }
                         else
                         {
@@ -680,6 +697,31 @@ namespace MWPhysics
             actor.mBrutalSlideGroundPoint = groundPoint;
             actor.mBrutalSlideDownhill = actor.mBrutalSliding && isSlidingDownhill(actor.mSimulationVelocity, groundNormal);
         }
+    }
+
+    void MovementSolver::finishSlide(ActorFrameData& frame, const JPH::PhysicsSystem& world)
+    {
+        if (!frame.mIsOnGround || frame.mIsOnSlope
+            || frame.mSlideActorContactTime >= PlayerKinetics::SlideActorContactDuration)
+            return;
+        const auto& push = frame.mBodyPush;
+        const float remaining = std::clamp(push.speed - frame.mSimulationVelocity * push.direction, 0.f, push.speed);
+        const auto start = frame.mPosition + osg::Vec3f(0, 0, frame.mHalfExtentsZ);
+        ActorTracer support;
+        const Stepper stepper(&world, frame.mCollisionObject->GetID());
+        const float distance
+            = stepper.followSlide(start, push.direction, remaining * push.slideStep, frame.mCollisionMask, support);
+        if (distance <= 0.f)
+            return;
+        const auto offset = push.direction * distance;
+        frame.mPosition += offset;
+        frame.mSimulationVelocity += offset / push.slideStep;
+        frame.mStandingOn = support.mHitObject;
+        frame.mWalkingOnWater = support.mHitObjectLayer == Layers::WATER;
+        frame.mBrutalSlideGroundPoint = support.mHitPoint;
+        frame.mBrutalSlideGroundNormal = support.mPlaneNormal;
+        frame.mBrutalSlideDownhill
+            = frame.mBrutalSliding && isSlidingDownhill(frame.mSimulationVelocity, support.mPlaneNormal);
     }
 
     namespace

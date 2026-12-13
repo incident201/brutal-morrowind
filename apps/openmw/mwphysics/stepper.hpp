@@ -22,6 +22,8 @@ namespace MWPhysics
         Stepper(const JPH::PhysicsSystem* colWorld, JPH::BodyID colObj);
 
         ActorTracer findSupport(const osg::Vec3f& position, float distance, int collisionMask) const;
+        float followSlide(const osg::Vec3f& start, const osg::Vec3f& direction, float distance, int collisionMask,
+            ActorTracer& support) const;
         bool withinStepOfGround(const osg::Vec3f& top, int collisionMask) const;
         bool step(osg::Vec3f& position, osg::Vec3f& velocity, float& remainingTime, const bool& onGround,
             bool firstIteration, const int collisionMask);

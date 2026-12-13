@@ -6,6 +6,7 @@ Brutal Morrowind nextgen (unreleased)
     Ragdolls use joint motors, self-collision and the visible surfaces of solid stairs and rocks.
     Disarmed NPCs now reach for the physical weapon even when its model origin is below the floor.
     NPCs can push or walk around fallen bodies. Improved first-person camera clearance during knockdowns and death.
+    Fixed slides stopping against an NPC already thrown sideways by the strike at low frame rates.
     Carried objects and severed parts stay in hand through doors. Parts in other cells share the original inventory.
     Water applies buoyancy and drag to bodies, loose items and physical projectiles.
     Fixed displaced pre-placed corpses, including the missing tax collector in affected older saves.

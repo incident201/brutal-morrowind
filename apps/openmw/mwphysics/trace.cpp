@@ -11,6 +11,7 @@
 #include "actorconvexcallback.hpp"
 #include "joltfilters.hpp"
 #include "joltlayers.hpp"
+#include "playerkinetics.hpp"
 
 namespace MWPhysics
 {
@@ -103,6 +104,22 @@ namespace MWPhysics
             mHitObject = nullptr;
             mHitObjectLayer = 0;
         }
+    }
+
+    bool ActorTracer::clearsSlidePath(const osg::Vec3f& horizontalNormal, float approachSpeed) const
+    {
+        if (mHitObjectLayer != Layers::RAGDOLL || !mHitObject || !mHitObject->IsDynamic() || !mHitObject->IsActive())
+            return false;
+        // A struck limb can pass sideways across the slide for just one
+        // physics step. Use Jolt's contact velocity, including rotation.
+        // Keep the glide if the surface is receding or crossing the path
+        // faster than we close on it. Slow settling motion does not count.
+        const auto velocity
+            = Misc::Convert::toOsg(mHitObject->GetPointVelocity(Misc::Convert::toJolt<JPH::RVec3>(mHitPoint)));
+        const float away = -(velocity * horizontalNormal);
+        const float across = std::abs(velocity.x() * horizontalNormal.y() - velocity.y() * horizontalNormal.x());
+        return away > std::max(PlayerKinetics::StopSpeed, approachSpeed)
+            || across > std::max(PlayerKinetics::StopSpeed, approachSpeed - away);
     }
 
     void ActorTracer::findGround(

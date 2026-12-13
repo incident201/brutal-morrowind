@@ -28,6 +28,24 @@ namespace MWPhysics
     {
     }
 
+    float Stepper::followSlide(const osg::Vec3f& start, const osg::Vec3f& direction, float distance, int collisionMask,
+        ActorTracer& support) const
+    {
+        // The first sweep stopped against a limb at the start of the step.
+        // Recast only unused travel against the new positions, including that
+        // same limb. Never step up, or follow it off the edge of a platform.
+        if (distance <= sCollisionMargin)
+            return 0.f;
+        ActorTracer sweep;
+        sweep.doTrace(mColObj, start, start + direction * distance, mColWorld, collisionMask);
+        if (sweep.mHitObject)
+            distance = distance * sweep.mFraction - sCollisionMargin;
+        if (distance <= 0.f)
+            return 0.f;
+        support = findSupport(start + direction * distance, 2.f * sGroundOffset, collisionMask);
+        return canStepDown(support) && support.mHitObjectLayer != Layers::RAGDOLL ? distance : 0.f;
+    }
+
     ActorTracer Stepper::findSupport(const osg::Vec3f& position, float distance, int collisionMask) const
     {
         const auto end = position - osg::Vec3f(0, 0, distance);

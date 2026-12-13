@@ -48,6 +48,7 @@ namespace MWPhysics
             JPH::PhysicsSystem* collisionWorld, float maxHeight);
         static void move(
             ActorFrameData& actor, float time, const JPH::PhysicsSystem* collisionWorld, const WorldFrameData& worldData);
+        static void finishSlide(ActorFrameData& frame, const JPH::PhysicsSystem& world);
         static void move(ProjectileFrameData& projectile, float time, const JPH::PhysicsSystem* collisionWorld);
         static void unstuck(ActorFrameData& actor, const JPH::PhysicsSystem* collisionWorld);
     };

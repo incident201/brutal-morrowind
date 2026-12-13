@@ -868,6 +868,80 @@ namespace
         EXPECT_NEAR(body->GetPosition().GetX(), 46.f, .5f);
     }
 
+    TEST_F(JoltWorld, SlideRetainsMomentumOnlyAtAClearingContactAndStillStopsAtItsSurface)
+    {
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 22)), RVec3(0, -80, 22), Layers::ACTOR);
+        auto* link = add(new JPH::SphereShape(15), RVec3(0, 0, 20), Layers::RAGDOLL);
+        ActorTracer sweep;
+        const auto clears = [&](Vec3 velocity) {
+            mScheduler.bodies().SetLinearVelocity(link->GetID(), velocity);
+            sweep.doTrace(actor->GetID(), { 0, -80, 22 }, { 0, 80, 22 }, &mWorld, Layers::WORLD | Layers::ACTOR);
+            EXPECT_EQ(sweep.mHitObject, link);
+            EXPECT_NEAR(sweep.mEndPos.y(), -29.f, .2f);
+            return sweep.clearsSlidePath({ 0, -1, 0 }, 278.f);
+        };
+        // One frame of a charged slide through a robed NPC in Vivec.
+        EXPECT_TRUE(clears({ 348, -34, 101 }));
+        EXPECT_TRUE(clears({ -348, -34, 101 }));
+        EXPECT_TRUE(clears({ 0, 310, 0 }));
+        EXPECT_FALSE(clears({ 0, -310, 0 }));
+        EXPECT_FALSE(clears({ 18, 12, 300 }));
+        EXPECT_FALSE(clears(Vec3::sZero()));
+        mScheduler.bodies().DeactivateBody(link->GetID());
+        EXPECT_FALSE(sweep.clearsSlidePath({ 0, -1, 0 }, 278.f));
+        auto* wall = add(new JPH::BoxShape(Vec3(100, 5, 50)), RVec3(0, -35, 50), Layers::WORLD);
+        sweep.doTrace(actor->GetID(), { 0, -80, 22 }, { 0, 80, 22 }, &mWorld, Layers::WORLD | Layers::ACTOR);
+        ASSERT_EQ(sweep.mHitObject, wall);
+        EXPECT_FALSE(sweep.clearsSlidePath({ 0, -1, 0 }, 278.f));
+    }
+
+    TEST_F(JoltWorld, SlideTransfersAtMostOneStepOfClosingMomentumAndNeverPulls)
+    {
+        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
+        body->GetMotionProperties()->SetGravityFactor(0.f);
+        body->GetMotionProperties()->SetLinearDamping(0.f);
+        const auto id = body->GetID();
+        for (const float dt : { 1.f / 60.f, 1.f / 120.f })
+        {
+            mScheduler.bodies().SetLinearVelocity(id, Vec3(10, 300, 0));
+            BodyPushes pushes(mWorld);
+            // The test link has unit mass. A height scale of 1/16 limits
+            // the effective mass to 1/4, so the impulse cannot exceed 25.
+            pushes.add(id, body->GetCenterOfMassPosition(), Vec3::sAxisX(), 110.f, 4.f, dt);
+            ASSERT_EQ(pushes.motors().size(), 1u);
+            step(1, dt);
+            EXPECT_NEAR(body->GetLinearVelocity().GetX(), 35.f, .01f);
+            EXPECT_NEAR(body->GetLinearVelocity().GetY(), 300.f, .01f);
+        }
+        BodyPushes pushes(mWorld);
+        pushes.add(id, body->GetCenterOfMassPosition(), Vec3::sAxisX(), 30.f, 28.f, 1.f / 60.f);
+        mScheduler.bodies().DeactivateBody(id);
+        pushes.add(id, body->GetCenterOfMassPosition(), Vec3::sAxisX(), 300.f, 28.f, 1.f / 60.f);
+        EXPECT_TRUE(pushes.motors().empty());
+        EXPECT_FALSE(body->IsActive());
+    }
+
+    TEST_F(JoltWorld, SlideFollowsOnlyTheVacatedSpaceOnSupportedGround)
+    {
+        const auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 22)), RVec3(0, 0, 23), Layers::ACTOR);
+        auto* link = add(new JPH::SphereShape(15), RVec3(0, 29, 23), Layers::RAGDOLL);
+        const auto* floor = add(new JPH::BoxShape(Vec3(100, 40, 4)), RVec3(0, -20, -4), Layers::WORLD);
+        const Stepper stepper(&mWorld, actor->GetID());
+        ActorTracer support;
+        const auto follow = [&](float distance) {
+            return stepper.followSlide({ 0, 0, 23 }, { 0, 1, 0 }, distance, CollisionMask_Default, support);
+        };
+        EXPECT_NEAR(follow(5.f), 0.f, .05f);
+        mScheduler.bodies().SetPosition(link->GetID(), RVec3(0, 32, 23), JPH::EActivation::Activate);
+        EXPECT_NEAR(follow(5.f), 2.8f, .05f);
+        EXPECT_EQ(support.mHitObject, floor);
+        mScheduler.bodies().SetPosition(link->GetID(), RVec3(80, 32, 23), JPH::EActivation::Activate);
+        EXPECT_FLOAT_EQ(follow(5.f), 5.f);
+        EXPECT_FLOAT_EQ(follow(40.f), 0.f);
+        add(new JPH::BoxShape(Vec3(100, 3, 60)), RVec3(0, 19, 60), Layers::WORLD);
+        EXPECT_NEAR(follow(5.f), 1.8f, .05f);
+    }
+
     TEST_F(JoltWorld, WalkingSweepsBlockMovingLinksWithoutRidingRisingOrCarriedOnes)
     {
         auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), Layers::ACTOR);

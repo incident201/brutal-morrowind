@@ -121,6 +121,7 @@ namespace MWPhysics
             osg::Vec3f point;
             osg::Vec3f direction;
             float speed = 0.f;
+            float slideStep = 0.f;
         } mBodyPush;
         const JPH::Body* mStandingOn;
         bool mIsOnGround;

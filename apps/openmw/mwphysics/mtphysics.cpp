@@ -234,14 +234,28 @@ namespace
         struct UpdatePosition
         {
             MWPhysics::BodyPushes& mPushes;
+            std::optional<LockedActorSimulation>& mSlidingPlayer;
             void operator()(const LockedActorSimulation& sim) const
             {
-                auto& [actor, frameDataRef] = sim;
-                auto& frameData = frameDataRef.get();
+                auto& frameData = sim.second.get();
                 const auto& push = frameData.mBodyPush;
                 if (push.body)
                     mPushes.add(push.body->GetID(), Misc::Convert::toJolt<JPH::RVec3>(push.point),
-                        Misc::Convert::toJolt<JPH::Vec3>(push.direction), push.speed, frameData.mHalfExtentsZ);
+                        Misc::Convert::toJolt<JPH::Vec3>(push.direction), push.speed, frameData.mHalfExtentsZ,
+                        push.slideStep);
+                if (push.slideStep > 0.f)
+                {
+                    // Only the player uses kinetic movement. Commit once,
+                    // after Jolt, so interpolation sees both ends of the step.
+                    mSlidingPlayer = sim;
+                    return;
+                }
+                commit(sim);
+            }
+            static void commit(const LockedActorSimulation& sim)
+            {
+                auto& [actor, frameDataRef] = sim;
+                auto& frameData = frameDataRef.get();
                 if (actor->setPosition(frameData.mPosition))
                 {
                     frameData.mPosition = actor->getPosition(); // account for potential position change made by script
@@ -579,10 +593,16 @@ namespace MWPhysics
                     std::visit(Visitors::WithLockedPtr{ move }, simulations[i]);
                 });
                 BodyPushes pushes(mWorld);
-                const Visitors::UpdatePosition update{ pushes };
+                std::optional<LockedActorSimulation> slidingPlayer;
+                const Visitors::UpdatePosition update{ pushes, slidingPlayer };
                 for (auto& sim : simulations)
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
                 simulateDynamics(dt);
+                if (slidingPlayer)
+                {
+                    MovementSolver::finishSlide(slidingPlayer->second.get(), mWorld);
+                    Visitors::UpdatePosition::commit(*slidingPlayer);
+                }
                 for (const auto& motor : pushes.motors())
                 {
                     if (motor->GetTotalLambdaMotorTranslation().GetX() > 0.f)

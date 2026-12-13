@@ -31,7 +31,8 @@ namespace MWPhysics
                 mWorld.RemoveConstraint(motor);
         }
 
-        void add(JPH::BodyID id, JPH::RVec3Arg point, JPH::Vec3Arg direction, float speed, float halfHeight)
+        void add(JPH::BodyID id, JPH::RVec3Arg point, JPH::Vec3Arg direction, float speed, float halfHeight,
+            float slideStep = 0.f)
         {
             JPH::BodyLockWrite lock(mWorld.GetBodyLockInterface(), id);
             if (!lock.SucceededAndIsInBroadPhase())
@@ -49,12 +50,23 @@ namespace MWPhysics
             // Limit traction to a fraction of the actor's weight. The
             // reference human rig weighs 64. Scale strength by area.
             const float scale = halfHeight / 64.f;
-            const float traction = .65f * 64.f * scale * scale * mWorld.GetGravity().Length();
+            const float mass = 64.f * scale * scale;
+            float force = .65f * mass * mWorld.GetGravity().Length();
+            if (slideStep > 0.f)
+            {
+                // A glancing impact transfers momentum, not walking thrust.
+                // Bound the one-step impulse by the low hull's effective
+                // mass and the closing velocity at the actual contact.
+                const float closing = speed - body.GetPointVelocity(point).Dot(direction);
+                if (closing <= 0.f || !body.IsActive())
+                    return;
+                force = mass * closing / slideStep;
+            }
             JPH::SixDOFConstraintSettings settings;
             settings.mPosition1 = settings.mPosition2 = point;
             settings.mAxisX1 = settings.mAxisX2 = direction;
             settings.mAxisY1 = settings.mAxisY2 = JPH::Vec3::sAxisZ();
-            settings.mMotorSettings[0].SetForceLimits(0.f, traction);
+            settings.mMotorSettings[0].SetForceLimits(0.f, force);
             auto& motor = mMotors.emplace_back(new JPH::SixDOFConstraint(JPH::Body::sFixedToWorld, body, settings));
             motor->SetMotorState(JPH::SixDOFConstraint::EAxis::TranslationX, JPH::EMotorState::Velocity);
             motor->SetTargetVelocityCS(JPH::Vec3(speed, 0.f, 0.f));
