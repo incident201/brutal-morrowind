@@ -436,6 +436,7 @@ namespace MWPhysics
         // Include angular energy in Jolt's principal frame as well.
         const auto gravity = mWorld.GetGravity();
         double totalMass = 0, potential = 0, kinetic = 0;
+        double maxSpinSpeedSquared = 0;
         double penetration = 0;
         double actorPenetration = 0;
         unsigned footContacts = 0;
@@ -468,9 +469,15 @@ namespace MWPhysics
                     const auto axes = body->GetRotation() * motion.GetInertiaRotation();
                     const auto omega = axes.Conjugated() * body->GetAngularVelocity();
                     const auto inverse = motion.GetInverseInertiaDiagonal();
+                    double rotation = 0;
                     for (int i = 0; i < 3; ++i)
                         if (inverse[i] > 0.f)
-                            kinetic += .5 * omega[i] * omega[i] / inverse[i];
+                            rotation += static_cast<double>(omega[i]) * omega[i] / inverse[i];
+                    kinetic += .5 * rotation;
+                    // RMS linear speed due to rotation, per link. Unlike
+                    // rad/s this distinguishes a spinning tip on a tiny
+                    // animated mesh from the same spin of a massive limb.
+                    maxSpinSpeedSquared = std::max(maxSpinSpeedSquared, rotation / mass);
                 }
             }
             if (const auto it = mRagdollTransforms.find(body); it != mRagdollTransforms.end())
@@ -525,6 +532,7 @@ namespace MWPhysics
             result["kineticHeight"] = kinetic / weight;
             result["mechanicalHeight"] = (potential + kinetic) / weight;
         }
+        result["maxSpinRmsSpeed"] = std::sqrt(maxSpinSpeedSquared);
         result["sceneryPenetration"] = sceneryPenetration;
         result["wallContacts"] = walls;
         result["supportContacts"] = supports;

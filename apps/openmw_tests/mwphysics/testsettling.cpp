@@ -600,6 +600,27 @@ namespace
         EXPECT_FALSE(needsRotationSubstep(*body, dt));
     }
 
+    TEST_F(JoltWorld, RotationalSpeedAndEnergyUsePhysicalLinkSizeAndPrincipalAxes)
+    {
+        auto* body = add(new JPH::BoxShape(Vec3(1, 2, 8)), RVec3(0, 0, 10), Layers::RAGDOLL);
+        RagdollController rig;
+        rig.mBodies = { body };
+        auto props = body->GetShape()->GetMassProperties();
+        props.ScaleToMass(12.f);
+        props.Rotate(JPH::Mat44::sRotationX(JPH::JPH_PI / 2));
+        body->GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, props);
+        for (const auto& axis : { Vec3::sAxisY(), Vec3::sAxisZ() })
+        {
+            body->SetAngularVelocity(axis * 3);
+            const auto stats = mScheduler.readRagdollControl(&rig, rig.mBodies);
+            // Long axis is now Y. I / mass = (a^2 + b^2) / 3 for
+            // half extents a and b perpendicular to the rotation axis.
+            const double speedSquared = (axis.GetY() ? 5. : 65.) * 3.;
+            EXPECT_NEAR(stats.at("maxSpinRmsSpeed"), std::sqrt(speedSquared), 1e-4);
+            EXPECT_NEAR(2. * stats.at("gravity") * stats.at("kineticHeight"), speedSquared, 1e-3);
+        }
+    }
+
     TEST_F(JoltWorld, LinkStabilizationPreservesOrdinaryInertiaAndLimitsThinAxialResponse)
     {
         for (float halfLength : { 3.f, 120.f })
