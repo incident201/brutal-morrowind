@@ -622,6 +622,38 @@ namespace
         }
     }
 
+    TEST_F(LimbGeometry, LongHairFollowsTheSkullEvenWithSeparateLocksWeightedToTheBody)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto collar = descriptor(16, "head", "Bip01 Neck", "Bip01 Head", {}, identity);
+        const auto region = [](std::string_view name) { return name == "Bip01 Head" ? 1u : 0u; };
+        const auto affected = [&](std::string_view name) { return region(name) ? LimbSeveringGeometry::Head : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        auto neck = skinPatch(*skeleton, box(0), "Bip01 Head", .01f, .35f);
+        neck.part = ESM::PRT_Neck;
+        auto locks = box(8, -8, 6);
+        appendBox(*locks, *box(8, -14, -9));
+        auto hair = skinPatch(*skeleton, locks, "Bip01 Head", 0.f, 1.f);
+        hair.part = ESM::PRT_Hair;
+        hair.hair = true;
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ neck, hair }, { collar }, pose, pose, region, affected, distal, material, material,
+            1.f, "Bip01 Pelvis", LimbSeveringGeometry::Head)) << cut.failure;
+        ASSERT_EQ(cut.regions[0]->getNumChildren(), 1u);
+        ASSERT_EQ(cut.regions[1]->getNumChildren(), 2u);
+        const auto* moved = cut.regions[1]->getChild(1)->asGeometry();
+        ASSERT_NE(moved, nullptr);
+        const auto& points = *static_cast<const osg::Vec3Array*>(moved->getVertexArray());
+        const auto& original = *static_cast<const osg::Vec3Array*>(locks->getVertexArray());
+        const auto& indices = *static_cast<const osg::DrawElementsUInt*>(locks->getPrimitiveSet(0));
+        ASSERT_EQ(points.size(), indices.size());
+        for (std::size_t i = 0; i < indices.size(); ++i)
+            EXPECT_EQ(points[i], original[indices[i]]);
+        EXPECT_EQ(cut.capLoops, 2u);
+        EXPECT_EQ(cut.seamTearEdges, 0u);
+    }
+
     TEST_F(LimbGeometry, ASeparateTentacleCanFoldBehindTheNeckWithoutBeingCut)
     {
         const auto identity = osg::Matrixf::identity();

@@ -103,6 +103,11 @@ namespace MWRender
         std::string model;
         std::uint64_t fingerprint = 0;
 
+        // Long hair may include separate locks weighted to the back or
+        // shoulders. Keep those weights for posing, outside the body mesh
+        // graphs used to decide which side of a cut owns each triangle.
+        bool partitionSkin() const { return rig && snapshot.part != ESM::PRT_Hair; }
+
         std::optional<osg::Matrixf> pose(std::string_view name, unsigned region, const BoneWorld& skeleton) const
         {
             const auto found = bonePoses.find(std::string(name));
@@ -196,6 +201,11 @@ namespace MWRender
         // patch on one side of the plane, including duplicated UV seams.
         void classifyLocal(std::span<const osg::Vec3f> points, std::span<const std::array<unsigned, 3>> faces)
         {
+            if (snapshot.part == ESM::PRT_Hair && std::ranges::any_of(cuts, [](const auto& c) { return c.bit == Head; }))
+            {
+                islandRegions.assign(points.size(), Head);
+                return;
+            }
             islandRegions.resize(points.size());
             for (auto& mask : islandRegions)
                 mask &= islandCuts;
@@ -702,7 +712,7 @@ namespace MWRender
             for (std::size_t n = 0; n < sources.size(); ++n)
             {
                 const auto& source = *sources[n];
-                if (!source.rig)
+                if (!source.partitionSkin())
                     continue;
                 const auto& points = *static_cast<const osg::Vec3Array*>(source.snapshot.geometry->getVertexArray());
                 const auto offset = static_cast<unsigned>(vertices.size());
@@ -754,7 +764,7 @@ namespace MWRender
             // distal mesh, use joint-local clipping for this waist instead.
             std::size_t offset = 0;
             for (const auto& source : sources)
-                if (source->rig)
+                if (source->partitionSkin())
                 {
                     const auto patch = std::span(regions).subspan(offset, source->distal.size());
                     offset += patch.size();
@@ -778,7 +788,7 @@ namespace MWRender
 
             std::size_t i = 0;
             for (const auto& source : sources)
-                if (source->rig)
+                if (source->partitionSkin())
                 {
                     source->islandCuts |= cut.bit;
                     for (auto& bits : source->islandRegions)
@@ -942,7 +952,7 @@ namespace MWRender
                     for (auto& vertex : source->islandRegions)
                         vertex |= cuts[region - 1].bit;
             }
-            if ((islandMask & ~Waist) && source->rig)
+            if ((islandMask & ~Waist) && source->partitionSkin())
             {
                 const std::span<const osg::Vec3f> points(&positions->front(), positions->size());
                 CutIslands islands(points, triangles.triangles);
