@@ -186,8 +186,23 @@ namespace MWPhysics
         float sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
             const osg::Quat& rotation) const;
         bool heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation, const osg::Vec3f& eye) const;
+        struct SpearFlightParams
+        {
+            bool spearWeapon = false;
+            bool sharpWeapon = false;
+            float weaponWeight = 0.f;
+            float weaponTipY = 0.f;
+            float weaponLength = 0.f;
+        };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
-            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass);
+            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
+            const SpearFlightParams& spear);
+        bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
+            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass)
+        {
+            return releaseHeldObject(owner, linearVelocity, angularVelocity, thrown, adrenaline, mass, SpearFlightParams{});
+        }
+        void setDynamicBodyVelocity(const JPH::Body* body, const osg::Vec3f& linear, const osg::Vec3f& angular);
         void clearHeldState();
         bool hasHeldObject() const;
         osg::Vec3f getHeldCenter() const;
@@ -202,6 +217,12 @@ namespace MWPhysics
             osg::Vec3f hitNormal;
             float mass = 1.f;
             bool adrenaline = false;
+            bool worldHit = false;
+            bool spearWeapon = false;
+            bool sharpWeapon = false;
+            float weaponWeight = 0.f;
+            float weaponTipY = 0.f;
+            float weaponLength = 0.f;
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
         struct DynamicObjectImpact
@@ -315,12 +336,14 @@ namespace MWPhysics
             float age = 0.f;
             float mass = 1.f;
             bool adrenaline = false;
+            SpearFlightParams spear{};
             std::vector<JPH::Body*> parts;
         };
         std::vector<FlyingObjectState> mFlyingObjects;
         std::unordered_map<const JPH::Body*, float> mImpactSoundCooldowns;
         std::vector<FlyingObjectHit> mFlyingHits;
         std::vector<DynamicObjectImpact> mDynamicImpacts;
+        void updateFlyingSpears(float dt);
         void processContacts(float dt);
         void sanitizeRagdollSpawn(
             const std::vector<JPH::Body*>& bodies, JPH::Vec3Arg safeAnchor);

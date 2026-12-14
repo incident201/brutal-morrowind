@@ -1,0 +1,37 @@
+blending_rules:
+  - from: '*'
+    to: 'brutal_grab_weapon:pickup start'
+    easing: linear
+    duration: 0.18
+    clock: animation
+  - from: ''
+    to: 'brutal_grab_weapon:pickup start'
+    easing: linear
+    duration: 0
+  - from: '*'
+    to: 'brutal_grab_weapon:hold start'
+    easing: linear
+    duration: 0.18
+    clock: animation
+  - from: ''
+    to: 'brutal_grab_weapon:hold start'
+    easing: linear
+    duration: 0
+  - from: '*'
+    to: 'brutal_grab_weapon:raise start'
+    easing: linear
+    duration: 0.08
+    clock: animation
+  - from: ''
+    to: 'brutal_grab_weapon:raise start'
+    easing: linear
+    duration: 0
+  - from: '*'
+    to: 'brutal_grab_weapon:drop start'
+    easing: linear
+    duration: 0.12
+    clock: animation
+  - from: ''
+    to: 'brutal_grab_weapon:drop start'
+    easing: linear
+    duration: 0

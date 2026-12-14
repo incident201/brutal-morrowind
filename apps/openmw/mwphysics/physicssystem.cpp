@@ -3653,13 +3653,32 @@ namespace MWPhysics
         mHeldMass = mass;
         const osg::Vec3f half = object->getDynamicHalfExtents();
         const float radius = half.length();
-        const bool dualGrip = weight >= 6.f || radius >= 18.f;
+        bool isMeleeWeapon = false;
+        bool isSharpWeapon = false;
+        if (ptr.getType() == ESM::REC_WEAP)
+        {
+            const auto& type = ptr.get<ESM::Weapon>()->mBase->mData.mType;
+            isSharpWeapon = type == ESM::WeaponType::ShortBladeOneHand
+                || type == ESM::WeaponType::LongBladeOneHand
+                || type == ESM::WeaponType::LongBladeTwoHand
+                || type == ESM::WeaponType::SpearTwoWide
+                || type == ESM::WeaponType::AxeOneHand
+                || type == ESM::WeaponType::AxeTwoHand;
+            const bool isBluntWeapon = type == ESM::WeaponType::BluntOneHand
+                || type == ESM::WeaponType::BluntTwoClose
+                || type == ESM::WeaponType::BluntTwoWide;
+            isMeleeWeapon = isSharpWeapon || isBluntWeapon;
+        }
+        const bool dualGrip = isMeleeWeapon || weight >= 6.f || radius >= 18.f;
         mHeldPoseReady = false;
         mHeldVelocity = {};
         mHeldGrip = {};
         auto& grip = mHeldGrip;
         grip.dual = dualGrip;
-        grip.shield = dualGrip && ptr.getType() == ESM::REC_ARMO
+        grip.meleeWeapon = isMeleeWeapon;
+        grip.sharpWeapon = isSharpWeapon;
+        grip.weaponWeight = weight;
+        grip.shield = dualGrip && !isMeleeWeapon && ptr.getType() == ESM::REC_ARMO
             && ptr.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
         const float scale = ptr.getCellRef().getScale();
         osg::BoundingBox bounds;
@@ -3681,7 +3700,86 @@ namespace MWPhysics
             return slice;
         };
         grip.lengthAxis = largest(largest(0, 1), 2);
-        if (dualGrip)
+        if (isMeleeWeapon)
+        {
+            // Morrowind melee weapon meshes keep the handle at origin (0,0,0) and
+            // extend the blade/shaft along +Y toward the tip (+X edge/guard, +Z flat).
+            // Measure actual mesh cross-sections at both the right-hand handle and the
+            // left-hand blade/shaft support so both hands seat on the real model surface.
+            grip.lengthAxis = 1;
+            grip.depthAxis = 2;
+            const float yMin = bounds.valid() ? bounds._min.y() : -half.y();
+            const float yMax = bounds.valid() ? bounds._max.y() : half.y();
+            const float weaponLen = std::max(8.f, yMax - yMin);
+            const bool isShortBlade = ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
+            const float defaultHandleY = isShortBlade ? -2.f : 0.f;
+            const float handleY = std::clamp(defaultHandleY, yMin + std::min(3.5f, weaponLen * .18f),
+                yMax - std::min(6.f, weaponLen * .35f));
+
+            const auto measureSlice = [&](float yCenter, float halfBand) {
+                osg::BoundingBox slice;
+                for (const auto& vertex : vertices)
+                {
+                    const auto point = vertex * scale;
+                    if (std::abs(point.y() - yCenter) <= halfBand)
+                        slice.expandBy(point);
+                }
+                return slice;
+            };
+
+            const auto handleSlice = measureSlice(handleY, 3.0f);
+            if (handleSlice.valid())
+            {
+                const auto hs = (handleSlice._max - handleSlice._min) * .5f;
+                grip.weaponHandle = osg::Vec3f(handleSlice.center().x(), handleY, handleSlice.center().z());
+                grip.weaponHandleRadius = std::clamp(std::max(hs.x(), hs.z()), .65f, 2.2f);
+            }
+            else
+            {
+                grip.weaponHandle = osg::Vec3f(grip.center.x(), handleY, grip.center.z());
+                grip.weaponHandleRadius = 1.2f;
+            }
+            grip.thickness = grip.weaponHandleRadius;
+            grip.contact = grip.weaponHandle;
+            grip.weaponTipY = yMax;
+            grip.weaponLength = weaponLen;
+
+            // Scan along the blade/shaft ahead of the handle to pick a clean left-hand
+            // support section (preferring ~34u spread while avoiding bulky guards/heads).
+            const float minSupY = handleY + std::min(9.f, weaponLen * .42f);
+            const float maxSupY = std::max(minSupY, yMax - std::min(4.f, weaponLen * .15f));
+            const float idealSupY = std::clamp(handleY + 34.f, minSupY, maxSupY);
+            float bestScore = std::numeric_limits<float>::infinity();
+            float bestY = idealSupY;
+            osg::Vec3f bestCenter(grip.weaponHandle.x(), idealSupY, grip.weaponHandle.z());
+            float bestThickZ = .8f;
+            for (int step = 0; step <= 14; ++step)
+            {
+                const float frac = static_cast<float>(step) / 14.f;
+                const float candY = minSupY + (maxSupY - minSupY) * frac;
+                const auto slice = measureSlice(candY, 2.8f);
+                if (!slice.valid())
+                    continue;
+                const auto sz = (slice._max - slice._min) * .5f;
+                // Penalize bulky weapon heads (hammer/axe heads, broad crossguards) so the
+                // open left palm rests on the clean shaft or flat blade instead of clipping a head.
+                const float headPenalty = std::max(0.f, sz.x() - 3.6f) * 10.f + std::max(0.f, sz.z() - 2.6f) * 14.f;
+                const float distPenalty = std::abs(candY - idealSupY) * .45f;
+                const float score = distPenalty + headPenalty;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestY = candY;
+                    bestCenter = osg::Vec3f(slice.center().x(), candY, slice.center().z());
+                    bestThickZ = std::clamp(sz.z(), .45f, 3.0f);
+                }
+            }
+            grip.weaponSupport = bestCenter;
+            grip.weaponSupportY = bestY;
+            grip.weaponSupportThickness = bestThickZ;
+            grip.span = std::max(6.f, (bestY - handleY) * .5f);
+        }
+        else if (dualGrip)
         {
             grip.depthAxis = grip.half[0] < grip.half[1] ? 0 : 1;
             if (grip.half[2] < grip.half[grip.depthAxis])
@@ -3807,6 +3905,7 @@ namespace MWPhysics
             info->mass = mass;
             info->radius = radius;
             info->dualGrip = dualGrip;
+            info->meleeWeapon = isMeleeWeapon;
         }
         return true;
     }
@@ -3876,6 +3975,7 @@ namespace MWPhysics
             return false;
         }
         const float mass = mHeldMass;
+        const HeldObjectGrip grip = mHeldGrip;
         const Actor* holderActor = holder.isEmpty() ? nullptr : getActor(holder);
         const JPH::Body* owner = holderActor ? holderActor->getCollisionObject() : nullptr;
 
@@ -3884,10 +3984,35 @@ namespace MWPhysics
             aim = osg::Vec3f(0, 1, 0);
         osg::Vec3f vel, ang;
         bool thrown = false;
+        PhysicsTaskScheduler::SpearFlightParams spear{};
         if (throwSpeed <= 0.f)
         {
             vel = aim * 30.f + osg::Vec3f(0, 0, -15.f);
             ang = osg::Vec3f(.8f, -.6f, .3f);
+        }
+        else if (grip.meleeWeapon)
+        {
+            const int aimMask = Layers::WORLD | Layers::ACTOR | Layers::DOOR
+                | Layers::HEIGHTMAP | Layers::DYNAMIC_WORLD | Layers::CAMERA_ONLY;
+            const auto aimHit = castRay(eyePos, eyePos + aim * 2400.f, { holder, mHeldObject }, {}, aimMask, Layers::ACTOR);
+            const osg::Vec3f aimPoint = aimHit.mHit ? aimHit.mHitPos : (eyePos + aim * 1600.f);
+            const osg::Vec3f curCenter = mTaskScheduler->getHeldCenter();
+            osg::Vec3f launchDir = aimPoint - curCenter;
+            if ((aimPoint - eyePos).length() < 35.f || launchDir.normalize() < 1e-3f)
+                launchDir = aim;
+            // Weight-scaled spear launch: lighter blades travel faster and farther, heavy hammers fly shorter/heavier.
+            const float w = std::clamp(grip.weaponWeight, 1.f, 90.f);
+            float speed = std::clamp(1620.f / std::pow(1.f + w / 14.f, .50f), 540.f, 1580.f);
+            if (adrenaline)
+                speed = std::clamp(speed * 1.32f, 950.f, 1850.f);
+            vel = launchDir * speed + osg::Vec3f(0, 0, adrenaline ? 14.f : 36.f);
+            const float along = mHeldVelocity * launchDir;
+            vel += launchDir * std::clamp(along * .25f, -80.f, 120.f)
+                + (mHeldVelocity - launchDir * along) * .06f;
+            // Zero tumble spin on release; aerodynamic alignment keeps tip (+Y) on velocity.
+            ang = {};
+            thrown = true;
+            spear = { true, grip.sharpWeapon, grip.weaponWeight, grip.weaponTipY, grip.weaponLength };
         }
         else
         {
@@ -3921,13 +4046,40 @@ namespace MWPhysics
             ang = right * 8.f + launchDir * 3.f + osg::Vec3f(0, 0, -2.f);
             thrown = true;
         }
-        const bool released = mTaskScheduler->releaseHeldObject(owner, vel, ang, thrown, adrenaline, mass);
+        const bool released = mTaskScheduler->releaseHeldObject(owner, vel, ang, thrown, adrenaline, mass, spear);
         if (mHeldFragment != 0)
             if (const auto found = mRagdolls.find(mHeldObject.mRef); found != mRagdolls.end())
                 found->second->syncDetachedFragmentTransforms(mHeldFragment);
         mHeldObject = MWWorld::Ptr();
         mHeldFragment = 0;
         return released;
+    }
+
+    bool PhysicsSystem::stickDynamicObject(const MWWorld::Ptr& ptr, const osg::Vec3f& position,
+        const osg::Quat& rotation)
+    {
+        if (ptr.isEmpty())
+            return false;
+        const auto found = mObjects.find(ptr.mRef);
+        if (found == mObjects.end())
+            return false;
+        auto& object = *found->second;
+        object.setRotation(rotation);
+        object.updatePosition();
+        object.commitPositionChange();
+        object.makeStatic();
+        return true;
+    }
+
+    void PhysicsSystem::setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear,
+        const osg::Vec3f& angular)
+    {
+        if (ptr.isEmpty())
+            return;
+        const auto found = mObjects.find(ptr.mRef);
+        if (found == mObjects.end())
+            return;
+        mTaskScheduler->setDynamicBodyVelocity(found->second->getCollisionObject(), linear, angular);
     }
 
     std::pair<osg::Vec3f, osg::Quat> PhysicsSystem::getHeldBodyPose() const
@@ -4032,13 +4184,19 @@ namespace MWPhysics
                     }
                 }
             }
-            if (hit.victim.isEmpty())
+            if (hit.victim.isEmpty() && !(entry.worldHit && !hit.item.isEmpty()))
                 continue;
             hit.hitPos = entry.hitPos;
             hit.velocity = entry.velocity;
             hit.hitNormal = entry.hitNormal;
             hit.mass = entry.mass;
             hit.adrenaline = entry.adrenaline;
+            hit.worldHit = entry.worldHit;
+            hit.spearWeapon = entry.spearWeapon;
+            hit.sharpWeapon = entry.sharpWeapon;
+            hit.weaponWeight = entry.weaponWeight;
+            hit.weaponTipY = entry.weaponTipY;
+            hit.weaponLength = entry.weaponLength;
             out.push_back(std::move(hit));
         }
         return out;
@@ -4171,17 +4329,39 @@ namespace MWPhysics
         result.reaction = chooseThrownReaction(hit.victim, hit.attacker, hit.hitPos, horiz, hit.mass);
         result.headHit = result.reaction.find("head_") != std::string::npos;
         // An ordinary throw hurts in proportion to the object's momentum; the head takes
-        // more. A bottle costs about a tenth of a townsperson's health, a warhammer a third.
-        const float damage = hit.adrenaline
-            ? std::clamp(14.f + kinetic * 9.f, 14.f, 45.f)
-            : std::clamp(6.f + kinetic * 6.f, 6.f, 30.f) * (result.headHit ? 1.75f : 1.f);
-        const float fatigueDamage = hit.adrenaline ? 40.f : (result.headHit ? 35.f : 22.f);
+        // more. Thrown melee weapons scale explicitly with weapon weight and impact speed.
+        float damage = 0.f;
+        float fatigueDamage = 0.f;
+        if (hit.spearWeapon)
+        {
+            const float w = std::clamp(hit.weaponWeight, 1.f, 90.f);
+            const float speedScale = std::clamp(speed / 1200.f, .35f, 1.45f);
+            damage = (12.f + std::sqrt(w) * 4.8f) * speedScale;
+            if (result.headHit)
+                damage *= 1.75f;
+            if (hit.adrenaline)
+                damage *= 1.45f;
+            damage = std::clamp(damage, 8.f, 88.f);
+            fatigueDamage = (hit.sharpWeapon ? 24.f : 42.f) * (result.headHit ? 1.4f : 1.f)
+                * (hit.adrenaline ? 1.4f : 1.f);
+        }
+        else
+        {
+            damage = hit.adrenaline
+                ? std::clamp(14.f + kinetic * 9.f, 14.f, 45.f)
+                : std::clamp(6.f + kinetic * 6.f, 6.f, 30.f) * (result.headHit ? 1.75f : 1.f);
+            fatigueDamage = hit.adrenaline ? 40.f : (result.headHit ? 35.f : 22.f);
+        }
         result.damage = damage;
         result.applied = true;
-        // A head hit usually fells the victim: from 60% for light objects to 90% for heavy ones.
-        const bool headKnockdown = !hit.adrenaline && result.headHit
+        // A head hit usually fells the victim; heavy blunt melee weapons can also knock down on body hits.
+        const bool bluntHeavyKnockdown = !hit.adrenaline && hit.spearWeapon && !hit.sharpWeapon
+            && hit.weaponWeight >= 18.f && speed >= 650.f
             && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
-                < std::clamp(.6f + hit.mass * .1f, .6f, .9f);
+                < std::clamp(.35f + (hit.weaponWeight - 18.f) * .012f, .35f, .80f);
+        const bool headKnockdown = (!hit.adrenaline && result.headHit
+            && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
+                < std::clamp(.6f + hit.mass * .1f, .6f, .9f)) || bluntHeavyKnockdown;
 
         if (hit.adrenaline)
         {

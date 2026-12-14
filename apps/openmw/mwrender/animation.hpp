@@ -592,7 +592,8 @@ namespace MWRender
         /// Embed a missile at the visible contact, on the bone nearest the tip.
         /// The stuck missile disappears when its inventory item is taken.
         ProjectileAttachment attachStuckProjectile(VFS::Path::NormalizedView model, const ProjectileContact& contact,
-            const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within = nullptr);
+            const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within = nullptr,
+            float embedOverride = -1.f);
         void removeStuckProjectiles();
         /// Time on the first (original) source's timeline of \a group for a time of the source now playing it,
         /// matched phase by phase through their shared text keys. Weapon models keep their own animation on the

@@ -12,8 +12,8 @@ local I = require('openmw.interfaces')
 local settings = require('scripts.brutal_morrowind.settings')
 local bindings = require('scripts.brutal_morrowind.input_bindings')
 
-local GRAB_SOLO, GRAB_DUAL = 'brutal_grab_solo', 'brutal_grab_dual'
-local THROW_SOLO, THROW_DUAL = 'brutal_throw_solo', 'brutal_throw_dual'
+local GRAB_SOLO, GRAB_DUAL, GRAB_WEAPON = 'brutal_grab_solo', 'brutal_grab_dual', 'brutal_grab_weapon'
+local THROW_SOLO, THROW_DUAL, THROW_WEAPON = 'brutal_throw_solo', 'brutal_throw_dual', 'brutal_throw_weapon'
 local PICKUP_REACH = 155
 
 local state = 'idle'
@@ -21,6 +21,7 @@ local heldItem, requestedItem = nil, nil
 local heldFragment = nil
 local pendingWakeItem = nil
 local dualGrip = false
+local meleeWeapon = false
 local savedStance = nil
 local stateTime = 0
 local useDown = false
@@ -38,8 +39,14 @@ local stats = {
     lastReaction = '', lastHit = nil,
 }
 
-local function grabGroup() return dualGrip and GRAB_DUAL or GRAB_SOLO end
-local function throwGroup() return dualGrip and THROW_DUAL or THROW_SOLO end
+local function grabGroup()
+    if meleeWeapon then return GRAB_WEAPON end
+    return dualGrip and GRAB_DUAL or GRAB_SOLO
+end
+local function throwGroup()
+    if meleeWeapon then return THROW_WEAPON end
+    return dualGrip and THROW_DUAL or THROW_SOLO
+end
 
 local function useDmAnims()
     return settings.get('firstPersonAnimations') == 'darkMessiah'
@@ -73,7 +80,7 @@ local function playSection(group, startKey, stopKey, loops, autoDisable)
 end
 
 local function cancelAnims()
-    for _, g in ipairs({ GRAB_SOLO, GRAB_DUAL, THROW_SOLO, THROW_DUAL }) do
+    for _, g in ipairs({ GRAB_SOLO, GRAB_DUAL, GRAB_WEAPON, THROW_SOLO, THROW_DUAL, THROW_WEAPON }) do
         animation.cancel(self, g)
     end
 end
@@ -90,6 +97,7 @@ local function restoreStance()
         types.Actor.setStance(self, prev)
     end
     heldItem, requestedItem, heldFragment = nil, nil, nil
+    dualGrip, meleeWeapon = false, false
     state, stateTime = 'idle', 0
     pickupCuePlayed = false
     throwAfterPickup = false
@@ -427,6 +435,7 @@ return {
                 heldObject = heldItem,
                 heldFragment = heldFragment,
                 dualGrip = dualGrip,
+                meleeWeapon = meleeWeapon,
                 savedStance = savedStance,
                 grabs = stats.grabs,
                 drops = stats.drops,
@@ -457,6 +466,7 @@ return {
             heldItem = data.object
             heldFragment = data.fragment ~= 0 and data.fragment or nil
             dualGrip = data.dualGrip == true
+            meleeWeapon = data.meleeWeapon == true
             stateTime = 0
             stats.grabs = stats.grabs + 1
             playSection(grabGroup(), 'pickup start', 'pickup stop', 0, false)
@@ -498,7 +508,7 @@ return {
         end,
         onLoad = function(data)
             local previousStance = data and data.stance
-            heldItem, requestedItem, heldFragment, dualGrip, savedStance = nil, nil, nil, false, nil
+            heldItem, requestedItem, heldFragment, dualGrip, meleeWeapon, savedStance = nil, nil, nil, false, false, nil
             pendingWakeItem = data and data.droppedItem or nil
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false

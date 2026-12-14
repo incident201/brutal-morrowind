@@ -20,6 +20,8 @@
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadclas.hpp>
 #include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadskil.hpp>
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadlevlist.hpp>
@@ -110,6 +112,7 @@
 #include "manualref.hpp"
 #include "player.hpp"
 #include "projectilemanager.hpp"
+#include "surfacematerial.hpp"
 #include "weather.hpp"
 
 #include "contentloader.hpp"
@@ -3047,12 +3050,230 @@ namespace MWWorld
         if (!mPhysics)
             return;
         auto lua = MWBase::Environment::get().getLuaManager();
+        auto sounds = MWBase::Environment::get().getSoundManager();
+        const auto playSound = [&](const osg::Vec3f& pos, std::string_view id) {
+            if (sounds && !id.empty())
+                sounds->playSound3D(pos, ESM::RefId::stringRefId(id), 1.f, 1.f);
+        };
+        const auto rayHitTriangle = [](const osg::Vec3f& orig, const osg::Vec3f& dir, float maxLen,
+            const std::array<osg::Vec3f, 3>& tri, float& outT) -> bool {
+            constexpr float eps = 1e-5f;
+            const osg::Vec3f e1 = tri[1] - tri[0];
+            const osg::Vec3f e2 = tri[2] - tri[0];
+            const osg::Vec3f p = dir ^ e2;
+            const float det = e1 * p;
+            if (std::abs(det) < eps)
+                return false;
+            const float invDet = 1.f / det;
+            const osg::Vec3f tvec = orig - tri[0];
+            const float u = (tvec * p) * invDet;
+            if (u < -0.02f || u > 1.02f)
+                return false;
+            const osg::Vec3f qvec = tvec ^ e1;
+            const float v = (dir * qvec) * invDet;
+            if (v < -0.02f || u + v > 1.02f)
+                return false;
+            const float t = (e2 * qvec) * invDet;
+            if (t >= 0.f && t <= maxLen)
+            {
+                outT = t;
+                return true;
+            }
+            return false;
+        };
+
         for (const auto& hit : mPhysics->takeThrownObjectHits())
         {
+            osg::Vec3f flight = hit.velocity;
+            const float speed = flight.normalize();
+            if (speed < 1e-3f)
+                flight = osg::Vec3f(0.f, 1.f, 0.f);
+
+            // Thrown melee weapon striking world geometry / doors / terrain.
+            if (hit.spearWeapon && hit.worldHit)
+            {
+                if (hit.item.isEmpty() || !hit.item.isInCell() || hit.item.mRef->isDeleted())
+                    continue;
+                auto* itemNode = hit.item.getRefData().getBaseNode();
+                const osg::Node::NodeMask savedMask = itemNode ? itemNode->getNodeMask() : 0;
+                if (itemNode)
+                    itemNode->setNodeMask(0);
+                const MWRender::RenderingManager::SurfaceResult surface
+                    = mRendering->castRayForSurface(hit.hitPos - flight * 28.f, hit.hitPos + flight * 64.f);
+                if (itemNode)
+                    itemNode->setNodeMask(savedMask);
+
+                const MWWorld::Ptr struck = surface.mObject;
+                const bool door = !struck.isEmpty() && struck.getClass().isDoor();
+                const bool terrain = surface.mTerrain;
+                const std::string structure = !struck.isEmpty()
+                    ? std::string(struck.getClass().getCorrectedModel(struck).value()) : std::string();
+                const MWWorld::SurfaceMaterial material = MWWorld::classifySurface(surface.mTexture, structure,
+                    door ? MWWorld::SurfaceMaterial::Wood
+                         : (terrain ? MWWorld::SurfaceMaterial::Earth : MWWorld::SurfaceMaterial::Stone));
+                const osg::Vec3f point = surface.mHit ? surface.mPosition : hit.hitPos;
+                osg::Vec3f normal = surface.mHit ? surface.mNormal : hit.hitNormal;
+                if (normal.normalize() < 1e-4f)
+                    normal = -flight;
+                const bool grazing = std::abs(flight * normal) < 0.22f;
+
+                if (hit.sharpWeapon && MWWorld::takesMissiles(material) && !door && !grazing && speed >= 320.f)
+                {
+                    const osg::Quat curRot = itemNode ? itemNode->getAttitude() : osg::Quat();
+                    osg::Vec3f edgeHint = curRot * osg::Vec3f(1.f, 0.f, 0.f);
+                    edgeHint -= flight * (flight * edgeHint);
+                    if (edgeHint.normalize() < 1e-3f)
+                    {
+                        edgeHint = flight ^ osg::Vec3f(0.f, 0.f, 1.f);
+                        if (edgeHint.normalize() < 1e-3f)
+                            edgeHint = osg::Vec3f(1.f, 0.f, 0.f);
+                    }
+                    const osg::Vec3f axisZ = edgeHint ^ flight;
+                    const osg::Quat stuckRot = osg::Matrixf(
+                        edgeHint.x(), edgeHint.y(), edgeHint.z(), 0.f,
+                        flight.x(), flight.y(), flight.z(), 0.f,
+                        axisZ.x(), axisZ.y(), axisZ.z(), 0.f,
+                        0.f, 0.f, 0.f, 1.f).getRotate();
+                    const float depth = material == MWWorld::SurfaceMaterial::Earth
+                        ? std::clamp(hit.weaponLength * .18f, 6.f, 14.f)
+                        : std::clamp(hit.weaponLength * .14f, 5.f, 11.f);
+                    const osg::Vec3f origin = point + flight * depth - flight * hit.weaponTipY;
+                    syncDynamicObject(hit.item, origin, stuckRot, origin, stuckRot, true);
+                    mPhysics->stickDynamicObject(hit.item, origin, stuckRot);
+                    playSound(point, material == MWWorld::SurfaceMaterial::Wood ? "Brutal Arrow Wood" : "Brutal Arrow Flesh");
+                }
+                else
+                {
+                    // Ricochet off metal/stone/doors or blunt weapon bounce.
+                    const float bounce = material == MWWorld::SurfaceMaterial::Metal ? .30f
+                        : (material == MWWorld::SurfaceMaterial::Stone ? .24f : .16f);
+                    osg::Vec3f reflected = hit.velocity - normal * (2.f * (hit.velocity * normal));
+                    reflected = reflected * bounce + normal * std::clamp(speed * .08f, 18.f, 70.f)
+                        + osg::Vec3f(0.f, 0.f, 22.f);
+                    osg::Vec3f spinAxis = normal ^ flight;
+                    if (spinAxis.normalize() < 1e-3f)
+                        spinAxis = osg::Vec3f(1.f, 0.f, 0.f);
+                    const osg::Vec3f ang = spinAxis * std::clamp(speed * .006f, 3.f, 9.f)
+                        + osg::Vec3f(1.5f, -1.2f, 1.f);
+                    mPhysics->setDynamicObjectVelocity(hit.item, reflected, ang);
+                    const std::string_view soundId = material == MWWorld::SurfaceMaterial::Metal
+                        ? "Brutal Arrow Metal"
+                        : (material == MWWorld::SurfaceMaterial::Stone ? "Brutal Arrow Stone" : "Brutal Arrow Wood");
+                    playSound(point, soundId);
+                    if ((material == MWWorld::SurfaceMaterial::Metal || material == MWWorld::SurfaceMaterial::Stone)
+                        && speed >= 360.f)
+                    {
+                        spawnBrutalImpact("wall_sparks", point + normal * .6f, normal, 1.3f, false);
+                    }
+                }
+                continue;
+            }
+
+            // Thrown melee weapon vs NPC shield check before body damage.
+            if (hit.spearWeapon && !hit.victim.isEmpty() && hit.victim.getClass().isNpc()
+                && !hit.victim.getClass().getCreatureStats(hit.victim).isDead()
+                && MWMechanics::canInterceptProjectileWithShield(hit.victim))
+            {
+                if (auto* npcAnim = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(hit.victim)))
+                {
+                    const auto triangles = npcAnim->getProjectileShieldTriangles();
+                    const osg::Vec3f segStart = hit.hitPos - flight * 28.f;
+                    constexpr float segLen = 64.f;
+                    float bestT = segLen + 1.f;
+                    for (const auto& tri : triangles)
+                    {
+                        float t = 0.f;
+                        if (rayHitTriangle(segStart, flight, segLen, tri, t) && t < bestT)
+                            bestT = t;
+                    }
+                    if (bestT <= segLen)
+                    {
+                        const osg::Vec3f shieldPos = segStart + flight * bestT;
+                        const auto& inv = hit.victim.getClass().getInventoryStore(hit.victim);
+                        const auto shieldSlot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                        bool woodenShield = false;
+                        if (shieldSlot != inv.end())
+                        {
+                            const std::string shieldModel(shieldSlot->getClass().getCorrectedModel(*shieldSlot).value());
+                            const auto skill = shieldSlot->getClass().getEquipmentSkill(*shieldSlot);
+                            const auto fallback = skill == ESM::Skill::HeavyArmor
+                                ? MWWorld::SurfaceMaterial::Metal : MWWorld::SurfaceMaterial::Wood;
+                            woodenShield = MWWorld::takesMissiles(MWWorld::classifySurface({}, shieldModel, fallback));
+                        }
+                        if (hit.sharpWeapon && woodenShield && speed >= 320.f && !hit.item.isEmpty())
+                        {
+                            const auto model = hit.item.getClass().getCorrectedModel(hit.item);
+                            const ESM::RefId itemId = hit.item.getCellRef().getRefId();
+                            const bool enchanted = !hit.item.getClass().getEnchantment(hit.item).empty();
+                            if (npcAnim->attachStuckProjectileToShield(
+                                    model, shieldPos, flight, enchanted ? ESM::RefId() : itemId)
+                                == MWRender::ProjectileAttachment::Attached)
+                            {
+                                hit.victim.getClass().getContainerStore(hit.victim).add(hit.item, 1, false);
+                                deleteObject(hit.item);
+                                playSound(shieldPos, "Brutal Arrow Wood");
+                                continue;
+                            }
+                        }
+                        playSound(shieldPos, woodenShield ? "Brutal Arrow Wood" : "Brutal Arrow Metal");
+                        if (!woodenShield && speed >= 360.f)
+                            spawnBrutalImpact("wall_sparks", shieldPos - flight * .6f, -flight, 1.3f, false);
+                        const osg::Vec3f deflect = (-flight) * std::clamp(speed * .22f, 90.f, 260.f)
+                            + osg::Vec3f(0.f, 0.f, 35.f);
+                        mPhysics->setDynamicObjectVelocity(hit.item, deflect, osg::Vec3f(5.f, -3.f, 2.f));
+                        continue;
+                    }
+                }
+            }
+
             const auto res = mPhysics->applyNpcThrownHit(hit);
             if (res.applied)
+            {
                 lua->thrownObjectHit(hit.attacker, hit.item, hit.victim, hit.hitPos, hit.hitNormal, hit.velocity,
                     hit.mass, hit.adrenaline, res.headHit, res.knockedDown, res.reaction, res.damage);
+
+                if (hit.spearWeapon && !hit.item.isEmpty() && hit.item.isInCell() && !hit.item.mRef->isDeleted()
+                    && hit.victim != getPlayerPtr())
+                {
+                    if (hit.sharpWeapon && speed >= 320.f)
+                    {
+                        if (auto* animation = getAnimation(hit.victim))
+                        {
+                            auto contact = animation->findProjectileContact(hit.hitPos, flight);
+                            if (!contact)
+                                contact = animation->findProjectileContact(hit.hitPos + flight * 12.f, flight);
+                            if (contact)
+                            {
+                                const auto model = hit.item.getClass().getCorrectedModel(hit.item);
+                                const ESM::RefId itemId = hit.item.getCellRef().getRefId();
+                                const float embed = std::clamp(
+                                    hit.weaponLength * .42f * std::clamp(speed / 1200.f, .55f, 1.25f), 7.f, 28.f);
+                                if (animation->attachStuckProjectile(model, *contact, flight, itemId, nullptr, embed)
+                                    == MWRender::ProjectileAttachment::Attached)
+                                {
+                                    hit.victim.getClass().getContainerStore(hit.victim).add(hit.item, 1, false);
+                                    deleteObject(hit.item);
+                                    playSound(contact->mPosition, "Brutal Arrow Flesh");
+                                    const bool redBlood = hit.victim.getClass().isNpc()
+                                        ? hit.victim.get<ESM::NPC>()->mBase->mBloodType == 0
+                                        : (hit.victim.getType() == ESM::REC_CREA
+                                            && hit.victim.get<ESM::Creature>()->mBase->mBloodType == 0);
+                                    if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
+                                    {
+                                        if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(animation))
+                                            actorAnim->addBloodDecal(contact->mPosition, contact->mNormal, "projectile",
+                                                false, contact->mPart);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else if (!hit.sharpWeapon)
+                    {
+                        playSound(hit.hitPos, "Heavy Armor Hit");
+                    }
+                }
+            }
         }
         const Ptr player = getPlayerPtr();
         for (const auto& impact : mPhysics->takeDynamicImpacts())
@@ -3672,7 +3893,9 @@ namespace MWWorld
             resolveHeldThrow(false);
             return;
         }
-        const std::string group = mPhysics->getHeldGrip().dual ? "brutal_throw_dual" : "brutal_throw_solo";
+        const auto& heldGrip = mPhysics->getHeldGrip();
+        const std::string group = heldGrip.meleeWeapon ? "brutal_throw_weapon"
+            : (heldGrip.dual ? "brutal_throw_dual" : "brutal_throw_solo");
         const float release = animation ? animation->getTextKeyTime(group + ": release") : -1.f;
         const float time = animation ? animation->getCurrentTime(group) : -1.f;
         const bool atRelease = release >= 0.f && time + .0001f >= release;

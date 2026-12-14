@@ -1063,6 +1063,7 @@ namespace MWLua
                     if (ok)
                     {
                         data["dualGrip"] = info.dualGrip;
+                        data["meleeWeapon"] = info.meleeWeapon;
                         data["radius"] = info.radius;
                         data["mass"] = info.mass;
                         data["halfExtents"] = info.halfExtents;

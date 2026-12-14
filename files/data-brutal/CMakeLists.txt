@@ -7,6 +7,10 @@ endif()
 # script list is appended to builtin.omwscripts (see files/data-mw), so the
 # mod is always loaded. Each feature has its own switch in the mod settings.
 set(BRUTAL_DATA_FILES
+    animations/brutal_fp/brutal_grab_weapon.kf
+    animations/brutal_fp/brutal_grab_weapon.yaml
+    animations/brutal_fp/brutal_throw_weapon.kf
+    animations/brutal_fp/brutal_throw_weapon.yaml
     animations/brutal_fp/idlestorm.kf
     animations/brutal_fp/idlestorm.yaml
     animations/brutal_fp_shield/brutal_sword_wipe.kf

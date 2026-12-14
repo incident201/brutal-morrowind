@@ -177,6 +177,7 @@ namespace MWPhysics
         float mass = 1.f;
         float radius = 4.f;
         bool dualGrip = false;
+        bool meleeWeapon = false;
     };
 
     struct HeldObjectGrip
@@ -191,6 +192,14 @@ namespace MWPhysics
         std::array<osg::Vec3f, 2> shieldGrips{};
         std::array<float, 2> shieldGripRadii{};
         osg::Vec3f headForward, headUp;
+        osg::Vec3f weaponHandle;
+        osg::Vec3f weaponSupport;
+        float weaponHandleRadius = 1.2f;
+        float weaponSupportThickness = 0.8f;
+        float weaponSupportY = 24.f;
+        float weaponTipY = 30.f;
+        float weaponLength = 30.f;
+        float weaponWeight = 5.f;
         bool head = false;
         bool narrowEnd = false;
         bool dual = false;
@@ -198,6 +207,8 @@ namespace MWPhysics
         bool uprightShaft = false;
         bool shield = false;
         bool shieldStraps = false;
+        bool meleeWeapon = false;
+        bool sharpWeapon = false;
     };
 
     struct ThrownObjectHit
@@ -211,6 +222,12 @@ namespace MWPhysics
         float mass = 1.f;
         bool adrenaline = false;
         int ragdollPart = -1;
+        bool worldHit = false;
+        bool spearWeapon = false;
+        bool sharpWeapon = false;
+        float weaponWeight = 0.f;
+        float weaponTipY = 0.f;
+        float weaponLength = 0.f;
     };
 
     struct DynamicObjectImpact
@@ -320,6 +337,8 @@ namespace MWPhysics
         bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline);
+        bool stickDynamicObject(const MWWorld::Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation);
+        void setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear, const osg::Vec3f& angular);
         std::pair<osg::Vec3f, osg::Quat> getHeldBodyPose() const;
         void clearHeldObject();
         bool hasHeldObject() const;

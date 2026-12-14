@@ -2971,14 +2971,15 @@ namespace MWRender
     }
 
     ProjectileAttachment Animation::attachStuckProjectile(VFS::Path::NormalizedView model, const ProjectileContact& contact,
-        const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within)
+        const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within, float embedOverride)
     {
         osg::Vec3f flight = direction;
         if (flight.normalize() < 1e-4f)
             return ProjectileAttachment::NoSurface;
-        // Deeper in flesh than in a shield board.
-        const float embed = within != nullptr ? 3.f : 6.f;
+        // Deeper in flesh than in a shield board; sharp thrown melee weapons can pierce deeper.
+        const float embed = embedOverride >= 0.f ? embedOverride : (within != nullptr ? 3.f : 6.f);
         const osg::Vec3f tipPosition = contact.mPosition + flight * embed;
+        const osg::Vec3f boneProbe = contact.mPosition + flight * std::min(embed, 6.f);
 
         osg::Group* parent = nullptr;
         osg::Matrixf parentToWorld;
@@ -3010,7 +3011,7 @@ namespace MWRender
                 if (paths.empty())
                     continue;
                 const osg::Matrixf toWorld = osg::computeLocalToWorld(paths.front());
-                const float distance = (toWorld.getTrans() - tipPosition).length2();
+                const float distance = (toWorld.getTrans() - boneProbe).length2();
                 if (distance < closest)
                 {
                     closest = distance;

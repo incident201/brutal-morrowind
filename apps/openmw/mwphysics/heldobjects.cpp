@@ -207,7 +207,8 @@ namespace MWPhysics
     }
 
     bool PhysicsTaskScheduler::releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
-        const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass)
+        const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
+        const SpearFlightParams& spear)
     {
         auto held = std::exchange(mHeldState, {});
         if (!held.body || !held.body->IsInBroadPhase())
@@ -217,7 +218,15 @@ namespace MWPhysics
         const auto root = held.body->GetCenterOfMassPosition();
         const auto angular = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
         const auto velocity = Misc::Convert::toJolt<JPH::Vec3>(linearVelocity);
-        FlyingObjectState flight{ held.body, actor, 0.f, mass, adrenaline, {} };
+        if (thrown && spear.spearWeapon && held.fragment.empty() && velocity.LengthSq() > 1e-4f)
+        {
+            const JPH::Quat curQ = held.body->GetRotation().Normalized();
+            const JPH::Vec3 curY = curQ * JPH::Vec3(0.f, 1.f, 0.f);
+            const JPH::Vec3 dir = velocity.Normalized();
+            const JPH::Quat aligned = (JPH::Quat::sFromTo(curY, dir) * curQ).Normalized();
+            bodies().SetRotation(held.body->GetID(), aligned, JPH::EActivation::DontActivate);
+        }
+        FlyingObjectState flight{ held.body, actor, 0.f, mass, adrenaline, thrown ? spear : SpearFlightParams{}, {} };
         const auto launch = [&](JPH::Body* body) {
             const auto id = body->GetID();
             bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
@@ -242,6 +251,40 @@ namespace MWPhysics
         if (thrown)
             mFlyingObjects.push_back(std::move(flight));
         return true;
+    }
+
+    void PhysicsTaskScheduler::setDynamicBodyVelocity(
+        const JPH::Body* body, const osg::Vec3f& linear, const osg::Vec3f& angular)
+    {
+        if (!body || !body->IsDynamic() || !body->IsInBroadPhase())
+            return;
+        const auto id = body->GetID();
+        bodies().SetLinearAndAngularVelocity(
+            id, Misc::Convert::toJolt<JPH::Vec3>(linear), Misc::Convert::toJolt<JPH::Vec3>(angular));
+        bodies().ActivateBody(id);
+    }
+
+    void PhysicsTaskScheduler::updateFlyingSpears(float dt)
+    {
+        if (mFlyingObjects.empty() || dt <= 0.f)
+            return;
+        const float damp = std::exp(-dt * 18.f);
+        for (auto& flight : mFlyingObjects)
+        {
+            if (!flight.body || !flight.spear.spearWeapon || !flight.body->IsActive())
+                continue;
+            const JPH::Vec3 velocity = flight.body->GetLinearVelocity();
+            if (velocity.LengthSq() < 180.f * 180.f)
+                continue;
+            const JPH::Vec3 dir = velocity.Normalized();
+            const JPH::Quat curQ = flight.body->GetRotation().Normalized();
+            const JPH::Vec3 curY = curQ * JPH::Vec3(0.f, 1.f, 0.f);
+            const JPH::Quat targetQ = (JPH::Quat::sFromTo(curY, dir) * curQ).Normalized();
+            const float alpha = std::clamp(dt * (flight.spear.sharpWeapon ? 24.f : 12.f), 0.f, 1.f);
+            const auto id = flight.body->GetID();
+            bodies().SetRotation(id, curQ.SLERP(targetQ, alpha).Normalized(), JPH::EActivation::DontActivate);
+            bodies().SetAngularVelocity(id, flight.body->GetAngularVelocity() * damp);
+        }
     }
 
     void PhysicsTaskScheduler::clearHeldState()
@@ -280,6 +323,38 @@ namespace MWPhysics
             const auto* target = reverse ? contact.a : contact.b;
             const auto normal = reverse ? contact.normal : -contact.normal;
             const auto targetLayer = Layers::group(target->GetObjectLayer());
+            const bool isActorTarget = targetLayer == Layers::ACTOR || targetLayer == Layers::RAGDOLL;
+            const bool isWorldTarget = targetLayer == Layers::WORLD || targetLayer == Layers::HEIGHTMAP
+                || targetLayer == Layers::DOOR || targetLayer == Layers::RIGID_SURFACE
+                || targetLayer == Layers::PROP;
+            bool handledSpear = false;
+            for (auto& flight : mFlyingObjects)
+            {
+                if (!flight.body || !flight.spear.spearWeapon || target == flight.owner
+                    || std::find(flight.parts.begin(), flight.parts.end(), item) == flight.parts.end()
+                    || std::find(flight.parts.begin(), flight.parts.end(), target) != flight.parts.end())
+                    continue;
+                if (!isActorTarget && !isWorldTarget)
+                    continue;
+                const auto velocity = reverse ? contact.velocityB : contact.velocityA;
+                mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
+                    Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline,
+                    !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.weaponWeight,
+                    flight.spear.weaponTipY, flight.spear.weaponLength });
+                if (isActorTarget)
+                {
+                    const auto bounce = velocity * .04f + normal * 32.f + JPH::Vec3(0, 0, 22);
+                    for (auto* part : flight.parts)
+                        bodies().SetLinearAndAngularVelocity(part->GetID(), bounce,
+                            part->GetAngularVelocity() * .25f + JPH::Vec3(2.2f, -1.5f, 1.2f));
+                }
+                mImpactSoundCooldowns[item] = .18f;
+                flight.body = nullptr;
+                handledSpear = true;
+                break;
+            }
+            if (handledSpear)
+                return;
             if (Layers::group(item->GetObjectLayer()) == Layers::PROP && targetLayer != Layers::ACTOR
                 && contact.closingSpeed >= 45.f && !mImpactSoundCooldowns.contains(item))
             {
@@ -287,7 +362,7 @@ namespace MWPhysics
                     Misc::Convert::toOsg(normal), contact.closingSpeed });
                 mImpactSoundCooldowns[item] = .12f;
             }
-            if (targetLayer != Layers::ACTOR && targetLayer != Layers::RAGDOLL)
+            if (!isActorTarget)
                 return;
             for (auto& flight : mFlyingObjects)
             {

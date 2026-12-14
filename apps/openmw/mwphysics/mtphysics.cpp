@@ -927,6 +927,7 @@ namespace MWPhysics
                     action->beforeStep(subDt);
             beforeSuperKickStep();
             applyWaterToDynamicProps(subDt);
+            updateFlyingSpears(subDt);
             mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
             mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
             // Collision steps affect the entire world. Recheck after each

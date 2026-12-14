@@ -1,0 +1,10 @@
+blending_rules:
+  - from: '*'
+    to: 'brutal_throw_weapon:start'
+    easing: linear
+    duration: 0.05
+    clock: animation
+  - from: ''
+    to: 'brutal_throw_weapon:start'
+    easing: linear
+    duration: 0

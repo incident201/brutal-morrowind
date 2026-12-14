@@ -198,7 +198,40 @@ local function addPairedHeadMotion(set, clips, tag)
         add(name..'_follow',name..' '..cfg.hit,name..' stop',cfg.drive,ZERO,'out')
     end
 end
+local function addWeaponThrowHeadMotion(baseSet, clips)
+    if not baseSet then return end
+    local function add(group, tag, from, to, a, b, shape)
+        local key='weapon_throw_'..tag
+        local frames={}
+        for i=0,12 do
+            local u=i/12
+            local w
+            if shape=='drive' then w=u*u*(2.6-1.6*u)
+            elseif shape=='out' then w=1-(1-u)*(1-u)
+            else w=u*u*(3-2*u) end
+            local frame={0,0,0,0,0,0}
+            for k=1,3 do frame[k]=math.rad(a[k]+(b[k]-a[k])*w) end
+            for k=4,6 do frame[k]=a[k]+(b[k]-a[k])*w end
+            frames[#frames+1]=frame
+        end
+        clips[key]={fps=12,loop=false,frames=frames}
+        baseSet[group]=baseSet[group] or {}
+        baseSet[group][#baseSet[group]+1]={start=from,stop=to,clip=key,duration=1}
+    end
+    -- Windup leans back & right with coiled tension; throw commits forward with a strong
+    -- body lunge (y: -3.0 -> +5.5u), shoulder-whip roll (+3.2 -> -5.5 deg) and front-foot drop.
+    local windup={-1.8, 1.4,  3.2,  1.2, -3.0,  0.5}
+    local lunge ={ 3.8,-1.8, -5.5, -1.2,  5.5, -2.2}
+    local settle={ 1.0,-0.4, -1.2,  0.0,  1.0, -0.4}
+    add('brutal_grab_weapon',  'raise',  'raise start', 'raise stop', ZERO,   windup, 'smooth')
+    add('brutal_throw_weapon', 'drive',  'start',       'release',    windup, lunge,  'drive')
+    add('brutal_throw_weapon', 'follow', 'release',     'recover',    lunge,  settle, 'out')
+    add('brutal_throw_weapon', 'stop',   'recover',     'stop',       settle, ZERO,   'smooth')
+end
 if data and data.sets then
+    if data.sets.brutal_fp then
+        addWeaponThrowHeadMotion(data.sets.brutal_fp, data.clips)
+    end
     if data.sets.brutal_fp_paired then
         addPairedHeadMotion(data.sets.brutal_fp_paired.weapontwohand, data.clips, '2c')
     end
