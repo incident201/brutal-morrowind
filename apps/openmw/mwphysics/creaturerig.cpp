@@ -1271,6 +1271,73 @@ namespace MWPhysics
             return segments;
         }
 
+        // A plantigrade foot can share the shin's body. On a digitigrade
+        // biped the same NIF node carries a long, upright metatarsal. If it
+        // is welded to the shin, both halves of a bisected creature can
+        // balance upright on a pair of immovable hooves.
+        WorkingParts extractHocks(const TemplateData& td, const std::set<std::string, std::less<>>& liveBones,
+            const std::array<std::string, 2>& calves, WorkingParts& parts)
+        {
+            if (parts.size() + 2 > LimbSevering::MaxParts)
+                return {};
+
+            std::array<std::string, 2> feet;
+            for (const auto& [toe, node] : td.mBones)
+            {
+                const auto& foot = node.mParentLower;
+                if (toe.find("toe") == std::string::npos || !foot.ends_with(" foot") || parts.contains(foot)
+                    || !liveBones.contains(foot) || !td.mSkinBones.contains(foot))
+                    continue;
+                const auto& ankle = td.mBones.at(foot);
+                const auto& calf = ankle.mParentLower;
+                if (calf != calves[0] && calf != calves[1])
+                    continue;
+                const auto pivot = ankle.mBindWorld.getTrans();
+                const auto shin = pivot - td.mBones.at(calf).mBindWorld.getTrans();
+                const auto paw = node.mBindWorld.getTrans() - pivot;
+                if (shin.length() > 2 * sMinHullThickness && -paw.z() > 2 * sMinHullThickness
+                    && -paw.z() > .5f * std::max(shin.length(), paw.length()))
+                    feet[calf == calves[0] ? 0 : 1] = foot;
+            }
+
+            // Move whole subtrees, including the toes. Only split a pair
+            // when all four resulting links have their own load-bearing skin.
+            std::array<std::vector<std::size_t>, 2> distal;
+            for (unsigned side : { 0u, 1u })
+            {
+                if (feet[side].empty() || !parts.contains(calves[side]))
+                    return {};
+                const auto& groups = parts.at(calves[side]).mModelGroups;
+                PartBounds shin, foot;
+                for (std::size_t i = 0; i < groups.size(); ++i)
+                {
+                    auto name = groups[i].mSource;
+                    while (name != feet[side] && name != calves[side] && td.mBones.contains(name))
+                        name = td.mBones.at(name).mParentLower;
+                    if (name == feet[side])
+                    {
+                        distal[side].push_back(i);
+                        foot.add(groups[i]);
+                    }
+                    else
+                        shin.add(groups[i]);
+                }
+                if (std::min(shin.diagonal(), foot.diagonal()) < 2 * sMinHullThickness)
+                    return {};
+            }
+
+            WorkingParts segments;
+            for (unsigned side : { 0u, 1u })
+            {
+                auto& groups = parts.at(calves[side]).mModelGroups;
+                auto& target = segments[feet[side]].mModelGroups;
+                for (const auto i : distal[side])
+                    target.emplace_back(std::exchange(groups[i], LocalGroup{}));
+                std::erase_if(groups, [](const auto& g) { return g.mPoints.empty(); });
+            }
+            return segments;
+        }
+
         enum class CutModel { Excluded, Humanoid, Automatic };
 
         std::optional<CreatureRig> buildRuntimeCreatureRig(const MWWorld::Ptr& ptr,
@@ -2365,10 +2432,12 @@ namespace MWPhysics
                 }
             }
 
-            if (skinned && !isUprightBiped)
+            if (skinned)
             {
-                auto restored
-                    = extractFoldedLimbs(td, liveBones, bodyDiag, parts, archetype == CreatureArchetype::Aquatic);
+                auto restored = isUprightBiped
+                    ? extractHocks(td, liveBones, { resolvedBiped.at("Bip01 L Calf"), resolvedBiped.at("Bip01 R Calf") },
+                        parts)
+                    : extractFoldedLimbs(td, liveBones, bodyDiag, parts, archetype == CreatureArchetype::Aquatic);
                 if (!restored.empty())
                 {
                     preserveLayout();

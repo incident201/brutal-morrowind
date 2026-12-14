@@ -1555,7 +1555,8 @@ namespace MWPhysics
                     part->setDamping(0.16f, 0.30f);
                     part->mBody->SetFriction(0.54f);
                 }
-                else if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf)
+                else if (role == HumanoidRole::LCalf || role == HumanoidRole::RCalf
+                    || Misc::StringUtils::ciEndsWith(def.mBone, " foot"))
                 {
                     // Moderate boot friction lets legs buckle cleanly without ice-skating.
                     part->setDamping(0.16f, 0.34f);
