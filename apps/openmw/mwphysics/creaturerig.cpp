@@ -1380,8 +1380,12 @@ namespace MWPhysics
                 const auto pivot = ankle.mBindWorld.getTrans();
                 const auto shin = pivot - td.mBones.at(calf).mBindWorld.getTrans();
                 const auto paw = node.mBindWorld.getTrans() - pivot;
+                // A long flat foot can also reach half a shin below the
+                // ankle in a crouched bind pose. Split only if the toe is
+                // further below the ankle than it extends horizontally.
+                const float reach2 = paw.x() * paw.x() + paw.y() * paw.y();
                 if (shin.length() > 2 * sMinHullThickness && -paw.z() > 2 * sMinHullThickness
-                    && -paw.z() > .5f * std::max(shin.length(), paw.length()))
+                    && -paw.z() > .5f * shin.length() && paw.z() * paw.z() > reach2)
                     feet[calf == calves[0] ? 0 : 1] = foot;
             }
 
