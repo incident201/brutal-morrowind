@@ -736,6 +736,26 @@ namespace
         EXPECT_TRUE(blocks(floor, Vec3(-1, 0, 0), .5f));
     }
 
+    TEST_F(JoltWorld, DynamicPropsDoNotBlockActorJumpOrMovementSweep)
+    {
+        const auto* ceiling = add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, 140), Layers::WORLD);
+        const auto* goblet = add(new JPH::BoxShape(Vec3(4, 4, 6)), RVec3(0, 0, 138), Layers::PROP);
+
+        // Upward jump sweep into a dynamic prop overhead must not block.
+        ActorConvexCallback propCallback(JPH::BodyID(), &mWorld, RVec3(0, 0, 66.5f), RVec3(0, 0, 66.5f), 0.f,
+            Vec3(0, 0, 80));
+        propCallback.AddHit(JPH::ShapeCastResult(0.1f, Vec3::sZero(), Vec3::sZero(), Vec3(0, 0, 1), false,
+            JPH::SubShapeID(), JPH::SubShapeID(), goblet->GetID()));
+        EXPECT_FALSE(propCallback.hasHit());
+
+        // Real static world ceiling still blocks jumping as expected.
+        ActorConvexCallback ceilCallback(JPH::BodyID(), &mWorld, RVec3(0, 0, 66.5f), RVec3(0, 0, 66.5f), 0.f,
+            Vec3(0, 0, 80));
+        ceilCallback.AddHit(JPH::ShapeCastResult(0.1f, Vec3::sZero(), Vec3::sZero(), Vec3(0, 0, 1), false,
+            JPH::SubShapeID(), JPH::SubShapeID(), ceiling->GetID()));
+        EXPECT_TRUE(ceilCallback.hasHit());
+    }
+
     TEST_F(JoltWorld, APhysicalBodyRestsOnOnlyTheDetailedSurface)
     {
         add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 0), Layers::RIGID_SURFACE);

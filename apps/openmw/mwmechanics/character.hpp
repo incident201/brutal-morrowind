@@ -531,6 +531,7 @@ namespace MWMechanics
         bool isBrutalNpcActionOffensive() const;
         BrutalNpcAction getBrutalNpcAction() const { return mBrutalNpcAction; }
         bool isBrutalPlayerKicking() const;
+        bool isBrutalPlayerBashing() const;
         bool isBrutalPlayerChargingAttack() const;
         bool canSwordClinch() const;
         bool hasPhysicalDeath() const;

@@ -54,7 +54,7 @@ fragment main {
         float hudClearance = smoothstep(0.10, 0.23, omw_TexCoord.y);
         float streaks = slideStreaks(angle, radius, 68.0, brutalSlideClock, 0.0)
             + 0.55 * slideStreaks(angle, radius, 103.0, brutalSlideClock * 1.5, 101.0);
-        float light = min(streaks, 1.0) * peripheral * hudClearance * brutalSlideAlpha * 0.24;
+        float light = min(streaks, 1.0) * peripheral * hudClearance * brutalSlideAlpha * 0.30;
         // Neutral, cool-white light coexists with the orange adrenaline atlas.
         // No blur, displacement, FOV change or scene-alpha change is involved.
         omw_FragColor = vec4(scene.rgb + vec3(0.92, 0.95, 1.0) * light, scene.a);

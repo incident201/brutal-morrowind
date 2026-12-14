@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -46,6 +47,7 @@ SOUNDS = {
     # Dark Messiah's named slow-motion cues.
     'slow_motion_in': ('player', 'Slow_Motion_In'),
     'slow_motion_out': ('player', 'Slow_Motion_Out'),
+    'exhausted_heartbeat': ('player', 'Heartbeat_1'),
     # Object grab, drop, throw effort/whoosh, and small-object impact sounds.
     'object_pickup': ('inventory', 'Take_Object'),
     'object_drop': ('inventory', 'Drop_Object'),
@@ -90,6 +92,66 @@ MATERIALS = {
 }
 
 def sha(data): return hashlib.sha256(data).hexdigest()
+
+def master_heartbeat_wav(data):
+    """Make Dark Messiah's sub-80Hz heartbeat audible on ordinary speakers/headphones.
+
+    The raw player_heartbeat01.wav puts ~88% of its energy below 80 Hz (22% sub-40 Hz
+    infrasonic rumble). Remove sub-48 Hz rumble, add gentle low-mid harmonics (85-360 Hz),
+    and soft-limit cleanly to -0.35 dBFS so the thump stays deep yet clearly audible.
+    """
+    with wave.open(io.BytesIO(data), 'rb') as wav:
+        params = wav.getparams()
+        if wav.getcomptype() != 'NONE' or wav.getsampwidth() != 2 or wav.getnchannels() != 1:
+            return data
+        sr = wav.getframerate()
+        raw = struct.unpack(f'<{wav.getnframes()}h', wav.readframes(wav.getnframes()))
+
+    def biquad(samples, b0, b1, b2, a1, a2):
+        out = [0.0] * len(samples)
+        x1 = x2 = y1 = y2 = 0.0
+        for i, x in enumerate(samples):
+            y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2, x1 = x1, x
+            y2, y1 = y1, y
+            out[i] = y
+        return out
+
+    def highpass(samples, fc, q=0.707):
+        w0 = 2.0 * math.pi * fc / sr
+        alpha = math.sin(w0) / (2.0 * q)
+        c = math.cos(w0)
+        a0 = 1.0 + alpha
+        return biquad(samples, (1.0 + c) / (2.0 * a0), -(1.0 + c) / a0, (1.0 + c) / (2.0 * a0), -2.0 * c / a0, (1.0 - alpha) / a0)
+
+    def lowpass(samples, fc, q=0.707):
+        w0 = 2.0 * math.pi * fc / sr
+        alpha = math.sin(w0) / (2.0 * q)
+        c = math.cos(w0)
+        a0 = 1.0 + alpha
+        return biquad(samples, (1.0 - c) / (2.0 * a0), (1.0 - c) / a0, (1.0 - c) / (2.0 * a0), -2.0 * c / a0, (1.0 - alpha) / a0)
+
+    def peaking(samples, fc, gain_db, q=1.0):
+        a = 10.0 ** (gain_db / 40.0)
+        w0 = 2.0 * math.pi * fc / sr
+        alpha = math.sin(w0) / (2.0 * q)
+        c = math.cos(w0)
+        a0 = 1.0 + alpha / a
+        return biquad(samples, (1.0 + alpha * a) / a0, -2.0 * c / a0, (1.0 - alpha * a) / a0, -2.0 * c / a0, (1.0 - alpha / a) / a0)
+
+    x = [s / 32768.0 for s in raw]
+    x = highpass(x, 48.0, 0.707)
+    harm = [math.tanh((v + 0.18 * v * v) * 3.2) for v in x]
+    harm = lowpass(highpass(harm, 85.0, 0.707), 360.0, 0.8)
+    mix = peaking([0.65 * a + 0.85 * b for a, b in zip(x, harm)], 135.0, 6.0, 0.9)
+    mix = [math.tanh(v * 1.8) for v in mix]
+    pk = max(abs(v) for v in mix) or 1.0
+    out = [int(max(-32767, min(32767, round((v / pk) * 0.96 * 32767)))) for v in mix]
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wav:
+        wav.setparams(params)
+        wav.writeframes(struct.pack(f'<{len(out)}h', *out))
+    return buf.getvalue()
 
 def keyvalues(text):
     """Small duplicate-preserving Valve KeyValues reader for sound scripts."""
@@ -186,6 +248,8 @@ def main():
                 pcm = wav.readframes(wav.getnframes())
                 if len(pcm) != meta['frames'] * meta['channels'] * meta['sample_width_bytes']:
                     raise ValueError(f'Truncated PCM audio: {original}')
+            if category == 'exhausted_heartbeat':
+                data = master_heartbeat_wav(data)
             path = f'sound/brutal_dm/{category}_{i:02d}.wav'; write(path,data)
             records.append({'path':path,'source':original,'source_reference':reference,**meta})
         sound_data[category] = {'event':event,'script':source_script,

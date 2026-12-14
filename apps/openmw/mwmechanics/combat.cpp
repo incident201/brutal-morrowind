@@ -1271,11 +1271,26 @@ namespace MWMechanics
 
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor)
     {
-        if (actor != getPlayer() || !Settings::game().mBrutalEnabled || !brutalCombatStaminaEnabled()
+        const auto& game = Settings::game();
+        if (actor != getPlayer() || !game.mBrutalEnabled || !game.mBrutalStamina
+            || (!game.mBrutalStaminaCombat && !game.mBrutalStaminaSprint)
             || MWBase::Environment::get().getWorld()->getGodModeState())
             return false;
         const auto& stats = actor.getClass().getCreatureStats(actor);
         return BrutalStamina::exhausted(stats.mBrutalStamina, stats.getFatigue().getCurrent(), stats.getFatigue().getBase());
+    }
+
+    bool rollExhaustedPlayerGuardBreakerKnockdown(const MWWorld::Ptr& target)
+    {
+        constexpr float ExhaustedKnockdownChance = 0.30f;
+        if (target != getPlayer() || !Settings::game().mBrutalRagdoll)
+            return false;
+        auto world = MWBase::Environment::get().getWorld();
+        if (world->getGodModeState() || world->isSwimming(target) || world->isFlying(target))
+            return false;
+        if (!isBrutalMeleeExhausted(target))
+            return false;
+        return Misc::Rng::rollProbability(world->getPrng()) < ExhaustedKnockdownChance;
     }
 
     bool isBrutalWeakMeleeStrike(const MWWorld::Ptr& actor)
@@ -1627,6 +1642,7 @@ namespace MWMechanics
         auto& targetStats = target.getClass().getCreatureStats(target);
         const bool isPlayer = target == getPlayer();
         const bool godmode = isPlayer && world->getGodModeState();
+        const bool playerWasExhausted = isPlayer && !godmode && isBrutalMeleeExhausted(target);
         const double now = world->getTimeManager()->getSimulationTime();
 
         const bool targetGuarding = (isPlayer || (target.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat))
@@ -1656,6 +1672,22 @@ namespace MWMechanics
 
         const float fullPushSpeed = isBash ? 440.f : 540.f;
         const float timedPushSpeed = isBash ? 220.f : 260.f;
+        const float knockdownPushSpeed = isBash ? 340.f : 380.f;
+        auto applyPlayerImpactPush = [&]() {
+            const bool knockedDown = playerWasExhausted && rollExhaustedPlayerGuardBreakerKnockdown(target);
+            if (knockedDown)
+            {
+                const osg::Vec3f velocity
+                    = pushDirection * knockdownPushSpeed + osg::Vec3f(0.f, 0.f, knockdownPushSpeed * .20f);
+                if (world->applyNpcKick(target, velocity, attacker, true))
+                    return;
+            }
+            if (!isBash && isPlayer)
+                world->applyNpcKick(target,
+                    pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
+            else
+                world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
+        };
 
         auto sndMgr = env.getSoundManager();
         if (timedShieldBlock)
@@ -1710,11 +1742,7 @@ namespace MWMechanics
             openBrutalGuard(target);
             if (!godmode)
             {
-                if (!isBash && isPlayer)
-                    world->applyNpcKick(target,
-                        pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
-                else
-                    world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
+                applyPlayerImpactPush();
                 env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, isBash ? 7.f : 6.f, true,
                     getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
@@ -1736,11 +1764,7 @@ namespace MWMechanics
         if (godmode)
             return;
         spendTargetFatigue(20.f);
-        if (!isBash && isPlayer)
-            world->applyNpcKick(target,
-                pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
-        else
-            world->addActorExternalVelocity(target, pushDirection * fullPushSpeed);
+        applyPlayerImpactPush();
         if (!isPlayer)
             env.getMechanicsManager()->staggerActor(target, isBash ? "brutal_hit" : "brutal_push_front");
         env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, isBash ? 7.f : 6.f, true,

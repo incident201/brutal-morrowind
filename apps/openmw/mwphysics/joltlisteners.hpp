@@ -171,6 +171,19 @@ namespace MWPhysics
                     settings.mIsSensor |= (underfoot && deep)
                         || link.GetPointVelocity(point).Dot(towardsActor) <= 0.f;
             }
+            if ((a.GetObjectLayer() == Layers::ACTOR && Layers::group(b.GetObjectLayer()) == Layers::PROP)
+                || (b.GetObjectLayer() == Layers::ACTOR && Layers::group(a.GetObjectLayer()) == Layers::PROP))
+            {
+                const auto& actor = a.GetObjectLayer() == Layers::ACTOR ? a : b;
+                const auto towardsProp = &actor == &a ? manifold.mWorldSpaceNormal : -manifold.mWorldSpaceNormal;
+                const auto point = manifold.GetWorldSpaceContactPointOn1(0);
+                // Keep props from sticking flat on top of an actor's bounding box crown.
+                if (towardsProp.GetZ() > 0.35f || point.GetZ() > actor.GetCenterOfMassPosition().GetZ() + 24.f)
+                {
+                    settings.mCombinedFriction = 0.f;
+                    settings.mCombinedRestitution = std::max(settings.mCombinedRestitution, 0.2f);
+                }
+            }
             const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;
             if (foot && (!added || (a.GetObjectLayer() != Layers::RAGDOLL && b.GetObjectLayer() != Layers::RAGDOLL)))
                 return;

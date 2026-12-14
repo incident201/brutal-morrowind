@@ -1003,6 +1003,8 @@ namespace MWMechanics
         const auto playerActor = player ? mIndex.find(ptr.mRef) : mIndex.end();
         const bool kicking = player && playerActor != mIndex.end()
             && playerActor->second->getCharacterController().isBrutalPlayerKicking();
+        const bool bashing = player && playerActor != mIndex.end()
+            && playerActor->second->getCharacterController().isBrutalPlayerBashing();
         const bool brutalStamina = game.mBrutalEnabled && game.mBrutalStamina;
         const bool brutalCombat = brutalStamina && game.mBrutalStaminaCombat;
         const bool brutalRegen = player && brutalStamina && game.mBrutalStaminaRegen;
@@ -1013,12 +1015,13 @@ namespace MWMechanics
             && !MWBase::Environment::get().getWorld()->getGodModeState();
 
         float recoveryDuration = duration;
-        if (brutalCombat || brutalRegen || npcBrutalRegen)
+        const double simNow = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+        if (brutalCombat || brutalRegen || npcBrutalRegen || brutalSprint)
         {
             const auto actor = mIndex.find(ptr.mRef);
             const bool attacking = !attacksPaused && actor != mIndex.end()
                 && actor->second->getCharacterController().isBrutalMeleeAttackActive();
-            const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+            const double now = simNow;
             if (npcBrutalRegen)
             {
                 if (attacking)
@@ -1036,7 +1039,7 @@ namespace MWMechanics
                 if (brutalRegen)
                 {
                     recoveryDuration = gatedDuration;
-                    if (sliding || kicking)
+                    if (sliding || kicking || bashing)
                     {
                         stats.mBrutalStamina.mRecoveryUntil
                             = std::max(stats.mBrutalStamina.mRecoveryUntil, now + BrutalStamina::RecoveryDelay);
@@ -1044,9 +1047,9 @@ namespace MWMechanics
                     }
                 }
             }
-            if (player && brutalCombat && !MWBase::Environment::get().getWorld()->getGodModeState())
+            if (player && (brutalCombat || brutalSprint) && !MWBase::Environment::get().getWorld()->getGodModeState())
                 BrutalStamina::updateExhaustion(stats.mBrutalStamina, fatigue.getCurrent(), fatigue.getBase());
-            else if (!brutalCombat)
+            else if (!brutalCombat && !brutalSprint)
                 stats.mBrutalStamina.mExhausted = stats.mBrutalStamina.mExhaustedStrike = false;
         }
         else
@@ -1071,11 +1074,18 @@ namespace MWMechanics
                 fatigue.setCurrent(std::max(0.f, fatigue.getCurrent() - cost));
                 stats.setFatigue(fatigue);
             }
+            if (brutalRegen || brutalCombat || brutalSprint)
+            {
+                stats.mBrutalStamina.mRecoveryUntil
+                    = std::max(stats.mBrutalStamina.mRecoveryUntil, simNow + BrutalStamina::RecoveryDelay);
+                if (brutalCombat || brutalSprint)
+                    BrutalStamina::updateExhaustion(stats.mBrutalStamina, fatigue.getCurrent(), fatigue.getBase());
+            }
             // Leave exhaustion visible until the sprint input controller selects a new gait.
             return;
         }
 
-        if ((sliding || kicking) && (brutalCombat || brutalRegen))
+        if ((sliding || kicking || bashing) && (brutalCombat || brutalRegen))
             return;
 
         duration = recoveryDuration;

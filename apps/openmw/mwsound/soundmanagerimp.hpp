@@ -95,6 +95,7 @@ namespace MWSound
         MusicType mMusicType;
 
         bool mListenerUnderwater;
+        float mExhaustionMuffle = 0.0f;
         osg::Vec3f mListenerPos;
         osg::Vec3f mListenerDir;
         osg::Vec3f mListenerUp;

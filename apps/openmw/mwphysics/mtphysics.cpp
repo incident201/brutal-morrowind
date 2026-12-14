@@ -7,6 +7,8 @@
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 
 #include <algorithm>
 #include <atomic>
@@ -55,6 +57,207 @@ namespace
         = std::pair<std::shared_ptr<MWPhysics::Actor>, std::reference_wrapper<MWPhysics::ActorFrameData>>;
     using LockedProjectileSimulation
         = std::pair<std::shared_ptr<MWPhysics::Projectile>, std::reference_wrapper<MWPhysics::ProjectileFrameData>>;
+
+    void pushDynamicPropsForActors(JPH::PhysicsSystem& world, std::vector<MWPhysics::Simulation>& simulations)
+    {
+        struct PropLayerFilter final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return MWPhysics::Layers::group(layer) == MWPhysics::Layers::PROP
+                    && !(layer & MWPhysics::Layers::HELD);
+            }
+        };
+
+        const JPH::SpecifiedBroadPhaseLayerFilter movingFilter(MWPhysics::BroadPhaseLayers::MOVING);
+        const PropLayerFilter propFilter;
+        auto& bodies = world.GetBodyInterface();
+        const auto& lockInterface = world.GetBodyLockInterface();
+        const auto& broadPhase = world.GetBroadPhaseQuery();
+
+        for (auto& sim : simulations)
+        {
+            auto* actorSim = std::get_if<MWPhysics::ActorSimulation>(&sim);
+            if (!actorSim)
+                continue;
+            auto locked = actorSim->lock();
+            if (!locked.has_value())
+                continue;
+            const auto& [actor, frameDataRef] = *locked;
+            const auto& frameData = frameDataRef.get();
+            if (!actor || !actor->isActive() || actor->isRagdoll() || frameData.mInert
+                || frameData.mSkipCollisionDetection
+                || actor->getCollisionObject()->GetObjectLayer() != MWPhysics::Layers::ACTOR)
+                continue;
+
+            const osg::Vec3f pos = frameData.mPosition;
+            const osg::Vec3f prevPos = actor->getPreviousPosition();
+            const osg::Vec3f half = actor->getHalfExtents();
+            const float halfXY = std::max(half.x(), half.y());
+            if (!pos.valid() || halfXY <= 0.f)
+                continue;
+
+            const float feetZ = pos.z();
+            const float topZ = feetZ + 2.f * frameData.mHalfExtentsZ;
+
+            // 1. Overhead shed: keep props from balancing on the actor's flat head box.
+            {
+                const JPH::AABox overhead(
+                    JPH::Vec3(pos.x() - halfXY - 6.f, pos.y() - halfXY - 6.f, topZ - 14.f),
+                    JPH::Vec3(pos.x() + halfXY + 6.f, pos.y() + halfXY + 6.f, topZ + 22.f));
+                JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+                broadPhase.CollideAABox(overhead, hits, movingFilter, propFilter);
+                for (const JPH::BodyID& id : hits.mHits)
+                {
+                    JPH::BodyLockWrite bodyLock(lockInterface, id);
+                    if (!bodyLock.SucceededAndIsInBroadPhase())
+                        continue;
+                    auto& body = bodyLock.GetBody();
+                    if (!body.IsDynamic())
+                        continue;
+                    const JPH::AABox propBounds = body.GetWorldSpaceBounds();
+                    if (propBounds.mMin.GetZ() < topZ - 18.f)
+                        continue;
+                    const JPH::Vec3 com = JPH::Vec3(body.GetCenterOfMassPosition());
+                    JPH::Vec3 out(com.GetX() - pos.x(), com.GetY() - pos.y(), 0.f);
+                    const float dist = out.Length();
+                    if (dist > 1.f)
+                        out /= dist;
+                    else
+                    {
+                        const float angle = static_cast<float>(id.GetIndex() % 12) * (2.f * JPH::JPH_PI / 12.f);
+                        out = JPH::Vec3(std::cos(angle), std::sin(angle), 0.f);
+                    }
+                    JPH::Vec3 vel = body.GetLinearVelocity();
+                    const float radial = vel.Dot(out);
+                    const float targetRadial = 105.f;
+                    if (radial < targetRadial)
+                        vel += out * (targetRadial - radial);
+                    if (vel.GetZ() < 24.f)
+                        vel.SetZ(24.f);
+                    body.SetLinearVelocity(vel);
+                    body.SetAngularVelocity(body.GetAngularVelocity() + JPH::Vec3::sAxisZ().Cross(out) * 5.f);
+                    bodyLock.ReleaseLock();
+                    bodies.ActivateBody(id);
+                }
+            }
+
+            // 2. Slide bowling scatter & locomotion boot push.
+            osg::Vec3f hVel(frameData.mSimulationVelocity.x(), frameData.mSimulationVelocity.y(), 0.f);
+            if (frameData.mBrutalSliding || frameData.mBrutalSlideLow)
+            {
+                const osg::Vec3f loco(frameData.mLocomotionVelocity.x(), frameData.mLocomotionVelocity.y(), 0.f);
+                if (loco.length2() > hVel.length2())
+                    hVel = loco;
+            }
+            const float hSpeed = hVel.length();
+            const bool sliding = frameData.mBrutalSliding || (frameData.mBrutalSlideLow && hSpeed > 60.f);
+            if (!sliding && hSpeed <= 40.f)
+                continue;
+
+            osg::Vec3f dir = hSpeed > 1.f ? (hVel / hSpeed)
+                : osg::Vec3f(std::sin(frameData.mRotation.y()), std::cos(frameData.mRotation.y()), 0.f);
+            if (dir.normalize() < 0.01f)
+                continue;
+            const osg::Vec3f side(dir.y(), -dir.x(), 0.f);
+
+            const float leadDist = sliding ? 46.f : 14.f;
+            const float padXY = halfXY + (sliding ? 16.f : 4.f);
+            const float maxZ = feetZ + (sliding ? 56.f : 30.f);
+            const osg::Vec3f leadPos = pos + dir * leadDist;
+            const float minX = std::min({ prevPos.x(), pos.x(), leadPos.x() }) - padXY;
+            const float maxX = std::max({ prevPos.x(), pos.x(), leadPos.x() }) + padXY;
+            const float minY = std::min({ prevPos.y(), pos.y(), leadPos.y() }) - padXY;
+            const float maxY = std::max({ prevPos.y(), pos.y(), leadPos.y() }) + padXY;
+            const JPH::AABox sweepBox(JPH::Vec3(minX, minY, feetZ - 6.f), JPH::Vec3(maxX, maxY, maxZ));
+
+            JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+            broadPhase.CollideAABox(sweepBox, hits, movingFilter, propFilter);
+            for (const JPH::BodyID& id : hits.mHits)
+            {
+                JPH::BodyLockWrite bodyLock(lockInterface, id);
+                if (!bodyLock.SucceededAndIsInBroadPhase())
+                    continue;
+                auto& body = bodyLock.GetBody();
+                if (!body.IsDynamic())
+                    continue;
+                const JPH::Vec3 com = JPH::Vec3(body.GetCenterOfMassPosition());
+                const JPH::AABox propBounds = body.GetWorldSpaceBounds();
+                if (propBounds.mMin.GetZ() > maxZ || propBounds.mMax.GetZ() < feetZ - 6.f)
+                    continue;
+
+                const osg::Vec3f rel(com.GetX() - pos.x(), com.GetY() - pos.y(), 0.f);
+                const float fwdProj = rel * dir;
+                const float sideProj = rel * side;
+                const float propRadius = 0.5f * std::hypot(
+                    propBounds.mMax.GetX() - propBounds.mMin.GetX(),
+                    propBounds.mMax.GetY() - propBounds.mMin.GetY());
+
+                if (sliding)
+                {
+                    if (std::abs(sideProj) > halfXY + propRadius + 14.f
+                        || fwdProj < -halfXY - 10.f || fwdProj > halfXY + leadDist + propRadius)
+                        continue;
+                }
+                else
+                {
+                    if (rel.length() > halfXY + propRadius + 5.f || fwdProj < -6.f)
+                        continue;
+                }
+
+                const float invMass = body.GetMotionProperties()->GetInverseMass();
+                const float mass = invMass > 0.f ? 1.f / invMass : 1.f;
+                const float lightScale = std::clamp(1.25f / std::sqrt(std::max(mass, 0.35f)), 0.55f, 1.35f);
+
+                osg::Vec3f scatterOsg;
+                float targetH = 0.f;
+                float targetZ = 0.f;
+                float spinRate = 0.f;
+                if (sliding)
+                {
+                    float latSign = sideProj >= 0.f ? 1.f : -1.f;
+                    if (std::abs(sideProj) < 4.f)
+                        latSign = (id.GetIndex() & 1u) ? 1.f : -1.f;
+                    const float latWeight = std::clamp(0.28f + 0.38f * (std::abs(sideProj) / (halfXY + 16.f)),
+                        0.28f, 0.72f);
+                    scatterOsg = dir + side * (latSign * latWeight);
+                    scatterOsg.normalize();
+                    const float effectiveSlideSpeed = std::max(hSpeed, 260.f);
+                    targetH = std::clamp(effectiveSlideSpeed * 0.95f * lightScale, 220.f, 560.f);
+                    targetZ = std::clamp((75.f + effectiveSlideSpeed * 0.14f) * lightScale, 60.f, 165.f);
+                    spinRate = 8.5f * lightScale;
+                }
+                else
+                {
+                    osg::Vec3f radial = rel;
+                    if (radial.normalize() < 0.01f)
+                        radial = dir;
+                    scatterOsg = dir * 0.65f + radial * 0.35f;
+                    scatterOsg.normalize();
+                    targetH = std::clamp(hSpeed * 0.65f * lightScale, 75.f, 240.f);
+                    targetZ = 24.f * std::min(lightScale, 1.1f);
+                    spinRate = 4.f * lightScale;
+                }
+
+                const JPH::Vec3 scatter(scatterOsg.x(), scatterOsg.y(), 0.f);
+                JPH::Vec3 vel = body.GetLinearVelocity();
+                const float curAlong = vel.Dot(scatter);
+                if (curAlong >= targetH * 0.85f)
+                    continue;
+
+                vel += scatter * (targetH - curAlong);
+                if (vel.GetZ() < targetZ)
+                    vel.SetZ(targetZ);
+                body.SetLinearVelocity(vel);
+                body.SetAngularVelocity(body.GetAngularVelocity() + JPH::Vec3::sAxisZ().Cross(scatter) * spinRate);
+                const bool wasReleased = (body.GetObjectLayer() & MWPhysics::Layers::RELEASED) != 0;
+                bodyLock.ReleaseLock();
+                if (wasReleased)
+                    bodies.SetObjectLayer(id, MWPhysics::Layers::PROP);
+                bodies.ActivateBody(id);
+            }
+        }
+    }
 
     namespace Visitors
     {
@@ -638,6 +841,8 @@ namespace MWPhysics
                 const Visitors::UpdatePosition update{ pushes, slidingPlayer };
                 for (auto& sim : simulations)
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
+                if (!mDynamicTransforms.empty())
+                    pushDynamicPropsForActors(mWorld, simulations);
                 simulateDynamics(dt);
                 if (slidingPlayer)
                 {

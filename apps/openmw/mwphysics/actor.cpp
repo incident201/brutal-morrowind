@@ -67,6 +67,25 @@ namespace MWPhysics
             return new JPH::BoxShape(size, radius);
         }
 
+        class StandingClearanceLayerFilter final : public JPH::ObjectLayerFilter
+        {
+        public:
+            explicit StandingClearanceLayerFilter(int mask)
+                : mBase(mask, Layers::ACTOR)
+            {
+            }
+
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                if (Layers::group(layer) == Layers::PROP)
+                    return false;
+                return mBase.ShouldCollide(layer);
+            }
+
+        private:
+            MaskedObjectLayerFilter mBase;
+        };
+
         class StandingClearanceCallback final : public JPH::CollideShapeCollector
         {
         public:
@@ -242,7 +261,7 @@ namespace MWPhysics
             StandingClearanceCallback callback;
             world->GetNarrowPhaseQuery().CollideShape(mStandingShape, JPH::Vec3::sReplicate(1.f),
                 JPH::RMat44::sRotationTranslation(Misc::Convert::toJolt(mRotation), center), {}, center,
-                callback, {}, MaskedObjectLayerFilter(getCollisionMask() & ~Layers::PROJECTILE, Layers::ACTOR),
+                callback, {}, StandingClearanceLayerFilter(getCollisionMask() & ~Layers::PROJECTILE),
                 JPH::IgnoreSingleBodyFilter(getPhysicsBody()));
             blocked = callback.ShouldEarlyOut();
             if (blocked && !low)

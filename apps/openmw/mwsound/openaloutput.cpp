@@ -925,6 +925,26 @@ namespace MWSound
                 alGetError();
             }
 
+            if (mWaterFilter)
+            {
+                alGenFilters(1, &mExhaustionFilter);
+                if (alGetError() == AL_NO_ERROR)
+                {
+                    alFilteri(mExhaustionFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+                    if (alGetError() == AL_NO_ERROR)
+                    {
+                        alFilterf(mExhaustionFilter, AL_LOWPASS_GAIN, 1.0f);
+                        alFilterf(mExhaustionFilter, AL_LOWPASS_GAINHF, 1.0f);
+                    }
+                    else
+                    {
+                        alDeleteFilters(1, &mExhaustionFilter);
+                        mExhaustionFilter = 0;
+                    }
+                    alGetError();
+                }
+            }
+
             alGenAuxiliaryEffectSlots(1, &mEffectSlot);
             alGetError();
 
@@ -992,6 +1012,10 @@ namespace MWSound
         if (mWaterFilter)
             alDeleteFilters(1, &mWaterFilter);
         mWaterFilter = 0;
+        if (mExhaustionFilter)
+            alDeleteFilters(1, &mExhaustionFilter);
+        mExhaustionFilter = 0;
+        mExhaustionMuffle = 0.0f;
 
         if (alEventCallbackSOFT)
             alEventCallbackSOFT(nullptr, nullptr);
@@ -1106,8 +1130,32 @@ namespace MWSound
         return size;
     }
 
+    ALuint OpenALOutput::directFilterFor(bool useenv, Type playType) const
+    {
+        if (useenv && mListenerEnv == Env_Underwater && mWaterFilter)
+            return mWaterFilter;
+        const bool shouldMuffle = useenv || playType == Type::Music;
+        if (shouldMuffle && mExhaustionMuffle > 0.001f && mExhaustionFilter)
+            return mExhaustionFilter;
+        return AL_FILTER_NULL;
+    }
+
+    ALfloat OpenALOutput::exhaustionGainScale(bool useenv, Type playType) const
+    {
+        if (mExhaustionMuffle <= 0.001f)
+            return 1.0f;
+        const bool shouldMuffle = useenv || playType == Type::Music;
+        if (!shouldMuffle)
+            return 1.0f;
+        // When the EFX low-pass filter is active it already attenuates via AL_LOWPASS_GAIN.
+        // Without EFX (or when underwater uses mWaterFilter), duck directly via source gain.
+        if (mExhaustionFilter && !(useenv && mListenerEnv == Env_Underwater && mWaterFilter))
+            return 1.0f;
+        return 1.0f - 0.58f * mExhaustionMuffle;
+    }
+
     void OpenALOutput::initCommon2D(
-        ALuint source, const osg::Vec3f& pos, ALfloat gain, ALfloat pitch, bool loop, bool useenv)
+        ALuint source, const osg::Vec3f& pos, ALfloat gain, ALfloat pitch, bool loop, bool useenv, Type playType)
     {
         alSourcef(source, AL_REFERENCE_DISTANCE, 1.0f);
         alSourcef(source, AL_MAX_DISTANCE, 1000.0f);
@@ -1117,11 +1165,11 @@ namespace MWSound
         if (AL.SOFT_source_spatialize)
             alSourcei(source, AL_SOURCE_SPATIALIZE_SOFT, AL_FALSE);
 
+        if (mWaterFilter || mExhaustionFilter)
+            alSourcei(source, AL_DIRECT_FILTER, directFilterFor(useenv, playType));
         if (useenv)
         {
-            if (mWaterFilter)
-                alSourcei(source, AL_DIRECT_FILTER, (mListenerEnv == Env_Underwater) ? mWaterFilter : AL_FILTER_NULL);
-            else if (mListenerEnv == Env_Underwater)
+            if (!mWaterFilter && mListenerEnv == Env_Underwater)
             {
                 gain *= 0.9f;
                 pitch *= 0.7f;
@@ -1131,11 +1179,10 @@ namespace MWSound
         }
         else
         {
-            if (mWaterFilter)
-                alSourcei(source, AL_DIRECT_FILTER, AL_FILTER_NULL);
             if (mEffectSlot)
                 alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
         }
+        gain *= exhaustionGainScale(useenv, playType);
 
         alSourcef(source, AL_GAIN, gain);
         alSourcef(source, AL_PITCH, pitch);
@@ -1145,7 +1192,7 @@ namespace MWSound
     }
 
     void OpenALOutput::initCommon3D(ALuint source, const osg::Vec3f& pos, const osg::Vec3f& vel, ALfloat mindist,
-        ALfloat maxdist, ALfloat gain, ALfloat pitch, bool loop, bool useenv)
+        ALfloat maxdist, ALfloat gain, ALfloat pitch, bool loop, bool useenv, Type playType)
     {
         alSourcef(source, AL_REFERENCE_DISTANCE, mindist);
         alSourcef(source, AL_MAX_DISTANCE, maxdist);
@@ -1157,11 +1204,11 @@ namespace MWSound
 
         if ((pos - mListenerPos).length2() > maxdist * maxdist)
             gain = 0.0f;
+        if (mWaterFilter || mExhaustionFilter)
+            alSourcei(source, AL_DIRECT_FILTER, directFilterFor(useenv, playType));
         if (useenv)
         {
-            if (mWaterFilter)
-                alSourcei(source, AL_DIRECT_FILTER, (mListenerEnv == Env_Underwater) ? mWaterFilter : AL_FILTER_NULL);
-            else if (mListenerEnv == Env_Underwater)
+            if (!mWaterFilter && mListenerEnv == Env_Underwater)
             {
                 gain *= 0.9f;
                 pitch *= 0.7f;
@@ -1171,11 +1218,10 @@ namespace MWSound
         }
         else
         {
-            if (mWaterFilter)
-                alSourcei(source, AL_DIRECT_FILTER, AL_FILTER_NULL);
             if (mEffectSlot)
                 alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
         }
+        gain *= exhaustionGainScale(useenv, playType);
 
         alSourcef(source, AL_GAIN, gain);
         alSourcef(source, AL_PITCH, pitch);
@@ -1185,13 +1231,14 @@ namespace MWSound
     }
 
     void OpenALOutput::updateCommon(ALuint source, const osg::Vec3f& pos, const osg::Vec3f& vel, ALfloat maxdist,
-        ALfloat gain, ALfloat pitch, bool useenv)
+        ALfloat gain, ALfloat pitch, bool useenv, Type playType)
     {
         if (useenv && mListenerEnv == Env_Underwater && !mWaterFilter)
         {
             gain *= 0.9f;
             pitch *= 0.7f;
         }
+        gain *= exhaustionGainScale(useenv, playType);
 
         alSourcef(source, AL_GAIN, gain);
         alSourcef(source, AL_PITCH, pitch);
@@ -1212,7 +1259,7 @@ namespace MWSound
         source = mFreeSources.front();
 
         initCommon2D(source, sound->getPosition(), sound->getRealVolume(), getTimeScaledPitch(sound),
-            sound->getIsLooping(), sound->getUseEnv());
+            sound->getIsLooping(), sound->getUseEnv(), sound->getPlayType());
         alSourcei(source, AL_BUFFER, GET_PTRID(data));
         alSourcef(source, AL_SEC_OFFSET, offset);
         if (getALError() != AL_NO_ERROR)
@@ -1252,7 +1299,7 @@ namespace MWSound
 
         initCommon3D(source, sound->getPosition(), sound->getVelocity(), sound->getMinDistance(),
             sound->getMaxDistance(), sound->getRealVolume(), getTimeScaledPitch(sound), sound->getIsLooping(),
-            sound->getUseEnv());
+            sound->getUseEnv(), sound->getPlayType());
         alSourcei(source, AL_BUFFER, GET_PTRID(data));
         alSourcef(source, AL_SEC_OFFSET, offset);
         if (getALError() != AL_NO_ERROR)
@@ -1316,7 +1363,7 @@ namespace MWSound
         ALuint source = GET_PTRID(sound->mHandle);
 
         updateCommon(source, sound->getPosition(), sound->getVelocity(), sound->getMaxDistance(),
-            sound->getRealVolume(), getTimeScaledPitch(sound), sound->getUseEnv());
+            sound->getRealVolume(), getTimeScaledPitch(sound), sound->getUseEnv(), sound->getPlayType());
         getALError();
     }
 
@@ -1332,8 +1379,8 @@ namespace MWSound
         if (sound->getIsLooping())
             Log(Debug::Warning) << "Warning: cannot loop stream \"" << decoder->getName() << "\"";
 
-        initCommon2D(
-            source, sound->getPosition(), sound->getRealVolume(), getTimeScaledPitch(sound), false, sound->getUseEnv());
+        initCommon2D(source, sound->getPosition(), sound->getRealVolume(), getTimeScaledPitch(sound), false,
+            sound->getUseEnv(), sound->getPlayType());
         if (getALError() != AL_NO_ERROR)
             return false;
 
@@ -1364,7 +1411,8 @@ namespace MWSound
             Log(Debug::Warning) << "Warning: cannot loop stream \"" << decoder->getName() << "\"";
 
         initCommon3D(source, sound->getPosition(), sound->getVelocity(), sound->getMinDistance(),
-            sound->getMaxDistance(), sound->getRealVolume(), getTimeScaledPitch(sound), false, sound->getUseEnv());
+            sound->getMaxDistance(), sound->getRealVolume(), getTimeScaledPitch(sound), false, sound->getUseEnv(),
+            sound->getPlayType());
         if (getALError() != AL_NO_ERROR)
             return false;
 
@@ -1447,7 +1495,7 @@ namespace MWSound
         ALuint source = stream->mSource;
 
         updateCommon(source, sound->getPosition(), sound->getVelocity(), sound->getMaxDistance(),
-            sound->getRealVolume(), getTimeScaledPitch(sound), sound->getUseEnv());
+            sound->getRealVolume(), getTimeScaledPitch(sound), sound->getUseEnv(), sound->getPlayType());
         getALError();
     }
 
@@ -1473,23 +1521,22 @@ namespace MWSound
 
             if (env != mListenerEnv)
             {
+                mListenerEnv = env;
                 alSpeedOfSound(((env == Env_Underwater) ? Constants::SoundSpeedUnderwater : Constants::SoundSpeedInAir)
                     * Constants::UnitsPerMeter);
 
                 // Update active sources with the environment's direct filter
-                if (mWaterFilter)
+                if (mWaterFilter || mExhaustionFilter)
                 {
-                    ALuint filter = (env == Env_Underwater) ? mWaterFilter : AL_FILTER_NULL;
                     for (Sound* sound : mActiveSounds)
                     {
-                        if (sound->getUseEnv())
-                            alSourcei(GET_PTRID(sound->mHandle), AL_DIRECT_FILTER, filter);
+                        alSourcei(GET_PTRID(sound->mHandle), AL_DIRECT_FILTER,
+                            directFilterFor(sound->getUseEnv(), sound->getPlayType()));
                     }
                     for (Stream* sound : mActiveStreams)
                     {
-                        if (sound->getUseEnv())
-                            alSourcei(reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle)->mSource, AL_DIRECT_FILTER,
-                                filter);
+                        alSourcei(reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle)->mSource, AL_DIRECT_FILTER,
+                            directFilterFor(sound->getUseEnv(), sound->getPlayType()));
                     }
                 }
                 // Update the environment effect
@@ -1503,6 +1550,34 @@ namespace MWSound
         mListenerPos = pos;
         mListenerVel = vel;
         mListenerEnv = env;
+    }
+
+    void OpenALOutput::setExhaustionMuffle(float amount)
+    {
+        amount = std::clamp(amount, 0.0f, 1.0f);
+        if (std::abs(amount - mExhaustionMuffle) <= 0.001f && !((amount == 0.0f) != (mExhaustionMuffle == 0.0f)))
+            return;
+        mExhaustionMuffle = amount;
+        if (!mContext)
+            return;
+        if (mExhaustionFilter)
+        {
+            alFilterf(mExhaustionFilter, AL_LOWPASS_GAIN, 1.0f - 0.58f * mExhaustionMuffle);
+            alFilterf(mExhaustionFilter, AL_LOWPASS_GAINHF, 1.0f - 0.86f * mExhaustionMuffle);
+            for (Sound* sound : mActiveSounds)
+            {
+                if (sound->getUseEnv() || sound->getPlayType() == Type::Music)
+                    alSourcei(GET_PTRID(sound->mHandle), AL_DIRECT_FILTER,
+                        directFilterFor(sound->getUseEnv(), sound->getPlayType()));
+            }
+            for (Stream* sound : mActiveStreams)
+            {
+                if (sound->getUseEnv() || sound->getPlayType() == Type::Music)
+                    alSourcei(reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle)->mSource, AL_DIRECT_FILTER,
+                        directFilterFor(sound->getUseEnv(), sound->getPlayType()));
+            }
+            getALError();
+        }
     }
 
     void OpenALOutput::pauseSounds(int types)
@@ -1589,9 +1664,11 @@ namespace MWSound
         , mContext(nullptr)
         , mListenerEnv(Env_Normal)
         , mWaterFilter(0)
+        , mExhaustionFilter(0)
         , mWaterEffect(0)
         , mDefaultEffect(0)
         , mEffectSlot(0)
+        , mExhaustionMuffle(0.0f)
         , mStreamThread(std::make_unique<StreamThread>())
     {
     }

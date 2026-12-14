@@ -9,7 +9,6 @@ return {
     kickStaminaNeeded = 3, -- mm_player_stamina_needed_for_kick
     kickStaminaNpc = 3, -- stamina_kick_npc: a kick that strikes an NPC
     kickStaminaOther = 1, -- stamina_kick_all: a kick that strikes anything else
-    sprintStaminaNeeded = 3, -- needed to start; an active sprint spends down to zero
     slideStaminaCost = 4, -- spent immediately when the slide starts (misses and finisher slides included)
     slideRunUpTime = 0.35, -- continuous forward sprint/run seconds required before sliding
     slideMinSpeedFraction = 0.80, -- required actual horizontal speed fraction during run-up
@@ -38,8 +37,9 @@ return {
     -- A kick reaching no living actor strikes a ragdoll corpse or severed head.
     ragdollKickSpeed = 420,
     ragdollKickLift = 0.35,
-    -- Shield bash from the raised guard (Dark Messiah layer_parry_sword_shield_bash:
-    -- HitPow 0.01, always pushes, breaks the target's guard, costs no stamina).
+    -- Shield bash from the raised guard: breaks the target's guard and spends
+    -- stamina up front on launch (including misses), uniform with kick and slide.
+    bashStaminaCost = 2.5,
     bashWindup = 0.30, -- source hit event 2102
     guardChargeTime = 0.36, -- Dark Messiah's mm_player_mintime_to_bigslash, scaled: a longer press charges
     bashHealthDamage = 1,

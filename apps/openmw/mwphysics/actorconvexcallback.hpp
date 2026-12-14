@@ -68,6 +68,11 @@ namespace MWPhysics
 
             const JPH::ObjectLayer collisionGroup = Layers::group(body->GetObjectLayer());
 
+            // Dynamic physical props (goblets, plates, books, etc.) must never
+            // act as immovable walls, ceilings, or jump blockers for actors.
+            if (collisionGroup == Layers::PROP && body->IsDynamic())
+                return;
+
             // A fast-moving obstacle still blocks a horizontal sweep.
             // Ignoring it for one step lets the walker overtake a body
             // being pushed, then overlap it as soon as it slows down.

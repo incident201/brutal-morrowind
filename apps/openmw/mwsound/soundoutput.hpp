@@ -65,6 +65,8 @@ namespace MWSound
             const osg::Vec3f& vel, Environment env)
             = 0;
 
+        virtual void setExhaustionMuffle(float /*amount*/) {}
+
         virtual void pauseSounds(int types) = 0;
         virtual void resumeSounds(int types) = 0;
 

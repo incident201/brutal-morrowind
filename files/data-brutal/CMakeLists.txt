@@ -25,6 +25,7 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/config.lua
     scripts/brutal_morrowind/decapitation.lua
     scripts/brutal_morrowind/effects_global.lua
+    scripts/brutal_morrowind/exhaustion_fx.lua
     scripts/brutal_morrowind/feedback_player.lua
     scripts/brutal_morrowind/global.lua
     scripts/brutal_morrowind/input_bindings.lua
@@ -43,6 +44,7 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/stamina.lua
     shaders/brutal_adrenaline.omwfx
     shaders/brutal_clinch_blur.omwfx
+    shaders/brutal_exhaustion.omwfx
     shaders/brutal_slide_speed.omwfx
 )
 

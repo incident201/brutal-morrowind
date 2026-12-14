@@ -35,6 +35,8 @@
 #include "../mwworld/class.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
+#include "../mwmechanics/combat.hpp"
+#include "../mwmechanics/creaturestats.hpp"
 
 #include "../mwrender/animation.hpp"
 
@@ -1204,6 +1206,30 @@ namespace MWSound
 
         mOutput->startUpdate();
         mOutput->updateListener(mListenerPos, mListenerDir, mListenerUp, mListenerVel, env);
+
+        {
+            const auto& envRef = MWBase::Environment::get();
+            const bool running = envRef.getStateManager()->getState() == MWBase::StateManager::State_Running;
+            bool exhausted = false;
+            if (running && !envRef.getWindowManager()->isGuiMode())
+            {
+                const MWWorld::Ptr player = MWMechanics::getPlayer();
+                if (!player.isEmpty() && !player.getClass().getCreatureStats(player).isDead())
+                    exhausted = MWMechanics::isBrutalMeleeExhausted(player);
+            }
+            if (!running)
+                mExhaustionMuffle = 0.0f;
+            else
+            {
+                const float target = exhausted ? 1.0f : 0.0f;
+                const float step = exhausted ? (duration / 0.22f) : (duration / 0.42f);
+                if (mExhaustionMuffle < target)
+                    mExhaustionMuffle = std::min(target, mExhaustionMuffle + step);
+                else if (mExhaustionMuffle > target)
+                    mExhaustionMuffle = std::max(target, mExhaustionMuffle - step);
+            }
+            mOutput->setExhaustionMuffle(mExhaustionMuffle);
+        }
 
         updateMusic(duration);
 

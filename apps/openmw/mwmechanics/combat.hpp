@@ -54,6 +54,7 @@ namespace MWMechanics
 
     bool isBrutalClinchProtected(const MWWorld::Ptr& actor);
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor);
+    bool rollExhaustedPlayerGuardBreakerKnockdown(const MWWorld::Ptr& target);
     bool isBrutalWeakMeleeStrike(const MWWorld::Ptr& actor);
     void recordBrutalNpcHealthLoss(const MWWorld::Ptr& actor, float previousHealth);
 

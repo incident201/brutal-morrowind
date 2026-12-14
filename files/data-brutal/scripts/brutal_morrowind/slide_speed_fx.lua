@@ -6,7 +6,7 @@ local I = require('openmw.interfaces')
 local postprocessing = require('openmw.postprocessing')
 local shader, checked, warmed, warmFrames = nil, false, false, nil
 local active
-local alpha, clock, speed, phase = 0, 0, 0, 0
+local alpha, clock, speed, phase, readyFlag = 0, 0, 0, 0, false
 local previousRealTime, previousSimulationTime, previousPosition, previousCell, sampleAge
 
 local function clamp(value, low, high)
@@ -30,7 +30,7 @@ end
 local function resetSamples()
     previousSimulationTime, previousPosition, previousCell = nil, nil, nil
     sampleAge = 0
-    speed, phase = 0, 0
+    speed, phase, readyFlag = 0, 0, false
 end
 
 local function destroy()
@@ -50,12 +50,13 @@ local function visible()
         and types.Player.getControlSwitch(self, types.Player.CONTROL_SWITCH.Fighting)
 end
 
-local function sampleMovement(state, simulationTime, realDt)
+local function sampleMovement(state, slideReady, runSpeed, simulationTime, realDt)
     local position = self.position
     local nextPhase = state and state.phase or 0
+    local activeMotion = nextPhase ~= 0 or slideReady == true
     local simDt = previousSimulationTime and simulationTime - previousSimulationTime or 0
     sampleAge = (sampleAge or 0) + realDt
-    if nextPhase == 0 then
+    if not activeMotion then
         speed = 0
     elseif previousPosition and previousCell == self.cell and simDt > 0 and simDt <= 0.25
         and sampleAge >= 0.035 then
@@ -69,17 +70,21 @@ local function sampleMovement(state, simulationTime, realDt)
     elseif simDt < 0 or simDt > 0.25 or previousCell ~= self.cell then
         speed = 0
     end
+    if slideReady == true and runSpeed and runSpeed > speed then
+        speed = runSpeed
+    end
     -- Average over a few render frames so fixed physics steps at a high render
     -- rate cannot make an unmoving/moving alternation flash the screen effect.
-    if nextPhase == 0 or not previousPosition or sampleAge >= 0.035
+    if not activeMotion or not previousPosition or sampleAge >= 0.035
         or previousCell ~= self.cell or simDt < 0 or simDt > 0.25 then
         previousPosition, previousCell, previousSimulationTime = position, self.cell, simulationTime
         sampleAge = 0
     end
     phase = nextPhase
+    readyFlag = slideReady == true
 end
 
-local function draw(state)
+local function draw(state, slideReady, runSpeed)
     local now = core.getRealTime()
     local rawDt = previousRealTime and now - previousRealTime or 0
     previousRealTime = now
@@ -98,12 +103,20 @@ local function draw(state)
         rawDt = 0
     end
     local dt = math.max(rawDt, 0)
-    sampleMovement(state, core.getSimulationTime(), dt)
+    sampleMovement(state, slideReady, runSpeed, core.getSimulationTime(), dt)
     if not checked then
         checked = true
         shader = postprocessing.load('brutal_slide_speed')
     end
     if not shader then return end
+    -- Re-attach cleanly if PostProcessor::loadChain() cleared dynamic shaders
+    -- (e.g. when the user toggles [Post Processing] enabled or reloads shaders).
+    if warmed and not shader:isEnabled() then
+        shader:setFloat('brutalSlideAlpha', 0)
+        shader:setFloat('brutalSlideClock', clock)
+        setEnabled(true)
+        active = nil
+    end
     if not warmed then
         -- Identity warmup avoids compiling the technique on the first slide.
         shader:setFloat('brutalSlideAlpha', 0)
@@ -118,9 +131,13 @@ local function draw(state)
         return
     end
     local motion = clamp((speed - 25) / 545, 0, 1)
+    if phase == 0 and readyFlag then
+        motion = math.max(motion, 0.65)
+    end
     local blend = state and clamp(state.blend or 0, 0, 1) or 0
     local weight = phase == 1 and (0.4 + 0.6 * math.sqrt(blend))
-        or phase == 2 and 1 or phase == 3 and math.sqrt(blend) * 0.7 or 0
+        or phase == 2 and 1 or phase == 3 and math.sqrt(blend) * 0.7
+        or (readyFlag and 0.78 or 0)
     local target = weight * math.sqrt(motion)
     local previousAlpha = alpha
     alpha = alpha + clamp(target - alpha, -dt / 0.18, dt / 0.11)
@@ -141,6 +158,6 @@ return {
     destroy = destroy,
     status = function()
         return {visible=shader and shader:isEnabled() and alpha > 0.001 or false,
-            alpha=alpha, clock=clock, speed=speed, phase=phase, warmed=warmed}
+            alpha=alpha, clock=clock, speed=speed, phase=phase, ready=readyFlag, warmed=warmed}
     end,
 }

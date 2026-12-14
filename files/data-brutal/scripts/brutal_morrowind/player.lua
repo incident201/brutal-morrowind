@@ -403,7 +403,8 @@ end
 
 -- Shield bash: attack while the shield is raised. The guard stays up throughout.
 local function tryBash()
-    if not settings.get('shieldBashEnabled') or types.Actor.isAttackExhausted(self) then return false end
+    if not settings.get('shieldBashEnabled') then return false end
+    if settings.get('staminaCombat') and types.Actor.isAttackExhausted(self) then return false end
     local equipped=types.Actor.getEquipment(self)
     local shield=equipped[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
     if not shield or not types.Armor.objectIsInstance(shield)then return false end
@@ -421,6 +422,12 @@ local function tryBash()
         or animation.getCompletion(self, 'brutal_kick1h') ~= nil
         or animation.getCompletion(self, 'brutal_kick1h_low') ~= nil then return false end
     bash, bashWindup = 1 / kickTimeScale(), C.bashWindup
+    -- Spend shield bash stamina up front on launch (including air whiffs) so
+    -- kick, slide, and shield bash share uniform stamina and exhaustion rules.
+    if settings.get('staminaCombat') then
+        local fatigue = types.Actor.stats.dynamic.fatigue(self)
+        fatigue.current = math.max(0, fatigue.current - fatigue.base * C.bashStaminaCost / C.staminaMax)
+    end
     bashVisualTarget = nil
     bashVisualSeq = bashVisualSeq + 1
     local visualSeq = bashVisualSeq
@@ -449,7 +456,6 @@ local function updateBash(dt, scale)
     bashWindup = bashWindup - dt / scale
     if bashWindup > 0 then return end
     bashWindup = nil
-    if types.Actor.isAttackExhausted(self) then return end
     local target, direction = chooseTarget()
     bashes = bashes + 1
     if not target then

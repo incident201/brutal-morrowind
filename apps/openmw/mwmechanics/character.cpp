@@ -6021,8 +6021,13 @@ namespace MWMechanics
         if (target == getPlayer() && env.getWorld()->getGodModeState())
             return;
         if (target == getPlayer())
+        {
+            const bool exhaustedKnockdown = rollExhaustedPlayerGuardBreakerKnockdown(target);
+            const float pushSpeed = exhaustedKnockdown ? 280.f : 250.f;
+            const float liftFactor = exhaustedKnockdown ? .20f : .35f;
             env.getWorld()->applyNpcKick(
-                target, *away * 250.f + osg::Vec3f(0.f, 0.f, 250.f * .35f), mPtr, false);
+                target, *away * pushSpeed + osg::Vec3f(0.f, 0.f, pushSpeed * liftFactor), mPtr, exhaustedKnockdown);
+        }
         else
             env.getWorld()->addActorExternalVelocity(target, *away * 250.f);
         if (Settings::game().mBrutalCombatSounds)
@@ -6086,6 +6091,11 @@ namespace MWMechanics
             return false;
         return mAnimation->isPlaying("brutal_kick") || mAnimation->isPlaying("brutal_kick1h")
             || mAnimation->isPlaying("brutal_kick1h_low");
+    }
+
+    bool CharacterController::isBrutalPlayerBashing() const
+    {
+        return mAnimation && mAnimation->isPlaying("brutal_shieldbash");
     }
 
     bool CharacterController::isBrutalPlayerChargingAttack() const

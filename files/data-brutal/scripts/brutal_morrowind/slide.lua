@@ -17,21 +17,13 @@ end)
 local available = ok and type(request) == 'function' and type(query) == 'function' and type(trip) == 'function'
 local KINETIC_SPRINT_SPEED = 270 * 1.84265547703229
 local previousSneak, previousPhase = false, 0
-local previousPosition, samplePosition, direction, seen, contactSpeed
+local previousPosition, samplePosition, direction, seen, seenProps, contactSpeed
 local previousSimulationTime
 local runUp, currentSpeed, currentForwardSpeed, sampleTime, slideStepTime = 0, 0, 0, 0, 0
 local slideStepDistance, slideAge, slideDistance = 0, 0, 0
 local SPEED_WINDOW = 0.06 -- average several render/async-physics deliveries
 local impacted = false
 local starts, hits, tripRequests, result = 0, 0, 0, 'ready'
-
-local function status()
-    local state = available and query(self) or {phase=0,moving=false,low=false,blend=0}
-    state.available, state.starts, state.hits, state.result = available, starts, hits, result
-    state.tripRequests, state.runUp, state.impacted = tripRequests, runUp, impacted
-    state.speedFx = speedFx.status()
-    return state
-end
 
 local function sprinting()
     if settings.get('movementEnabled') then
@@ -42,9 +34,40 @@ local function sprinting()
     return self.controls.run and self.controls.movement > .3
 end
 
+local function canSlideNow(state)
+    if not settings.get('slideEnabled') or not available then return false end
+    if settings.get('staminaCombat') and types.Actor.isAttackExhausted(self) then return false end
+    local baseSpeed = settings.get('movementEnabled') and KINETIC_SPRINT_SPEED or types.Actor.getRunSpeed(self)
+    local movingForward = self.controls.movement > .3
+        or currentForwardSpeed >= baseSpeed * C.slideMinSpeedFraction * 0.85
+    if I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
+        or types.Actor.isSwimming(self) or not types.Actor.isOnGround(self)
+        or not sprinting()
+        or not movingForward or math.abs(self.controls.sideMovement) > .3
+        or animation.getCompletion(self,'brutal_rush') ~= nil
+        or (state and state.phase or 0) ~= 0
+        or not (animation.hasGroup(self,'brutal_slide') or types.Actor.getBrutalOption('classicFirstPerson')) then
+        return false
+    end
+    return runUp >= C.slideRunUpTime
+end
+
+local function status()
+    local state = available and query(self) or {phase=0,moving=false,low=false,blend=0}
+    state.available, state.starts, state.hits, state.result = available, starts, hits, result
+    state.tripRequests, state.runUp, state.impacted = tripRequests, runUp, impacted
+    state.slideReady = canSlideNow(state)
+    state.speedFx = speedFx.status()
+    return state
+end
+
 local function start()
     if not settings.get('slideEnabled') then
         result = 'disabled'
+        return false
+    end
+    if settings.get('staminaCombat') and types.Actor.isAttackExhausted(self) then
+        result = 'exhausted'
         return false
     end
     if not available or I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
@@ -129,16 +152,56 @@ local function updateRunUp(dt)
     end
 end
 
+local function isSlidePropItem(item)
+    if not item or not item:isValid() or not types.Item.objectIsInstance(item) then return false end
+    if types.Light.objectIsInstance(item) then
+        local rec = types.Light.record(item)
+        if not rec or not rec.isCarriable then return false end
+    end
+    return true
+end
+
+local function scatterSlideProps(prevPos)
+    if not settings.get('dynamicProps') or not direction then return end
+    seenProps = seenProps or {}
+    local curPos = self.position
+    local side = util.vector3(-direction.y, direction.x, 0)
+    local feetZ = curPos.z
+    local stepVec = util.vector3(curPos.x - prevPos.x, curPos.y - prevPos.y, 0)
+    local stepLen = stepVec:length()
+    for _, item in ipairs(nearby.items) do
+        if not seenProps[item.id] and isSlidePropItem(item) then
+            local box = item:getBoundingBox()
+            local center = box and box.center or item.position
+            local halfZ = box and box.halfSize and box.halfSize.z or 4
+            if center.z - halfZ <= feetZ + 52 and center.z + halfZ >= feetZ - 8 then
+                local rel = util.vector3(center.x - prevPos.x, center.y - prevPos.y, 0)
+                local fwd = rel:dot(direction)
+                local lat = rel:dot(side)
+                if fwd >= -24 and fwd <= stepLen + 54 and math.abs(lat) <= 44 then
+                    seenProps[item.id] = true
+                    local latSign = lat >= 0 and 1 or -1
+                    local fan = math.min(0.65, 0.25 + math.abs(lat) / 60)
+                    local pushDir = (direction + side * (latSign * fan)):normalize()
+                    core.sendGlobalEvent('BrutalPropImpulse', {
+                        item = item, attacker = self, direction = pushDir, decay = 0.72,
+                    })
+                end
+            end
+        end
+    end
+end
+
 local function update(dt)
     if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) then
-        previousPosition,seen,previousPhase,impacted,slideStepTime,slideStepDistance,slideAge,slideDistance=nil,nil,0,false,0,0,0,0
+        previousPosition,seen,seenProps,previousPhase,impacted,slideStepTime,slideStepDistance,slideAge,slideDistance=nil,nil,nil,0,false,0,0,0,0
         return
     end
     if not available then return end
     local state = query(self)
     if state.phase ~= 0 and previousPhase == 0 then
         starts, result = starts + 1, 'sliding'
-        previousPosition, seen, impacted = self.position, {}, false
+        previousPosition, seen, seenProps, impacted = self.position, {}, {}, false
         contactSpeed, slideStepTime, slideStepDistance, slideAge, slideDistance = currentSpeed, 0, 0, 0, 0
         runUp = 0
         direction = self.rotation * util.vector3(0,1,0)
@@ -152,7 +215,7 @@ local function update(dt)
     end
     previousPhase = state.phase
     if state.phase == 0 then
-        previousPosition, seen, impacted, slideStepTime, slideStepDistance, slideAge, slideDistance = nil, nil, false, 0, 0, 0, 0
+        previousPosition, seen, seenProps, impacted, slideStepTime, slideStepDistance, slideAge, slideDistance = nil, nil, nil, false, 0, 0, 0, 0
         return
     end
     if dt <= 0 or I.UI.getMode() or not previousPosition then return end
@@ -171,6 +234,9 @@ local function update(dt)
     -- Only active glide phases above minimum speed can ragdoll-trip an NPC;
     -- rising exit (phase 3) and stalled slides cannot trip.
     if not state.moving or (state.phase ~= 1 and state.phase ~= 2) then return end
+    if contactSpeed >= 80 then
+        scatterSlideProps(prevPos)
+    end
     local minTripSpeed = settings.get('movementEnabled') and C.slideMinTripSpeed
         or math.min(C.slideMinTripSpeed, types.Actor.getRunSpeed(self) * 0.75)
     if contactSpeed < minTripSpeed then return end
@@ -264,7 +330,8 @@ local function frame()
     processInput()
     update(dt)
     if settings.get('slideEnabled') and settings.get('slideFxEnabled') and not types.NPC.isWerewolf(self) then
-        speedFx.draw(available and query(self) or nil)
+        local state = available and query(self) or nil
+        speedFx.draw(state, canSlideNow(state), currentSpeed)
     else speedFx.destroy() end
 end
 
@@ -274,7 +341,7 @@ return {
     -- Builtin controls process crouch in synchronized onFrame. Submit the slide
     -- in that same input frame, before crouching replaces the native sprint.
     engineHandlers={onFrame=frame,onLoad=function()
-        previousSneak,previousPhase,previousPosition,samplePosition,seen=false,0,nil,nil,nil
+        previousSneak,previousPhase,previousPosition,samplePosition,seen,seenProps=false,0,nil,nil,nil,nil
         previousSimulationTime=nil
         runUp,currentSpeed,currentForwardSpeed,sampleTime,slideStepTime,slideStepDistance,slideAge,slideDistance,impacted=0,0,0,0,0,0,0,0,false
         starts,hits,tripRequests,result=0,0,0,'ready'

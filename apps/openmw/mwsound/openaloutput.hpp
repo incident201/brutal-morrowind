@@ -50,9 +50,11 @@ namespace MWSound
         Environment mListenerEnv;
 
         ALuint mWaterFilter;
+        ALuint mExhaustionFilter;
         ALuint mWaterEffect;
         ALuint mDefaultEffect;
         ALuint mEffectSlot;
+        float mExhaustionMuffle;
 
         struct StreamThread;
         std::unique_ptr<StreamThread> mStreamThread;
@@ -64,12 +66,16 @@ namespace MWSound
         class DefaultDeviceThread;
         std::unique_ptr<DefaultDeviceThread> mDefaultDeviceThread;
 
-        void initCommon2D(ALuint source, const osg::Vec3f& pos, ALfloat gain, ALfloat pitch, bool loop, bool useenv);
+        ALuint directFilterFor(bool useenv, Type playType) const;
+        ALfloat exhaustionGainScale(bool useenv, Type playType) const;
+
+        void initCommon2D(
+            ALuint source, const osg::Vec3f& pos, ALfloat gain, ALfloat pitch, bool loop, bool useenv, Type playType);
         void initCommon3D(ALuint source, const osg::Vec3f& pos, const osg::Vec3f& vel, ALfloat mindist, ALfloat maxdist,
-            ALfloat gain, ALfloat pitch, bool loop, bool useenv);
+            ALfloat gain, ALfloat pitch, bool loop, bool useenv, Type playType);
 
         void updateCommon(ALuint source, const osg::Vec3f& pos, const osg::Vec3f& vel, ALfloat maxdist, ALfloat gain,
-            ALfloat pitch, bool useenv);
+            ALfloat pitch, bool useenv, Type playType);
 
         float getTimeScaledPitch(SoundBase* sound);
 
@@ -111,6 +117,7 @@ namespace MWSound
 
         void updateListener(const osg::Vec3f& pos, const osg::Vec3f& atdir, const osg::Vec3f& updir,
             const osg::Vec3f& vel, Environment env) override;
+        void setExhaustionMuffle(float amount) override;
 
         void pauseSounds(int types) override;
         void resumeSounds(int types) override;
