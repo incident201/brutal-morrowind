@@ -3083,7 +3083,8 @@ namespace MWPhysics
 
     void Ragdoll::fitRestoredFragments()
     {
-        if (!mLimbPoseRestored)
+        const bool headOnly = !mLimbPoseRestored && mCreature && mHeadDetached;
+        if (!mLimbPoseRestored && !headOnly)
             return;
         // A boot, gauntlet or helmet can change the support of a single
         // fragment. Translating the whole assembly would move distant parts.
@@ -3091,6 +3092,14 @@ namespace MWPhysics
         for (std::size_t i = 0; i < mBodies.size(); ++i)
             if (mBodies[i]->IsInBroadPhase() && mBodies[i]->IsDynamic())
                 pieces[mPartFragment[i]].push_back(mBodies[i]);
+        if (headOnly)
+        {
+            // In an old head-only save a replacement pelvis or foot hull
+            // can cross the floor. Keep the separately restored head at its
+            // saved position, even when it rests on another surface.
+            mTaskScheduler->fitFragment(pieces[0], PhysicsTaskScheduler::FragmentFit::LegacyAnchor);
+            return;
+        }
         for (const auto& piece : pieces)
             mTaskScheduler->fitFragment(piece, mCreature ? PhysicsTaskScheduler::FragmentFit::SleepOnSupport
                                                        : PhysicsTaskScheduler::FragmentFit::Resting);

@@ -523,7 +523,10 @@ namespace
                 parts.push_back(body);
             }
             mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3::sZero(), RagdollStart::Saved);
+            mScheduler.sleepRagdollBodies(parts);
             mScheduler.fitFragment(parts, PhysicsTaskScheduler::FragmentFit::LegacyAnchor);
+            for (const auto* body : parts)
+                EXPECT_EQ(body->IsActive(), lift > 0.f);
             EXPECT_NEAR(parts.front()->GetPosition().GetZ(), chest + lift, .01);
             EXPECT_NEAR(parts.back()->GetPosition().GetZ(), hand + lift, .01);
             EXPECT_TRUE(parts.front()->GetLinearVelocity().IsNearZero());

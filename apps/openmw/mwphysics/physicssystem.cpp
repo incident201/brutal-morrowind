@@ -1827,7 +1827,7 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::detachNpcRagdollHead(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
-        const osg::Vec3f& headAngularImpulse, bool corpseCut)
+        const osg::Vec3f& headAngularImpulse, bool corpseCut, bool restoreLegacy)
     {
         if (ptr == MWMechanics::getPlayer() || !ptr.getClass().isActor()
             || !ptr.getClass().getCreatureStats(ptr).isDead())
@@ -1843,6 +1843,8 @@ namespace MWPhysics
         if (const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr)))
             found->second->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
+        if (restoreLegacy && found->second->isCreature())
+            found->second->fitRestoredFragments();
         return true;
     }
 

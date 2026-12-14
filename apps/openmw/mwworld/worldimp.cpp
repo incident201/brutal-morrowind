@@ -1691,7 +1691,8 @@ namespace MWWorld
                     headAngularImpulse[axis] = Misc::Rng::deviate(0.f, 100000.f, mPrng) * torqueScale * spinScale;
             }
             // A zero direction restores a saved cut without launching the corpse again.
-            if (!mPhysics->detachNpcRagdollHead(ptr, cutVelocity, headAngularImpulse, corpseCut))
+            if (!mPhysics->detachNpcRagdollHead(ptr, cutVelocity, headAngularImpulse, corpseCut,
+                    source == CutSource::Restore))
             {
                 animation->setHeadSevered(false);
                 return false;

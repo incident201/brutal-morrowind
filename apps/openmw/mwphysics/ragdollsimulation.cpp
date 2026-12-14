@@ -997,6 +997,10 @@ namespace MWPhysics
             auto pose = body->GetCenterOfMassTransform();
             pose.SetTranslation(pose.GetTranslation() + offset);
             restoreRagdollPart(*body, pose, body->GetLinearVelocity(), body->GetAngularVelocity());
+            // The first point reached by the sweep may be a tail or a
+            // single hoof. Let the translated island settle under gravity.
+            if (fromAnchor && !body->IsActive())
+                bodies().ActivateBody(body->GetID());
         }
     }
 

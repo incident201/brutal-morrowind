@@ -364,7 +364,7 @@ namespace MWPhysics
         bool applyNpcRagdollKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity, const osg::Vec3f& point);
         void stopNpcRagdoll(const MWWorld::Ptr& ptr);
         bool detachNpcRagdollHead(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
-            const osg::Vec3f& headAngularImpulse, bool corpseCut = false);
+            const osg::Vec3f& headAngularImpulse, bool corpseCut = false, bool restoreLegacy = false);
         bool detachNpcRagdollTorso(const MWWorld::Ptr& ptr, const osg::Vec3f& cutVelocity,
             const osg::Vec3f& upperSeparation, const std::string& savedPose = {}, bool corpseCut = false);
         std::string getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const;
