@@ -32,7 +32,7 @@ local function newEntry(actor,data)
     return {actor=actor,velocity=data.velocity,age=0,retry=0,equipment=equipmentKey(actor),fromSave=data.fromSave==true,
         poseOnly=data.poseOnly==true,
         savedPose=type(data.savedPose)=='string' and #data.savedPose>0 and data.savedPose or nil,
-        ragdollPose=type(data.savedPose)=='string' and data.savedPose:match('^RGB[12]') and data.savedPose or nil}
+        ragdollPose=type(data.savedPose)=='string' and data.savedPose:match('^RGB[123]') and data.savedPose or nil}
 end
 return {
     eventHandlers = {BrutalRagdollDeath = function(data)
@@ -45,7 +45,7 @@ return {
                 pending[data.actor.id].savedPose = data.savedPose
             end
             if data.fromSave == true and type(data.savedPose)=='string'
-                and data.savedPose:match('^RGB[12]') then
+                and data.savedPose:match('^RGB[123]') then
                 pending[data.actor.id].ragdollPose = data.savedPose
             end
             if data.poseOnly ~= true then pending[data.actor.id].poseOnly = false end

@@ -1556,6 +1556,61 @@ namespace
         EXPECT_TRUE(Ragdoll::encodeNpcAssembly(bones, frame).empty());
     }
 
+    TEST(LimbPose, SkullCentreFollowsTheHeadWhenItTurnsRelativeToTheNeck)
+    {
+        Ragdoll::BoneMatrices rest;
+        for (const auto& name : Ragdoll::getRequiredBones())
+            rest.try_emplace(name);
+        rest.at("Bip01 Neck").setTrans(-5.f, 0.f, 0.f);
+        auto turned = rest;
+        turned.at("Bip01 Head").makeRotate(osg::PI_2, osg::Vec3f(0, 0, 1));
+        const auto velocity = Ragdoll::sampleAnimationMotion(rest, turned, {}, .1f).at("Bip01 Head").first;
+        EXPECT_NEAR(velocity.x(), -70.f, .001f);
+        EXPECT_NEAR(velocity.y(), 70.f, .001f);
+        EXPECT_NEAR(velocity.z(), 0.f, .001f);
+        turned = rest;
+        turned.at("Bip01 Neck").setTrans(0.f, -5.f, 0.f);
+        EXPECT_EQ(Ragdoll::sampleAnimationMotion(rest, turned, {}, .1f).at("Bip01 Head").first, osg::Vec3f());
+    }
+
+    TEST(LimbPose, BeastToesTailAndFingersStayInTheirOwnLocalFrames)
+    {
+        const Ragdoll::BoneMatrices locals{
+            { "Bip01 L Toe0", osg::Matrixf::rotate(.92f, osg::Vec3f(0, 0, 1)) * osg::Matrixf::translate(6, 20, 0) },
+            { "Bip01 R Toe0", osg::Matrixf::rotate(-.47f, osg::Vec3f(0, 1, 0)) },
+            { "Bip01 Tail2", osg::Matrixf::translate(8, 0, 0) },
+            { "Bip01 L Finger01", osg::Matrixf::rotate(.2f, osg::Vec3f(1, 0, 0)) },
+            { "Bip01 R Clavicle", osg::Matrixf::translate(1, -3, 5) },
+        };
+        const auto bytes = Ragdoll::encodeNpcLocalPose(locals);
+        Ragdoll::BoneMatrices restored;
+        ASSERT_TRUE(Ragdoll::decodeNpcLocalPose(bytes, restored));
+        EXPECT_EQ(restored, locals);
+        EXPECT_EQ(Ragdoll::encodeNpcLocalPose(restored), bytes);
+    }
+
+    TEST(LimbPose, InvalidFrozenJointsCannotPartiallyChangeAnNpcPose)
+    {
+        Ragdoll::BoneMatrices input{ { "Bip01 L Toe0", {} }, { "Bip01 Tail", {} } };
+        const auto bytes = Ragdoll::encodeNpcLocalPose(input);
+        ASSERT_EQ(bytes.size(), 5 + 2 * 49);
+        Ragdoll::BoneMatrices bones{ { "Bip01 Spine", {} } };
+        const auto before = bones;
+        for (std::size_t n = 0; n < bytes.size(); ++n)
+            EXPECT_FALSE(Ragdoll::decodeNpcLocalPose(bytes.substr(0, n), bones));
+        auto corrupt = bytes;
+        corrupt[5 + 49] = corrupt[5];
+        EXPECT_FALSE(Ragdoll::decodeNpcLocalPose(corrupt, bones));
+        corrupt[5 + 49] = char(125);
+        EXPECT_FALSE(Ragdoll::decodeNpcLocalPose(corrupt, bones));
+        corrupt = bytes;
+        std::fill(corrupt.end() - 48, corrupt.end(), '\0');
+        EXPECT_FALSE(Ragdoll::decodeNpcLocalPose(corrupt, bones));
+        EXPECT_EQ(bones, before);
+        input["Bip01 Head"] = osg::Matrixf{};
+        EXPECT_TRUE(Ragdoll::encodeNpcLocalPose(input).empty());
+    }
+
     TEST(CreatureRig, WeldedMeshesKeepTheirLocalPoseAndScaleAndRequireTheSameBones)
     {
         CreatureRig rig;

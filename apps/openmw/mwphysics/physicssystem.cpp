@@ -1866,6 +1866,12 @@ namespace MWPhysics
         return true;
     }
 
+    std::string PhysicsSystem::getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const
+    {
+        const auto found = mRagdolls.find(ptr.mRef);
+        return found == mRagdolls.end() ? std::string{} : found->second->getPoseData();
+    }
+
     std::string PhysicsSystem::getNpcBisectionPoseData(const MWWorld::Ptr& ptr) const
     {
         const auto found = mRagdolls.find(ptr.mRef);

@@ -264,6 +264,17 @@ namespace MWPhysics
 
         constexpr std::size_t AffineBytes = 12 * sizeof(float);
 
+        // Stable NPL1 indices. These joints stop animating at the handoff
+        // to Jolt, but still deform the skin used to fit collision shapes.
+        // In particular a beast's toes can be the sole point of support.
+        constexpr std::string_view sNpcLocalBones[] = {
+            "Bip01 L Toe0", "Bip01 R Toe0", "Bip01 Tail", "Bip01 Tail1", "Bip01 Tail2", "Bip01 Tail3",
+            "Bip01 Spine", "Bip01 Spine2", "Bip01 L Clavicle", "Bip01 R Clavicle",
+            "Bip01 L Finger0", "Bip01 L Finger01", "Bip01 L Finger1", "Bip01 L Finger11",
+            "Bip01 L Finger2", "Bip01 L Finger21", "Bip01 R Finger0", "Bip01 R Finger01",
+            "Bip01 R Finger1", "Bip01 R Finger11", "Bip01 R Finger2", "Bip01 R Finger21",
+        };
+
         void appendTransform(std::string& bytes, const osg::Matrixf& matrix)
         {
             for (int row = 0; row < 4; ++row)
@@ -503,6 +514,17 @@ namespace MWPhysics
             return single && !useVolumeCenter ? alignWithBone(single) : single;
         }
 
+        // A nod rotates the skull around its own pivot. The vector from
+        // the neck to that pivot still follows the chest, so it cannot
+        // recover the centre of a head that turned during the fall.
+        osg::Vec3f npcHeadOffset(const osg::Matrixf& head)
+        {
+            auto up = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), head);
+            if (up.normalize() < 1e-5f)
+                up = osg::Vec3f(0, 0, 1);
+            return up * 7.f;
+        }
+
         JPH::ShapeRefC makeHeadShape(float radius)
         {
             // A sphere rolls almost indefinitely on a level floor after a
@@ -667,6 +689,53 @@ namespace MWPhysics
         return true;
     }
 
+    std::string Ragdoll::encodeNpcLocalPose(const BoneMatrices& locals)
+    {
+        if (locals.empty() || locals.size() > std::size(sNpcLocalBones))
+            return {};
+        std::string bytes("NPL1");
+        bytes.reserve(5 + locals.size() * (1 + AffineBytes));
+        bytes.push_back(static_cast<char>(locals.size()));
+        for (std::size_t i = 0; i < std::size(sNpcLocalBones); ++i)
+        {
+            const auto it = locals.find(sNpcLocalBones[i]);
+            if (it == locals.end())
+                continue;
+            if (!validPoseTransform(it->second) || !validAssemblyScale(it->second))
+                return {};
+            bytes.push_back(static_cast<char>(i));
+            appendTransform(bytes, it->second);
+        }
+        if (bytes.size() != 5 + locals.size() * (1 + AffineBytes))
+            return {};
+        return bytes;
+    }
+
+    bool Ragdoll::decodeNpcLocalPose(std::string_view bytes, BoneMatrices& locals)
+    {
+        if (!bytes.starts_with("NPL1") || bytes.size() <= 5)
+            return false;
+        const auto count = static_cast<unsigned char>(bytes[4]);
+        if (count > std::size(sNpcLocalBones) || bytes.size() != 5 + count * (1 + AffineBytes))
+            return false;
+        bytes.remove_prefix(5);
+        BoneMatrices decoded;
+        std::size_t next = 0;
+        while (!bytes.empty())
+        {
+            const auto index = static_cast<unsigned char>(bytes.front());
+            bytes.remove_prefix(1);
+            osg::Matrixf local;
+            if (index < next || index >= std::size(sNpcLocalBones)
+                || !readTransform(bytes, local) || !validAssemblyScale(local))
+                return false;
+            decoded.emplace(sNpcLocalBones[index], local);
+            next = index + 1;
+        }
+        locals = std::move(decoded);
+        return true;
+    }
+
     std::string Ragdoll::captureWeldedPose(const CreatureRig& rig, const MWRender::Animation& animation)
     {
         std::vector<osg::Matrixf> transforms;
@@ -787,7 +856,7 @@ namespace MWPhysics
     }
 
     Ragdoll::BonePose Ragdoll::decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-        std::string_view savedPose, BoneMatrices& bones, bool fitWhole, std::vector<osg::Matrixf>* welded)
+        std::string_view savedPose, BoneMatrices& bones, bool fitWhole, BoneMatrices* welded)
     {
         const auto frame = bisectionActorFrame(actor);
         if (!frame)
@@ -796,8 +865,16 @@ namespace MWPhysics
         const bool hasScale = savedPose.starts_with("RGB2");
         if (savedPose.starts_with("RGB3"))
         {
-            if (rig || boneNames != getRequiredBones() || !decodeNpcAssembly(savedPose, *frame, bones))
+            if (rig || boneNames != getRequiredBones())
                 return BonePose::Rejected;
+            const auto size = 8 + boneNames.size() * AffineBytes;
+            BoneMatrices locals;
+            if (savedPose.size() > size && !decodeNpcLocalPose(savedPose.substr(size), locals))
+                return BonePose::Rejected;
+            if (!decodeNpcAssembly(savedPose.substr(0, size), *frame, bones))
+                return BonePose::Rejected;
+            if (welded)
+                *welded = std::move(locals);
             return BonePose::Current;
         }
         if (hasScale && !rig)
@@ -822,7 +899,8 @@ namespace MWPhysics
             if (!decode(tag, boneNames, bones))
                 return BonePose::Rejected;
             if (welded)
-                *welded = std::move(transforms);
+                for (std::size_t i = 0; i < transforms.size(); ++i)
+                    welded->emplace(rig->mWeldedBones[i].mBone, transforms[i]);
             return BonePose::Current;
         }
         if (decode(tag, boneNames, bones))
@@ -1009,9 +1087,7 @@ namespace MWPhysics
         const auto center = [](const BoneMatrices& bones, const PartDef& def) {
             const osg::Vec3f start = bones.at(std::string(def.mBone)).getTrans();
             if (!def.mEnd.empty()) return (start + bones.at(std::string(def.mEnd)).getTrans()) * .5f;
-            auto up = start - bones.at("Bip01 Neck").getTrans();
-            if (up.normalize() < 1e-3f) up = osg::Vec3f(0, 0, 1);
-            return start + up * 7.f;
+            return start + npcHeadOffset(bones.at("Bip01 Head"));
         };
         for (const auto& def : sPartDefs)
         {
@@ -1081,13 +1157,7 @@ namespace MWPhysics
             if (!def.mEnd.empty())
                 end = position(def.mEnd);
             else
-            {
-                // The head goes on from the neck.
-                osg::Vec3f up = start - position("Bip01 Neck");
-                if (up.normalize() < 1e-3f)
-                    up = osg::Vec3f(0, 0, 1);
-                end = start + up * 14.f;
-            }
+                end = start + npcHeadOffset(bones.at("Bip01 Head")) * 2.f;
             JPH::Vec3 axis = Misc::Convert::toJolt<JPH::Vec3>(end - start);
             const float length = axis.Length();
             axis = length > 1e-3f ? axis / length : JPH::Vec3(0, 0, 1);
@@ -1299,6 +1369,48 @@ namespace MWPhysics
         return false;
     }
 
+    std::string Ragdoll::getPoseData() const
+    {
+        const auto ptr = getPtr();
+        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
+        if (!animation || !animation->isRagdollPose())
+            return {};
+        std::vector<std::string> boneNames;
+        const auto* rig = mCreature;
+        if (rig)
+        {
+            boneNames.reserve(rig->mParts.size());
+            for (const auto& part : rig->mParts)
+                boneNames.push_back(part.mBone);
+        }
+        else
+            boneNames = getRequiredBones();
+        BoneMatrices bones;
+        for (const auto& name : boneNames)
+        {
+            const auto bone = animation->getBoneWorldMatrix(name);
+            if (!bone)
+                return {};
+            bones.emplace(name, *bone);
+        }
+        if (!rig)
+        {
+            // A joint rotated through a non-uniform race scale also needs
+            // its affine frame while the corpse is still in one piece.
+            const auto frame = bisectionActorFrame(ptr);
+            if (!frame)
+                return {};
+            auto pose = encodeNpcAssembly(bones, *frame);
+            if (!pose.empty())
+                pose += mNpcLocalPose;
+            return pose;
+        }
+        auto pose = encodeBonePose(ptr, boneNames, bones, true);
+        if (!pose.empty() && !rig->mWeldedBones.empty())
+            pose += captureWeldedPose(*rig, *animation);
+        return pose;
+    }
+
     std::string Ragdoll::getAssemblyPose() const
     {
         // Joint fitting needs the original connected skeleton. Independent
@@ -1307,6 +1419,8 @@ namespace MWPhysics
         if (!mLooseMeshes.empty() && !mAssemblyPose.empty())
             if (const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr()))
                 return mAssemblyPose + captureWeldedPose(*mCreature, *animation);
+        if (!mNpcLocalPose.empty() && !mAssemblyPose.empty())
+            return mAssemblyPose + mNpcLocalPose;
         return mAssemblyPose;
     }
 
@@ -1318,6 +1432,17 @@ namespace MWPhysics
         {
             if (const auto frame = bisectionActorFrame(getPtr()))
                 mAssemblyPose = encodeNpcAssembly(bones, *frame);
+            // Frozen local transforms are identical for the connected pose
+            // and every later fragment. Capture them once, before the first
+            // simulation step, instead of sampling on each Lua pose request.
+            if (const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr()))
+            {
+                BoneMatrices locals;
+                for (const auto name : sNpcLocalBones)
+                    if (const auto* node = dynamic_cast<const osg::MatrixTransform*>(animation->getNode(name)))
+                        locals.emplace(name, node->getMatrix());
+                mNpcLocalPose = encodeNpcLocalPose(locals);
+            }
         }
         else if (const auto* rig = findCreatureRig(getPtr()))
         {

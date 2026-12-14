@@ -57,6 +57,8 @@ namespace MWPhysics
         static void repairLegacyCreatureScale(const CreatureRig& rig, float actorScale, BoneMatrices& bones);
         static std::string encodeNpcAssembly(const BoneMatrices& bones, const JPH::RMat44& frame);
         static bool decodeNpcAssembly(std::string_view bytes, const JPH::RMat44& frame, BoneMatrices& bones);
+        static std::string encodeNpcLocalPose(const BoneMatrices& locals);
+        static bool decodeNpcLocalPose(std::string_view bytes, BoneMatrices& locals);
         static std::string captureWeldedPose(const CreatureRig& rig, const MWRender::Animation& animation);
         static std::string encodeWeldedPose(const CreatureRig& rig, std::span<const osg::Matrixf> transforms);
         static bool decodeWeldedPose(const CreatureRig& rig, std::string_view data, std::vector<osg::Matrixf>& transforms);
@@ -64,8 +66,7 @@ namespace MWPhysics
             const BoneMatrices& connected, BoneMatrices& bones);
         enum class BonePose { Rejected, Current, LegacyCreature };
         static BonePose decodeBonePose(const MWWorld::Ptr& actor, const std::vector<std::string>& boneNames,
-            std::string_view savedPose, BoneMatrices& bones, bool fitWhole,
-            std::vector<osg::Matrixf>* welded = nullptr);
+            std::string_view savedPose, BoneMatrices& bones, bool fitWhole, BoneMatrices* welded = nullptr);
         Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
             const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
@@ -117,6 +118,7 @@ namespace MWPhysics
         std::string getFragmentPose() const;
         bool restoreFragmentPose(std::string_view pose);
         void sleep(RagdollStart placement = RagdollStart::Saved);
+        std::string getPoseData() const;
         std::string getAssemblyPose() const;
         void setResidentFragments(bool showOwner, unsigned absent);
         bool hasResidentFragment(unsigned fragment) const;
@@ -218,6 +220,7 @@ namespace MWPhysics
         float mInitialPoseError = 0.f, mInitialRotationError=0.f, mInitialMatrixError=0.f;
         float mLandingCount=0.f, mLastFallHeight=0.f, mLastFallDamage=0.f;
         std::string mAssemblyPose;
+        std::string mNpcLocalPose;
         bool mHeadDetached = false;
         osg::observer_ptr<osg::Node> mHeadGeometry, mLimbGeometry;
         bool mTorsoDetached = false;
