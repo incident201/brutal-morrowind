@@ -389,9 +389,12 @@ namespace MWBase
             osg::Vec3f from, to;
         };
         virtual bool holdObject(const MWWorld::Ptr& ptr, const MWWorld::Ptr& holder,
-            MWPhysics::HeldObjectInfo* info = nullptr, unsigned fragment = 0, const GrabRay* aim = nullptr) = 0;
+            MWPhysics::HeldObjectInfo* info = nullptr, unsigned fragment = 0, const GrabRay* aim = nullptr,
+            bool pocketTake = false) = 0;
         virtual bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
-            float throwSpeed, bool adrenaline, std::uint64_t throwId = 0) = 0;
+            float throwSpeed, bool adrenaline, std::uint64_t throwId = 0, bool leaveInPlace = false) = 0;
+        virtual bool deferBookPocketTake(const MWWorld::Ptr& book) { return false; }
+        virtual bool takeBookObject(const MWWorld::Ptr& book, const MWWorld::Ptr& actor) { return false; }
         virtual void forceDropHeldObject() = 0;
         virtual bool wakeDynamicProp(const MWWorld::Ptr& ptr) { return false; }
         virtual MWWorld::Ptr getHeldObject() const = 0;

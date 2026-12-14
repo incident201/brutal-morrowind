@@ -8,6 +8,7 @@
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwbase/world.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
 
@@ -143,6 +144,12 @@ namespace MWGui
 
     void BookWindow::onTakeButtonClicked(MyGUI::Widget* /*sender*/)
     {
+        if (MWBase::Environment::get().getWorld()->deferBookPocketTake(mBook))
+        {
+            MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_Book);
+            return;
+        }
+
         MWBase::Environment::get().getWindowManager()->playSound(ESM::RefId::stringRefId("Item Book Up"));
 
         MWWorld::ActionTake take(mBook);

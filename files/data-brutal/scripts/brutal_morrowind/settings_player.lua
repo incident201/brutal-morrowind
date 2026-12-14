@@ -31,6 +31,7 @@ local function apply()
     -- The native bridge owns its master/dependency gates. Only the camera-mode
     -- mask changes requested values here; keep its existing independent options.
     for key,option in pairs(native) do set(self,option,S.mode(key)) end
+    set(self,'objectGrab',S.mode('objectGrabEnabled') or S.mode('animatedPickupEnabled'))
     set(self,'classicFirstPerson',S.mode('firstPersonAnimations')=='morrowind')
     set(self,'classicNpcAnimations',S.mode('npcAnimations')=='morrowind')
     set(self,'impactEffects',S.mode('bloodEffects') or S.mode('sparkEffects'))

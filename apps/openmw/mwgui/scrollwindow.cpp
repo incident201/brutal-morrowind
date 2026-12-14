@@ -9,6 +9,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/inputmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwbase/world.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
 
@@ -113,6 +114,12 @@ namespace MWGui
 
     void ScrollWindow::onTakeButtonClicked(MyGUI::Widget* /*sender*/)
     {
+        if (MWBase::Environment::get().getWorld()->deferBookPocketTake(mScroll))
+        {
+            MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_Scroll);
+            return;
+        }
+
         MWBase::Environment::get().getWindowManager()->playSound(ESM::RefId::stringRefId("Item Book Up"));
 
         MWWorld::ActionTake take(mScroll);

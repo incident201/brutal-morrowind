@@ -1324,6 +1324,17 @@ namespace MWLua
         });
     }
 
+    void LuaManager::bookTakeApproved(const MWWorld::Ptr& player, const MWWorld::Ptr& book)
+    {
+        if (player.isEmpty() || book.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["object"] = GObject(book);
+            sendLocalEvent(player, "BrutalBookTakeApproved", data);
+        });
+    }
+
     void LuaManager::perfectShieldBlock(
         const MWWorld::Ptr& defender, const MWWorld::Ptr& attacker, std::uint64_t attackId)
     {

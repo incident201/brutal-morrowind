@@ -156,6 +156,7 @@ namespace MWRender
         // Only the separate player torso/legs opt into visual crouch crossfades.
         virtual bool useBodyCrouchTransitions() const { return false; }
         virtual bool usePrimaryCrouchTransitions() const { return false; }
+        virtual bool consumeSkipHeldGripBlend() { return false; }
 
         typedef std::unordered_map<std::string, osg::ref_ptr<osg::MatrixTransform>, Misc::StringUtils::CiHash,
             Misc::StringUtils::CiEqual>

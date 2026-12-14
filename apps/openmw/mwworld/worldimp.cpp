@@ -71,6 +71,8 @@
 #include "../mwbase/statemanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 
+#include "actiontake.hpp"
+
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/aiavoiddoor.hpp" //Used to tell actors to avoid doors
 #include "../mwmechanics/combat.hpp"
@@ -2823,7 +2825,7 @@ namespace MWWorld
     }
 
     bool World::holdObject(const Ptr& ptr, const Ptr& holder, MWPhysics::HeldObjectInfo* info, unsigned fragment,
-        const GrabRay* aim)
+        const GrabRay* aim, bool pocketTake)
     {
         if (!mPhysics || holder != getPlayerPtr() || mPhysics->hasHeldObject() || !grabControlsEnabled()
             || !ptr.isInCell() || !holder.isInCell()
@@ -2864,11 +2866,12 @@ namespace MWWorld
             osg::Vec3f closest;
             for (unsigned axis = 0; axis < 3; ++axis)
                 closest[axis] = std::clamp(eye[axis], supportBounds._min[axis], supportBounds._max[axis]);
-            if ((closest - eye).length2() > sGrabReach * sGrabReach)
+            const float reach = pocketTake ? std::max(sGrabReach, 205.f) : sGrabReach;
+            if ((closest - eye).length2() > reach * reach)
                 return false;
         }
         resolveHeldThrow(false);
-        const bool held = mPhysics->holdObject(ptr, holder, info, fragment);
+        const bool held = mPhysics->holdObject(ptr, holder, info, fragment, pocketTake);
         if (held)
         {
             mLastHeldObject = SafePtr(ptr);
@@ -2878,21 +2881,24 @@ namespace MWWorld
         {
             if (supportBounds.valid())
                 wakeSupportedProps(ptr, supportBounds);
-            MWWorld::Ptr victim;
-            auto mechanics = MWBase::Environment::get().getMechanicsManager();
-            if (!mechanics->isAllowedToUse(holder, ptr, victim))
+            if (!pocketTake)
             {
-                const int count = std::max(1, ptr.getCellRef().getCount());
-                const int value = count * std::max(0, ptr.getClass().getValue(ptr));
-                mechanics->commitCrime(holder, victim, MWBase::MechanicsManager::OT_Theft,
-                    ptr.getCellRef().getFaction(), value);
+                MWWorld::Ptr victim;
+                auto mechanics = MWBase::Environment::get().getMechanicsManager();
+                if (!mechanics->isAllowedToUse(holder, ptr, victim))
+                {
+                    const int count = std::max(1, ptr.getCellRef().getCount());
+                    const int value = count * std::max(0, ptr.getClass().getValue(ptr));
+                    mechanics->commitCrime(holder, victim, MWBase::MechanicsManager::OT_Theft,
+                        ptr.getCellRef().getFaction(), value);
+                }
             }
         }
         return held;
     }
 
     bool World::releaseHeldObject(const Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
-        float throwSpeed, bool adrenaline, std::uint64_t throwId)
+        float throwSpeed, bool adrenaline, std::uint64_t throwId, bool leaveInPlace)
     {
         const auto rejectThrow = [&] {
             if (throwId != 0)
@@ -2904,17 +2910,49 @@ namespace MWWorld
             return false;
         }
         resolveHeldThrow(false);
-        if (throwSpeed > 0.f && grabControlsEnabled() && Settings::game().mBrutalObjectGrab
+        if (!leaveInPlace && throwSpeed > 0.f && grabControlsEnabled() && Settings::game().mBrutalObjectGrab
             && !holder.getClass().getCreatureStats(holder).isDead())
         {
             mHeldThrow = HeldThrow{ SafePtr(mPhysics->getHeldObject()), throwSpeed, adrenaline, throwId };
             return true;
         }
         rejectThrow();
+        const Ptr heldItem = mPhysics->getHeldObject();
+        const osg::Matrixf pickupTransform = mPhysics->getHeldPickupTransform();
         clearHeldVisual();
         mLastHeldObject = {};
         mHadHeldObject = false;
-        return mPhysics->releaseHeldObject(holder, eyePos, throwDir, 0.f, false);
+        const bool released = mPhysics->releaseHeldObject(holder, eyePos, throwDir, 0.f, false, leaveInPlace);
+        if (leaveInPlace && released && !heldItem.isEmpty() && heldItem.isInCell())
+        {
+            mRendering->moveObject(heldItem, pickupTransform.getTrans());
+            mRendering->rotateObject(heldItem, pickupTransform.getRotate());
+        }
+        return released;
+    }
+
+    bool World::deferBookPocketTake(const Ptr& book)
+    {
+        if (book.isEmpty() || !mPhysics || !mPhysics->hasHeldObject())
+            return false;
+        if (mPhysics->getHeldObject() != book || !mPhysics->getHeldGrip().pocketTake)
+            return false;
+        const Ptr player = getPlayerPtr();
+        if (player.isEmpty())
+            return false;
+        MWBase::Environment::get().getLuaManager()->bookTakeApproved(player, book);
+        return true;
+    }
+
+    bool World::takeBookObject(const Ptr& book, const Ptr& actor)
+    {
+        if (book.isEmpty() || actor.isEmpty() || !book.isInCell() || !book.getRefData().isEnabled()
+            || book.getContainerStore() != nullptr || book.getCellRef().getCount() <= 0)
+            return false;
+        MWBase::Environment::get().getWindowManager()->playSound(ESM::RefId::stringRefId("Item Book Up"));
+        MWWorld::ActionTake take(book);
+        take.execute(actor);
+        return true;
     }
 
     void World::forceDropHeldObject()
@@ -3809,6 +3847,8 @@ namespace MWWorld
         const Ptr item = mPhysics->getHeldObject();
         if (item.isEmpty())
         {
+            if (animation)
+                animation->clearHeldGripPocketStow();
             clearHeldVisual();
             resolveHeldThrow(false);
             if (mHadHeldObject)

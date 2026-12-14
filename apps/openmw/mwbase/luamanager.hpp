@@ -125,6 +125,7 @@ namespace MWBase
             std::string_view phase, std::string_view token = {}) = 0;
         virtual void objectThrowResolved(const MWWorld::Ptr& player, std::uint64_t throwId, bool released) = 0;
         virtual void objectGripLost(const MWWorld::Ptr& player, const MWWorld::Ptr& item) = 0;
+        virtual void bookTakeApproved(const MWWorld::Ptr& player, const MWWorld::Ptr& book) {}
         virtual void perfectShieldBlock(
             const MWWorld::Ptr& defender, const MWWorld::Ptr& attacker, std::uint64_t attackId) = 0;
         virtual void thrownObjectHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& item,

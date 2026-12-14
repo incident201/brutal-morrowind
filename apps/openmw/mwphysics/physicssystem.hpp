@@ -178,6 +178,7 @@ namespace MWPhysics
         float radius = 4.f;
         bool dualGrip = false;
         bool meleeWeapon = false;
+        bool pocketTake = false;
     };
 
     struct HeldObjectGrip
@@ -209,6 +210,7 @@ namespace MWPhysics
         bool shieldStraps = false;
         bool meleeWeapon = false;
         bool sharpWeapon = false;
+        bool pocketTake = false;
     };
 
     struct ThrownObjectHit
@@ -326,7 +328,7 @@ namespace MWPhysics
         std::pair<MWWorld::Ptr, unsigned> findDetachedGrabFragment(const MWWorld::Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const;
         bool holdObject(const MWWorld::Ptr& ptr, const MWWorld::Ptr& holder, HeldObjectInfo* info = nullptr,
-            unsigned fragment = 0);
+            unsigned fragment = 0, bool pocketTake = false);
         const HeldObjectGrip& getHeldGrip() const { return mHeldGrip; }
         const osg::Matrixf& getHeldPickupTransform() const { return mHeldPickupTransform; }
         unsigned getHeldFragment() const { return mHeldFragment; }
@@ -336,7 +338,7 @@ namespace MWPhysics
         float sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation) const;
         bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
-            float throwSpeed, bool adrenaline);
+            float throwSpeed, bool adrenaline, bool leaveInPlace = false);
         bool stickDynamicObject(const MWWorld::Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation);
         void setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear, const osg::Vec3f& angular);
         std::pair<osg::Vec3f, osg::Quat> getHeldBodyPose() const;

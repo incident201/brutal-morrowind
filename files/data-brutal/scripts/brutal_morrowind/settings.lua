@@ -47,6 +47,7 @@ local DEFAULTS={
     ragdollWeaponDrop=40,
     dynamicProps=true,
     objectGrabEnabled=true,
+    animatedPickupEnabled=true,
     movementEnabled=true,
     staminaEnabled=true,
     staminaRegen=true,

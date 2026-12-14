@@ -2549,6 +2549,12 @@ namespace MWRender
             return; // addControllers also attaches head/spine rotations: keep those suspended.
         }
 
+        if (consumeSkipHeldGripBlend())
+        {
+            mAnimBlendControllers.clear();
+            mBoneAnimBlendControllers.clear();
+        }
+
         const bool npcCombatPoseHistory = usesNpcCombatPoseHistory();
 
         for (size_t blendMask = 0; blendMask < sNumBlendMasks; blendMask++)

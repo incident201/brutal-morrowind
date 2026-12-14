@@ -3,11 +3,60 @@ local types = require('openmw.types')
 local util = require('openmw.util')
 local core = require('openmw.core')
 local vfs = require('openmw.vfs')
+local I = require('openmw.interfaces')
 local C = require('scripts.brutal_morrowind.config')
 local S = require('scripts.brutal_morrowind.settings')
 local storage = require('openmw.storage')
 local soundPrefix = 'sound/brutal_dm/'
 assert(type(world.applyObjectImpulse) == 'function', 'Brutal Morrowind requires native dynamic props')
+
+local function canAnimateTake(obj, actor)
+    if not S.get('enabled') or not S.get('animatedPickupEnabled')
+        or S.get('firstPersonAnimations') ~= 'darkMessiah' then
+        return false
+    end
+    if type(world.holdObject) ~= 'function' or type(world.canHoldObject) ~= 'function' then
+        return false
+    end
+    if not actor or actor ~= world.players[1] or not actor:isValid()
+        or types.Actor.isDead(actor) or types.NPC.isWerewolf(actor) then
+        return false
+    end
+    if not obj or not obj:isValid() or not obj.enabled or not obj.cell or obj.parentContainer then
+        return false
+    end
+    if not obj.cell:isInSameSpace(actor) then
+        return false
+    end
+    if types.Light.objectIsInstance(obj) then
+        local lightRec = types.Light.record(obj)
+        if not lightRec or not lightRec.isCarriable then return false end
+    end
+    if world.mwscript and world.mwscript.getLocalScript(obj) then
+        return false
+    end
+    return world.canHoldObject(obj) == true
+end
+
+if I.Activation and type(I.Activation.addHandlerForType) == 'function' then
+    local takeTypes = {
+        types.Apparatus, types.Armor, types.Book, types.Clothing, types.Ingredient, types.Light,
+        types.Lockpick, types.Miscellaneous, types.Potion, types.Probe, types.Repair, types.Weapon,
+    }
+    local function onTakeActivate(obj, actor)
+        if not canAnimateTake(obj, actor) then return true end
+        actor:sendEvent('BrutalTakeRequest', {
+            object = obj,
+            isBook = types.Book and types.Book.objectIsInstance(obj) == true or false,
+        })
+        return false
+    end
+    for _, itemType in ipairs(takeTypes) do
+        if itemType then
+            I.Activation.addHandlerForType(itemType, onTakeActivate)
+        end
+    end
+end
 local function sendPhysicsAvailability(player)
     player:sendEvent('BrutalPhysicsAvailable', {available = true,
         superKick = type(world.applyNpcSuperKick) == 'function',
@@ -58,20 +107,53 @@ return {
         local originZ = isBash and 72 or 40
         world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, originZ))
     end, BrutalGrabRequest = function(data)
-        if not S.get('enabled') or not S.get('objectGrabEnabled') then return end
+        if not S.get('enabled') then return end
+        if data.pocketTake then
+            if not S.get('animatedPickupEnabled') then return end
+        elseif not S.get('objectGrabEnabled') then
+            return
+        end
         local item, player = data.object, data.player
         if not item or not item:isValid() or not player or not player:isValid()
             or not item.cell or types.Actor.isDead(player) then return end
         -- The engine verifies the exact fragment and the crosshair ray in
         -- the loaded cell. The shared inventory stays on its original actor.
         if not data.fragment and not item.cell:isInSameSpace(player) then return end
-        world.holdObject(item, player, data.fragment, data.eye, data.far)
+        world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true)
+    end, BrutalBookOpen = function(data)
+        local item, player = data and data.object, data and data.player
+        if not player or not player:isValid() or not item or not item:isValid() then return end
+        if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
+        world._runStandardActivationAction(item, player)
+    end, BrutalTakeCommit = function(data)
+        local item, player = data and data.object, data and data.player
+        if not player or not player:isValid() or not item or not item:isValid() then return end
+        if type(world.getHeldObject) == 'function' and world.getHeldObject() == item then
+            world.releaseHeldObject(player, data.eyePos or player.position,
+                data.throwDir or util.vector3(0, 1, 0), 0, false)
+        end
+        if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
+        types.Actor.activeEffects(player):remove('invisibility')
+        if data.isBook and type(world.takeBookObject) == 'function' then
+            world.takeBookObject(item, player)
+        else
+            world._runStandardActivationAction(item, player)
+        end
+    end, BrutalTakeFallback = function(data)
+        local item, player = data and data.object, data and data.player
+        if not player or not player:isValid() or not item or not item:isValid() then return end
+        if type(world.getHeldObject) == 'function' and world.getHeldObject() == item then
+            world.releaseHeldObject(player, player.position, util.vector3(0, 1, 0), 0, false, nil, true)
+        end
+        if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
+        types.Actor.activeEffects(player):remove('invisibility')
+        world._runStandardActivationAction(item, player)
     end, BrutalGrabRelease = function(data)
         if type(world.releaseHeldObject) ~= 'function' then return end
         local player = data.player
         if not player or not player:isValid() or not data.eyePos or not data.throwDir then return end
         world.releaseHeldObject(player, data.eyePos, data.throwDir, data.throwSpeed or 0, data.adrenaline == true,
-            data.throwId)
+            data.throwId, data.leaveInPlace == true)
     end, BrutalWakeDroppedProp = function(data)
         if type(world.wakeDynamicProp) ~= 'function' then return end
         local item, player = data.object, data.player

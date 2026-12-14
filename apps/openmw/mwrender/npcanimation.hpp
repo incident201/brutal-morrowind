@@ -321,6 +321,8 @@ namespace MWRender
         osg::Quat mHeldGripViewRotation;
         HeldGripPose mHeldGripPose;
         bool mHeldGripHidden = false;
+        bool mHeldGripPocketStowed = false;
+        bool mHeldGripPocketStowDone = false;
         float mHeldGripVisibility = 1.f;
         float mHeldGripVisibilityTarget = 1.f;
         std::array<osg::Matrixf, 2> mHeldGripHands;
@@ -705,6 +707,10 @@ namespace MWRender
             mHeldGripHidden = hidden;
             mHeldGripVisibilityTarget = hidden ? 0.f : 1.f;
         }
+        void clearHeldGripPocketStow()
+        {
+            mHeldGripPocketStowDone = false;
+        }
         bool isHeldGripHidden() const { return mHeldGripHidden; }
         void advanceHeldGripFade(float duration)
         {
@@ -766,6 +772,7 @@ namespace MWRender
         const NpcAnimation* getBodyAwarenessAnimation() const { return mBodyAwarenessAnimation.get(); }
         bool useBodyCrouchTransitions() const override;
         bool usePrimaryCrouchTransitions() const override;
+        bool consumeSkipHeldGripBlend() override;
         const osg::Vec3f& getBodyGroundUp() const { return mBodyGroundUp; }
         const osg::Vec3f& getBodyGroundAnchor() const { return mBodyGroundAnchor; }
         float getBodyGroundBlend() const { return mBodyGroundBlend; }

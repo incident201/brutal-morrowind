@@ -138,6 +138,7 @@ namespace MWLua
             std::string_view phase, std::string_view token) override;
         void objectThrowResolved(const MWWorld::Ptr& player, std::uint64_t throwId, bool released) override;
         void objectGripLost(const MWWorld::Ptr& player, const MWWorld::Ptr& item) override;
+        void bookTakeApproved(const MWWorld::Ptr& player, const MWWorld::Ptr& book) override;
         void perfectShieldBlock(
             const MWWorld::Ptr& defender, const MWWorld::Ptr& attacker, std::uint64_t attackId) override;
         void thrownObjectHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& item,

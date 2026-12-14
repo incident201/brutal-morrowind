@@ -304,7 +304,16 @@ namespace MWRender
         const float pickupStop = getTextKeyTime(grab + ": pickup stop");
         const bool animatedPickup = pickupStart >= 0.f && pickupContact > pickupStart && pickupStop > pickupContact;
         if (animatedPickup && time < pickupStart && !throwing)
+        {
+            // After pocket-take cancels its grab clip, keep the already-stowed item
+            // hidden during the one-frame handoff until BrutalTakeCommit removes it.
+            if (grip.pocketTake && mHeldGripPocketStowDone)
+            {
+                mHeldGripVisibility = 0.f;
+                setHeldGripHidden(true);
+            }
             return HeldGripResult::Waiting;
+        }
         const auto ease = [](float value) {
             const float t = std::clamp(value, 0.f, 1.f);
             return t * t * (3.f - 2.f * t);
@@ -315,6 +324,25 @@ namespace MWRender
             ? ease((time - pickupStart) / (pickupContact - pickupStart)) * (1.f - pickupWeight) : 0.f;
         const float graspWeight = picking ? ease((time - pickupStart) / (pickupContact - pickupStart) - .5f) : 1.f;
         lifted = !picking || time > pickupContact;
+
+        // Pocket-take (Activate / E): seamlessly continue pulling the item inward and
+        // downward into the body/pocket right out of the lift arc with zero pause.
+        const float stowStart = animatedPickup ? pickupContact + (pickupStop - pickupContact) * .72f : 0.f;
+        constexpr float stowDuration = .26f;
+        const float stowWeight = grip.pocketTake && animatedPickup && !throwing
+            ? ease((time - stowStart) / stowDuration) : 0.f;
+        const bool stowing = grip.pocketTake && stowWeight > 0.f;
+        if (picking || stowing)
+        {
+            mHeldGripVisibility = 1.f;
+            mHeldGripVisibilityTarget = 1.f;
+            mHeldGripHidden = false;
+        }
+        mHeldGripPocketStowed = grip.pocketTake && stowWeight >= .85f;
+        if (mHeldGripPocketStowed)
+            mHeldGripPocketStowDone = true;
+        else if (!grip.pocketTake || picking)
+            mHeldGripPocketStowDone = false;
 
         const float raise = getTextKeyTime(grab + ": raise start");
         const float raised = getTextKeyTime(grab + ": raise stop");
@@ -536,7 +564,19 @@ namespace MWRender
             soloPose(goals[0]);
         }
 
-        if (!picking && !throwing)
+        if (stowing)
+        {
+            const osg::Vec3f tuck = grip.meleeWeapon
+                ? (screenRight * 4.f - ahead * 24.f - up * 38.f) * stowWeight
+                : (grip.dual ? (-ahead * 24.f - up * 40.f) * stowWeight
+                             : (screenRight * 5.f - ahead * 20.f - up * 36.f) * stowWeight);
+            position += tuck;
+            center += tuck;
+            for (unsigned i = 0; i < (grip.dual ? 2u : 1u); ++i)
+                goals[i].setTrans(goals[i].getTrans() + tuck);
+        }
+
+        if (!picking && !throwing && !stowing)
         {
             // Measure room for the natural grip, before lowering it. This keeps
             // avoidance tied to approaching/leaving scenery instead of fading
@@ -709,7 +749,7 @@ namespace MWRender
             }
             else
                 soloPose(hands[0]);
-            return picking || (cameraClear() && clear(position, rotation));
+            return picking || stowing || (cameraClear() && clear(position, rotation));
         };
         // Evaluate candidates without changing the displayed skeleton. The
         // collision predicate applies to the final, joint-limited hand pose.
@@ -722,7 +762,7 @@ namespace MWRender
             goals = desiredGoals;
             for (unsigned i = 0; i < count; ++i)
                 goals[i].setTrans(goals[i].getTrans() + avoidanceOffset);
-            auto wallCorrection = retreat();
+            auto wallCorrection = stowing ? osg::Vec3f() : retreat();
             fittedRetreat = wallCorrection;
             const auto correction = reachOffset + wallCorrection;
             position += wallCorrection;
@@ -931,7 +971,7 @@ namespace MWRender
                 }
                 return fitGoals();
             };
-            const float maxSpeed = raiseWeight > 0.f ? 320.f : 90.f;
+            const float maxSpeed = (raiseWeight > 0.f || stowing) ? 320.f : 90.f;
             const float weight = std::min(float(1. - std::exp(-16. * elapsed)),
                 float(maxSpeed * elapsed) / std::max(distance, .001f));
             if (!blend(weight))

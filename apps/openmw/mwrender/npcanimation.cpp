@@ -1644,6 +1644,8 @@ namespace MWRender
     {
         mHeldGripDisplayPose.clear();
         mHeldGripSimulationTime = -1.;
+        mHeldGripPocketStowed = false;
+        mHeldGripPocketStowDone = false;
         clearNpcGuardPose();
         clearNpcTwoHandGuardPose();
         clearRagdollGarmentCoverage();
@@ -2208,6 +2210,17 @@ namespace MWRender
     {
         return !mBodyAwareness && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
+    }
+
+    bool NpcAnimation::consumeSkipHeldGripBlend()
+    {
+        if (!mHeldGripPocketStowed)
+            return false;
+        if (isPlaying("brutal_grab_solo") || isPlaying("brutal_grab_dual") || isPlaying("brutal_grab_weapon")
+            || isPlaying("brutal_throw_solo") || isPlaying("brutal_throw_dual") || isPlaying("brutal_throw_weapon"))
+            return false;
+        mHeldGripPocketStowed = false;
+        return true;
     }
 
     bool NpcAnimation::useBodyCrouchTransitions() const

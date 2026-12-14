@@ -3542,7 +3542,7 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::holdObject(const MWWorld::Ptr& ptr, const MWWorld::Ptr& holder, HeldObjectInfo* info,
-        unsigned fragment)
+        unsigned fragment, bool pocketTake)
     {
         if (!Settings::game().mBrutalObjectGrab || hasHeldObject())
             return false;
@@ -3677,6 +3677,7 @@ namespace MWPhysics
         grip.dual = dualGrip;
         grip.meleeWeapon = isMeleeWeapon;
         grip.sharpWeapon = isSharpWeapon;
+        grip.pocketTake = pocketTake;
         grip.weaponWeight = weight;
         grip.shield = dualGrip && !isMeleeWeapon && ptr.getType() == ESM::REC_ARMO
             && ptr.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
@@ -3906,6 +3907,7 @@ namespace MWPhysics
             info->radius = radius;
             info->dualGrip = dualGrip;
             info->meleeWeapon = isMeleeWeapon;
+            info->pocketTake = pocketTake;
         }
         return true;
     }
@@ -3966,13 +3968,24 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos,
-        const osg::Vec3f& throwDir, float throwSpeed, bool adrenaline)
+        const osg::Vec3f& throwDir, float throwSpeed, bool adrenaline, bool leaveInPlace)
     {
         if (!hasHeldObject())
         {
             mHeldObject = MWWorld::Ptr();
             mHeldFragment = 0;
             return false;
+        }
+        if (leaveInPlace && mHeldFragment == 0)
+        {
+            teleportHeldObject(mHeldPickupTransform.getTrans(), mHeldPickupTransform.getRotate());
+            const bool released = mTaskScheduler->releaseHeldObject(nullptr, {}, {}, false, false, 0.f, true);
+            mHeldObject = MWWorld::Ptr();
+            mHeldFragment = 0;
+            mHeldPoseReady = false;
+            mHeldVelocity = {};
+            mHeldGrip = {};
+            return released;
         }
         const float mass = mHeldMass;
         const HeldObjectGrip grip = mHeldGrip;

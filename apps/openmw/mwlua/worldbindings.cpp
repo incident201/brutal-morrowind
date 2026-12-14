@@ -1043,18 +1043,20 @@ namespace MWLua
             return !ptr.isEmpty() && MWBase::Environment::get().getWorld()->canHoldObject(ptr);
         };
         api["holdObject"] = [context](const GObject& object, const GObject& holder, sol::optional<unsigned> part,
-                                sol::optional<Misc::FiniteVec3f> from, sol::optional<Misc::FiniteVec3f> to) {
+                                sol::optional<Misc::FiniteVec3f> from, sol::optional<Misc::FiniteVec3f> to,
+                                sol::optional<bool> pocketTake) {
             std::optional<MWBase::World::GrabRay> aim;
             if (from && to)
                 aim = MWBase::World::GrabRay{ *from, *to };
+            const bool isPocketTake = pocketTake.value_or(false);
             context.mLuaManager->addAction([lua = context.mLua, manager = context.mLuaManager, object, holder,
-                                               fragment = part.value_or(0), aim] {
+                                               fragment = part.value_or(0), aim, isPocketTake] {
                 const auto itemPtr = object.ptrOrEmpty();
                 const auto actorPtr = holder.ptrOrEmpty();
                 MWPhysics::HeldObjectInfo info;
                 const bool ok = !itemPtr.isEmpty() && !actorPtr.isEmpty()
                     && MWBase::Environment::get().getWorld()->holdObject(itemPtr, actorPtr, &info, fragment,
-                        aim ? &*aim : nullptr);
+                        aim ? &*aim : nullptr, isPocketTake);
                 if (actorPtr.isEmpty())
                     return;
                 lua->protectedCall([&](LuaUtil::LuaView& view) {
@@ -1064,6 +1066,7 @@ namespace MWLua
                     {
                         data["dualGrip"] = info.dualGrip;
                         data["meleeWeapon"] = info.meleeWeapon;
+                        data["pocketTake"] = info.pocketTake;
                         data["radius"] = info.radius;
                         data["mass"] = info.mass;
                         data["halfExtents"] = info.halfExtents;
@@ -1075,13 +1078,23 @@ namespace MWLua
         };
         api["releaseHeldObject"] = [context](const GObject& holder, Misc::FiniteVec3f eyePos,
                                        Misc::FiniteVec3f throwDir, Misc::FiniteFloat throwSpeed, bool adrenaline,
-                                       sol::optional<std::uint64_t> throwId) {
+                                       sol::optional<std::uint64_t> throwId, sol::optional<bool> leaveInPlace) {
             const float speed = std::clamp(float(throwSpeed), 0.f, 2000.f);
-            context.mLuaManager->addAction([holder, eyePos, throwDir, speed, adrenaline, id = throwId.value_or(0)] {
+            const bool inPlace = leaveInPlace.value_or(false);
+            context.mLuaManager->addAction([holder, eyePos, throwDir, speed, adrenaline, id = throwId.value_or(0), inPlace] {
                 const auto ptr = holder.ptrOrEmpty();
                 if (!ptr.isEmpty())
-                    MWBase::Environment::get().getWorld()->releaseHeldObject(ptr, eyePos, throwDir, speed, adrenaline, id);
+                    MWBase::Environment::get().getWorld()->releaseHeldObject(
+                        ptr, eyePos, throwDir, speed, adrenaline, id, inPlace);
             }, "ReleaseHeldObject");
+        };
+        api["takeBookObject"] = [context](const GObject& object, const GObject& actor) {
+            context.mLuaManager->addAction([object, actor] {
+                const auto itemPtr = object.ptrOrEmpty();
+                const auto actorPtr = actor.ptrOrEmpty();
+                if (!itemPtr.isEmpty() && !actorPtr.isEmpty())
+                    MWBase::Environment::get().getWorld()->takeBookObject(itemPtr, actorPtr);
+            }, "TakeBookObject");
         };
         api["getHeldObject"] = []() -> sol::optional<GObject> {
             const auto ptr = MWBase::Environment::get().getWorld()->getHeldObject();

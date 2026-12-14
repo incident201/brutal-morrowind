@@ -208,11 +208,21 @@ namespace MWPhysics
 
     bool PhysicsTaskScheduler::releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
         const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
-        const SpearFlightParams& spear)
+        const SpearFlightParams& spear, bool leaveInPlace)
     {
         auto held = std::exchange(mHeldState, {});
         if (!held.body || !held.body->IsInBroadPhase())
             return false;
+
+        if (leaveInPlace && held.fragment.empty())
+        {
+            const auto id = held.body->GetID();
+            bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::DontActivate);
+            bodies().SetObjectLayer(id, held.body->GetObjectLayer() & ~Layers::HELD);
+            bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+            bodies().DeactivateBody(id);
+            return true;
+        }
 
         const auto* actor = held.owner ? held.owner : owner;
         const auto root = held.body->GetCenterOfMassPosition();

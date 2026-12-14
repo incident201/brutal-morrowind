@@ -15,6 +15,9 @@ local bindings = require('scripts.brutal_morrowind.input_bindings')
 local GRAB_SOLO, GRAB_DUAL, GRAB_WEAPON = 'brutal_grab_solo', 'brutal_grab_dual', 'brutal_grab_weapon'
 local THROW_SOLO, THROW_DUAL, THROW_WEAPON = 'brutal_throw_solo', 'brutal_throw_dual', 'brutal_throw_weapon'
 local PICKUP_REACH = 155
+local TAKE_SPEED = 1.2
+local BOOK_REACH_SPEED = 0.50
+local BOOK_CONTACT_HOLD = 0.05
 
 local state = 'idle'
 local heldItem, requestedItem = nil, nil
@@ -22,6 +25,11 @@ local heldFragment = nil
 local pendingWakeItem = nil
 local dualGrip = false
 local meleeWeapon = false
+local pocketTake = false
+local bookRead = false
+local bookTakeApproved = false
+local bookUiSeen = false
+local bookCloseFrames = 0
 local savedStance = nil
 local stateTime = 0
 local useDown = false
@@ -34,7 +42,7 @@ local releaseFired = false
 local throwAdrenaline = false
 local throwSerial, throwId, throwRequested = 0, nil, false
 local stats = {
-    grabs = 0, drops = 0, throws = 0, adrenalineThrows = 0,
+    grabs = 0, drops = 0, throws = 0, adrenalineThrows = 0, takes = 0,
     headHits = 0, bodyHits = 0, knockdowns = 0, rejected = 0,
     lastReaction = '', lastHit = nil,
 }
@@ -61,7 +69,7 @@ local function textKeyDuration(group, startKey, stopKey, fallback)
     return fallback
 end
 
-local function playSection(group, startKey, stopKey, loops, autoDisable)
+local function playSection(group, startKey, stopKey, loops, autoDisable, speed)
     if not useDmAnims() then return end
     local other = group == grabGroup() and throwGroup() or grabGroup()
     animation.cancel(self, other)
@@ -72,7 +80,7 @@ local function playSection(group, startKey, stopKey, loops, autoDisable)
         startKey = startKey,
         stopKey = stopKey,
         startPoint = 0,
-        speed = 1,
+        speed = speed or 1,
         autoDisable = autoDisable == true,
         loops = loops or 0,
         forceLoop = (loops or 0) > 0,
@@ -97,7 +105,8 @@ local function restoreStance()
         types.Actor.setStance(self, prev)
     end
     heldItem, requestedItem, heldFragment = nil, nil, nil
-    dualGrip, meleeWeapon = false, false
+    dualGrip, meleeWeapon, pocketTake = false, false, false
+    bookRead, bookTakeApproved, bookUiSeen, bookCloseFrames = false, false, false, 0
     state, stateTime = 'idle', 0
     pickupCuePlayed = false
     throwAfterPickup = false
@@ -154,8 +163,13 @@ local function findTarget()
     return best
 end
 
-local function canAct()
-    if not settings.get('enabled') or not settings.get('objectGrabEnabled') then return false end
+local function canAct(forPickup)
+    if not settings.get('enabled') then return false end
+    if forPickup then
+        if not settings.get('animatedPickupEnabled') then return false end
+    elseif not settings.get('objectGrabEnabled') then
+        return false
+    end
     local switches = types.Player.CONTROL_SWITCH
     if not types.Player.getControlSwitch(self, switches.Controls)
         or not types.Player.getControlSwitch(self, switches.Fighting)
@@ -171,7 +185,7 @@ local function canAct()
     return true
 end
 
-local function fireRelease(throwSpeed, adrenaline, id)
+local function fireRelease(throwSpeed, adrenaline, id, leaveInPlace)
     local eyePos, forward = aimVectors()
     core.sendGlobalEvent('BrutalGrabRelease', {
         player = self,
@@ -180,6 +194,7 @@ local function fireRelease(throwSpeed, adrenaline, id)
         throwSpeed = throwSpeed,
         adrenaline = adrenaline == true,
         throwId = id,
+        leaveInPlace = leaveInPlace == true,
     })
 end
 
@@ -231,6 +246,82 @@ local function startThrow()
     local hasClip = useDmAnims()
     playSection(throwGroup(), 'start', 'stop', 0, false)
     if hasClip then requestThrow() end
+    return true
+end
+
+local function commitTake()
+    local item = heldItem or requestedItem
+    if item and item:isValid() then
+        local eyePos, forward = aimVectors()
+        core.sendGlobalEvent('BrutalTakeCommit', {
+            player = self,
+            object = item,
+            eyePos = eyePos,
+            throwDir = forward,
+            isBook = bookRead == true,
+        })
+        stats.takes = stats.takes + 1
+    end
+    restoreStance()
+end
+
+local function retractEmptyHand(leaveInPlace)
+    if heldItem or requestedItem then
+        fireRelease(0, false, nil, leaveInPlace == true)
+    end
+    heldItem, requestedItem = nil, nil
+    pocketTake, bookRead, bookTakeApproved, bookUiSeen, bookCloseFrames = false, false, false, false, 0
+    state, stateTime = 'dropping', 0
+    throwQueued = false
+    playSection(grabGroup(), 'drop start', 'drop stop', 0, true)
+end
+
+local function fallbackTake(target)
+    if target and target:isValid() then
+        core.sendGlobalEvent('BrutalTakeFallback', { player = self, object = target })
+    end
+end
+
+local function startTake(target, isBook)
+    if not target or not target:isValid() then return false end
+    if state == 'taking' then
+        local same = target == (heldItem or requestedItem)
+        commitTake()
+        if same then return true end
+    elseif state == 'book_reach' or state == 'book_reading' then
+        if target == (heldItem or requestedItem) then return true end
+        fallbackTake(target)
+        return false
+    end
+    if state ~= 'idle' or not canAct(true) or settings.get('firstPersonAnimations') ~= 'darkMessiah' then
+        fallbackTake(target)
+        return false
+    end
+    if I.BrutalMorrowind then
+        local melee = I.BrutalMorrowind.status()
+        if melee.kicking or melee.bashing then
+            fallbackTake(target)
+            return false
+        end
+    end
+    if not canGrab(target) then
+        fallbackTake(target)
+        return false
+    end
+    savedStance = types.Actor.getStance(self)
+    if types.Actor.setBrutalCarryingObject then
+        types.Actor.setBrutalCarryingObject(self, true)
+    end
+    if savedStance ~= types.Actor.STANCE.Nothing then
+        types.Actor.setStance(self, types.Actor.STANCE.Nothing)
+    end
+    requestedItem, heldFragment = target, nil
+    pocketTake = true
+    bookRead = isBook == true
+    bookTakeApproved, bookUiSeen, bookCloseFrames = false, false, 0
+    pickupCuePlayed = false
+    state, stateTime = bookRead and 'book_reach' or 'taking', 0
+    core.sendGlobalEvent('BrutalGrabRequest', { player = self, object = target, pocketTake = true })
     return true
 end
 
@@ -343,6 +434,10 @@ local function onUpdate(dt)
     -- grip and its animation clock intact, including for unpaused UI modes,
     -- while remembering if Use was released in the menu.
     if I.UI.getMode() then
+        local uiMode = I.UI.getMode()
+        if state == 'book_reading' and (uiMode == 'Book' or uiMode == 'Scroll') then
+            bookUiSeen = true
+        end
         if throwFromUse and not throwQueued and not input.getBooleanActionValue('Use') then
             menuInterruptedThrow = true
         end
@@ -356,7 +451,16 @@ local function onUpdate(dt)
         if stateTime >= dur then restoreStance() end
         return
     end
-    if not canAct() then
+    local isPickupState = state == 'taking' or state == 'book_reach' or state == 'book_reading'
+    if not canAct(isPickupState) then
+        if state == 'taking' then
+            if types.Actor.isDead(self) then startDrop(true) else commitTake() end
+            return
+        elseif state == 'book_reach' or state == 'book_reading' then
+            fireRelease(0, false, nil, true)
+            restoreStance()
+            return
+        end
         startDrop(true)
         return
     end
@@ -382,7 +486,68 @@ local function onUpdate(dt)
         return
     end
 
-    if state == 'picking' then
+    if state == 'book_reach' then
+        local g = grabGroup()
+        local contact = useDmAnims() and textKeyDuration(g, 'pickup start', 'pickup contact', dualGrip and 0.20 or 0.17) or 0
+        local contactReal = contact / BOOK_REACH_SPEED + BOOK_CONTACT_HOLD
+        if heldItem and stateTime >= contactReal then
+            state, stateTime = 'book_reading', 0
+            bookUiSeen, bookCloseFrames = false, 0
+            if I.BrutalCameraMotion and I.BrutalCameraMotion.pulse then
+                I.BrutalCameraMotion.pulse(0.015, -0.01, 0.5, 0.14)
+            end
+            core.sendGlobalEvent('BrutalBookOpen', { player = self, object = heldItem })
+            return
+        elseif not heldItem and stateTime > 0.55 then
+            local fallbackItem = requestedItem
+            restoreStance()
+            fallbackTake(fallbackItem)
+            return
+        end
+    elseif state == 'book_reading' then
+        if bookTakeApproved then
+            local g = grabGroup()
+            local contact = useDmAnims() and textKeyDuration(g, 'pickup start', 'pickup contact', dualGrip and 0.20 or 0.17) or 0
+            state, stateTime = 'taking', contact / TAKE_SPEED
+            pickupCuePlayed = true
+            bookTakeApproved = false
+            playSection(g, 'pickup contact', 'hold stop', 0, false, TAKE_SPEED)
+            if I.BrutalCameraMotion and I.BrutalCameraMotion.pulse then
+                I.BrutalCameraMotion.pulse(0.025, -0.015, 0.8, 0.18)
+            end
+            return
+        elseif bookUiSeen then
+            bookCloseFrames = bookCloseFrames + 1
+            if bookCloseFrames >= 2 then
+                retractEmptyHand(true)
+            end
+            return
+        elseif stateTime > 0.40 then
+            retractEmptyHand(true)
+            return
+        end
+    elseif state == 'taking' then
+        local g = grabGroup()
+        local pickDur = textKeyDuration(g, 'pickup start', 'pickup stop', dualGrip and 0.46 or 0.40)
+        local contact = useDmAnims() and textKeyDuration(g, 'pickup start', 'pickup contact', dualGrip and 0.20 or 0.17) or 0
+        local contactReal = contact / TAKE_SPEED
+        local takeDur = (contact + (pickDur - contact) * 0.72 + 0.26) / TAKE_SPEED
+        if heldItem and not pickupCuePlayed and stateTime >= contactReal then
+            pickupCuePlayed = true
+            if I.BrutalCameraMotion and I.BrutalCameraMotion.pulse then
+                I.BrutalCameraMotion.pulse(0.025, -0.015, 0.8, 0.18)
+            end
+        end
+        if heldItem and stateTime >= takeDur then
+            commitTake()
+            return
+        elseif not heldItem and stateTime > 0.45 then
+            local fallbackItem = requestedItem
+            restoreStance()
+            fallbackTake(fallbackItem)
+            return
+        end
+    elseif state == 'picking' then
         local pickDur = textKeyDuration(grabGroup(), 'pickup start', 'pickup stop', dualGrip and 0.30 or 0.25)
         local contact = useDmAnims() and textKeyDuration(grabGroup(), 'pickup start', 'pickup contact', 0) or 0
         if heldItem and not pickupCuePlayed and stateTime >= contact then
@@ -424,6 +589,7 @@ return {
     interface = {
         version = 1,
         grab = function(explicitTarget) return startGrab(explicitTarget) end,
+        take = function(target, isBook) return startTake(target, isBook) end,
         drop = function() return startDrop(false) end,
         throwStart = function() return beginThrowWindup() end,
         throwRelease = function() return queueThrowRelease() end,
@@ -436,8 +602,10 @@ return {
                 heldFragment = heldFragment,
                 dualGrip = dualGrip,
                 meleeWeapon = meleeWeapon,
+                pocketTake = pocketTake,
                 savedStance = savedStance,
                 grabs = stats.grabs,
+                takes = stats.takes,
                 drops = stats.drops,
                 throws = stats.throws,
                 adrenalineThrows = stats.adrenalineThrows,
@@ -458,8 +626,19 @@ return {
                 restoreStance()
             end
         end,
+        BrutalTakeRequest = function(data)
+            if not data or not data.object then return end
+            startTake(data.object, data.isBook == true)
+        end,
+        BrutalBookTakeApproved = function(data)
+            if (state == 'book_reading' or state == 'book_reach')
+                and data and data.object == (heldItem or requestedItem) then
+                bookTakeApproved = true
+            end
+        end,
         BrutalObjectHeld = function(data)
-            if state ~= 'picking' or not data or data.object ~= requestedItem then
+            if (state ~= 'picking' and state ~= 'taking' and state ~= 'book_reach')
+                or not data or data.object ~= requestedItem then
                 if data and data.object then fireRelease(0, false) end
                 return
             end
@@ -467,14 +646,36 @@ return {
             heldFragment = data.fragment ~= 0 and data.fragment or nil
             dualGrip = data.dualGrip == true
             meleeWeapon = data.meleeWeapon == true
+            pocketTake = (state == 'taking' or state == 'book_reach') and data.pocketTake == true
             stateTime = 0
-            stats.grabs = stats.grabs + 1
-            playSection(grabGroup(), 'pickup start', 'pickup stop', 0, false)
+            if state == 'book_reach' then
+                if not useDmAnims() then
+                    local fallbackItem = heldItem
+                    fireRelease(0, false, nil, true)
+                    restoreStance()
+                    fallbackTake(fallbackItem)
+                    return
+                end
+                playSection(grabGroup(), 'pickup start', 'pickup contact', 0, false, BOOK_REACH_SPEED)
+            elseif state == 'taking' then
+                if not useDmAnims() then
+                    commitTake()
+                    return
+                end
+                playSection(grabGroup(), 'pickup start', 'hold stop', 0, false, TAKE_SPEED)
+            else
+                stats.grabs = stats.grabs + 1
+                playSection(grabGroup(), 'pickup start', 'pickup stop', 0, false)
+            end
         end,
         BrutalObjectHoldFailed = function()
             if state == 'picking' then
                 stats.rejected = stats.rejected + 1
                 restoreStance()
+            elseif state == 'taking' or state == 'book_reach' then
+                local fallbackItem = requestedItem
+                restoreStance()
+                fallbackTake(fallbackItem)
             end
         end,
         BrutalObjectThrowResolved = function(data)
@@ -503,12 +704,13 @@ return {
             return {
                 stance = savedStance,
                 throwSerial = throwSerial,
-                droppedItem = (not heldFragment and heldItem and heldItem:isValid()) and heldItem or nil,
+                droppedItem = (not heldFragment and not bookRead and heldItem and heldItem:isValid()) and heldItem or nil,
             }
         end,
         onLoad = function(data)
             local previousStance = data and data.stance
-            heldItem, requestedItem, heldFragment, dualGrip, meleeWeapon, savedStance = nil, nil, nil, false, false, nil
+            heldItem, requestedItem, heldFragment, dualGrip, meleeWeapon, pocketTake, savedStance = nil, nil, nil, false, false, false, nil
+            bookRead, bookTakeApproved, bookUiSeen, bookCloseFrames = false, false, false, 0
             pendingWakeItem = data and data.droppedItem or nil
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false

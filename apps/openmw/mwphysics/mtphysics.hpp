@@ -196,11 +196,12 @@ namespace MWPhysics
         };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
-            const SpearFlightParams& spear);
+            const SpearFlightParams& spear, bool leaveInPlace = false);
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
-            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass)
+            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass, bool leaveInPlace = false)
         {
-            return releaseHeldObject(owner, linearVelocity, angularVelocity, thrown, adrenaline, mass, SpearFlightParams{});
+            return releaseHeldObject(owner, linearVelocity, angularVelocity, thrown, adrenaline, mass,
+                SpearFlightParams{}, leaveInPlace);
         }
         void setDynamicBodyVelocity(const JPH::Body* body, const osg::Vec3f& linear, const osg::Vec3f& angular);
         void clearHeldState();
