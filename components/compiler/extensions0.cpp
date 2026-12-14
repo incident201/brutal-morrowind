@@ -525,6 +525,7 @@ namespace Compiler
             extensions.registerInstruction("placeitem", "cffffX", opcodePlaceItem);
             extensions.registerInstruction("placeatpc", "clflX", opcodePlaceAtPc);
             extensions.registerInstruction("placeragdoll", "c/lfl", opcodePlaceRagdoll);
+            extensions.registerInstruction("placeprop", "c/lfl", opcodePlaceProp);
             extensions.registerInstruction("placeatme", "clflX", opcodePlaceAtMe, opcodePlaceAtMeExplicit);
             extensions.registerInstruction("modscale", "f", opcodeModScale, opcodeModScaleExplicit);
             extensions.registerInstruction("rotate", "cf", opcodeRotate, opcodeRotateExplicit);

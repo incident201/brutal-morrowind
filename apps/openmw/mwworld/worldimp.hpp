@@ -452,6 +452,7 @@ namespace MWWorld
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
             bool fromSave = false, bool fitSavedPose = false) override;
         int placeRagdollAtCamera(const ESM::RefId& id, int count, float distance) override;
+        int placePropAtCamera(const ESM::RefId& id, int count, float distance) override;
         bool startNpcDecapitation(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,
             CutSource source = CutSource::Attack) override;
         bool startNpcBisection(const Ptr& ptr, const osg::Vec3f& kick, const osg::Vec3f& cutDirection,

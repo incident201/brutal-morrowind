@@ -1931,27 +1931,57 @@ namespace MWMechanics
         mPtr = ptr;
     }
 
-    void CharacterController::updateIdleStormState(bool inwater) const
+    void CharacterController::updateIdleStormState(bool inwater)
     {
         if (!mAnimation->hasAnimation("idlestorm"))
+        {
+            mStormLoweringForWeapon = false;
             return;
+        }
 
         bool animPlaying = mAnimation->isPlaying("idlestorm");
         const auto world = MWBase::Environment::get().getWorld();
         const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
-        // Vanilla xbase_anim.1st.kf's idlestorm overrides BlendMask_Torso | BlendMask_RightArm
-        // at Priority_Storm with vanilla clavicle origins, breaking the right arm on the Dark
-        // Messiah first-person skeleton whenever the unarmed player faces into a storm.
-        const bool suppressBrutalFirstPersonStorm
-            = mPtr == getPlayer() && !isWerewolf && brutalDmFirstPerson() && world->isFirstPerson();
-        if (mUpperBodyState != UpperBodyState::None || inwater || suppressBrutalFirstPersonStorm)
+        const bool brutalFpStorm = mPtr == getPlayer() && !isWerewolf && brutalDmFirstPerson()
+            && world->isFirstPerson() && mAnimation->getNode("Brutal Camera Pivot") != nullptr;
+
+        if (!brutalFpStorm)
+            mStormLoweringForWeapon = false;
+
+        bool actionBusy = false;
+        bool drawActive = false;
+        if (brutalFpStorm)
+        {
+            const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+            drawActive = stats.getDrawState() != DrawState::Nothing;
+            actionBusy = mBrutalSprinting || stats.mBrutalCarryingObject
+                || stats.mBrutalSlidePhase != 0 || stats.mBrutalClinchActive
+                || stats.mBrutalClinchBlendOut > 0.f || mGroundFinisher
+                || mBackstab.mPhase != BrutalBackstabPhase::None
+                || isBrutalPlayerKicking() || isKnockedDown() || isKnockedOut()
+                || isScriptedAnimPlaying();
+        }
+
+        if (mUpperBodyState != UpperBodyState::None || inwater || actionBusy)
         {
             if (animPlaying)
                 mAnimation->disable("idlestorm");
+            mStormLoweringForWeapon = false;
             return;
         }
 
-        if (world->isInStorm())
+        if (mStormLoweringForWeapon)
+        {
+            if (!animPlaying || !drawActive)
+                mStormLoweringForWeapon = false;
+            else
+            {
+                mAnimation->setLoopingEnabled("idlestorm", false);
+                return;
+            }
+        }
+
+        if (!drawActive && world->isInStorm())
         {
             osg::Vec3f stormDirection = world->getStormDirection();
             osg::Vec3f characterDirection = mPtr.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
@@ -1961,7 +1991,11 @@ namespace MWMechanics
             {
                 if (!animPlaying)
                 {
-                    int mask = MWRender::BlendMask_Torso | MWRender::BlendMask_RightArm;
+                    // On the Dark Messiah first-person rig, drive only the right arm so torso
+                    // breathing, walk/run bobbing, and left-hand torches remain untouched.
+                    const int mask = brutalFpStorm
+                        ? MWRender::BlendMask_RightArm
+                        : (MWRender::BlendMask_Torso | MWRender::BlendMask_RightArm);
                     playBlendedAnimation("idlestorm", Priority_Storm, mask, true, 1.0f, "start", "stop", 0.0f,
                         std::numeric_limits<uint32_t>::max(), true);
                 }
@@ -1975,6 +2009,19 @@ namespace MWMechanics
 
         if (animPlaying)
         {
+            if (brutalFpStorm)
+            {
+                const float loopStop = mAnimation->getTextKeyTime("idlestorm: loop stop");
+                const float curTime = mAnimation->getCurrentTime("idlestorm");
+                if (loopStop >= 0.f && curTime >= 0.f && curTime < loopStop)
+                {
+                    MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
+                    mAnimation->disable("idlestorm");
+                    playBlendedAnimation("idlestorm", Priority_Storm, MWRender::BlendMask_RightArm, true, 1.0f,
+                        "loop stop", "stop", 0.0f, 0, false);
+                    return;
+                }
+            }
             mAnimation->setLoopingEnabled("idlestorm", false);
         }
     }
@@ -3410,6 +3457,39 @@ namespace MWMechanics
                 mCurrentWeapon.clear();
             }
             std::string weapgroup;
+            // When drawing a weapon or spell out of first-person storm cover, lower the
+            // shielding arm briskly back to idle before entering unequip/equip so there
+            // is no abrupt snap from the raised brow pose into the sheath/draw frame.
+            if (mUpperBodyState == UpperBodyState::None && mWeaponTypeId.empty() && !weaponTypeId.empty()
+                && !isStillWeapon && mPtr == getPlayer() && !isWerewolf && brutalDmFirstPerson()
+                && world->isFirstPerson() && mAnimation->getNode("Brutal Camera Pivot") != nullptr
+                && mAnimation->isPlaying("idlestorm"))
+            {
+                const float loopStop = mAnimation->getTextKeyTime("idlestorm: loop stop");
+                if (loopStop >= 0.f)
+                {
+                    if (!mStormLoweringForWeapon)
+                    {
+                        const float curTime = mAnimation->getCurrentTime("idlestorm");
+                        if (curTime >= loopStop)
+                        {
+                            mAnimation->setLoopingEnabled("idlestorm", false);
+                            mAnimation->adjustSpeedMult("idlestorm", 2.2f);
+                        }
+                        else
+                        {
+                            MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
+                            mAnimation->disable("idlestorm");
+                            playBlendedAnimation("idlestorm", Priority_Storm, MWRender::BlendMask_RightArm,
+                                true, 2.2f, "loop stop", "stop", 0.0f, 0, false);
+                        }
+                        mStormLoweringForWeapon = true;
+                    }
+                    return false;
+                }
+            }
+            mStormLoweringForWeapon = false;
+
             if (((!isWerewolf && cls.isBipedal(mPtr)) || mWeaponTypeId != ESM::WeaponType::Spell)
                 && weaponTypeId != mWeaponTypeId && mUpperBodyState <= UpperBodyState::AttackWindUp
                 && mUpperBodyState != UpperBodyState::Unequipping && !isStillWeapon)

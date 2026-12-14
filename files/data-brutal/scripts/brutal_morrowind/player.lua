@@ -67,6 +67,7 @@ end
 
 local kickVisualTarget = nil
 local kickVisualSeq = 0
+local pendingKickProps = nil
 local bashVisualTarget = nil
 local bashVisualSeq = 0
 
@@ -99,11 +100,12 @@ local function hasPropLos(eyePos, item, center, halfZ, radius, physMask, visualH
     return false
 end
 
-local function choosePropTarget(direction)
+local function choosePropTargets(direction)
     local eyePos, aimForward = propAimVectors()
     local physMask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
     local aimBest, aimScore = nil, -math.huge
     local footBest, footDist = nil, C.reach
+    local reachable = {}
     for _, item in ipairs(nearby.items) do
         if isKickableItem(item) then
             local box = item:getBoundingBox()
@@ -119,20 +121,85 @@ local function choosePropTarget(direction)
                 and offset.z >= -35 and offset.z <= 155 then
                 local aimDot = (toEye / eyeDist):dot(aimForward)
                 local aimed = aimDot >= 0.80
-                local floorKick = not aimed and flatDist > 1 and flatDist < footDist
+                local floorKick = not aimed and flatDist > 1 and flatDist <= C.reach
                     and offset.z <= 75 and (flat / flatDist):dot(direction) >= C.cone
+                local entry = {
+                    item = item, center = center, halfZ = halfSize.z, radius = radius,
+                    flatDist = flatDist, aimDot = aimDot, aimed = aimed, floorKick = floorKick,
+                }
+                reachable[#reachable + 1] = entry
                 if (aimed or floorKick) and hasPropLos(eyePos, item, center, halfSize.z, radius, physMask, kickVisualTarget) then
+                    entry.hasLos = true
                     if aimed then
-                        local score = aimDot - eyeDist * 0.0005
-                        if score > aimScore then aimBest, aimScore = item, score end
-                    else
-                        footBest, footDist = item, flatDist
+                        local score = (item == kickVisualTarget and 10 or 0) + aimDot - eyeDist * 0.0005
+                        if score > aimScore then aimBest, aimScore = entry, score end
+                    elseif flatDist < footDist then
+                        footBest, footDist = entry, flatDist
                     end
                 end
             end
         end
     end
-    return aimBest or footBest
+    local primary = aimBest or footBest
+    if not primary then return {} end
+
+    -- Gather densely clustered props around the boot's strike zone so kicking into
+    -- a pile of cups, plates or weapons scatters the whole cluster naturally.
+    local clusterRadius = 42
+    local cluster = { { item = primary.item, center = primary.center, dist = 0 } }
+    for _, entry in ipairs(reachable) do
+        if entry.item ~= primary.item then
+            local d = (entry.center - primary.center):length()
+            if d <= clusterRadius or (entry.aimed and entry.aimDot >= 0.86) or (entry.floorKick and d <= 60) then
+                if entry.hasLos or hasPropLos(eyePos, entry.item, entry.center, entry.halfZ, entry.radius, physMask, kickVisualTarget) then
+                    cluster[#cluster + 1] = { item = entry.item, center = entry.center, dist = d }
+                end
+            end
+        end
+    end
+    table.sort(cluster, function(a, b) return a.dist < b.dist end)
+    local result = {}
+    for i = 1, math.min(12, #cluster) do
+        result[i] = cluster[i]
+    end
+    return result
+end
+
+local function kickPropGroup(props, baseDirection)
+    if not props or #props == 0 then return false end
+    local baseDir = util.vector3(baseDirection.x, baseDirection.y, 0)
+    if baseDir:length() < 0.01 then return false end
+    baseDir = baseDir:normalize()
+    local primaryCenter = props[1].center
+    local sent = 0
+    for i, entry in ipairs(props) do
+        local item = entry.item
+        if item and item:isValid() then
+            local dir = baseDir
+            local decay = 1.0
+            if i > 1 and primaryCenter and entry.center then
+                local spread = entry.center - primaryCenter
+                spread = util.vector3(spread.x, spread.y, 0)
+                local spreadLen = spread:length()
+                if spreadLen > 1.0 then
+                    local fanWeight = math.min(0.45, spreadLen / 75.0)
+                    dir = (baseDir + (spread / spreadLen) * fanWeight):normalize()
+                end
+                decay = math.max(0.55, 1.0 - (entry.dist or 0) * 0.008)
+            end
+            core.sendGlobalEvent('BrutalPropImpulse', {
+                item = item, attacker = self, direction = dir, decay = decay,
+            })
+            sent = sent + 1
+        end
+    end
+    if sent > 0 then
+        if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end
+        lastResult = 'prop'
+        strikes = strikes + 1
+        return true
+    end
+    return false
 end
 
 local function chooseBashPropTargets(direction)
@@ -222,15 +289,21 @@ local function tryKick()
         return false, lastResult
     end
     if cooldown > 0 then lastResult = 'cooldown'; return false, lastResult end
-    -- Dark Messiah refuses a kick below its stamina reserve; the cost is paid on impact.
-    local fatigue = types.Actor.stats.dynamic.fatigue(self)
-    if types.Actor.isAttackExhausted(self) or (settings.get('staminaCombat') and fatigue.current < fatigue.base * C.kickStaminaNeeded / C.staminaMax) then
+    -- Like a low-stamina slide, a kick still launches while any stamina remains;
+    -- stamina is spent upfront (including misses/air kicks), draining to 0 on a
+    -- low-stamina kick and locking the next kick until exhaustion recovers.
+    if types.Actor.isAttackExhausted(self) then
         lastResult = 'exhausted'
         ui.showMessage('Too exhausted to kick')
         return false, lastResult
     end
+    if settings.get('staminaCombat') then
+        local fatigue = types.Actor.stats.dynamic.fatigue(self)
+        fatigue.current = math.max(0, fatigue.current - fatigue.base * C.kickStaminaNpc / C.staminaMax)
+    end
     cooldown, windup, lastResult = C.cooldown, C.windup, 'windup'
     kickVisualTarget = nil
+    pendingKickProps = nil
     kickVisualSeq = kickVisualSeq + 1
     local visualSeq = kickVisualSeq
     local visualEye, visualForward = propAimVectors()
@@ -282,10 +355,9 @@ end
 
 -- Both a foot strike and slide contact use the same hit and native launch receipt.
 -- Only the slide requests an unconditional ordinary knockdown on level ground.
--- Slide stamina and exhaustion are enforced up front when entering the slide.
+-- Kick and slide stamina are both spent up front on launch (including misses).
 local function strikeActor(target, direction, slide, chargeStamina)
-    if not slide and types.Actor.isAttackExhausted(self) then return false end
-    if not slide or chargeStamina then payKick(C.kickStaminaNpc) end
+    if slide and chargeStamina then payKick(C.kickStaminaNpc) end
     local superKickId
     -- A slide only trips; its adrenaline is reserved for the sword finisher.
     if not slide and superKickAvailable and I.BrutalAdrenaline then
@@ -436,7 +508,7 @@ end
 local function update(dt)
     local werewolf = types.NPC.isWerewolf(self)
     if not settings.get('kickEnabled') or werewolf then
-        windup, kickVisualTarget = nil, nil
+        windup, kickVisualTarget, pendingKickProps = nil, nil, nil
         if activeKick then animation.cancel(self,activeKick);activeKick,activeKickSpeed=nil,nil end
     end
     if not settings.get('shieldBashEnabled') or werewolf then
@@ -479,39 +551,26 @@ local function update(dt)
                 lastResult = 'unavailable'
                 return
             end
-            -- Recheck before every contact path, including props and corpses.
-            -- The reserve can disappear after a healthy windup has started.
-            if types.Actor.isAttackExhausted(self) then
-                kickVisualTarget = nil
-                lastResult = 'exhausted'
-                return
-            end
             local target, direction = chooseTarget()
-            local propTarget
+            local propTargets
             if not target and physicsAvailable and settings.get('dynamicProps') then
-                propTarget = choosePropTarget(direction)
+                propTargets = choosePropTargets(direction)
             end
             kickVisualTarget = nil
             if not target and settings.get('ragdollEnabled') then
-                -- No living actor: try ragdoll corpse/head first; only fall back to propTarget if ragdoll kick misses.
+                -- No living actor: try ragdoll corpse/head first; only fall back to propTargets if ragdoll kick misses.
+                pendingKickProps = (propTargets and #propTargets > 0) and propTargets or nil
                 core.sendGlobalEvent('BrutalRagdollKick', {attacker = self,
                     origin = self.position + util.vector3(0, 0, 40), direction = direction,
-                    fallbackProp = propTarget})
-                if propTarget then return end
-            elseif propTarget then
-                -- The global engine API lazily creates a native Jolt body.
-                payKick(C.kickStaminaOther)
-                core.sendGlobalEvent('BrutalPropImpulse', {item = propTarget, attacker = self, direction = direction})
-                if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end
-                lastResult = 'prop'
-                strikes = strikes + 1
+                    fallbackProp = propTargets and propTargets[1] and propTargets[1].item or nil})
+                if propTargets and #propTargets > 0 then return end
+            elseif propTargets and #propTargets > 0 then
+                -- The global engine API lazily creates native Jolt bodies for the whole struck cluster.
+                kickPropGroup(propTargets, direction)
                 return
             end
             if target then
-                if not strikeActor(target, direction, false) then
-                    lastResult = 'exhausted'
-                    return
-                end
+                strikeActor(target, direction, false)
             elseif settings.get('combatSounds') then
                 local physMask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
                 local function isKickableSurface(hit)
@@ -576,10 +635,7 @@ return {
             if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) or not sliding() or not target or not target:isValid() or types.Actor.isDead(target)
                 or not types.Actor.objectIsInstance(target) or direction:length() < .01 then return false end
             chargeStamina = chargeStamina ~= false
-            if chargeStamina and settings.get('staminaCombat') then
-                local fatigue = types.Actor.stats.dynamic.fatigue(self)
-                if fatigue.current < fatigue.base * C.kickStaminaNpc / C.staminaMax then return false end
-            end
+            if chargeStamina and types.Actor.isAttackExhausted(self) then return false end
             return strikeActor(target, direction:normalize(), true, chargeStamina) ~= false
         end,
         status = function() return {cooldown = cooldown, result = lastResult, strikes = strikes,
@@ -593,19 +649,24 @@ return {
         -- The engine confirmed that this kick struck a ragdoll corpse or severed head.
         BrutalRagdollKickLanded = function(data)
             if not settings.get('kickEnabled') then return end
-            payKick(C.kickStaminaOther)
+            pendingKickProps = nil
             lastResult = data.head and 'ragdoll-head' or 'ragdoll'
             ragdollHits = ragdollHits + 1
         end,
         BrutalRagdollKickMissed = function(data)
-            if not settings.get('kickEnabled') or not settings.get('dynamicProps') then return end
+            if not settings.get('kickEnabled') or not settings.get('dynamicProps') then
+                pendingKickProps = nil
+                return
+            end
+            local props = pendingKickProps
+            pendingKickProps = nil
+            if props and #props > 0 then
+                kickPropGroup(props, data and data.direction or (self.rotation * util.vector3(0, 1, 0)))
+                return
+            end
             local item = data and data.item
-            if not item or not item:isValid() or types.Actor.isAttackExhausted(self) then return end
-            payKick(C.kickStaminaOther)
-            core.sendGlobalEvent('BrutalPropImpulse', {item = item, attacker = self, direction = data.direction})
-            if settings.get('combatSounds') then core.sound.playSound3d('Brutal Kick Hit', self) end
-            lastResult = 'prop'
-            strikes = strikes + 1
+            if not item or not item:isValid() then return end
+            kickPropGroup({ { item = item, dist = 0 } }, data.direction)
         end,
         -- The engine: this kick sent a living NPC over a ledge into a ragdoll.
         BrutalKickRagdoll = function(data)
@@ -621,7 +682,7 @@ return {
         onLoad = function(data)
             core.sendGlobalEvent('BrutalPhysicsQuery', {player = self})
             cooldown = data and math.min(C.cooldown, math.max(0, data.cooldown or 0)) or 0
-            windup, lastResult = nil, 'ready'
+            windup, lastResult, pendingKickProps = nil, 'ready', nil
             bash, bashWindup = nil, nil
         end,
     },

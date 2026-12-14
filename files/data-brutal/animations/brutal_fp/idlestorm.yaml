@@ -1,0 +1,19 @@
+blending_rules:
+  - from: '*'
+    to: 'idlestorm:start'
+    easing: linear
+    duration: 0.200000003
+    clock: animation
+  - from: ''
+    to: 'idlestorm:start'
+    easing: linear
+    duration: 0
+  - from: '*'
+    to: 'idlestorm:loop stop'
+    easing: linear
+    duration: 0.12
+    clock: simulation
+  - from: ''
+    to: 'idlestorm:loop stop'
+    easing: linear
+    duration: 0

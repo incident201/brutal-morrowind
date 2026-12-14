@@ -4542,7 +4542,11 @@ namespace MWRender
             // Dark Messiah FirstturnPitchIdle = 0 keeps unarmed hands hanging
             // naturally beside the torso/thighs (matching player_animations/@idle_leftfoot)
             // when looking down or up. Unarmed sprint (@Megasprint) and weapon
-            // sheath/draw transitions use FirstturnPitch = 0.4.
+            // sheath/draw transitions use FirstturnPitch = 0.4. Storm cover tracks
+            // look pitch with a subtle lag so the shielding forearm stays aligned
+            // with the eyes without obscuring the view when looking down.
+            if (right == "idlestorm" || torso == "idlestorm")
+                return 0.85f;
             if (right.starts_with("brutal_sprint") || left.starts_with("brutal_sprint")
                 || torso.starts_with("brutal_sprint") || isEquipOrUnequip(right)
                 || isEquipOrUnequip(left) || isEquipOrUnequip(torso))
@@ -4662,9 +4666,16 @@ namespace MWRender
         if (drawState == MWMechanics::DrawState::Spell)
             return 1.f;
 
-        // player_interp_FirstturnYawIdle = 0.4
+        // player_interp_FirstturnYawIdle = 0.4.
+        // Storm cover keeps a small static yaw offset (0.95) so the raised arm never
+        // drifts across the crosshair when turning in place, while updateDmBodyMechanics
+        // uses a softer spring rate to give it natural rotational lag on camera turns.
         if (drawState == MWMechanics::DrawState::Nothing)
+        {
+            if (right == "idlestorm" || torso == "idlestorm")
+                return 0.95f;
             return 0.4f;
+        }
 
         if (mPtr.getClass().hasInventoryStore(mPtr))
         {
@@ -5102,15 +5113,16 @@ namespace MWRender
         mDmBody.bodyYaw = std::clamp(legsOffset, -maxBodyYaw, maxBodyYaw);
 
         // 3. First-person arms yaw follow (Dark Messiah server.dll FUN_223dc520)
+        const bool stormCover = getActiveGroup(BoneGroup_RightArm) == "idlestorm";
         const float targetArmFactor = targetFirstPersonArmYawFactor();
         mDmBody.armYawFactor = targetArmFactor;
         const float targetArmWorldYaw = wrapAnglePi(currentLegsWorld + legsOffset * targetArmFactor);
-        const float armInterpRate = targetArmFactor >= 0.999f ? 32.f : 20.f;
+        const float armInterpRate = stormCover ? 8.5f : (targetArmFactor >= 0.999f ? 32.f : 20.f);
         const float armDelta = wrapAnglePi(targetArmWorldYaw - mDmBody.currentArmWorldYaw);
         const float armAlpha = dt > 0.f ? (1.f - std::exp(-armInterpRate * dt)) : 1.f;
         mDmBody.currentArmWorldYaw = wrapAnglePi(mDmBody.currentArmWorldYaw + armDelta * armAlpha);
         const float rawArmOffset = wrapAnglePi(cameraYaw - mDmBody.currentArmWorldYaw);
-        const float maxArmYawOffset = osg::DegreesToRadians(45.f);
+        const float maxArmYawOffset = osg::DegreesToRadians(stormCover ? 14.f : 45.f);
         mDmBody.armYawOffset = std::abs(rawArmOffset) > 1e-4f
             ? std::clamp(rawArmOffset, -maxArmYawOffset, maxArmYawOffset)
             : 0.f;

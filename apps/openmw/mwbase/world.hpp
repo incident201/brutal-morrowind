@@ -323,6 +323,7 @@ namespace MWBase
             const std::optional<osg::Vec3f>& contact = std::nullopt, const std::string& savedPose = {},
             bool fromSave = false, bool fitSavedPose = false) = 0;
         virtual int placeRagdollAtCamera(const ESM::RefId& id, int count, float distance) = 0;
+        virtual int placePropAtCamera(const ESM::RefId& id, int count, float distance) = 0;
         // A zero direction is also valid for a new cut. Only restore
         // existing wounds without applying the current section size limit.
         enum class CutSource { Attack, Corpse, Restore };

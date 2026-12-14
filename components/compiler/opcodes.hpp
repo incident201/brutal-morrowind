@@ -527,6 +527,7 @@ namespace Compiler
         const int opcodePlaceItem = 0x200019b;
         const int opcodePlaceAtPc = 0x200019c;
         const int opcodePlaceRagdoll = 0x20031;
+        const int opcodePlaceProp = 0x20032;
         const int opcodePlaceAtMe = 0x200019d;
         const int opcodePlaceAtMeExplicit = 0x200019e;
         const int opcodeModScale = 0x20001e3;

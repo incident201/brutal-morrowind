@@ -999,6 +999,9 @@ namespace MWMechanics
         const auto& game = Settings::game();
         const bool player = ptr == getPlayer();
         const bool sliding = player && stats.mBrutalSlidePhase != 0;
+        const auto playerActor = player ? mIndex.find(ptr.mRef) : mIndex.end();
+        const bool kicking = player && playerActor != mIndex.end()
+            && playerActor->second->getCharacterController().isBrutalPlayerKicking();
         const bool brutalStamina = game.mBrutalEnabled && game.mBrutalStamina;
         const bool brutalCombat = brutalStamina && game.mBrutalStaminaCombat;
         const bool brutalRegen = player && brutalStamina && game.mBrutalStaminaRegen;
@@ -1032,7 +1035,7 @@ namespace MWMechanics
                 if (brutalRegen)
                 {
                     recoveryDuration = gatedDuration;
-                    if (sliding)
+                    if (sliding || kicking)
                     {
                         stats.mBrutalStamina.mRecoveryUntil
                             = std::max(stats.mBrutalStamina.mRecoveryUntil, now + BrutalStamina::RecoveryDelay);
@@ -1071,7 +1074,7 @@ namespace MWMechanics
             return;
         }
 
-        if (sliding && (brutalCombat || brutalRegen))
+        if ((sliding || kicking) && (brutalCombat || brutalRegen))
             return;
 
         duration = recoveryDuration;

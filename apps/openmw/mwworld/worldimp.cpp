@@ -1630,6 +1630,129 @@ namespace MWWorld
         return ragdolled;
     }
 
+    int World::placePropAtCamera(const ESM::RefId& id, int count, float distance)
+    {
+        if (count <= 0)
+            return 0;
+        if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
+            throw std::runtime_error("Brutal dynamic props are disabled");
+        const MWWorld::Ptr player = getPlayerPtr();
+        if (!player.isInCell())
+            throw std::runtime_error("player not in a cell");
+
+        MWWorld::ManualRef ref(mStore, id, 1);
+        const MWWorld::ConstPtr sample = ref.getPtr();
+        if (sample.getClass().isActor())
+            throw std::runtime_error("object is an actor; use PlaceRagdoll");
+
+        const unsigned int type = sample.getType();
+        bool validType = (type == ESM::REC_MISC || type == ESM::REC_ALCH || type == ESM::REC_INGR
+            || type == ESM::REC_BOOK || type == ESM::REC_APPA || type == ESM::REC_CLOT
+            || type == ESM::REC_ARMO || type == ESM::REC_WEAP || type == ESM::REC_LOCK
+            || type == ESM::REC_PROB || type == ESM::REC_REPA);
+        if (type == ESM::REC_LIGH)
+            validType = (sample.get<ESM::Light>()->mBase->mData.mFlags & ESM::Light::Carry) != 0;
+        if (!validType)
+            throw std::runtime_error("object is not a movable item");
+
+        const auto* camera = mRendering->getCamera();
+        const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
+        osg::Vec3f eye(camera->getViewPosition());
+        osg::Vec3f forward = osg::Matrixf::transform3x3(camera->getViewMatrix(), osg::Vec3f(0.f, 0.f, -1.f));
+        if ((eye - playerPos).length2() > 500.f * 500.f || forward.normalize() < 1e-4f)
+        {
+            const auto& rot = player.getRefData().getPosition().rot;
+            eye = playerPos + osg::Vec3f(0.f, 0.f, 115.f);
+            const float cp = std::cos(rot[0]);
+            forward.set(std::sin(rot[2]) * cp, std::cos(rot[2]) * cp, -std::sin(rot[0]));
+            forward.normalize();
+        }
+
+        const float requestedDist = std::max(0.f, distance);
+        osg::Vec3f targetPos = eye + forward * requestedDist;
+        if (requestedDist > 1.f)
+        {
+            constexpr int scenery = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
+            const auto ray = mPhysics->castRay(eye, targetPos, scenery);
+            if (ray.mHit)
+            {
+                const float hitDist = (ray.mHitPos - eye).length();
+                const float pullback = std::min(24.f, hitDist * 0.5f);
+                targetPos = eye + forward * std::max(0.f, hitDist - pullback);
+            }
+        }
+
+        osg::Vec3f right = forward ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (right.normalize() < 1e-3f)
+            right.set(1.f, 0.f, 0.f);
+        const osg::Vec3f up = right ^ forward;
+        const float yaw = std::atan2(-forward.x(), -forward.y());
+
+        const int nx = count > 9
+            ? std::max(1, static_cast<int>(std::ceil(std::cbrt(static_cast<double>(count)))))
+            : std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count)))));
+        const int ny = count > 9 ? nx : (count + nx - 1) / nx;
+        const int nz = count > 9 ? (count + nx * ny - 1) / (nx * ny) : 1;
+
+        const bool exterior = player.getCell()->isExterior();
+        const ESM::RefId worldspace = player.getCell()->getCell()->getWorldSpace();
+        float spacing = 24.f;
+        int activated = 0;
+
+        for (int i = 0; i < count; ++i)
+        {
+            osg::Vec3f spawnPos = targetPos;
+            if (count > 1)
+            {
+                const int ix = i % nx;
+                const int iy = (i / nx) % ny;
+                const int iz = i / (nx * ny);
+                const float dx = (ix - 0.5f * (nx - 1)) * spacing;
+                const float dy = (iy - 0.5f * (ny - 1)) * spacing;
+                const float dz = (iz - 0.5f * (nz - 1)) * spacing;
+                spawnPos += right * dx + up * dy + forward * dz;
+            }
+
+            ESM::Position pos{};
+            pos.pos[0] = spawnPos.x();
+            pos.pos[1] = spawnPos.y();
+            pos.pos[2] = spawnPos.z();
+            if (count > 1)
+            {
+                pos.rot[0] = 0.25f * std::sin(static_cast<float>(i) * 1.7f);
+                pos.rot[1] = 0.25f * std::cos(static_cast<float>(i) * 2.3f);
+                pos.rot[2] = yaw + static_cast<float>(i) * 0.6180339f * 2.f * static_cast<float>(osg::PI);
+            }
+            else
+            {
+                pos.rot[2] = yaw;
+            }
+
+            CellStore* store = player.getCell();
+            if (exterior)
+            {
+                const ESM::ExteriorCellLocation cellIndex
+                    = ESM::positionToExteriorCellLocation(pos.pos[0], pos.pos[1], worldspace);
+                store = &mWorldModel.getExterior(cellIndex);
+            }
+
+            MWWorld::ManualRef instance(mStore, id, 1);
+            instance.getPtr().getCellRef().setPosition(pos);
+            MWWorld::Ptr placed = placeObject(instance.getPtr(), store, pos);
+
+            if (i == 0 && count > 1 && mPhysics)
+            {
+                const osg::BoundingBox bb = mPhysics->getBoundingBox(placed);
+                if (bb.valid())
+                    spacing = std::clamp(bb.radius() * 2.1f, 16.f, 48.f);
+            }
+
+            if (mPhysics && mPhysics->wakeDynamicProp(placed))
+                ++activated;
+        }
+        return activated;
+    }
+
     bool World::startNpcRagdollImpl(const Ptr& ptr, const osg::Vec3f& kick,
         const std::optional<osg::Vec3f>& contact, std::string_view savedPose, bool fromSave, bool fitSavedPose,
         unsigned reconnectLimbs, bool requirePose)

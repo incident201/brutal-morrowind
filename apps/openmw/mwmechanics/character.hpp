@@ -385,7 +385,8 @@ namespace MWMechanics
         void refreshIdleAnims(CharacterState idle, bool force = false);
 
         bool updateWeaponState();
-        void updateIdleStormState(bool inwater) const;
+        void updateIdleStormState(bool inwater);
+        bool mStormLoweringForWeapon = false;
 
         std::string chooseRandomAttackAnimation() const;
         static bool isRandomAttackAnimation(std::string_view group);
