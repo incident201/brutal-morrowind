@@ -7,6 +7,7 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadarmo.hpp>
 #include <osg/ValueObject>
+#include <limits>
 
 namespace MWRender
 {
@@ -822,8 +823,6 @@ namespace MWRender
         std::vector<std::vector<CutSegment>> openSegments(cuts.size()), allSegments(cuts.size());
         std::vector<std::vector<CutSegment>> alphaSkin(cuts.size());
         std::vector<std::vector<std::vector<CutSegment>>> perMeshOpenSegments(cuts.size());
-        std::vector<std::array<std::vector<osg::Vec3f>, 2>> nearby(cuts.size());
-        std::vector<std::array<float, 2>> nearest(cuts.size(), { 1e9f, 1e9f });
         std::vector<DecapitationGeometry::HelmetSurface> helmets;
         std::vector<Faces> faces;
         faces.reserve(snapshots.size());
@@ -1079,21 +1078,6 @@ namespace MWRender
                         break;
                     }
             }
-            for (std::size_t i = 0; i < positions->size(); ++i)
-                if (usedVertices[i])
-                    for (std::size_t ci = 0; ci < cuts.size(); ++ci)
-                        if ((source->targets[i] & cuts[ci].bit) && (source->clippableCuts & cuts[ci].bit))
-                        {
-                            const auto& cut = cuts[ci];
-                            const auto delta = (*positions)[i] - cut.center;
-                            const float distance = delta * cut.normal;
-                            // Only the joint neighbourhood can supply an absent seam.
-                            // Forearms, boots and the opposite body side cannot inflate it.
-                            if (delta.length() > std::max(12.f, cut.length * .8f)) continue;
-                            const unsigned side = distance > 0 ? 1 : 0;
-                            nearby[ci][side].push_back((*positions)[i]);
-                            nearest[ci][side] = std::min(nearest[ci][side], std::abs(distance));
-                        }
             source->classifyLocal({ &positions->front(), positions->size() }, triangles);
             std::array<int, 8> dimensions{};
             for (unsigned unit = 0; unit < 8; ++unit)
@@ -1209,6 +1193,9 @@ namespace MWRender
         std::vector<osg::ref_ptr<CutRim>> rims(regions.size());
         for (std::size_t ci = 0; ci < cuts.size(); ++ci)
         {
+            // Detect an empty fragment before fitting its cap. The opposite
+            // rim cannot be used as evidence that any distal skin survived.
+            if (regions[ci + 1]->getNumChildren() == 0) { failure = 10; return false; }
             auto& cut = cuts[ci];
             osg::Vec3f u = cut.normal ^ osg::Vec3f(0, 0, 1);
             if (u.length2() < .01f) u = cut.normal ^ osg::Vec3f(0, 1, 0);
@@ -1386,8 +1373,7 @@ namespace MWRender
             // can follow this joint. A grazing cut can leave a zero-area ring
             // on a bent knee. Retry a nearby plane instead of stretching a cap
             // to a different ring of vertices on the thigh.
-            const bool needsContour = (islandMask & cut.bit) && !allSegments[ci].empty();
-            if (needsContour && rings.empty())
+            if (!allSegments[ci].empty() && rings.empty())
             {
                 failure = 4;
                 return false;
@@ -1395,28 +1381,42 @@ namespace MWRender
             std::vector<std::array<osg::Vec3f, 3>> footprint;
             for (unsigned side = 0; side < 2; ++side)
             {
+                const unsigned region = side ? ci + 1 : boneRegion(cut.parent);
                 auto sideRings = rings;
                 if (sideRings.empty())
                 {
-                    // Separate rings of a modular mesh can stop just
-                    // short of the plane. On a coarse, angled rim the
-                    // three nearest vertices may have different depths.
-                    // Search in increasing bands on either side, always
-                    // bounded by the joint neighbourhood gathered above.
+                    // Separate skins can overlap or stop short of the plane.
+                    // The sign of a vertex's distance does not say which skin
+                    // owns it. Use only the faces that will move with this rim.
+                    std::vector<osg::Vec3f> nearby;
+                    float nearest = std::numeric_limits<float>::max();
+                    const float radius = std::max(12.f, cut.length * .8f);
+                    for (const auto& surface : surfaces)
+                    {
+                        const auto& snapshot = surface->source->snapshot;
+                        if (surface->side != region || surface->decal || snapshot.hair || snapshot.helmet)
+                            continue;
+                        for (const auto& vertex : surface->vertices)
+                        {
+                            if (vertex.fixedCut >= 0 && vertex.fixedCut != static_cast<int>(ci))
+                                continue;
+                            const auto delta = vertex.vertex.p - cut.center;
+                            if (delta.length2() > radius * radius)
+                                continue;
+                            nearby.push_back(vertex.vertex.p);
+                            nearest = std::min(nearest, std::abs(delta * cut.normal));
+                        }
+                    }
+                    // Coarse or angled rims may end at several different depths.
                     std::vector<osg::Vec3f> hull;
                     const float band = std::clamp(.20f * cut.length, 2.f, 6.f * safeScale);
                     for (const float width : { 1.5f, band })
                     {
-                        for (const unsigned rim : { side, 1 - side })
-                        {
-                            std::vector<osg::Vec3f> seam;
-                            for (const auto& p : nearby[ci][rim])
-                                if (std::abs((p - cut.center) * cut.normal) <= nearest[ci][rim] + width)
-                                    seam.push_back(p);
-                            hull = projectedHull(seam, cut.center, u, v);
-                            if (hull.size() >= 3)
-                                break;
-                        }
+                        std::vector<osg::Vec3f> seam;
+                        for (const auto& p : nearby)
+                            if (std::abs((p - cut.center) * cut.normal) <= nearest + width)
+                                seam.push_back(p);
+                        hull = projectedHull(seam, cut.center, u, v);
                         if (hull.size() >= 3)
                             break;
                     }
@@ -1435,7 +1435,7 @@ namespace MWRender
                     auto mesh = DecapitationGeometry::makeGeometry(cap, side ? fragmentCap : stumpCap, toLocal);
                     if (islandMask & cut.bit)
                         mesh = skinCap(mesh, cap, surfaces, static_cast<int>(ci),
-                            side ? ci + 1 : boneRegion(cut.parent), side ? cut.child : cut.parent);
+                            region, side ? cut.child : cut.parent);
                     cut.caps[side]->addChild(mesh);
                     capTriangles += cap.size() / 3;
                     ++capLoops;
@@ -1525,29 +1525,9 @@ namespace MWRender
                     };
                     std::vector<osg::Vec3f> candidates;
                     for (const auto& ring : sideRings) candidates.insert(candidates.end(), ring.begin(), ring.end());
-                    bool recovered = addFallbackCap(candidates);
-                    if (!recovered && needsContour)
+                    if (!addFallbackCap(candidates))
                     {
                         failure = 4;
-                        return false;
-                    }
-                    // A negligible contour can belong to an overlapping seam
-                    // sliver. In that case use the actual neighbouring joint rim.
-                    for (unsigned rimSide : { side, 1 - side })
-                    {
-                        if (recovered) break;
-                        candidates.clear();
-                        for (const auto& p : nearby[ci][rimSide])
-                            if (std::abs((p - cut.center) * cut.normal) <= nearest[ci][rimSide] + 1.5f)
-                                candidates.push_back(p);
-                        recovered = addFallbackCap(candidates);
-                    }
-                    if (!recovered)
-                    {
-                        Log(Debug::Warning) << "Limb cap preparation rejected: limb=" << cut.name << " side=" << side
-                            << " segments=" << allSegments[ci].size() << " rings=" << sideRings.size()
-                            << " nearby=" << nearby[ci][side].size() << " nearest=" << nearest[ci][side];
-                        failure = 9;
                         return false;
                     }
                     Log(Debug::Verbose) << "Limb cap tessellation recovered: limb=" << cut.name << " side=" << side
@@ -1557,7 +1537,7 @@ namespace MWRender
                 // Otherwise a mixed skin weight can pull an initially closed seam
                 // away from its cap when the corpse starts moving.
                 for (const auto& surface : surfaces)
-                    if (surface->side == (side ? ci + 1 : boneRegion(cut.parent)))
+                    if (surface->side == region)
                         for (auto& vertex : surface->vertices)
                             if (vertex.fixedCut < 0)
                                 for (const auto& p : exterior)
@@ -1571,7 +1551,6 @@ namespace MWRender
                 cut.surfaceCenters[side] = surfaceCenter * toLocal;
                 cut.surfaceU[side] = osg::Matrixd::transform3x3(u, toLocal);
                 cut.surfaceV[side] = osg::Matrixd::transform3x3(side ? -v : v, toLocal);
-                const unsigned region = side ? ci + 1 : boneRegion(cut.parent);
                 auto& rim = rims[region];
                 if (!rim)
                     rim = new CutRim;
@@ -1586,7 +1565,6 @@ namespace MWRender
                     cut.center, cut.normal, u, v, cut.childWorld, regions[ci + 1], fragmentCap, reconstructionError,
                     resultTriangles, helmetInteriorTriangles, helmetSurfaceError, failure))
                 return false;
-            if (regions[ci + 1]->getNumChildren() == 0) { failure = 10; return false; }
         }
         if (reconstructionError >= .02f) { failure = 10; return false; }
         for (std::size_t i = 0; i < regions.size(); ++i)

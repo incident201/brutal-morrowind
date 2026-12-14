@@ -414,6 +414,32 @@ namespace
         return mesh;
     }
 
+    TEST_F(LimbGeometry, OverlappingModularRimsOnlyUseVerticesFromTheirOwnSide)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto calf = [](std::string_view name) { return name == "Calf" ? 1u : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        // The stump overlaps the start of the second skin. Classifying
+        // candidates by distance to the plane alone bridges the two rims.
+        const auto proximal = skinPatch(*skeleton, box(1, -4.f, .3f), "Calf", .01f, .01f);
+        const auto distalMesh = skinPatch(*skeleton, box(0, .1f, 4.f), "Calf", 1.f, 1.f);
+        const auto leg = descriptor(1, "leftLeg", "Bip01 Pelvis", "Calf", {}, identity);
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ proximal, distalMesh }, { leg }, pose, pose, calf, calf, distal,
+            material, material, 1.f, "Bip01 Pelvis", 1u)) << cut.failure;
+        verifyCaps(cut);
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            const auto* cap = cut.cuts[0].caps[side]->getChild(0)->asGeometry();
+            for (const auto& point : *static_cast<const osg::Vec3Array*>(cap->getVertexArray()))
+            {
+                EXPECT_NEAR(point.z(), side ? .1f : .3f, .0001f);
+                EXPECT_NEAR(std::abs(point.x() - (side ? 0.f : 1.f)), 2.f, .0001f);
+            }
+        }
+    }
+
     TEST_F(LimbGeometry, ASliverThroughContinuousSkinCannotBeCappedWithAnUnrelatedRing)
     {
         const auto identity = osg::Matrixf::identity();
