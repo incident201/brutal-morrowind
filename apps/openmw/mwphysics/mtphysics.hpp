@@ -151,7 +151,8 @@ namespace MWPhysics
             const std::vector<JPH::Body*>& bodies, const LimbSevering::Split& split,
             const JPH::Vec3& cutVelocity,
             const std::optional<std::vector<JPH::RMat44>>& desiredPose);
-        enum class FragmentFit { Resting, SleepOnSupport, Resized };
+        // LegacyAnchor expects the saved pelvis or chest first in parts.
+        enum class FragmentFit { Resting, SleepOnSupport, Resized, LegacyAnchor };
         void fitFragment(const std::vector<JPH::Body*>& parts, FragmentFit mode = FragmentFit::Resting,
             float growth = 0.f);
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,

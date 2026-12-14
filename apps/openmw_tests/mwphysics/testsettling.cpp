@@ -510,6 +510,27 @@ namespace
             return body;
         }
 
+        void expectLegacyHalfLift(float chest, float hand, float lift)
+        {
+            std::vector<JPH::Body*> parts;
+            for (float z : { chest, hand })
+            {
+                JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(0, 0, z), Quat::sIdentity(),
+                    JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                configureDynamicBody(settings, 1.f);
+                auto* body = mScheduler.createPhysicsBody(settings);
+                mBodies.push_back(body);
+                parts.push_back(body);
+            }
+            mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3::sZero(), RagdollStart::Saved);
+            mScheduler.fitFragment(parts, PhysicsTaskScheduler::FragmentFit::LegacyAnchor);
+            EXPECT_NEAR(parts.front()->GetPosition().GetZ(), chest + lift, .01);
+            EXPECT_NEAR(parts.back()->GetPosition().GetZ(), hand + lift, .01);
+            EXPECT_TRUE(parts.front()->GetLinearVelocity().IsNearZero());
+            EXPECT_TRUE(parts.back()->GetLinearVelocity().IsNearZero());
+            mScheduler.removeRagdollBodies(parts, {}, nullptr);
+        }
+
         void step(int count = 1, float dt = 1.f / 120)
         {
             for (int i = 0; i < count; ++i)
@@ -2148,6 +2169,35 @@ namespace
         step(60);
         EXPECT_NEAR(body->GetPosition().GetZ(), 3.f, .1);
         mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, OldTorsoAnchorRecoversABuriedArmBelowAnotherStorey)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        for (float height : { -60.f, 0.f, 49.f })
+            add(floor.Get(), RVec3(0, 0, height), Layers::RIGID_SURFACE);
+
+        // BSP1 only saves the chest anchor. With a different pose on load
+        // the forearm can lie wholly below the floor. A sweep that lifts
+        // both links above the anchor also passes the next storey.
+        expectLegacyHalfLift(22.f, -10.f, 14.f);
+    }
+
+    TEST_F(JoltWorld, OldTorsoAnchorDoesNotMoveAnAirborneHalfOntoAHigherFloor)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = { { -100, -100, 0 }, { 100, -100, 0 }, { 0, 100, 0 } };
+        mesh.mIndexedTriangles.emplace_back(0, 1, 2);
+        const auto floor = mesh.Create();
+        ASSERT_FALSE(floor.HasError());
+        for (float height : { 0.f, 49.f })
+            add(floor.Get(), RVec3(0, 0, height), Layers::WORLD);
+        expectLegacyHalfLift(32.f, 8.f, 0.f);
     }
 
     TEST_F(JoltWorld, LegacyCreatureFragmentsSleepOnlyOnSupportAndCanWakeIndependently)

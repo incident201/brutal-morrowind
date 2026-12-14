@@ -83,13 +83,16 @@ namespace MWPhysics
         // under the entire body. Sweep all the actual shapes instead.
         float supportDistance(const JPH::NarrowPhaseQuery& query, const std::vector<JPH::Body*>& parts,
             JPH::Vec3Arg offset, const IgnoreOwner& owner, bool residentOnly, float reach = sStepSizeDown,
-            const JPH::ObjectLayerFilter& surfaces = RestingSurface{}, JPH::Vec3* surfacePoint = nullptr)
+            const JPH::ObjectLayerFilter& surfaces = RestingSurface{}, JPH::Vec3* surfacePoint = nullptr,
+            float highestSupport = std::numeric_limits<float>::max())
         {
             struct Support final : JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>
             {
+                float mLocalCeiling;
                 void AddHit(const JPH::ShapeCastResult& hit) override
                 {
-                    if (hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < -.5f)
+                    if (hit.mContactPointOn2.GetZ() <= mLocalCeiling
+                        && hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < -.5f)
                         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>::AddHit(hit);
                 }
             } support;
@@ -102,6 +105,8 @@ namespace MWPhysics
                     continue;
                 auto pose = body->GetCenterOfMassTransform();
                 pose.SetTranslation(pose.GetTranslation() + offset);
+                // Cast contact points are relative to the per-link base offset.
+                support.mLocalCeiling = highestSupport - static_cast<float>(pose.GetTranslation().GetZ());
                 const float previous = support.GetEarlyOutFraction();
                 query.CastShape(JPH::RShapeCast(body->GetShape(), JPH::Vec3::sReplicate(1.f), pose, travel),
                     settings, pose.GetTranslation(), support, {}, surfaces, owner);
@@ -284,7 +289,8 @@ namespace MWPhysics
         // buoyancy carry a quest corpse away before it has ever been touched.
         RestingPose fitRestingPose(const JPH::PhysicsSystem& world, const std::vector<JPH::Body*>& parts,
             const IgnoreOwner& owner, std::optional<JPH::Vec3> safeAnchor, bool rebuilt = false,
-            float reach = sStepSizeDown, bool resized = false)
+            float reach = sStepSizeDown, bool resized = false,
+            float highestSupport = std::numeric_limits<float>::max())
         {
             const bool clearActors = safeAnchor.has_value();
             // A 0.5.2 rigid assembly could have been captured airborne
@@ -441,7 +447,7 @@ namespace MWPhysics
                 const float sweep = reach + 2.f * contactDistance;
                 auto point = JPH::Vec3::sZero();
                 const float gap = supportDistance(query, parts, JPH::Vec3(0, 0, sweep),
-                    owner, true, sweep, FixedScenery{}, &point);
+                    owner, true, sweep, FixedScenery{}, &point, highestSupport);
                 if (gap > 0.f && gap + contactDistance < sweep)
                 {
                     best.SetZ(sweep - gap);
@@ -957,10 +963,23 @@ namespace MWPhysics
     {
         if (parts.empty())
             return;
-        const bool resized = mode == FragmentFit::Resized;
+        const bool fromAnchor = mode == FragmentFit::LegacyAnchor;
+        const bool resized = mode == FragmentFit::Resized || fromAnchor;
         const IgnoreOwner owner(*this, parts, resized);
+        float highestSupport = std::numeric_limits<float>::max();
+        if (fromAnchor)
+        {
+            // BSP1 saved the pelvis and chest, but no arm or leg angles.
+            // A reassembled hand can start entirely beyond a thin floor.
+            // Sweep from the saved side of the floor without mistaking
+            // another storey above the anchor for this piece's support.
+            highestSupport = static_cast<float>(parts.front()->GetCenterOfMassPosition().GetZ());
+            for (const auto* body : parts)
+                growth = std::max(growth,
+                    highestSupport - shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()));
+        }
         const auto offset = fitRestingPose(mWorld, parts, owner, std::nullopt, false,
-            resized ? growth : sStepSizeDown, resized).mTranslation;
+            resized ? growth : sStepSizeDown, resized, highestSupport).mTranslation;
         if (mode == FragmentFit::SleepOnSupport)
         {
             // A legacy limb can be resting independently of the torso.
@@ -1399,6 +1418,17 @@ namespace MWPhysics
                     transformError(bodies[anchorIndices[side]]->GetCenterOfMassTransform(), (*desiredAnchors)[side]));
             result.poseAnchorDistance = (bodies[upperAnchor]->GetCenterOfMassTransform().GetTranslation()
                 - bodies[lowerAnchor]->GetCenterOfMassTransform().GetTranslation()).Length();
+
+            // Measure the anchor round trip before correcting for the new
+            // pose. Preserve the joint frames and each half's own floor.
+            for (const auto anchor : anchorIndices)
+            {
+                std::vector<JPH::Body*> piece{ bodies[anchor] };
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                    if (i != anchor && split.after[i] == split.after[anchor])
+                        piece.push_back(bodies[i]);
+                fitFragment(piece, FragmentFit::LegacyAnchor);
+            }
         }
         return result;
     }
