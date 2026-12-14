@@ -5,6 +5,7 @@
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
 #include "actor.hpp"
@@ -15,6 +16,37 @@
 
 namespace MWPhysics
 {
+    namespace
+    {
+        class ActorSweepFilter final : public JPH::IgnoreSingleBodyFilter
+        {
+            JPH::AABox mSweptBounds;
+
+        public:
+            ActorSweepFilter(JPH::BodyID actor, const JPH::RShapeCast& cast)
+                : JPH::IgnoreSingleBodyFilter(actor)
+                , mSweptBounds(cast.mShapeWorldBounds)
+            {
+                mSweptBounds.Translate(cast.mDirection);
+                mSweptBounds.Encapsulate(cast.mShapeWorldBounds);
+            }
+
+            bool ShouldCollideLocked(const JPH::Body& body) const override
+            {
+                // A moving body's broad-phase leaf can still cover its old position.
+                // With a tiny gap GJK can report an initial overlap and use the cast
+                // direction as the normal, making a neighbour look like the floor.
+                if (Layers::group(body.GetObjectLayer()) != Layers::ACTOR)
+                    return true;
+
+                // Include the entire motion. Sliding along a touching face or
+                // moving away leaves at most rounding error on the separating axis.
+                const auto overlap = mSweptBounds.Intersect(body.GetWorldSpaceBounds()).GetSize();
+                return overlap.ReduceMin() > JPH::cDefaultCollisionTolerance;
+            }
+        };
+    }
+
     ActorConvexCallback sweepHelper(const JPH::BodyID actor, const JPH::RVec3& from, const JPH::RVec3& to,
         const JPH::PhysicsSystem* physicsSystem, bool actorFilter, const int collisionMask,
         JPH::EBackFaceMode trianglesBackFaceMode)
@@ -55,8 +87,7 @@ namespace MWPhysics
             MaskedObjectLayerFilter objectLayerFilter(actualMask, Layers::ACTOR,
                 !actorFilter && (actualMask & Layers::ACTOR));
 
-            // Ignore actor's own body
-            JPH::IgnoreSingleBodyFilter bodyFilter(actor);
+            ActorSweepFilter bodyFilter(actor, shapeCast);
 
             const JPH::RVec3 castStart = shapeCast.mCenterOfMassStart.GetTranslation();
             ActorConvexCallback collector(

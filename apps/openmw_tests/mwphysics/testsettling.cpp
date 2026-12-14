@@ -831,6 +831,42 @@ namespace
         }
     }
 
+    TEST_F(JoltWorld, StandingShoulderToShoulderCannotHideTheFloor)
+    {
+        auto* floor = add(new JPH::BoxShape(Vec3(210, 210, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        const Vec3 size(29.279995f, 28.479998f, 66.5f);
+        auto* actor = add(new JPH::BoxShape(size, .001f), RVec3(102, 0, 67.5), Layers::ACTOR);
+        auto* neighbour = add(new JPH::BoxShape(size, .001f), RVec3(52, 0, 67.5), Layers::ACTOR);
+        const Stepper stepper(&mWorld, actor->GetID());
+        const osg::Vec3f start(102, 0, 67.5f);
+        // Move the neighbour out of an overlap so the broad phase still
+        // covers the player's path. Include both directions of sliding.
+        for (const float gap : { 0.f, .001f, .005f, .01f, .25f })
+        {
+            for (const float offset : { -15.f, -.45f, 0.f, 4.125f, 15.f })
+            {
+                SCOPED_TRACE(offset);
+                mScheduler.bodies().SetPosition(neighbour->GetID(), RVec3(102 - 2 * size.GetX() - gap, offset, 67.5),
+                    JPH::EActivation::DontActivate);
+                for (const float distance : { 2.f, 64.f })
+                {
+                    const auto support = stepper.findSupport(start, distance, CollisionMask_Default);
+                    EXPECT_EQ(support.mHitObject, floor) << gap << " dist " << distance;
+                }
+                ActorTracer sweep;
+                sweep.doTrace(actor->GetID(), start, start + osg::Vec3f(-5, 0, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, neighbour) << gap;
+                sweep.doTrace(actor->GetID(), start, start + osg::Vec3f(5, 0, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr) << gap;
+                sweep.doTrace(actor->GetID(), start, start + osg::Vec3f(0, 4, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr) << gap;
+            }
+        }
+        mScheduler.bodies().SetPosition(neighbour->GetID(), RVec3(102, 0, 67.5), JPH::EActivation::DontActivate);
+        for (const float height : { 200.5f, 202.f })
+            EXPECT_EQ(stepper.findSupport({ 102, 0, height }, 64.f, CollisionMask_Default).mHitObject, neighbour);
+    }
+
     TEST_F(JoltWorld, ACaughtFootFindsTheFloorWithoutWalkingThroughTheLimb)
     {
         auto* floor = add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
