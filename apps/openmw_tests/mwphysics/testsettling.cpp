@@ -3054,4 +3054,87 @@ namespace
         EXPECT_LT(trace.hits.front().normal.GetX(), -.9f);
         EXPECT_NEAR(trace.hits.front().fraction, 30.f / 180.f, .001f);
     }
+
+    TEST_F(JoltWorld, RestoringSleepingRagdollBesideSleepingNeighborDoesNotWakeNeighbor)
+    {
+        add(new JPH::BoxShape(Vec3(128, 128, 4)), RVec3(0, 0, -4), Layers::WORLD);
+        auto makeSaved = [&](float x) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, 0, 4), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            std::vector<JPH::Body*> parts{ body };
+            mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3(x, 0, 4), RagdollStart::Saved, std::nullopt, true);
+            return body;
+        };
+        auto* first = makeSaved(0.f);
+        auto* second = makeSaved(7.95f);
+        EXPECT_FALSE(first->IsActive());
+        EXPECT_FALSE(second->IsActive());
+
+        for (int i = 0; i < 4; ++i)
+            mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_FALSE(first->IsActive());
+        EXPECT_FALSE(second->IsActive());
+
+        mScheduler.removeRagdollBodies({ first }, {}, nullptr);
+        mScheduler.removeRagdollBodies({ second }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, FastSpinningPropDoesNotTunnelUnderHeavyRagdollLoad)
+    {
+        // Thin floor and thin vertical wall in the path of a fast spinning blade.
+        add(new JPH::BoxShape(Vec3(256, 256, .2f)), RVec3(0, 0, -.2f), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(.2f, 256, 256)), RVec3(0, 0, 128), Layers::WORLD);
+
+        // Exceed heavyLoad (> 120 active ragdoll bodies) elsewhere in the scene.
+        std::vector<JPH::Body*> crowd;
+        crowd.reserve(130);
+        for (int i = 0; i < 130; ++i)
+        {
+            const float x = 500.f + static_cast<float>(i % 13) * 14.f;
+            const float y = static_cast<float>(i / 13) * 14.f;
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, y, 60), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            crowd.push_back(body);
+        }
+        mScheduler.addRagdollBodies(crowd, {}, nullptr, Vec3(500, 0, 60), RagdollStart::Active);
+
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("test_blade");
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = item.mId;
+        ref.mPos.pos[0] = -40.f;
+        ref.mPos.pos[1] = 0.f;
+        ref.mPos.pos[2] = 18.f;
+        MWWorld::LiveCellRef<ESM::Miscellaneous> live(ref, &item);
+        auto source = std::make_shared<Resource::PhysicsShape>();
+        source->mCollisionShape = new JPH::BoxShape(Vec3(12.f, .6f, .6f));
+        auto object = std::make_shared<Object>(
+            MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
+        mScheduler.addSleepingProp(object, {}, 2.f);
+        mScheduler.wakeDynamicProp(object);
+
+        const auto id = object->getPhysicsBody();
+        auto& bodies = mWorld.GetBodyInterface();
+        bodies.SetPositionRotationAndVelocity(
+            id, RVec3(-40, 0, 18), Quat::sIdentity(), Vec3(1800, 0, -400), Vec3(0, 60, 0));
+
+        for (int i = 0; i < 10; ++i)
+        {
+            mScheduler.simulateDynamics(1.f / 60.f);
+            const auto pos = bodies.GetCenterOfMassPosition(id);
+            EXPECT_LT(pos.GetX(), 0.f);
+            EXPECT_GT(pos.GetZ(), -.5f);
+        }
+
+        mScheduler.removeRagdollBodies(crowd, {}, nullptr);
+    }
 }

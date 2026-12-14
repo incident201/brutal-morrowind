@@ -3139,6 +3139,7 @@ namespace MWRender
 
     void NpcAnimation::updateParts()
     {
+        setRagdollSleeping(false);
         clearRagdollGarmentCoverage();
         if (!mObjectRoot.get())
             return;

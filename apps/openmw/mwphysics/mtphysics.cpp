@@ -473,9 +473,10 @@ namespace MWPhysics
         settings.mMinVelocityForRestitution = 64.f;
         settings.mPointVelocitySleepThreshold = 3.f;
         settings.mTimeBeforeSleep = .5f;
-        settings.mBodyPairCacheMaxDeltaPositionSq = .01f * .01f;
-        settings.mContactPointPreserveLambdaMaxDistSq = .25f * .25f;
-        settings.mManifoldTolerance = .02f;
+        settings.mBodyPairCacheMaxDeltaPositionSq = .07f * .07f;
+        settings.mContactPointPreserveLambdaMaxDistSq = .7f * .7f;
+        settings.mManifoldTolerance = .07f;
+        settings.mInternalEdgeRemovalVertexToleranceSq = .007f * .007f;
         settings.mNumVelocitySteps = 10;
         settings.mNumPositionSteps = 4;
         mWorld.SetPhysicsSettings(settings);
@@ -639,35 +640,80 @@ namespace MWPhysics
         if (!mUnverifiedEquipment.empty())
             checkReleasedSupport();
 
-        const bool active = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
-            [](const auto& entry) { return entry.first->IsActive() && entry.first->IsDynamic(); });
-        const float maxStep = active ? std::min(mDefaultPhysicsDt, activeDynamicsStep) : mDefaultPhysicsDt;
-        const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, 8);
+        std::size_t activeRagdollBodies = 0;
+        bool fastRagdoll = false;
+        for (const auto& [body, _] : mRagdollTransforms)
+        {
+            if (!body->IsActive() || !body->IsDynamic())
+                continue;
+            ++activeRagdollBodies;
+            if (!fastRagdoll
+                && (body->GetLinearVelocity().LengthSq() > 60.f * 60.f
+                    || body->GetAngularVelocity().LengthSq() > 4.f * 4.f))
+                fastRagdoll = true;
+        }
+        std::size_t activePropBodies = 0;
+        for (const auto& [body, _] : mDynamicTransforms)
+            if (body->IsActive() && body->IsDynamic())
+                ++activePropBodies;
+        const bool heavyLoad = activeRagdollBodies + activePropBodies > 120;
+        if (heavyLoad != mHeavySolverSteps)
+        {
+            auto settings = mWorld.GetPhysicsSettings();
+            settings.mNumVelocitySteps = heavyLoad ? 8 : 10;
+            settings.mNumPositionSteps = heavyLoad ? 3 : 4;
+            settings.mPointVelocitySleepThreshold = heavyLoad ? 6.f : 3.f;
+            mWorld.SetPhysicsSettings(settings);
+            mHeavySolverSteps = heavyLoad;
+        }
+        const float maxStep = (!heavyLoad && fastRagdoll)
+            ? std::min(mDefaultPhysicsDt, activeDynamicsStep) : mDefaultPhysicsDt;
+        const int maxOuterSteps = heavyLoad ? 1 : 8;
+        const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, maxOuterSteps);
         const float subDt = dt / steps;
+        const bool parallelActions = activeRagdollBodies > 0 && mRagdollActions.size() >= 8;
         for (int step = 0; step < steps; ++step)
         {
-            for (auto* action : mRagdollActions)
-                action->beforeStep(subDt);
+            if (parallelActions)
+                parallelFor(*mJobs, mRagdollActions.size(),
+                    [&](std::size_t i) { mRagdollActions[i]->beforeStep(subDt); });
+            else
+                for (auto* action : mRagdollActions)
+                    action->beforeStep(subDt);
             beforeSuperKickStep();
             applyWaterToDynamicProps(subDt);
             mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
             // Collision steps affect the entire world. Recheck after each
             // update, since a hit may wake or accelerate individual links.
-            const bool rotatingLink = subDt > rotatingLinkStep
-                && std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
-                    [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
-            int collisionSteps = dynamicsCollisionSteps(subDt, maxStep, rotatingLink);
-            for (const auto& [body, prop] : mDynamicTransforms)
+            int collisionSteps = heavyLoad ? std::clamp(static_cast<int>(std::ceil(subDt * 30.f)), 1, 2) : 1;
+            if (!heavyLoad)
             {
-                if (collisionSteps == maxCollisionSteps)
-                    break;
-                collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps);
+                const bool rotatingLink = subDt > rotatingLinkStep
+                    && std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
+                        [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
+                collisionSteps = dynamicsCollisionSteps(subDt, maxStep, rotatingLink);
+            }
+            // Fast dynamic props (physical projectiles, thrown weapons, falling
+            // thin blades) keep full substep protection even during heavy ragdoll
+            // piles; resting or slow props exit propCollisionSteps in O(1).
+            if (!mDynamicTransforms.empty())
+            {
+                for (const auto& [body, prop] : mDynamicTransforms)
+                {
+                    if (collisionSteps == maxCollisionSteps)
+                        break;
+                    collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps);
+                }
             }
             const auto error = mWorld.Update(subDt, collisionSteps, mAllocator.get(), mJobs.get());
             if (error != JPH::EPhysicsUpdateError::None)
                 Log(Debug::Error) << "Jolt physics update failed with flags " << static_cast<unsigned>(error);
-            for (auto* action : mRagdollActions)
-                action->afterStep(&mWorld, subDt);
+            if (parallelActions)
+                parallelFor(*mJobs, mRagdollActions.size(),
+                    [&](std::size_t i) { mRagdollActions[i]->afterStep(&mWorld, subDt); });
+            else
+                for (auto* action : mRagdollActions)
+                    action->afterStep(&mWorld, subDt);
             // Also handle items first woken by another body during this substep.
             for (auto& [body, prop] : mDynamicTransforms)
                 if (body->IsActive() && !prop.wallOffset.IsNearZero())
@@ -677,7 +723,8 @@ namespace MWPhysics
         }
 
         for (auto& [body, history] : mRagdollTransforms)
-            history.advance(body->GetCenterOfMassTransform());
+            if (body->IsActive() || !history.settled())
+                history.advance(body->GetCenterOfMassTransform());
         for (auto& [body, prop] : mDynamicTransforms)
         {
             if (prop.atPublishedRest(*body))

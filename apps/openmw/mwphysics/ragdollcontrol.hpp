@@ -161,6 +161,9 @@ namespace MWPhysics
         std::uint64_t mMeleeCorpseHitCount = 0;
         std::uint64_t mThrownCorpseHitCount = 0;
         std::array<bool, 7> mFootWoken{};
+        std::array<float, 7> mCalmTime{};
+        std::array<bool, 7> mDiscreteQuality{};
+        float mActiveAge = 0.f;
         float mPendingCheckAccum = float(0.05);
         bool mFirstActiveStep = false;
         float mLastKickMass = 0, mLastKickLocalSpeed = 0;
@@ -272,16 +275,53 @@ namespace MWPhysics
             return !bounds.Overlaps(b->GetWorldSpaceBounds());
         }
 
+        void setFragmentMotionQuality(unsigned frag, JPH::EMotionQuality quality)
+        {
+            if (frag >= mDiscreteQuality.size() || !mWorld)
+                return;
+            const bool discrete = quality == JPH::EMotionQuality::Discrete;
+            if (mDiscreteQuality[frag] == discrete)
+                return;
+            mDiscreteQuality[frag] = discrete;
+            auto& iface = mWorld->GetBodyInterface();
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+                if (fragmentIndex(i) == frag && mBodies[i]->IsDynamic())
+                    iface.SetMotionQuality(mBodies[i]->GetID(), quality);
+        }
+
+        void resetCalm(unsigned frag, bool restoreLinearCast = true)
+        {
+            if (frag >= mCalmTime.size())
+                return;
+            mCalmTime[frag] = 0.f;
+            mActiveAge = 0.f;
+            if (restoreLinearCast)
+                setFragmentMotionQuality(frag, JPH::EMotionQuality::LinearCast);
+        }
+
+        float calmMotorScale(unsigned frag) const
+        {
+            float scale = 1.f;
+            if (frag < mCalmTime.size() && mCalmTime[frag] > .35f)
+                scale = std::clamp(1.f - (mCalmTime[frag] - .35f) / .4f, 0.f, 1.f);
+            if (mActiveAge > 2.5f)
+                scale = std::min(scale, std::clamp(1.f - (mActiveAge - 2.5f) / 1.5f, 0.f, 1.f));
+            return scale;
+        }
+
         void setFragmentFootWake(unsigned frag, bool footWake)
         {
             if (frag >= mFootWoken.size())
                 return;
             mFootWoken[frag] = footWake;
+            resetCalm(frag, !footWake);
         }
 
         void clearFootWake()
         {
             mFootWoken.fill(false);
+            mCalmTime.fill(0.f);
+            mActiveAge = 0.f;
         }
 
         // Only small positive separations matter for rearming contacts.
@@ -312,13 +352,20 @@ namespace MWPhysics
                 for (unsigned i = 0; i < mBodies.size(); ++i)
                     mBodies[i]->SetCollisionGroup(JPH::CollisionGroup(mFilter, group, i));
             }
+            const bool wasConfigured = mConfigured;
             const bool shapesChanged = !mConfigured || config.enabled != mConfig.enabled;
             const bool changed = !mConfigured || config.enabled != mConfig.enabled
                 || config.softStops != mConfig.softStops || config.selfCollision != mConfig.selfCollision;
-            const bool wake = !mConfigured || changed || config.neutralPose != mConfig.neutralPose
+            const bool waterAffectsBody = (config.waterEnabled != mConfig.waterEnabled
+                    || config.waterHeight != mConfig.waterHeight)
+                && config.waterEnabled
+                && std::any_of(mBodies.begin(), mBodies.end(), [&](const JPH::Body* b) {
+                    return b->GetWorldSpaceBounds().mMin.GetZ() < config.waterHeight;
+                });
+            const bool wake = wasConfigured && (changed || config.neutralPose != mConfig.neutralPose
                 || config.limbResponse != mConfig.limbResponse || config.softStrength != mConfig.softStrength
                 || config.toneStrength != mConfig.toneStrength || config.impactStrength != mConfig.impactStrength
-                || config.waterEnabled != mConfig.waterEnabled || config.waterHeight != mConfig.waterHeight;
+                || waterAffectsBody);
             mConfig = config;
             if (!changed)
             {
@@ -380,8 +427,10 @@ namespace MWPhysics
             clearFootWake();
             mPendingCheckAccum = float(0.05);
             flushCollisionFilters(world);
-            // A deliberate toggle can wake an island once; error at rest never does.
-            for (auto* body : mBodies) activate(body);
+            // A deliberate toggle can wake an island once; initial setup on a
+            // restored sleeping corpse must not wake its neighbours.
+            if (wasConfigured)
+                for (auto* body : mBodies) activate(body);
         }
 
         bool isCreature() const override { return mCreature; }
@@ -414,7 +463,11 @@ namespace MWPhysics
             // asleep. Render updates and configuration changes do not advance it.
             mSimulatedAge += dt;
             if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->IsActive(); }))
+            {
+                mActiveAge = 0.f;
                 return;
+            }
+            mActiveAge += dt;
             applyWater(dt);
             if (!mConfig.enabled) return;
             if (mFirstActiveStep)
@@ -437,9 +490,13 @@ namespace MWPhysics
                 // the standing pose. That drive can walk a loose elbow
                 // across the floor. Keep the joint's limits and friction.
                 const bool detached = (frag >= 1 && frag <= 4) || frag == LimbSevering::Head;
-                link.drive(mCreature, frag < mFootWoken.size() && mFootWoken[frag],
-                    mConfig.softStops ? mConfig.softStrength : 0.f,
-                    mConfig.neutralPose && !detached ? mConfig.toneStrength : 0.f);
+                const float calmScale = calmMotorScale(frag);
+                const float soft = mConfig.softStops ? mConfig.softStrength * calmScale : 0.f;
+                const float tone = mConfig.neutralPose && !detached ? mConfig.toneStrength * calmScale : 0.f;
+                if (soft <= 0.f && tone <= 0.f && link.swingDrive == RagdollJointControl::Drive::Off
+                    && link.twistDrive == RagdollJointControl::Drive::Off)
+                    continue;
+                link.drive(mCreature, frag < mFootWoken.size() && mFootWoken[frag], soft, tone);
             }
         }
 
@@ -856,6 +913,14 @@ namespace MWPhysics
             // Fresh dismemberment (live or corpse cut) must clear latched sleep timers so
             // newly detached heads/torsos/limbs and the recoiling stump simulate cleanly.
             clearFootWake();
+            mDiscreteQuality.fill(false);
+            if (world)
+            {
+                auto& iface = world->GetBodyInterface();
+                for (auto* body : mBodies)
+                    if (body->IsDynamic())
+                        iface.SetMotionQuality(body->GetID(), JPH::EMotionQuality::LinearCast);
+            }
             mPendingCheckAccum = float(0.05);
             mLastKickMass = old.mLastKickMass; mLastKickLocalSpeed = old.mLastKickLocalSpeed;
             mLastKickVelocity = old.mLastKickVelocity; mLastKickPoint = old.mLastKickPoint;
@@ -905,12 +970,82 @@ namespace MWPhysics
         void afterStep(JPH::PhysicsSystem* world, float dt) override
         {
             unsigned active = 0;
+            std::array<float, 7> peakVel{};
+            std::array<float, 7> minVelZ{};
+            minVelZ.fill(0.f);
             for (std::size_t i = 0; i < mBodies.size(); ++i)
-                if (mBodies[i]->IsActive() && mBodies[i]->IsDynamic())
-                    active |= 1u << fragmentIndex(i);
+            {
+                const auto* body = mBodies[i];
+                if (body->IsActive() && body->IsDynamic())
+                {
+                    const unsigned f = fragmentIndex(i);
+                    active |= 1u << f;
+                    if (f < peakVel.size())
+                    {
+                        const auto lv = body->GetLinearVelocity();
+                        const float av = body->GetAngularVelocity().Length();
+                        // Cap lever arm so giant wings/tails at tiny spin still settle cleanly.
+                        const float extent = std::min(body->GetShape()->GetLocalBounds().GetExtent().Length(), 20.f);
+                        peakVel[f] = std::max(peakVel[f], lv.Length() + av * extent);
+                        minVelZ[f] = std::min(minVelZ[f], lv.GetZ());
+                    }
+                }
+            }
             for (unsigned i = 0; i < mFootWoken.size(); ++i)
+            {
                 if (!(active & (1u << i)))
+                {
                     mFootWoken[i] = false;
+                    mCalmTime[i] = 0.f;
+                }
+                else if (mSimulatedAge >= .5 && peakVel[i] < 12.f && minVelZ[i] > -25.f && !mFootWoken[i])
+                {
+                    mCalmTime[i] += dt;
+                    if (mCalmTime[i] >= .35f)
+                        setFragmentMotionQuality(i, JPH::EMotionQuality::Discrete);
+                }
+                else if (peakVel[i] > 18.f || minVelZ[i] <= -25.f)
+                {
+                    mCalmTime[i] = 0.f;
+                    if (peakVel[i] > 80.f)
+                        setFragmentMotionQuality(i, JPH::EMotionQuality::LinearCast);
+                }
+            }
+            if (active && dt > 0.f)
+            {
+                const float linDecay = std::exp(-8.f * dt);
+                const float angDecay = std::exp(-12.f * dt);
+                const float pinAngDecay = std::exp(-10.f * dt);
+                for (std::size_t i = 0; i < mBodies.size(); ++i)
+                {
+                    auto* body = mBodies[i];
+                    if (!body->IsActive() || !body->IsDynamic())
+                        continue;
+                    const unsigned f = fragmentIndex(i);
+                    auto* mp = body->GetMotionProperties();
+                    if (f < mCalmTime.size() && mCalmTime[f] >= .35f)
+                    {
+                        if (mCalmTime[f] >= .75f && peakVel[f] < 6.f)
+                        {
+                            mp->SetLinearVelocity(JPH::Vec3::sZero());
+                            mp->SetAngularVelocity(JPH::Vec3::sZero());
+                        }
+                        else
+                        {
+                            mp->SetLinearVelocity(mp->GetLinearVelocity() * linDecay);
+                            mp->SetAngularVelocity(mp->GetAngularVelocity() * angDecay);
+                        }
+                    }
+                    else if (mActiveAge >= 2.0f && mp->GetLinearVelocity().LengthSq() < 64.f
+                        && mp->GetAngularVelocity().LengthSq() > .25f)
+                    {
+                        // A limb pinned inside a dense corpse stack can rattle in place
+                        // with negligible COM translation. Damp its residual spin so the
+                        // island can converge and sleep cleanly.
+                        mp->SetAngularVelocity(mp->GetAngularVelocity() * pinAngDecay);
+                    }
+                }
+            }
             if (active && mConfig.enabled && dt > 0.f)
                 for (const auto& link : mLinks)
                 {

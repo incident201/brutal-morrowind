@@ -47,6 +47,7 @@ namespace MWPhysics
         /// @return new position of each actor
         void applyQueuedMovements(float& timeAccum, std::vector<Simulation>& simulations,
             Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats);
+        void simulateDynamics(float dt);
 
         void resetSimulation(const ActorMap& actors);
         void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
@@ -98,7 +99,8 @@ namespace MWPhysics
 
         void addRagdollBodies(const std::vector<JPH::Body*>& bodies,
             const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action,
-            JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom = std::nullopt);
+            JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom = std::nullopt,
+            bool startAsleep = false);
         void removeRagdollBodies(const std::vector<JPH::Body*>& bodies,
             const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action);
         void sleepRagdollBodies(const std::vector<JPH::Body*>& bodies);
@@ -224,7 +226,6 @@ namespace MWPhysics
         bool hasLineOfSight(const Actor* actor1, const Actor* actor2) const;
         void refreshLOSCache();
         std::tuple<unsigned, float> calculateStepConfig(float timeAccum) const;
-        void simulateDynamics(float dt);
         void forgetBody(JPH::Body* body);
         JoltBPLayerInterface mLayers;
         JoltObjectVsBroadPhaseLayerFilter mTrees;
@@ -328,6 +329,7 @@ namespace MWPhysics
         int mLOSCacheExpiry;
         Misc::BudgetMeasurement mBudget;
         unsigned int mBudgetCursor = 0;
+        bool mHeavySolverSteps = false;
     };
 
 }

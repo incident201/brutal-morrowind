@@ -283,6 +283,8 @@ namespace MWRender
         mutable NodeMap mNodeMap;
         mutable bool mNodeMapCreated;
         bool mRagdollPose = false;
+        bool mRagdollAsleep = false;
+        unsigned mRagdollSleepFrames = 0;
         std::shared_ptr<float> mRagdollRecoveryProgress;
         float mRagdollRecoveryDuration=0.f;
         float mRagdollRecoveryExtensionBudget = 0.f;
@@ -613,6 +615,7 @@ namespace MWRender
         // Explicit ownership keeps animation callbacks from replacing the physical pose.
         void beginRagdollPose();
         void endRagdollPose(float recoveryDuration=0.f);
+        void setRagdollSleeping(bool sleeping);
         bool isRagdollPose() const { return mRagdollPose; }
         bool isRagdollRecovering() const { return mRagdollRecoveryProgress != nullptr; }
         // Current world-space hand/foot surfaces, including equipped gloves/boots.

@@ -12,14 +12,19 @@ local wasAlive, lastDirection, hitAge, hitStrength = nil, nil, 10, 0
 local poweredHit = false
 local authoredVelocity
 local maxPoseBytes = types.Actor.MAX_RAGDOLL_POSE_BYTES
-local ragdollPose, restoreRagdoll, restoreDelay, poseWait = '', false, 0, 0
+local ragdollPose, restoreRagdoll, restoreDelay, poseWait, poseStableCount = '', false, 0, 0, 0
 local announceSavedPose = false
 local function capturePose()
     if types.Player.objectIsInstance(self) or not types.Actor.isDead(self) then return end
     if type(types.Actor.getRagdollPoseData) ~= 'function' then return end
     local pose = types.Actor.getRagdollPoseData(self)
     if type(pose) == 'string' and #pose > 0 and #pose <= maxPoseBytes then
-        ragdollPose = pose
+        if pose == ragdollPose then
+            poseStableCount = poseStableCount + 1
+        else
+            ragdollPose = pose
+            poseStableCount = 0
+        end
     end
 end
 local function scheduleRestore()
@@ -144,6 +149,7 @@ return {eventHandlers = {
     -- slow motion lasts a little longer so the flight can be seen.
     BrutalRagdollKicked = function(data)
         if not settings.get('ragdollEnabled') or not settings.get('kickEnabled') then return end
+        poseStableCount, poseWait = 0, 0
         -- Physics confirms the surface actually struck. Corpse kicks bypass the
         -- living Combat path, so their impact feedback belongs to this receipt.
         if (settings.get('bloodEffects') or settings.get('bloodDecals')) and data.position and data.direction then
@@ -173,7 +179,7 @@ return {eventHandlers = {
         authoredVelocity = nil
         ragdollPose = data and type(data.ragdollPose) == 'string' and #data.ragdollPose <= maxPoseBytes
             and data.ragdollPose or ''
-        poseWait = 0
+        poseWait, poseStableCount = 0, 0
         announceSavedPose = ragdollPose ~= ''
         scheduleRestore()
     end,
@@ -181,6 +187,9 @@ return {eventHandlers = {
         if types.Actor.isDead(self) then
             scheduleRestore()
         end
+    end,
+    onInactive = function()
+        capturePose()
     end,
     onUpdate = function(dt)
         if announceSavedPose then
@@ -194,7 +203,7 @@ return {eventHandlers = {
         local alive = not types.Actor.isDead(self)
         if alive then
             ragdollPose = ''
-            restoreRagdoll, restoreDelay, poseWait = false, 0, 0
+            restoreRagdoll, restoreDelay, poseWait, poseStableCount = false, 0, 0, 0
         else
             if settings.get('ragdollEnabled') and wasAlive then
                 local velocity = deathVelocity()
@@ -218,7 +227,7 @@ return {eventHandlers = {
             poseWait = math.max(0, poseWait - dt)
             if poseWait == 0 then
                 capturePose()
-                poseWait = 0.25
+                poseWait = poseStableCount >= 2 and 3.0 or 0.25
             end
         end
         wasAlive = alive

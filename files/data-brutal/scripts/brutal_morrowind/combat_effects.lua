@@ -22,7 +22,7 @@ local headCutPoseData, headCutPoseWait = '', 0
 local torsoPoseWait = 0
 local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, '', 0, false
 local limbAssembly
-local cutState, cutStateWait = nil, 0
+local cutState, cutStateWait, confirmWait = nil, 0, 0
 local corpseCutCooldown = 0
 -- A selected cut is only a request. Only a cut the engine actually made is saved
 -- and restored, so a corpse that stayed whole never splits later (on load, on
@@ -493,45 +493,64 @@ return {
                 if pendingLethalBlood.ticks >= 2 then flushPendingLethalBlood() end
             end
             if corpseCutCooldown > 0 then corpseCutCooldown = math.max(0, corpseCutCooldown - dt) end
-            confirmCuts()
-            if cutState and not types.Actor.isDead(self) then cutState = nil end
+            local dead = types.Actor.isDead(self)
+            local cutPending = (decapSelected and not headDone) or (torsoSelected and not torsoDone)
+                or (limbMask ~= confirmedLimbMask) or restoreLimbs or restoreDecapitation or restoreBisection
+            if not dead or cutPending or corpseCutCooldown > 0 then
+                confirmCuts()
+            else
+                confirmWait = (confirmWait or 0) - dt
+                if confirmWait <= 0 then
+                    confirmCuts()
+                    confirmWait = 1.0
+                end
+            end
+            if cutState and not dead then cutState = nil end
             if (restoreLimbs or restoreDecapitation or restoreBisection) and validCutState(cutState)
-                and settings.get('dismemberment') and types.Actor.isDead(self) then
+                and settings.get('dismemberment') and dead then
                 restoreLimbs, restoreDecapitation, restoreBisection = false, false, false
                 core.sendGlobalEvent('BrutalRestoreCuts', {actor=self, cutState=cutState, fromSave=true,
                     head=headDone, waist=torsoDone, limbs=confirmedLimbMask, velocity=util.vector3(0,0,0)})
             end
-            cutStateWait = math.max(0, cutStateWait-dt)
-            if cutMask()~=0 and (cutStateWait==0 or (cutState and not validCutState(cutState))) then
-                captureCuts()
-                cutStateWait=.25
+            if cutMask() ~= 0 then
+                cutStateWait = math.max(0, cutStateWait - dt)
+                if cutStateWait == 0 or (cutState and not validCutState(cutState)) then
+                    captureCuts()
+                    cutStateWait = .25
+                end
             end
-            headCutPoseWait = math.max(0, headCutPoseWait-dt)
-            if not cutState and headDone and headCutPoseWait==0 and type(types.Actor.getHeadCutPoseData)=='function' then
-                local pose = types.Actor.getHeadCutPoseData(self)
-                if #pose == 68 then headCutPoseData = pose end
-                headCutPoseWait = .25
+            if not cutState and headDone then
+                headCutPoseWait = math.max(0, headCutPoseWait - dt)
+                if headCutPoseWait == 0 and type(types.Actor.getHeadCutPoseData) == 'function' then
+                    local pose = types.Actor.getHeadCutPoseData(self)
+                    if #pose == 68 then headCutPoseData = pose end
+                    headCutPoseWait = .25
+                end
             end
-            bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
-            if settings.get('bloodDecals') and restoreBloodDecals and bloodRestoreWait == 0 then
-                bloodRestoreSerial = bloodRestoreSerial + 1
-                bloodRestoreRequest = bloodRestoreSerial
-                core.sendGlobalEvent('BrutalRestoreBloodDecals', {actor=self, data=bloodDecalData,
-                    requestId=bloodRestoreRequest})
-                bloodRestoreWait = 1
+            if restoreBloodDecals then
+                bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
+                if settings.get('bloodDecals') and bloodRestoreWait == 0 then
+                    bloodRestoreSerial = bloodRestoreSerial + 1
+                    bloodRestoreRequest = bloodRestoreSerial
+                    core.sendGlobalEvent('BrutalRestoreBloodDecals', {actor=self, data=bloodDecalData,
+                        requestId=bloodRestoreRequest})
+                    bloodRestoreWait = 1
+                end
             end
-            if torsoSelected and not types.Actor.isDead(self) then
+            if torsoSelected and not dead then
                 torsoSelected, restoreBisection, torsoDone = false, false, false
                 torsoPoseData = ''
             end
-            if (limbMask~=0 or confirmedLimbMask~=0) and not types.Actor.isDead(self) then
+            if (limbMask~=0 or confirmedLimbMask~=0) and not dead then
                 limbMask, confirmedLimbMask, limbPose, restoreLimbs, limbsDone = 0, 0, '', false, false
                 limbAssembly = nil
             end
-            limbPoseWait = math.max(0, limbPoseWait-dt)
-            if not cutState and confirmedLimbMask~=0 and limbPoseWait==0 then
-                captureLimbs()
-                limbPoseWait=.25
+            if not cutState and confirmedLimbMask ~= 0 then
+                limbPoseWait = math.max(0, limbPoseWait - dt)
+                if limbPoseWait == 0 then
+                    captureLimbs()
+                    limbPoseWait = .25
+                end
             end
             if restoreLimbs then
                 restoreLimbs=false
@@ -613,7 +632,7 @@ return {
             restoreBisection = torsoSelected
             headDone, torsoDone, limbsDone = decapSelected, torsoSelected, confirmedLimbMask~=0
             cutState = data and validCutState(data.cutState) and data.cutState or nil
-            cutStateWait = 0
+            cutStateWait, confirmWait = 0, 0
         end,
         onActive = function()
             confirmCuts()

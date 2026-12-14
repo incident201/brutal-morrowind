@@ -830,6 +830,7 @@ namespace MWRender
         if (!mCreatureBloodDecals || mCreatureBloodDecals->records.empty())
             return;
         auto& blood = *mCreatureBloodDecals;
+        setRagdollSleeping(false);
         for (auto& record : blood.records)
             record.patch.remove();
         if (!Settings::game().mNpcBloodDecals || !isRedBloodCreature(mPtr))
@@ -852,6 +853,7 @@ namespace MWRender
         if (!mCreatureBloodDecals || !Settings::game().mNpcBloodDecals || !mObjectRoot || !isRedBloodCreature(mPtr))
             return false;
         auto& blood = *mCreatureBloodDecals;
+        setRagdollSleeping(false);
         const unsigned style = kind == "slash" || kind == "chop" ? 0 : power ? 2 : 1;
         if (!blood.states[style])
             return false;

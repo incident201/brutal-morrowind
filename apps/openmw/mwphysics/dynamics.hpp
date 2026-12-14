@@ -150,9 +150,19 @@ namespace MWPhysics
         // Jolt integrates the submerged shape. Its drag model accounts for
         // projected area, velocity at the centre of buoyancy and inertia.
         constexpr float linearDrag = .5f;
-        constexpr float angularDrag = .01f;
-        body.ApplyBuoyancyImpulse(JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), 1.f / density,
-            linearDrag, angularDrag, JPH::Vec3::sZero(), gravity, dt);
+        constexpr float angularDrag = .15f;
+        if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), 1.f / density,
+                linearDrag, angularDrag, JPH::Vec3::sZero(), gravity, dt))
+            return;
+        // Jolt's quadratic fluid drag vanishes near rest, letting submerged
+        // bodies bob indefinitely. Gently damp low-speed drift so they settle.
+        auto* motion = body.GetMotionProperties();
+        const auto linear = motion->GetLinearVelocity();
+        if (linear.LengthSq() < 400.f)
+            motion->SetLinearVelocityClamped(linear * std::exp(-4.f * dt));
+        const auto angular = motion->GetAngularVelocity();
+        if (angular.LengthSq() < 4.f)
+            motion->SetAngularVelocityClamped(angular * std::exp(-6.f * dt));
     }
 }
 #endif

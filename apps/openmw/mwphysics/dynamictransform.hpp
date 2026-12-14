@@ -19,6 +19,7 @@ namespace MWPhysics
 
         void reset(const JPH::RMat44& transform) { mPrevious = mCurrent = transform; }
         void advance(const JPH::RMat44& transform) { mPrevious = mCurrent; mCurrent = transform; }
+        bool settled() const { return mPrevious == mCurrent; }
         const JPH::RMat44& current() const { return mCurrent; }
 
         JPH::RMat44 rendered(float alpha) const

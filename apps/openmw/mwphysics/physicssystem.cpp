@@ -1139,10 +1139,10 @@ namespace MWPhysics
             ? restoredCreatureBottom(*this, ptr, spawn, fitSavedPose) : std::nullopt;
         auto ragdoll = rig
             ? std::make_unique<Ragdoll>(ptr, *rig, bones, inherited, physicalKick, mTaskScheduler.get(),
-                effectiveContact, motion, Ragdoll::KickProfile::Chest, placement, savedBottom)
+                effectiveContact, motion, Ragdoll::KickProfile::Chest, placement, savedBottom, startAsleep)
             : std::make_unique<Ragdoll>(ptr, bones, inherited, effectiveKick, mTaskScheduler.get(),
                 effectiveContact, motion, surfaceVertices, unsupportedBones,
-                Ragdoll::KickProfile::Chest, placement);
+                Ragdoll::KickProfile::Chest, placement, startAsleep);
         ragdoll->setWater(mWaterEnabled, mWaterHeight);
         if (rig && (fitSavedPose || spawn == RagdollSpawn::LegacyPose))
             ragdoll->fitRestoredCreature(*rig, spawn == RagdollSpawn::LegacyPose, fitSavedPose);
@@ -2481,21 +2481,34 @@ namespace MWPhysics
                     ragdoll->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
                 }
             auto poses = ragdoll->getBonePoses(std::nullopt, true);
+            const bool isPushed = mPushRagdolls.contains(ptr.mRef);
             // The sleeping pose was already published. Avoid computing every
             // hull's support point and moving an unchanged reference each frame.
-            const bool atRest = ragdoll->speed() == 0.f && ragdoll->angularSpeed() == 0.f
-                && !mPushRagdolls.contains(ptr.mRef);
+            const bool atRest = ragdoll->speed() == 0.f && ragdoll->angularSpeed() == 0.f && !isPushed;
             if (poses.empty() && atRest)
-                continue;
-            auto position = ragdoll->getActorPosition();
-            if (position && ptr.getClass().getCreatureStats(ptr).isDead())
             {
-                // A corpse's standing pelvis offset places its reference below
-                // the floor. That offset cannot be reused with the ordinary
-                // completed death pose reconstructed by a saved-game load.
-                // Reanchor only the scene reference; the same world bone poses
-                // are reapplied below, leaving every rendered limb unchanged.
-                position->z() = ragdoll->retainedBottom();
+                if (ragdoll->isPublishedSleep())
+                    animation->setRagdollSleeping(true);
+                continue;
+            }
+            auto position = ragdoll->getActorPosition();
+            if (position && !isPushed && ptr.getClass().getCreatureStats(ptr).isDead())
+            {
+                const auto curPos = ptr.getRefData().getPosition().asVec3();
+                const float dx = position->x() - curPos.x();
+                const float dy = position->y() - curPos.y();
+                const float dz = position->z() - curPos.z();
+                // While actively simulating in a pile, skip expensive 11-hull GJK
+                // support queries unless the corpse has moved noticeably or came to rest.
+                if (!atRest && dx * dx + dy * dy < .5f * .5f && std::abs(dz) < 32.f && !poses.empty())
+                    position.reset();
+                else
+                    // A corpse's standing pelvis offset places its reference below
+                    // the floor. That offset cannot be reused with the ordinary
+                    // completed death pose reconstructed by a saved-game load.
+                    // Reanchor only the scene reference; the same world bone poses
+                    // are reapplied below, leaving every rendered limb unchanged.
+                    position->z() = ragdoll->retainedBottom();
             }
             bool diedWhileDown = false;
             if (auto it=mPushRagdolls.find(ptr.mRef); it!=mPushRagdolls.end())

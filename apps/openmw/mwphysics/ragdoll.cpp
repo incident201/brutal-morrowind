@@ -1128,7 +1128,8 @@ namespace MWPhysics
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const BoneMatrices& bones, const osg::Vec3f& velocity,
         const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler, const std::optional<osg::Vec3f>& contact,
         const BoneMotion& motion, const ExtremityVertices& surfaceVertices,
-        const UnsupportedExtremityBones& unsupportedBones, KickProfile kickProfile, RagdollStart placement)
+        const UnsupportedExtremityBones& unsupportedBones, KickProfile kickProfile, RagdollStart placement,
+        bool startAsleep)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity),
           mUnsupportedExtremityBones(unsupportedBones)
     {
@@ -1308,9 +1309,12 @@ namespace MWPhysics
         for (const auto& part : mParts)
             hierarchy.mSkeleton->AddJoint(part->mBone.c_str(), part->mParent);
         setupController(hierarchy);
-        addToWorld(placement);
-        try { configureEnhancement(); }
-        catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
+        addToWorld(placement, std::nullopt, startAsleep);
+        if (placement == RagdollStart::Active)
+        {
+            try { configureEnhancement(); }
+            catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
+        }
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0)
         {
             // Compatibility start/ledge paths already own their velocity change.
@@ -1475,7 +1479,7 @@ namespace MWPhysics
     Ragdoll::Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
         const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
         const std::optional<osg::Vec3f>& contact, const BoneMotion& motion, KickProfile kickProfile, RagdollStart placement,
-        std::optional<float> savedBottom)
+        std::optional<float> savedBottom, bool startAsleep)
         : mTaskScheduler(scheduler), mInitialRootVelocity(velocity), mInheritedVelocity(velocity), mCreature(&rig)
     {
         for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
@@ -2344,7 +2348,7 @@ namespace MWPhysics
         setupController(settings);
         if (!rig.mLooseMeshes.empty())
             dropLooseMeshes(placement);
-        addToWorld(placement, savedBottom);
+        addToWorld(placement, savedBottom, startAsleep);
         // A live impact needs drives immediately. On load PhysicsSystem
         // configures the controller after rebuilding the last tail joint,
         // so the self-collision filter sees the actual restored contacts.
@@ -2405,7 +2409,8 @@ namespace MWPhysics
                 settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(mInheritedVelocity);
             prop->create(*mTaskScheduler, settings);
             const auto anchor = mParts.front()->mBody->GetCenterOfMassPosition();
-            mTaskScheduler->addRagdollBodies({ prop->mBody }, {}, nullptr, JPH::Vec3(anchor), placement);
+            mTaskScheduler->addRagdollBodies({ prop->mBody }, {}, nullptr, JPH::Vec3(anchor), placement,
+                std::nullopt, placement != RagdollStart::Active);
             static_cast<RagdollController*>(mController.get())->mWaterBodies.emplace_back(
                 prop->mBody, prop->mRelativeDensity);
             mLooseMeshes.emplace_back(std::move(prop));
@@ -2432,7 +2437,7 @@ namespace MWPhysics
         part.setDamping(.15f, .7f);
     }
 
-    void Ragdoll::addToWorld(RagdollStart placement, std::optional<float> savedBottom)
+    void Ragdoll::addToWorld(RagdollStart placement, std::optional<float> savedBottom, bool startAsleep)
     {
         for (const auto& part : mParts)
             mBodies.push_back(part->mBody);
@@ -2447,7 +2452,8 @@ namespace MWPhysics
             safeAnchor = JPH::Vec3(actorPos.x(), actorPos.y(), anchorZ);
         }
         const auto start = mBodies.front()->GetCenterOfMassPosition();
-        mTaskScheduler->addRagdollBodies(mBodies, mConstraints, mController.get(), safeAnchor, placement, savedBottom);
+        mTaskScheduler->addRagdollBodies(
+            mBodies, mConstraints, mController.get(), safeAnchor, placement, savedBottom, startAsleep);
         mInitialPlacement = Misc::Convert::toOsg(mBodies.front()->GetCenterOfMassPosition() - start);
         mRegistered = true;
     }
@@ -2541,7 +2547,10 @@ namespace MWPhysics
         DetachedHeadHull hull;
         geometry->accept(hull);
         if (const auto shape = makeDetachedShape(hull.mPoints, head.mRenderFromBody))
+        {
             setDetachedShape(head, shape);
+            mPublishedSleep = false;
+        }
     }
 
     void Ragdoll::updateDetachedLimbShapes(const MWRender::LimbSeveringGeometry* geometry)
@@ -2753,6 +2762,7 @@ namespace MWPhysics
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
+        mPublishedSleep = false;
         configureEnhancement();
 
         const auto renderMatrix = [&](const JPH::RMat44& body) {
@@ -2875,6 +2885,7 @@ namespace MWPhysics
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
+        mPublishedSleep = false;
         if (!savedPose.empty())
             mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
         return true;
@@ -2971,6 +2982,7 @@ namespace MWPhysics
 
     void Ragdoll::fitRestoredCreature(const CreatureRig& rig, bool legacyLayout, bool fitWhole)
     {
+        mPublishedSleep = false;
         auto& controller = static_cast<RagdollController&>(*mController);
         // Earlier solvers could save an elbow, neck or hip well beyond
         // the new anatomical limit. Resolve these poses while still at
@@ -3208,6 +3220,7 @@ namespace MWPhysics
 
     void Ragdoll::fitRestoredFragments()
     {
+        mPublishedSleep = false;
         const bool headOnly = !mLimbPoseRestored && mCreature && mHeadDetached;
         if (!mLimbPoseRestored && !headOnly)
             return;
@@ -3294,6 +3307,7 @@ namespace MWPhysics
         mAppliedConfig.reset();
         mLastRenderedTransforms.clear();
         mLastPublishedTransforms.clear();
+        mPublishedSleep = false;
         if (!savedPose.empty())
             mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
         return true;
@@ -3354,6 +3368,7 @@ namespace MWPhysics
 
     bool Ragdoll::restoreFragmentPose(std::string_view pose)
     {
+        mPublishedSleep = false;
         const auto frame = bisectionActorFrame(getPtr());
         if (!frame || !mRegistered || pose.empty())
             return false;
@@ -3451,10 +3466,17 @@ namespace MWPhysics
 
     void Ragdoll::sleep(RagdollStart placement)
     {
+        mPublishedSleep = false;
         // A rig rebuilt from an airborne save can touch down on a
         // single limb. Let gravity finish the landing immediately.
         if (placement == RagdollStart::RebuiltWhole && mInitialPlacement.z() < -sStepSizeDown)
+        {
+            if (mRegistered)
+                for (auto* body : mBodies)
+                    if (body->IsInBroadPhase() && body->IsDynamic() && !body->IsActive())
+                        mTaskScheduler->bodies().ActivateBody(body->GetID());
             return;
+        }
         if (mRegistered)
             mTaskScheduler->sleepRagdollBodies(mBodies);
     }
@@ -3487,6 +3509,16 @@ namespace MWPhysics
     std::vector<std::pair<std::string, osg::Matrixf>> Ragdoll::getBonePoses(
         std::optional<float> interpolation, bool onlyChanged) const
     {
+        if (onlyChanged && mPublishedSleep)
+        {
+            const bool anyActive = std::any_of(mBodies.begin(), mBodies.end(),
+                                       [](const JPH::Body* b) { return b->IsActive(); })
+                || std::any_of(mLooseMeshes.begin(), mLooseMeshes.end(),
+                    [](const auto& p) { return p->mBody->IsActive(); });
+            if (!anyActive)
+                return {};
+            mPublishedSleep = false;
+        }
         // One lock spans the entire articulated body, so joints cannot mix physics steps.
         std::vector<JPH::RMat44> rendered;
         mLastTransforms = mTaskScheduler->readRigidBodyTransforms(
@@ -3499,15 +3531,40 @@ namespace MWPhysics
         }
         for (const auto& prop : mLooseMeshes)
             rendered.push_back(mTaskScheduler->renderedRagdollTransform(*prop->mBody, interpolation));
+        const bool anyActive = std::any_of(mBodies.begin(), mBodies.end(),
+                                   [](const JPH::Body* b) { return b->IsActive(); })
+            || std::any_of(mLooseMeshes.begin(), mLooseMeshes.end(),
+                [](const auto& p) { return p->mBody->IsActive(); });
         // Sleeping bodies retain their evaluated matrices. Avoid dirtying every
         // bone and its bounds merely because another render frame has elapsed.
-        // Cache-only diagnostics/constructor reads must not consume a pose before
-        // moveNpcRagdolls publishes it to the live skeleton.
-        const bool publish = !onlyChanged || rendered != mLastPublishedTransforms;
+        // While active in a dense pile, ignore sub-millimetre jitter until sleep.
+        auto transformsChanged = [&](const std::vector<JPH::RMat44>& a, const std::vector<JPH::RMat44>& b) {
+            if (a.size() != b.size())
+                return true;
+            if (!anyActive)
+                return a != b;
+            for (std::size_t i = 0; i < a.size(); ++i)
+            {
+                if (JPH::Vec3(a[i].GetTranslation() - b[i].GetTranslation()).LengthSq() > .02f * .02f)
+                    return true;
+                if ((a[i].GetAxisX() - b[i].GetAxisX()).LengthSq() > 1e-5f
+                    || (a[i].GetAxisY() - b[i].GetAxisY()).LengthSq() > 1e-5f)
+                    return true;
+            }
+            return false;
+        };
+        const bool publish = !onlyChanged || transformsChanged(rendered, mLastPublishedTransforms);
         if (onlyChanged && publish)
             mLastPublishedTransforms = rendered;
+        if (!publish)
+        {
+            if (onlyChanged && !anyActive && mMaxSpeed == 0.f && mMaxAngularSpeed == 0.f)
+                mPublishedSleep = true;
+            return {};
+        }
         if (rendered == mLastRenderedTransforms)
-            return publish ? getLastBonePoses() : std::vector<std::pair<std::string, osg::Matrixf>>();
+            return getLastBonePoses();
+        mPublishedSleep = false;
         mLastRenderedTransforms = std::move(rendered);
         mLastPoses.clear();
         mLastPoses.reserve(mParts.size());
@@ -4110,6 +4167,7 @@ namespace MWPhysics
 
     void Ragdoll::moveBy(const osg::Vec3f& offset)
     {
+        mPublishedSleep = false;
         // SetPos and MoveWorld translate the reference, not independent
         // fragments. Move the entire connected island without sweeping from
         // the old location, then let it find support at the new location.

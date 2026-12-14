@@ -1278,8 +1278,32 @@ namespace MWRender
     {
         mRequestedActive = active;
         if (mSkeleton)
-            mSkeleton->setActive((mRagdollPose || mRagdollRecoveryProgress) && active > 0 ? SceneUtil::Skeleton::Active
-                : static_cast<SceneUtil::Skeleton::ActiveType>(active));
+            mSkeleton->setActive(((mRagdollPose && !mRagdollAsleep) || mRagdollRecoveryProgress) && active > 0
+                ? SceneUtil::Skeleton::Active
+                : (mRagdollPose && mRagdollAsleep ? SceneUtil::Skeleton::Inactive
+                                                  : static_cast<SceneUtil::Skeleton::ActiveType>(active)));
+    }
+
+    void Animation::setRagdollSleeping(bool sleeping)
+    {
+        if (!sleeping)
+        {
+            mRagdollSleepFrames = 0;
+            if (mRagdollAsleep)
+            {
+                mRagdollAsleep = false;
+                setActive(mRequestedActive);
+            }
+            return;
+        }
+        if (!mRagdollPose || mRagdollAsleep)
+            return;
+        if (++mRagdollSleepFrames >= 3)
+        {
+            mRagdollAsleep = true;
+            if (mSkeleton)
+                mSkeleton->setActive(SceneUtil::Skeleton::Inactive);
+        }
     }
 
     void Animation::updatePtr(const MWWorld::Ptr& ptr)
@@ -2091,21 +2115,45 @@ namespace MWRender
 
     void Animation::setBoneLocalMatrix(std::string_view bone, const osg::Matrixf& local)
     {
-        if (const auto found = getNodeMap().find(std::string(bone)); found != getNodeMap().end())
+        if (const auto found = getNodeMap().find(bone); found != getNodeMap().end())
+        {
+            setRagdollSleeping(false);
             found->second->setMatrix(local);
+        }
     }
 
     void Animation::setBoneWorldMatrix(std::string_view bone, const osg::Matrixf& world)
     {
-        const auto found = getNodeMap().find(std::string(bone));
-        if (found == getNodeMap().end())
+        setRagdollSleeping(false);
+        const auto& nodes = getNodeMap();
+        const auto found = nodes.find(bone);
+        if (found == nodes.end())
             return;
-        osg::NodePathList paths = found->second->getParentalNodePaths();
-        if (paths.empty())
-            return;
-        osg::NodePath& toParent = paths.front();
-        toParent.pop_back();
-        found->second->setMatrix(world * osg::Matrixf::inverse(SceneUtil::computeLocalToWorldUnmasked(toParent)));
+        osg::Node* chain[32];
+        std::size_t count = 0;
+        for (osg::Node* p = found->second->getNumParents() ? found->second->getParent(0) : nullptr;
+             p != nullptr; p = p->getNumParents() ? p->getParent(0) : nullptr)
+        {
+            if (const osg::Camera* camera = p->asCamera())
+                if (camera->getReferenceFrame() != osg::Transform::RELATIVE_RF || camera->getNumParents() == 0)
+                    break;
+            if (count == std::size(chain))
+            {
+                osg::NodePathList paths = found->second->getParentalNodePaths();
+                if (paths.empty())
+                    return;
+                osg::NodePath& toParent = paths.front();
+                toParent.pop_back();
+                found->second->setMatrix(world * osg::Matrixf::inverse(SceneUtil::computeLocalToWorldUnmasked(toParent)));
+                return;
+            }
+            chain[count++] = p;
+        }
+        osg::Matrix parentWorld;
+        for (std::size_t i = count; i-- > 0;)
+            if (const osg::Transform* transform = chain[i]->asTransform())
+                transform->computeLocalToWorldMatrix(parentWorld, nullptr);
+        found->second->setMatrix(world * osg::Matrixf::inverse(parentWorld));
     }
 
     void Animation::stopAllAnimations()
@@ -2212,6 +2260,8 @@ namespace MWRender
                 callback = next;
             }
         }
+        mRagdollAsleep = false;
+        mRagdollSleepFrames = 0;
         setActive(mRequestedActive);
     }
 
@@ -2237,6 +2287,8 @@ namespace MWRender
             node->addUpdateCallback(controller);
         mRagdollEmbeddedControllers.clear();
         mRagdollPose = false;
+        mRagdollAsleep = false;
+        mRagdollSleepFrames = 0;
         *mRagdollActive = false;
         // RagdollRecovery owns the transition out of the physical pose; discard stale pre-ragdoll
         // blend state so smooth animation transitions do not blend through a standing idle frame.

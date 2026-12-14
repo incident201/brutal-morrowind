@@ -877,7 +877,7 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::addRagdollBodies(const std::vector<JPH::Body*>& bodies,
         const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action,
-        JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom)
+        JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom, bool startAsleep)
     {
         if (bodies.empty())
             return;
@@ -928,7 +928,8 @@ namespace MWPhysics
         auto& interface = mWorld.GetBodyInterface();
         const auto count = static_cast<int>(ids.size());
         const auto state = interface.AddBodiesPrepare(ids.data(), count);
-        interface.AddBodiesFinalize(ids.data(), count, state, JPH::EActivation::Activate);
+        interface.AddBodiesFinalize(ids.data(), count, state,
+            startAsleep ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
         if (!joints.empty())
             mWorld.AddConstraints(joints.data(), static_cast<int>(joints.size()));
     }

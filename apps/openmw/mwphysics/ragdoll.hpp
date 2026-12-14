@@ -71,13 +71,14 @@ namespace MWPhysics
             const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
             const ExtremityVertices& surfaceVertices = {}, const UnsupportedExtremityBones& unsupportedBones = {},
-            KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active);
+            KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active,
+            bool startAsleep = false);
         // A creature's body from its planned rig.
         Ragdoll(const MWWorld::Ptr& actor, const CreatureRig& rig, const BoneMatrices& bones,
             const osg::Vec3f& velocity, const osg::Vec3f& kick, PhysicsTaskScheduler* scheduler,
             const std::optional<osg::Vec3f>& contact = std::nullopt, const BoneMotion& motion = {},
             KickProfile kickProfile = KickProfile::Chest, RagdollStart start = RagdollStart::Active,
-            std::optional<float> savedBottom = std::nullopt);
+            std::optional<float> savedBottom = std::nullopt, bool startAsleep = false);
         ~Ragdoll();
         // Render-only interpolation; omitted alpha uses the scheduler's coherent residual clock.
         // Physical transforms and velocities remain the exact latest completed Jolt step.
@@ -126,6 +127,7 @@ namespace MWPhysics
         bool isTorsoDetached() const { return mTorsoDetached; }
         bool isHeadDetached() const { return mHeadDetached; }
         bool hasDetachedFragments() const { return mHeadDetached || mTorsoDetached || mSeveredLimbsMask != 0; }
+        bool isPublishedSleep() const { return mPublishedSleep; }
         float minDetachedFragmentDistance(const osg::Vec3f& from) const;
         void syncDetachedFragmentTransforms(unsigned fragment) const;
         // A single cut bit in the common layout, or zero for no valid joint.
@@ -183,7 +185,7 @@ namespace MWPhysics
         std::optional<std::size_t> findPartByCanonicalBone(std::string_view canonical) const;
         bool isDescendantOf(std::size_t part, std::size_t root) const;
         void makeBody(Part& part, const JPH::RMat44& bodyWorld, float mass);
-        void addToWorld(RagdollStart start, std::optional<float> savedBottom = std::nullopt);
+        void addToWorld(RagdollStart start, std::optional<float> savedBottom = std::nullopt, bool startAsleep = false);
         void setupController(JPH::RagdollSettings& hierarchy);
         void recordInitialPose(const BoneMatrices& bones);
         bool fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
@@ -208,6 +210,7 @@ namespace MWPhysics
         mutable std::vector<JPH::RMat44> mLastTransforms;
         mutable std::vector<JPH::RMat44> mLastRenderedTransforms;
         mutable std::vector<JPH::RMat44> mLastPublishedTransforms;
+        mutable bool mPublishedSleep = false;
         std::optional<RagdollControlConfig> mAppliedConfig;
         mutable std::vector<std::pair<std::string, osg::Matrixf>> mLastPoses;
         osg::Vec3f mActorOffset;
