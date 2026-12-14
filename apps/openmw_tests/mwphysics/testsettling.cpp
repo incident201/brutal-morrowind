@@ -38,10 +38,13 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/PhysicsSettings.h>
 
 namespace
 {
@@ -867,6 +870,96 @@ namespace
         mScheduler.bodies().SetPosition(neighbour->GetID(), RVec3(102, 0, 67.5), JPH::EActivation::DontActivate);
         for (const float height : { 200.5f, 202.f })
             EXPECT_EQ(stepper.findSupport({ 102, 0, height }, 64.f, CollisionMask_Default).mHitObject, neighbour);
+    }
+
+    TEST_F(JoltWorld, FlushWorldMeshDoesNotBlockActorSweepsOrStepping)
+    {
+        JPH::MeshShapeSettings mesh;
+        mesh.mTriangleVertices = {
+            // Flat floor (z = 0, x in [-40, 120], y in [-100, 100])
+            { -40, -100, 0 }, { 120, -100, 0 }, { 120, 100, 0 }, { -40, 100, 0 },
+            // Step riser (x = 120, z in [0, 16]) and upper tread (z = 16, x in [120, 240])
+            { 120, -100, 16 }, { 120, 100, 16 }, { 240, -100, 16 }, { 240, 100, 16 },
+            // Vertical wall facing +X (x = -40, z in [0, 200])
+            { -40, -100, 200 }, { -40, 100, 200 },
+        };
+        mesh.mIndexedTriangles = {
+            // Floor (+Z normal)
+            { 0, 1, 2, 0 }, { 0, 2, 3, 0 },
+            // Step riser (-X normal)
+            { 1, 4, 5, 0 }, { 1, 5, 2, 0 },
+            // Step tread (+Z normal)
+            { 4, 6, 7, 0 }, { 4, 7, 5, 0 },
+            // Vertical wall (+X normal)
+            { 0, 3, 9, 0 }, { 0, 9, 8, 0 },
+        };
+        const auto shape = mesh.Create();
+        ASSERT_FALSE(shape.HasError());
+        auto* world = add(shape.Get(), RVec3::sZero(), Layers::WORLD);
+
+        const float radius = 29.f;
+        const float halfHeight = 66.5f;
+        const JPH::ShapeRefC cylinder = new JPH::RotatedTranslatedShape(JPH::Vec3::sZero(),
+            JPH::Quat::sRotation(JPH::Vec3::sAxisX(), JPH::JPH_PI / 2),
+            new JPH::CylinderShape(halfHeight, radius, JPH::cDefaultConvexRadius));
+        const JPH::ShapeRefC box = new JPH::BoxShape(Vec3(radius, radius, halfHeight), JPH::cDefaultConvexRadius);
+
+        auto* actor = add(cylinder, RVec3(0, 0, halfHeight), Layers::ACTOR);
+        for (const JPH::ShapeRefC& actorShape : { cylinder, box })
+        {
+            mScheduler.bodies().SetShape(actor->GetID(), actorShape, false, JPH::EActivation::DontActivate);
+            for (const float gap : { -0.01f, 0.f, 1e-5f, 1e-4f })
+            {
+                SCOPED_TRACE(gap);
+                const osg::Vec3f floorPos(0.f, 0.f, halfHeight + gap);
+                mScheduler.bodies().SetPosition(
+                    actor->GetID(), RVec3(floorPos.x(), floorPos.y(), floorPos.z()), JPH::EActivation::DontActivate);
+
+                ActorTracer sweep;
+                sweep.doTrace(actor->GetID(), floorPos, floorPos + osg::Vec3f(0, 0, 2), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr);
+                EXPECT_FLOAT_EQ(sweep.mFraction, 1.f);
+
+                sweep.doTrace(actor->GetID(), floorPos, floorPos + osg::Vec3f(0, 0, 34), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr);
+                EXPECT_FLOAT_EQ(sweep.mFraction, 1.f);
+
+                sweep.doTrace(actor->GetID(), floorPos, floorPos + osg::Vec3f(60, 0, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr);
+                EXPECT_FLOAT_EQ(sweep.mFraction, 1.f);
+
+                sweep.doTrace(actor->GetID(), floorPos + osg::Vec3f(0, 0, 1), floorPos + osg::Vec3f(0, 0, -2),
+                    &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, world);
+                EXPECT_GT(sweep.mPlaneNormal.z(), 0.99f);
+
+                // Flush against both floor and vertical wall: only motion into the wall is blocked.
+                const osg::Vec3f cornerPos(-40.f + radius + gap, 0.f, halfHeight + gap);
+                mScheduler.bodies().SetPosition(actor->GetID(),
+                    RVec3(cornerPos.x(), cornerPos.y(), cornerPos.z()), JPH::EActivation::DontActivate);
+
+                sweep.doTrace(actor->GetID(), cornerPos, cornerPos + osg::Vec3f(10, 0, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr);
+                sweep.doTrace(actor->GetID(), cornerPos, cornerPos + osg::Vec3f(0, 10, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr);
+                sweep.doTrace(actor->GetID(), cornerPos, cornerPos + osg::Vec3f(0, 0, 34), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, nullptr);
+                sweep.doTrace(actor->GetID(), cornerPos, cornerPos + osg::Vec3f(-5, 0, 0), &mWorld, CollisionMask_Default);
+                EXPECT_EQ(sweep.mHitObject, world);
+                EXPECT_GT(sweep.mPlaneNormal.x(), 0.99f);
+            }
+
+            // Stepping up a 16-unit stair riser from a flush resting height succeeds.
+            osg::Vec3f pos(120.f - radius - 0.5f, 0.f, halfHeight);
+            mScheduler.bodies().SetPosition(
+                actor->GetID(), RVec3(pos.x(), pos.y(), pos.z()), JPH::EActivation::DontActivate);
+            osg::Vec3f velocity(200.f, 0.f, 0.f);
+            float remainingTime = 0.05f;
+            Stepper stepper(&mWorld, actor->GetID());
+            EXPECT_TRUE(stepper.step(pos, velocity, remainingTime, true, true, CollisionMask_Default));
+            EXPECT_GT(pos.x(), 120.f - radius + 1.f);
+            EXPECT_GE(pos.z(), halfHeight + 15.9f);
+        }
     }
 
     TEST_F(JoltWorld, ACaughtFootFindsTheFloorWithoutWalkingThroughTheLimb)

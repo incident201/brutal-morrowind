@@ -4,6 +4,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
 #include <components/debug/debuglog.hpp>
@@ -20,6 +21,7 @@
 #include "playerkinetics.hpp"
 #include "trace.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace MWPhysics
@@ -29,11 +31,14 @@ namespace MWPhysics
         JPH::ShapeRefC makeActorShape(DetourNavigator::CollisionShapeType type, osg::Vec3f extents)
         {
             const JPH::Vec3 size = JPH::Vec3::sMax(Misc::Convert::toJolt<JPH::Vec3>(extents), JPH::Vec3::sReplicate(0.01f));
-            constexpr float radius = 0.001f;
             if (type == DetourNavigator::CollisionShapeType::Cylinder)
+            {
+                const float radius = std::min({ JPH::cDefaultConvexRadius, 0.25f * size.GetX(), 0.25f * size.GetZ() });
                 return new JPH::RotatedTranslatedShape(JPH::Vec3::sZero(),
                     JPH::Quat::sRotation(JPH::Vec3::sAxisX(), JPH::JPH_PI / 2),
                     new JPH::CylinderShape(size.GetZ(), size.GetX(), radius));
+            }
+            const float radius = std::min(JPH::cDefaultConvexRadius, 0.25f * size.ReduceMin());
             return new JPH::BoxShape(size, radius);
         }
 

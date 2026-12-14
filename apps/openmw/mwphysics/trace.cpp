@@ -69,6 +69,10 @@ namespace MWPhysics
             JPH::ShapeCastSettings settings;
             settings.mBackFaceModeTriangles = trianglesBackFaceMode;
             settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
+            // Use the shape's convex radius so grazing or flush contacts at t=0 yield
+            // the true separating normal instead of falling back to the cast direction.
+            settings.mUseShrunkenShapeAndConvexRadius = true;
+            settings.mActiveEdgeMovementDirection = Misc::Convert::toJolt<JPH::Vec3>(correctMotion);
             // A moving link can overlap the actor at the start of a
             // sweep. Use Jolt's penetration axis to allow motion out of it.
             settings.mReturnDeepestPoint = !actorFilter;
