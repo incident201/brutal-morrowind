@@ -1087,6 +1087,7 @@ namespace MWRender
         if (!mBloodDecals || !Settings::game().mNpcBloodDecals)
             return false;
         auto& blood = *mBloodDecals;
+        setRagdollSleeping(false);
         const unsigned style = kind == "slash" || kind == "chop" ? 0 : power ? 2 : 1;
         if (!blood.states[style])
             return false;

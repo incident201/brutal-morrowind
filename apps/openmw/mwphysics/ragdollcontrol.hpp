@@ -998,17 +998,23 @@ namespace MWPhysics
                     mFootWoken[i] = false;
                     mCalmTime[i] = 0.f;
                 }
-                else if (mSimulatedAge >= .5 && peakVel[i] < 12.f && minVelZ[i] > -25.f && !mFootWoken[i])
+                else
                 {
-                    mCalmTime[i] += dt;
-                    if (mCalmTime[i] >= .35f)
-                        setFragmentMotionQuality(i, JPH::EMotionQuality::Discrete);
-                }
-                else if (peakVel[i] > 18.f || minVelZ[i] <= -25.f)
-                {
-                    mCalmTime[i] = 0.f;
-                    if (peakVel[i] > 80.f)
-                        setFragmentMotionQuality(i, JPH::EMotionQuality::LinearCast);
+                    if (mFootWoken[i] && mActiveAge >= 1.5f && peakVel[i] < 10.f && minVelZ[i] > -20.f)
+                        mFootWoken[i] = false;
+                    const float calmLimit = mActiveAge >= 3.0f ? 20.f : 12.f;
+                    if (mSimulatedAge >= .5 && peakVel[i] < calmLimit && minVelZ[i] > -25.f && !mFootWoken[i])
+                    {
+                        mCalmTime[i] += dt;
+                        if (mCalmTime[i] >= .35f)
+                            setFragmentMotionQuality(i, JPH::EMotionQuality::Discrete);
+                    }
+                    else if (peakVel[i] > calmLimit + 6.f || minVelZ[i] <= -25.f)
+                    {
+                        mCalmTime[i] = 0.f;
+                        if (peakVel[i] > 80.f)
+                            setFragmentMotionQuality(i, JPH::EMotionQuality::LinearCast);
+                    }
                 }
             }
             if (active && dt > 0.f)

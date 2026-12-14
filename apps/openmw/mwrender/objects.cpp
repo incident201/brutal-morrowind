@@ -12,6 +12,7 @@
 #include "../mwworld/ptr.hpp"
 
 #include "animation.hpp"
+#include "corpsebatcher.hpp"
 #include "creatureanimation.hpp"
 #include "esm4npcanimation.hpp"
 #include "npcanimation.hpp"
@@ -25,11 +26,13 @@ namespace MWRender
         : mRootNode(rootNode)
         , mResourceSystem(resourceSystem)
         , mUnrefQueue(unrefQueue)
+        , mCorpseBatcher(std::make_unique<CorpseBatcher>(rootNode, unrefQueue))
     {
     }
 
     Objects::~Objects()
     {
+        mCorpseBatcher.reset();
         mObjects.clear();
 
         for (CellMap::iterator iter = mCellSceneNodes.begin(); iter != mCellSceneNodes.end(); ++iter)
@@ -109,6 +112,7 @@ namespace MWRender
             anim = new CreatureAnimation(ptr, animationMesh, mResourceSystem, animated);
 
         ActorAnimation* listener = anim.get();
+        anim->setCorpseBatcher(mCorpseBatcher.get());
         if (mObjects.emplace(ptr.mRef, std::move(anim)).second)
             ptr.getClass().getContainerStore(ptr).setContListener(listener);
     }
@@ -130,6 +134,7 @@ namespace MWRender
                 ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), mResourceSystem);
 
             NpcAnimation* listener = anim.get();
+            anim->setCorpseBatcher(mCorpseBatcher.get());
             if (mObjects.emplace(ptr.mRef, std::move(anim)).second)
             {
                 ptr.getClass().getInventoryStore(ptr).setInvListener(listener);
@@ -140,6 +145,8 @@ namespace MWRender
 
     bool Objects::removeObject(const MWWorld::Ptr& ptr)
     {
+        if (mCorpseBatcher)
+            mCorpseBatcher->unbake(ptr.mRef);
         if (!ptr.getRefData().getBaseNode())
             return true;
 
@@ -176,6 +183,8 @@ namespace MWRender
 
     void Objects::removeCell(const MWWorld::CellStore* store)
     {
+        if (mCorpseBatcher)
+            mCorpseBatcher->removeCell(store);
         for (PtrAnimationMap::iterator iter = mObjects.begin(); iter != mObjects.end();)
         {
             MWWorld::Ptr ptr = iter->second->getPtr();
@@ -206,6 +215,8 @@ namespace MWRender
 
     void Objects::updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& cur)
     {
+        if (mCorpseBatcher)
+            mCorpseBatcher->unbake(old.mRef);
         osg::ref_ptr<osg::Node> objectNode = cur.getRefData().getBaseNode();
         if (!objectNode)
             return;

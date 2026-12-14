@@ -45,8 +45,8 @@ local function nativeImpact(data)
 end
 
 local function update(dt)
-    if not settings.get('enabled') then reaction=nil;return end
     if not reaction or dt <= 0 then return end
+    if not settings.get('enabled') then reaction=nil;return end
     reaction.age = reaction.age + dt
     if reaction.age > 1 or types.Actor.isDead(self) or self.cell ~= reaction.cell
         or types.Actor.isSwimming(self) then reaction = nil end

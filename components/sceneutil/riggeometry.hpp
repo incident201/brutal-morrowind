@@ -118,6 +118,16 @@ namespace SceneUtil
         void setRootBone(std::string_view name);
 
         osg::ref_ptr<osg::Geometry> getSourceGeometry() const;
+        struct EvaluatedSkin
+        {
+            osg::ref_ptr<osg::Vec3Array> positions;
+            osg::ref_ptr<osg::Vec3Array> normals;
+            osg::ref_ptr<osg::Vec4Array> tangents;
+            osg::Array::Binding normalBinding = osg::Array::BIND_UNDEFINED;
+        };
+        /// Evaluate skinned vertex/normal/tangent arrays directly on the CPU from the
+        /// skeleton's current bone transforms, without allocating any OSG Geometry or VBO.
+        std::optional<EvaluatedSkin> evaluateCurrentSkin(osg::NodeVisitor* nv);
 
         SurfaceDecals* getOrCreateSurfaceDecals();
         const SurfaceDecals* getSurfaceDecals() const { return mSurfaceDecals.get(); }
@@ -187,6 +197,8 @@ namespace SceneUtil
         osg::Matrixf getBoneMatrix(std::size_t index) const;
 
         unsigned int mLastFrameNumber{ 0 };
+        unsigned int mLastSkinnedPoseVersion{ 0 };
+        unsigned int mLastBoundsPoseVersion{ 0 };
         bool mBoundsFirstFrame{ true };
 
         bool initFromParentSkeleton(osg::NodeVisitor* nv);

@@ -662,7 +662,7 @@ namespace MWPhysics
             auto settings = mWorld.GetPhysicsSettings();
             settings.mNumVelocitySteps = heavyLoad ? 8 : 10;
             settings.mNumPositionSteps = heavyLoad ? 3 : 4;
-            settings.mPointVelocitySleepThreshold = heavyLoad ? 6.f : 3.f;
+            settings.mPointVelocitySleepThreshold = heavyLoad ? 10.f : 3.f;
             mWorld.SetPhysicsSettings(settings);
             mHeavySolverSteps = heavyLoad;
         }
@@ -683,6 +683,7 @@ namespace MWPhysics
             beforeSuperKickStep();
             applyWaterToDynamicProps(subDt);
             mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
+            mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
             // Collision steps affect the entire world. Recheck after each
             // update, since a hit may wake or accelerate individual links.
             int collisionSteps = heavyLoad ? std::clamp(static_cast<int>(std::ceil(subDt * 30.f)), 1, 2) : 1;
@@ -714,6 +715,57 @@ namespace MWPhysics
             else
                 for (auto* action : mRagdollActions)
                     action->afterStep(&mWorld, subDt);
+            if (mCrowdSleepCooldown > 0.f)
+                mCrowdSleepCooldown = std::max(0.f, mCrowdSleepCooldown - subDt);
+            if (mContacts->mCrowdIsolation && activeRagdollBodies > 160)
+            {
+                std::size_t activeNow = 0;
+                std::size_t calmNow = 0;
+                float maxLinSq = 0.f;
+                float minVelZ = 0.f;
+                for (const auto& [body, _] : mRagdollTransforms)
+                {
+                    if (!body->IsActive() || !body->IsDynamic())
+                        continue;
+                    ++activeNow;
+                    const auto v = body->GetLinearVelocity();
+                    const float lsq = v.LengthSq();
+                    maxLinSq = std::max(maxLinSq, lsq);
+                    minVelZ = std::min(minVelZ, v.GetZ());
+                    if (lsq < 10.f * 10.f)
+                        ++calmNow;
+                }
+                if (activeNow > 160 && maxLinSq < 28.f * 28.f && minVelZ > -18.f
+                    && calmNow * 10 >= activeNow * 9)
+                {
+                    mCrowdCalmTime += subDt;
+                    if (mCrowdCalmTime >= 0.75f && mCrowdSleepCooldown <= 0.f)
+                    {
+                        std::vector<JPH::BodyID> toSleep;
+                        toSleep.reserve(activeNow);
+                        auto& iface = mWorld.GetBodyInterface();
+                        for (const auto& [body, _] : mRagdollTransforms)
+                        {
+                            if (!body->IsActive() || !body->IsDynamic())
+                                continue;
+                            iface.SetLinearAndAngularVelocity(body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                            toSleep.push_back(body->GetID());
+                        }
+                        if (!toSleep.empty())
+                            iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
+                        mCrowdCalmTime = 0.f;
+                        mCrowdSleepCooldown = 2.0f;
+                    }
+                }
+                else
+                {
+                    mCrowdCalmTime = 0.f;
+                }
+            }
+            else
+            {
+                mCrowdCalmTime = 0.f;
+            }
             // Also handle items first woken by another body during this substep.
             for (auto& [body, prop] : mDynamicTransforms)
                 if (body->IsActive() && !prop.wallOffset.IsNearZero())

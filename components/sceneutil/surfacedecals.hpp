@@ -61,6 +61,9 @@ namespace SceneUtil
 
         // Also usable when freezing a patch for a severed/released body part.
         // Output arrays must already have patch.vertices.size() elements.
+        static bool evaluate(const osg::Vec3Array& sourcePositions, const osg::Vec3Array* sourceNormals,
+            osg::Array::Binding normalBinding, const PatchData& patch,
+            osg::Vec3Array& positions, osg::Vec3Array& normals);
         static bool evaluate(const osg::Geometry& current, const PatchData& patch,
             osg::Vec3Array& positions, osg::Vec3Array& normals);
 

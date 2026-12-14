@@ -14,6 +14,8 @@
 
 namespace JPH
 {
+    class AABox;
+    class BodyInterface;
     class PhysicsSystem;
 }
 
@@ -25,6 +27,8 @@ namespace Resource
 namespace MWPhysics
 {
     class PhysicsTaskScheduler;
+
+    void wakeActorOverheadSupport(JPH::BodyInterface& bodies, const JPH::AABox& oldBounds);
 
     class Actor final : public PtrHolder
     {

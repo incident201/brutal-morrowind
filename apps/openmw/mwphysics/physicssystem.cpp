@@ -334,6 +334,66 @@ namespace MWPhysics
         }
     }
 
+    RayCastingResult PhysicsSystem::castRagdollRay(
+        const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer) const
+    {
+        RayCastingResult result;
+        if (mRagdolls.empty())
+            return result;
+        const JPH::RVec3 start = Misc::Convert::toJolt<JPH::RVec3>(from);
+        const JPH::Vec3 dir = Misc::Convert::toJolt<JPH::Vec3>(to - from);
+        if (dir.LengthSq() < 1e-6f)
+            return result;
+        struct RagdollLayerFilter final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return Layers::group(layer) == Layers::RAGDOLL && !(layer & Layers::HELD);
+            }
+        };
+        const MWWorld::ConstPtr player = ignorePlayer ? MWMechanics::getPlayer() : MWWorld::ConstPtr();
+        struct IgnorePlayerRagdollFilter final : JPH::BodyFilter
+        {
+            IgnorePlayerRagdollFilter(const PhysicsTaskScheduler* s, MWWorld::ConstPtr p)
+                : scheduler(s)
+                , playerPtr(std::move(p))
+            {
+            }
+            const PhysicsTaskScheduler* scheduler;
+            MWWorld::ConstPtr playerPtr;
+            bool ShouldCollideLocked(const JPH::Body& body) const override
+            {
+                if (playerPtr.isEmpty())
+                    return true;
+                const auto* holder = scheduler->getUserPointer(&body);
+                return !holder || holder->getPtr() != playerPtr;
+            }
+        };
+        const JPH::RRayCast ray(start, dir);
+        JPH::RayCastResult hit;
+        const IgnorePlayerRagdollFilter bodyFilter(mTaskScheduler.get(), player);
+        if (!mTaskScheduler->world().GetNarrowPhaseQuery().CastRay(ray, hit,
+                JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), RagdollLayerFilter{}, bodyFilter))
+            return result;
+        JPH::BodyLockRead lock(mTaskScheduler->world().GetBodyLockInterface(), hit.mBodyID);
+        if (!lock.Succeeded())
+            return result;
+        const JPH::Body& body = lock.GetBody();
+        const auto* holder = mTaskScheduler->getUserPointer(&body);
+        if (!holder)
+            return result;
+        const MWWorld::Ptr ptr = holder->getPtr();
+        if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+            return result;
+        const JPH::RVec3 hitPos = ray.GetPointOnRay(hit.mFraction);
+        result.mHit = true;
+        result.mHitObject = ptr;
+        result.mHitPos = Misc::Convert::toOsg(hitPos);
+        result.mHitNormal = Misc::Convert::toOsg(body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPos));
+        result.mCollisionGroup = Layers::RAGDOLL;
+        return result;
+    }
+
     RayCastingResult PhysicsSystem::castRay(const osg::Vec3f& from, const osg::Vec3f& to,
         const std::vector<MWWorld::ConstPtr>& ignore, const std::vector<MWWorld::Ptr>& targets, int mask,
         int group) const
@@ -422,10 +482,25 @@ namespace MWPhysics
     osg::BoundingBox PhysicsSystem::getBoundingBox(const MWWorld::ConstPtr& object) const
     {
         const Object* physobject = getObject(object);
-        if (!physobject)
-            return osg::BoundingBox();
-        const auto& box = physobject->getCollisionObject()->GetWorldSpaceBounds();
-        return osg::BoundingBox(Misc::Convert::toOsg(box.mMin), Misc::Convert::toOsg(box.mMax));
+        if (physobject)
+        {
+            const auto& box = physobject->getCollisionObject()->GetWorldSpaceBounds();
+            return osg::BoundingBox(Misc::Convert::toOsg(box.mMin), Misc::Convert::toOsg(box.mMax));
+        }
+        if (const auto rag = mRagdolls.find(object.mRef); rag != mRagdolls.end() && rag->second)
+        {
+            osg::BoundingBox bb;
+            for (const JPH::Body* body : rag->second->getCollisionBodies())
+            {
+                if (!body || !body->IsInBroadPhase() || (body->GetObjectLayer() & Layers::HELD))
+                    continue;
+                const auto& box = body->GetWorldSpaceBounds();
+                bb.expandBy(Misc::Convert::toOsg(box.mMin));
+                bb.expandBy(Misc::Convert::toOsg(box.mMax));
+            }
+            return bb;
+        }
+        return osg::BoundingBox();
     }
 
     osg::Vec3f PhysicsSystem::getCollisionObjectPosition(const MWWorld::ConstPtr& actor) const

@@ -1616,6 +1616,7 @@ namespace MWRender
 
     void NpcAnimation::rebuild()
     {
+        setRagdollSleeping(false);
         mScabbard.reset();
         mHolsteredShield.reset();
         updateNpcBase();

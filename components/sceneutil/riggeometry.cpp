@@ -61,6 +61,8 @@ namespace SceneUtil
         if (mSurfaceDecals && mSourceGeometry != sourceGeometry)
             mSurfaceDecals->clear();
         mSkinPoses.reset();
+        mLastSkinnedPoseVersion = 0;
+        mLastBoundsPoseVersion = 0;
         for (unsigned int i = 0; i < 2; ++i)
             mGeometry[i] = nullptr;
 
@@ -225,6 +227,7 @@ namespace SceneUtil
     {
         mBonePoseOverrides=std::move(overrides);
         mSkeleton=nullptr;mNodes.clear();mBoundsFirstFrame=true;mLastFrameNumber=~0u;
+        mLastSkinnedPoseVersion=0;mLastBoundsPoseVersion=0;
     }
 
     void RigGeometry::clearBonePoseOverrides()
@@ -232,6 +235,7 @@ namespace SceneUtil
         if(mBonePoseOverrides.empty())return;
         mBonePoseOverrides.clear();
         mSkeleton=nullptr;mNodes.clear();mBoundsFirstFrame=true;mLastFrameNumber=~0u;
+        mLastSkinnedPoseVersion=0;mLastBoundsPoseVersion=0;
     }
 
     std::vector<std::string> RigGeometry::getInfluencingBoneNames() const
@@ -691,12 +695,15 @@ namespace SceneUtil
                 mSurfaceDecals->cull(geom, *static_cast<osgUtil::CullVisitor*>(nv));
         };
         unsigned int traversalNumber = nv->getTraversalNumber();
-        if (mLastFrameNumber == traversalNumber || (mLastFrameNumber != 0 && !mSkeleton->getActive()))
+        const unsigned int poseVersion = mSkeleton->getPoseVersion();
+        if (mLastFrameNumber == traversalNumber
+            || (mLastFrameNumber != 0 && !mSkeleton->getActive() && mLastSkinnedPoseVersion == poseVersion))
         {
             draw(*getGeometry(mLastFrameNumber));
             return;
         }
         mLastFrameNumber = traversalNumber;
+        mLastSkinnedPoseVersion = poseVersion;
         osg::Geometry& geom = *getGeometry(mLastFrameNumber);
 
         mSkeleton->updateBoneMatrices(traversalNumber);
@@ -780,6 +787,75 @@ namespace SceneUtil
         draw(geom);
     }
 
+    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateCurrentSkin(osg::NodeVisitor* nv)
+    {
+        if (!mData || !mSourceGeometry || !nv)
+            return std::nullopt;
+        if (!mSkeleton && !initFromParentSkeleton(nv))
+            return std::nullopt;
+        mSkeleton->updateBoneMatricesIfDirty();
+
+        const auto& path = nv->getNodePath();
+        const osg::Matrixf xform = skinTransform(path, std::find(path.begin(), path.end(), mSkeleton));
+
+        const auto* positionSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!positionSrc || positionSrc->empty())
+            return std::nullopt;
+        const auto* normalSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const osg::Vec4Array* tangentSrc = mSourceTangents;
+
+        // Pure CPU arrays constructed via iterator range — never attached to any
+        // osg::Geometry or shared VertexBufferObject, so OSG's draw thread can never
+        // race with GLBufferObject::compileBuffer() on mSourceGeometry's VBO.
+        EvaluatedSkin out;
+        out.positions = new osg::Vec3Array(positionSrc->begin(), positionSrc->end());
+        if (normalSrc && normalSrc->size() == positionSrc->size())
+        {
+            out.normals = new osg::Vec3Array(normalSrc->begin(), normalSrc->end());
+            out.normalBinding = static_cast<osg::Array::Binding>(normalSrc->getBinding());
+        }
+        if (tangentSrc && tangentSrc->size() == positionSrc->size())
+            out.tangents = new osg::Vec4Array(tangentSrc->begin(), tangentSrc->end());
+
+        std::vector<osg::Matrixf> boneMats(mNodes.size());
+        for (std::size_t i = 0; i < mNodes.size(); ++i)
+            if (mNodes[i] != nullptr)
+                boneMats[i] = mData->mBones[i].mInvBindMatrix * getBoneMatrix(i);
+
+        for (const auto& [influences, vertices] : mData->mInfluences)
+        {
+            osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+            for (const auto& [index, weight] : influences)
+            {
+                if (index >= mNodes.size() || mNodes[index] == nullptr)
+                    continue;
+                const float* boneMatPtr = boneMats[index].ptr();
+                float* resultMatPtr = resultMat.ptr();
+                for (int i = 0; i < 16; ++i, ++resultMatPtr, ++boneMatPtr)
+                    if (i % 4 != 3)
+                        *resultMatPtr += *boneMatPtr * weight;
+            }
+            resultMat *= xform;
+
+            for (unsigned short vertex : vertices)
+            {
+                if (vertex >= out.positions->size())
+                    continue;
+                (*out.positions)[vertex] = resultMat.preMult((*positionSrc)[vertex]);
+                if (out.normals)
+                    (*out.normals)[vertex] = osg::Matrixf::transform3x3((*normalSrc)[vertex], resultMat);
+                if (out.tangents)
+                {
+                    const osg::Vec4f& srcTangent = (*tangentSrc)[vertex];
+                    osg::Vec3f transformedTangent = osg::Matrixf::transform3x3(
+                        osg::Vec3f(srcTangent.x(), srcTangent.y(), srcTangent.z()), resultMat);
+                    (*out.tangents)[vertex] = osg::Vec4f(transformedTangent, srcTangent.w());
+                }
+            }
+        }
+        return out;
+    }
+
     void RigGeometry::updateBounds(osg::NodeVisitor* nv)
     {
         if (!mSkeleton)
@@ -788,9 +864,11 @@ namespace SceneUtil
                 return;
         }
 
-        if (!mSkeleton->getActive() && !mBoundsFirstFrame)
+        const unsigned int poseVersion = mSkeleton->getPoseVersion();
+        if (!mSkeleton->getActive() && !mBoundsFirstFrame && mLastBoundsPoseVersion == poseVersion)
             return;
         mBoundsFirstFrame = false;
+        mLastBoundsPoseVersion = poseVersion;
 
         mSkeleton->updateBoneMatrices(nv->getTraversalNumber());
 
@@ -881,6 +959,8 @@ namespace SceneUtil
     void RigGeometry::setBoneInfo(std::vector<BoneInfo>&& bones)
     {
         mSkinPoses.reset();
+        mLastSkinnedPoseVersion = 0;
+        mLastBoundsPoseVersion = 0;
         if (!mData)
             mData = std::make_shared<InfluenceData>();
 
@@ -890,6 +970,8 @@ namespace SceneUtil
     void RigGeometry::setInfluences(const std::vector<BoneWeights>& influences)
     {
         mSkinPoses.reset();
+        mLastSkinnedPoseVersion = 0;
+        mLastBoundsPoseVersion = 0;
         if (!mData)
             mData = std::make_shared<InfluenceData>();
 

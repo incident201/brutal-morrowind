@@ -42,6 +42,7 @@
 #include "../mwmechanics/difficultyscaling.hpp"
 
 
+#include "../mwrender/animation.hpp"
 #include "../mwrender/vismask.hpp"
 
 #include "../mwsound/constants.hpp"
@@ -1469,13 +1470,27 @@ namespace MWMechanics
             = MWBase::Environment::get().getWorld()->getDetachedFragmentDistances(ptr, playerPos);
         if (fragmentDistances.empty())
         {
+            auto* anim = MWBase::Environment::get().getWorld()->getAnimation(ptr);
             if (torsoDist > actorsProcessingRange)
             {
+                if (anim && anim->isBakedInCorpseBatch())
+                    anim->setRagdollSleeping(false);
                 ptr.getRefData().getBaseNode()->setNodeMask(0);
                 return;
             }
+            const float fade = MWWorld::actorFade(torsoDist, actorsProcessingRange);
+            if (anim && anim->isBakedInCorpseBatch())
+            {
+                if (fade < 0.999f)
+                {
+                    anim->setRagdollSleeping(false);
+                    ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+                    ctrl.setVisibility(fade);
+                }
+                return;
+            }
             ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
-            ctrl.setVisibility(MWWorld::actorFade(torsoDist, actorsProcessingRange));
+            ctrl.setVisibility(fade);
             return;
         }
 
@@ -1977,6 +1992,8 @@ namespace MWMechanics
                     // Suspended animation must not suspend ordinary recovery.
                     if (deferCombatFatigue)
                         updateFatigue(actor.getPtr(), duration, false, true);
+                    if (auto* anim = world->getAnimation(actor.getPtr()); anim && anim->isBakedInCorpseBatch())
+                        anim->setRagdollSleeping(false);
                     actor.getPtr().getRefData().getBaseNode()->setNodeMask(0);
                     world->setActorActive(actor.getPtr(), false);
                     continue;
@@ -1996,7 +2013,8 @@ namespace MWMechanics
                     continue;
                 }
 
-                actor.getPtr().getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+                if (auto* anim = world->getAnimation(actor.getPtr()); !anim || !anim->isBakedInCorpseBatch())
+                    actor.getPtr().getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
                 world->setActorCollisionMode(actor.getPtr(), true,
                     !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).isDeathAnimationFinished());
 

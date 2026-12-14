@@ -1027,6 +1027,7 @@ namespace MWRender
     void ActorAnimation::setDetachedVisibility(
         float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas)
     {
+        setRagdollSleeping(false);
         if (!mObjectRoot)
             return;
         const bool needsSplit = torsoAlpha <= 0.f
@@ -1251,6 +1252,7 @@ namespace MWRender
 
     bool ActorAnimation::setHeadSevered(bool severed)
     {
+        setRagdollSleeping(false);
         if (severed == isHeadSevered())
             return true;
         if (cutMask() & ~LimbSeveringGeometry::Head)
@@ -1284,6 +1286,7 @@ namespace MWRender
 
     bool ActorAnimation::setTorsoSevered(bool severed)
     {
+        setRagdollSleeping(false);
         if (severed == isTorsoSevered())
             return true;
         const unsigned mask = cutMask() ^ LimbSeveringGeometry::Waist;
@@ -1295,6 +1298,7 @@ namespace MWRender
 
     bool ActorAnimation::setLimbsSevered(unsigned mask)
     {
+        setRagdollSleeping(false);
         if (mask & ~LimbSeveringGeometry::Limbs)
             return false;
         if (mask == getSeveredLimbsMask())

@@ -13,6 +13,8 @@
 #include <apps/openmw/mwworld/surfacematerial.hpp>
 
 #include <apps/openmw/mwclass/misc.hpp>
+#include <apps/openmw/mwclass/npc.hpp>
+#include <apps/openmw/mwphysics/actor.hpp>
 #include <apps/openmw/mwphysics/actorconvexcallback.hpp>
 #include <apps/openmw/mwphysics/bodypush.hpp>
 #include <apps/openmw/mwphysics/creaturerig.hpp>
@@ -29,6 +31,7 @@
 #include <apps/openmw/mwphysics/water.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
 #include <components/esm3/loadmisc.hpp>
+#include <components/esm3/loadnpc.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <components/resource/physicsshape.hpp>
 #include <components/terrain/landgrid.hpp>
@@ -3136,5 +3139,111 @@ namespace
         }
 
         mScheduler.removeRagdollBodies(crowd, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, CrowdIsolationSuppressesGentleLateralWakeButPreservesFastImpactAndVerticalSupport)
+    {
+        add(new JPH::BoxShape(Vec3(1024, 1024, 4)), RVec3(0, 0, -4), Layers::WORLD);
+
+        auto makeRagdollSphere = [&](float x, float y, float z, JPH::CollisionGroup::GroupID group, bool startActive) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, y, z), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            settings.mCollisionGroup = JPH::CollisionGroup(nullptr, group, 0);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            std::vector<JPH::Body*> parts{ body };
+            mScheduler.addRagdollBodies(
+                parts, {}, nullptr, Vec3(x, y, z), startActive ? RagdollStart::Active : RagdollStart::Saved,
+                std::nullopt, !startActive);
+            return body;
+        };
+
+        // Populate > 160 sleeping ragdoll bodies far away so mCrowdIsolation engages.
+        std::vector<JPH::Body*> background;
+        background.reserve(165);
+        for (int i = 0; i < 165; ++i)
+        {
+            const float x = 400.f + static_cast<float>(i % 15) * 14.f;
+            const float y = static_cast<float>(i / 15) * 14.f;
+            background.push_back(makeRagdollSphere(x, y, 4.f, 1000u + static_cast<JPH::CollisionGroup::GroupID>(i), false));
+        }
+
+        // Case A: gentle lateral nudge must NOT wake a sleeping lateral neighbour.
+        auto* sleeperA = makeRagdollSphere(10.f, 0.f, 4.f, 1u, false);
+        auto* nudger = makeRagdollSphere(1.5f, 0.f, 4.f, 2u, true);
+        mWorld.GetBodyInterface().SetLinearVelocity(nudger->GetID(), Vec3(15.f, 0.f, 0.f));
+        for (int i = 0; i < 4; ++i)
+            mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_FALSE(sleeperA->IsActive());
+
+        // Case B: fast impact (> 45 u/s) MUST wake the sleeping neighbour.
+        auto* sleeperB = makeRagdollSphere(10.f, 40.f, 4.f, 3u, false);
+        auto* striker = makeRagdollSphere(0.f, 40.f, 4.f, 4u, true);
+        mWorld.GetBodyInterface().SetLinearVelocity(striker->GetID(), Vec3(120.f, 0.f, 0.f));
+        for (int i = 0; i < 6; ++i)
+            mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_TRUE(sleeperB->IsActive());
+
+        // Case C: vertical drop onto a sleeping corpse must still be supported (not fall through).
+        auto* support = makeRagdollSphere(0.f, 80.f, 4.f, 5u, false);
+        auto* dropper = makeRagdollSphere(0.f, 80.f, 13.f, 6u, true);
+        mWorld.GetBodyInterface().SetLinearVelocity(dropper->GetID(), Vec3(0.f, 0.f, -20.f));
+        for (int i = 0; i < 15; ++i)
+            mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_GT(dropper->GetCenterOfMassPosition().GetZ(), 10.f);
+
+        for (auto* body : { sleeperA, nudger, sleeperB, striker, support, dropper })
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+        for (auto* body : background)
+            mScheduler.removeRagdollBodies({ body }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, WalkingActorWakesSleepingRagdollOnHeadWithoutWakingFloorCorpse)
+    {
+        add(new JPH::BoxShape(Vec3(512, 512, 4)), RVec3(0, 0, -4), Layers::WORLD);
+
+        // Create a live kinematic actor hull (height 128, top at z=128).
+        JPH::BodyCreationSettings actorSettings(new JPH::BoxShape(Vec3(22, 22, 64)), RVec3(0, 0, 64),
+            Quat::sIdentity(), JPH::EMotionType::Kinematic, Layers::ACTOR);
+        auto* actorBody = mScheduler.createPhysicsBody(actorSettings);
+        mBodies.push_back(actorBody);
+        mScheduler.addCollisionObject(actorBody, false);
+
+        auto makeSleepingRagdoll = [&](float x, float y, float z, JPH::CollisionGroup::GroupID group) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(6), RVec3(x, y, z), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            settings.mCollisionGroup = JPH::CollisionGroup(nullptr, group, 0);
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mBodies.push_back(body);
+            std::vector<JPH::Body*> parts{ body };
+            mScheduler.addRagdollBodies(parts, {}, nullptr, Vec3(x, y, z), RagdollStart::Saved, std::nullopt, true);
+            return body;
+        };
+
+        auto* onHead = makeSleepingRagdoll(0.f, 0.f, 134.f, 11u);
+        auto* onFloor = makeSleepingRagdoll(18.f, 0.f, 6.f, 12u);
+        ASSERT_FALSE(onHead->IsActive());
+        ASSERT_FALSE(onFloor->IsActive());
+
+        // Guard walks away laterally.
+        auto& iface = mWorld.GetBodyInterface();
+        const JPH::AABox oldBounds = actorBody->GetWorldSpaceBounds();
+        iface.SetPositionAndRotationWhenChanged(
+            actorBody->GetID(), RVec3(120, 0, 64), Quat::sIdentity(), JPH::EActivation::DontActivate);
+        wakeActorOverheadSupport(iface, oldBounds);
+
+        EXPECT_TRUE(onHead->IsActive());
+        EXPECT_FALSE(onFloor->IsActive());
+
+        // Step physics and verify the ragdoll that was on the guard's head falls cleanly to the ground.
+        for (int i = 0; i < 45; ++i)
+            mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_LT(onHead->GetCenterOfMassPosition().GetZ(), 40.f);
+        EXPECT_FALSE(onFloor->IsActive());
+
+        mScheduler.removeRagdollBodies({ onHead }, {}, nullptr);
+        mScheduler.removeRagdollBodies({ onFloor }, {}, nullptr);
     }
 }

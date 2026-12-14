@@ -113,27 +113,26 @@ namespace SceneUtil
         return result;
     }
 
-    bool SurfaceDecals::evaluate(const osg::Geometry& current, const PatchData& patch,
+    bool SurfaceDecals::evaluate(const osg::Vec3Array& sourcePositions, const osg::Vec3Array* sourceNormals,
+        osg::Array::Binding normalBinding, const PatchData& patch,
         osg::Vec3Array& positions, osg::Vec3Array& normals)
     {
-        const auto* sourcePositions = dynamic_cast<const osg::Vec3Array*>(current.getVertexArray());
-        const auto* sourceNormals = dynamic_cast<const osg::Vec3Array*>(current.getNormalArray());
-        if (!sourcePositions || positions.size() != patch.vertices.size() || normals.size() != positions.size())
+        if (positions.size() != patch.vertices.size() || normals.size() != positions.size())
             return false;
-        const bool perVertexNormals = sourceNormals && sourceNormals->size() == sourcePositions->size()
-            && current.getNormalBinding() == osg::Geometry::BIND_PER_VERTEX;
+        const bool perVertexNormals = sourceNormals && sourceNormals->size() == sourcePositions.size()
+            && normalBinding == osg::Array::BIND_PER_VERTEX;
         const bool overallNormal = sourceNormals && !sourceNormals->empty()
-            && current.getNormalBinding() == osg::Geometry::BIND_OVERALL;
+            && normalBinding == osg::Array::BIND_OVERALL;
         for (std::size_t i = 0; i < patch.vertices.size(); ++i)
         {
             const Anchor& anchor = patch.vertices[i];
             const auto& index = anchor.indices;
-            if (index[0] >= sourcePositions->size() || index[1] >= sourcePositions->size()
-                || index[2] >= sourcePositions->size())
+            if (index[0] >= sourcePositions.size() || index[1] >= sourcePositions.size()
+                || index[2] >= sourcePositions.size())
                 return false;
-            const osg::Vec3f& a = (*sourcePositions)[index[0]];
-            const osg::Vec3f& b = (*sourcePositions)[index[1]];
-            const osg::Vec3f& c = (*sourcePositions)[index[2]];
+            const osg::Vec3f& a = sourcePositions[index[0]];
+            const osg::Vec3f& b = sourcePositions[index[1]];
+            const osg::Vec3f& c = sourcePositions[index[2]];
             // The affine form avoids multiplying the whole world/local origin
             // by a slightly rounded barycentric sum.
             positions[i] = a + (b - a) * anchor.weights.y() + (c - a) * anchor.weights.z();
@@ -156,6 +155,17 @@ namespace SceneUtil
             normals[i] = normal;
         }
         return true;
+    }
+
+    bool SurfaceDecals::evaluate(const osg::Geometry& current, const PatchData& patch,
+        osg::Vec3Array& positions, osg::Vec3Array& normals)
+    {
+        const auto* sourcePositions = dynamic_cast<const osg::Vec3Array*>(current.getVertexArray());
+        const auto* sourceNormals = dynamic_cast<const osg::Vec3Array*>(current.getNormalArray());
+        if (!sourcePositions)
+            return false;
+        return evaluate(*sourcePositions, sourceNormals,
+            static_cast<osg::Array::Binding>(current.getNormalBinding()), patch, positions, normals);
     }
 
     void SurfaceDecals::cull(const osg::Geometry& current, osgUtil::CullVisitor& visitor)

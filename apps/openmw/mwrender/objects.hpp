@@ -33,6 +33,7 @@ namespace MWRender
 {
 
     class Animation;
+    class CorpseBatcher;
 
     class Objects
     {
@@ -44,6 +45,7 @@ namespace MWRender
         osg::ref_ptr<osg::Group> mRootNode;
         Resource::ResourceSystem* mResourceSystem;
         SceneUtil::UnrefQueue& mUnrefQueue;
+        std::unique_ptr<CorpseBatcher> mCorpseBatcher;
 
         void insertBegin(const MWWorld::Ptr& ptr);
 
@@ -68,6 +70,8 @@ namespace MWRender
 
         /// Updates containing cell for object rendering data
         void updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& cur);
+
+        CorpseBatcher* getCorpseBatcher() const { return mCorpseBatcher.get(); }
 
     private:
         void operator=(const Objects&);

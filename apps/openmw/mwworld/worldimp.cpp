@@ -3703,16 +3703,39 @@ namespace MWWorld
         MWRender::RenderingManager::RayResult rayToObject;
 
         const bool ignoreTerrain = !Settings::game().mTerrainObstructsFocus;
+        osg::Vec3f rayFrom, rayTo;
 
         if (MWBase::Environment::get().getWindowManager()->isGuiMode())
         {
             float x, y;
             MWBase::Environment::get().getWindowManager()->getMousePosition(x, y);
-            rayToObject = mRendering->castCameraToViewportRay(x, y, maxDistance, ignorePlayer, false, ignoreTerrain);
+            rayToObject = mRendering->castCameraToViewportRay(
+                x, y, maxDistance, ignorePlayer, false, ignoreTerrain, true, &rayFrom, &rayTo);
         }
         else
-            rayToObject
-                = mRendering->castCameraToViewportRay(0.5f, 0.5f, maxDistance, ignorePlayer, false, ignoreTerrain);
+            rayToObject = mRendering->castCameraToViewportRay(
+                0.5f, 0.5f, maxDistance, ignorePlayer, false, ignoreTerrain, true, &rayFrom, &rayTo);
+
+        // Ragdolls already have exact per-limb convex hulls in Jolt's BVH.
+        // Testing them via Jolt avoids brute-force CPU triangle intersection
+        // over dozens of skinned meshes when looking at a pile of corpses.
+        const auto ragHit = mPhysics->castRagdollRay(rayFrom, rayTo, ignorePlayer);
+        if (ragHit.mHit)
+        {
+            const float ragDist2 = (ragHit.mHitPos - rayFrom).length2();
+            const float osgDist2 = rayToObject.mHit ? (rayToObject.mHitPointWorld - rayFrom).length2()
+                                                    : std::numeric_limits<float>::max();
+            if (!rayToObject.mHit || ragDist2 < osgDist2)
+            {
+                const float span = std::max(1e-3f, (rayTo - rayFrom).length());
+                rayToObject.mHit = true;
+                rayToObject.mHitObject = ragHit.mHitObject;
+                rayToObject.mHitRefnum = ESM::RefNum();
+                rayToObject.mHitPointWorld = ragHit.mHitPos;
+                rayToObject.mHitNormalWorld = ragHit.mHitNormal;
+                rayToObject.mRatio = std::clamp(std::sqrt(ragDist2) / span, 0.f, 1.f);
+            }
+        }
 
         focusObject = rayToObject.mHitObject;
         if (focusObject.isEmpty() && rayToObject.mHitRefnum.isSet())
@@ -3730,6 +3753,33 @@ namespace MWWorld
     {
         MWRender::RenderingManager::RayResult rayRes
             = mRendering->castRay(from, to, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList, melee);
+        if (!ignoreActors)
+        {
+            const auto ragHit = mPhysics->castRagdollRay(from, to, ignorePlayer);
+            if (ragHit.mHit && !ragHit.mHitObject.isEmpty()
+                && std::ranges::find(ignoreList, ragHit.mHitObject) == ignoreList.end())
+            {
+                const auto* base = ragHit.mHitObject.getRefData().getBaseNode();
+                if (base && base->getNodeMask() == 0)
+                {
+                    const osg::Vec3f seg = to - from;
+                    const float segLen2 = seg.length2();
+                    if (segLen2 > 1e-6f)
+                    {
+                        const float ragRatio = ((ragHit.mHitPos - from) * seg) / segLen2;
+                        if (ragRatio >= 0.f && ragRatio <= 1.f && (!rayRes.mHit || ragRatio < rayRes.mRatio))
+                        {
+                            rayRes.mHit = true;
+                            rayRes.mHitPointWorld = ragHit.mHitPos;
+                            rayRes.mHitNormalWorld = ragHit.mHitNormal;
+                            rayRes.mHitObject = ragHit.mHitObject;
+                            rayRes.mHitPart = -1;
+                            rayRes.mRatio = ragRatio;
+                        }
+                    }
+                }
+            }
+        }
         res.mHit = rayRes.mHit;
         res.mHitPos = rayRes.mHitPointWorld;
         res.mHitNormal = rayRes.mHitNormalWorld;

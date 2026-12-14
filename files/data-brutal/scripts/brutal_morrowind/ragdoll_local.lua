@@ -199,6 +199,13 @@ return {eventHandlers = {
             core.sendGlobalEvent('BrutalRagdollDeath', { actor = self, velocity = util.vector3(0, 0, 0),
                 savedPose = ragdollPose, fromSave = true, poseOnly = true })
         end
+        -- Fast path for settled dead corpses: avoid per-frame C++ FFI calls
+        -- until the periodic pose/resurrection timer expires.
+        if wasAlive == false and not restoreRagdoll and poseStableCount >= 2 and poseWait > dt then
+            poseWait = poseWait - dt
+            hitAge = hitAge + dt
+            return
+        end
         hitAge = hitAge + dt
         local alive = not types.Actor.isDead(self)
         if alive then

@@ -219,7 +219,8 @@ namespace MWRender
         /// Return the object under the mouse cursor / crosshair position, given by nX and nY normalized screen
         /// coordinates, where (0,0) is the top left corner.
         RayResult castCameraToViewportRay(const float nX, const float nY, float maxDistance, bool ignorePlayer,
-            bool ignoreActors = false, bool ignoreTerrain = false);
+            bool ignoreActors = false, bool ignoreTerrain = false, bool skipRagdolls = false,
+            osg::Vec3f* outFrom = nullptr, osg::Vec3f* outTo = nullptr);
 
         /// Get normalized screen coordinates of the bounding box's summit, where (0,0) is the top left corner
         osg::Vec2f getScreenCoords(const osg::BoundingBox& bb);

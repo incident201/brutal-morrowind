@@ -66,6 +66,7 @@ namespace MWRender
         Crowded,
     };
 
+    class CorpseBatcher;
     class ResetAccumRootCallback;
     class RotateController;
     class TransparencyUpdater;
@@ -284,7 +285,9 @@ namespace MWRender
         mutable bool mNodeMapCreated;
         bool mRagdollPose = false;
         bool mRagdollAsleep = false;
+        bool mBakedInCorpseBatch = false;
         unsigned mRagdollSleepFrames = 0;
+        CorpseBatcher* mCorpseBatcher = nullptr;
         std::shared_ptr<float> mRagdollRecoveryProgress;
         float mRagdollRecoveryDuration=0.f;
         float mRagdollRecoveryExtensionBudget = 0.f;
@@ -616,7 +619,11 @@ namespace MWRender
         void beginRagdollPose();
         void endRagdollPose(float recoveryDuration=0.f);
         void setRagdollSleeping(bool sleeping);
+        void setCorpseBatcher(CorpseBatcher* batcher) { mCorpseBatcher = batcher; }
         bool isRagdollPose() const { return mRagdollPose; }
+        bool isRagdollAsleep() const { return mRagdollAsleep; }
+        bool isBakedInCorpseBatch() const { return mBakedInCorpseBatch; }
+        void setBakedInCorpseBatch(bool baked) { mBakedInCorpseBatch = baked; }
         bool isRagdollRecovering() const { return mRagdollRecoveryProgress != nullptr; }
         // Current world-space hand/foot surfaces, including equipped gloves/boots.
         // Called once after beginRagdollPose freezes their descendant transforms.

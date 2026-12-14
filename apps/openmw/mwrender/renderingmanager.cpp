@@ -93,6 +93,7 @@
 #include "actorspaths.hpp"
 #include "camera.hpp"
 #include "characterpreview.hpp"
+#include "corpsebatcher.hpp"
 #include "effectmanager.hpp"
 #include "fogmanager.hpp"
 #include "groundcover.hpp"
@@ -845,6 +846,10 @@ namespace MWRender
             mSharedUniformStateUpdater->setPlayerPos(playerPos);
         }
 
+        if (mObjects)
+            if (auto* batcher = mObjects->getCorpseBatcher())
+                batcher->update();
+
         updateNavMesh();
         updateRecastMesh();
 
@@ -1145,6 +1150,13 @@ namespace MWRender
             return false;
         }
 
+        void apply(osg::Group& group) override
+        {
+            if (mCorpseBatchRoot && &group == mCorpseBatchRoot)
+                return;
+            osgUtil::IntersectionVisitor::apply(group);
+        }
+
         void apply(osg::Transform& transform) override
         {
             if (skipTransform(transform))
@@ -1157,6 +1169,8 @@ namespace MWRender
                 if (const auto* ptr = SceneUtil::findUserData<MWWorld::Ptr>(transform))
                 {
                     const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(*ptr);
+                    if (mSkipRagdolls && animation && animation->isRagdollPose())
+                        return;
                     if (const auto* actor = dynamic_cast<const ActorAnimation*>(animation);
                         actor && actor->hasDetachedVisibility())
                         mSplitActor = actor;
@@ -1175,12 +1189,16 @@ namespace MWRender
         void setIgnoreList(std::span<const MWWorld::Ptr> ignoreList) { mIgnoreList = ignoreList; }
         void setContainsPagedRefs(bool contains) { mContainsPagedRefs = contains; }
         void setIgnoreMissileItems(bool ignore) { mIgnoreMissileItems = ignore; }
+        void setSkipRagdolls(bool skip) { mSkipRagdolls = skip; }
+        void setCorpseBatchRoot(const osg::Group* root) { mCorpseBatchRoot = root; }
 
     private:
         std::span<const MWWorld::Ptr> mIgnoreList;
         const ActorAnimation* mSplitActor = nullptr;
+        const osg::Group* mCorpseBatchRoot = nullptr;
         bool mContainsPagedRefs = false;
         bool mIgnoreMissileItems = false;
+        bool mSkipRagdolls = false;
     };
 
     osg::ref_ptr<osgUtil::IntersectionVisitor> RenderingManager::getIntersectionVisitor(
@@ -1193,6 +1211,9 @@ namespace MWRender
         mIntersectionVisitor->setIgnoreList(ignoreList);
         mIntersectionVisitor->setContainsPagedRefs(false);
         mIntersectionVisitor->setIgnoreMissileItems(ignoreMissileItems);
+        mIntersectionVisitor->setSkipRagdolls(false);
+        mIntersectionVisitor->setCorpseBatchRoot(
+            mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getBatchRoot() : nullptr);
 
         MWWorld::Scene* worldScene = MWBase::Environment::get().getWorldScene();
         for (const auto& ptr : ignoreList)
@@ -1451,7 +1472,8 @@ namespace MWRender
     }
 
     RenderingManager::RayResult RenderingManager::castCameraToViewportRay(
-        const float nX, const float nY, float maxDistance, bool ignorePlayer, bool ignoreActors, bool ignoreTerrain)
+        const float nX, const float nY, float maxDistance, bool ignorePlayer, bool ignoreActors, bool ignoreTerrain,
+        bool skipRagdolls, osg::Vec3f* outFrom, osg::Vec3f* outTo)
     {
         osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector(new osgUtil::LineSegmentIntersector(
             osgUtil::LineSegmentIntersector::PROJECTION, nX * 2.f - 1.f, nY * (-2.f) + 1.f));
@@ -1465,7 +1487,19 @@ namespace MWRender
         intersector->setEnd(end);
         intersector->setIntersectionLimit(osgUtil::LineSegmentIntersector::LIMIT_NEAREST);
 
-        mViewer->getCamera()->accept(*getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, ignoreTerrain));
+        if (outFrom || outTo)
+        {
+            const osg::Matrixd invVP = osg::Matrixd::inverse(
+                mViewer->getCamera()->getViewMatrix() * mViewer->getCamera()->getProjectionMatrix());
+            if (outFrom)
+                *outFrom = osg::Vec3f(intersector->getStart() * invVP);
+            if (outTo)
+                *outTo = osg::Vec3f(intersector->getEnd() * invVP);
+        }
+
+        auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, ignoreTerrain);
+        static_cast<IntersectionVisitorWithIgnoreList*>(visitor.get())->setSkipRagdolls(skipRagdolls);
+        mViewer->getCamera()->accept(*visitor);
 
         return getIntersectionResult(intersector, mIntersectionVisitor);
     }
@@ -1765,6 +1799,14 @@ namespace MWRender
         if (stats->collectStats("resource"))
         {
             mTerrain->reportStats(frameNumber, stats);
+            if (mObjects)
+                if (const auto* batcher = mObjects->getCorpseBatcher())
+                {
+                    stats->setAttribute(frameNumber, "CorpseBatch Baked", static_cast<double>(batcher->bakedCount()));
+                    stats->setAttribute(frameNumber, "CorpseBatch Buckets", static_cast<double>(batcher->bucketCount()));
+                    stats->setAttribute(
+                        frameNumber, "CorpseBatch Drawables", static_cast<double>(batcher->batchDrawableCount()));
+                }
         }
     }
 

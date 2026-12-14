@@ -68,6 +68,11 @@ namespace SceneUtil
         inline MorphTarget& getMorphTarget(unsigned int i) { return mMorphTargets[i]; }
 
         osg::ref_ptr<osg::Geometry> getSourceGeometry() const;
+        const osg::Geometry* getLastMorphedGeometry() const
+        {
+            const osg::Geometry* g = mGeometry[mLastFrameNumber % 2].get();
+            return g ? g : mSourceGeometry.get();
+        }
 
         SurfaceDecals* getOrCreateSurfaceDecals();
         const SurfaceDecals* getSurfaceDecals() const { return mSurfaceDecals.get(); }

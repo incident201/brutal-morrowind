@@ -42,6 +42,8 @@ namespace SceneUtil
 
         /// Request an update of bone matrices. May be a no-op if already updated in this frame.
         void updateBoneMatrices(unsigned int traversalNumber);
+        void forceUpdateBoneMatrices();
+        void updateBoneMatricesIfDirty();
 
         enum ActiveType
         {
@@ -59,6 +61,15 @@ namespace SceneUtil
         void traverse(osg::NodeVisitor& nv) override;
 
         void markDirty();
+
+        /// Monotonic pose revision incremented whenever bones move outside OSG traversal
+        /// (e.g. ragdoll bone writes) or skeleton structure changes.
+        void bumpPoseVersion()
+        {
+            ++mPoseVersion;
+            mNeedToUpdateBoneMatrices = true;
+        }
+        unsigned int getPoseVersion() const { return mPoseVersion; }
 
         void childInserted(unsigned int) override;
         void childRemoved(unsigned int, unsigned int) override;
@@ -78,6 +89,8 @@ namespace SceneUtil
 
         unsigned int mLastFrameNumber;
         unsigned int mLastCullFrameNumber;
+        unsigned int mPoseVersion;
+        unsigned int mLastUpdatePoseVersion;
     };
 
 }

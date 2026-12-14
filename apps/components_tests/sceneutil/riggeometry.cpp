@@ -241,6 +241,73 @@ namespace
             EXPECT_EQ((*static_cast<osg::Vec3Array*>(frame(n)->getVertexArray()))[0], osg::Vec3(5, 6, 7));
     }
 
+    TEST_F(RigGeometryTest, OffscreenPoseChangeBeforeInactiveStillReskinsAndUpdatesBounds)
+    {
+        // Initial standing frame culled while visible.
+        auto* standing = frame(1);
+        ASSERT_NE(standing, nullptr);
+        EXPECT_FLOAT_EQ((*static_cast<osg::Vec3Array*>(standing->getVertexArray()))[0].x(), 1.f);
+
+        // Bones move off-screen (no cull runs), then skeleton goes Inactive on ragdoll sleep.
+        bone->setMatrix(osg::Matrixf::translate(50.f, 0.f, -20.f));
+        skeleton->bumpPoseVersion();
+        skeleton->setActive(SceneUtil::Skeleton::Inactive);
+
+        // Returning to view must reskin once to the fallen pose and refresh bounds.
+        auto* fallen = frame(2);
+        ASSERT_NE(fallen, nullptr);
+        const auto& v2 = (*static_cast<osg::Vec3Array*>(fallen->getVertexArray()))[0];
+        EXPECT_FLOAT_EQ(v2.x(), 51.f);
+        EXPECT_FLOAT_EQ(v2.z(), -20.f);
+        EXPECT_GT(rig->getBoundingBox().xMax(), 45.f);
+
+        // Subsequent inactive frames with unchanged poseVersion reuse the fallen buffer without re-uploading.
+        const unsigned modAfterFall = fallen->getVertexArray()->getModifiedCount();
+        auto* cached = frame(3);
+        ASSERT_NE(cached, nullptr);
+        EXPECT_EQ(cached, fallen);
+        EXPECT_EQ(cached->getVertexArray()->getModifiedCount(), modAfterFall);
+    }
+
+    TEST_F(RigGeometryTest, EvaluateCurrentSkinDoesNotTouchAnyVBO)
+    {
+        source->setUseVertexBufferObjects(true);
+        osg::ref_ptr<osg::VertexBufferObject> sourceVbo = new osg::VertexBufferObject;
+        positions->setVertexBufferObject(sourceVbo);
+        normals->setVertexBufferObject(sourceVbo);
+        tangents->setVertexBufferObject(sourceVbo);
+        osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
+        uvs->push_back(osg::Vec2(0.25f, 0.75f));
+        uvs->setVertexBufferObject(sourceVbo);
+        source->setTexCoordArray(0, uvs, osg::Array::BIND_PER_VERTEX);
+        rig->setSourceGeometry(source);
+
+        const unsigned initialDataCount = sourceVbo->getNumBufferData();
+        ASSERT_GT(initialDataCount, 0u);
+
+        bone->setMatrix(osg::Matrixf::translate(12.f, -4.f, 7.f));
+        skeleton->forceUpdateBoneMatrices();
+
+        osg::NodeVisitor nv(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        nv.pushOntoNodePath(skeleton.get());
+        nv.pushOntoNodePath(rig.get());
+        {
+            auto evaluated = rig->evaluateCurrentSkin(&nv);
+            ASSERT_TRUE(evaluated.has_value());
+            ASSERT_NE(evaluated->positions, nullptr);
+            EXPECT_EQ(evaluated->positions->getBufferObject(), nullptr);
+            EXPECT_EQ(evaluated->normals->getBufferObject(), nullptr);
+            EXPECT_EQ(evaluated->tangents->getBufferObject(), nullptr);
+            EXPECT_EQ(uvs->getBufferObject(), sourceVbo.get());
+            EXPECT_EQ(sourceVbo->getNumBufferData(), initialDataCount);
+            const auto& v = (*evaluated->positions)[0];
+            EXPECT_FLOAT_EQ(v.x(), 13.f);
+            EXPECT_FLOAT_EQ(v.y(), -4.f);
+            EXPECT_FLOAT_EQ(v.z(), 7.f);
+        }
+        EXPECT_EQ(sourceVbo->getNumBufferData(), initialDataCount);
+    }
+
     TEST_F(RigGeometryTest, DISABLED_DenseRestingMeshBenchmark)
     {
         // Opt-in CPU benchmark for the high polygon creature replacements in

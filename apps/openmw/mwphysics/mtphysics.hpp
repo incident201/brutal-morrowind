@@ -330,6 +330,8 @@ namespace MWPhysics
         Misc::BudgetMeasurement mBudget;
         unsigned int mBudgetCursor = 0;
         bool mHeavySolverSteps = false;
+        float mCrowdCalmTime = 0.f;
+        float mCrowdSleepCooldown = 0.f;
     };
 
 }

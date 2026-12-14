@@ -4,8 +4,10 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 #include <Jolt/Jolt.h>
 #include <Jolt/Math/Real.h>
+#include <Jolt/Physics/Body/BodyID.h>
 
 namespace JPH
 {

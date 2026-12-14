@@ -41,6 +41,7 @@ namespace MWPhysics
 
         float mSpeculativeContactDistance = 0.f;
         bool mHasFlyingObjects = false;
+        bool mCrowdIsolation = false;
         bool excluded(const JPH::Body& a, const JPH::Body& b) const { return mExcluded.contains(key(a, b)); }
         void exclude(JPH::PhysicsSystem& world, const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.f);
         void forget(JPH::PhysicsSystem& world, const JPH::Body& body);
@@ -56,7 +57,7 @@ namespace MWPhysics
             return !excluded(a, b);
         }
 
-        JPH::ValidateResult OnContactValidate(const JPH::Body&, const JPH::Body& b,
+        JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b,
             JPH::RVec3Arg, const JPH::CollideShapeResult& hit) override
         {
             // On large one-sided triangles a speculative contact near the
@@ -79,6 +80,23 @@ namespace MWPhysics
                     }
                 }
                 return JPH::ValidateResult::AcceptContact;
+            }
+            // In large corpse piles, prevent a gentle foot nudge on one corpse
+            // from cascading across hundreds of sleeping lateral neighbours.
+            // Keep vertical support contacts and real impacts intact.
+            if (mCrowdIsolation && a.IsDynamic() && a.IsActive() != b.IsActive()
+                && Layers::group(a.GetObjectLayer()) == Layers::RAGDOLL
+                && Layers::group(b.GetObjectLayer()) == Layers::RAGDOLL
+                && a.GetCollisionGroup().GetGroupID() != b.GetCollisionGroup().GetGroupID())
+            {
+                const JPH::Body& active = a.IsActive() ? a : b;
+                const JPH::Vec3 axis = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                const JPH::Vec3 dirActiveToSleep = a.IsActive() ? axis : -axis;
+                const JPH::Vec3 vel = active.GetLinearVelocity();
+                const float closing = vel.Dot(dirActiveToSleep);
+                if (dirActiveToSleep.GetZ() >= -.5f && hit.mPenetrationDepth < 1.5f
+                    && closing < 30.f && vel.LengthSq() < 45.f * 45.f)
+                    return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
             }
             return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
         }

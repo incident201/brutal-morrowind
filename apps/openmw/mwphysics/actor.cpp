@@ -26,6 +26,31 @@
 
 namespace MWPhysics
 {
+    void wakeActorOverheadSupport(JPH::BodyInterface& bodies, const JPH::AABox& oldBounds)
+    {
+        if (!oldBounds.IsValid())
+            return;
+        const float height = oldBounds.mMax.GetZ() - oldBounds.mMin.GetZ();
+        if (height <= 0.f)
+            return;
+        // Wake sleeping ragdolls or dynamic props resting on the actor's head/shoulders
+        // without disturbing corpses lying on the floor beside the actor's feet.
+        const float minZ = std::max(oldBounds.mMin.GetZ() + height * .5f, oldBounds.mMax.GetZ() - 48.f);
+        const JPH::AABox overhead(
+            JPH::Vec3(oldBounds.mMin.GetX() - 6.f, oldBounds.mMin.GetY() - 6.f, minZ),
+            JPH::Vec3(oldBounds.mMax.GetX() + 6.f, oldBounds.mMax.GetY() + 6.f, oldBounds.mMax.GetZ() + 14.f));
+        struct OverheadFilter final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                const int g = Layers::group(layer);
+                return (g == Layers::RAGDOLL || g == Layers::PROP) && !(layer & Layers::HELD);
+            }
+        };
+        bodies.ActivateBodiesInAABox(
+            overhead, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), OverheadFilter{});
+    }
+
     namespace
     {
         JPH::ShapeRefC makeActorShape(DetourNavigator::CollisionShapeType type, osg::Vec3f extents)
@@ -118,7 +143,12 @@ namespace MWPhysics
 
     Actor::~Actor()
     {
+        const bool wasActiveActor = mPhysicsBody && mPhysicsBody->IsInBroadPhase()
+            && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
+        const JPH::AABox oldBounds = wasActiveActor ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
+        if (wasActiveActor)
+            wakeActorOverheadSupport(mTaskScheduler->bodies(), oldBounds);
     }
 
     void Actor::enableCollisionMode(bool collision)
@@ -137,8 +167,14 @@ namespace MWPhysics
 
     void Actor::updateCollisionMask()
     {
-        mTaskScheduler->bodies().SetObjectLayer(getPhysicsBody(),
-            mRagdoll || !mExternalCollisionMode ? Layers::INACTIVE : Layers::ACTOR);
+        const JPH::ObjectLayer nextLayer = mRagdoll || !mExternalCollisionMode ? Layers::INACTIVE : Layers::ACTOR;
+        const bool losingSupport = nextLayer == Layers::INACTIVE && mPhysicsBody->IsInBroadPhase()
+            && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
+        const JPH::AABox oldBounds = losingSupport ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();
+        auto& bodies = mTaskScheduler->bodies();
+        bodies.SetObjectLayer(getPhysicsBody(), nextLayer);
+        if (losingSupport)
+            wakeActorOverheadSupport(bodies, oldBounds);
     }
 
     void Actor::setRagdoll(bool value)
@@ -236,11 +272,18 @@ namespace MWPhysics
     {
         const JPH::Shape* shape = mSlideCollisionLow ? mSlideShape : mStandingShape;
         auto& bodies = mTaskScheduler->bodies();
-        if (mPhysicsBody->GetShape() != shape)
+        const bool wasActiveActor
+            = mPhysicsBody->IsInBroadPhase() && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
+        const JPH::AABox oldBounds = wasActiveActor ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();
+        const JPH::RVec3 oldPos = wasActiveActor ? mPhysicsBody->GetPosition() : JPH::RVec3::sZero();
+        const bool shapeChanged = mPhysicsBody->GetShape() != shape;
+        if (shapeChanged)
             bodies.SetShape(getPhysicsBody(), shape, false, JPH::EActivation::DontActivate);
-        bodies.SetPositionAndRotationWhenChanged(getPhysicsBody(),
-            Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition),
-            Misc::Convert::toJolt(mRotation), JPH::EActivation::DontActivate);
+        const JPH::RVec3 newPos = Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition);
+        bodies.SetPositionAndRotationWhenChanged(
+            getPhysicsBody(), newPos, Misc::Convert::toJolt(mRotation), JPH::EActivation::DontActivate);
+        if (wasActiveActor && (shapeChanged || (newPos - oldPos).LengthSq() > .25f))
+            wakeActorOverheadSupport(bodies, oldBounds);
     }
 
     osg::Vec3f Actor::getCollisionObjectPosition() const

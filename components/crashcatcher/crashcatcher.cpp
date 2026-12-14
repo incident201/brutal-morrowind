@@ -480,6 +480,10 @@ static void crash_catcher(int signum, siginfo_t* siginfo, void* /*context*/)
     if (crash_info.pid > 0)
         kill(crash_info.pid, SIGSTOP);
 
+    // Bundled runtime libraries in LD_LIBRARY_PATH can conflict with system tools
+    // (gdb, lldb, zenity, curl) spawned while generating a crash report.
+    unsetenv("LD_LIBRARY_PATH");
+
     const char* sigdesc = findSignalDescription(signals, crash_info.signum);
 
     if (crash_info.siginfo.has_value())

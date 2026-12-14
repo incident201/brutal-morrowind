@@ -39,6 +39,8 @@ namespace SceneUtil
         , mActive(Active)
         , mLastFrameNumber(0)
         , mLastCullFrameNumber(0)
+        , mPoseVersion(1)
+        , mLastUpdatePoseVersion(0)
     {
     }
 
@@ -49,6 +51,8 @@ namespace SceneUtil
         , mActive(copy.mActive)
         , mLastFrameNumber(0)
         , mLastCullFrameNumber(0)
+        , mPoseVersion(1)
+        , mLastUpdatePoseVersion(0)
     {
     }
 
@@ -111,6 +115,26 @@ namespace SceneUtil
         }
     }
 
+    void Skeleton::forceUpdateBoneMatrices()
+    {
+        mNeedToUpdateBoneMatrices = true;
+        updateBoneMatricesIfDirty();
+    }
+
+    void Skeleton::updateBoneMatricesIfDirty()
+    {
+        if (mNeedToUpdateBoneMatrices)
+        {
+            if (mRootBone.get())
+            {
+                for (const auto& child : mRootBone->mChildren)
+                    child->update(nullptr);
+            }
+
+            mNeedToUpdateBoneMatrices = false;
+        }
+    }
+
     void Skeleton::setActive(ActiveType active)
     {
         mActive = active;
@@ -124,6 +148,8 @@ namespace SceneUtil
     void Skeleton::markDirty()
     {
         mLastFrameNumber = 0;
+        mNeedToUpdateBoneMatrices = true;
+        ++mPoseVersion;
         mBoneCache.clear();
         mBoneCacheInit = false;
     }
@@ -132,10 +158,11 @@ namespace SceneUtil
     {
         if (nv.getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR)
         {
-            if (mActive == Inactive && mLastFrameNumber != 0)
+            if (mActive == Inactive && mLastFrameNumber != 0 && mLastUpdatePoseVersion == mPoseVersion)
                 return;
             if (mActive == SemiActive && mLastFrameNumber != 0 && mLastCullFrameNumber + 3 <= nv.getTraversalNumber())
                 return;
+            mLastUpdatePoseVersion = mPoseVersion;
         }
         else if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
             mLastCullFrameNumber = nv.getTraversalNumber();

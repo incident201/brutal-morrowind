@@ -1,4 +1,5 @@
 #include "animation.hpp"
+#include "corpsebatcher.hpp"
 
 #include <components/sceneutil/templateref.hpp>
 
@@ -1270,6 +1271,8 @@ namespace MWRender
 
     Animation::~Animation()
     {
+        if (mCorpseBatcher)
+            mCorpseBatcher->unbake(mPtr.mRef);
         removeStuckProjectiles();
         removeFromSceneImpl();
     }
@@ -1289,20 +1292,34 @@ namespace MWRender
         if (!sleeping)
         {
             mRagdollSleepFrames = 0;
+            if (mCorpseBatcher)
+                mCorpseBatcher->unbake(mPtr.mRef);
             if (mRagdollAsleep)
             {
                 mRagdollAsleep = false;
+                if (mSkeleton)
+                    mSkeleton->bumpPoseVersion();
                 setActive(mRequestedActive);
             }
             return;
         }
-        if (!mRagdollPose || mRagdollAsleep)
+        if (!mRagdollPose)
             return;
+        if (mRagdollAsleep)
+        {
+            // Retry batching periodically once a corpse that slept off-screen has been skinned.
+            if (!mBakedInCorpseBatch && (++mRagdollSleepFrames & 7u) == 0 && mCorpseBatcher
+                && mPtr.getRefData().getBaseNode() && mPtr.getRefData().getBaseNode()->getNodeMask() != 0)
+                mCorpseBatcher->registerSleeping(mPtr, this);
+            return;
+        }
         if (++mRagdollSleepFrames >= 3)
         {
             mRagdollAsleep = true;
             if (mSkeleton)
                 mSkeleton->setActive(SceneUtil::Skeleton::Inactive);
+            if (mCorpseBatcher)
+                mCorpseBatcher->registerSleeping(mPtr, this);
         }
     }
 
@@ -2119,6 +2136,8 @@ namespace MWRender
         {
             setRagdollSleeping(false);
             found->second->setMatrix(local);
+            if (mSkeleton)
+                mSkeleton->bumpPoseVersion();
         }
     }
 
@@ -2129,6 +2148,8 @@ namespace MWRender
         const auto found = nodes.find(bone);
         if (found == nodes.end())
             return;
+        if (mSkeleton)
+            mSkeleton->bumpPoseVersion();
         osg::Node* chain[32];
         std::size_t count = 0;
         for (osg::Node* p = found->second->getNumParents() ? found->second->getParent(0) : nullptr;
@@ -2262,6 +2283,8 @@ namespace MWRender
         }
         mRagdollAsleep = false;
         mRagdollSleepFrames = 0;
+        if (mSkeleton)
+            mSkeleton->bumpPoseVersion();
         setActive(mRequestedActive);
     }
 
@@ -3627,6 +3650,7 @@ namespace MWRender
     {
         if (!mObjectRoot.get())
             return;
+        setRagdollSleeping(false);
 
         // Early out if we already have this effect
         FindVfxCallbacksVisitor visitor(effectId);
@@ -4030,6 +4054,8 @@ namespace MWRender
 
     void Animation::removeFromSceneImpl()
     {
+        if (mCorpseBatcher)
+            mCorpseBatcher->unbake(mPtr.mRef);
         if (mGlowLight != nullptr)
             mInsert->removeChild(mGlowLight);
 
