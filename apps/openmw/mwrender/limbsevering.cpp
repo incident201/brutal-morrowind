@@ -692,7 +692,7 @@ namespace MWRender
         // materials or UV seams. Vote on the whole skin before clipping
         // individual materials. Otherwise a single piece can win every
         // vote on one flank and leave half of the waist open.
-        void classifyWaist(const std::vector<std::shared_ptr<LimbSeveringGeometry::Source>>& sources,
+        bool classifyWaist(const std::vector<std::shared_ptr<LimbSeveringGeometry::Source>>& sources,
             const std::vector<Faces>& triangles, const LimbSeveringGeometry::Cut& cut)
         {
             std::vector<osg::Vec3f> vertices;
@@ -727,7 +727,7 @@ namespace MWRender
                     protectedRegions.push_back(bits & (cut.bit | LimbSeveringGeometry::BelowWaist));
             }
             if (faces.empty())
-                return;
+                return true;
             std::vector<unsigned> regions(vertices.size());
             CutIslands islands(vertices, faces);
             islands.classify(vertices, cut.center, cut.normal, weights, cut.bit, regions, {}, protectedRegions);
@@ -736,7 +736,7 @@ namespace MWRender
             if (std::none_of(faces.begin(), faces.end(), [&](const auto& tri) {
                     return regions[tri[0]] != regions[tri[1]] || regions[tri[0]] != regions[tri[2]];
                 }))
-                return;
+                return true;
             // A broad skin blend across the hips can bridge the trunk
             // while a separate drawable (e.g. a minotaur's belt) still
             // crosses the plane. Keep the trunk's original skin partition
@@ -764,8 +764,18 @@ namespace MWRender
                     if (fixed && std::ranges::any_of(patch, [&](unsigned bits) {
                             return (bits & cut.bit) != (fixed & cut.bit);
                         }))
-                        return;
+                        return true;
                 }
+            // The unprotected pass can still put a folded hind leg on
+            // the chest (nix-hound). That would make a later leg cut
+            // impossible without moving the saved waist. Reject this
+            // plane while we can still choose another one. NPC clothing
+            // uses overlapping slots and is handled separately.
+            if (sources.front()->snapshot.part < 0)
+                for (std::size_t j = 0; j < regions.size(); ++j)
+                    if (protectedRegions[j] && (protectedRegions[j] & cut.bit) != regions[j])
+                        return false;
+
             std::size_t i = 0;
             for (const auto& source : sources)
                 if (source->rig)
@@ -774,6 +784,7 @@ namespace MWRender
                     for (auto& bits : source->islandRegions)
                         bits |= regions[i++];
                 }
+            return true;
         }
     }
 
@@ -1002,6 +1013,27 @@ namespace MWRender
                         }
                         islands.classify(points, cut.center, cut.normal, weights, cut.bit, source->islandRegions, joint,
                             protectedRegions);
+                        // A small isolated patch can cross the plane while
+                        // the rest of the shin remains connected to the
+                        // thigh. Require the majority of the weighted skin
+                        // beyond the plane, including alpha-tested bodies
+                        // (TR goblin shaman). Ignore a lone triangle.
+                        if (snapshot.part < 0 && (cut.bit & Limbs))
+                        {
+                            float beyond = 0.f, retained = 0.f;
+                            for (std::size_t z = 0; z < points.size(); ++z)
+                                if (weights[z] > .5f && (points[z] - cut.center) * cut.normal > 0.f)
+                                {
+                                    beyond += weights[z];
+                                    if (source->islandRegions[z] & cut.bit)
+                                        retained += weights[z];
+                                }
+                            if (beyond > 3.f && retained < .5f * beyond)
+                            {
+                                failure = 4;
+                                return false;
+                            }
+                        }
                         if (snapshot.part < 0 && !alphaDecor && std::any_of(triangles.triangles.begin(), triangles.triangles.end(),
                                 [&](const auto& tri) {
                                     if (tri[0] >= weights.size() || tri[1] >= weights.size() || tri[2] >= weights.size())
@@ -1034,8 +1066,11 @@ namespace MWRender
             faces.emplace_back(std::move(triangles.triangles));
             sources.push_back(std::move(source));
         }
-        if (islandMask & Waist)
-            classifyWaist(sources, faces, *find(Waist));
+        if ((islandMask & Waist) && !classifyWaist(sources, faces, *find(Waist)))
+        {
+            failure = 4;
+            return false;
+        }
 
         for (std::size_t n = 0; n < sources.size(); ++n)
         {

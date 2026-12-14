@@ -245,27 +245,27 @@ namespace
         verifyCaps(cut);
     }
 
+    void appendBox(osg::Geometry& geometry, const osg::Geometry& extra)
+    {
+        auto* points = static_cast<osg::Vec3Array*>(geometry.getVertexArray());
+        const auto* more = static_cast<const osg::Vec3Array*>(extra.getVertexArray());
+        const unsigned offset = points->size();
+        points->insert(points->end(), more->begin(), more->end());
+        auto* indices = static_cast<osg::DrawElementsUInt*>(geometry.getPrimitiveSet(0));
+        for (unsigned index : *static_cast<const osg::DrawElementsUInt*>(extra.getPrimitiveSet(0)))
+            indices->push_back(index + offset);
+    }
+
     TEST_F(LimbGeometry, BothLegsShareOneSkinAndKeepFoldedExtremities)
     {
         // Both legs in a single skinned source must be partitioned once, without
         // duplicated torso surfaces or a plane amputating the opposite leg.
         osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
         osg::ref_ptr<SceneUtil::RigGeometry> rig = new SceneUtil::RigGeometry;
-        auto geometry = box(-6), other = box(6);
-        auto* points = static_cast<osg::Vec3Array*>(geometry->getVertexArray());
-        const auto* extra = static_cast<const osg::Vec3Array*>(other->getVertexArray());
-        points->insert(points->end(), extra->begin(), extra->end());
-        auto* indices = static_cast<osg::DrawElementsUInt*>(geometry->getPrimitiveSet(0));
-        for (unsigned index : *static_cast<const osg::DrawElementsUInt*>(other->getPrimitiveSet(0)))
-            indices->push_back(index + 8);
-        for (const auto& bent : { box(-6, 14, 18), box(-6, -18, -14) })
-        {
-            const unsigned offset = points->size();
-            const auto* bentPoints = static_cast<const osg::Vec3Array*>(bent->getVertexArray());
-            points->insert(points->end(), bentPoints->begin(), bentPoints->end());
-            for (unsigned index : *static_cast<const osg::DrawElementsUInt*>(bent->getPrimitiveSet(0)))
-                indices->push_back(index + offset);
-        }
+        auto geometry = box(-6);
+        appendBox(*geometry, *box(6));
+        appendBox(*geometry, *box(-6, 14, 18));
+        appendBox(*geometry, *box(-6, -18, -14));
         rig->setSourceGeometry(geometry);
         rig->setTransform(osg::Matrixf::identity());
         rig->setBoneInfo({ { "Bip01 L Thigh", {}, osg::Matrixf::identity() },
@@ -466,6 +466,72 @@ namespace
         ASSERT_TRUE(retry.build({ mesh }, { leg }, pose, pose, calf, calf, distal, material, material,
             1.f, "Bip01 Pelvis", 1u)) << retry.failure;
         EXPECT_EQ(retry.seamFallbacks, 0u);
+        verifyCaps(retry);
+    }
+
+    TEST_F(LimbGeometry, AClosedAlphaTestedTrimCannotStandInForTheShin)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto calf = [](std::string_view name) { return name == "Calf" ? 1u : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        // The goblin shaman has one alpha-tested skin. A ring of trim
+        // can separate cleanly even if the shin stays on the thigh.
+        auto geometry = box(0);
+        appendBox(*geometry, *box(7));
+        auto mesh = skinPatch(*skeleton, geometry, "Calf", 0.f, 1.f);
+        mesh.alphaDecor = mesh.bodySkin = true;
+        auto& points = *static_cast<osg::Vec3Array*>(geometry->getVertexArray());
+        points[4].z() = .25f;
+        std::vector<SceneUtil::RigGeometry::BoneWeights> weights(points.size());
+        for (unsigned i = 0; i < weights.size(); ++i)
+        {
+            const float w = points[i].z() < 1.f ? 0.f : i < 8 ? 1.f : .6f;
+            weights[i] = { { 0u, 1.f - w }, { 1u, w } };
+        }
+        static_cast<SceneUtil::RigGeometry*>(mesh.sourceDrawable.get())->setInfluences(weights);
+        auto leg = descriptor(1, "leftLeg", "Bip01 Pelvis", "Calf", {}, identity);
+        LimbSeveringGeometry trim;
+        EXPECT_FALSE(trim.build({ mesh }, { leg }, pose, pose, calf, calf, distal, material, material,
+            1.f, "Bip01 Pelvis", 1u));
+        EXPECT_EQ(trim.failure, 4);
+        leg.center.z() = 1.f;
+        LimbSeveringGeometry retry;
+        ASSERT_TRUE(retry.build({ mesh }, { leg }, pose, pose, calf, calf, distal, material, material,
+            1.f, "Bip01 Pelvis", 1u)) << retry.failure;
+        verifyCaps(retry);
+    }
+
+    TEST_F(LimbGeometry, WaistCannotTakeTheHindLegBeforeItsOwnCut)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto upper = [](std::string_view name) { return name == "Spine" ? 1u : 0u; };
+        const auto torso = [](std::string_view) { return LimbSeveringGeometry::Waist; };
+        const auto hind = [](std::string_view name) {
+            return name == "Thigh" ? LimbSeveringGeometry::BelowWaist : 0u;
+        };
+        // A folded thigh shares the skin with the trunk. At the first
+        // angle it wins no separate island and would follow the chest.
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        auto geometry = box(0);
+        auto mesh = skinPatch(*skeleton, geometry, "Spine", 0.f, 1.f);
+        (*static_cast<osg::Vec3Array*>(geometry->getVertexArray()))[4].z() = .25f;
+        auto* skin = static_cast<SceneUtil::RigGeometry*>(mesh.sourceDrawable.get());
+        skin->setBoneInfo({ { "Bip01 Pelvis", {}, identity }, { "Spine", {}, identity }, { "Thigh", {}, identity } });
+        std::vector<SceneUtil::RigGeometry::BoneWeights> weights(8);
+        for (unsigned i = 0; i < weights.size(); ++i)
+            weights[i] = { { i < 4 ? 0u : i == 4 ? 2u : 1u, 1.f } };
+        skin->setInfluences(weights);
+        auto waist = descriptor(32, "waist", "Bip01 Pelvis", "Spine", {}, identity);
+        LimbSeveringGeometry folded;
+        EXPECT_FALSE(folded.build({ mesh }, { waist }, pose, pose, upper, torso, hind, material, material,
+            1.f, "Bip01 Pelvis", 32u));
+        EXPECT_EQ(folded.failure, 4);
+        waist.center.z() = 1.f;
+        LimbSeveringGeometry retry;
+        ASSERT_TRUE(retry.build({ mesh }, { waist }, pose, pose, upper, torso, hind, material, material,
+            1.f, "Bip01 Pelvis", 32u)) << retry.failure;
         verifyCaps(retry);
     }
 
