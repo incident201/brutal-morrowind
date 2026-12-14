@@ -214,15 +214,8 @@ namespace MWPhysics
         // and can discard the tip or sole supporting a limb.
         CreatureHull computeConvexHull(const std::vector<osg::Vec3f>& rawPoints, float minThickness = sMinHullThickness)
         {
-            if (rawPoints.size() < 4)
-            {
-                osg::Vec3f mean(0, 0, 0);
-                for (const auto& p : rawPoints)
-                    mean += p;
-                if (!rawPoints.empty())
-                    mean /= static_cast<float>(rawPoints.size());
-                return makeFallbackBoxHull(mean, osg::Vec3f(2.f, 2.f, 2.f));
-            }
+            if (rawPoints.empty())
+                return {};
 
             auto pts = rawPoints;
             // Ensure minimum thickness along thin axes (wings, shields, flat shells) so GJK/EPA is rock solid.
@@ -3239,11 +3232,17 @@ namespace MWPhysics
     {
         std::sort(vertices.begin(), vertices.end());
         vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
-        if (vertices.size() < 4)
+        if (vertices.empty())
             return {};
+        const float thickness = std::clamp(mRadius * .08f, .4f, sMinHullThickness);
+        // A clip may leave only one triangle or edge on this link. Let
+        // the principal-axis padding give it volume at the actual rim.
+        // Keeping the intact limb here can put it through the floor on load.
+        if (vertices.size() < 4)
+            return { computeConvexHull(vertices, thickness) };
         std::vector<LocalGroup> groups(1);
         groups.front().mPoints = std::move(vertices);
-        return buildPartHulls(groups, mRadius, std::clamp(mRadius * .08f, .4f, sMinHullThickness), false);
+        return buildPartHulls(groups, mRadius, thickness, false);
     }
 
     std::vector<CreatureHull> CreatureRigPart::fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const

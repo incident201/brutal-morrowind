@@ -1577,6 +1577,30 @@ namespace
         EXPECT_FLOAT_EQ(saved.at("Bip01 R Calf").getTrans().x(), 11.f);
     }
 
+    TEST(CreatureRig, AClippedLinkWithOnlyOneTriangleStillUsesTheRemainingSkin)
+    {
+        CreatureRigPart part;
+        part.mRadius = 3.f;
+        // A foreleg can leave only three distinct vertices on the proximal link.
+        // Re-evaluating the skin on load can collapse a duplicated UV seam.
+        const osg::Vec3f a(9.37f, -3.25f, -1.51f), b(9.41f, -3.90f, -1.51f), c(9.44f, -1.32f, -5.87f);
+        EXPECT_TRUE(part.fitCutHulls({}).empty());
+        for (const auto& points : { std::vector{ a, b, c, a }, std::vector{ a, b, c, a + osg::Vec3f(1e-6f, 0, 0) },
+                 std::vector{ a, c }, std::vector{ a } })
+        {
+            const auto hulls = part.fitCutHulls(points);
+            ASSERT_EQ(hulls.size(), 1u) << points.size();
+            const auto& hull = hulls.front();
+            EXPECT_GT(hull.mVolume, 0.f);
+            EXPECT_GE(hull.mVertices.size(), 4u);
+            for (const auto& vertex : hull.mVertices)
+                EXPECT_NEAR(vertex.x(), 9.4f, .5f);
+            for (const auto& p : points)
+                EXPECT_TRUE(std::any_of(hull.mVertices.begin(), hull.mVertices.end(),
+                    [&](const osg::Vec3f& v) { return (v - p).length() < .5f; }));
+        }
+    }
+
     TEST(CreatureRig, ThinAppendagesRetainTheirLongAxisAndSurfaceNormal)
     {
         osg::Vec3f along(3, -7, 11);
