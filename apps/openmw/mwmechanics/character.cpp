@@ -1937,14 +1937,20 @@ namespace MWMechanics
             return;
 
         bool animPlaying = mAnimation->isPlaying("idlestorm");
-        if (mUpperBodyState != UpperBodyState::None || inwater)
+        const auto world = MWBase::Environment::get().getWorld();
+        const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
+        // Vanilla xbase_anim.1st.kf's idlestorm overrides BlendMask_Torso | BlendMask_RightArm
+        // at Priority_Storm with vanilla clavicle origins, breaking the right arm on the Dark
+        // Messiah first-person skeleton whenever the unarmed player faces into a storm.
+        const bool suppressBrutalFirstPersonStorm
+            = mPtr == getPlayer() && !isWerewolf && brutalDmFirstPerson() && world->isFirstPerson();
+        if (mUpperBodyState != UpperBodyState::None || inwater || suppressBrutalFirstPersonStorm)
         {
             if (animPlaying)
                 mAnimation->disable("idlestorm");
             return;
         }
 
-        const auto world = MWBase::Environment::get().getWorld();
         if (world->isInStorm())
         {
             osg::Vec3f stormDirection = world->getStormDirection();
