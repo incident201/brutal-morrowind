@@ -76,6 +76,16 @@ At a moving cut edge, the collision shape follows the link carrying the
 largest share of the skin weight when that share exceeds half. This keeps
 the edge of a short torso in contact with the ground as the thigh turns.
 
+On creatures such as minotaurs, a long foot bone can run from a high
+hock to a hoof. Both legs get an extra joint when the two lower segments
+have enough skin for separate collision shapes. A saved pose from 0.5.2
+is mapped to the original bones before fitting the new segments.
+
+A skinned wing can have very few vertices between two moving bones.
+Each wing link uses one thin convex shell. Where a triangle crosses a
+joint, the shell also includes its corners on the neighbouring bone.
+This keeps a gap between the bones from becoming a hole in the membrane.
+
 Some creatures have rigid details built into their model. The Dremora
 Sharpshooter's belt follows the pelvis. Hircine's spear has its own
 animation and drops onto the scenery as a separate Jolt body. It cannot

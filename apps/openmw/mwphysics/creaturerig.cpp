@@ -65,6 +65,7 @@ namespace MWPhysics
             std::vector<std::array<unsigned, 3>> mTriangles;
             std::string mPivot{};
             bool mMaterialGroup = false;
+            bool mMembrane = false;
         };
 
         struct Child
@@ -212,7 +213,8 @@ namespace MWPhysics
         // Compute volume, center of mass and collision vertices from the same
         // bounded hull. Reducing the vertex list afterwards changes inertia
         // and can discard the tip or sole supporting a limb.
-        CreatureHull computeConvexHull(const std::vector<osg::Vec3f>& rawPoints, float minThickness = sMinHullThickness)
+        CreatureHull computeConvexHull(const std::vector<osg::Vec3f>& rawPoints,
+            float minThickness = sMinHullThickness, bool membrane = false)
         {
             if (rawPoints.empty())
                 return {};
@@ -224,6 +226,19 @@ namespace MWPhysics
                 mean += p;
             mean /= static_cast<float>(pts.size());
             const auto axes = creaturePrincipalAxes(pts, mean);
+            if (membrane)
+            {
+                // Both faces need thickness along the full span, including
+                // the trailing edge where the two spars meet.
+                const auto offset = axes[2] * (.5f * minThickness);
+                const std::size_t count = pts.size();
+                pts.reserve(2 * count);
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    pts.push_back(pts[i] - offset);
+                    pts[i] += offset;
+                }
+            }
             std::array<float, 3> minP = { 1e30f, 1e30f, 1e30f };
             std::array<float, 3> maxP = { -1e30f, -1e30f, -1e30f };
             for (const auto& p : pts)
@@ -466,6 +481,17 @@ namespace MWPhysics
             {
                 const float r = std::clamp(fallbackRadius, 1.5f, 5.f);
                 return { makeFallbackBoxHull(osg::Vec3f(0, 0, 0), osg::Vec3f(r, r, r)) };
+            }
+
+            // The empty space between two spars is filled by the membrane.
+            // A point clustering pass can split this very skin into two
+            // disconnected shapes. Keep a single thin shell per wing link,
+            // including the shared edges, also when the wing is animated.
+            if (std::ranges::any_of(groups, &LocalGroup::mMembrane))
+            {
+                std::sort(allPts.begin(), allPts.end());
+                allPts.erase(std::unique(allPts.begin(), allPts.end()), allPts.end());
+                return { computeConvexHull(allPts, minThickness, true) };
             }
 
             allPts = removeIsolatedOutliers(allPts);
@@ -718,9 +744,66 @@ namespace MWPhysics
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
             std::set<std::string, std::less<>> mSkinBones; // lowercased
             std::set<std::string, std::less<>> mAnimatedPivots;
+            std::map<std::string, std::set<osg::Vec3f>, std::less<>> mWingEdges;
             std::map<std::string, std::vector<LocalGroup>, std::less<>> mMaterialSurfaces;
             bool mSharedHem = false;
         };
+
+        // A triangle spanning two moving links needs support at both ends.
+        // Include its opposite corners in each wing hull. The root may join
+        // the torso, which should not acquire a wing-sized collision shape.
+        struct WingEdges
+        {
+            struct Corner
+            {
+                const osg::Vec3f* point = nullptr;
+                std::set<osg::Vec3f>* neighbours = nullptr;
+            };
+            std::vector<Corner> corners;
+
+            void operator()(unsigned a, unsigned b, unsigned c)
+            {
+                if (std::max({ a, b, c }) >= corners.size())
+                    return;
+                const auto edge = [&](unsigned i, unsigned j) {
+                    const auto& from = corners[i];
+                    const auto& to = corners[j];
+                    if (from.neighbours == to.neighbours || !from.point || !to.point)
+                        return;
+                    if (from.neighbours)
+                        from.neighbours->insert(*to.point);
+                    if (to.neighbours)
+                        to.neighbours->insert(*from.point);
+                };
+                edge(a, b);
+                edge(b, c);
+                edge(c, a);
+            }
+        };
+
+        void collectWingEdges(const SceneUtil::RigGeometry& mesh, TemplateData& data,
+            std::span<const SceneUtil::RigGeometry::DominantVertex> skin)
+        {
+            const auto geometry = mesh.getSourceGeometry();
+            if (!geometry || !geometry->getVertexArray())
+                return;
+            const auto count = geometry->getVertexArray()->getNumElements();
+            if (count < 3 || count > 65535)
+                return;
+            osg::TriangleIndexFunctor<WingEdges> edges;
+            edges.corners.resize(count);
+            for (const auto& vertex : skin)
+            {
+                if (vertex.mIndex >= count || !isFiniteVec(vertex.mPosition))
+                    continue;
+                auto& corner = edges.corners[vertex.mIndex];
+                corner.point = &vertex.mPosition;
+                const auto lower = Misc::StringUtils::lowerCase(vertex.mBoneName);
+                if (containsAny(lower, { "wing" }))
+                    corner.neighbours = &data.mWingEdges[lower];
+            }
+            geometry->accept(edges);
+        }
 
         bool hasSharedHem(const SceneUtil::RigGeometry& mesh, const TemplateData& data,
             std::span<const SceneUtil::RigGeometry::DominantVertex> skin, std::string_view left, std::string_view right)
@@ -815,6 +898,8 @@ namespace MWPhysics
                             byBone[lower].push_back(dv.mPosition);
                         }
                     }
+                    if (std::ranges::any_of(byBone, [](const auto& g) { return containsAny(g.first, { "wing" }); }))
+                        collectWingEdges(*rig, mData, domVerts);
                     if (!mData.mSharedHem)
                     {
                         std::string_view left, right;
@@ -2640,6 +2725,17 @@ namespace MWPhysics
                     }
                     if (lg.mPoints.size() == mg.mPoints.size())
                         lg.mTriangles = mg.mTriangles;
+                    if (mg.mSkinned && containsAny(lower, { "wing" }))
+                    {
+                        const auto edges = td.mWingEdges.find(mg.mSource);
+                        if (edges != td.mWingEdges.end() && !edges->second.empty())
+                        {
+                            lg.mMembrane = true;
+                            for (const auto& mp : edges->second)
+                                if (const auto lp = mp * invBind; isFiniteVec(lp))
+                                    lg.mPoints.push_back(lp);
+                        }
+                    }
                     vertexCount += lg.mPoints.size();
                     if (!lg.mPoints.empty())
                         localGroups.push_back(std::move(lg));

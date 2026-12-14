@@ -24,6 +24,7 @@ Brutal Morrowind nextgen (unreleased)
     Fixed Centurion Archers staying upright after death. Restored collision for the Sphere Centurion's ball and missing scrib legs (#128).
     Fixed floating armor on Tamriel Rebuilt's Dremora Sharpshooter. Hircine's spear now falls independently of his body.
     Improved ground contact for cuts near moving joints. Loading a save preserves the tail pose of Tamriel Rebuilt cattle.
+    Minotaurs and other long-footed creatures can bend at the hocks. Wing membranes now support fallen body parts.
     Direct melee hits on a corpse take priority over contacts at the edge of the swing.
 
 Brutal Morrowind 0.5.2
