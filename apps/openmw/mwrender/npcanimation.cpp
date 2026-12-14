@@ -2976,7 +2976,12 @@ namespace MWRender
         body.runAnimation(0.f); // Updates pose controllers only; no text-key listener or root motion consumer.
         {
             static constexpr std::array<float, 3> spineWeights = { 1.f / 6.f, 2.f / 6.f, 3.f / 6.f };
-            const bool twistActive = mDmBody.active && std::abs(mDmBody.bodyYaw) > 0.001f;
+            const float squeezeYaw = (!dmLowerOverride && stats.getDrawState() == MWMechanics::DrawState::Nothing
+                && !isPlaying("idlestorm"))
+                ? std::clamp(stats.mBrutalSqueezeYaw, -osg::DegreesToRadians(16.f), osg::DegreesToRadians(16.f))
+                : 0.f;
+            const float totalSpineYaw = (mDmBody.active ? -mDmBody.bodyYaw : 0.f) + squeezeYaw;
+            const bool twistActive = std::abs(totalSpineYaw) > 0.001f;
             float weightSum = 0.f;
             if (twistActive)
                 for (size_t i = 0; i < body.mBodyTwistControllers.size(); ++i)
@@ -2989,7 +2994,7 @@ namespace MWRender
                     controller->setEnabled(enabled);
                     if (enabled)
                         controller->setRotate(
-                            osg::Quat(-mDmBody.bodyYaw * (spineWeights[i] / weightSum), osg::Vec3f(0.f, 0.f, 1.f)));
+                            osg::Quat(totalSpineYaw * (spineWeights[i] / weightSum), osg::Vec3f(0.f, 0.f, 1.f)));
                 }
         }
         float swayWeight = mLevitationLegsActive ? std::min(mLevitationLegTime / .4f, 1.f)

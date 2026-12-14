@@ -226,6 +226,12 @@ namespace MWMechanics
 
         void predictAndAvoidCollisions(float duration) const;
 
+        ESM::RefNum mPushYieldTarget;
+        float mPushYieldTime = 0.f;
+        osg::Vec3f mPushYieldDir;
+        void updatePeacefulYield(float duration);
+        void updatePeacefulSqueezePose(float duration) const;
+
         /** Start combat between two actors
             @Notes: If againstPlayer = true then actor2 should be the Player.
                     If one of the combatants is creature it should be actor1.

@@ -137,6 +137,8 @@ namespace MWPhysics
         // Workers may inspect another actor's eligibility, never its mutable state.
         bool canReceiveSlideKnockdown() const { return mCanReceiveSlideKnockdown; }
         void setCanReceiveSlideKnockdown(bool value) { mCanReceiveSlideKnockdown = value; }
+        float getPeacefulPassRadius() const { return mPeacefulPassRadius; }
+        void setPeacefulPassRadius(float value) { mPeacefulPassRadius = value; }
         float getSlideActorContactTime() const { return mSlideActorContactTime; }
         void setSlideActorContactTime(float value) { mSlideActorContactTime = value; }
         // Main thread, after Sync, only when a physics step will publish results.
@@ -221,6 +223,7 @@ namespace MWPhysics
         bool mSlideCollisionLow = false;
         bool mWasSliding = false;
         bool mCanReceiveSlideKnockdown = false;
+        float mPeacefulPassRadius = 0.f;
         float mSlideActorContactTime = 0.f;
         osg::Vec3f mPositionOffset;
         bool mSkipSimulation = true;

@@ -55,6 +55,7 @@
 #include "aifollow.hpp"
 #include "aipursue.hpp"
 #include "aiwander.hpp"
+#include "aiyield.hpp"
 #include "attacktype.hpp"
 #include "character.hpp"
 #include "combat.hpp"
@@ -1661,6 +1662,8 @@ namespace MWMechanics
             if (!aiSequence.isEmpty())
             {
                 const auto& package = aiSequence.getActivePackage();
+                if (package.getTypeId() == AiPackageTypeId::Yield)
+                    continue;
                 if (package.getTypeId() == AiPackageTypeId::Follow)
                 {
                     shouldAvoidCollision = true;
@@ -1772,6 +1775,209 @@ namespace MWMechanics
                     zTurn(ptr, angleToApproachingActor);
             }
         }
+    }
+
+    void Actors::updatePeacefulYield(float duration)
+    {
+        if (duration <= 0.f || !MWBase::Environment::get().getMechanicsManager()->isAIActive())
+            return;
+
+        const MWWorld::Ptr player = getPlayer();
+        if (player.isEmpty() || !player.isInCell())
+            return;
+
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        const CreatureStats& playerStats = player.getClass().getCreatureStats(player);
+        if (playerStats.isDead() || playerStats.getKnockedDown() || playerStats.isParalyzed()
+            || playerStats.mBrutalSliding || playerStats.mBrutalClinchActive
+            || world->isSwimming(player) || world->isFlying(player))
+        {
+            mPushYieldTime = 0.f;
+            mPushYieldTarget = {};
+            return;
+        }
+
+        const Movement& playerMove = player.getClass().getMovementSettings(player);
+        osg::Vec2f localWish(playerMove.mPosition[0], playerMove.mPosition[1]);
+        if (localWish.length2() <= 0.01f)
+        {
+            mPushYieldTime = std::max(0.f, mPushYieldTime - duration * 2.5f);
+            if (mPushYieldTime <= 0.f)
+                mPushYieldTarget = {};
+            return;
+        }
+        localWish.normalize();
+        const ESM::Position playerEsmPos = player.getRefData().getPosition();
+        const osg::Vec3f playerPos = playerEsmPos.asVec3();
+        const osg::Vec2f worldWish2 = Misc::rotateVec2f(localWish, -playerEsmPos.rot[2]);
+        const osg::Vec3f wishDir(worldWish2.x(), worldWish2.y(), 0.f);
+
+        MWWorld::Ptr blockingNpc;
+        osg::Vec3f pushDir = wishDir;
+
+        if (playerStats.mActorPushTarget.isSet() && playerStats.mActorPushSpeed > 1.f)
+        {
+            const MWWorld::Ptr candidate
+                = MWBase::Environment::get().getWorldModel()->getPtr(playerStats.mActorPushTarget);
+            if (AiYield::canNpcYield(candidate, player))
+            {
+                blockingNpc = candidate;
+                osg::Vec3f physicsDir(playerStats.mActorPushDir.x(), playerStats.mActorPushDir.y(), 0.f);
+                if (physicsDir.normalize() > 0.01f)
+                    pushDir = physicsDir;
+            }
+        }
+
+        if (blockingNpc.isEmpty())
+        {
+            float bestDist2 = 52.f * 52.f;
+            for (const Actor& actor : mActors)
+            {
+                if (actor.isInvalid())
+                    continue;
+                const MWWorld::Ptr& ptr = actor.getPtr();
+                if (ptr == player)
+                    continue;
+                const osg::Vec3f delta = ptr.getRefData().getPosition().asVec3() - playerPos;
+                if (std::abs(delta.z()) > 90.f)
+                    continue;
+                const float dist2 = delta.x() * delta.x() + delta.y() * delta.y();
+                if (dist2 >= bestDist2 || dist2 < 1.f)
+                    continue;
+                osg::Vec3f toNpc(delta.x(), delta.y(), 0.f);
+                toNpc.normalize();
+                if (toNpc * wishDir < 0.55f)
+                    continue;
+                if (!AiYield::canNpcYield(ptr, player))
+                    continue;
+                bestDist2 = dist2;
+                blockingNpc = ptr;
+                pushDir = toNpc;
+            }
+        }
+
+        if (blockingNpc.isEmpty())
+        {
+            mPushYieldTime = std::max(0.f, mPushYieldTime - duration * 2.5f);
+            if (mPushYieldTime <= 0.f)
+                mPushYieldTarget = {};
+            return;
+        }
+
+        const ESM::RefNum targetRef = blockingNpc.getCellRef().getRefNum();
+        if (targetRef == mPushYieldTarget)
+            mPushYieldTime += duration;
+        else
+        {
+            mPushYieldTarget = targetRef;
+            mPushYieldTime = duration;
+        }
+        mPushYieldDir = pushDir;
+
+        constexpr float kPushTriggerTime = 0.25f;
+        if (mPushYieldTime >= kPushTriggerTime)
+        {
+            AiSequence& seq = blockingNpc.getClass().getCreatureStats(blockingNpc).getAiSequence();
+            if (seq.getTypeId() == AiPackageTypeId::Yield)
+            {
+                static_cast<AiYield*>(seq.begin()->get())->notifyPush(mPushYieldDir);
+            }
+            else if (!seq.hasPackage(AiPackageTypeId::Yield))
+            {
+                const ESM::Position npcPos = blockingNpc.getRefData().getPosition();
+                const bool returnToPost = AiYield::shouldReturnToPost(blockingNpc);
+                seq.stack(AiYield(player, mPushYieldDir, returnToPost, npcPos.asVec3(), npcPos.rot[2], 0), blockingNpc);
+            }
+            mPushYieldTime = 0.12f;
+        }
+    }
+
+    void Actors::updatePeacefulSqueezePose(float duration) const
+    {
+        if (duration <= 0.f)
+            return;
+
+        const MWWorld::Ptr player = getPlayer();
+        if (player.isEmpty() || !player.isInCell())
+            return;
+
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        CreatureStats& playerStats = player.getClass().getCreatureStats(player);
+        const ESM::Position playerEsmPos = player.getRefData().getPosition();
+        const osg::Vec3f playerPos = playerEsmPos.asVec3();
+        const float playerYaw = playerEsmPos.rot[2];
+
+        const bool playerEligible = !playerStats.isDead() && !playerStats.getKnockedDown()
+            && !playerStats.mBrutalSliding && !playerStats.mBrutalSlideLow
+            && !playerStats.mBrutalClinchActive && !world->isSwimming(player) && !world->isFlying(player);
+
+        constexpr float kStartDist = 58.f;
+        constexpr float kFullDist = 40.f;
+        const float kMaxNpcYaw = osg::DegreesToRadians(18.f);
+        const float kMaxPlayerYaw = osg::DegreesToRadians(14.f);
+        const float damp = 1.f - std::exp(-9.f * duration);
+
+        auto smoothstep = [](float edge0, float edge1, float x) {
+            const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.f, 1.f);
+            return t * t * (3.f - 2.f * t);
+        };
+
+        float playerTargetYaw = 0.f;
+        float closestNpcDist = kStartDist;
+
+        for (const Actor& actor : mActors)
+        {
+            if (actor.isInvalid())
+                continue;
+            const MWWorld::Ptr& ptr = actor.getPtr();
+            if (ptr == player)
+                continue;
+
+            CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
+            float npcTargetYaw = 0.f;
+
+            if (playerEligible && ptr.isInCell() && ptr.getCell() == player.getCell()
+                && ptr.getClass().isNpc() && !stats.isDead() && !stats.getKnockedDown()
+                && !stats.mBrutalClinchActive && stats.getDrawState() == DrawState::Nothing
+                && !stats.getAiSequence().isInCombat()
+                && !stats.getAiSequence().hasPackage(AiPackageTypeId::Pursue)
+                && !world->isSwimming(ptr) && !world->isFlying(ptr))
+            {
+                const ESM::Position npcEsmPos = ptr.getRefData().getPosition();
+                const osg::Vec3f delta = playerPos - npcEsmPos.asVec3();
+                if (std::abs(delta.z()) < 105.f)
+                {
+                    const float distXY = std::hypot(delta.x(), delta.y());
+                    if (distXY < kStartDist && distXY > 1.f)
+                    {
+                        const float alpha = smoothstep(kStartDist, kFullDist, distXY);
+                        const osg::Vec2f toPlayerLocal
+                            = Misc::rotateVec2f(osg::Vec2f(delta.x(), delta.y()), npcEsmPos.rot[2]);
+                        const float sideFactor = -std::clamp(toPlayerLocal.x() / 16.f, -1.f, 1.f);
+                        npcTargetYaw = sideFactor * alpha * kMaxNpcYaw;
+
+                        if (distXY < closestNpcDist)
+                        {
+                            closestNpcDist = distXY;
+                            const osg::Vec2f toNpcLocal
+                                = Misc::rotateVec2f(osg::Vec2f(-delta.x(), -delta.y()), playerYaw);
+                            const float playerSideFactor = -std::clamp(toNpcLocal.x() / 16.f, -1.f, 1.f);
+                            playerTargetYaw = playerSideFactor * alpha * kMaxPlayerYaw;
+                        }
+                    }
+                }
+            }
+
+            stats.mBrutalSqueezeYaw += (npcTargetYaw - stats.mBrutalSqueezeYaw) * damp;
+            if (std::abs(stats.mBrutalSqueezeYaw) < 0.0005f && npcTargetYaw == 0.f)
+                stats.mBrutalSqueezeYaw = 0.f;
+        }
+
+        if (!playerEligible || playerStats.getDrawState() != DrawState::Nothing)
+            playerTargetYaw = 0.f;
+        playerStats.mBrutalSqueezeYaw += (playerTargetYaw - playerStats.mBrutalSqueezeYaw) * damp;
+        if (std::abs(playerStats.mBrutalSqueezeYaw) < 0.0005f && playerTargetYaw == 0.f)
+            playerStats.mBrutalSqueezeYaw = 0.f;
     }
 
     void Actors::update(float duration, bool paused)
@@ -1955,6 +2161,10 @@ namespace MWMechanics
                         updateLuaControls(actor.getPtr(), isPlayer, *luaControls, externalControlLock);
                 }
             }
+
+            if (aiActive)
+                updatePeacefulYield(duration);
+            updatePeacefulSqueezePose(duration);
 
             if (Settings::game().mNPCsAvoidCollisions)
                 predictAndAvoidCollisions(duration);
@@ -2719,6 +2929,9 @@ namespace MWMechanics
         mActors.clear();
         mDeathCount.clear();
         mSneakSkillTimer = 0.f;
+        mPushYieldTarget = {};
+        mPushYieldTime = 0.f;
+        mPushYieldDir = {};
     }
 
     void Actors::updateMagicEffects(const MWWorld::Ptr& ptr) const

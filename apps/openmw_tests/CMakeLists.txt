@@ -23,6 +23,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwrender/testplayerview.cpp
     mwrender/testreleasedequipment.cpp
 
+    mwphysics/testpeacefulpass.cpp
     mwphysics/testprojectileshield.cpp
     mwphysics/testsettling.cpp
 

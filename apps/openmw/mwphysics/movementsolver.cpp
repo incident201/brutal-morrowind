@@ -152,6 +152,7 @@ namespace MWPhysics
         // Reset per-frame data
         actor.mWalkingOnWater = false;
         actor.mBodyPush = {};
+        actor.mActorPush = {};
         actor.mBrutalSlideDownhill = false;
         actor.mBrutalSlideGroundNormal = osg::Vec3f();
         actor.mBrutalSlideGroundPoint = osg::Vec3f();
@@ -431,6 +432,20 @@ namespace MWPhysics
                     const float speed = -((origVelocity - actor.mExternalVelocity) * planeNormal);
                     if (speed > actor.mBodyPush.speed)
                         actor.mBodyPush = { tracer.mHitObject, tracer.mHitPoint, -planeNormal, speed };
+                }
+
+                if (actor.mIsPlayer && isActor(tracer.mHitObject) && !actor.mInert && !actor.mBrutalSliding
+                    && !actor.mFlying && !underwater && actor.mHasMovementInput)
+                {
+                    osg::Vec3f hNormal(planeNormal.x(), planeNormal.y(), 0.f);
+                    if (hNormal.normalize() > 0.001f)
+                    {
+                        osg::Vec3f wish = osg::Quat(actor.mRotation.y(), osg::Vec3f(0, 0, -1)) * actor.mMovement;
+                        wish.z() = 0.f;
+                        const float closing = std::max(-(origVelocity * hNormal), -(wish * hNormal));
+                        if (closing > 1.f && closing > actor.mActorPush.speed)
+                            actor.mActorPush = { tracer.mHitObject, -hNormal, closing };
+                    }
                 }
 
                 if (actor.mKineticMovement && (bodyInWay || !isWalkableSlope(origPlaneNormal)))

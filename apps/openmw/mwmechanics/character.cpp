@@ -4697,6 +4697,14 @@ namespace MWMechanics
                 mAnimation->setUpperBodyYawRadians(stats.getSideMovementAngle() / 4);
             if (smoothMovement && !isPlayer && !inwater)
                 mAnimation->setUpperBodyYawRadians(mAnimation->getUpperBodyYawRadians() + mAnimation->getHeadYaw() / 2);
+            if (!isPlayer && !inwater && std::abs(stats.mBrutalSqueezeYaw) > 0.001f
+                && stats.getDrawState() == MWMechanics::DrawState::Nothing && !stats.getAiSequence().isInCombat()
+                && !stats.isDead() && !stats.getKnockedDown())
+            {
+                mAnimation->setUpperBodyYawRadians(
+                    std::clamp(mAnimation->getUpperBodyYawRadians() + stats.mBrutalSqueezeYaw,
+                        -osg::DegreesToRadians(35.f), osg::DegreesToRadians(35.f)));
+            }
 
             speed = kineticPlayer ? cls.getMaxSpeed(mPtr) * movementSettings.mSpeedFactor
                                   : cls.getCurrentSpeed(mPtr);

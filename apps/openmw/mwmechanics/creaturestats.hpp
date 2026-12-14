@@ -183,6 +183,11 @@ namespace MWMechanics
         MWWorld::SafePtr mBrutalClinchOpponent;
         uint64_t mBrutalClinchId = 0;
         int mBrutalClinchPhase = 0; // 0 idle, 1 aligning, 2 contest, 3 win, 4 lose.
+        // Transient peaceful corridor passing state (never persisted to saves).
+        ESM::RefNum mActorPushTarget;
+        osg::Vec3f mActorPushDir;
+        float mActorPushSpeed = 0.f;
+        float mBrutalSqueezeYaw = 0.f;
         int mBrutalClinchClicks = 0;
         int mBrutalClinchTarget = 0;
         float mBrutalClinchRemaining = 0.f;

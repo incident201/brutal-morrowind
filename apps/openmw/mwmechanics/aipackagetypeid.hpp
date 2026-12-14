@@ -21,7 +21,8 @@ namespace MWMechanics
         Face = 8,
         Breathe = 9,
         InternalTravel = 10,
-        Cast = 11
+        Cast = 11,
+        Yield = 12
     };
 }
 

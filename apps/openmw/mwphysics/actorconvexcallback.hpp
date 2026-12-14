@@ -12,7 +12,9 @@
 
 #include <osg/Vec3f>
 
+#include "actor.hpp"
 #include "joltlayers.hpp"
+#include "peacefulpass.hpp"
 #include "projectile.hpp"
 
 namespace MWPhysics
@@ -83,6 +85,46 @@ namespace MWPhysics
             float earlyOut = inResult.GetEarlyOutFraction();
             if (collisionGroup == Layers::ACTOR)
             {
+                JPH::BodyLockRead selfLock(mPhysicsSystem->GetBodyLockInterfaceNoLock(), mMe);
+                const Actor* actorA = selfLock.Succeeded()
+                    ? dynamic_cast<const Actor*>(
+                        Misc::Convert::toPointerFromUserData<PtrHolder>(selfLock.GetBody().GetUserData()))
+                    : nullptr;
+                const Actor* actorB = dynamic_cast<const Actor*>(
+                    Misc::Convert::toPointerFromUserData<PtrHolder>(body->GetUserData()));
+
+                if (actorA && actorB && actorA->getPeacefulPassRadius() > 0.f && actorB->getPeacefulPassRadius() > 0.f)
+                {
+                    const osg::Vec3f originB = Misc::Convert::toOsg(body->GetCenterOfMassTransform().GetTranslation());
+                    const PeacefulCylinderHit cylHit = sweepPeacefulCylinders(mSelfCenterWorld,
+                        actorA->getPeacefulPassRadius(), actorA->getHalfExtents().z(), originB,
+                        actorB->getPeacefulPassRadius(), actorB->getHalfExtents().z(), Misc::Convert::toOsg(mMotion));
+                    if (!cylHit.mHit)
+                        return;
+
+                    if (cylHit.mForceEarlyOut)
+                    {
+                        mHitCollisionObject = body;
+                        mHitCollisionLayer = collisionGroup;
+                        mHitPointWorld = cylHit.mHitPoint;
+                        mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
+                        mClosestHitFraction = 0.0f;
+                        ForceEarlyOut();
+                        return;
+                    }
+
+                    if (cylHit.mFraction < GetEarlyOutFraction())
+                    {
+                        UpdateEarlyOutFraction(cylHit.mFraction);
+                        mHitCollisionObject = body;
+                        mHitCollisionLayer = collisionGroup;
+                        mHitPointWorld = cylHit.mHitPoint;
+                        mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
+                        mClosestHitFraction = cylHit.mFraction;
+                    }
+                    return;
+                }
+
                 bool isOverlapping = inResult.mPenetrationDepth != 0.0f;
                 if (isOverlapping)
                 {

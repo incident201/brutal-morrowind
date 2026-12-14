@@ -662,6 +662,10 @@ namespace MWMechanics
         mBrutalAttackKind = 1;
         mBrutalExternalControlLock = 0;
         mBrutalFullBodyRecovery = false;
+        mActorPushTarget = {};
+        mActorPushDir = {};
+        mActorPushSpeed = 0.f;
+        mBrutalSqueezeYaw = 0.f;
     }
 
     void CreatureStats::readState(const ESM::CreatureStats& state)

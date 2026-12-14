@@ -435,11 +435,18 @@ namespace MWMechanics
             stopCombat();
         }
 
+        // Evict any transient peaceful yield immediately when combat, pursuit, casting, or an actual AI package arrives.
+        const auto newTypeId = package.getTypeId();
+        if (newTypeId == MWMechanics::AiPackageTypeId::Combat || newTypeId == MWMechanics::AiPackageTypeId::Pursue
+            || newTypeId == MWMechanics::AiPackageTypeId::Cast || isActualAiPackage(newTypeId))
+        {
+            removePackagesById(MWMechanics::AiPackageTypeId::Yield);
+        }
+
         // We should return a wandering actor back after combat, casting or pursuit.
         // The same thing for actors without AI packages.
         // Also there is no point to stack return packages.
         const auto currentTypeId = getTypeId();
-        const auto newTypeId = package.getTypeId();
         if (currentTypeId <= MWMechanics::AiPackageTypeId::Wander
             && !hasPackage(MWMechanics::AiPackageTypeId::InternalTravel)
             && (newTypeId == MWMechanics::AiPackageTypeId::Combat || newTypeId == MWMechanics::AiPackageTypeId::Pursue

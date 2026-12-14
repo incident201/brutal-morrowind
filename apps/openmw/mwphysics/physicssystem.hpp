@@ -123,6 +123,12 @@ namespace MWPhysics
             float speed = 0.f;
             float slideStep = 0.f;
         } mBodyPush;
+        struct ActorPush
+        {
+            const JPH::Body* body = nullptr;
+            osg::Vec3f direction;
+            float speed = 0.f;
+        } mActorPush;
         const JPH::Body* mStandingOn;
         bool mIsOnGround;
         bool mIsOnSlope;

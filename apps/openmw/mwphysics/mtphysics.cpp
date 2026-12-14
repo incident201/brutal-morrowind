@@ -21,6 +21,7 @@
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
+#include "../mwmechanics/npcstats.hpp"
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/surfacematerial.hpp"
@@ -31,6 +32,7 @@
 
 #include "actor.hpp"
 #include "movementsolver.hpp"
+#include "peacefulpass.hpp"
 #include "playerkinetics.hpp"
 #include "object.hpp"
 #include "physicssystem.hpp"
@@ -217,6 +219,26 @@ namespace
                     && !frameData.mSkipCollisionDetection && !actor->isRagdoll()
                     && frameData.mInertia.z() <= 0.f && frameData.mMovement.z() <= 0.f
                     && actor->getOnGround() && !actor->getOnSlope() && frameData.mIsOnGround);
+                {
+                    const auto ptr = actor->getPtr();
+                    const auto& cls = ptr.getClass();
+                    bool peacefulEligible = cls.isNpc() && !frameData.mInert && !frameData.mSkipCollisionDetection
+                        && !actor->isRagdoll() && !frameData.mBrutalSliding && !frameData.mBrutalSlideLow;
+                    if (peacefulEligible)
+                    {
+                        const auto& stats = cls.getCreatureStats(ptr);
+                        const auto& npcStats = cls.getNpcStats(ptr);
+                        const auto& seq = stats.getAiSequence();
+                        peacefulEligible = !npcStats.isWerewolf() && !stats.isDead() && !stats.getKnockedDown()
+                            && !stats.mBrutalClinchActive && !seq.isInCombat()
+                            && !seq.hasPackage(MWMechanics::AiPackageTypeId::Pursue);
+                        if (peacefulEligible && !frameData.mIsPlayer)
+                            peacefulEligible = stats.getDrawState() != MWMechanics::DrawState::Weapon
+                                && stats.getDrawState() != MWMechanics::DrawState::Spell;
+                    }
+                    actor->setPeacefulPassRadius(
+                        peacefulEligible ? MWPhysics::computePeacefulPassRadius(actor->getHalfExtents()) : 0.f);
+                }
             }
             void operator()(MWPhysics::ProjectileSimulation& /*sim*/) const {}
         };
@@ -349,6 +371,24 @@ namespace
                         stats.mBrutalSlideDownhill = sliding && frameData.mBrutalSlideDownhill;
                         stats.mBrutalSlideGroundNormal = lowSupport ? frameData.mBrutalSlideGroundNormal : osg::Vec3f();
                         stats.mBrutalSlideGroundPoint = lowSupport ? frameData.mBrutalSlideGroundPoint : osg::Vec3f();
+                        stats.mActorPushTarget = {};
+                        stats.mActorPushDir = {};
+                        stats.mActorPushSpeed = 0.f;
+                        if (positionAccepted && frameData.mActorPush.body != nullptr)
+                        {
+                            auto* const pushedHolder
+                                = static_cast<MWPhysics::PtrHolder*>(scheduler->getUserPointer(frameData.mActorPush.body));
+                            if (pushedHolder != nullptr)
+                            {
+                                const MWWorld::Ptr pushedPtr = pushedHolder->getPtr();
+                                if (!pushedPtr.isEmpty())
+                                {
+                                    stats.mActorPushTarget = pushedPtr.getCellRef().getRefNum();
+                                    stats.mActorPushDir = frameData.mActorPush.direction;
+                                    stats.mActorPushSpeed = frameData.mActorPush.speed;
+                                }
+                            }
+                        }
                     }
                     // A pre-teleport snapshot must not restore the old ragdoll
                     // inheritance velocity after its position was discarded.
