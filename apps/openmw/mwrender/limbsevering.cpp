@@ -1114,6 +1114,18 @@ namespace MWRender
                     }
             }
             source->classifyLocal({ &positions->front(), positions->size() }, triangles);
+            // A tilted collar can catch part of a hunched shoulder in
+            // the same connected patch (Tribunal goblin officer). Reject
+            // it before committing the neck. Moving the arm plane later
+            // cannot free skin that already belongs to the head.
+            if ((mask & Head) && snapshot.part < 0 && source->rig)
+                for (std::size_t z = 0; z < positions->size(); ++z)
+                    if (usedVertices[z] && (source->islandRegions[z] & Head)
+                        && (source->distal[z] & ArmSkin) && !(source->targets[z] & Head))
+                    {
+                        failure = 4;
+                        return false;
+                    }
             std::array<int, 8> dimensions{};
             for (unsigned unit = 0; unit < 8; ++unit)
                 if (const auto* array = geometry->getTexCoordArray(unit); array && array->getNumElements() == positions->size())

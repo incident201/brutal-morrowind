@@ -1934,7 +1934,9 @@ namespace MWRender
             return targets;
         };
         std::vector<std::pair<std::string, unsigned>> fixedSides;
-        if (mask & Geometry::Waist)
+        const unsigned upper = mask & Geometry::Waist;
+        const unsigned armSkin = creature && !animal && (mask & Geometry::Head) ? Geometry::ArmSkin : 0u;
+        if (upper || armSkin)
         {
             const auto fixSide = [&](std::string_view canonical, unsigned side) {
                 std::string name = MWPhysics::resolveHumanoidBoneName(*this, canonical);
@@ -1956,11 +1958,17 @@ namespace MWRender
             }
             else
             {
-                for (const auto* upper : { "Bip01 Neck", "Bip01 L Clavicle", "Bip01 R Clavicle",
-                         "Bip01 L UpperArm", "Bip01 R UpperArm" })
-                    fixSide(upper, Geometry::Waist);
-                for (const auto* lower : { "Bip01 L Thigh", "Bip01 R Thigh", "Bip01 Tail" })
-                    fixSide(lower, Geometry::BelowWaist);
+                // Match the arm branches before their ancestors. Both
+                // clavicles can be children of the neck.
+                for (const auto* arm : { "Bip01 L UpperArm", "Bip01 R UpperArm" })
+                    fixSide(arm, upper | armSkin);
+                if (upper)
+                {
+                    for (const auto* name : { "Bip01 Neck", "Bip01 L Clavicle", "Bip01 R Clavicle" })
+                        fixSide(name, upper);
+                    for (const auto* lower : { "Bip01 L Thigh", "Bip01 R Thigh", "Bip01 Tail" })
+                        fixSide(lower, Geometry::BelowWaist);
+                }
             }
         }
         const LimbSeveringGeometry::BoneTargets distalTargets = [&](std::string_view name) {

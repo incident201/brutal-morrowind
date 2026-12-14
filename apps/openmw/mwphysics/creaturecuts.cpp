@@ -257,6 +257,18 @@ namespace MWPhysics
                     skull.normalize();
                     sections.mNeckFit = CreatureSections::Fit{ skull, .68f * length };
                 }
+                else if (length > .1f && spine * skull >= .89f)
+                {
+                    // With very high shoulders (Vermai) the middle of
+                    // the neck still passes through both arms. Use the
+                    // space between the higher shoulder and the skull.
+                    float shoulder = 0.f;
+                    for (const auto* name : { "Bip01 L UpperArm", "Bip01 R UpperArm" })
+                        if (const auto arm = humanoidPivot(rig, name))
+                            shoulder = std::max(shoulder, (*arm - neck) * skull);
+                    if (shoulder > .5f * length && shoulder < length)
+                        sections.mNeckFit = CreatureSections::Fit{ skull, (shoulder + length) * .5f };
+                }
             }
             const auto waist = humanoidPivot(rig, "Bip01 Spine1");
             if (!waist)

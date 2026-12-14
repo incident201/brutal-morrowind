@@ -23,6 +23,8 @@ namespace MWRender
         static constexpr unsigned Limbs = CutLayout::Limbs, Head = CutLayout::Head, Waist = CutLayout::Waist;
         // A lower appendage folded above the waist must stay on the pelvis.
         static constexpr unsigned BelowWaist = 64;
+        // A neck plane must leave the entire arm available for a later cut.
+        static constexpr unsigned ArmSkin = 128;
 
         struct Cut
         {

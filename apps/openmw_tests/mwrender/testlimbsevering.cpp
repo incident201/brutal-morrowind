@@ -535,6 +535,41 @@ namespace
         verifyCaps(retry);
     }
 
+    TEST_F(LimbGeometry, AHeadCutCannotClaimTheShoulderBeforeAnArmCut)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto head = [](std::string_view name) { return name == "Head" ? 1u : 0u; };
+        const auto neck = [](std::string_view name) {
+            return name == "Head" || name == "Neck" ? LimbSeveringGeometry::Head : 0u;
+        };
+        const auto shoulder = [](std::string_view name) {
+            return name == "UpperArm" ? LimbSeveringGeometry::ArmSkin : 0u;
+        };
+        // One raised shoulder vertex shares a connected patch with the
+        // skull. The tilted collar closes but would block a later arm cut.
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        auto geometry = box(0);
+        auto mesh = skinPatch(*skeleton, geometry, "Head", 0.f, 1.f);
+        (*static_cast<osg::Vec3Array*>(geometry->getVertexArray()))[4].z() = .25f;
+        auto* skin = static_cast<SceneUtil::RigGeometry*>(mesh.sourceDrawable.get());
+        skin->setBoneInfo({ { "Neck", {}, identity }, { "Head", {}, identity }, { "UpperArm", {}, identity } });
+        std::vector<SceneUtil::RigGeometry::BoneWeights> weights(8);
+        for (unsigned i = 0; i < weights.size(); ++i)
+            weights[i] = { { i < 4 ? 0u : i == 4 ? 2u : 1u, 1.f } };
+        skin->setInfluences(weights);
+        auto collar = descriptor(16, "head", "Neck", "Head", {}, identity);
+        LimbSeveringGeometry overlap;
+        EXPECT_FALSE(overlap.build({ mesh }, { collar }, pose, pose, head, neck, shoulder, material, material,
+            1.f, "Bip01 Pelvis", 0));
+        EXPECT_EQ(overlap.failure, 4);
+        collar.center.z() = 1.f;
+        LimbSeveringGeometry retry;
+        ASSERT_TRUE(retry.build({ mesh }, { collar }, pose, pose, head, neck, shoulder, material, material,
+            1.f, "Bip01 Pelvis", 0)) << retry.failure;
+        verifyCaps(retry);
+    }
+
     TEST_F(LimbGeometry, AModularNeckIsCutEvenIfTheChinAlsoCrossesThePlane)
     {
         const auto identity = osg::Matrixf::identity();

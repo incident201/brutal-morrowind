@@ -286,6 +286,23 @@ namespace
         EXPECT_FALSE(upright.mWaistFit);
     }
 
+    TEST(Dismemberment, AHighShoulderReservesTheLowerNeckForTheTorso)
+    {
+        CreatureRig rig;
+        rig.mBind["bip01 pelvis"].mWorld.makeTranslate(0, 0, 64);
+        rig.mBind["bip01 neck"].mWorld.makeTranslate(0, 11, 102);
+        rig.mBind["bip01 head"].mWorld.makeTranslate(0, 15, 119);
+        rig.mBind["bip01 l upperarm"].mWorld.makeTranslate(-8, 12, 114);
+        rig.mBind["bip01 r upperarm"].mWorld.makeTranslate(9, 14, 116);
+        const auto fit = CreatureSections::measure(rig).mNeckFit;
+        ASSERT_TRUE(fit);
+        EXPECT_LT(fit->mNormal * osg::Vec3f(9, 3, 14), fit->mOffset);
+        EXPECT_GT(fit->mNormal * osg::Vec3f(0, 4, 17), fit->mOffset);
+        for (auto name : { "bip01 l upperarm", "bip01 r upperarm" })
+            rig.mBind[name].mWorld.makeTranslate(0, 11, 99);
+        EXPECT_FALSE(CreatureSections::measure(rig).mNeckFit);
+    }
+
     TEST(Dismemberment, AShortFemurLimitsWaistVariationBeforeASeparateKneeCut)
     {
         CreatureRig rig;
