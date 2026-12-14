@@ -1382,6 +1382,16 @@ namespace MWRender
                         ++uncappedOpaqueMeshes;
                 }
             }
+            // If we cut through skinned triangles, only their actual contour
+            // can follow this joint. A grazing cut can leave a zero-area ring
+            // on a bent knee. Retry a nearby plane instead of stretching a cap
+            // to a different ring of vertices on the thigh.
+            const bool needsContour = (islandMask & cut.bit) && !allSegments[ci].empty();
+            if (needsContour && rings.empty())
+            {
+                failure = 4;
+                return false;
+            }
             std::vector<std::array<osg::Vec3f, 3>> footprint;
             for (unsigned side = 0; side < 2; ++side)
             {
@@ -1516,6 +1526,11 @@ namespace MWRender
                     std::vector<osg::Vec3f> candidates;
                     for (const auto& ring : sideRings) candidates.insert(candidates.end(), ring.begin(), ring.end());
                     bool recovered = addFallbackCap(candidates);
+                    if (!recovered && needsContour)
+                    {
+                        failure = 4;
+                        return false;
+                    }
                     // A negligible contour can belong to an overlapping seam
                     // sliver. In that case use the actual neighbouring joint rim.
                     for (unsigned rimSide : { side, 1 - side })

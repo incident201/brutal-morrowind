@@ -414,6 +414,35 @@ namespace
         return mesh;
     }
 
+    TEST_F(LimbGeometry, ASliverThroughContinuousSkinCannotBeCappedWithAnUnrelatedRing)
+    {
+        const auto identity = osg::Matrixf::identity();
+        const auto pose = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto calf = [](std::string_view name) { return name == "Calf" ? 1u : 0u; };
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        // A grazing cut at a bent knee can intersect just the tip of a
+        // skin fold. The next complete ring belongs to the thigh.
+        auto geometry = box(0, -4.f, .002f);
+        for (auto& point : *static_cast<osg::Vec3Array*>(geometry->getVertexArray()))
+            if (point.z() > 0.f)
+            {
+                point.x() *= .005f;
+                point.y() *= .005f;
+            }
+        const auto mesh = skinPatch(*skeleton, geometry, "Calf", .05f, 1.f);
+        auto leg = descriptor(1, "leftLeg", "Bip01 Pelvis", "Calf", {}, identity);
+        LimbSeveringGeometry grazing;
+        EXPECT_FALSE(grazing.build({ mesh }, { leg }, pose, pose, calf, calf, distal, material, material,
+            1.f, "Bip01 Pelvis", 1u));
+        EXPECT_EQ(grazing.failure, 4);
+        leg.center.z() = -1.f;
+        LimbSeveringGeometry retry;
+        ASSERT_TRUE(retry.build({ mesh }, { leg }, pose, pose, calf, calf, distal, material, material,
+            1.f, "Bip01 Pelvis", 1u)) << retry.failure;
+        EXPECT_EQ(retry.seamFallbacks, 0u);
+        verifyCaps(retry);
+    }
+
     TEST_F(LimbGeometry, AModularNeckIsCutEvenIfTheChinAlsoCrossesThePlane)
     {
         const auto identity = osg::Matrixf::identity();
