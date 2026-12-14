@@ -624,6 +624,42 @@ namespace MWScript
             }
         };
 
+        class OpPlaceRagdoll : public Interpreter::Opcode1
+        {
+        public:
+            void execute(Interpreter::Runtime& runtime, unsigned int arg0) override
+            {
+                const ESM::RefId itemID = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
+                runtime.pop();
+
+                Interpreter::Type_Integer count = 1;
+                Interpreter::Type_Float distance = 256.f;
+
+                if (arg0 >= 1)
+                {
+                    count = runtime[0].mInteger;
+                    runtime.pop();
+                }
+                if (arg0 >= 2)
+                {
+                    distance = runtime[0].mFloat;
+                    runtime.pop();
+                }
+                if (arg0 >= 3)
+                {
+                    runtime.pop();
+                }
+
+                if (count < 0)
+                    throw std::runtime_error("count must be non-negative");
+
+                const int ragdolled = MWBase::Environment::get().getWorld()->placeRagdollAtCamera(
+                    itemID, count, distance);
+                runtime.getContext().report("Spawned " + std::to_string(ragdolled) + "/" + std::to_string(count)
+                    + " active ragdoll(s)");
+            }
+        };
+
         template <class R>
         class OpRotate : public Interpreter::Opcode0
         {
@@ -834,6 +870,7 @@ namespace MWScript
             interpreter.installSegment5<OpPlaceItemCell>(Compiler::Transformation::opcodePlaceItemCell);
             interpreter.installSegment5<OpPlaceItem>(Compiler::Transformation::opcodePlaceItem);
             interpreter.installSegment5<OpPlaceAt<ImplicitRef, true>>(Compiler::Transformation::opcodePlaceAtPc);
+            interpreter.installSegment3<OpPlaceRagdoll>(Compiler::Transformation::opcodePlaceRagdoll);
             interpreter.installSegment5<OpPlaceAt<ImplicitRef, false>>(Compiler::Transformation::opcodePlaceAtMe);
             interpreter.installSegment5<OpPlaceAt<ExplicitRef, false>>(
                 Compiler::Transformation::opcodePlaceAtMeExplicit);

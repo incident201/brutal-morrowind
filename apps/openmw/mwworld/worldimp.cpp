@@ -1531,6 +1531,105 @@ namespace MWWorld
         return startNpcRagdollImpl(ptr, kick, contact, savedPose, fromSave, fitSavedPose, 0);
     }
 
+    int World::placeRagdollAtCamera(const ESM::RefId& id, int count, float distance)
+    {
+        if (count <= 0)
+            return 0;
+        if (!Settings::game().mBrutalRagdoll)
+            throw std::runtime_error("Brutal ragdoll is disabled");
+        const MWWorld::Ptr player = getPlayerPtr();
+        if (!player.isInCell())
+            throw std::runtime_error("player not in a cell");
+
+        MWWorld::ManualRef ref(mStore, id, 1);
+        if (!ref.getPtr().getClass().isActor())
+            throw std::runtime_error("object is not an actor");
+
+        const auto* camera = mRendering->getCamera();
+        const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
+        osg::Vec3f eye(camera->getViewPosition());
+        osg::Vec3f forward = osg::Matrixf::transform3x3(camera->getViewMatrix(), osg::Vec3f(0.f, 0.f, -1.f));
+        if ((eye - playerPos).length2() > 500.f * 500.f || forward.normalize() < 1e-4f)
+        {
+            const auto& rot = player.getRefData().getPosition().rot;
+            eye = playerPos + osg::Vec3f(0.f, 0.f, 115.f);
+            const float cp = std::cos(rot[0]);
+            forward.set(std::sin(rot[2]) * cp, std::cos(rot[2]) * cp, -std::sin(rot[0]));
+            forward.normalize();
+        }
+
+        const float requestedDist = std::max(0.f, distance);
+        osg::Vec3f targetPos = eye + forward * requestedDist;
+        if (requestedDist > 1.f)
+        {
+            constexpr int scenery = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
+            const auto ray = mPhysics->castRay(eye, targetPos, scenery);
+            if (ray.mHit)
+            {
+                const float hitDist = (ray.mHitPos - eye).length();
+                const float pullback = std::min(40.f, hitDist * 0.5f);
+                targetPos = eye + forward * std::max(0.f, hitDist - pullback);
+            }
+        }
+
+        osg::Vec3f right = forward ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (right.normalize() < 1e-3f)
+            right.set(1.f, 0.f, 0.f);
+        const osg::Vec3f up = right ^ forward;
+        const float yaw = std::atan2(-forward.x(), -forward.y());
+
+        const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count)))));
+        const int rows = (count + cols - 1) / cols;
+        constexpr float spacing = 48.f;
+        const bool exterior = player.getCell()->isExterior();
+        const ESM::RefId worldspace = player.getCell()->getCell()->getWorldSpace();
+        int ragdolled = 0;
+
+        for (int i = 0; i < count; ++i)
+        {
+            osg::Vec3f spawnPos = targetPos;
+            if (count > 1)
+            {
+                const int col = i % cols;
+                const int row = i / cols;
+                const float dx = (col - 0.5f * (cols - 1)) * spacing;
+                const float dy = (row - 0.5f * (rows - 1)) * spacing;
+                spawnPos += right * dx + up * dy;
+            }
+
+            ESM::Position pos{};
+            pos.pos[0] = spawnPos.x();
+            pos.pos[1] = spawnPos.y();
+            pos.pos[2] = spawnPos.z();
+            pos.rot[2] = yaw;
+
+            CellStore* store = player.getCell();
+            if (exterior)
+            {
+                const ESM::ExteriorCellLocation cellIndex
+                    = ESM::positionToExteriorCellLocation(pos.pos[0], pos.pos[1], worldspace);
+                store = &mWorldModel.getExterior(cellIndex);
+            }
+
+            MWWorld::ManualRef instance(mStore, id, 1);
+            instance.getPtr().getCellRef().setPosition(pos);
+            MWWorld::Ptr placed = placeObject(instance.getPtr(), store, pos);
+
+            auto& stats = placed.getClass().getCreatureStats(placed);
+            auto health = stats.getHealth();
+            health.setCurrent(0.f);
+            stats.setHealth(health);
+            stats.setDeathAnimationFinished(true);
+
+            if (auto* animation = getAnimation(placed))
+                animation->runAnimation(0.f);
+
+            if (startNpcRagdoll(placed, osg::Vec3f(0.f, 0.f, -1.f), std::nullopt, {}, false, false))
+                ++ragdolled;
+        }
+        return ragdolled;
+    }
+
     bool World::startNpcRagdollImpl(const Ptr& ptr, const osg::Vec3f& kick,
         const std::optional<osg::Vec3f>& contact, std::string_view savedPose, bool fromSave, bool fitSavedPose,
         unsigned reconnectLimbs, bool requirePose)

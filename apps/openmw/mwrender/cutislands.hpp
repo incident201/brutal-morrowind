@@ -94,11 +94,43 @@ namespace MWRender
 
         void classify(std::span<const osg::Vec3f> vertices, const osg::Vec3f& center, const osg::Vec3f& normal,
             std::span<const float> detachedWeights, unsigned bit, std::span<unsigned> regions,
-            std::span<const float> joint = {}, std::span<const unsigned> protectedRegions = {})
+            std::span<const float> joint = {}, std::span<const unsigned> protectedRegions = {},
+            float jointRadius = 0.f)
         {
             partition(vertices, center, normal, protectedRegions);
+            std::vector<bool> allowJoint;
+            if (jointRadius > 0.f && !joint.empty())
+            {
+                // A distant backward-flaring appendage weighted purely to the
+                // detached head/limb (e.g. a Clannfear's frill, horns, or braids)
+                // must not be chopped onto the stump merely because it extends
+                // behind the cut plane. Only demote negative-side islands that
+                // touch proximal/body weights or lie within the joint itself.
+                std::vector<bool> hasProximal(mRoots.size(), false);
+                std::vector<bool> nearCenter(mRoots.size(), false);
+                std::vector<float> jointSum(mRoots.size(), 0.f);
+                std::vector<float> detachedSum(mRoots.size(), 0.f);
+                const float radius2 = jointRadius * jointRadius;
+                for (unsigned i = 0; i < mRoots.size(); ++i)
+                {
+                    if (mPositive[i])
+                        continue;
+                    const unsigned r = root(i);
+                    if (detachedWeights[i] < .99f)
+                        hasProximal[r] = true;
+                    if ((vertices[i] - center).length2() <= radius2)
+                        nearCenter[r] = true;
+                    jointSum[r] += joint[i];
+                    detachedSum[r] += detachedWeights[i];
+                }
+                allowJoint.assign(mRoots.size(), false);
+                for (unsigned r = 0; r < mRoots.size(); ++r)
+                    allowJoint[r] = hasProximal[r] || (nearCenter[r] && jointSum[r] >= .5f * detachedSum[r]);
+            }
             assign(bit, regions, [&](unsigned i) {
-                const float proximal = !mPositive[i] && !joint.empty() ? joint[i] : 0.f;
+                const bool applyJoint = !mPositive[i] && !joint.empty()
+                    && (allowJoint.empty() || allowJoint[root(i)]);
+                const float proximal = applyJoint ? joint[i] : 0.f;
                 return detachedWeights[i] - proximal - .5f;
             });
         }

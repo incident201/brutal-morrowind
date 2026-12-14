@@ -418,13 +418,19 @@ namespace MWRender
                 std::array<unsigned, 3> indices;
                 osg::Vec3f weights;
             };
+            struct Derived
+            {
+                std::size_t output;
+                std::vector<std::pair<std::size_t, float>> terms;
+            };
             std::map<std::shared_ptr<Source>, std::vector<Link>> mLinks;
+            std::vector<Derived> mDerived;
             std::string mAnchor;
             unsigned mRegion = 0;
 
             SkinCap() = default;
             SkinCap(const SkinCap& copy, const osg::CopyOp& op)
-                : CutSurface(copy, op), mLinks(copy.mLinks), mAnchor(copy.mAnchor), mRegion(copy.mRegion)
+                : CutSurface(copy, op), mLinks(copy.mLinks), mDerived(copy.mDerived), mAnchor(copy.mAnchor), mRegion(copy.mRegion)
             {
             }
             META_Object(MWRender, SkinCap)
@@ -446,6 +452,13 @@ namespace MWRender
                     const auto& skin = *static_cast<const osg::Vec3Array*>(sampled->getVertexArray());
                     for (const auto& link : links)
                         (*points)[link.output] = interpolate(skin, link) * inverse;
+                }
+                for (const auto& derived : mDerived)
+                {
+                    osg::Vec3f pos;
+                    for (const auto& [src, w] : derived.terms)
+                        pos += (*points)[src] * w;
+                    (*points)[derived.output] = pos;
                 }
                 for (std::size_t i = 0; i + 2 < points->size(); i += 3)
                 {
@@ -485,6 +498,15 @@ namespace MWRender
             if (rim.empty())
                 return geometry; // Separate modular pieces have no shared skin.
 
+            std::vector<bool> linked(cap.size(), false);
+            std::vector<std::size_t> uniqueLinked;
+            const auto recordLinked = [&](std::size_t idx) {
+                linked[idx] = true;
+                if (std::none_of(uniqueLinked.begin(), uniqueLinked.end(), [&](std::size_t prev) {
+                        return (cap[prev].p - cap[idx].p).length2() < .0001f;
+                    }))
+                    uniqueLinked.push_back(idx);
+            };
             for (std::size_t i = 0; i < cap.size(); ++i)
             {
                 const auto match = std::find_if(rim.begin(), rim.end(), [&](const RimPoint& p) {
@@ -494,6 +516,7 @@ namespace MWRender
                 {
                     const auto& v = *match->vertex;
                     result->mLinks[*match->source].push_back({ i, v.indices, v.weights });
+                    recordLinked(i);
                     continue;
                 }
                 // Tessellation and the diagonal of an already clipped
@@ -515,11 +538,34 @@ namespace MWRender
                     if (b < -.0001 || c < -.0001 || b + c > 1.0001)
                         continue;
                     result->mLinks[source].push_back({ i, tri, osg::Vec3f(1. - b - c, b, c) });
+                    recordLinked(i);
                     break;
                 }
             }
-            if (result->mLinks.empty())
+            if (result->mLinks.empty() || uniqueLinked.empty())
                 return geometry;
+            // Interior fan centers or tessellator Steiner vertices are not on a rim
+            // triangle. Bind them to the linked rim vertices so they never stay frozen
+            // at the initial cut pose when the ragdoll deforms.
+            for (std::size_t i = 0; i < cap.size(); ++i)
+            {
+                if (linked[i])
+                    continue;
+                SkinCap::Derived derived{ i, {} };
+                float totalWeight = 0.f;
+                for (std::size_t src : uniqueLinked)
+                {
+                    const float w = 1.f / ((cap[src].p - cap[i].p).length2() + 1e-4f);
+                    derived.terms.emplace_back(src, w);
+                    totalWeight += w;
+                }
+                if (totalWeight > 0.f)
+                {
+                    for (auto& [src, w] : derived.terms)
+                        w /= totalWeight;
+                    result->mDerived.push_back(std::move(derived));
+                }
+            }
             setSurfaceData(result, geometry, geometry->getStateSet());
             return result;
         }
@@ -810,7 +856,7 @@ namespace MWRender
             return false;
         const float safeScale = std::max(1.f, scale);
         const float maxGap = 3.f * safeScale;
-        const float maxRadius = 100.f * safeScale;
+        const float maxRadius = 40.f * safeScale;
         cuts = std::move(requestedCuts);
         anchors.push_back(std::move(pelvisBone));
         inverse.push_back(osg::Matrixd::inverse(*pelvis));
@@ -1021,8 +1067,10 @@ namespace MWRender
                                 if (!(source->targets[z] & Head))
                                     protectedRegions[z] = 1;
                         }
+                        const float jointRadius = !cutThroughPart
+                            ? std::clamp(cut.length * 1.5f, 8.f, 32.f) : 0.f;
                         islands.classify(points, cut.center, cut.normal, weights, cut.bit, source->islandRegions, joint,
-                            protectedRegions);
+                            protectedRegions, jointRadius);
                         // A small isolated patch can cross the plane while
                         // the rest of the shin remains connected to the
                         // thigh. Require the majority of the weighted skin
@@ -1382,17 +1430,45 @@ namespace MWRender
                     failure = 4;
                     return false;
                 }
+                if (allSegments[ci].size() < 3)
+                {
+                    failure = 4;
+                    return false;
+                }
                 points.clear();
                 for (const auto& [a, b] : allSegments[ci]) { points.push_back(a); points.push_back(b); }
                 auto hull = projectedHull(points, cut.center, u, v);
-                if (hull.size() >= 3) rings.push_back(std::move(hull));
+                std::vector<osg::Vec2f> hull2d;
+                hull2d.reserve(hull.size());
+                for (const auto& p : hull) hull2d.emplace_back((p - cut.center) * u, (p - cut.center) * v);
+                const auto hm = measureCutRing2D(hull2d);
+                const float maxBridge = std::max(10.f * safeScale, 0.92f * hm.maxWidth);
+                if (hull.size() < 3 || hm.maxRadius > maxRadius
+                    || !validateFallbackHull(hull, allSegments[ci], cut.center, u, v, safeScale, maxBridge, 0.45f))
+                {
+                    failure = 4;
+                    return false;
+                }
+                rings.push_back(std::move(hull));
                 ++seamFallbacks;
             }
             // If an open opaque sleeve/pauldron/wrap sub-mesh failed contour closing alongside an
             // already-closed inner limb ring, cap it via its projected hull (or combined outer hull
-            // when only 1-2 scrap segments remain) so no open rim remains.
+            // when only 1-2 scrap segments remain) so no open rim remains. Reject open sheets,
+            // floating frills, or scraps that would bridge wide empty space.
             if (!rings.empty() && !fallbackOpenMeshes.empty())
             {
+                float closedRadius = 0.f;
+                float closedWidth = 0.f;
+                for (const auto& ring : rings)
+                {
+                    std::vector<osg::Vec2f> poly;
+                    poly.reserve(ring.size());
+                    for (const auto& p : ring) poly.emplace_back((p - cut.center) * u, (p - cut.center) * v);
+                    const auto rm = measureCutRing2D(poly);
+                    closedRadius = std::max(closedRadius, rm.maxRadius);
+                    closedWidth = std::max(closedWidth, rm.maxWidth);
+                }
                 bool needCombinedHull = false;
                 for (const auto& meshSegs : fallbackOpenMeshes)
                 {
@@ -1402,7 +1478,9 @@ namespace MWRender
                     pts.reserve(meshSegs.size() * 2);
                     for (const auto& [a, b] : meshSegs) { pts.push_back(a); pts.push_back(b); }
                     auto hull = projectedHull(pts, cut.center, u, v);
-                    if (hull.size() >= 3)
+                    const float maxBridge = std::max(6.f * safeScale, 0.65f * closedWidth);
+                    if (hull.size() >= 3
+                        && validateFallbackHull(hull, meshSegs, cut.center, u, v, safeScale, maxBridge, 0.50f))
                     {
                         rings.push_back(std::move(hull));
                         ++seamFallbacks;
@@ -1416,14 +1494,25 @@ namespace MWRender
                     pts.reserve(allSegments[ci].size() * 2);
                     for (const auto& [a, b] : allSegments[ci]) { pts.push_back(a); pts.push_back(b); }
                     auto hull = projectedHull(pts, cut.center, u, v);
-                    if (hull.size() >= 3)
+                    std::vector<osg::Vec2f> hull2d;
+                    hull2d.reserve(hull.size());
+                    for (const auto& p : hull) hull2d.emplace_back((p - cut.center) * u, (p - cut.center) * v);
+                    const auto hm = measureCutRing2D(hull2d);
+                    const float maxBridge = std::max(6.f * safeScale, 0.65f * closedWidth);
+                    if (hull.size() >= 3
+                        && hm.maxRadius <= maxRadius
+                        && hm.maxRadius <= std::max(closedRadius * 1.75f, closedRadius + 6.f * safeScale)
+                        && validateFallbackHull(hull, allSegments[ci], cut.center, u, v, safeScale, maxBridge, 0.50f))
                     {
                         rings.clear();
                         rings.push_back(std::move(hull));
                         ++seamFallbacks;
                     }
                     else
-                        ++uncappedOpaqueMeshes;
+                    {
+                        failure = 4;
+                        return false;
+                    }
                 }
             }
             // If we cut through skinned triangles, only their actual contour
@@ -1485,6 +1574,7 @@ namespace MWRender
                     openCutEdges += countUncoveredCutSegments(
                         allSegments[ci], sideRings, cut.center, u, v, 0.75f * safeScale);
                 std::vector<osg::Vec3f> exterior;
+                std::vector<std::vector<osg::Vec3f>> emittedRings;
                 const auto toLocal = osg::Matrixd::inverse(side ? cut.childWorld : cut.parentWorld);
                 const auto addCap = [&](const std::vector<Vertex>& cap) {
                     cut.caps[side]->setName("Brutal " + cut.name + (side ? " Fragment Cap" : " Stump Cap"));
@@ -1539,6 +1629,7 @@ namespace MWRender
                     }
                     if (cap.empty()) continue;
                     addCap(cap);
+                    emittedRings.push_back(ring);
                     exterior.insert(exterior.end(), ring.begin(), ring.end());
                 }
                 if (exterior.empty())
@@ -1557,7 +1648,7 @@ namespace MWRender
                             middle += p - cut.center;
                             radius = std::max(radius, (p - cut.center).length());
                         }
-                        if (radius < .01f || radius > 100.f) return false;
+                        if (radius < .01f || radius > maxRadius) return false;
                         middle = cut.center + middle / float(hull.size());
                         std::vector<Vertex> cap;
                         for (std::size_t i = 0; i < hull.size(); ++i)
@@ -1577,6 +1668,7 @@ namespace MWRender
                         if (cap.empty()) return false;
                         addCap(cap);
                         ++seamFallbacks;
+                        emittedRings.push_back(hull);
                         exterior.insert(exterior.end(), hull.begin(), hull.end());
                         return true;
                     };
@@ -1589,6 +1681,12 @@ namespace MWRender
                     }
                     Log(Debug::Verbose) << "Limb cap tessellation recovered: limb=" << cut.name << " side=" << side
                         << " segments=" << allSegments[ci].size() << " rings=" << sideRings.size();
+                }
+                const float maxCenterDist = std::max(14.f * safeScale, cut.length * 1.25f);
+                if (!validateCutRings(emittedRings, cut.center, u, v, scale, safeScale, maxRadius, maxCenterDist))
+                {
+                    failure = 4;
+                    return false;
                 }
                 // Actual modular end rims must follow the cap's joint frame too.
                 // Otherwise a mixed skin weight can pull an initially closed seam

@@ -928,4 +928,108 @@ namespace
         // No duplicated or missing triangle patches between the three pieces.
         EXPECT_NEAR(area, 2 * 4 * 4 + 4 * 4 * 12, .08);
     }
+
+    TEST(CutSectionValidation, RejectsFloatingIslandsOpenAirBridgesAndThinSheets)
+    {
+        const osg::Vec3f center(0, 0, 0), u(1, 0, 0), v(0, 1, 0);
+        const auto makeSquare = [&](float cx, float cy, float rx, float ry) {
+            return std::vector<osg::Vec3f>{
+                { cx - rx, cy - ry, 0 }, { cx + rx, cy - ry, 0 },
+                { cx + rx, cy + ry, 0 }, { cx - rx, cy + ry, 0 }
+            };
+        };
+
+        // Single solid ring centered on the joint passes.
+        const auto neck = makeSquare(0, 0, 6, 6);
+        EXPECT_TRUE(MWRender::validateCutRings({ neck }, center, u, v, 1.f, 1.f, 40.f, 14.f));
+
+        // Concentric / overlapping armor layer passes.
+        const auto cuirass = makeSquare(0, 0, 9, 9);
+        EXPECT_TRUE(MWRender::validateCutRings({ neck, cuirass }, center, u, v, 1.f, 1.f, 40.f, 14.f));
+
+        // Disjoint floating secondary loop (e.g. sliced frill or cape tip) is rejected.
+        const auto floatingFrill = makeSquare(24, 0, 5, 5);
+        EXPECT_FALSE(MWRender::validateCutRings({ neck, floatingFrill }, center, u, v, 1.f, 1.f, 40.f, 14.f));
+
+        // Paper-thin standalone ring is rejected.
+        const auto thinRibbon = makeSquare(0, 0, 15, 0.15f);
+        EXPECT_FALSE(MWRender::validateCutRings({ thinRibbon }, center, u, v, 1.f, 1.f, 40.f, 14.f));
+
+        // Detached floating thin sliver near a valid ring is rejected.
+        const auto detachedSliver = makeSquare(10, 0, 0.15f, 4.f);
+        EXPECT_FALSE(MWRender::validateCutRings({ neck, detachedSliver }, center, u, v, 1.f, 1.f, 40.f, 14.f));
+
+        // Off-joint cap floating far from cut.center is rejected.
+        const auto offJoint = makeSquare(28, 0, 5, 5);
+        EXPECT_FALSE(MWRender::validateCutRings({ offJoint }, center, u, v, 1.f, 1.f, 40.f, 14.f));
+
+        // Fallback hull: C-shaped open mouth (single connected curve, one open chord) passes.
+        const std::vector<MWRender::CutSegment> cShape{
+            { { 8, -8, 0 }, { -8, -8, 0 } },
+            { { -8, -8, 0 }, { -8, 8, 0 } },
+            { { -8, 8, 0 }, { 8, 8, 0 } },
+        };
+        const std::vector<osg::Vec3f> cHull{ { -8, -8, 0 }, { 8, -8, 0 }, { 8, 8, 0 }, { -8, 8, 0 } };
+        EXPECT_TRUE(MWRender::validateFallbackHull(cHull, cShape, center, u, v, 1.f, 18.f, 0.45f));
+
+        // Fallback hull bridging two disconnected clusters across empty air (neck + frill) is rejected.
+        const std::vector<MWRender::CutSegment> disconnected{
+            { { -4, -4, 0 }, { 4, -4, 0 } },
+            { { 4, -4, 0 }, { 4, 4, 0 } },
+            { { -4, 4, 0 }, { -4, -4, 0 } },
+            { { 20, -2, 0 }, { 28, -2, 0 } },
+            { { 28, -2, 0 }, { 28, 2, 0 } },
+        };
+        const std::vector<osg::Vec3f> bridgedHull{
+            { -4, -4, 0 }, { 28, -2, 0 }, { 28, 2, 0 }, { 4, 4, 0 }, { -4, 4, 0 }
+        };
+        EXPECT_FALSE(MWRender::validateFallbackHull(bridgedHull, disconnected, center, u, v, 1.f, 35.f, 0.45f));
+
+        // Fallback hull with two wide empty-air chords (protruding open fin/frill) is rejected.
+        const std::vector<MWRender::CutSegment> protrudingFin{
+            { { -4, -4, 0 }, { 4, -4, 0 } },
+            { { 4, -4, 0 }, { 4, 4, 0 } },
+            { { 4, 4, 0 }, { 0, 4, 0 } },
+            { { 0, 4, 0 }, { -4, 4, 0 } },
+            { { -4, 4, 0 }, { -4, -4, 0 } },
+            { { 0, 4, 0 }, { 0, 28, 0 } },
+        };
+        const std::vector<osg::Vec3f> finHull{
+            { -4, -4, 0 }, { 4, -4, 0 }, { 4, 4, 0 }, { 0, 28, 0 }, { -4, 4, 0 }
+        };
+        EXPECT_FALSE(MWRender::validateFallbackHull(finHull, protrudingFin, center, u, v, 1.f, 35.f, 0.45f));
+    }
+
+    TEST(CutSectionValidation, DistantPureChildAppendageBehindPlaneStaysOnHead)
+    {
+        // Component 0 (neck) spans z in [-4, 4] around x=0 with body weight on the negative side.
+        // Component 1 (frill) is weighted 100% to Head (cut.child) and flares behind z=0 at x=25.
+        const std::vector<osg::Vec3f> vertices{
+            // Neck tube (indices 0..5)
+            { -2, -2, -4 }, { 2, -2, -4 }, { 0, 2, -4 },
+            { -2, -2, 4 }, { 2, -2, 4 }, { 0, 2, 4 },
+            // Distant head frill flaring behind plane z=0 (indices 6..11)
+            { 22, -2, -6 }, { 28, -2, -6 }, { 25, 2, -6 },
+            { 22, -2, 6 }, { 28, -2, 6 }, { 25, 2, 6 },
+        };
+        const std::vector<std::array<unsigned, 3>> triangles{
+            { 0, 1, 3 }, { 1, 4, 3 }, { 1, 2, 4 }, { 2, 5, 4 }, { 2, 0, 5 }, { 0, 3, 5 },
+            { 6, 7, 9 }, { 7, 10, 9 }, { 7, 8, 10 }, { 8, 11, 10 }, { 8, 6, 11 }, { 6, 9, 11 },
+        };
+        const std::vector<float> detachedWeights{ 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+        const std::vector<float> jointWeights{ 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+        std::vector<unsigned> regions(vertices.size(), 0);
+        MWRender::CutIslands islands(vertices, triangles);
+        islands.classify(vertices, { 0, 0, 0 }, { 0, 0, 1 }, detachedWeights, 16u, regions, jointWeights, {}, 10.f);
+        // Neck splits cleanly across z=0.
+        EXPECT_EQ(regions[0], 0u);
+        EXPECT_EQ(regions[1], 0u);
+        EXPECT_EQ(regions[2], 0u);
+        EXPECT_EQ(regions[3], 16u);
+        EXPECT_EQ(regions[4], 16u);
+        EXPECT_EQ(regions[5], 16u);
+        // Entire frill stays on Head (region 16), never chopped onto the stump!
+        for (std::size_t i = 6; i < 12; ++i)
+            EXPECT_EQ(regions[i], 16u) << "frill vertex " << i;
+    }
 }
