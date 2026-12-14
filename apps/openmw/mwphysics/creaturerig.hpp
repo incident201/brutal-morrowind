@@ -67,6 +67,7 @@ namespace MWPhysics
         bool mHasGeometry = false; // enough source vertices for a hull, not just a joint pivot
         bool mHasDistalBone = false; // a joint or skinned child defines the end of the segment
         bool mIsWing = false;
+        bool mCutMembrane = false; // a continuous skin on a joint that also functions as an arm
         bool mIsTail = false;
         bool mIsAppendage = false; // tail, tentacle, antenna, long thin limb tip
         bool mIsThin = false;      // very high aspect ratio (e.g. netch tentacle, whip tail)

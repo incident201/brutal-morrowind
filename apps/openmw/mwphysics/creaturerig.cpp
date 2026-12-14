@@ -2973,6 +2973,10 @@ namespace MWPhysics
                 part.mHalfLength = std::max(halfSpan - part.mRadius, 0.1f);
                 part.mIsRider = riderBones.contains(lower);
                 part.mIsWing = containsAny(lower, { "wing" });
+                // The Winged Twilight has no separate wing bones. Its fingers
+                // stretch one membrane from the arm to the hip. Preserve the
+                // normal elbow joint and only change how its cut skin is fitted.
+                part.mCutMembrane = modelKey == "r\\wingedtwilight.nif" && containsAny(lower, { "upperarm", "forearm" });
                 part.mIsAppendage = containsAny(lower, { "tail", "ponytail", "tent", "tongue", "antena", "antenna", "rudder" })
                     || (!part.mIsRider && archetype == CreatureArchetype::Arthropod && i > 0
                         && !containsAny(lower, { "head", "body", "thorax", "abdomen", "chair" }));
@@ -3497,6 +3501,10 @@ namespace MWPhysics
         vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
         if (vertices.empty())
             return {};
+        // Spatial clustering can isolate a sliver of membrane and let it
+        // rotate through a one-sided floor. Keep one closed hull per link.
+        if (mCutMembrane)
+            return { computeConvexHull(vertices, sMinHullThickness, true) };
         const float thickness = std::clamp(mRadius * .08f, .4f, sMinHullThickness);
         // A clip may leave only one triangle or edge on this link. Let
         // the principal-axis padding give it volume at the actual rim.

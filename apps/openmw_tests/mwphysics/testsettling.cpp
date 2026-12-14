@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <apps/openmw/mwphysics/ragdoll.hpp>
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
 #include <apps/openmw/mwphysics/ragdollneutral.hpp>
@@ -1731,6 +1733,34 @@ namespace
                 EXPECT_TRUE(std::any_of(hull.mVertices.begin(), hull.mVertices.end(),
                     [&](const osg::Vec3f& v) { return (v - p).length() < .5f; }));
         }
+    }
+
+    TEST(CreatureRig, AClippedWingCannotLeaveATinyIsolatedCollisionShape)
+    {
+        CreatureRigPart part;
+        part.mRadius = 2.6f;
+        const auto fit = [&](float halfWidth) {
+            std::vector<osg::Vec3f> points;
+            for (float x : { -4.f, -2.f, 0.f, 2.f, 4.f })
+                for (float y : { -2.f, 2.f })
+                    for (float z : { -2.f, 2.f })
+                        points.emplace_back(x, y, z);
+            // The wing skin spans this gap, but its triangles have no
+            // intermediate vertices for the clustering pass to follow.
+            for (float x : { -5.f, -1.f, 1.f, 5.f })
+                for (float y : { 13.f - halfWidth, 13.f + halfWidth })
+                    for (float z : { -halfWidth, halfWidth })
+                        points.emplace_back(x, y, z);
+            return part.fitCutHulls(std::move(points));
+        };
+        part.mCutMembrane = true;
+        const auto thin = fit(.18f);
+        ASSERT_EQ(thin.size(), 1u);
+        EXPECT_TRUE(std::ranges::any_of(thin.front().mVertices, [](const auto& v) { return v.y() > 13.f; }));
+        EXPECT_EQ(fit(2.f).size(), 1u);
+        // Ordinary limbs can still use a separate hull for a second lobe.
+        part.mCutMembrane = false;
+        EXPECT_EQ(fit(2.f).size(), 2u);
     }
 
     TEST(CreatureRig, AThinLegNeedsSupportBetweenItsEndsOnlyWhenSkinConnectsThem)
