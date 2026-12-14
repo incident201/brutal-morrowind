@@ -108,6 +108,33 @@ namespace
         }
     }
 
+    TEST_F(RigGeometryTest, SharedVertexRetainsBothUnblendedSupportPoints)
+    {
+        SceneUtil::RigGeometry::BoneInfo first, second;
+        first.mName = "Finger A";
+        second.mName = "Finger B";
+        first.mInvBindMatrix.makeTranslate(-9, 0, 0);
+        second.mInvBindMatrix.makeTranslate(7, 0, 0);
+        rig->setBoneInfo({ first, second });
+        rig->setInfluences({ { { 0, .75f }, { 1, .25f } } });
+        const osg::NodePath path{ skeleton.get(), skin.get(), rig.get() };
+        std::vector<SceneUtil::RigGeometry::BoneVertex> supports;
+        const auto skinPoints = rig->collectDominantBoneVertices(path,
+            [](std::string_view name) { return osg::Matrixf::translate(0, 0, name == "Finger A" ? 0.f : 12.f); },
+            &supports);
+        ASSERT_EQ(skinPoints.size(), 1u);
+        EXPECT_EQ(skinPoints.front().mPosition, osg::Vec3f(-4, 0, 3));
+        ASSERT_EQ(supports.size(), 2u);
+        osg::Vec3f blend;
+        for (const auto& point : supports)
+        {
+            EXPECT_EQ(point.mIndex, 0);
+            EXPECT_EQ(point.mPosition, point.mBoneName == "Finger A" ? osg::Vec3f(-8, 0, 0) : osg::Vec3f(8, 0, 12));
+            blend += point.mPosition * point.mWeight;
+        }
+        EXPECT_EQ(blend, skinPoints.front().mPosition);
+    }
+
     TEST_F(RigGeometryTest, NestedSkinFollowsItsInfluencingBoneOnce)
     {
         osg::ref_ptr<osg::MatrixTransform> base = new osg::MatrixTransform;

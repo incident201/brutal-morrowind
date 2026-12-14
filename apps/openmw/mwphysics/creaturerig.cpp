@@ -744,7 +744,7 @@ namespace MWPhysics
             std::vector<std::string> mOrder; // lowercased names in DFS preorder
             std::set<std::string, std::less<>> mSkinBones; // lowercased
             std::set<std::string, std::less<>> mAnimatedPivots;
-            std::map<std::string, std::set<osg::Vec3f>, std::less<>> mWingEdges;
+            std::map<std::string, std::set<osg::Vec3f>, std::less<>> mWingEdges, mWingSupports;
             std::map<std::string, std::vector<LocalGroup>, std::less<>> mMaterialSurfaces;
             bool mSharedHem = false;
         };
@@ -782,7 +782,7 @@ namespace MWPhysics
         };
 
         void collectWingEdges(const SceneUtil::RigGeometry& mesh, TemplateData& data,
-            std::span<const SceneUtil::RigGeometry::DominantVertex> skin)
+            std::span<const SceneUtil::RigGeometry::BoneVertex> skin)
         {
             const auto geometry = mesh.getSourceGeometry();
             if (!geometry || !geometry->getVertexArray())
@@ -806,7 +806,7 @@ namespace MWPhysics
         }
 
         bool hasSharedHem(const SceneUtil::RigGeometry& mesh, const TemplateData& data,
-            std::span<const SceneUtil::RigGeometry::DominantVertex> skin, std::string_view left, std::string_view right)
+            std::span<const SceneUtil::RigGeometry::BoneVertex> skin, std::string_view left, std::string_view right)
         {
             const auto geometry = mesh.getSourceGeometry();
             if (!geometry || !geometry->getVertexArray())
@@ -885,9 +885,13 @@ namespace MWPhysics
                         it->second.mCarriesMesh = true;
                     return std::nullopt;
                 };
+                const bool winged = std::ranges::any_of(mData.mBones,
+                    [](const auto& bone) { return containsAny(bone.first, { "wing" }); });
                 for (const auto& [rig, path] : mRigGeoms)
                 {
-                    const auto domVerts = rig->collectDominantBoneVertices(path, boneWorld);
+                    std::vector<SceneUtil::RigGeometry::BoneVertex> contributions;
+                    const auto domVerts = rig->collectDominantBoneVertices(path, boneWorld,
+                        winged ? &contributions : nullptr);
                     std::map<std::string, std::vector<osg::Vec3f>, std::less<>> byBone;
                     for (const auto& dv : domVerts)
                     {
@@ -898,8 +902,24 @@ namespace MWPhysics
                             byBone[lower].push_back(dv.mPosition);
                         }
                     }
-                    if (std::ranges::any_of(byBone, [](const auto& g) { return containsAny(g.first, { "wing" }); }))
+                    if (winged && std::ranges::any_of(byBone,
+                            [](const auto& g) { return containsAny(g.first, { "wing" }); }))
+                    {
                         collectWingEdges(*rig, mData, domVerts);
+                        // Skinning blends the results of different inverse bind
+                        // matrices. The two endpoints can be far from their
+                        // average even when neighbouring fingers barely move.
+                        // Keep significant contributions on their own links.
+                        // Tiny weights would extend a finger across the wing.
+                        for (const auto& point : contributions)
+                        {
+                            if (point.mWeight < .25f)
+                                continue;
+                            const auto lower = Misc::StringUtils::lowerCase(point.mBoneName);
+                            if (containsAny(lower, { "wing" }))
+                                mData.mWingSupports[lower].insert(point.mPosition);
+                        }
+                    }
                     if (!mData.mSharedHem)
                     {
                         std::string_view left, right;
@@ -2760,6 +2780,33 @@ namespace MWPhysics
                 part.mHasGeometry = vertexCount >= 4;
                 part.mHulls = buildPartHulls(localGroups, radius, thickness, simplify);
 
+                // Adjacent fingers share skin. Its support points extend
+                // the collision envelope without adding material or mass.
+                float skinVolume = 0.f;
+                if (!td.mWingSupports.empty() && part.mHulls.size() == 1)
+                {
+                    bool extended = false;
+                    for (auto& group : localGroups)
+                    {
+                        if (!group.mMembrane)
+                            continue;
+                        const auto found = td.mWingSupports.find(group.mSource);
+                        if (found == td.mWingSupports.end())
+                            continue;
+                        for (const auto& point : found->second)
+                            if (const auto local = point * invBind; isFiniteVec(local))
+                            {
+                                group.mPoints.push_back(local);
+                                extended = true;
+                            }
+                    }
+                    if (extended)
+                    {
+                        skinVolume = part.mHulls.front().mVolume;
+                        part.mHulls = buildPartHulls(localGroups, radius, thickness, simplify);
+                    }
+                }
+
                 std::vector<CreatureHullFit::Child> children;
                 for (std::size_t g = 0; g < localGroups.size(); ++g)
                 {
@@ -2943,7 +2990,8 @@ namespace MWPhysics
                     part.mTwist = 16.f;
                 }
 
-                const float worldVol = part.mVolume * meanScale * meanScale * meanScale;
+                const float massVolume = skinVolume > 0.f ? skinVolume : part.mVolume;
+                const float worldVol = massVolume * meanScale * meanScale * meanScale;
                 partWorldVolumes[i] = std::max(worldVol, 1.f);
                 totalWorldVolume += partWorldVolumes[i];
             }

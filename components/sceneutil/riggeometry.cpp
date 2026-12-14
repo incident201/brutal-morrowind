@@ -348,10 +348,11 @@ namespace SceneUtil
         return result;
     }
 
-    std::vector<RigGeometry::DominantVertex> RigGeometry::collectDominantBoneVertices(const osg::NodePath& path,
-        const std::function<std::optional<osg::Matrixf>(std::string_view)>& boneWorld) const
+    std::vector<RigGeometry::BoneVertex> RigGeometry::collectDominantBoneVertices(const osg::NodePath& path,
+        const std::function<std::optional<osg::Matrixf>(std::string_view)>& boneWorld,
+        std::vector<BoneVertex>* contributions) const
     {
-        std::vector<DominantVertex> result;
+        std::vector<BoneVertex> result;
         if (!mData || !mSourceGeometry || path.size() < 2)
             return result;
         const auto* sourcePositions = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
@@ -406,6 +407,23 @@ namespace SceneUtil
                         matrix.ptr()[i] *= invTotal;
             }
             matrix *= suffix;
+            if (contributions && totalWeight > bestWeight)
+            {
+                for (const auto& [index, weight] : influences)
+                {
+                    if (index >= matrices.size() || !matrices[index] || weight <= 0.f)
+                        continue;
+                    const osg::Matrixf pose = *matrices[index] * suffix;
+                    for (unsigned short vertex : vertices)
+                    {
+                        if (vertex >= sourcePositions->size())
+                            continue;
+                        const osg::Vec3f point = (*sourcePositions)[vertex] * pose;
+                        if (std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z()))
+                            contributions->push_back({ mData->mBones[index].mName, point, weight / totalWeight, vertex });
+                    }
+                }
+            }
             const std::string& ownerName = mData->mBones[bestBone].mName;
             for (unsigned short vertex : vertices)
             {
