@@ -1697,6 +1697,33 @@ namespace
         }
     }
 
+    TEST(CreatureRig, AThinLegNeedsSupportBetweenItsEndsOnlyWhenSkinConnectsThem)
+    {
+        const auto frame = osg::Matrixf::rotate(.91f, osg::Vec3f(1, 2, 3)) * osg::Matrixf::translate(12, -8, 24);
+        CreatureHull upper, lower;
+        std::vector<osg::Vec3f> points;
+        for (auto* hull : { &upper, &lower })
+        {
+            const float z = hull == &upper ? 8.f : -8.f;
+            hull->mCenter = osg::Vec3f(0, 0, z) * frame;
+            for (float x : { -1.f, 1.f })
+                for (float y : { -1.f, 1.f })
+                    for (float dz : { -1.f, 1.f })
+                    {
+                        points.push_back(osg::Vec3f(x, y, z + dz) * frame);
+                        hull->mVertices.push_back(points.back());
+                    }
+        }
+        std::vector<std::array<unsigned, 3>> triangles{ { 0, 2, 4 }, { 9, 11, 13 } };
+        EXPECT_FALSE(upper.missesConnectingTriangle(lower, points, triangles, .5f));
+        triangles.push_back({ 0, 2, 9 });
+        EXPECT_TRUE(upper.missesConnectingTriangle(lower, points, triangles, .5f));
+        EXPECT_TRUE(lower.missesConnectingTriangle(upper, points, triangles, .5f));
+        EXPECT_FALSE(upper.missesConnectingTriangle(lower, points, triangles, 15.f));
+        lower.mVertices.push_back(osg::Vec3f(9, 0, -8) * frame);
+        EXPECT_FALSE(upper.missesConnectingTriangle(lower, points, triangles, .5f));
+    }
+
     TEST(CreatureRig, ThinAppendagesRetainTheirLongAxisAndSurfaceNormal)
     {
         osg::Vec3f along(3, -7, 11);

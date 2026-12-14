@@ -81,6 +81,39 @@ namespace MWPhysics
         bool mSimplify;
     };
 
+    bool CreatureHull::missesConnectingTriangle(const CreatureHull& other, std::span<const osg::Vec3f> points,
+        std::span<const std::array<unsigned, 3>> triangles, float minThickness) const
+    {
+        if (triangles.empty())
+            return false;
+        osg::Vec3f axis = other.mCenter - mCenter;
+        axis.normalize();
+        float nearEnd = mCenter * axis;
+        float farEnd = other.mCenter * axis;
+        for (const auto& v : mVertices)
+            nearEnd = std::max(nearEnd, v * axis);
+        for (const auto& v : other.mVertices)
+            farEnd = std::min(farEnd, v * axis);
+
+        // A sparse shin can have almost all of its vertices at the ends.
+        // Clustering them into two small hulls leaves the entire shaft
+        // unsupported. Keep real gaps and the recesses of broad shells.
+        const float gap = farEnd - nearEnd;
+        const auto narrow = [&](const CreatureHull& hull) {
+            return std::ranges::all_of(hull.mVertices, [&](const auto& v) {
+                return ((v - hull.mCenter) ^ axis).length2() < .25f * gap * gap;
+            });
+        };
+        if (gap <= minThickness || !narrow(*this) || !narrow(other))
+            return false;
+        return std::ranges::any_of(triangles, [&](const auto& indices) {
+            const float a = points[indices[0]] * axis;
+            const float b = points[indices[1]] * axis;
+            const float c = points[indices[2]] * axis;
+            return std::min({ a, b, c }) <= nearEnd + minThickness && std::max({ a, b, c }) >= farEnd - minThickness;
+        });
+    }
+
     // Use the same eigensolver as Jolt's principal inertia calculation.
     // Pivot selection needs the largest principal axis first.
     std::array<osg::Vec3f, 3> creaturePrincipalAxes(
@@ -511,6 +544,11 @@ namespace MWPhysics
                 const float ratio = volSum / std::max(single.mVolume, 1.f);
                 if (ratio < maxAcceptRatio && ratio < bestRatio)
                 {
+                    if (candidate.size() == 2 && std::ranges::any_of(groups, [&](const LocalGroup& group) {
+                            return candidate[0].missesConnectingTriangle(
+                                candidate[1], group.mPoints, group.mTriangles, minThickness);
+                        }))
+                        return;
                     bestRatio = ratio;
                     bestSplit = std::move(candidate);
                 }
@@ -2261,7 +2299,12 @@ namespace MWPhysics
             // Restore articulated limbs hidden by the overall size of a
             // winged creature or the combined bounds of a mount and rider.
             const bool flyer = archetype == CreatureArchetype::Flyer;
-            if (!isUprightBiped && (skinned || remappedHolders || flyer))
+            // The common part budget can weld just some of a scrib's
+            // knees. Restore full-sized animated segments on all sides,
+            // keeping small claws on their respective lower legs.
+            const bool legChains = !skinned && archetype == CreatureArchetype::Arthropod
+                && parts.size() >= sMaxParts;
+            if (!isUprightBiped && (skinned || remappedHolders || flyer || legChains))
             {
                 std::map<std::string, std::string, std::less<>> reassigned;
                 std::set<std::string, std::less<>> added;
@@ -2321,13 +2364,16 @@ namespace MWPhysics
                             linked.insert(bone);
                         }
                     }
-                    if (linked.empty())
+                    if (!legChains && linked.empty())
                         continue;
                     articulatedBase = true;
                     std::set<std::string, std::less<>> joints;
                     for (const auto& [bone, segment] : animated)
-                        if (segment.diagonal() > (linked.contains(bone) ? .04f : minSizeRatio) * bodyDiag)
+                    {
+                        const float cutoff = !legChains && linked.contains(bone) ? .04f : minSizeRatio;
+                        if (segment.diagonal() > cutoff * bodyDiag)
                             joints.insert(bone);
+                    }
                     for (const auto& group : part.mModelGroups)
                     {
                         if (group.mSkinned)
@@ -2403,7 +2449,7 @@ namespace MWPhysics
                 // joints under the normal size threshold. Welding a folded
                 // leg into one lever can pin the thorax against the floor.
                 // Keep all linked pivots together or leave the rig intact.
-                const std::size_t budget = skinned || flyer ? LimbSevering::MaxParts : sMaxParts;
+                const std::size_t budget = skinned || flyer || legChains ? LimbSevering::MaxParts : sMaxParts;
                 if (!added.empty() && parts.size() + added.size() <= budget)
                 {
                     preserveLayout();

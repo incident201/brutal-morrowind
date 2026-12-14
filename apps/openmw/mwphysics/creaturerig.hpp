@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +42,9 @@ namespace MWPhysics
         osg::Vec3f mCenter;
         float mVolume = 0.f;
         float mMinThickness = 1.f;
+
+        bool missesConnectingTriangle(const CreatureHull& other, std::span<const osg::Vec3f> points,
+            std::span<const std::array<unsigned, 3>> triangles, float minThickness) const;
     };
 
     struct CreatureHullFit;
