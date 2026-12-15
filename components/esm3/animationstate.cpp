@@ -65,6 +65,8 @@ namespace ESM
             if (mShieldProjectiles.size() >= MaxStuckProjectiles || !projectile.mReference.isSet()
                 || !checkTransform(projectile.mTransform))
                 esm.fail("Invalid embedded shield projectile");
+            if (!esm.applyContentFileMapping(projectile.mReference))
+                continue;
             mShieldProjectiles.push_back(projectile);
         }
     }

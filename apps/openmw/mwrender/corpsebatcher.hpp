@@ -93,7 +93,13 @@ namespace MWRender
             }
         };
 
-        using MergedStateCache = std::unordered_map<StateStackKey, osg::ref_ptr<const osg::StateSet>, StateStackHash>;
+        struct CachedMergedState
+        {
+            std::vector<osg::observer_ptr<const osg::StateSet>> inputs;
+            osg::ref_ptr<const osg::StateSet> merged;
+        };
+
+        using MergedStateCache = std::unordered_map<StateStackKey, CachedMergedState, StateStackHash>;
 
         struct Entry
         {
@@ -130,6 +136,7 @@ namespace MWRender
         bool snapshotCorpse(osg::Node& baseNode, std::vector<BakedPiece>& outPieces);
         void rebuildBucket(Bucket& bucket);
         void dropBucketNode(Bucket& bucket);
+        void pruneMergedStateCache();
 
         osg::ref_ptr<osg::Group> mRootNode;
         osg::ref_ptr<osg::Group> mBatchRoot;

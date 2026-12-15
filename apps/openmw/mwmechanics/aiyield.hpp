@@ -13,7 +13,7 @@ namespace MWMechanics
     class AiYield final : public TypedAiPackage<AiYield>
     {
     public:
-        AiYield(const MWWorld::Ptr& player, const osg::Vec3f& pushDir, bool returnToPost,
+        AiYield(const osg::Vec3f& pushDir, bool returnToPost,
             const osg::Vec3f& postPos, float postYaw, int chainDepth = 0);
 
         bool execute(const MWWorld::Ptr& actor, CharacterController& characterController, AiState& state,
@@ -47,7 +47,6 @@ namespace MWMechanics
         bool chooseYieldTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& player, bool preferRetreat);
         void nudgeBlockingNeighbors(const MWWorld::Ptr& actor, const MWWorld::Ptr& player, const osg::Vec3f& moveDir);
 
-        MWWorld::Ptr mPlayer;
         osg::Vec3f mPushDir;
         bool mReturnToPost = false;
         osg::Vec3f mPostPos;

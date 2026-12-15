@@ -142,10 +142,9 @@ namespace MWMechanics
         }
     }
 
-    AiYield::AiYield(const MWWorld::Ptr& player, const osg::Vec3f& pushDir, bool returnToPost,
+    AiYield::AiYield(const osg::Vec3f& pushDir, bool returnToPost,
         const osg::Vec3f& postPos, float postYaw, int chainDepth)
-        : mPlayer(player)
-        , mPushDir(horizontalUnit(pushDir))
+        : mPushDir(horizontalUnit(pushDir))
         , mReturnToPost(returnToPost)
         , mPostPos(postPos)
         , mPostYaw(postYaw)
@@ -360,7 +359,7 @@ namespace MWMechanics
                 continue;
 
             const ESM::Position nPos = neighbor.getRefData().getPosition();
-            seq.stack(AiYield(player, moveDir, shouldReturnToPost(neighbor), nPos.asVec3(), nPos.rot[2],
+            seq.stack(AiYield(moveDir, shouldReturnToPost(neighbor), nPos.asVec3(), nPos.rot[2],
                 mChainDepth + 1), neighbor);
         }
     }
@@ -368,14 +367,15 @@ namespace MWMechanics
     bool AiYield::execute(
         const MWWorld::Ptr& actor, CharacterController& /*characterController*/, AiState& /*state*/, float duration)
     {
-        if (!canNpcYield(actor, mPlayer))
+        const MWWorld::Ptr player = getPlayer();
+        if (!canNpcYield(actor, player))
             return true;
 
         auto& movement = actor.getClass().getMovementSettings(actor);
         auto& stats = actor.getClass().getCreatureStats(actor);
         const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
         const float actorYaw = actor.getRefData().getPosition().rot[2];
-        const osg::Vec3f playerPos = mPlayer.getRefData().getPosition().asVec3();
+        const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
         const float distToPlayer = std::hypot(playerPos.x() - actorPos.x(), playerPos.y() - actorPos.y());
 
         if (!mHasTarget && mPhase == Phase::Yielding)
@@ -383,7 +383,7 @@ namespace MWMechanics
             mLastProgressPos = actorPos;
             mPhaseTime = 0.f;
             mProgressTimer = 0.f;
-            if (!chooseYieldTarget(actor, mPlayer, false))
+            if (!chooseYieldTarget(actor, player, false))
                 return true; // No safe place to yield (e.g. narrow ledge or surrounded by water).
         }
 
@@ -414,7 +414,7 @@ namespace MWMechanics
                     mProgressTimer = 0.f;
                     if (moved2 < 6.f * 6.f)
                     {
-                        if (mRetries < 1 && chooseYieldTarget(actor, mPlayer, true))
+                        if (mRetries < 1 && chooseYieldTarget(actor, player, true))
                         {
                             ++mRetries;
                             mPhaseTime = 0.f;
@@ -433,7 +433,7 @@ namespace MWMechanics
                 }
 
                 const osg::Vec3f moveDir = horizontalUnit(toTarget);
-                nudgeBlockingNeighbors(actor, mPlayer, moveDir);
+                nudgeBlockingNeighbors(actor, player, moveDir);
 
                 if (distXY <= 72.f)
                 {
@@ -477,7 +477,7 @@ namespace MWMechanics
                 if (mRetriggerRequested)
                 {
                     mRetriggerRequested = false;
-                    if (chooseYieldTarget(actor, mPlayer, true))
+                    if (chooseYieldTarget(actor, player, true))
                     {
                         mPhase = Phase::Yielding;
                         mPhaseTime = 0.f;
@@ -511,7 +511,7 @@ namespace MWMechanics
                 if (mRetriggerRequested && distToPlayer < 62.f)
                 {
                     mRetriggerRequested = false;
-                    if (chooseYieldTarget(actor, mPlayer, false))
+                    if (chooseYieldTarget(actor, player, false))
                     {
                         mPhase = Phase::Yielding;
                         mPhaseTime = 0.f;

@@ -57,6 +57,7 @@ namespace SceneUtil
         {
             auto& geometry = buffer.geometry;
             geometry = new osg::Geometry;
+            geometry->setDataVariance(osg::Object::DYNAMIC);
             geometry->setName("Surface decal");
             geometry->setNodeMask(mask);
             geometry->setStateSet(state);

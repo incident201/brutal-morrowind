@@ -1249,6 +1249,37 @@ namespace ESM
             EXPECT_EQ(result.mId, record.mId);
         }
 
+        TEST(Esm3SaveLoadBrutalHardeningTest, shieldProjectilesApplyContentFileMapping)
+        {
+            AnimationState input;
+            const std::array<float, 16> identity{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+            input.mShieldProjectiles.push_back({ FormId{ 101u, 1 }, identity });
+            input.mShieldProjectiles.push_back({ FormId{ 202u, 2 }, identity });
+            input.mShieldProjectiles.push_back({ FormId{ 303u, -1 }, identity });
+
+            ESMWriter writer;
+            auto stream = std::make_unique<std::stringstream>();
+            writer.setFormatVersion(CurrentSaveGameFormatVersion);
+            writer.save(*stream);
+            writer.startRecord(fakeRecordId);
+            input.save(writer);
+            writer.endRecord(fakeRecordId);
+
+            std::map<int, int> mapping{ { 1, 4 } }; // Plugin 1 remapped to 4, plugin 2 removed.
+            ESMReader reader;
+            reader.open(std::move(stream), "shield-projectiles-test");
+            reader.setContentFileMapping(&mapping);
+            ASSERT_TRUE(reader.hasMoreRecs());
+            ASSERT_EQ(reader.getRecName(), fakeRecordId);
+            reader.getRecHeader();
+
+            AnimationState output;
+            output.load(reader);
+            ASSERT_EQ(output.mShieldProjectiles.size(), 2u);
+            EXPECT_EQ(output.mShieldProjectiles[0].mReference, (FormId{ 101u, 4 }));
+            EXPECT_EQ(output.mShieldProjectiles[1].mReference, (FormId{ 303u, -1 }));
+        }
+
         INSTANTIATE_TEST_SUITE_P(FormatVersions, Esm3SaveLoadRecordTest, ValuesIn(getFormats()));
     }
 }

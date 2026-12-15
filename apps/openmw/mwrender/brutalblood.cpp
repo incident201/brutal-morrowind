@@ -1406,6 +1406,7 @@ namespace MWRender
             {
                 // Keep changing UV scale out of the immutable static batches.
                 built.growth = new osg::Uniform("bloodScale", poolScale(splat, hour));
+                built.growth->setDataVariance(osg::Object::DYNAMIC);
                 osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
                 color->push_back(osg::Vec4f(fade, dry, splat.opacity, 1.f));
                 geometry->setColorArray(color, osg::Array::BIND_OVERALL);
@@ -1423,6 +1424,7 @@ namespace MWRender
         if (built.growth)
         {
             osg::ref_ptr<osg::StateSet> growing = new osg::StateSet(*look, osg::CopyOp::SHALLOW_COPY);
+            growing->setDataVariance(osg::Object::DYNAMIC);
             growing->addUniform(built.growth,
                 osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED);
             transform->setStateSet(growing);
@@ -1779,7 +1781,8 @@ namespace MWRender
             [](const Candidate& a, const Candidate& b) { return a.mark->hour > b.mark->hour; });
 
         std::map<ESM::RefNum, std::bitset<MaxWeaponMarks>> selected;
-        std::size_t remaining = MaxSaveBytes - world.data.size() - out.data.size() - sizeof(std::uint32_t);
+        const std::size_t usedBytes = world.data.size() + out.data.size() + sizeof(std::uint32_t);
+        std::size_t remaining = usedBytes < MaxSaveBytes ? MaxSaveBytes - usedBytes : 0;
         for (const Candidate& c : candidates)
         {
             const auto& m = *c.mark;

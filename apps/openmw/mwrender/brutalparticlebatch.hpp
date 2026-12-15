@@ -55,6 +55,7 @@ namespace MWRender
             if (!buffer.geometry)
             {
                 buffer.geometry = new osg::Geometry;
+                buffer.geometry->setDataVariance(osg::Object::DYNAMIC);
                 // Exclude batched particles from the transparent depth post-pass
                 // (TransparentDepthBinCallback checks drawable node mask == Mask_ParticleSystem),
                 // preventing rectangular quads from polluting post-processing depth.
@@ -81,14 +82,14 @@ namespace MWRender
                 camRight.set(1.f, 0.f, 0.f);
             if (camUp.normalize() < 1e-5f)
                 camUp.set(0.f, 1.f, 0.f);
-            auto ordered = mParticles;
-            std::stable_sort(ordered.begin(), ordered.end(), [&](const auto& a, const auto& b) {
+            mOrderedScratch.assign(mParticles.begin(), mParticles.end());
+            std::stable_sort(mOrderedScratch.begin(), mOrderedScratch.end(), [&](const auto& a, const auto& b) {
                 return (a.position * modelView).z() < (b.position * modelView).z();
             });
             const auto* quad = static_cast<const osg::Geometry*>(mSource->getDrawable(0));
             const auto& corners = *static_cast<const osg::Vec3Array*>(quad->getVertexArray());
             const auto& uv = *static_cast<const osg::Vec2Array*>(quad->getTexCoordArray(0));
-            for (const auto& particle : ordered)
+            for (const auto& particle : mOrderedScratch)
             {
                 osg::Vec3f dirX = camRight;
                 osg::Vec3f dirY = camUp;
@@ -153,6 +154,7 @@ namespace MWRender
         osg::ref_ptr<osg::Billboard> mSource;
         osg::ref_ptr<osg::StateSet> mState;
         std::vector<Particle> mParticles;
+        std::vector<Particle> mOrderedScratch;
         std::map<osg::Camera*, View> mBuffers;
     };
 }

@@ -681,7 +681,6 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 const JPH::Body* body = mBodies[i];
-                if (!body->IsInBroadPhase()) continue;
                 if (!body || !body->IsInBroadPhase())
                     continue;
                 const float d2 = (centerOfMass(*body) - point).LengthSq();
@@ -707,7 +706,6 @@ namespace MWPhysics
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 const JPH::Body* body = mBodies[i];
-                if (!body->IsInBroadPhase()) continue;
                 if (!body || !body->IsInBroadPhase() || !body->IsDynamic()
                     || !std::isfinite(inverseMass(*body)) || inverseMass(*body) <= 0)
                     continue;

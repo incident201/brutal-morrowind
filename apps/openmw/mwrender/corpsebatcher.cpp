@@ -138,11 +138,26 @@ namespace MWRender
             {
                 typename Cache::key_type key{ effective };
                 if (auto it = cache->find(key); it != cache->end())
-                    return it->second;
+                {
+                    bool valid = it->second.inputs.size() == effective.size();
+                    for (std::size_t i = 0; valid && i < effective.size(); ++i)
+                    {
+                        osg::ref_ptr<const osg::StateSet> locked;
+                        valid = it->second.inputs[i].lock(locked) && locked.get() == effective[i];
+                    }
+                    if (valid && it->second.merged)
+                        return it->second.merged;
+                    cache->erase(it);
+                }
                 osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
                 for (std::size_t i = 1; i < effective.size(); ++i)
                     merged->merge(*effective[i]);
-                cache->emplace(std::move(key), merged);
+                typename Cache::mapped_type cached;
+                cached.inputs.reserve(effective.size());
+                for (const osg::StateSet* ss : effective)
+                    cached.inputs.emplace_back(ss);
+                cached.merged = merged;
+                cache->emplace(std::move(key), std::move(cached));
                 return merged;
             }
             osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
@@ -678,6 +693,19 @@ namespace MWRender
         mEntries.erase(it);
     }
 
+    void CorpseBatcher::pruneMergedStateCache()
+    {
+        if (mEntries.empty())
+        {
+            mMergedStateCache.clear();
+            return;
+        }
+        std::erase_if(mMergedStateCache, [](const auto& kv) {
+            return std::any_of(kv.second.inputs.begin(), kv.second.inputs.end(),
+                [](const osg::observer_ptr<const osg::StateSet>& input) { return !input.valid(); });
+        });
+    }
+
     void CorpseBatcher::removeCell(const MWWorld::CellStore* cell)
     {
         std::vector<const MWWorld::LiveCellRefBase*> toRemove;
@@ -686,7 +714,23 @@ namespace MWRender
                 toRemove.push_back(ref);
         for (const auto* ref : toRemove)
             unbake(ref);
-        update();
+        // Drop and erase emptied buckets immediately without rotating mDeferredDrops:
+        // cell transitions/loadGame invoke removeCell() once per unloaded cell in the same frame,
+        // so rotating mDropSlot here would defeat the 2-frame draw-thread grace window.
+        for (auto it = mBuckets.begin(); it != mBuckets.end();)
+        {
+            if (it->second.members.empty())
+            {
+                dropBucketNode(it->second);
+                mBucketIndex.erase(it->second.key);
+                it = mBuckets.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        pruneMergedStateCache();
     }
 
     void CorpseBatcher::dropBucketNode(Bucket& bucket)

@@ -1,5 +1,8 @@
 #include "refdata.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <components/esm3/objectstate.hpp>
 #include <components/esm4/loadachr.hpp>
 #include <components/esm4/loadrefr.hpp>
@@ -233,9 +236,25 @@ namespace MWWorld
 
     void RefData::setReleasedMotion(const ESM::ReleasedEquipmentMotion& motion)
     {
-        if (mReleasedEquipment && mReleasedEquipment->mMotion != motion)
+        if (!mReleasedEquipment)
+            return;
+        ESM::ReleasedEquipmentMotion sanitized = motion;
+        if (sanitized.mState == ESM::ReleasedEquipmentMotion::State::Moving)
         {
-            mReleasedEquipment->mMotion = motion;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (!std::isfinite(sanitized.mLinear[i]) || !std::isfinite(sanitized.mAngular[i]))
+                {
+                    sanitized = { ESM::ReleasedEquipmentMotion::State::Asleep };
+                    break;
+                }
+                sanitized.mLinear[i] = std::clamp(sanitized.mLinear[i], -1e6f, 1e6f);
+                sanitized.mAngular[i] = std::clamp(sanitized.mAngular[i], -1e6f, 1e6f);
+            }
+        }
+        if (mReleasedEquipment->mMotion != sanitized)
+        {
+            mReleasedEquipment->mMotion = sanitized;
             mChanged = true;
         }
     }

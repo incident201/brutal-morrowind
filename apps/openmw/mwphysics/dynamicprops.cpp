@@ -12,6 +12,8 @@
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/misc/convert.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace MWPhysics
@@ -244,7 +246,13 @@ namespace MWPhysics
                 return { State::Asleep };
             const auto v = body.GetLinearVelocity();
             const auto w = body.GetAngularVelocity();
-            return { State::Moving, { v.GetX(), v.GetY(), v.GetZ() }, { w.GetX(), w.GetY(), w.GetZ() } };
+            if (v.IsNaN() || w.IsNaN() || !std::isfinite(v.LengthSq()) || !std::isfinite(w.LengthSq()))
+                return { State::Asleep };
+            return { State::Moving,
+                { std::clamp(v.GetX(), -1e6f, 1e6f), std::clamp(v.GetY(), -1e6f, 1e6f),
+                    std::clamp(v.GetZ(), -1e6f, 1e6f) },
+                { std::clamp(w.GetX(), -1e6f, 1e6f), std::clamp(w.GetY(), -1e6f, 1e6f),
+                    std::clamp(w.GetZ(), -1e6f, 1e6f) } };
         }
     }
 

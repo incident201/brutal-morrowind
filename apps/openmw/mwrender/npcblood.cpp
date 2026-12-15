@@ -250,7 +250,9 @@ namespace MWRender
             if (!source)
                 return {};
             osg::ref_ptr<osg::Geometry> result = new osg::Geometry;
-            osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array(*source);
+            result->setUseVertexBufferObjects(false);
+            // Construct CPU-only array via iterator range so we never attach to source's live VBO.
+            osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array(source->begin(), source->end());
             if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(s.drawable.get()))
             {
                 const auto& targets = morph->getMorphTargetList();

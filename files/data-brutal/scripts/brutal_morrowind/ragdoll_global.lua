@@ -150,7 +150,7 @@ return {
                     local limbPose = entry.limbs and type(entry.limbSavedPose)=='string'
                         and entry.limbSavedPose:match('^LSP[123]')
                     if not state and entry.fromSave and limbPose=='LSP3' and type(entry.limbAssembly)=='string'
-                        and entry.limbAssembly:match('^RGB[12]') then
+                        and entry.limbAssembly:match('^RGB[123]') then
                         -- Fit the original connected skeleton before restoring its
                         -- separate pieces. The current death animation can have
                         -- different shoulder and neck pivots and joint limits.

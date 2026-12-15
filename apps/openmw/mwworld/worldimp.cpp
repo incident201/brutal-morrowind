@@ -3417,14 +3417,16 @@ namespace MWWorld
         const auto visit = [&](const Ptr& item) {
             if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
                 return true;
-            const auto* baseNode = item.getRefData().getBaseNode();
-            const auto* object = mPhysics->getObject(item);
-            if (!baseNode || (object && object->isDynamic()))
-                return true;
             const osg::Vec3f pos = item.getRefData().getPosition().asVec3();
             if (pos.x() < allMin.x() - coarseMargin || pos.x() > allMax.x() + coarseMargin
                 || pos.y() < allMin.y() - coarseMargin || pos.y() > allMax.y() + coarseMargin
                 || pos.z() < allMin.z() - coarseMargin || pos.z() > allMax.z() + coarseMargin)
+                return true;
+            const auto* baseNode = item.getRefData().getBaseNode();
+            if (!baseNode)
+                return true;
+            const auto* object = mPhysics->getObject(item);
+            if (object && object->isDynamic())
                 return true;
             const osg::BoundingSphere bs = baseNode->getBound();
             const osg::Vec3f center = bs.valid() ? bs.center() : pos;
@@ -3437,6 +3439,16 @@ namespace MWWorld
 
         for (CellStore* cell : mWorldScene->getActiveCells())
         {
+            const auto* cellRecord = cell->getCell();
+            if (cellRecord && cellRecord->isExterior())
+            {
+                const float cellSize = static_cast<float>(ESM::Cell::sSize);
+                const float cellMinX = static_cast<float>(cellRecord->getGridX()) * cellSize;
+                const float cellMinY = static_cast<float>(cellRecord->getGridY()) * cellSize;
+                if (cellMinX + cellSize < allMin.x() - coarseMargin || cellMinX > allMax.x() + coarseMargin
+                    || cellMinY + cellSize < allMin.y() - coarseMargin || cellMinY > allMax.y() + coarseMargin)
+                    continue;
+            }
             cell->forEachType<ESM::Book>(visit);
             cell->forEachType<ESM::Miscellaneous>(visit);
             cell->forEachType<ESM::Potion>(visit);

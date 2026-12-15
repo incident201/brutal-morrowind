@@ -137,8 +137,20 @@ namespace MWRender
                 source = morph->getSourceGeometry();
                 if (!source)
                     throw std::runtime_error("Missing equipped morph source");
-                posed = new osg::Geometry(*source, osg::CopyOp::DEEP_COPY_ARRAYS);
-                auto* positions = dynamic_cast<osg::Vec3Array*>(posed->getVertexArray());
+                // Build a CPU-only geometry via iterator ranges so transient arrays never
+                // attach to source's live VertexBufferObject while the draw thread uses it.
+                const auto* srcVerts = dynamic_cast<const osg::Vec3Array*>(source->getVertexArray());
+                if (!srcVerts)
+                    throw std::runtime_error("Missing equipped morph vertices");
+                posed = new osg::Geometry;
+                posed->setUseVertexBufferObjects(false);
+                osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array(srcVerts->begin(), srcVerts->end());
+                posed->setVertexArray(positions);
+                if (const auto* srcNorms = dynamic_cast<const osg::Vec3Array*>(source->getNormalArray()))
+                    posed->setNormalArray(new osg::Vec3Array(srcNorms->begin(), srcNorms->end()),
+                        static_cast<osg::Array::Binding>(srcNorms->getBinding()));
+                if (const auto* srcTangs = dynamic_cast<const osg::Vec4Array*>(source->getTexCoordArray(7)))
+                    posed->setTexCoordArray(7, new osg::Vec4Array(srcTangs->begin(), srcTangs->end()));
                 const auto& targets = morph->getMorphTargetList();
                 if (positions && !targets.empty())
                 {

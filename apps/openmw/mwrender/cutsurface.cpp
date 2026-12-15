@@ -31,7 +31,9 @@ namespace MWRender
         {
             // Arrays are private, including their buffer objects. Materials
             // remain immutable and shared with this actor's prepared surface.
-            buffer = new osg::Geometry(*this, osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES);
+            buffer = new osg::Geometry(*this,
+                osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES | osg::CopyOp::DEEP_COPY_OBJECTS);
+            buffer->setDataVariance(osg::Object::DYNAMIC);
             buffer->setCullingActive(false);
             osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
             vbo->setUsage(GL_DYNAMIC_DRAW_ARB);
@@ -59,7 +61,7 @@ namespace MWRender
         if (!mDraw[0])
             return nullptr;
         if (!mPick)
-            mPick = new osg::Geometry(*this, osg::CopyOp::DEEP_COPY_ARRAYS);
+            mPick = new osg::Geometry(*this, osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_OBJECTS);
         return pose(mPick.get(), sQuery) ? mPick.get() : nullptr;
     }
 

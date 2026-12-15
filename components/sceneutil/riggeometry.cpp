@@ -176,16 +176,21 @@ namespace SceneUtil
         {
             const auto* source = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
             if (!source) return {};
+            // Pure CPU arrays constructed via iterator range so OSG never attaches
+            // transient snapshot arrays to mSourceGeometry's shared VertexBufferObject
+            // while DrawThreadPerContext is compiling it.
             out = new osg::Geometry;
-            out->setVertexArray(new osg::Vec3Array(*source));
+            out->setUseVertexBufferObjects(false);
+            out->setVertexArray(new osg::Vec3Array(source->begin(), source->end()));
             if (dynamicArraysOnly && !positionsOnly)
             {
                 // Actor-owned transient skinning output. Do not clone materials,
                 // textures, topology, or cached model state on every frame.
                 if (const auto* normals = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray()))
-                    out->setNormalArray(new osg::Vec3Array(*normals), static_cast<osg::Array::Binding>(normals->getBinding()));
+                    out->setNormalArray(new osg::Vec3Array(normals->begin(), normals->end()),
+                        static_cast<osg::Array::Binding>(normals->getBinding()));
                 if (const auto* tangents = dynamic_cast<const osg::Vec4Array*>(mSourceGeometry->getTexCoordArray(7)))
-                    out->setTexCoordArray(7, new osg::Vec4Array(*tangents));
+                    out->setTexCoordArray(7, new osg::Vec4Array(tangents->begin(), tangents->end()));
             }
         }
         else

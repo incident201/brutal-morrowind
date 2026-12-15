@@ -308,6 +308,40 @@ namespace
         EXPECT_EQ(sourceVbo->getNumBufferData(), initialDataCount);
     }
 
+    TEST_F(RigGeometryTest, SnapshotWorldGeometryDoesNotTouchAnyVBO)
+    {
+        source->setUseVertexBufferObjects(true);
+        osg::ref_ptr<osg::VertexBufferObject> sourceVbo = new osg::VertexBufferObject;
+        positions->setVertexBufferObject(sourceVbo);
+        normals->setVertexBufferObject(sourceVbo);
+        tangents->setVertexBufferObject(sourceVbo);
+        rig->setSourceGeometry(source);
+
+        const unsigned initialDataCount = sourceVbo->getNumBufferData();
+        ASSERT_GT(initialDataCount, 0u);
+
+        osg::NodePath path{ skeleton.get(), rig.get() };
+        const auto boneWorld = [](std::string_view) -> std::optional<osg::Matrixf> {
+            return osg::Matrixf::translate(5.f, 2.f, -3.f);
+        };
+        for (const bool positionsOnly : { true, false })
+        {
+            osg::ref_ptr<osg::Geometry> snapped = rig->snapshotWorldGeometry(path, boneWorld, positionsOnly, true);
+            ASSERT_NE(snapped, nullptr);
+            ASSERT_NE(snapped->getVertexArray(), nullptr);
+            EXPECT_NE(snapped->getVertexArray()->getBufferObject(), sourceVbo.get());
+            if (!positionsOnly)
+            {
+                ASSERT_NE(snapped->getNormalArray(), nullptr);
+                EXPECT_NE(snapped->getNormalArray()->getBufferObject(), sourceVbo.get());
+                ASSERT_NE(snapped->getTexCoordArray(7), nullptr);
+                EXPECT_NE(snapped->getTexCoordArray(7)->getBufferObject(), sourceVbo.get());
+            }
+            EXPECT_EQ(sourceVbo->getNumBufferData(), initialDataCount);
+        }
+        EXPECT_EQ(sourceVbo->getNumBufferData(), initialDataCount);
+    }
+
     TEST_F(RigGeometryTest, DISABLED_DenseRestingMeshBenchmark)
     {
         // Opt-in CPU benchmark for the high polygon creature replacements in

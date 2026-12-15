@@ -1897,7 +1897,7 @@ namespace MWMechanics
             {
                 const ESM::Position npcPos = blockingNpc.getRefData().getPosition();
                 const bool returnToPost = AiYield::shouldReturnToPost(blockingNpc);
-                seq.stack(AiYield(player, mPushYieldDir, returnToPost, npcPos.asVec3(), npcPos.rot[2], 0), blockingNpc);
+                seq.stack(AiYield(mPushYieldDir, returnToPost, npcPos.asVec3(), npcPos.rot[2], 0), blockingNpc);
             }
             mPushYieldTime = 0.12f;
         }
