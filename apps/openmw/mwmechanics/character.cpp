@@ -5889,9 +5889,9 @@ namespace MWMechanics
 
                 const auto& game = Settings::game();
                 const bool brutalSprintDrains = isPlayer && mBrutalSprinting && game.mBrutalEnabled
-                    && game.mBrutalStamina && game.mBrutalStaminaSprint && game.mKineticPlayerMovement;
-                const bool skipVanillaMovementFatigue = isPlayer && game.mBrutalEnabled && game.mBrutalStamina
-                    && (!game.mBrutalStaminaVanillaMovement || brutalSprintDrains);
+                    && game.mKineticPlayerMovement && (!game.mBrutalStamina || game.mBrutalStaminaSprint);
+                const bool skipVanillaMovementFatigue = isPlayer && game.mBrutalEnabled
+                    && ((game.mBrutalStamina && !game.mBrutalStaminaVanillaMovement) || brutalSprintDrains);
                 if (!godmode && !skipVanillaMovementFatigue)
                 {
                     // reduce fatigue

@@ -271,6 +271,26 @@ local function canKick()
         and types.Actor.canMove(self) and not types.Actor.isSwimming(self)
 end
 
+local function isActionExhausted()
+    if I.BrutalStamina and type(I.BrutalStamina.isActionExhausted) == 'function' then
+        return I.BrutalStamina.isActionExhausted()
+    end
+    if settings.get('staminaCombat') and types.Actor.isAttackExhausted and types.Actor.isAttackExhausted(self) then
+        return true
+    end
+    local fatigue = types.Actor.stats.dynamic.fatigue(self)
+    return fatigue.current <= 0
+end
+
+local function spendActionStamina(units)
+    if I.BrutalStamina and type(I.BrutalStamina.spendActionStamina) == 'function' then
+        I.BrutalStamina.spendActionStamina(units)
+        return
+    end
+    local fatigue = types.Actor.stats.dynamic.fatigue(self)
+    fatigue.current = math.max(0, fatigue.current - fatigue.base * units / C.staminaMax)
+end
+
 local function tryKick()
     if not settings.get('kickEnabled') then
         lastResult = 'disabled'
@@ -292,15 +312,12 @@ local function tryKick()
     -- Like a low-stamina slide, a kick still launches while any stamina remains;
     -- stamina is spent upfront (including misses/air kicks), draining to 0 on a
     -- low-stamina kick and locking the next kick until exhaustion recovers.
-    if types.Actor.isAttackExhausted(self) then
+    if isActionExhausted() then
         lastResult = 'exhausted'
         ui.showMessage('Too exhausted to kick')
         return false, lastResult
     end
-    if settings.get('staminaCombat') then
-        local fatigue = types.Actor.stats.dynamic.fatigue(self)
-        fatigue.current = math.max(0, fatigue.current - fatigue.base * C.kickStaminaNpc / C.staminaMax)
-    end
+    spendActionStamina(C.kickStaminaNpc)
     cooldown, windup, lastResult = C.cooldown, C.windup, 'windup'
     kickVisualTarget = nil
     pendingKickProps = nil
@@ -346,11 +363,9 @@ local function tryKick()
     return true, lastResult
 end
 
--- Stamina for a kick that landed: Dark Messiah's stamina_kick_npc or stamina_kick_all.
+-- Stamina for a kick/bash/slide action: Dark Messiah's stamina_kick_npc or stamina_kick_all.
 local function payKick(units)
-    if not settings.get('staminaCombat') then return end
-    local fatigue = types.Actor.stats.dynamic.fatigue(self)
-    fatigue.current = math.max(0, fatigue.current - fatigue.base * units / C.staminaMax)
+    spendActionStamina(units)
 end
 
 -- Both a foot strike and slide contact use the same hit and native launch receipt.
@@ -404,7 +419,7 @@ end
 -- Shield bash: attack while the shield is raised. The guard stays up throughout.
 local function tryBash()
     if not settings.get('shieldBashEnabled') then return false end
-    if settings.get('staminaCombat') and types.Actor.isAttackExhausted(self) then return false end
+    if isActionExhausted() then return false end
     local equipped=types.Actor.getEquipment(self)
     local shield=equipped[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
     if not shield or not types.Armor.objectIsInstance(shield)then return false end
@@ -424,10 +439,7 @@ local function tryBash()
     bash, bashWindup = 1 / kickTimeScale(), C.bashWindup
     -- Spend shield bash stamina up front on launch (including air whiffs) so
     -- kick, slide, and shield bash share uniform stamina and exhaustion rules.
-    if settings.get('staminaCombat') then
-        local fatigue = types.Actor.stats.dynamic.fatigue(self)
-        fatigue.current = math.max(0, fatigue.current - fatigue.base * C.bashStaminaCost / C.staminaMax)
-    end
+    spendActionStamina(C.bashStaminaCost)
     bashVisualTarget = nil
     bashVisualSeq = bashVisualSeq + 1
     local visualSeq = bashVisualSeq
@@ -641,7 +653,7 @@ return {
             if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) or not sliding() or not target or not target:isValid() or types.Actor.isDead(target)
                 or not types.Actor.objectIsInstance(target) or direction:length() < .01 then return false end
             chargeStamina = chargeStamina ~= false
-            if chargeStamina and types.Actor.isAttackExhausted(self) then return false end
+            if chargeStamina and isActionExhausted() then return false end
             return strikeActor(target, direction:normalize(), true, chargeStamina) ~= false
         end,
         status = function() return {cooldown = cooldown, result = lastResult, strikes = strikes,

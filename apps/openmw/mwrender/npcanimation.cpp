@@ -2783,6 +2783,9 @@ namespace MWRender
                 continue; // Driven directly by Dark Messiah locomotion/turn/foot-stance state machine.
             if (!body.mShadowOnly && (group == "crossbow" || group == "bowandarrow" || group == "throwweapon"))
                 continue; // Keep visible legs/crouch/locomotion stance instead of overlaying vanilla 3rd-person ranged poses.
+            const bool isEquipOrUnequip = source.mStartKey == "equip start" || source.mStartKey == "unequip start";
+            if (!body.mShadowOnly && isEquipOrUnequip)
+                continue; // Keep visible legs/torso planted instead of overlaying vanilla 3rd-person sheath/draw leg steps.
             if (mViewmodelSet == BrutalViewmodel_Spear && group == "weapononehand"
                 && source.mStartKey.starts_with("faststrafe"))
                 continue; // Keep the lateral step instead of overlaying forward thrust footwork.
@@ -2813,6 +2816,12 @@ namespace MWRender
                 const AnimState& source = *sourceState;
                 if (!body.hasAnimation(group))
                     continue;
+                int targetMask = source.mBlendMask;
+                if (body.mShadowOnly && !dmGroup.empty()
+                    && (source.mStartKey == "equip start" || source.mStartKey == "unequip start"))
+                    targetMask &= ~BlendMask_LowerBody;
+                if (targetMask == 0)
+                    continue;
                 auto found = body.mStates.find(group);
                 if (found == body.mStates.end() || found->second.mStartKey != source.mStartKey
                     || found->second.mStopKey != source.mStopKey)
@@ -2825,17 +2834,17 @@ namespace MWRender
                             it = body.mStates.erase(it);
                         else
                             ++it;
-                    body.play(group, source.mPriority, source.mBlendMask, false, 0.f,
+                    body.play(group, source.mPriority, targetMask, false, 0.f,
                         source.mStartKey, source.mStopKey, 0.f, 0, false);
                     found = body.mStates.find(group);
                     if (found == body.mStates.end())
                         continue;
                 }
                 AnimState& target = found->second;
-                if (!(target.mPriority == source.mPriority) || target.mBlendMask != source.mBlendMask)
+                if (!(target.mPriority == source.mPriority) || target.mBlendMask != targetMask)
                 {
                     target.mPriority = source.mPriority;
-                    target.mBlendMask = source.mBlendMask;
+                    target.mBlendMask = targetMask;
                     reset = true;
                 }
                 // Body and arms use different rigs and clip lengths. Map each marker segment of the

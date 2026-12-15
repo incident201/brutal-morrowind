@@ -34,9 +34,29 @@ local function sprinting()
     return self.controls.run and self.controls.movement > .3
 end
 
+local function isActionExhausted()
+    if I.BrutalStamina and type(I.BrutalStamina.isActionExhausted) == 'function' then
+        return I.BrutalStamina.isActionExhausted()
+    end
+    if settings.get('staminaCombat') and types.Actor.isAttackExhausted and types.Actor.isAttackExhausted(self) then
+        return true
+    end
+    local fatigue = types.Actor.stats.dynamic.fatigue(self)
+    return fatigue.current <= 0
+end
+
+local function spendActionStamina(units)
+    if I.BrutalStamina and type(I.BrutalStamina.spendActionStamina) == 'function' then
+        I.BrutalStamina.spendActionStamina(units)
+        return
+    end
+    local fatigue = types.Actor.stats.dynamic.fatigue(self)
+    fatigue.current = math.max(0, fatigue.current - fatigue.base * units / C.staminaMax)
+end
+
 local function canSlideNow(state)
     if not settings.get('slideEnabled') or not available then return false end
-    if settings.get('staminaCombat') and types.Actor.isAttackExhausted(self) then return false end
+    if isActionExhausted() then return false end
     local baseSpeed = settings.get('movementEnabled') and KINETIC_SPRINT_SPEED or types.Actor.getRunSpeed(self)
     local movingForward = self.controls.movement > .3
         or currentForwardSpeed >= baseSpeed * C.slideMinSpeedFraction * 0.85
@@ -66,7 +86,7 @@ local function start()
         result = 'disabled'
         return false
     end
-    if settings.get('staminaCombat') and types.Actor.isAttackExhausted(self) then
+    if isActionExhausted() then
         result = 'exhausted'
         return false
     end
@@ -208,10 +228,7 @@ local function update(dt)
         direction = util.vector3(direction.x,direction.y,0):normalize()
         -- Spend slide stamina up front when entering the slide (applies to misses
         -- and adrenaline/finisher slides alike).
-        if settings.get('staminaCombat') then
-            local fatigue = types.Actor.stats.dynamic.fatigue(self)
-            fatigue.current = math.max(0, fatigue.current - fatigue.base * C.slideStaminaCost / C.staminaMax)
-        end
+        spendActionStamina(C.slideStaminaCost)
     end
     previousPhase = state.phase
     if state.phase == 0 then

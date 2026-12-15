@@ -48,7 +48,7 @@ animatedPickupEnabledDescription: "Reach out and tuck world items into your inve
 movementEnabled: Walking, running and sprinting
 movementEnabledDescription: "Dark Messiah speeds. Alt walks; sprint uses the assigned button."
 staminaEnabled: Dark Messiah stamina
-staminaEnabledDescription: "Master switch for Dark Messiah stamina rules below. Turn off to restore pure Morrowind fatigue."
+staminaEnabledDescription: "Master switch for Dark Messiah stamina rules below. Turn off to restore Morrowind fatigue (sprinting, kicks, shield bashes and slides still consume stamina)."
 staminaRegen: Dark Messiah regeneration
 staminaRegenDescription: "Percentage-based recovery (~5.6%/s, scaled by Athletics) with a brief pause after attacks, slides and jumps and slower recovery while blocking. Turn off for vanilla/mod fatigue regeneration."
 staminaCombat: Combat stamina costs

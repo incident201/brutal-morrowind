@@ -48,7 +48,7 @@ animatedPickupEnabledDescription: "Персонаж тянется к предм
 movementEnabled: Ходьба, бег и спринт
 movementEnabledDescription: "Скорости Dark Messiah. Alt — ходьба; кнопка спринта задаётся выше."
 staminaEnabled: Выносливость Dark Messiah
-staminaEnabledDescription: "Общий выключатель правил выносливости Dark Messiah ниже. При выключении возвращается стандартная усталость Morrowind."
+staminaEnabledDescription: "Общий выключатель правил выносливости Dark Messiah ниже. При выключении возвращается стандартная усталость Morrowind (спринт, пинок, удар щитом и подкат продолжают расходовать выносливость)."
 staminaRegen: Регенерация Dark Messiah
 staminaRegenDescription: "Процентное восстановление (~5,6%/с, усиливается Атлетикой) с короткой паузой после атак, подкатов и прыжков и замедлением в блоке. Выключите для ванильной или модовой регенерации."
 staminaCombat: Боевой расход выносливости

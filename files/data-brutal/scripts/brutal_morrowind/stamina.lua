@@ -8,20 +8,52 @@ require('scripts.brutal_morrowind.input_bindings')
 local I = require('openmw.interfaces')
 local C = require('scripts.brutal_morrowind.config')
 local exhaustionFx = require('scripts.brutal_morrowind.exhaustion_fx')
+local okDebug, debugMod = pcall(require, 'openmw.debug')
 
 local setGait = types.Actor.setKineticGait
 local WALK, RUN, SPRINT = 1, 2, 3
 local gait, sprinting, shiftWasDown = nil, false, false
 local sprintExhausted = false
+local vanillaExhausted = false
 local scripted -- when set, {shift=, alt=} replaces the keyboard state
+
+local function isGodMode()
+    return okDebug and debugMod and type(debugMod.isGodMode) == 'function' and debugMod.isGodMode() == true
+end
 
 local function fatigueFraction()
     local fatigue = types.Actor.stats.dynamic.fatigue(self)
     return fatigue.base > 0 and fatigue.current / fatigue.base or 0
 end
 
+local function sprintUsesStamina()
+    if not settings.get('enabled') then return false end
+    if settings.get('staminaEnabled') then
+        return settings.get('staminaSprint')
+    end
+    return true
+end
+
+local function actionUsesStamina()
+    return settings.get('enabled') == true
+end
+
+local function updateVanillaExhaustion()
+    if not settings.get('enabled') or isGodMode() then
+        vanillaExhausted = false
+        return false
+    end
+    local frac = fatigueFraction()
+    if frac <= 0 then
+        vanillaExhausted = true
+    elseif frac >= 0.15 then
+        vanillaExhausted = false
+    end
+    return vanillaExhausted
+end
+
 local function isExhausted()
-    if not settings.get('enabled') or not settings.get('staminaEnabled') then
+    if not settings.get('enabled') or not settings.get('staminaEnabled') or isGodMode() then
         sprintExhausted = false
         return false
     end
@@ -42,7 +74,33 @@ local function isExhausted()
     return false
 end
 
+local function isActionExhausted()
+    if not actionUsesStamina() or isGodMode() then return false end
+    if settings.get('staminaEnabled') and (settings.get('staminaCombat') or settings.get('staminaSprint')) then
+        return isExhausted() or fatigueFraction() <= 0
+    end
+    return updateVanillaExhaustion()
+end
+
+local function spendActionStamina(units)
+    if not actionUsesStamina() or isGodMode() then return end
+    local fatigue = types.Actor.stats.dynamic.fatigue(self)
+    fatigue.current = math.max(0, fatigue.current - fatigue.base * units / C.staminaMax)
+    if fatigue.current <= 0 then
+        if settings.get('staminaEnabled') then
+            sprintExhausted = true
+        else
+            vanillaExhausted = true
+        end
+    end
+end
+
 local function update()
+    if not settings.get('staminaEnabled') or not (settings.get('staminaCombat') or settings.get('staminaSprint')) then
+        updateVanillaExhaustion()
+    else
+        vanillaExhausted = false
+    end
     if not setGait then return end
     if not settings.get('movementEnabled') then
         if gait~=nil then setGait(self,0) end
@@ -57,9 +115,9 @@ local function update()
     end
     if I.BrutalClinch and I.BrutalClinch.status().active then shift,alt=false,false end
     local fraction = fatigueFraction()
-    local staminaEnabled = settings.get('staminaSprint')
+    local staminaEnabled = sprintUsesStamina() and not isGodMode()
     local overloaded = types.Actor.getEncumbrance(self) > types.Actor.getCapacity(self)
-    local exhausted = staminaEnabled and isExhausted()
+    local exhausted = staminaEnabled and (settings.get('staminaEnabled') and isExhausted() or updateVanillaExhaustion())
     -- Unified exhaustion rule (same as kick, slide, and shield bash):
     -- sprint can start whenever not exhausted and fatigue > 0; draining to 0
     -- triggers exhaustion until fatigue recovers to the 15% reserve.
@@ -79,16 +137,19 @@ end
 return {
     interfaceName = 'BrutalStamina',
     interface = {
-        version = 1,
+        version = 2,
         status = function()
             return {
                 gait = gait,
                 sprinting = sprinting,
                 fraction = fatigueFraction(),
-                exhausted = isExhausted(),
+                exhausted = settings.get('staminaEnabled') and isExhausted() or updateVanillaExhaustion(),
                 exhaustionFx = exhaustionFx.status(),
             }
         end,
+        actionUsesStamina = actionUsesStamina,
+        isActionExhausted = isActionExhausted,
+        spendActionStamina = spendActionStamina,
         setScriptedInput = function(keys) scripted = keys end,
     },
     engineHandlers = {
@@ -102,7 +163,7 @@ return {
         end,
         -- The engine does not save the gait; choose it again on the next update.
         onLoad = function()
-            gait, sprinting, shiftWasDown, sprintExhausted = nil, false, false, false
+            gait, sprinting, shiftWasDown, sprintExhausted, vanillaExhausted = nil, false, false, false, false
             exhaustionFx.destroy()
         end,
     },
