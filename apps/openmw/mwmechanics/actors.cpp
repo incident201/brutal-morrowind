@@ -2098,7 +2098,8 @@ namespace MWMechanics
                         CreatureStats& npcStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
                         npcStats.mBrutalFullBodyRecovery = ctrl.isFullBodyRecovery();
                         if (npcStats.mBrutalClinchActive || !npcStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
-                            || npcStats.mBrutalBackstabVictim || npcStats.mBrutalGroundFinisherVictim)
+                            || npcStats.mBrutalBackstabVictim || npcStats.mBrutalGroundFinisherVictim
+                            || npcStats.mBrutalAdrenalineFinisherVictim)
                             externalControlLock = 3;
                     }
                     if (aiActive && inProcessingRange)
@@ -2127,7 +2128,8 @@ namespace MWMechanics
                         if (!isPlayer)
                         {
                             CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
-                            if (isConscious(actor.getPtr()) && !stats.mBrutalClinchActive && !stats.mBrutalGroundFinisherVictim)
+                            if (isConscious(actor.getPtr()) && !stats.mBrutalClinchActive
+                                && !stats.mBrutalGroundFinisherVictim && !stats.mBrutalAdrenalineFinisherVictim)
                             {
                                 if (!(luaControls && luaControls->mDisableAI))
                                 {

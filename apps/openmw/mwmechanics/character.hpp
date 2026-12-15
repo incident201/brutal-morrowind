@@ -260,6 +260,42 @@ namespace MWMechanics
             bool mReleased = false;
         };
         BrutalBackstab mBackstab;
+        enum class BrutalAdrenalineFinisherKind
+        {
+            None,
+            SwordImpale,
+            DaggerThrow
+        };
+        struct BrutalAdrenalineFinisher
+        {
+            BrutalAdrenalineFinisherKind mKind = BrutalAdrenalineFinisherKind::None;
+            MWWorld::SafePtr mVictim;
+            MWWorld::SafePtr mWeapon;
+            MWWorld::SafePtr mOffhandWeapon;
+            osg::Vec3f mPlayerOrigin;
+            osg::Vec3f mVictimOrigin;
+            osg::Vec3f mVictimGoal;
+            float mPlayerYaw = 0.f;
+            float mPlayerPitch = 0.f;
+            float mVictimYaw = 0.f;
+            float mPairYaw = 0.f;
+            float mTargetPitch = 0.f;
+            float mEyeLift = 0.f;
+            float mTotalDamage = 0.f;
+            float mDealtDamage = 0.f;
+            bool mLethal = false;
+            bool mImpaled = false;
+            bool mKickStarted = false;
+            bool mReleased = false;
+            bool mDaggerFlying = false;
+            bool mDaggerHit = false;
+            osg::Vec3f mDaggerStart;
+            osg::Vec3f mDaggerTarget;
+            osg::Vec3f mDaggerDir;
+            float mDaggerElapsed = 0.f;
+            float mDaggerDuration = 0.f;
+        };
+        BrutalAdrenalineFinisher mAdrenalineFinisher;
         // Dark Messiah clicks: a release before the windup ends strikes the fixed fast attack chain.
         enum class BrutalFast
         {
@@ -452,6 +488,18 @@ namespace MWMechanics
         void onBackstabRelease();
         bool updateBackstabVictim(float duration);
         void releaseBackstabVictim(const MWWorld::Ptr& victim);
+        bool canPlayAdrenalineFinisher(bool executing = false) const;
+        MWWorld::Ptr findAdrenalineFinisherTarget(
+            BrutalAdrenalineFinisherKind& outKind, osg::Vec3f& outGoal) const;
+        bool startAdrenalineFinisher();
+        bool updateAdrenalineFinisher(float duration);
+        void cancelAdrenalineFinisher();
+        void onAdrenalineImpaleHit();
+        void onAdrenalineImpaleKickHit();
+        void onAdrenalineDaggerThrowRelease();
+        void onAdrenalineDaggerThrowImpact();
+        bool updateAdrenalineFinisherVictim(float duration);
+        void releaseAdrenalineFinisherVictim(const MWWorld::Ptr& victim);
 
         void unpersistAnimationState();
 

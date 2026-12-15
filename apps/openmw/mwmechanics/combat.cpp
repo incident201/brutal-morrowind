@@ -120,7 +120,8 @@ namespace MWMechanics
         if (target.getType() != ESM::REC_NPC_ && !MWPhysics::findCreatureRig(target))
             return false;
         const auto& stats = target.getClass().getCreatureStats(target);
-        if (stats.isDead() || stats.mBrutalBackstabVictim || isBrutalClinchProtected(target))
+        if (stats.isDead() || stats.mBrutalBackstabVictim || stats.mBrutalAdrenalineFinisherVictim
+            || isBrutalClinchProtected(target))
             return false;
         const ESM::RefId& script = target.getClass().getScript(target);
         if (!script.empty()

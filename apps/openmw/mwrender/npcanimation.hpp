@@ -282,6 +282,8 @@ namespace MWRender
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSwordWipeSourcePose;
         ESM::RefNum mSwordWipeItem;
         std::optional<std::pair<osg::Vec3f, osg::Vec3f>> mBackstabBlade;
+        osg::ref_ptr<osg::MatrixTransform> mThrownDaggerVisual;
+        std::string mThrownDaggerModel;
         osg::observer_ptr<osg::Node> mClinchBladeNode;
         osg::Vec3f mClinchBladeRange;
         std::uint64_t mClinchPoseId = 0;
@@ -668,6 +670,9 @@ namespace MWRender
         void restoreTransientPose() override;
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);
+        void fitAdrenalineFinisherPose(osg::NodeVisitor& visitor);
+        void setBrutalThrownDagger(VFS::Path::NormalizedView model, const osg::Matrixf& worldMatrix);
+        void clearBrutalThrownDagger();
         void setGroundFinisherStance(std::optional<float> pitch, float lowering)
         {
             mGroundFinisherPitch = pitch;

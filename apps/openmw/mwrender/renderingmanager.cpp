@@ -201,6 +201,7 @@ namespace MWRender
             {
                 owner->fitSwordClinchPose(*visitor);
                 owner->fitBackstabPose(*visitor);
+                owner->fitAdrenalineFinisherPose(*visitor);
                 owner->fitSwordWipePose();
                 owner->fitNockedArrow();
             }

@@ -669,6 +669,13 @@ namespace MWSound
             { "Brutal Backstab Voice Male B", "backstab_voice_male_b", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
             { "Brutal Backstab Voice Female", "backstab_voice_female", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
             { "Brutal Backstab Voice Orc", "backstab_voice_orc", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+            // Adrenaline combat finishers: sword impale gasps and dual-dagger throw/impact.
+            { "Brutal Dagger Throw", "dagger_throw", 3, { .85f, 1.f }, { .96f, 1.04f }, "Weapon Swish" },
+            { "Brutal Dagger Throw Hit", "dagger_throw_hit", 3, { .9f, 1.f }, { .95f, 1.05f }, "Health Damage" },
+            { "Brutal Impale Voice Male", "impale_voice_male", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+            { "Brutal Impale Voice Male B", "impale_voice_male_b", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+            { "Brutal Impale Voice Female", "impale_voice_female", 1, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+            { "Brutal Impale Voice Orc", "impale_voice_orc", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
         };
         static const auto replacementById = [] {
             std::unordered_map<ESM::RefId, const Replacement*> result;

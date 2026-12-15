@@ -533,6 +533,8 @@ class Importer:
                          '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
                 self.run('Dual-dagger backstab', ANIMATION / 'import_backstab.py', *self.source,
                          '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
+                self.run('Adrenaline finishers', ANIMATION / 'import_adrenaline_finishers.py', *self.source,
+                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
                 self.run('Object grab and throw', ANIMATION / 'import_object_grab.py', *self.source,
                          '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
                 # The finished arm groups name their DM clips; the head camera follows them.

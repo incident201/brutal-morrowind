@@ -659,6 +659,16 @@ namespace MWMechanics
         mBrutalPickupTable = false;
         mBrutalBackstabLastDamage = 0.f;
         mBrutalBackstabKills = 0;
+        mBrutalAdrenalineFinisherKind = 0;
+        mBrutalAdrenalineFinisherTarget = {};
+        mBrutalAdrenalineFinisherVictim = false;
+        mBrutalAdrenalineFinisherVictimKind = 0;
+        mBrutalAdrenalineFinisherEyeLift = 0.f;
+        mBrutalAdrenalineFinisherVictimDamage = 0.f;
+        mBrutalAdrenalineFinisherVictimWeapon = {};
+        mBrutalAdrenalineFinisherVictimPush = {};
+        mBrutalAdrenalineFinisherVictimLethal = false;
+        mBrutalAdrenalineFinisherKills = 0;
         mBrutalAttackKind = 1;
         mBrutalExternalControlLock = 0;
         mBrutalFullBodyRecovery = false;

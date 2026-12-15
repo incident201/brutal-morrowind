@@ -1016,6 +1016,7 @@ namespace MWRender
         mGarmentAudit.reset();
         resetBodyAwareness();
         resetPlayerShadow();
+        clearBrutalThrownDagger();
         mAmmunition.reset();
     }
 
@@ -1098,7 +1099,9 @@ namespace MWRender
         osg::Vec3f offset = mFirstPersonOffset + liveBodyEyeOffset();
         offset.x() += sDmEyeXY.x() - mStableCrossbowEyeLocal.x();
         offset.y() += sDmEyeXY.y() - mStableCrossbowEyeLocal.y();
-        offset.z() += swimLift + mPtr.getClass().getCreatureStats(mPtr).mBrutalBackstabEyeLift - mGroundFinisherLowering;
+        const auto& eyeStats = mPtr.getClass().getCreatureStats(mPtr);
+        offset.z() += swimLift + eyeStats.mBrutalBackstabEyeLift + eyeStats.mBrutalAdrenalineFinisherEyeLift
+            - mGroundFinisherLowering;
         const osg::Vec3f local = rotatedEye + offset;
         return osg::Vec3d(local) * osg::computeLocalToWorld(paths.front());
     }
@@ -1465,8 +1468,9 @@ namespace MWRender
             float targetFov = swimArms ? fov : mFov;
             if (perspective && hasActor && !swimArms)
             {
-                const std::string_view execution
-                    = actor->isPlayingGroundFinisher() ? "brutal_ground_finisher" : "brutal_backstab_out";
+                const std::string_view execution = actor->isPlayingGroundFinisher() ? "brutal_ground_finisher"
+                    : actor->isPlaying("brutal_impale_sword")                       ? "brutal_impale_sword"
+                                                                                    : "brutal_backstab_out";
                 if (actor->isPlaying(execution))
                 {
                     // Match the viewmodel projection to the actual contact, easing in and out of the player's FOV.
@@ -1544,7 +1548,8 @@ namespace MWRender
         if (stats.isDead() || stats.getKnockedDown() || stats.mBrutalClinchActive
             || stats.mBrutalClinchBlendOut > 0.f || stats.mBrutalCarryingObject
             || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked || stats.mBrutalSlideBlend > 0.f
-            || mGroundFinisherPitch.has_value() || isPlayingGroundFinisher())
+            || mGroundFinisherPitch.has_value() || isPlayingGroundFinisher()
+            || isPlaying("brutal_impale_sword") || isPlaying("brutal_dagger_throw"))
             return false;
 
         if (stats.getDrawState() != MWMechanics::DrawState::Nothing)
@@ -1599,7 +1604,7 @@ namespace MWRender
     void NpcAnimation::setRenderBin()
     {
         if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && !isPlaying("brutal_backstab_out")
-            && !isPlayingGroundFinisher() && !isPlayingSwimArms())
+            && !isPlaying("brutal_impale_sword") && !isPlayingGroundFinisher() && !isPlayingSwimArms())
         {
             [[maybe_unused]] static const bool prototypeAdded = [&] {
                 osg::ref_ptr<osgUtil::RenderBin> depthClearBin(new osgUtil::RenderBin);
@@ -1617,6 +1622,7 @@ namespace MWRender
     void NpcAnimation::rebuild()
     {
         setRagdollSleeping(false);
+        clearBrutalThrownDagger();
         mScabbard.reset();
         mHolsteredShield.reset();
         updateNpcBase();
@@ -2690,7 +2696,30 @@ namespace MWRender
             || stats.isDead() || stats.getKnockedDown()
             || isPlaying("brutal_backstab_in") || isPlaying("brutal_backstab_idle")
             || isPlaying("brutal_backstab_out") || isPlaying("brutal_backstab_cancel")
+            || isPlaying("brutal_impale_sword") || isPlaying("brutal_dagger_throw")
             || isPlayingGroundFinisher();
+        std::string impaleKickGroup;
+        float impaleKickElapsed = 0.f;
+        if (isPlaying("brutal_impale_sword"))
+        {
+            const float kickStart = getTextKeyTime("brutal_impale_sword: kick start");
+            const float curTime = getCurrentTime("brutal_impale_sword");
+            if (kickStart >= 0.f && curTime >= kickStart)
+            {
+                if (body.hasAnimation("brutal_kick1h"))
+                    impaleKickGroup = "brutal_kick1h";
+                else if (body.hasAnimation("brutal_kick"))
+                    impaleKickGroup = "brutal_kick";
+                if (!impaleKickGroup.empty())
+                {
+                    const float k0 = body.getStartTime(impaleKickGroup);
+                    const float k1 = body.getTextKeyTime(impaleKickGroup + ": stop");
+                    impaleKickElapsed = curTime - kickStart;
+                    if (k0 >= 0.f && k1 > k0 && impaleKickElapsed > (k1 - k0))
+                        impaleKickGroup.clear();
+                }
+            }
+        }
         if (mDmBody.active && !body.mBeastRace && body.mNpcType != Type_Werewolf && !dmLowerOverride)
         {
             const bool armed = stats.getDrawState() == MWMechanics::DrawState::Weapon;
@@ -2744,6 +2773,8 @@ namespace MWRender
             wanted.insert(levitationGroup);
         if (!swimBodyGroup.empty())
             wanted.insert(swimBodyGroup);
+        if (!impaleKickGroup.empty())
+            wanted.insert(impaleKickGroup);
         if (!dmGroup.empty())
             wanted.insert(dmGroup);
         for (const auto& [group, source] : mStates)
@@ -2925,6 +2956,41 @@ namespace MWRender
                     // Play the authored takeoff once and hold its airborne pose.
                     // After expiry the real controller owns falling and landing.
                     pose.setTime(std::min(pose.mStartTime + mLevitationLegTime, loopStart));
+                    pose.mSpeedMult = 0.f;
+                    pose.mLoopCount = 0;
+                    pose.mPlaying = false;
+                    pose.mAutoDisable = false;
+                }
+            }
+            if (!impaleKickGroup.empty())
+            {
+                int maxPriority = 0;
+                for (const auto& [group, state] : body.mStates)
+                    if (group != impaleKickGroup)
+                        for (size_t i = 0; i < sNumBlendMasks; ++i)
+                            maxPriority = std::max(maxPriority, state.mPriority[static_cast<BoneGroup>(i)]);
+                const int kickPriority = maxPriority < std::numeric_limits<int>::max()
+                    ? maxPriority + 1 : maxPriority;
+                const AnimPriority priority(kickPriority);
+                auto found = body.mStates.find(impaleKickGroup);
+                if (found == body.mStates.end() || found->second.mStartKey != "start"
+                    || found->second.mStopKey != "stop")
+                {
+                    if (found != body.mStates.end())
+                        body.mStates.erase(found);
+                    body.play(impaleKickGroup, priority, BlendMask_All, false, 0.f, "start", "stop", 0.f, 0, false);
+                    found = body.mStates.find(impaleKickGroup);
+                }
+                if (found != body.mStates.end())
+                {
+                    auto& pose = found->second;
+                    if (!(pose.mPriority == priority) || pose.mBlendMask != BlendMask_All)
+                    {
+                        pose.mPriority = priority;
+                        pose.mBlendMask = BlendMask_All;
+                        reset = true;
+                    }
+                    pose.setTime(std::clamp(pose.mStartTime + impaleKickElapsed, pose.mStartTime, pose.mStopTime));
                     pose.mSpeedMult = 0.f;
                     pose.mLoopCount = 0;
                     pose.mPlaying = false;
@@ -4481,6 +4547,227 @@ namespace MWRender
             updateBounds(*this);
     }
 
+    void NpcAnimation::fitAdrenalineFinisherPose(osg::NodeVisitor& visitor)
+    {
+        if (mViewMode != VM_FirstPerson || useFullBodyFirstPerson() || mBodyAwareness
+            || !isPlaying("brutal_impale_sword") || !visitor.getFrameStamp())
+            return;
+
+        const auto blend = [](float t) {
+            t = std::clamp(t, 0.f, 1.f);
+            return t * t * (3.f - 2.f * t);
+        };
+        const float t = getCurrentTime("brutal_impale_sword");
+        const float impale = getTextKeyTime("brutal_impale_sword: impale");
+        const float kickStart = getTextKeyTime("brutal_impale_sword: kick start");
+        const float kickHit = getTextKeyTime("brutal_impale_sword: kick hit");
+        if (impale < 0.f || kickHit <= impale)
+            return;
+
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const MWWorld::Ptr target = stats.mBrutalAdrenalineFinisherTarget.ptrOrEmpty();
+        auto* victim = (!target.isEmpty() && target.getClass().isNpc())
+            ? dynamic_cast<NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(target))
+            : nullptr;
+
+        // Lower only the kicking thigh on mBodyAwarenessAnimation for the ENTIRE kick
+        // duration (including peak impact and retraction after the victim launches into
+        // ragdoll at kick hit) so brutal_kick1h strikes the kneeling chest cleanly without
+        // snapping high over the victim's head or leaning the torso into the camera.
+        if (mBodyAwarenessAnimation && kickStart >= 0.f && t >= kickStart)
+        {
+            const float kickElapsed = t - kickStart;
+            const float kickW = blend(kickElapsed / .12f) * (1.f - blend((kickElapsed - .62f) / .24f));
+            if (kickW > .001f)
+            {
+                const auto lFoot = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 L Foot");
+                const auto rFoot = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 R Foot");
+                const bool useLeft = lFoot && (!rFoot || lFoot->getTrans().z() >= rFoot->getTrans().z());
+                const char* thighName = useLeft ? "Bip01 L Thigh" : "Bip01 R Thigh";
+                const auto& bodyNodes = mBodyAwarenessAnimation->getNodeMap();
+                const auto thighIt = bodyNodes.find(thighName);
+                const auto thighWorld = mBodyAwarenessAnimation->getBoneWorldMatrix(thighName);
+                const auto footWorld = useLeft ? lFoot : rFoot;
+                if (thighIt != bodyNodes.end() && thighWorld && footWorld)
+                {
+                    auto* thighNode = thighIt->second.get();
+                    const auto paths = thighNode->getParentalNodePaths();
+                    if (!paths.empty())
+                    {
+                        auto parentPath = paths.front();
+                        parentPath.pop_back();
+                        const osg::Matrixf parentWorld = osg::computeLocalToWorld(parentPath);
+                        const osg::Vec3f hip = thighWorld->getTrans();
+                        const osg::Vec3f foot = footWorld->getTrans();
+                        const osg::Vec3f legVec = foot - hip;
+                        const float legHoriz = std::hypot(legVec.x(), legVec.y());
+                        const float legLen = legVec.length();
+                        // Aim slightly below hip height (kneeling chest/belly level) consistently
+                        // across impact and follow-through so there is no snap on ragdoll handoff.
+                        float wantElev = -.28f;
+                        if (victim && target.getClass().getCreatureStats(target).mBrutalAdrenalineFinisherVictim)
+                        {
+                            if (const auto chest = victim->getBoneWorldMatrix("Bip01 Spine2"))
+                            {
+                                const osg::Vec3f toChest = osg::Vec3f(chest->getTrans()) - osg::Vec3f(0.f, 0.f, 8.f) - hip;
+                                const float chestHoriz = std::hypot(toChest.x(), toChest.y());
+                                if (chestHoriz > 6.f)
+                                    wantElev = std::clamp(std::atan2(toChest.z(), chestHoriz), -.45f, -.18f);
+                            }
+                        }
+                        if (legHoriz > 6.f && legLen > 8.f)
+                        {
+                            const float curElev = std::atan2(legVec.z(), legHoriz);
+                            if (curElev > wantElev)
+                            {
+                                const float targetElev = curElev - std::clamp(curElev - wantElev, 0.f, .72f) * kickW;
+                                const osg::Vec3f horizDir(legVec.x() / legHoriz, legVec.y() / legHoriz, 0.f);
+                                const osg::Vec3f curDir = legVec / legLen;
+                                const osg::Vec3f wantDir
+                                    = horizDir * std::cos(targetElev) + osg::Vec3f(0.f, 0.f, std::sin(targetElev));
+                                osg::Quat lowerRot;
+                                lowerRot.makeRotate(curDir, wantDir);
+                                const osg::Matrixf worldAdjust = osg::Matrixf::translate(-hip)
+                                    * osg::Matrixf::rotate(lowerRot) * osg::Matrixf::translate(hip);
+                                const osg::Matrixf newLocal
+                                    = (*thighWorld) * worldAdjust * osg::Matrixf::inverse(parentWorld);
+                                mBackstabSourcePose.emplace_back(thighNode, thighNode->getMatrix());
+                                thighNode->setMatrix(newLocal);
+                                if (mBodyAwarenessAnimation->mSkeleton)
+                                {
+                                    mBodyAwarenessAnimation->mSkeleton->markDirty();
+                                    osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+                                    bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
+                                    bounds.setTraversalNumber(visitor.getTraversalNumber());
+                                    bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
+                                    bounds.setNodeMaskOverride(~0u);
+                                    mBodyAwarenessAnimation->mObjectRoot->accept(bounds);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!victim || !target.getClass().getCreatureStats(target).mBrutalAdrenalineFinisherVictim)
+            return;
+
+        const float weight = blend((t - impale + .08f) / .14f) * (1.f - blend((t - kickHit + .04f) / .22f));
+        if (weight <= 0.001f)
+            return;
+
+        const auto blade = getWeaponBladeForBlood();
+        const auto spine = victim->getBoneWorldMatrix("Bip01 Spine1");
+        if (!blade || !spine)
+            return;
+        osg::Vec3f bladeAxis = blade->second - blade->first;
+        const float bladeLen = bladeAxis.normalize();
+        if (bladeLen < 4.f)
+            return;
+
+        osg::Vec3f toVictim = spine->getTrans() - mPtr.getRefData().getPosition().asVec3();
+        toVictim.z() = 0.f;
+        if (toVictim.normalize() < 1e-3f)
+            return;
+
+        const osg::Vec3f entry = spine->getTrans() - toVictim * 2.f;
+        osg::Vec3f desiredDir = entry - blade->first;
+        if (desiredDir.normalize() < 1e-3f)
+            desiredDir = toVictim;
+        // Keep ~55% of the blade buried in the abdomen and keep the hand/hilt
+        // cleanly lower-right (never lifting the forearm in front of the camera).
+        const float buried = std::clamp(bladeLen * .55f, 10.f, 24.f);
+        const osg::Vec3f desiredHilt = entry - desiredDir * (bladeLen - buried);
+
+        osg::Vec3f shift = (desiredHilt - blade->first) * (weight * .55f);
+        shift.z() = std::min(shift.z(), 2.f);
+        const float shiftLen = shift.length();
+        if (shiftLen > 14.f)
+            shift *= 14.f / shiftLen;
+
+        osg::Quat alignBlade, turn;
+        alignBlade.makeRotate(bladeAxis, desiredDir);
+        turn.slerp(.60f * weight, osg::Quat(), alignBlade);
+
+        const osg::Matrixf correction = osg::Matrixf::translate(-blade->first) * osg::Matrixf::rotate(turn)
+            * osg::Matrixf::translate(blade->first + shift);
+        std::array<GripArm, 2> arms;
+        GripArmLimits limits;
+        limits.clavicleTurn = .35f;
+        limits.minElbowBend = .12f;
+        float clamp = 0.f;
+        if (solveGripArms(getNodeMap(), correction,
+                [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, clamp, limits, nullptr, 1))
+        {
+            const auto setPose = [this](osg::MatrixTransform* bone, const osg::Matrixf& pose) {
+                mBackstabSourcePose.emplace_back(bone, bone->getMatrix());
+                bone->setMatrix(pose);
+            };
+            const auto& arm = arms[0];
+            if (arm.clavicle)
+                setPose(arm.clavicle, arm.clavicleResult);
+            for (unsigned joint = 0; joint < arm.bones.size(); ++joint)
+                setPose(arm.bones[joint], arm.result[joint]);
+            if (mSkeleton)
+            {
+                mSkeleton->markDirty();
+                osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+                bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
+                bounds.setTraversalNumber(visitor.getTraversalNumber());
+                bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
+                bounds.setNodeMaskOverride(~0u);
+                mObjectRoot->accept(bounds);
+            }
+        }
+    }
+
+    void NpcAnimation::setBrutalThrownDagger(VFS::Path::NormalizedView model, const osg::Matrixf& worldMatrix)
+    {
+        if (!mInsert || mInsert->getNumParents() == 0)
+            return;
+        osg::Group* worldRoot = mInsert->getParent(0)->asGroup();
+        if (!worldRoot)
+            return;
+        if (!mThrownDaggerVisual || mThrownDaggerModel != model.value())
+        {
+            clearBrutalThrownDagger();
+            try
+            {
+                osg::ref_ptr<osg::Node> mesh = mResourceSystem->getSceneManager()->getInstance(model);
+                mThrownDaggerVisual = new osg::MatrixTransform(worldMatrix);
+                mThrownDaggerVisual->setName("Brutal Thrown Dagger Visual");
+                mThrownDaggerVisual->setNodeMask(Mask_Effect);
+                mThrownDaggerVisual->addChild(mesh);
+                worldRoot->addChild(mThrownDaggerVisual);
+                mThrownDaggerModel = std::string(model.value());
+            }
+            catch (const std::exception& error)
+            {
+                Log(Debug::Warning) << "Could not spawn thrown dagger visual " << model.value() << ": " << error.what();
+                clearBrutalThrownDagger();
+            }
+        }
+        else
+        {
+            mThrownDaggerVisual->setMatrix(worldMatrix);
+        }
+    }
+
+    void NpcAnimation::clearBrutalThrownDagger()
+    {
+        if (mThrownDaggerVisual)
+        {
+            while (mThrownDaggerVisual->getNumParents() > 0)
+                if (auto* parent = mThrownDaggerVisual->getParent(0)->asGroup())
+                    parent->removeChild(mThrownDaggerVisual);
+                else
+                    break;
+            mThrownDaggerVisual = nullptr;
+        }
+        mThrownDaggerModel.clear();
+    }
+
     float NpcAnimation::targetFirstPersonArmPitchFactor(float pitch) const
     {
         if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
@@ -4493,6 +4780,7 @@ namespace MWRender
         if (stats.isDead() || stats.getKnockedDown() || stats.mBrutalClinchActive
             || stats.mBrutalCarryingObject || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked
             || stats.mBrutalSlideBlend > 0.f
+            || isPlaying("brutal_impale_sword") || isPlaying("brutal_dagger_throw")
             || (world->isSwimming(mPtr) && !world->isFlying(mPtr)))
             return 1.f;
 
@@ -4757,6 +5045,7 @@ namespace MWRender
             || stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f
             || isPlaying("brutal_backstab_in") || isPlaying("brutal_backstab_idle")
             || isPlaying("brutal_backstab_out") || isPlaying("brutal_backstab_cancel")
+            || isPlaying("brutal_impale_sword") || isPlaying("brutal_dagger_throw")
             || isPlayingGroundFinisher();
         const bool sneaking = !kicking && stats.getStance(MWMechanics::CreatureStats::Stance_Sneak)
             && !swimming && !flying;
@@ -5164,7 +5453,8 @@ namespace MWRender
         {
             const auto* state = mObjectRoot->getStateSet();
             const bool overlay = state && state->useRenderBinDetails() && state->getBinName() == "DepthClear";
-            if (overlay == (isPlaying("brutal_backstab_out") || isPlayingGroundFinisher() || isPlayingSwimArms()))
+            if (overlay == (isPlaying("brutal_backstab_out") || isPlaying("brutal_impale_sword")
+                    || isPlayingGroundFinisher() || isPlayingSwimArms()))
                 setRenderBin();
         }
         updateNpcGuardPose(timepassed);
@@ -5297,7 +5587,8 @@ namespace MWRender
             // The eye and the arms move together with the visible torso.
             // (liveBodyEyeOffset() is added by the controller itself during traversal.)
             auto offset = mFirstPersonOffset;
-            offset.z() += mPtr.getClass().getCreatureStats(mPtr).mBrutalBackstabEyeLift;
+            const auto& neckStats = mPtr.getClass().getCreatureStats(mPtr);
+            offset.z() += neckStats.mBrutalBackstabEyeLift + neckStats.mBrutalAdrenalineFinisherEyeLift;
             offset.z() -= mGroundFinisherLowering;
             mFirstPersonNeckController->setOffset(useFullBodyFirstPerson() ? osg::Vec3f() : offset);
         }
@@ -5319,17 +5610,21 @@ namespace MWRender
         if (mViewMode == VM_FirstPerson && !mBodyAwareness && mObjectParts[ESM::PRT_Weapon])
         {
             // Dark Messiah hides the right dagger off-screen during the dual-dagger
-            // ground impale (events 2157/2167) so the open right palm drives the
-            // left dagger's pommel straight down into the victim.
-            const auto past = [this](std::string_view key) {
+            // ground impale (events 2157/2167) and during the adrenaline dagger throw
+            // between throw release and off-screen redraw ("show mainhand").
+            const auto past = [this](std::string_view group, std::string_view key) {
                 const float marker = getTextKeyTime(key);
-                return marker >= 0.f && getCurrentTime("brutal_ground_finisher") >= marker;
+                return marker >= 0.f && getCurrentTime(group) >= marker;
             };
-            const bool hidden = mViewmodelSet == BrutalViewmodel_Dagger
+            const bool hiddenGround = mViewmodelSet == BrutalViewmodel_Dagger
                 && isPlaying("brutal_ground_finisher")
-                && past("brutal_ground_finisher: hide mainhand")
-                && !past("brutal_ground_finisher: show mainhand");
-            mObjectParts[ESM::PRT_Weapon]->getNode()->setNodeMask(hidden ? 0u : ~0u);
+                && past("brutal_ground_finisher", "brutal_ground_finisher: hide mainhand")
+                && !past("brutal_ground_finisher", "brutal_ground_finisher: show mainhand");
+            const bool hiddenThrow = mViewmodelSet == BrutalViewmodel_Dagger
+                && isPlaying("brutal_dagger_throw")
+                && past("brutal_dagger_throw", "brutal_dagger_throw: throw")
+                && !past("brutal_dagger_throw", "brutal_dagger_throw: show mainhand");
+            mObjectParts[ESM::PRT_Weapon]->getNode()->setNodeMask((hiddenGround || hiddenThrow) ? 0u : ~0u);
         }
 
         updateRagdollGarmentCoverage(timepassed);

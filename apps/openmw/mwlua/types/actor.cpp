@@ -1517,6 +1517,10 @@ namespace MWLua
             result["silentBackstab"] = stats.mBrutalSilentBackstab;
             result["backstabLastDamage"] = stats.mBrutalBackstabLastDamage;
             result["backstabKills"] = stats.mBrutalBackstabKills;
+            result["adrenalineFinisherKind"] = stats.mBrutalAdrenalineFinisherKind;
+            result["adrenalineFinisherVictim"] = stats.mBrutalAdrenalineFinisherVictim;
+            result["adrenalineFinisherVictimKind"] = stats.mBrutalAdrenalineFinisherVictimKind;
+            result["adrenalineFinisherKills"] = stats.mBrutalAdrenalineFinisherKills;
             result["attackKind"] = stats.mBrutalAttackKind;
             result["wounded"] = MWMechanics::isBrutalWoundedNpc(ptr);
             const MWRender::Animation* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);

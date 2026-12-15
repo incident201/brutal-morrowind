@@ -497,6 +497,7 @@ def main():
     # (@die_backstabbed) is the victim's synchronized dual-dagger stealth backstab reaction.
     for group,clip in [('brutal_standup_front','@StandUp_front'),('brutal_standup_back','@StandUp_back'),
                        ('brutal_parrybroken','@Parry_Broken'),('brutal_backstabbed','@die_backstabbed'),
+                       ('brutal_die_impaled','@Die_Impaled'),('brutal_die_daggers_front','@die_daggers_front'),
                        ('brutal_npc_disarmed','@hit_disarmed')]:
         t,p=i.segment(i.clip('guard',clip))
         i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])

@@ -266,6 +266,17 @@ namespace MWMechanics
         float mBrutalBackstabEyeLift = 0.f; // Shared first-person eye and arm offset during the paired pose.
         float mBrutalBackstabLastDamage = 0.f;
         int mBrutalBackstabKills = 0;
+        // Dark Messiah adrenaline finishers (1 = 1H sword/dagger impale + kick-off, 2 = dual daggers throat throw).
+        int mBrutalAdrenalineFinisherKind = 0;
+        MWWorld::SafePtr mBrutalAdrenalineFinisherTarget; // Player's victim, or victim's attacker during execution.
+        bool mBrutalAdrenalineFinisherVictim = false; // NPC locked in brutal_die_impaled or brutal_die_daggers_front.
+        int mBrutalAdrenalineFinisherVictimKind = 0; // 1 = impale (player-owned), 2 = dagger throw (independent).
+        float mBrutalAdrenalineFinisherEyeLift = 0.f; // Shared first-person eye/arm offset during impale.
+        float mBrutalAdrenalineFinisherVictimDamage = 0.f;
+        MWWorld::SafePtr mBrutalAdrenalineFinisherVictimWeapon;
+        osg::Vec3f mBrutalAdrenalineFinisherVictimPush;
+        bool mBrutalAdrenalineFinisherVictimLethal = false;
+        int mBrutalAdrenalineFinisherKills = 0;
         int mBrutalAttackKind = 1; // Transient observed stroke: 0 chop, 1 slash, 2 thrust.
         // Kinetic player gait chosen by Lua (0 = Morrowind run stance, 1 walk, 2 run, 3 sprint).
         int mBrutalGait = 0;

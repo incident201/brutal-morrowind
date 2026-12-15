@@ -24,6 +24,8 @@ local FADE=.2 -- Source sequence transition
 local LAND_AIR=.3 -- Airborne at least this long before a landing plays its clip
 local GROUND_FINISHER='brutal_ground_finisher'
 local BACKSTAB_OUT='brutal_backstab_out'
+local IMPALE_SWORD='brutal_impale_sword'
+local DAGGER_THROW='brutal_dagger_throw'
 local DIRECTIONS={'N','NE','E','SE','S','SW','W','NW'}
 local ZERO={0,0,0,0,0,0}
 
@@ -370,9 +372,20 @@ local function actionSample()
         local parts=daggerSet[BACKSTAB_OUT]
         if parts then return groupSample(BACKSTAB_OUT,parts,backstabTime),'backstab' end
     end
+    local daggerThrowTime=animation.getCurrentTime(self,DAGGER_THROW)
+    if daggerThrowTime then
+        local daggerSet=sets.brutal_fp_dagger or {}
+        local parts=daggerSet[DAGGER_THROW]
+        if parts then return groupSample(DAGGER_THROW,parts,daggerThrowTime),'dagger_throw' end
+    end
+    local impaleTime=animation.getCurrentTime(self,IMPALE_SWORD)
     local groundTime=animation.getCurrentTime(self,GROUND_FINISHER)
     local family=folder(groundTime~=nil)
     local set,base=sets[family] or {},sets.brutal_fp or {}
+    if impaleTime then
+        local parts=set[IMPALE_SWORD] or base[IMPALE_SWORD]
+        if parts then return groupSample(IMPALE_SWORD,parts,impaleTime),'impale' end
+    end
     if groundTime then
         -- The finisher starts from an armed hold. Sample its own active phase
         -- even while a charged attack is blending out underneath it.

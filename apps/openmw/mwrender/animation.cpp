@@ -2375,6 +2375,10 @@ namespace MWRender
             else
             {
                 overrides.push_back({"brutal_ground_finisher*", "", "*", "", .20f, "sineOut", false});
+                overrides.push_back({"*", "", "brutal_impale_sword*", "", .14f, "sineInOut", false});
+                overrides.push_back({"brutal_impale_sword*", "", "*", "", .22f, "sineOut", false});
+                overrides.push_back({"*", "", "brutal_dagger_throw*", "", .12f, "sineInOut", false});
+                overrides.push_back({"brutal_dagger_throw*", "", "*", "", .20f, "sineOut", false});
                 // Imported bow locomotion clips were exported without individual YAML
                 // fade rules, and vanilla crossbows / thrown idle have none when global
                 // smoothing is off. Keep ranged locomotion, cancel, and equip/unequip

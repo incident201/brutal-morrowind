@@ -77,6 +77,13 @@ SOUNDS = {
     'backstab_voice_male_b': ('npc_sounds_villager_male', 'villager_male_backstabbed'),
     'backstab_voice_female': ('npc_sounds_villager_female', 'villager_female_backstabbed'),
     'backstab_voice_orc': ('npc_sounds_orc', 'Orc_backstabbed'),
+    # Adrenaline combat finishers: sword impale victim gasps and dual-dagger throw/impact.
+    'dagger_throw': ('daggers', 'Daggers_Throw'),
+    'dagger_throw_hit': ('daggers', 'Daggers_Throw_Hit'),
+    'impale_voice_male': ('npc_sounds_guard', 'Guard_impale'),
+    'impale_voice_male_b': ('npc_sounds_villager_male', 'villager_male_impale'),
+    'impale_voice_female': ('npc_sounds_villager_female', 'villager_female_impale'),
+    'impale_voice_orc': ('npc_sounds_orc', 'Orc_impale'),
 }
 MATERIALS = {
     'blood': 'effects/blood_part_001',
