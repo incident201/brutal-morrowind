@@ -130,6 +130,7 @@ namespace MWRender
         std::unique_ptr<LimbSeveringGeometry> mLimbSevering;
         std::unique_ptr<CutLayout> mStandaloneCut;
         unsigned mCutSeed = 0;
+        unsigned mFailedCutMask = 0;
         unsigned cutSeed();
         void rememberHeadCut();
         int mDecapitationFailure = 0;

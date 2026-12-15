@@ -1241,6 +1241,7 @@ namespace MWRender
     void ActorAnimation::clearCuts()
     {
         mCutSeed = 0;
+        mFailedCutMask = 0;
         mStandaloneCut.reset();
         clearCutBloodFlow();
         mDecapitation.reset();
@@ -1704,6 +1705,14 @@ namespace MWRender
         if (!mask || !mObjectRoot || (mask & ~caps.mask()))
             return false;
         const bool npc = mPtr.getClass().isNpc();
+        const bool werewolf = npc && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
+        const unsigned freshMask = restored ? 0u : (mask & ~cutMask());
+        // Bind-skeleton cuts (head/waist/arms on NPCs, and all creature cuts) are
+        // deterministic for the current equipment. Skip repeated rebuilds after a
+        // geometry rejection (e.g. non-manifold third-party armor) until parts change.
+        const bool cacheableFailure = !restored && freshMask != 0u && !(npc && !werewolf && (freshMask & 3u));
+        if (cacheableFailure && (freshMask & mFailedCutMask) == freshMask)
+            return false;
         const auto* creature = npc ? nullptr : MWPhysics::findCreatureRig(mPtr);
         const auto* animal = caps.animal;
         const std::string pelvisBone = animal ? animal->mParts.front().mBone
@@ -1777,7 +1786,6 @@ namespace MWRender
         // the abdomen. Re-skin the result on the actual moving bones.
         osg::Matrixf modelScale;
         osg::Matrixd toSkeleton;
-        const bool werewolf = npc && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
         std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> npcBind;
         if (npc)
         {
@@ -2202,6 +2210,8 @@ namespace MWRender
             }
             if (!prepared)
             {
+                if (cacheableFailure)
+                    mFailedCutMask |= freshMask;
                 Log(Debug::Warning) << "Procedural separation unavailable, stage " << mLimbSeveringFailure;
                 return false;
             }
@@ -2253,6 +2263,7 @@ namespace MWRender
             prepared->preparationMilliseconds
                 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             mLimbSevering = std::move(prepared);
+            mFailedCutMask &= ~mask;
             mRestoredHeadInNeck.reset();
             mDecapitationFailure = mLimbSeveringFailure = 0;
             refreshDetachedVisibilityNodes();

@@ -3387,6 +3387,7 @@ namespace MWRender
             mPlayerShadowAnimation->updateParts();
         prewarmBloodDecals();
         rebuildBloodDecals();
+        mFailedCutMask = 0;
         const auto& game = Settings::game();
         if (game.mBrutalEnabled && game.mBrutalRagdoll && game.mBrutalDismemberment
             && !mDecapitation && !mLimbSevering && prewarmDecapitationMaterial())

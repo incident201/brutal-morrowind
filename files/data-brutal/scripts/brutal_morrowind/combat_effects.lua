@@ -23,7 +23,7 @@ local torsoPoseWait = 0
 local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, '', 0, false
 local limbAssembly
 local cutState, cutStateWait, confirmWait = nil, 0, 0
-local corpseCutCooldown = 0
+local corpseCutCooldown, corpseCutPending = 0, false
 -- A selected cut is only a request. Only a cut the engine actually made is saved
 -- and restored, so a corpse that stayed whole never splits later (on load, on
 -- becoming active again or after its clothes change through looting).
@@ -469,6 +469,7 @@ return {
             if not selected then return end
             corpseSelections = corpseSelections + 1
             corpseCutCooldown = 0.25
+            corpseCutPending = true
             local forceDirection = data.direction or direction(data)
             if cutKind == 'head' then
                 decapSelected, decapSelections = true, decapSelections + 1
@@ -494,6 +495,17 @@ return {
             end
             if corpseCutCooldown > 0 then corpseCutCooldown = math.max(0, corpseCutCooldown - dt) end
             local dead = types.Actor.isDead(self)
+            if not dead then corpseCutPending = false end
+            if corpseCutPending and corpseCutCooldown == 0 then
+                corpseCutPending = false
+                confirmCuts()
+                if not headDone then decapSelected = false end
+                if not torsoDone then torsoSelected = false end
+                if limbMask ~= confirmedLimbMask then
+                    limbMask = confirmedLimbMask
+                    limbsDone = confirmedLimbMask ~= 0
+                end
+            end
             local cutPending = (decapSelected and not headDone) or (torsoSelected and not torsoDone)
                 or (limbMask ~= confirmedLimbMask) or restoreLimbs or restoreDecapitation or restoreBisection
             if not dead or cutPending or corpseCutCooldown > 0 then
@@ -626,7 +638,7 @@ return {
             if #limbPose>2048 then limbPose='' end
             limbAssembly = data and type(data.limbAssembly)=='string' and #data.limbAssembly<=2048 and data.limbAssembly or nil
             limbPoseWait, limbSelections, legRoll = 0, 0, nil
-            corpseEligible, corpseSelections, corpseCutCooldown = 0, 0, 0
+            corpseEligible, corpseSelections, corpseCutCooldown, corpseCutPending = 0, 0, 0, false
             restoreLimbs = confirmedLimbMask~=0
             restoreDecapitation = decapSelected
             restoreBisection = torsoSelected
