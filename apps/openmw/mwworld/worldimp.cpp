@@ -3,6 +3,9 @@
 #include <charconv>
 #include <array>
 #include <cstdlib>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <vector>
 
 #include <osg/Group>
@@ -416,6 +419,7 @@ namespace MWWorld
         mHadHeldObject = false;
         if (mPhysics)
             mPhysics->clearHeldObject();
+        mWallPins.clear();
         mRagdollDroppedItems.clear();
         for (auto& [id, record] : mSeparatedCorpses)
             removeFragmentDisplay(mWorldModel.getPtr(id), record);
@@ -3264,14 +3268,35 @@ namespace MWWorld
                 }
             }
 
+            const bool wasDead = !hit.victim.isEmpty() && hit.victim.getClass().isActor()
+                && hit.victim.getClass().getCreatureStats(hit.victim).isDead();
             const auto res = mPhysics->applyNpcThrownHit(hit);
             if (res.applied)
             {
-                lua->thrownObjectHit(hit.attacker, hit.item, hit.victim, hit.hitPos, hit.hitNormal, hit.velocity,
-                    hit.mass, hit.adrenaline, res.headHit, res.knockedDown, res.reaction, res.damage);
+                bool wallPinStarted = false;
+                if (hit.spearWeapon && hit.sharpWeapon && hit.pinWeapon && speed >= 320.f
+                    && !hit.item.isEmpty() && hit.item.isInCell() && !hit.item.mRef->isDeleted()
+                    && mPhysics->canPinVictim(hit.victim))
+                {
+                    const auto& stats = hit.victim.getClass().getCreatureStats(hit.victim);
+                    const bool killedByThrow = !wasDead && stats.isDead();
+                    if (hit.adrenaline || killedByThrow)
+                    {
+                        const float maxRange = hit.adrenaline ? 340.f : 220.f;
+                        std::vector<ConstPtr> ignore{ hit.victim, hit.item };
+                        if (!hit.attacker.isEmpty())
+                            ignore.push_back(hit.attacker);
+                        const auto probe = mPhysics->probeWallPinSurface(hit.hitPos, flight, maxRange, ignore);
+                        if (probe.found)
+                            wallPinStarted = tryStartWeaponWallPin(hit, res, flight, speed, probe);
+                    }
+                }
 
-                if (hit.spearWeapon && !hit.item.isEmpty() && hit.item.isInCell() && !hit.item.mRef->isDeleted()
-                    && hit.victim != getPlayerPtr())
+                lua->thrownObjectHit(hit.attacker, hit.item, hit.victim, hit.hitPos, hit.hitNormal, hit.velocity,
+                    hit.mass, hit.adrenaline, res.headHit, res.knockedDown || wallPinStarted, res.reaction, res.damage);
+
+                if (!wallPinStarted && hit.spearWeapon && !hit.item.isEmpty() && hit.item.isInCell()
+                    && !hit.item.mRef->isDeleted() && hit.victim != getPlayerPtr())
                 {
                     if (hit.sharpWeapon && speed >= 320.f)
                     {
@@ -3317,6 +3342,557 @@ namespace MWWorld
         for (const auto& impact : mPhysics->takeDynamicImpacts())
             if (!player.isEmpty())
                 lua->dynamicObjectImpact(player, impact.item, impact.position, impact.normal, impact.speed);
+    }
+
+    namespace
+    {
+        void playPinSound(const osg::Vec3f& pos, std::string_view id)
+        {
+            if (auto sounds = MWBase::Environment::get().getSoundManager(); sounds && !id.empty())
+                sounds->playSound3D(pos, ESM::RefId::stringRefId(id), 1.f, 1.f);
+        }
+
+        bool actorHasRedBlood(const MWWorld::Ptr& ptr)
+        {
+            if (ptr.isEmpty())
+                return false;
+            if (ptr.getClass().isNpc())
+                return ptr.get<ESM::NPC>()->mBase->mBloodType == 0;
+            return ptr.getType() == ESM::REC_CREA && ptr.get<ESM::Creature>()->mBase->mBloodType == 0;
+        }
+
+        osg::Quat alignWeaponToDirection(const osg::Quat& currentRot, const osg::Vec3f& dir)
+        {
+            osg::Vec3f flight = dir;
+            if (flight.normalize() < 1e-4f)
+                flight = osg::Vec3f(0.f, 1.f, 0.f);
+            osg::Vec3f edgeHint = currentRot * osg::Vec3f(1.f, 0.f, 0.f);
+            edgeHint -= flight * (flight * edgeHint);
+            if (edgeHint.normalize() < 1e-3f)
+            {
+                edgeHint = flight ^ osg::Vec3f(0.f, 0.f, 1.f);
+                if (edgeHint.normalize() < 1e-3f)
+                    edgeHint = osg::Vec3f(1.f, 0.f, 0.f);
+            }
+            const osg::Vec3f axisZ = edgeHint ^ flight;
+            return osg::Matrixf(
+                edgeHint.x(), edgeHint.y(), edgeHint.z(), 0.f,
+                flight.x(), flight.y(), flight.z(), 0.f,
+                axisZ.x(), axisZ.y(), axisZ.z(), 0.f,
+                0.f, 0.f, 0.f, 1.f).getRotate();
+        }
+
+        osg::Vec3f computeCarryWeaponOrigin(const osg::Vec3f& partCenter, const osg::Vec3f& pinDir,
+            float partClearance, float weaponTipY, float weaponBladeLength)
+        {
+            // Keep the blade driven deeply through the impaled body during flight so the tip
+            // clearly protrudes out the back while the hilt sits close to the front surface.
+            const float partRadius = std::max(4.f, partClearance - 1.5f);
+            const float excess = std::max(8.f, weaponBladeLength - partRadius * 2.f);
+            const float tipAhead = partRadius + std::clamp(excess * 0.65f, 6.f, 26.f);
+            return partCenter + pinDir * (tipAhead - weaponTipY);
+        }
+    }
+
+    bool World::tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit,
+        const MWPhysics::ThrownObjectHitResult& res, const osg::Vec3f& flight, float speed,
+        const MWPhysics::WallPinProbeResult& probe)
+    {
+        if (!mPhysics || hit.victim.isEmpty() || hit.item.isEmpty() || !probe.found || !hit.pinWeapon)
+            return false;
+
+        // Pre-check blade length vs body thickness at the struck region BEFORE dealing
+        // adrenaline pin-kill damage, so a short dagger cannot pin through a torso or skull.
+        constexpr float minWallPenetration = 9.f;
+        const float preIncidence = std::max(0.50f, -(probe.pinDir * probe.wallNormal));
+        float estBodyThickness = res.headHit ? 16.f : 23.f;
+        if (hit.victim.getType() == ESM::REC_CREA)
+        {
+            const osg::Vec3f he = getHalfExtents(hit.victim);
+            estBodyThickness = std::clamp(std::min(he.x(), he.y()) * 1.4f, 14.f, 70.f);
+        }
+        else
+        {
+            estBodyThickness *= std::max(0.5f, hit.victim.getCellRef().getScale());
+        }
+        if (hit.weaponBladeLength < (estBodyThickness / preIncidence) + minWallPenetration)
+            return false;
+
+        auto& stats = hit.victim.getClass().getCreatureStats(hit.victim);
+        if (hit.adrenaline && !stats.isDead())
+        {
+            const float lethalDmg = std::max(0.f, stats.getHealth().getCurrent()) + 5.f;
+            const ESM::RefId objId = hit.item.getCellRef().getRefId();
+            const bool prevPowered = std::exchange(stats.mBrutalKillFromPowered, true);
+            struct RestorePowered
+            {
+                bool& value;
+                bool previous;
+                ~RestorePowered() { value = previous; }
+            } restore{ stats.mBrutalKillFromPowered, prevPowered };
+            hit.victim.getClass().onHit(hit.victim, { { "health", lethalDmg } }, objId, hit.attacker, true,
+                MWMechanics::DamageSourceType::Ranged);
+        }
+        if (!stats.isDead())
+            return false;
+
+        if (!mPhysics->hasRagdoll(hit.victim))
+        {
+            if (!startNpcRagdoll(hit.victim, {}, hit.hitPos))
+                return false;
+        }
+        else if (mPhysics->promoteRagdollToCorpse(hit.victim))
+        {
+            releaseNpcRagdollEquipment(hit.victim, true);
+        }
+
+        std::size_t part = 0;
+        float partClearance = 11.5f;
+        if (!mPhysics->chooseRagdollWallPinPart(hit.victim, hit.hitPos, res.headHit, part, partClearance))
+            return false;
+
+        // Re-check against the exact chosen ragdoll capsule thickness.
+        const float actualThickness = std::max(6.f, (partClearance - 1.5f) * 2.0f);
+        if (hit.weaponBladeLength < (actualThickness / preIncidence) + minWallPenetration)
+            return false;
+
+        auto* itemNode = hit.item.getRefData().getBaseNode();
+        const osg::Quat curRot = itemNode ? itemNode->getAttitude() : osg::Quat();
+        const osg::Quat weaponRot = alignWeaponToDirection(curRot, probe.pinDir);
+        const float carrySpeed = hit.adrenaline
+            ? std::clamp(speed * 0.85f, 880.f, 1280.f)
+            : std::clamp(speed * 0.72f, 680.f, 1020.f);
+        const float maxTime = std::clamp(probe.distance / carrySpeed + 0.25f, 0.22f, 0.68f);
+
+        if (!mPhysics->startRagdollWallPinCarry(
+                hit.victim, part, probe.wallPos, probe.wallNormal, probe.pinDir, carrySpeed, maxTime, partClearance))
+            return false;
+
+        mPhysics->setDynamicObjectKinematicForPin(hit.item);
+        const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(hit.victim, part);
+        const osg::Vec3f carryOrigin = computeCarryWeaponOrigin(
+            partCenter, probe.pinDir, partClearance, hit.weaponTipY, hit.weaponBladeLength);
+        syncDynamicObject(hit.item, carryOrigin, weaponRot, carryOrigin, weaponRot, true);
+        mPhysics->setPinnedWeaponPose(hit.item, carryOrigin, weaponRot);
+
+        playPinSound(hit.hitPos, "Brutal Arrow Flesh");
+        const bool redBlood = actorHasRedBlood(hit.victim);
+        if (Settings::game().mBrutalEnabled && redBlood)
+        {
+            if (Settings::game().mBrutalBloodEffects)
+                spawnBrutalImpact("blood", hit.hitPos, probe.pinDir, hit.adrenaline ? 1.8f : 1.3f, hit.adrenaline);
+            if (Settings::game().mNpcBloodDecals)
+            {
+                if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(hit.victim)))
+                {
+                    if (const auto contact = actorAnim->findProjectileContact(hit.hitPos, flight))
+                        actorAnim->addBloodDecal(contact->mPosition, contact->mNormal, "projectile",
+                            hit.adrenaline, contact->mPart);
+                }
+            }
+        }
+
+        // Replace any existing wall-pin record referencing the same victim or weapon.
+        std::erase_if(mWallPins, [&](const WallPinRecord& existing) {
+            return existing.victim.ptrOrEmpty() == hit.victim || existing.weapon.ptrOrEmpty() == hit.item;
+        });
+
+        WallPinRecord rec;
+        rec.victim = SafePtr(hit.victim);
+        rec.weapon = SafePtr(hit.item);
+        if (!probe.surface.isEmpty())
+        {
+            rec.surface = SafePtr(probe.surface);
+            if (const auto tm = mPhysics->getObjectTransform(probe.surface))
+            {
+                rec.surfaceLastTransform = *tm;
+                rec.hasSurfaceTransform = true;
+            }
+        }
+        rec.part = part;
+        rec.wallPos = probe.wallPos;
+        rec.wallNormal = probe.wallNormal;
+        rec.pinDir = probe.pinDir;
+        rec.pinWorldPos = probe.wallPos + probe.wallNormal * partClearance;
+        rec.weaponOrigin = carryOrigin;
+        rec.weaponRot = weaponRot;
+        rec.weaponTipY = hit.weaponTipY;
+        rec.weaponLength = std::max(8.f, hit.weaponLength);
+        rec.weaponBladeLength = hit.weaponBladeLength;
+        rec.partClearance = partClearance;
+        rec.carrying = true;
+        rec.adrenaline = hit.adrenaline;
+        mWallPins.push_back(std::move(rec));
+        return true;
+    }
+
+    void World::updateWallPins()
+    {
+        if (!mPhysics || mWallPins.empty())
+            return;
+
+        for (auto it = mWallPins.begin(); it != mWallPins.end();)
+        {
+            auto& rec = *it;
+            const Ptr victim = rec.victim.ptrOrEmpty();
+            if (victim.isEmpty() || !victim.isInCell() || victim.mRef->isDeleted() || !mPhysics->hasRagdoll(victim))
+            {
+                if (rec.carrying)
+                {
+                    if (const Ptr weapon = rec.weapon.ptrOrEmpty();
+                        !weapon.isEmpty() && weapon.isInCell() && !weapon.mRef->isDeleted())
+                    {
+                        mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+                        mPhysics->wakeDynamicProp(weapon);
+                    }
+                }
+                it = mWallPins.erase(it);
+                continue;
+            }
+
+            if (rec.carrying)
+            {
+                Ptr weapon = rec.weapon.ptrOrEmpty();
+                if (weapon.isEmpty() || !weapon.isInCell() || weapon.mRef->isDeleted()
+                    || weapon == mPhysics->getHeldObject())
+                {
+                    mPhysics->cancelRagdollWallPinCarry(victim);
+                    it = mWallPins.erase(it);
+                    continue;
+                }
+
+                osg::Vec3f arrivedWallPos;
+                osg::Vec3f arrivedWallNormal;
+                JPH::BodyID arrivedSurfaceId;
+                const auto status = mPhysics->pollRagdollWallPinCarry(
+                    victim, arrivedWallPos, arrivedWallNormal, arrivedSurfaceId);
+
+                if (status == MWPhysics::WallPinCarryStatus::Carrying)
+                {
+                    const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, rec.part);
+                    const osg::Vec3f carryOrigin = computeCarryWeaponOrigin(
+                        partCenter, rec.pinDir, rec.partClearance, rec.weaponTipY, rec.weaponBladeLength);
+                    rec.weaponOrigin = carryOrigin;
+                    syncDynamicObject(weapon, carryOrigin, rec.weaponRot, carryOrigin, rec.weaponRot, true);
+                    weapon = rec.weapon.ptrOrEmpty();
+                    if (!weapon.isEmpty())
+                        mPhysics->setPinnedWeaponPose(weapon, carryOrigin, rec.weaponRot);
+                    ++it;
+                    continue;
+                }
+
+                if (status == MWPhysics::WallPinCarryStatus::Arrived)
+                {
+                    osg::Vec3f normal = arrivedWallNormal;
+                    if (normal.normalize() < 1e-4f)
+                        normal = rec.wallNormal;
+                    if (normal * rec.pinDir > 0.f)
+                        normal = -normal;
+                    const float incidence = std::max(0.28f, -(rec.pinDir * normal));
+                    const osg::Vec3f desiredPinPos = arrivedWallPos + normal * rec.partClearance;
+
+                    if (!mPhysics->lockRagdollWallPin(victim, rec.part, desiredPinPos, rec.pinDir, normal, true))
+                    {
+                        mPhysics->cancelRagdollWallPinCarry(victim);
+                        mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+                        mPhysics->wakeDynamicProp(weapon);
+                        it = mWallPins.erase(it);
+                        continue;
+                    }
+
+                    // Align weapon directly through the collision-safe locked body anchor so
+                    // the blade visibly pierces straight through the body and deeply into the surface.
+                    const osg::Vec3f pinBodyPos = mPhysics->getRagdollPartCenter(victim, rec.part);
+                    const float distFromWall = std::max(rec.partClearance, (pinBodyPos - arrivedWallPos) * normal);
+                    const float partRadius = std::max(4.f, rec.partClearance - 1.5f);
+                    const float frontToWall = (distFromWall + partRadius) / std::max(0.50f, incidence);
+                    const float excess = rec.weaponBladeLength - frontToWall;
+                    if (excess < 6.f)
+                    {
+                        // Sloped obstacle kept the torso too far from the surface for this blade
+                        // to physically pin into the wall: release cleanly and drop/stick in body.
+                        mPhysics->releaseRagdollWallPin(victim, true);
+                        mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+                        mPhysics->wakeDynamicProp(weapon);
+                        it = mWallPins.erase(it);
+                        continue;
+                    }
+
+                    const osg::Vec3f wallEntry = pinBodyPos + rec.pinDir * (distFromWall / incidence);
+                    const float maxEmbedKeepGuard = std::max(6.f, excess - 3.5f);
+                    const float wallEmbed = std::clamp(
+                        excess * 0.78f, std::min(10.f, maxEmbedKeepGuard), std::min(46.f, maxEmbedKeepGuard));
+                    const osg::Vec3f weaponOrigin = wallEntry + rec.pinDir * (wallEmbed - rec.weaponTipY);
+
+                    syncDynamicObject(weapon, weaponOrigin, rec.weaponRot, weaponOrigin, rec.weaponRot, true);
+                    weapon = rec.weapon.ptrOrEmpty();
+                    if (!weapon.isEmpty())
+                    {
+                        mPhysics->stickDynamicObject(weapon, weaponOrigin, rec.weaponRot);
+                        mPhysics->excludeWeaponFromRagdoll(weapon, victim);
+                    }
+
+                    if (!arrivedSurfaceId.IsInvalid())
+                    {
+                        if (const Ptr hitSurface = mPhysics->findObjectByBodyId(arrivedSurfaceId); !hitSurface.isEmpty())
+                        {
+                            rec.surface = SafePtr(hitSurface);
+                            if (const auto tm = mPhysics->getObjectTransform(hitSurface))
+                            {
+                                rec.surfaceLastTransform = *tm;
+                                rec.hasSurfaceTransform = true;
+                            }
+                            else
+                                rec.hasSurfaceTransform = false;
+                        }
+                    }
+
+                    // Surface impact sound & VFX.
+                    auto* itemNode = !weapon.isEmpty() ? weapon.getRefData().getBaseNode() : nullptr;
+                    const osg::Node::NodeMask savedMask = itemNode ? itemNode->getNodeMask() : 0;
+                    if (itemNode)
+                        itemNode->setNodeMask(0);
+                    const MWRender::RenderingManager::SurfaceResult surf
+                        = mRendering->castRayForSurface(arrivedWallPos - rec.pinDir * 18.f,
+                            arrivedWallPos + rec.pinDir * 24.f);
+                    if (itemNode)
+                        itemNode->setNodeMask(savedMask);
+                    const Ptr struck = surf.mObject;
+                    const bool door = !struck.isEmpty() && struck.getClass().isDoor();
+                    const std::string structure = !struck.isEmpty()
+                        ? std::string(struck.getClass().getCorrectedModel(struck).value()) : std::string();
+                    const MWWorld::SurfaceMaterial material = MWWorld::classifySurface(surf.mTexture, structure,
+                        door ? MWWorld::SurfaceMaterial::Wood
+                             : (surf.mTerrain ? MWWorld::SurfaceMaterial::Earth : MWWorld::SurfaceMaterial::Stone));
+                    const std::string_view hitSound = material == MWWorld::SurfaceMaterial::Metal
+                        ? "Brutal Arrow Metal"
+                        : (material == MWWorld::SurfaceMaterial::Stone
+                            ? "Brutal Arrow Stone"
+                            : (material == MWWorld::SurfaceMaterial::Wood ? "Brutal Arrow Wood" : "Brutal Arrow Flesh"));
+                    playPinSound(arrivedWallPos, hitSound);
+                    if (material == MWWorld::SurfaceMaterial::Stone || material == MWWorld::SurfaceMaterial::Metal)
+                        spawnBrutalImpact("wall_sparks", arrivedWallPos + normal * 0.6f, normal, 1.3f, false);
+                    if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects
+                        && actorHasRedBlood(victim))
+                    {
+                        spawnBrutalImpact("blood", arrivedWallPos + normal * 2.5f, rec.pinDir,
+                            rec.adrenaline ? 2.0f : 1.5f, rec.adrenaline);
+                        spawnBrutalImpact("blood", arrivedWallPos + normal * 2.5f, normal, 1.2f, false);
+                    }
+
+                    rec.wallPos = arrivedWallPos;
+                    rec.wallNormal = normal;
+                    rec.pinWorldPos = pinBodyPos;
+                    rec.weaponOrigin = weaponOrigin;
+                    rec.carrying = false;
+                    ++it;
+                    continue;
+                }
+
+                // Carry failed (timed out / blocked mid-flight): fall back cleanly to sticking in body or dropping.
+                mPhysics->cancelRagdollWallPinCarry(victim);
+                bool stuckInBody = false;
+                if (auto* animation = getAnimation(victim))
+                {
+                    const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, rec.part);
+                    auto contact = animation->findProjectileContact(partCenter, rec.pinDir);
+                    if (contact)
+                    {
+                        const auto model = weapon.getClass().getCorrectedModel(weapon);
+                        const ESM::RefId itemId = weapon.getCellRef().getRefId();
+                        const float embed = std::clamp(rec.weaponLength * .42f, 7.f, 28.f);
+                        if (animation->attachStuckProjectile(model, *contact, rec.pinDir, itemId, nullptr, embed)
+                            == MWRender::ProjectileAttachment::Attached)
+                        {
+                            victim.getClass().getContainerStore(victim).add(weapon, 1, false);
+                            deleteObject(weapon);
+                            stuckInBody = true;
+                        }
+                    }
+                }
+                if (!stuckInBody)
+                {
+                    mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+                    mPhysics->wakeDynamicProp(weapon);
+                }
+                it = mWallPins.erase(it);
+                continue;
+            }
+
+            // Locked pin: track movable surfaces (e.g. swinging doors) and release if the weapon is pulled out.
+            if (rec.surface.id().isSet())
+            {
+                const Ptr surfPtr = rec.surface.ptrOrEmpty();
+                if (surfPtr.isEmpty() || !surfPtr.isInCell() || surfPtr.mRef->isDeleted()
+                    || !surfPtr.getRefData().isEnabled())
+                {
+                    mPhysics->releaseRagdollWallPin(victim, true);
+                    if (auto* anim = getAnimation(victim))
+                        anim->setRagdollSleeping(false);
+                    if (const Ptr weapon = rec.weapon.ptrOrEmpty();
+                        !weapon.isEmpty() && weapon.isInCell() && !weapon.mRef->isDeleted()
+                        && weapon != mPhysics->getHeldObject())
+                        mPhysics->wakeDynamicProp(weapon);
+                    it = mWallPins.erase(it);
+                    continue;
+                }
+                if (const auto curTm = mPhysics->getObjectTransform(surfPtr))
+                {
+                    if (rec.hasSurfaceTransform)
+                    {
+                        const osg::Vec3d oldTrans = rec.surfaceLastTransform.getTrans();
+                        const osg::Vec3d curTrans = curTm->getTrans();
+                        const osg::Quat oldQ = rec.surfaceLastTransform.getRotate();
+                        const osg::Quat curQ = curTm->getRotate();
+                        const double rotDot = std::abs(
+                            oldQ.x() * curQ.x() + oldQ.y() * curQ.y() + oldQ.z() * curQ.z() + oldQ.w() * curQ.w());
+                        if ((curTrans - oldTrans).length2() > 1e-3 || rotDot < 0.999999)
+                        {
+                            const osg::Matrixd delta = osg::Matrixd::inverse(rec.surfaceLastTransform) * (*curTm);
+                            rec.wallPos = osg::Vec3f(osg::Vec3d(rec.wallPos) * delta);
+                            rec.pinWorldPos = osg::Vec3f(osg::Vec3d(rec.pinWorldPos) * delta);
+                            rec.weaponOrigin = osg::Vec3f(osg::Vec3d(rec.weaponOrigin) * delta);
+                            rec.wallNormal = osg::Vec3f(osg::Matrixd::transform3x3(osg::Vec3d(rec.wallNormal), delta));
+                            rec.wallNormal.normalize();
+                            rec.pinDir = osg::Vec3f(osg::Matrixd::transform3x3(osg::Vec3d(rec.pinDir), delta));
+                            rec.pinDir.normalize();
+                            rec.weaponRot = (osg::Matrixd::rotate(rec.weaponRot) * delta).getRotate();
+                            rec.surfaceLastTransform = *curTm;
+
+                            Ptr weapon = rec.weapon.ptrOrEmpty();
+                            if (!weapon.isEmpty() && weapon.isInCell() && !weapon.mRef->isDeleted()
+                                && weapon != mPhysics->getHeldObject())
+                            {
+                                syncDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot, rec.weaponOrigin,
+                                    rec.weaponRot, true);
+                                weapon = rec.weapon.ptrOrEmpty();
+                                if (!weapon.isEmpty())
+                                {
+                                    mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+                                    mPhysics->excludeWeaponFromRagdoll(weapon, victim);
+                                }
+                            }
+                            mPhysics->updateRagdollWallPinAnchor(victim, rec.pinWorldPos, rec.pinDir, rec.wallNormal);
+                            if (auto* anim = getAnimation(victim))
+                                anim->setRagdollSleeping(false);
+                        }
+                    }
+                    else
+                    {
+                        rec.surfaceLastTransform = *curTm;
+                        rec.hasSurfaceTransform = true;
+                    }
+                }
+            }
+
+            const Ptr weapon = rec.weapon.ptrOrEmpty();
+            const bool weaponPulled = weapon.isEmpty() || !weapon.isInCell() || weapon.mRef->isDeleted()
+                || !weapon.getRefData().isEnabled() || weapon == mPhysics->getHeldObject()
+                || mPhysics->isDynamicObject(weapon)
+                || (weapon.getRefData().getPosition().asVec3() - rec.weaponOrigin).length2() > 4.f * 4.f;
+            if (weaponPulled)
+            {
+                mPhysics->releaseRagdollWallPin(victim, true);
+                if (auto* anim = getAnimation(victim))
+                    anim->setRagdollSleeping(false);
+                playPinSound(rec.pinWorldPos, "Brutal Arrow Flesh");
+                it = mWallPins.erase(it);
+                continue;
+            }
+            ++it;
+        }
+    }
+
+    std::string World::getNpcWallPinData(const Ptr& ptr, Ptr& outWeapon, Ptr& outSurface) const
+    {
+        outWeapon = Ptr();
+        outSurface = Ptr();
+        if (ptr.isEmpty())
+            return {};
+        for (const auto& rec : mWallPins)
+        {
+            if (rec.carrying || rec.victim.ptrOrEmpty() != ptr)
+                continue;
+            const Ptr weapon = rec.weapon.ptrOrEmpty();
+            if (weapon.isEmpty() || !weapon.isInCell() || weapon.mRef->isDeleted())
+                return {};
+            outWeapon = weapon;
+            outSurface = rec.surface.ptrOrEmpty();
+            std::ostringstream oss;
+            oss.imbue(std::locale::classic());
+            oss << std::setprecision(9)
+                << "WPN1 " << rec.part
+                << ' ' << rec.wallPos.x() << ' ' << rec.wallPos.y() << ' ' << rec.wallPos.z()
+                << ' ' << rec.wallNormal.x() << ' ' << rec.wallNormal.y() << ' ' << rec.wallNormal.z()
+                << ' ' << rec.pinDir.x() << ' ' << rec.pinDir.y() << ' ' << rec.pinDir.z()
+                << ' ' << rec.pinWorldPos.x() << ' ' << rec.pinWorldPos.y() << ' ' << rec.pinWorldPos.z()
+                << ' ' << rec.weaponOrigin.x() << ' ' << rec.weaponOrigin.y() << ' ' << rec.weaponOrigin.z()
+                << ' ' << rec.weaponRot.x() << ' ' << rec.weaponRot.y() << ' ' << rec.weaponRot.z() << ' ' << rec.weaponRot.w()
+                << ' ' << rec.weaponTipY << ' ' << rec.weaponLength << ' ' << rec.partClearance;
+            return oss.str();
+        }
+        return {};
+    }
+
+    bool World::restoreNpcWallPin(const Ptr& ptr, std::string_view data, const Ptr& weapon, const Ptr& surface)
+    {
+        if (!mPhysics || ptr.isEmpty() || !ptr.isInCell() || !mPhysics->hasRagdoll(ptr)
+            || weapon.isEmpty() || !weapon.isInCell() || weapon.mRef->isDeleted()
+            || !weapon.getRefData().isEnabled() || weapon == mPhysics->getHeldObject()
+            || data.size() > 512)
+            return false;
+        std::istringstream iss{ std::string(data) };
+        iss.imbue(std::locale::classic());
+        std::string magic;
+        WallPinRecord rec;
+        if (!(iss >> magic) || magic != "WPN1")
+            return false;
+        if (!(iss >> rec.part
+                >> rec.wallPos.x() >> rec.wallPos.y() >> rec.wallPos.z()
+                >> rec.wallNormal.x() >> rec.wallNormal.y() >> rec.wallNormal.z()
+                >> rec.pinDir.x() >> rec.pinDir.y() >> rec.pinDir.z()
+                >> rec.pinWorldPos.x() >> rec.pinWorldPos.y() >> rec.pinWorldPos.z()
+                >> rec.weaponOrigin.x() >> rec.weaponOrigin.y() >> rec.weaponOrigin.z()
+                >> rec.weaponRot.x() >> rec.weaponRot.y() >> rec.weaponRot.z() >> rec.weaponRot.w()
+                >> rec.weaponTipY >> rec.weaponLength >> rec.partClearance))
+            return false;
+        auto finite3 = [](const osg::Vec3f& v) {
+            return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z());
+        };
+        if (!finite3(rec.wallPos) || !finite3(rec.wallNormal) || !finite3(rec.pinDir)
+            || !finite3(rec.pinWorldPos) || !finite3(rec.weaponOrigin)
+            || !std::isfinite(rec.weaponRot.x()) || !std::isfinite(rec.weaponRot.y())
+            || !std::isfinite(rec.weaponRot.z()) || !std::isfinite(rec.weaponRot.w())
+            || !std::isfinite(rec.weaponTipY) || !std::isfinite(rec.weaponLength) || !std::isfinite(rec.partClearance))
+            return false;
+        if (rec.wallNormal.normalize() < 1e-4f || rec.pinDir.normalize() < 1e-4f)
+            return false;
+        if ((weapon.getRefData().getPosition().asVec3() - rec.weaponOrigin).length2() > 24.f * 24.f)
+            return false;
+
+        if (!mPhysics->lockRagdollWallPin(ptr, rec.part, rec.pinWorldPos, rec.pinDir, rec.wallNormal, false))
+            return false;
+        syncDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot, rec.weaponOrigin, rec.weaponRot, true);
+        mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+        mPhysics->excludeWeaponFromRagdoll(weapon, ptr);
+
+        std::erase_if(mWallPins, [&](const WallPinRecord& existing) {
+            return existing.victim.ptrOrEmpty() == ptr || existing.weapon.ptrOrEmpty() == weapon;
+        });
+        rec.victim = SafePtr(ptr);
+        rec.weapon = SafePtr(weapon);
+        if (!surface.isEmpty() && surface.isInCell() && !surface.mRef->isDeleted())
+        {
+            rec.surface = SafePtr(surface);
+            if (const auto tm = mPhysics->getObjectTransform(surface))
+            {
+                rec.surfaceLastTransform = *tm;
+                rec.hasSurfaceTransform = true;
+            }
+        }
+        rec.carrying = false;
+        mWallPins.push_back(std::move(rec));
+        return true;
     }
 
     void World::syncDynamicObject(const Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation,
@@ -3600,6 +4176,7 @@ namespace MWWorld
         mPhysics->moveDynamicObjects();
         processThrownObjects();
         mPhysics->moveNpcRagdolls(duration);
+        updateWallPins();
         updateExteriorFragments();
     }
 

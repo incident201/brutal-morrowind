@@ -5,13 +5,17 @@
 #include "ragdollkick.hpp"
 #include "ragdollenhancement.hpp"
 #include "limbsevering.hpp"
+#include "joltfilters.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 
 namespace MWPhysics
@@ -179,6 +183,19 @@ namespace MWPhysics
         bool mConfigured = false;
         std::vector<unsigned char> mDirtyContacts;
         std::vector<std::pair<std::size_t, std::size_t>> mCollisionPairs, mPendingCollisionPairs;
+
+        struct WallPinCarryState
+        {
+            WallPinCarryStatus status = WallPinCarryStatus::None;
+            WallPinCarryParams params;
+            float age = 0.f;
+            int stallTicks = 0;
+            JPH::RVec3 arrivedWallPos{ 0, 0, 0 };
+            JPH::Vec3 arrivedWallNormal{ 0, 1, 0 };
+            JPH::BodyID arrivedSurfaceId;
+        };
+        WallPinCarryState mWallPinCarry;
+        bool mWallPinned = false;
 
         // During construction keep Jolt's bind filter shared unless it
         // excludes a pair known to belong to separate articulated chains.
@@ -462,6 +479,11 @@ namespace MWPhysics
             // The physical clock also advances with the enhancement disabled or
             // asleep. Render updates and configuration changes do not advance it.
             mSimulatedAge += dt;
+            if (mWallPinCarry.status == WallPinCarryStatus::Carrying
+                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+            {
+                stepWallPinCarry(dt);
+            }
             if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->IsActive(); }))
             {
                 mActiveAge = 0.f;
@@ -887,6 +909,237 @@ namespace MWPhysics
             return true;
         }
 
+        bool startWallPinCarry(const WallPinCarryParams& params) override
+        {
+            if (!mWorld || params.part >= mBodies.size())
+                return false;
+            auto* pinned = mBodies[params.part];
+            if (!pinned || !pinned->IsDynamic() || !pinned->IsInBroadPhase())
+                return false;
+            mWallPinCarry = {};
+            mWallPinCarry.status = WallPinCarryStatus::Carrying;
+            mWallPinCarry.params = params;
+            mWallPinCarry.arrivedWallPos = params.targetWallPos;
+            mWallPinCarry.arrivedWallNormal = params.targetWallNormal;
+            mWallPinCarry.age = 0.f;
+            mWallPinned = false;
+
+            const unsigned frag = fragmentIndex(params.part);
+            setFragmentFootWake(frag, false);
+            setFragmentMotionQuality(frag, JPH::EMotionQuality::LinearCast);
+
+            const JPH::RVec3 targetCenter = params.targetWallPos + JPH::Vec3(params.targetWallNormal * params.partClearance);
+            const JPH::RVec3 startPos = pinned->GetCenterOfMassPosition();
+            JPH::Vec3 toTarget(targetCenter - startPos);
+            const float dist = toTarget.Length();
+            const JPH::Vec3 launchDir = dist > 1e-3f ? (toTarget / dist) : params.pinDir.Normalized();
+            const float speed = std::clamp(params.carrySpeed, 400.f, 1400.f);
+            // Compensate part of gravity on initial kick so the torso drives straight into the wall.
+            const float flightTime = std::clamp(dist / speed, 0.02f, 0.35f);
+            const JPH::Vec3 gravityComp = -mWorld->GetGravity() * (flightTime * 0.45f);
+            const JPH::Vec3 primaryVel = launchDir * speed + gravityComp;
+
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+            {
+                if (fragmentIndex(i) != frag)
+                    continue;
+                auto* b = mBodies[i];
+                if (!b || !b->IsDynamic() || !b->IsInBroadPhase())
+                    continue;
+                activate(b);
+                if (i == params.part)
+                {
+                    b->SetLinearVelocityClamped(primaryVel);
+                    b->SetAngularVelocityClamped(b->GetAngularVelocity() * 0.20f);
+                }
+                else
+                {
+                    // Trailing limbs inherit moderate momentum so the impaled torso/head leads
+                    // cleanly into the wall and limbs never punch ahead into sloped bases.
+                    const float share = (!mCreature && i >= 7) ? 0.50f : 0.65f;
+                    b->SetLinearVelocityClamped(primaryVel * share);
+                    b->SetAngularVelocityClamped(b->GetAngularVelocity() * 0.35f);
+                }
+            }
+            return true;
+        }
+
+        WallPinCarryStatus pollWallPinCarry(
+            JPH::RVec3& outWallPos, JPH::Vec3& outWallNormal, JPH::BodyID& outSurfaceId) const override
+        {
+            outWallPos = mWallPinCarry.arrivedWallPos;
+            outWallNormal = mWallPinCarry.arrivedWallNormal;
+            outSurfaceId = mWallPinCarry.arrivedSurfaceId;
+            return mWallPinCarry.status;
+        }
+
+        void clearWallPinCarry() override
+        {
+            mWallPinCarry = {};
+        }
+
+        void setWallPinned(bool pinned) override
+        {
+            mWallPinned = pinned;
+            if (pinned)
+                mWallPinCarry = {};
+        }
+
+        void wakeAllForUnpin(const JPH::Vec3& nudge) override
+        {
+            mWallPinned = false;
+            mWallPinCarry = {};
+            mCalmTime.fill(0.f);
+            mFootWoken.fill(false);
+            if (!mWorld)
+                return;
+            auto& iface = mWorld->GetBodyInterface();
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+            {
+                auto* b = mBodies[i];
+                if (!b || !b->IsDynamic() || !b->IsInBroadPhase())
+                    continue;
+                iface.SetMotionQuality(b->GetID(), JPH::EMotionQuality::LinearCast);
+                iface.ActivateBody(b->GetID());
+                b->SetLinearVelocityClamped(b->GetLinearVelocity() + nudge);
+            }
+            mDiscreteQuality.fill(false);
+        }
+
+        void stepWallPinCarry(float dt)
+        {
+            if (!mWorld || mWallPinCarry.params.part >= mBodies.size())
+            {
+                mWallPinCarry.status = WallPinCarryStatus::Failed;
+                return;
+            }
+            auto* pinned = mBodies[mWallPinCarry.params.part];
+            if (!pinned || !pinned->IsDynamic() || !pinned->IsInBroadPhase())
+            {
+                mWallPinCarry.status = WallPinCarryStatus::Failed;
+                return;
+            }
+            if (mWallPinCarry.status == WallPinCarryStatus::Arrived)
+            {
+                // Hold the struck part flush at the wall until the main thread locks the SixDOF pin.
+                pinned->SetLinearVelocityClamped(JPH::Vec3::sZero());
+                pinned->SetAngularVelocityClamped(pinned->GetAngularVelocity() * 0.2f);
+                return;
+            }
+
+            mWallPinCarry.age += dt;
+            const auto& p = mWallPinCarry.params;
+            const JPH::RVec3 cur = pinned->GetCenterOfMassPosition();
+            const JPH::Vec3 pinDir = p.pinDir.Normalized();
+
+            // Check real geometry right behind the carried part along the flight line so the
+            // impaled part brakes smoothly right up to contact (zero mid-air gap, zero tunneling).
+            const float probeLen = p.partClearance + std::max(40.f, p.carrySpeed * dt * 2.5f);
+            JPH::RRayCast ray{ cur - JPH::Vec3(pinDir * 6.f), pinDir * (probeLen + 6.f) };
+            JPH::RayCastResult hit;
+            bool hasLiveSurface = false;
+            JPH::RVec3 surfacePos = p.targetWallPos;
+            JPH::Vec3 surfaceNormal = p.targetWallNormal;
+            JPH::BodyID surfaceId;
+            float surfaceDist = JPH::Vec3(p.targetWallPos - cur).Dot(pinDir);
+
+            if (mWorld->GetNarrowPhaseQuery().CastRay(ray, hit, {}, FixedScenery{}) && hit.mFraction > 0.f)
+            {
+                const float hitDist = hit.mFraction * (probeLen + 6.f) - 6.f;
+                if (const auto* other = mWorld->GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID))
+                {
+                    const JPH::RVec3 point = ray.GetPointOnRay(hit.mFraction);
+                    JPH::Vec3 normal = other->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
+                    if (normal.LengthSq() > 1e-6f)
+                    {
+                        normal = normal.Normalized();
+                        if (normal.Dot(pinDir) > 0.f)
+                            normal = -normal;
+                        const float incidence = -pinDir.Dot(normal);
+                        const bool floorOk = normal.GetZ() <= 0.70f ? incidence >= 0.24f : incidence >= 0.42f;
+                        if (floorOk)
+                        {
+                            hasLiveSurface = true;
+                            surfacePos = point;
+                            surfaceNormal = normal;
+                            surfaceId = hit.mBodyID;
+                            surfaceDist = hitDist;
+                        }
+                    }
+                }
+            }
+
+            const JPH::RVec3 targetCenter = surfacePos + JPH::Vec3(surfaceNormal * p.partClearance);
+            const JPH::Vec3 toTarget(targetCenter - cur);
+            const float remDist = toTarget.Length();
+            const float outwardGap = JPH::Vec3(cur - surfacePos).Dot(surfaceNormal) - p.partClearance;
+            const float forwardGap = surfaceDist - p.partClearance;
+            const float wallGap = std::min(forwardGap, std::max(0.f, outwardGap));
+            const float forwardSpeed = pinned->GetLinearVelocity().Dot(pinDir);
+
+            if (mWallPinCarry.age >= 0.04f && wallGap <= 16.f && forwardSpeed < 45.f)
+                ++mWallPinCarry.stallTicks;
+            else
+                mWallPinCarry.stallTicks = 0;
+
+            const bool flushArrived = outwardGap <= 2.0f || forwardGap <= 2.0f || toTarget.Dot(pinDir) <= 0.f;
+            const bool blockedArrived = (hasLiveSurface && wallGap <= 12.f && mWallPinCarry.stallTicks >= 2)
+                || (wallGap <= 16.f && mWallPinCarry.stallTicks >= 4);
+
+            if (flushArrived || blockedArrived)
+            {
+                mWallPinCarry.status = WallPinCarryStatus::Arrived;
+                mWallPinCarry.arrivedWallPos = surfacePos;
+                mWallPinCarry.arrivedWallNormal = surfaceNormal;
+                mWallPinCarry.arrivedSurfaceId = surfaceId;
+                pinned->SetLinearVelocityClamped(JPH::Vec3::sZero());
+                pinned->SetAngularVelocityClamped(pinned->GetAngularVelocity() * 0.2f);
+                return;
+            }
+
+            if (mWallPinCarry.age >= p.maxTime)
+            {
+                mWallPinCarry.status = WallPinCarryStatus::Failed;
+                return;
+            }
+
+            // Guided carry ("дотягивание"): drive the impaled part cleanly toward the wall,
+            // braking proportionally over the final ~20u so it seats flush without penetrating.
+            // Connected limbs receive light carry assist only in open air (far from the wall)
+            // so they coast naturally around sloped walls/columns on arrival.
+            const JPH::Vec3 dir = remDist > 1e-4f ? (toTarget / remDist) : pinDir;
+            const float approachSpeed
+                = std::clamp(std::max(0.f, wallGap) / std::max(dt * 1.35f, 0.022f), 90.f, p.carrySpeed);
+            const JPH::Vec3 desiredVel = dir * approachSpeed - mWorld->GetGravity() * dt;
+            const float steer = std::clamp(dt * 28.f, 0.f, 1.f);
+            const JPH::Vec3 curVel = pinned->GetLinearVelocity();
+            const JPH::Vec3 nextVel = curVel + (desiredVel - curVel) * steer;
+            const unsigned frag = fragmentIndex(p.part);
+            activate(pinned);
+            pinned->SetLinearVelocityClamped(nextVel);
+            pinned->SetAngularVelocityClamped(pinned->GetAngularVelocity() * std::exp(-dt * 14.f));
+
+            const float limbCarryWeight = std::clamp((wallGap - 24.f) / 28.f, 0.f, 0.65f);
+            const float antiGravScale = 0.45f + 0.45f * (limbCarryWeight / 0.65f);
+            const JPH::Vec3 antiGravity = -mWorld->GetGravity() * (dt * antiGravScale);
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+            {
+                if (i == p.part || fragmentIndex(i) != frag)
+                    continue;
+                auto* b = mBodies[i];
+                if (!b || !b->IsDynamic() || !b->IsInBroadPhase())
+                    continue;
+                activate(b);
+                JPH::Vec3 v = b->GetLinearVelocity() + antiGravity;
+                if (limbCarryWeight > 0.01f)
+                {
+                    const JPH::Vec3 limbTarget = dir * (approachSpeed * limbCarryWeight);
+                    v += (limbTarget - v) * std::clamp(dt * 8.f, 0.f, 0.35f);
+                }
+                b->SetLinearVelocityClamped(v);
+            }
+        }
+
         void inherit(const RagdollStepAction& previous, RagdollEnhancement::ConeTwist* removed,
             JPH::PhysicsSystem* world = nullptr) override
         {
@@ -905,6 +1158,8 @@ namespace MWPhysics
             mLastImpulse = old.mLastImpulse; mLastPrimaryAngularImpulse = old.mLastPrimaryAngularImpulse;
             mLastProceduralH = old.mLastProceduralH; mLastImpactScale = old.mLastImpactScale;
             mSimulatedAge = old.mSimulatedAge;
+            mWallPinned = old.mWallPinned;
+            mWallPinCarry = old.mWallPinCarry;
             mFragmentKickCount = old.mFragmentKickCount;
             mMeleeCorpseHitCount = old.mMeleeCorpseHitCount;
             mThrownCorpseHitCount = old.mThrownCorpseHitCount;
@@ -1001,7 +1256,9 @@ namespace MWPhysics
                     if (mFootWoken[i] && mActiveAge >= 1.5f && peakVel[i] < 10.f && minVelZ[i] > -20.f)
                         mFootWoken[i] = false;
                     const float calmLimit = mActiveAge >= 3.0f ? 20.f : 12.f;
-                    if (mSimulatedAge >= .5 && peakVel[i] < calmLimit && minVelZ[i] > -25.f && !mFootWoken[i])
+                    const bool carryingWallPin = mWallPinCarry.status == WallPinCarryStatus::Carrying
+                        || mWallPinCarry.status == WallPinCarryStatus::Arrived;
+                    if (!carryingWallPin && mSimulatedAge >= .5 && peakVel[i] < calmLimit && minVelZ[i] > -25.f && !mFootWoken[i])
                     {
                         mCalmTime[i] += dt;
                         if (mCalmTime[i] >= .35f)

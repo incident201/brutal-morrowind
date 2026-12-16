@@ -12,6 +12,7 @@
 #include <osg/ComputeBoundsVisitor>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/TriangleFunctor>
 #include <osg/Group>
 #include <osg/Transform>
 
@@ -3162,6 +3163,10 @@ namespace MWPhysics
         state.mParts = found->second->partCount();
         state.mJointError = found->second->maxJointError();
         state.mRetainedBodyBottom = found->second->retainedBottom();
+        state.mWallPinned = found->second->isWallPinned();
+        state.mWallPinCarrying = found->second->isWallPinCarrying();
+        state.mWallPinPart = found->second->wallPinPart();
+        state.mWallPinPos = found->second->wallPinPos();
         state.mBones.reserve(poses.size());
         for (const auto& [bone, matrix] : poses)
         {
@@ -3376,6 +3381,93 @@ namespace MWPhysics
                     if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
                         child->accept(cbv);
             return cbv.getBoundingBox();
+        }
+
+        struct WeaponTriangle
+        {
+            osg::Vec3f a;
+            osg::Vec3f b;
+            osg::Vec3f c;
+        };
+
+        struct CollectTrianglesVisitor final : osg::NodeVisitor
+        {
+            osg::Matrixf mMatrix;
+            std::vector<WeaponTriangle> mTriangles;
+
+            CollectTrianglesVisitor()
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+            {
+            }
+
+            struct Recorder
+            {
+                std::vector<WeaponTriangle>* out = nullptr;
+                const osg::Matrixf* matrix = nullptr;
+
+                void operator()(const osg::Vec3& v0, const osg::Vec3& v1, const osg::Vec3& v2) const
+                {
+                    if (!out || !matrix || out->size() >= 16384)
+                        return;
+                    out->push_back({ v0 * (*matrix), v1 * (*matrix), v2 * (*matrix) });
+                }
+            };
+
+            void collectGeometry(const osg::Geometry* geometry)
+            {
+                if (!geometry || mTriangles.size() >= 16384)
+                    return;
+                osg::TriangleFunctor<Recorder> functor;
+                functor.out = &mTriangles;
+                functor.matrix = &mMatrix;
+                geometry->accept(functor);
+            }
+
+            void apply(osg::Node& node) override
+            {
+                if (node.getNodeMask() == 0)
+                    return;
+                traverse(node);
+            }
+
+            void apply(osg::Transform& transform) override
+            {
+                if (transform.getNodeMask() == 0)
+                    return;
+                const osg::Matrixf prev = mMatrix;
+                osg::Matrix next(mMatrix);
+                transform.computeLocalToWorldMatrix(next, this);
+                mMatrix = osg::Matrixf(next);
+                traverse(transform);
+                mMatrix = prev;
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                if (drawable.getNodeMask() == 0)
+                    return;
+                if (const auto* morph = dynamic_cast<const SceneUtil::MorphGeometry*>(&drawable))
+                    collectGeometry(morph->getSourceGeometry().get());
+                else if (const auto* rig = dynamic_cast<const SceneUtil::RigGeometry*>(&drawable))
+                    collectGeometry(rig->getSourceGeometry().get());
+            }
+
+            void apply(osg::Geometry& geometry) override
+            {
+                if (geometry.getNodeMask() == 0)
+                    return;
+                collectGeometry(&geometry);
+            }
+        };
+
+        std::vector<WeaponTriangle> collectObjectTriangles(const osg::Node* baseNode)
+        {
+            CollectTrianglesVisitor visitor;
+            if (const auto* group = baseNode ? baseNode->asGroup() : nullptr)
+                for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                    if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
+                        child->accept(visitor);
+            return visitor.mTriangles;
         }
 
         std::vector<osg::Vec3f> collectObjectVertices(const osg::Node* baseNode)
@@ -3655,13 +3747,15 @@ namespace MWPhysics
         const float radius = half.length();
         bool isMeleeWeapon = false;
         bool isSharpWeapon = false;
+        bool isPinWeapon = false;
         if (ptr.getType() == ESM::REC_WEAP)
         {
             const auto& type = ptr.get<ESM::Weapon>()->mBase->mData.mType;
-            isSharpWeapon = type == ESM::WeaponType::ShortBladeOneHand
+            isPinWeapon = type == ESM::WeaponType::ShortBladeOneHand
                 || type == ESM::WeaponType::LongBladeOneHand
                 || type == ESM::WeaponType::LongBladeTwoHand
-                || type == ESM::WeaponType::SpearTwoWide
+                || type == ESM::WeaponType::SpearTwoWide;
+            isSharpWeapon = isPinWeapon
                 || type == ESM::WeaponType::AxeOneHand
                 || type == ESM::WeaponType::AxeTwoHand;
             const bool isBluntWeapon = type == ESM::WeaponType::BluntOneHand
@@ -3677,6 +3771,7 @@ namespace MWPhysics
         grip.dual = dualGrip;
         grip.meleeWeapon = isMeleeWeapon;
         grip.sharpWeapon = isSharpWeapon;
+        grip.pinWeapon = isPinWeapon;
         grip.pocketTake = pocketTake;
         grip.weaponWeight = weight;
         grip.shield = dualGrip && !isMeleeWeapon && ptr.getType() == ESM::REC_ARMO
@@ -3703,32 +3798,142 @@ namespace MWPhysics
         grip.lengthAxis = largest(largest(0, 1), 2);
         if (isMeleeWeapon)
         {
-            // Morrowind melee weapon meshes keep the handle at origin (0,0,0) and
+            // Morrowind melee weapon meshes keep the handle near origin (0,0,0) and
             // extend the blade/shaft along +Y toward the tip (+X edge/guard, +Z flat).
-            // Measure actual mesh cross-sections at both the right-hand handle and the
-            // left-hand blade/shaft support so both hands seat on the real model surface.
+            // Slice actual mesh triangles along Y (not just sparse vertices!) so low-poly
+            // blades and spear shafts measure exact handle, crossguard, and support sections.
             grip.lengthAxis = 1;
             grip.depthAxis = 2;
+            const auto triangles = collectObjectTriangles(baseNode);
             const float yMin = bounds.valid() ? bounds._min.y() : -half.y();
             const float yMax = bounds.valid() ? bounds._max.y() : half.y();
             const float weaponLen = std::max(8.f, yMax - yMin);
-            const bool isShortBlade = ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
-            const float defaultHandleY = isShortBlade ? -2.f : 0.f;
-            const float handleY = std::clamp(defaultHandleY, yMin + std::min(3.5f, weaponLen * .18f),
-                yMax - std::min(6.f, weaponLen * .35f));
+            const auto weaponType = ptr.get<ESM::Weapon>()->mBase->mData.mType;
+            const bool isShortBlade = weaponType == ESM::WeaponType::ShortBladeOneHand;
+            const bool isBladedSword = isShortBlade
+                || weaponType == ESM::WeaponType::LongBladeOneHand
+                || weaponType == ESM::WeaponType::LongBladeTwoHand;
 
             const auto measureSlice = [&](float yCenter, float halfBand) {
                 osg::BoundingBox slice;
-                for (const auto& vertex : vertices)
+                const auto addEdgeCross = [&](const osg::Vec3f& p0, const osg::Vec3f& p1) {
+                    const float d0 = p0.y() - yCenter;
+                    const float d1 = p1.y() - yCenter;
+                    if ((d0 <= 0.f && d1 >= 0.f) || (d0 >= 0.f && d1 <= 0.f))
+                    {
+                        const float denom = d1 - d0;
+                        if (std::abs(denom) > 1e-5f)
+                        {
+                            const float t = std::clamp(-d0 / denom, 0.f, 1.f);
+                            slice.expandBy(p0 + (p1 - p0) * t);
+                        }
+                    }
+                };
+                for (const auto& tri : triangles)
                 {
-                    const auto point = vertex * scale;
-                    if (std::abs(point.y() - yCenter) <= halfBand)
-                        slice.expandBy(point);
+                    const osg::Vec3f a = tri.a * scale;
+                    const osg::Vec3f b = tri.b * scale;
+                    const osg::Vec3f c = tri.c * scale;
+                    if (std::abs(a.y() - yCenter) <= halfBand)
+                        slice.expandBy(a);
+                    if (std::abs(b.y() - yCenter) <= halfBand)
+                        slice.expandBy(b);
+                    if (std::abs(c.y() - yCenter) <= halfBand)
+                        slice.expandBy(c);
+                    addEdgeCross(a, b);
+                    addEdgeCross(b, c);
+                    addEdgeCross(c, a);
+                }
+                if (!slice.valid())
+                {
+                    for (const auto& vertex : vertices)
+                    {
+                        const auto point = vertex * scale;
+                        if (std::abs(point.y() - yCenter) <= halfBand)
+                            slice.expandBy(point);
+                    }
                 }
                 return slice;
             };
 
-            const auto handleSlice = measureSlice(handleY, 3.0f);
+            // 1. Detect crossguard on bladed swords/daggers so the right fist sits cleanly on
+            // the leather grip below the guard and blade length measures from guard to tip.
+            float guardLowY = isShortBlade ? 2.5f : 4.f;
+            float guardHighY = isShortBlade ? 4.5f : 6.5f;
+            bool foundGuard = false;
+            if (isBladedSword)
+            {
+                const float gMin = std::max(yMin + 2.5f, -3.f);
+                const float gMax = std::min(yMax - 4.f, std::max(14.f, yMin + weaponLen * 0.42f));
+                if (gMax > gMin)
+                {
+                    // Baseline grip half-width in the handle zone below y=0.
+                    float baseHalfX = 1.3f;
+                    if (const auto baseSlice = measureSlice(std::clamp((yMin + gMin) * 0.5f, yMin + 1.5f, gMin), 1.2f);
+                        baseSlice.valid())
+                        baseHalfX = std::clamp((baseSlice._max.x() - baseSlice._min.x()) * 0.5f, 0.65f, 2.6f);
+
+                    constexpr int guardSamples = 32;
+                    std::array<float, guardSamples + 1> sampleY{};
+                    std::array<float, guardSamples + 1> sampleHalfX{};
+                    float widestX = 0.f;
+                    int widestIdx = -1;
+                    for (int s = 0; s <= guardSamples; ++s)
+                    {
+                        const float y = gMin + (gMax - gMin) * (static_cast<float>(s) / static_cast<float>(guardSamples));
+                        sampleY[s] = y;
+                        const auto slice = measureSlice(y, 0.9f);
+                        const float hx = slice.valid() ? (slice._max.x() - slice._min.x()) * 0.5f : 0.f;
+                        sampleHalfX[s] = hx;
+                        if (hx > widestX)
+                        {
+                            widestX = hx;
+                            widestIdx = s;
+                        }
+                    }
+                    if (widestIdx >= 0 && widestX > std::max(2.7f, baseHalfX * 1.85f))
+                    {
+                        foundGuard = true;
+                        const float guardThresh = std::max(baseHalfX * 1.45f, widestX * 0.52f);
+                        int lowIdx = widestIdx;
+                        while (lowIdx > 0 && sampleHalfX[lowIdx - 1] >= guardThresh)
+                            --lowIdx;
+                        int highIdx = widestIdx;
+                        while (highIdx < guardSamples && sampleHalfX[highIdx + 1] >= guardThresh)
+                            ++highIdx;
+                        guardLowY = sampleY[lowIdx];
+                        guardHighY = std::min(yMax - 2.f, sampleY[highIdx] + 1.0f);
+                    }
+                }
+            }
+
+            // 2. Place right-hand handle anchor cleanly on the real grip/shaft clear of the guard & pommel.
+            float handleY = isShortBlade ? -2.f : 0.f;
+            if (foundGuard)
+            {
+                const float gripSpan = guardLowY - yMin;
+                const float pommelClear = std::min(3.5f, gripSpan * 0.25f);
+                const float guardClear = gripSpan >= 14.f ? 6.2f : (gripSpan >= 11.f ? 4.4f : std::min(3.4f, gripSpan * 0.32f));
+                const float gripMinY = yMin + pommelClear;
+                const float gripMaxY = guardLowY - guardClear;
+                if (gripMaxY >= gripMinY)
+                    handleY = gripSpan >= 14.f ? std::clamp(gripMaxY - 1.2f, gripMinY, gripMaxY)
+                                               : (gripMinY + gripMaxY) * 0.5f;
+                else
+                    handleY = std::clamp((yMin + guardLowY) * 0.5f, yMin + 1.5f, guardLowY - 1.2f);
+            }
+            else if (weaponType == ESM::WeaponType::SpearTwoWide)
+            {
+                handleY = std::clamp(0.f, yMin + std::min(12.f, weaponLen * 0.20f),
+                    yMax - std::min(36.f, weaponLen * 0.40f));
+            }
+            else
+            {
+                handleY = std::clamp(handleY, yMin + std::min(3.5f, weaponLen * .18f),
+                    yMax - std::min(6.f, weaponLen * .35f));
+            }
+
+            const auto handleSlice = measureSlice(handleY, 2.2f);
             if (handleSlice.valid())
             {
                 const auto hs = (handleSlice._max - handleSlice._min) * .5f;
@@ -3745,26 +3950,35 @@ namespace MWPhysics
             grip.weaponTipY = yMax;
             grip.weaponLength = weaponLen;
 
-            // Scan along the blade/shaft ahead of the handle to pick a clean left-hand
-            // support section (preferring ~34u spread while avoiding bulky guards/heads).
-            const float minSupY = handleY + std::min(9.f, weaponLen * .42f);
-            const float maxSupY = std::max(minSupY, yMax - std::min(4.f, weaponLen * .15f));
-            const float idealSupY = std::clamp(handleY + 34.f, minSupY, maxSupY);
+            // Measure actual blade length from crossguard (or rear shaft clearance on spears) to tip
+            // so wall-pinning only triggers when the blade can physically pierce through the body.
+            const float pinGuardY = weaponType == ESM::WeaponType::SpearTwoWide
+                ? std::min(handleY, yMin + weaponLen * 0.25f)
+                : (foundGuard ? guardHighY : (handleY + 6.f));
+            grip.weaponBladeLength = std::max(0.f, yMax - pinGuardY);
+
+            // 3. Scan along the blade/shaft ahead of the crossguard/handle using triangle slices
+            // to pick a clean left-hand palm support section (~28-32u spread, avoiding guards/heads).
+            const float minSupY = foundGuard
+                ? std::min(yMax - 3.f, std::max(handleY + 11.f, guardHighY + 4.f))
+                : (handleY + std::min(9.f, weaponLen * .42f));
+            const float maxSupY = std::max(minSupY, yMax - std::min(5.f, weaponLen * .15f));
+            const float idealSupY = std::clamp(handleY + 30.f, minSupY, maxSupY);
             float bestScore = std::numeric_limits<float>::infinity();
             float bestY = idealSupY;
             osg::Vec3f bestCenter(grip.weaponHandle.x(), idealSupY, grip.weaponHandle.z());
-            float bestThickZ = .8f;
-            for (int step = 0; step <= 14; ++step)
+            float bestThickZ = .75f;
+            for (int step = 0; step <= 24; ++step)
             {
-                const float frac = static_cast<float>(step) / 14.f;
+                const float frac = static_cast<float>(step) / 24.f;
                 const float candY = minSupY + (maxSupY - minSupY) * frac;
-                const auto slice = measureSlice(candY, 2.8f);
+                const auto slice = measureSlice(candY, 1.8f);
                 if (!slice.valid())
                     continue;
                 const auto sz = (slice._max - slice._min) * .5f;
                 // Penalize bulky weapon heads (hammer/axe heads, broad crossguards) so the
                 // open left palm rests on the clean shaft or flat blade instead of clipping a head.
-                const float headPenalty = std::max(0.f, sz.x() - 3.6f) * 10.f + std::max(0.f, sz.z() - 2.6f) * 14.f;
+                const float headPenalty = std::max(0.f, sz.x() - 3.4f) * 12.f + std::max(0.f, sz.z() - 2.4f) * 16.f;
                 const float distPenalty = std::abs(candY - idealSupY) * .45f;
                 const float score = distPenalty + headPenalty;
                 if (score < bestScore)
@@ -3772,7 +3986,7 @@ namespace MWPhysics
                     bestScore = score;
                     bestY = candY;
                     bestCenter = osg::Vec3f(slice.center().x(), candY, slice.center().z());
-                    bestThickZ = std::clamp(sz.z(), .45f, 3.0f);
+                    bestThickZ = std::clamp(sz.z(), .35f, 2.8f);
                 }
             }
             grip.weaponSupport = bestCenter;
@@ -4025,7 +4239,8 @@ namespace MWPhysics
             // Zero tumble spin on release; aerodynamic alignment keeps tip (+Y) on velocity.
             ang = {};
             thrown = true;
-            spear = { true, grip.sharpWeapon, grip.weaponWeight, grip.weaponTipY, grip.weaponLength };
+            spear = { true, grip.sharpWeapon, grip.pinWeapon, grip.weaponWeight, grip.weaponTipY,
+                grip.weaponLength, grip.weaponBladeLength };
         }
         else
         {
@@ -4093,6 +4308,252 @@ namespace MWPhysics
         if (found == mObjects.end())
             return;
         mTaskScheduler->setDynamicBodyVelocity(found->second->getCollisionObject(), linear, angular);
+    }
+
+    bool PhysicsSystem::setDynamicObjectKinematicForPin(const MWWorld::Ptr& ptr)
+    {
+        if (ptr.isEmpty())
+            return false;
+        const auto found = mObjects.find(ptr.mRef);
+        if (found == mObjects.end())
+            return false;
+        mTaskScheduler->setObjectKinematicForPin(*found->second);
+        return true;
+    }
+
+    void PhysicsSystem::setPinnedWeaponPose(const MWWorld::Ptr& ptr, const osg::Vec3f& origin, const osg::Quat& rotation)
+    {
+        if (ptr.isEmpty())
+            return;
+        const auto found = mObjects.find(ptr.mRef);
+        if (found == mObjects.end())
+            return;
+        mTaskScheduler->setPinnedWeaponPose(*found->second, origin, rotation);
+    }
+
+    void PhysicsSystem::excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim)
+    {
+        if (weapon.isEmpty() || victim.isEmpty())
+            return;
+        const auto objIt = mObjects.find(weapon.mRef);
+        const auto ragIt = mRagdolls.find(victim.mRef);
+        if (objIt == mObjects.end() || ragIt == mRagdolls.end())
+            return;
+        const auto* weaponBody = objIt->second->getCollisionObject();
+        if (!weaponBody)
+            return;
+        for (const auto* partBody : ragIt->second->getCollisionBodies())
+            if (partBody)
+                mTaskScheduler->excludeBodyCollision(*weaponBody, *partBody, 0.5f);
+    }
+
+    bool PhysicsSystem::isDynamicObject(const MWWorld::ConstPtr& ptr) const
+    {
+        if (ptr.isEmpty())
+            return false;
+        const auto found = mObjects.find(ptr.mRef);
+        return found != mObjects.end() && found->second->isDynamic();
+    }
+
+    std::optional<osg::Matrixd> PhysicsSystem::getObjectTransform(const MWWorld::ConstPtr& ptr) const
+    {
+        if (ptr.isEmpty())
+            return std::nullopt;
+        const auto found = mObjects.find(ptr.mRef);
+        if (found == mObjects.end())
+            return std::nullopt;
+        return found->second->getTransform();
+    }
+
+    MWWorld::Ptr PhysicsSystem::findObjectByBodyId(JPH::BodyID id) const
+    {
+        if (id.IsInvalid())
+            return MWWorld::Ptr();
+        for (const auto& [ref, obj] : mObjects)
+        {
+            const auto* body = obj->getCollisionObject();
+            if (body && body->GetID() == id)
+                return obj->getPtr();
+        }
+        return MWWorld::Ptr();
+    }
+
+    WallPinProbeResult PhysicsSystem::probeWallPinSurface(const osg::Vec3f& hitPos, const osg::Vec3f& flightDir,
+        float maxRange, const std::vector<MWWorld::ConstPtr>& ignore) const
+    {
+        WallPinProbeResult out;
+        osg::Vec3f dir = flightDir;
+        if (dir.normalize() < 1e-4f || maxRange <= 0.f)
+            return out;
+
+        const int mask = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::RIGID_SURFACE;
+        const auto tryProbe = [&](const osg::Vec3f& origin, const osg::Vec3f& probeDir, float range,
+                                  bool allowHorizontalFloor) -> bool {
+            const osg::Vec3f start = origin - probeDir * 8.f;
+            const osg::Vec3f end = origin + probeDir * range;
+            const auto res = castRay(start, end, ignore, {}, mask, Layers::PROJECTILE);
+            if (!res.mHit)
+                return false;
+            if (!res.mHitObject.isEmpty())
+            {
+                if (res.mHitObject.getClass().isActor())
+                    return false;
+                // Skip small pickable clutter (cups, forks, loose weapons); allow all statics,
+                // crates/containers, barrels, furniture, doors, activators, and terrain.
+                if (canHoldObject(res.mHitObject))
+                    return false;
+            }
+            const float dist = std::max(0.f, (res.mHitPos - origin) * probeDir);
+            if (dist > range)
+                return false;
+            osg::Vec3f normal = res.mHitNormal;
+            if (normal.normalize() < 1e-4f)
+                normal = -probeDir;
+            if (normal * probeDir > 0.f)
+                normal = -normal;
+            const float incidence = -(probeDir * normal);
+            const bool horizontalFloor = normal.z() > 0.70f;
+            if (horizontalFloor)
+            {
+                if (!allowHorizontalFloor || incidence < 0.45f || dist > 140.f)
+                    return false;
+            }
+            else if (incidence < 0.28f)
+            {
+                return false;
+            }
+            out.found = true;
+            out.wallPos = res.mHitPos;
+            out.wallNormal = normal;
+            osg::Vec3f actualDir = res.mHitPos - hitPos;
+            if (actualDir.normalize() < 1e-4f || actualDir * dir < 0.5f)
+                actualDir = probeDir;
+            out.pinDir = actualDir;
+            out.surface = res.mHitObject;
+            out.distance = (res.mHitPos - hitPos).length();
+            return true;
+        };
+
+        // 1. Direct flight line behind victim (walls, crates, doors, pillars, steep downward floors).
+        // For ordinary eye-to-chest throws (slightly downward because player eye is above NPC chest),
+        // level the horizontal carry probe slightly so enemies get nailed at dramatic chest/shoulder height
+        // rather than sliding down near the floor across a 2-4m carry.
+        osg::Vec3f leveledDir = dir;
+        if (dir.z() > -0.35f && dir.z() < 0.20f)
+        {
+            leveledDir.z() = std::max(dir.z(), -0.04f);
+            leveledDir.normalize();
+        }
+        if (tryProbe(hitPos, leveledDir, maxRange, true))
+            return out;
+        if (leveledDir != dir && tryProbe(hitPos, dir, maxRange, true))
+            return out;
+
+        // 2. Slight downward arc fallback (gravity drop / waist-high crates or low walls).
+        osg::Vec3f downArc = dir + osg::Vec3f(0.f, 0.f, -0.18f);
+        if (downArc.normalize() >= 1e-4f && tryProbe(hitPos, downArc, maxRange * 0.85f, false))
+            return out;
+
+        // 3. Lower torso probe (catches crates, barrels, tables directly behind a standing enemy).
+        if (tryProbe(hitPos - osg::Vec3f(0.f, 0.f, 20.f), leveledDir, maxRange * 0.75f, false))
+            return out;
+
+        return out;
+    }
+
+    bool PhysicsSystem::canPinVictim(const MWWorld::Ptr& ptr) const
+    {
+        if (!Settings::game().mBrutalRagdoll || ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled()
+            || !ptr.getClass().isActor() || ptr == MWMechanics::getPlayer())
+            return false;
+        if (ptr.getType() == ESM::REC_NPC_)
+            return true;
+        if (ptr.getType() == ESM::REC_CREA)
+        {
+            const auto* record = ptr.get<ESM::Creature>()->mBase;
+            const bool immobile = record && !(record->mFlags
+                & (ESM::Creature::Walks | ESM::Creature::Flies | ESM::Creature::Swims | ESM::Creature::Bipedal));
+            return !immobile && findCreatureRig(ptr) != nullptr;
+        }
+        return false;
+    }
+
+    bool PhysicsSystem::promoteRagdollToCorpse(const MWWorld::Ptr& ptr)
+    {
+        const auto found = mRagdolls.find(ptr.mRef);
+        if (found == mRagdolls.end())
+            return false;
+        found->second->setLivingRagdoll(false);
+        const bool wasPush = mPushRagdolls.erase(ptr.mRef) > 0;
+        mKickWatches.erase(ptr.mRef);
+        return wasPush;
+    }
+
+    bool PhysicsSystem::chooseRagdollWallPinPart(const MWWorld::Ptr& victim, const osg::Vec3f& hitPos,
+        bool headHit, std::size_t& outPart, float& outClearance) const
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        if (found == mRagdolls.end())
+            return false;
+        outPart = found->second->chooseWallPinPart(hitPos, headHit, outClearance);
+        return true;
+    }
+
+    osg::Vec3f PhysicsSystem::getRagdollPartCenter(const MWWorld::Ptr& victim, std::size_t part) const
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        return found != mRagdolls.end() ? found->second->getPartCenter(part) : osg::Vec3f();
+    }
+
+    bool PhysicsSystem::startRagdollWallPinCarry(const MWWorld::Ptr& victim, std::size_t part,
+        const osg::Vec3f& wallPos, const osg::Vec3f& wallNormal, const osg::Vec3f& pinDir,
+        float carrySpeed, float maxTime, float partClearance)
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        if (found == mRagdolls.end())
+            return false;
+        return found->second->startWallPinCarry(part, wallPos, wallNormal, pinDir, carrySpeed, maxTime, partClearance);
+    }
+
+    WallPinCarryStatus PhysicsSystem::pollRagdollWallPinCarry(const MWWorld::Ptr& victim,
+        osg::Vec3f& outWallPos, osg::Vec3f& outWallNormal, JPH::BodyID& outSurfaceId) const
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        if (found == mRagdolls.end())
+            return WallPinCarryStatus::None;
+        return found->second->pollWallPinCarry(outWallPos, outWallNormal, outSurfaceId);
+    }
+
+    void PhysicsSystem::cancelRagdollWallPinCarry(const MWWorld::Ptr& victim)
+    {
+        if (const auto found = mRagdolls.find(victim.mRef); found != mRagdolls.end())
+            found->second->cancelWallPinCarry();
+    }
+
+    bool PhysicsSystem::lockRagdollWallPin(const MWWorld::Ptr& victim, std::size_t part,
+        const osg::Vec3f& pinWorldPos, const osg::Vec3f& pinDir, const osg::Vec3f& wallNormal, bool freshImpact)
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        if (found == mRagdolls.end())
+            return false;
+        return found->second->lockWallPin(part, pinWorldPos, pinDir, wallNormal, freshImpact);
+    }
+
+    bool PhysicsSystem::updateRagdollWallPinAnchor(const MWWorld::Ptr& victim,
+        const osg::Vec3f& newPinWorldPos, const osg::Vec3f& newPinDir, const osg::Vec3f& newWallNormal)
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        if (found == mRagdolls.end())
+            return false;
+        return found->second->updateWallPinAnchor(newPinWorldPos, newPinDir, newWallNormal);
+    }
+
+    bool PhysicsSystem::releaseRagdollWallPin(const MWWorld::Ptr& victim, bool wakeAndNudge)
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        if (found == mRagdolls.end())
+            return false;
+        return found->second->releaseWallPin(wakeAndNudge);
     }
 
     std::pair<osg::Vec3f, osg::Quat> PhysicsSystem::getHeldBodyPose() const
@@ -4207,9 +4668,11 @@ namespace MWPhysics
             hit.worldHit = entry.worldHit;
             hit.spearWeapon = entry.spearWeapon;
             hit.sharpWeapon = entry.sharpWeapon;
+            hit.pinWeapon = entry.pinWeapon;
             hit.weaponWeight = entry.weaponWeight;
             hit.weaponTipY = entry.weaponTipY;
             hit.weaponLength = entry.weaponLength;
+            hit.weaponBladeLength = entry.weaponBladeLength;
             out.push_back(std::move(hit));
         }
         return out;

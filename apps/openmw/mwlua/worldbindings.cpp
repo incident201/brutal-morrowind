@@ -639,6 +639,18 @@ namespace MWLua
                     MWBase::Environment::get().getWorld()->restoreNpcCutState(ptr, state);
             }, "RestoreNpcCutState");
         };
+        api["restoreNpcWallPin"] = [context](const GObject& object, std::string data, const GObject& weapon,
+                                       sol::optional<GObject> surface) {
+            if (data.empty() || data.size() > 512)
+                throw std::runtime_error("Invalid saved wall pin data size");
+            context.mLuaManager->addAction([object, data = std::move(data), weapon, surface] {
+                const auto ptr = object.ptrOrEmpty();
+                const auto weapPtr = weapon.ptrOrEmpty();
+                const auto surfPtr = surface ? surface->ptrOrEmpty() : MWWorld::Ptr();
+                if (!ptr.isEmpty() && !weapPtr.isEmpty())
+                    MWBase::Environment::get().getWorld()->restoreNpcWallPin(ptr, data, weapPtr, surfPtr);
+            }, "RestoreNpcWallPin");
+        };
         api["startNpcDecapitation"] =
             [context](const GObject& object, Misc::FiniteVec3f value, sol::optional<Misc::FiniteVec3f> direction,
                 sol::optional<bool> corpseCutValue, sol::optional<std::string> headCutPoseValue,
@@ -873,6 +885,10 @@ namespace MWLua
             state["parts"] = data.mParts;
             state["jointError"] = data.mJointError;
             state["retainedBodyBottom"] = data.mRetainedBodyBottom;
+            state["wallPinned"] = data.mWallPinned;
+            state["wallPinCarrying"] = data.mWallPinCarrying;
+            state["wallPinPart"] = data.mWallPinPart;
+            state["wallPinPos"] = data.mWallPinPos;
             const auto dynamics=world->getNpcRagdollDynamics(object.ptr());
             if (dynamics.size()>=8) {
                 state["center"]=dynamics[0];state["velocity"]=dynamics[1];state["inheritedVelocity"]=dynamics[2];

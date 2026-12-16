@@ -274,6 +274,29 @@ namespace MWPhysics
         bodies().ActivateBody(id);
     }
 
+    void PhysicsTaskScheduler::excludeBodyCollision(const JPH::Body& a, const JPH::Body& b, float minimumTime)
+    {
+        if (mContacts)
+            mContacts->exclude(mWorld, a, b, minimumTime);
+    }
+
+    void PhysicsTaskScheduler::setObjectKinematicForPin(const Object& object)
+    {
+        if (auto* body = object.getCollisionObject(); body && body->IsInBroadPhase())
+            makeKinematic(body);
+    }
+
+    void PhysicsTaskScheduler::setPinnedWeaponPose(
+        const Object& object, const osg::Vec3f& origin, const osg::Quat& rotation)
+    {
+        if (auto* body = object.getCollisionObject(); body && body->IsInBroadPhase())
+        {
+            bodies().SetPositionAndRotation(body->GetID(), Misc::Convert::toJolt<JPH::RVec3>(origin),
+                Misc::Convert::toJolt(rotation).Normalized(), JPH::EActivation::DontActivate);
+            resetDynamicObjectHistory(object);
+        }
+    }
+
     void PhysicsTaskScheduler::updateFlyingSpears(float dt)
     {
         if (mFlyingObjects.empty() || dt <= 0.f)
@@ -349,8 +372,8 @@ namespace MWPhysics
                 const auto velocity = reverse ? contact.velocityB : contact.velocityA;
                 mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
                     Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline,
-                    !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.weaponWeight,
-                    flight.spear.weaponTipY, flight.spear.weaponLength });
+                    !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon, flight.spear.weaponWeight,
+                    flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength });
                 if (isActorTarget)
                 {
                     const auto bounce = velocity * .04f + normal * 32.f + JPH::Vec3(0, 0, 22);

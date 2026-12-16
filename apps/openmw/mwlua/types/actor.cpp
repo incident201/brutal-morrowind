@@ -1086,6 +1086,19 @@ namespace MWLua
         actor["getRagdollPoseData"] = [](const Object& object) {
             return MWBase::Environment::get().getWorld()->getNpcRagdollPoseData(object.ptr());
         };
+        actor["getWallPinData"] = [lua = context.mLua](const Object& object) -> sol::object {
+            MWWorld::Ptr weapon, surface;
+            const std::string data
+                = MWBase::Environment::get().getWorld()->getNpcWallPinData(object.ptr(), weapon, surface);
+            if (data.empty() || weapon.isEmpty())
+                return sol::nil;
+            sol::table result(lua->unsafeState(), sol::create);
+            result["data"] = data;
+            result["weapon"] = LObject(weapon);
+            if (!surface.isEmpty())
+                result["surface"] = LObject(surface);
+            return result;
+        };
         actor["isTorsoSevered"] = [](const Object& object) {
             const auto& ptr = object.ptr();
             if (!ptr.getClass().isActor()) return false;

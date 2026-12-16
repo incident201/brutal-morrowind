@@ -29,10 +29,13 @@ local function equipmentKey(actor)
     return table.concat(parts,';')
 end
 local function newEntry(actor,data)
+    local pin = type(data.wallPin) == 'table' and type(data.wallPin.data) == 'string' and #data.wallPin.data > 0
+        and data.wallPin.weapon and data.wallPin or nil
     return {actor=actor,velocity=data.velocity,age=0,retry=0,equipment=equipmentKey(actor),fromSave=data.fromSave==true,
         poseOnly=data.poseOnly==true,
         savedPose=type(data.savedPose)=='string' and #data.savedPose>0 and data.savedPose or nil,
-        ragdollPose=type(data.savedPose)=='string' and data.savedPose:match('^RGB[123]') and data.savedPose or nil}
+        ragdollPose=type(data.savedPose)=='string' and data.savedPose:match('^RGB[123]') and data.savedPose or nil,
+        wallPin=pin}
 end
 return {
     eventHandlers = {BrutalRagdollDeath = function(data)
@@ -47,6 +50,10 @@ return {
             if data.fromSave == true and type(data.savedPose)=='string'
                 and data.savedPose:match('^RGB[123]') then
                 pending[data.actor.id].ragdollPose = data.savedPose
+            end
+            if data.fromSave == true and type(data.wallPin) == 'table' and type(data.wallPin.data) == 'string'
+                and #data.wallPin.data > 0 and data.wallPin.weapon then
+                pending[data.actor.id].wallPin = data.wallPin
             end
             if data.poseOnly ~= true then pending[data.actor.id].poseOnly = false end
         end
@@ -196,7 +203,14 @@ return {
                     -- Only whole bodies can be fitted to the floor as a unit.
                     -- The assembly poses used for cuts are intermediate, and
                     -- detached parts may even be in different cells.
-                    elseif state or world.startNpcRagdoll(actor,entry.velocity,entry.savedPose,entry.fromSave,nil,true) then
+                    -- Wall-pinned corpses keep their exact saved height on the wall instead of dropping to the floor.
+                    elseif state or world.startNpcRagdoll(actor,entry.velocity,entry.savedPose,entry.fromSave,nil,entry.wallPin==nil) then
+                        if entry.fromSave and entry.wallPin and world.restoreNpcWallPin
+                            and entry.wallPin.weapon and entry.wallPin.weapon:isValid() then
+                            local surf = entry.wallPin.surface
+                            if surf and not surf:isValid() then surf = nil end
+                            world.restoreNpcWallPin(actor, entry.wallPin.data, entry.wallPin.weapon, surf)
+                        end
                         pending[key]=nil
                     end
                     end

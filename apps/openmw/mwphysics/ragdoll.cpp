@@ -37,6 +37,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 
 #include <osg/Geometry>
 #include <osg/Quat>
@@ -2532,6 +2533,7 @@ namespace MWPhysics
 
     Ragdoll::~Ragdoll()
     {
+        releaseWallPin(false);
         if (mRegistered)
             mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get());
     }
@@ -4212,5 +4214,306 @@ namespace MWPhysics
             part->updatePtr(updated);
         for (const auto& prop : mLooseMeshes)
             prop->updatePtr(updated);
+    }
+
+    namespace
+    {
+        float estimatePartClearance(const JPH::Body* body)
+        {
+            if (!body || !body->GetShape())
+                return 11.5f;
+            const auto extent = body->GetShape()->GetLocalBounds().GetExtent();
+            const float minAxis = std::min({ extent.GetX(), extent.GetY(), extent.GetZ() });
+            const float radius = std::max(body->GetShape()->GetInnerRadius(), minAxis);
+            // Keep the capsule strictly outside one-sided wall triangles (radius + 1.5u margin)
+            // so neither the pinned torso nor neighbouring limbs ever clip inside thin meshes.
+            return std::clamp(radius + 1.5f, 7.f, 16.f);
+        }
+
+        JPH::SixDOFConstraint* createWallPinConstraint(
+            JPH::Body& body, const osg::Vec3f& pinWorldPos, const osg::Vec3f& pinDir, float gravity)
+        {
+            JPH::SixDOFConstraintSettings settings;
+            settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+            settings.mPosition1 = Misc::Convert::toJolt<JPH::RVec3>(pinWorldPos);
+            settings.mPosition2 = Misc::Convert::toJolt<JPH::RVec3>(pinWorldPos);
+            JPH::Vec3 axisX = Misc::Convert::toJolt<JPH::Vec3>(pinDir);
+            if (axisX.LengthSq() < 1e-6f)
+                axisX = JPH::Vec3(0.f, 1.f, 0.f);
+            axisX = axisX.Normalized();
+            JPH::Vec3 axisY = axisX.Cross(JPH::Vec3::sAxisZ());
+            if (axisY.LengthSq() < 1e-4f)
+                axisY = axisX.Cross(JPH::Vec3::sAxisX());
+            axisY = axisY.Normalized();
+            settings.mAxisX1 = settings.mAxisX2 = axisX;
+            settings.mAxisY1 = settings.mAxisY2 = axisY;
+            settings.MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationX);
+            settings.MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationY);
+            settings.MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationZ);
+            settings.SetLimitedAxis(JPH::SixDOFConstraintSettings::EAxis::RotationX,
+                JPH::DegreesToRadians(-18.f), JPH::DegreesToRadians(18.f));
+            settings.SetLimitedAxis(JPH::SixDOFConstraintSettings::EAxis::RotationY,
+                JPH::DegreesToRadians(-16.f), JPH::DegreesToRadians(16.f));
+            settings.SetLimitedAxis(JPH::SixDOFConstraintSettings::EAxis::RotationZ,
+                JPH::DegreesToRadians(-16.f), JPH::DegreesToRadians(16.f));
+            const float mass = inverseMass(body) > 0.f ? (1.f / inverseMass(body)) : 12.f;
+            const float friction = std::clamp(mass * gravity * 3.0f, 8000.f, 65000.f);
+            settings.mMaxFriction[static_cast<int>(JPH::SixDOFConstraintSettings::EAxis::RotationX)] = friction;
+            settings.mMaxFriction[static_cast<int>(JPH::SixDOFConstraintSettings::EAxis::RotationY)] = friction;
+            settings.mMaxFriction[static_cast<int>(JPH::SixDOFConstraintSettings::EAxis::RotationZ)] = friction;
+            auto* constraint = new JPH::SixDOFConstraint(JPH::Body::sFixedToWorld, body, settings);
+            constraint->AddRef();
+            return constraint;
+        }
+    }
+
+    std::size_t Ragdoll::chooseWallPinPart(const osg::Vec3f& hitPos, bool headHit, float& outClearance) const
+    {
+        if (mParts.empty())
+        {
+            outClearance = 9.f;
+            return 0;
+        }
+        if (headHit && mHasHeadPart && !mHeadDetached && mHeadPart < mParts.size() && mParts[mHeadPart]->mBody)
+        {
+            outClearance = estimatePartClearance(mParts[mHeadPart]->mBody);
+            return mHeadPart;
+        }
+
+        const auto torso = findPartByCanonicalBone("Bip01 Spine1");
+        const auto pelvis = findPartByCanonicalBone("Bip01 Pelvis");
+        std::size_t bestPart = torso.value_or(pelvis.value_or(0));
+        float bestScore = std::numeric_limits<float>::max();
+
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+        {
+            const auto* body = mParts[i]->mBody;
+            if (!body || !body->IsDynamic() || !body->IsInBroadPhase())
+                continue;
+            if (detachedFragment(i) != 0)
+                continue;
+            // Skip distal extremities (forearms, calves, tails, wings) so heavy bodies
+            // pin cleanly through core anatomy rather than dangling from a wrist or ankle.
+            if (!mCreature && (i == 4 || i == 6 || i == 8 || i == 10))
+                continue;
+            if (mCreature && i < mCreature->mParts.size()
+                && (mCreature->mParts[i].mIsTail || mCreature->mParts[i].mIsWing))
+                continue;
+
+            const osg::Vec3f pos = Misc::Convert::toOsg(body->GetCenterOfMassPosition());
+            float dist = (pos - hitPos).length();
+            // Favor torso/pelvis slightly on ambiguous hits so upper-chest/shoulder impacts pin solidly.
+            if (torso && i == *torso)
+                dist *= 0.80f;
+            else if (pelvis && i == *pelvis)
+                dist *= 0.90f;
+            if (dist < bestScore)
+            {
+                bestScore = dist;
+                bestPart = i;
+            }
+        }
+        outClearance = bestPart < mParts.size() ? estimatePartClearance(mParts[bestPart]->mBody) : 9.f;
+        return bestPart;
+    }
+
+    osg::Vec3f Ragdoll::getPartCenter(std::size_t part) const
+    {
+        if (part < mParts.size() && mParts[part]->mBody)
+            return Misc::Convert::toOsg(mParts[part]->mBody->GetCenterOfMassPosition());
+        return {};
+    }
+
+    bool Ragdoll::startWallPinCarry(std::size_t part, const osg::Vec3f& wallPos, const osg::Vec3f& wallNormal,
+        const osg::Vec3f& pinDir, float carrySpeed, float maxTime, float partClearance)
+    {
+        if (!mRegistered || !mController || part >= mParts.size() || !mParts[part]->mBody)
+            return false;
+        releaseWallPin(false);
+        mTaskScheduler->cancelSuperKick(mSuperKickToken);
+        mPublishedSleep = false;
+        mWallPinPart = part;
+        mWallPinDir = pinDir;
+        mWallPinNormal = wallNormal;
+        WallPinCarryParams params;
+        params.part = part;
+        params.targetWallPos = Misc::Convert::toJolt<JPH::RVec3>(wallPos);
+        params.targetWallNormal = Misc::Convert::toJolt<JPH::Vec3>(wallNormal).Normalized();
+        params.pinDir = Misc::Convert::toJolt<JPH::Vec3>(pinDir).Normalized();
+        params.partClearance = std::clamp(partClearance, 5.f, 16.f);
+        params.carrySpeed = carrySpeed;
+        params.maxTime = maxTime;
+        return mController->startWallPinCarry(params);
+    }
+
+    WallPinCarryStatus Ragdoll::pollWallPinCarry(
+        osg::Vec3f& outWallPos, osg::Vec3f& outWallNormal, JPH::BodyID& outSurfaceId) const
+    {
+        if (!mController)
+            return WallPinCarryStatus::None;
+        JPH::RVec3 wallPos;
+        JPH::Vec3 wallNormal;
+        const auto status = mController->pollWallPinCarry(wallPos, wallNormal, outSurfaceId);
+        outWallPos = Misc::Convert::toOsg(wallPos);
+        outWallNormal = Misc::Convert::toOsg(wallNormal);
+        return status;
+    }
+
+    void Ragdoll::cancelWallPinCarry()
+    {
+        if (mController)
+            mController->clearWallPinCarry();
+    }
+
+    bool Ragdoll::lockWallPin(std::size_t part, const osg::Vec3f& pinWorldPos, const osg::Vec3f& pinDir,
+        const osg::Vec3f& wallNormal, bool freshImpact)
+    {
+        if (!mRegistered || !mTaskScheduler || part >= mParts.size() || !mParts[part]->mBody)
+            return false;
+        auto* body = mParts[part]->mBody;
+        if (!body->IsDynamic() || !body->IsInBroadPhase())
+            return false;
+
+        if (mWallPinConstraint)
+        {
+            mTaskScheduler->world().RemoveConstraint(mWallPinConstraint);
+            mWallPinConstraint->Release();
+            mWallPinConstraint = nullptr;
+        }
+
+        const unsigned frag = fragmentIndex(part);
+        osg::Vec3f anchorWorldPos = pinWorldPos;
+        if (freshImpact)
+        {
+            // Never teleport unpinned limbs into a wall or sloped column base!
+            // Keep the pinned part strictly on the outside of the wall plane (push outward only if
+            // it came closer than pinWorldPos along wallNormal), and lock the SixDOF pin right at
+            // the collision-safe position of the struck body.
+            const JPH::RVec3 desired = Misc::Convert::toJolt<JPH::RVec3>(pinWorldPos);
+            const JPH::Vec3 normal = Misc::Convert::toJolt<JPH::Vec3>(wallNormal).Normalized();
+            const JPH::RVec3 current = body->GetCenterOfMassPosition();
+            const float signedOutward = JPH::Vec3(current - desired).Dot(normal);
+            if (signedOutward < 0.f)
+            {
+                const JPH::Vec3 pushOut = normal * std::min(-signedOutward, 18.f);
+                auto pose = body->GetCenterOfMassTransform();
+                pose.SetTranslation(pose.GetTranslation() + pushOut);
+                mTaskScheduler->restoreRagdollPart(*body, pose, JPH::Vec3::sZero(), body->GetAngularVelocity() * 0.15f);
+                anchorWorldPos = Misc::Convert::toOsg(body->GetCenterOfMassPosition());
+            }
+            else
+            {
+                body->SetLinearVelocityClamped(JPH::Vec3::sZero());
+                body->SetAngularVelocityClamped(body->GetAngularVelocity() * 0.15f);
+                anchorWorldPos = Misc::Convert::toOsg(current);
+            }
+            for (std::size_t i = 0; i < mParts.size(); ++i)
+            {
+                if (fragmentIndex(i) != frag)
+                    continue;
+                auto* b = mParts[i]->mBody;
+                if (!b || !b->IsDynamic() || !b->IsInBroadPhase())
+                    continue;
+                mTaskScheduler->bodies().ActivateBody(b->GetID());
+                if (i != part)
+                {
+                    // Cancel any remaining velocity heading into the wall so limbs recoil
+                    // and slump cleanly along the outside of the surface.
+                    JPH::Vec3 v = b->GetLinearVelocity();
+                    const float intoWall = -v.Dot(normal);
+                    if (intoWall > 0.f)
+                        v += normal * intoWall;
+                    b->SetLinearVelocityClamped(v * 0.30f + JPH::Vec3(0.f, 0.f, -30.f));
+                    b->SetAngularVelocityClamped(b->GetAngularVelocity() * 0.40f);
+                }
+            }
+        }
+
+        const float gravity = mTaskScheduler->world().GetGravity().Length();
+        mWallPinConstraint = createWallPinConstraint(*body, anchorWorldPos, pinDir, gravity);
+        mTaskScheduler->world().AddConstraint(mWallPinConstraint);
+        mWallPinPart = part;
+        mWallPinPos = anchorWorldPos;
+        mWallPinDir = pinDir;
+        mWallPinNormal = wallNormal;
+        mWallPinned = true;
+        if (mController)
+            mController->setWallPinned(true);
+        if (freshImpact)
+            mPublishedSleep = false;
+        return true;
+    }
+
+    bool Ragdoll::updateWallPinAnchor(const osg::Vec3f& newPinWorldPos, const osg::Vec3f& newPinDir,
+        const osg::Vec3f& newWallNormal)
+    {
+        if (!mWallPinned || !mRegistered || !mTaskScheduler || mWallPinPart >= mParts.size()
+            || !mParts[mWallPinPart]->mBody)
+            return false;
+        auto* body = mParts[mWallPinPart]->mBody;
+        if (!body->IsDynamic() || !body->IsInBroadPhase())
+            return false;
+
+        if (mWallPinConstraint)
+        {
+            mTaskScheduler->world().RemoveConstraint(mWallPinConstraint);
+            mWallPinConstraint->Release();
+            mWallPinConstraint = nullptr;
+        }
+        const float gravity = mTaskScheduler->world().GetGravity().Length();
+        mWallPinConstraint = createWallPinConstraint(*body, newPinWorldPos, newPinDir, gravity);
+        mTaskScheduler->world().AddConstraint(mWallPinConstraint);
+        mWallPinPos = newPinWorldPos;
+        mWallPinDir = newPinDir;
+        mWallPinNormal = newWallNormal;
+        mPublishedSleep = false;
+        const unsigned frag = fragmentIndex(mWallPinPart);
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+            if (fragmentIndex(i) == frag && mParts[i]->mBody && mParts[i]->mBody->IsInBroadPhase())
+                mTaskScheduler->bodies().ActivateBody(mParts[i]->mBody->GetID());
+        return true;
+    }
+
+    bool Ragdoll::releaseWallPin(bool wakeAndNudge)
+    {
+        const bool wasPinned = mWallPinned || mWallPinConstraint != nullptr;
+        if (mWallPinConstraint && mTaskScheduler)
+        {
+            mTaskScheduler->world().RemoveConstraint(mWallPinConstraint);
+            mWallPinConstraint->Release();
+            mWallPinConstraint = nullptr;
+        }
+        else if (mWallPinConstraint)
+        {
+            mWallPinConstraint->Release();
+            mWallPinConstraint = nullptr;
+        }
+        mWallPinned = false;
+        if (mController)
+        {
+            if (wakeAndNudge && wasPinned)
+            {
+                const osg::Vec3f nudge = mWallPinNormal * 22.f + osg::Vec3f(0.f, 0.f, -24.f);
+                mController->wakeAllForUnpin(Misc::Convert::toJolt<JPH::Vec3>(nudge));
+                mPublishedSleep = false;
+            }
+            else
+            {
+                mController->setWallPinned(false);
+                mController->clearWallPinCarry();
+            }
+        }
+        return wasPinned;
+    }
+
+    bool Ragdoll::isWallPinCarrying() const
+    {
+        if (!mController)
+            return false;
+        JPH::RVec3 p;
+        JPH::Vec3 n;
+        JPH::BodyID id;
+        const auto s = mController->pollWallPinCarry(p, n, id);
+        return s == WallPinCarryStatus::Carrying || s == WallPinCarryStatus::Arrived;
     }
 }

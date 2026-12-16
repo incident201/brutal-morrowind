@@ -35,6 +35,10 @@ namespace MWWorld
         std::size_t mParts = 0;
         float mJointError = 0;
         float mRetainedBodyBottom = 0;
+        bool mWallPinned = false;
+        bool mWallPinCarrying = false;
+        std::size_t mWallPinPart = 0;
+        osg::Vec3f mWallPinPos;
         std::vector<Bone> mBones;
     };
 

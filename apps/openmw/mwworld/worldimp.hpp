@@ -81,6 +81,9 @@ namespace ToUTF8
 namespace MWPhysics
 {
     class Object;
+    struct ThrownObjectHit;
+    struct ThrownObjectHitResult;
+    struct WallPinProbeResult;
 }
 
 namespace MWWorld
@@ -183,6 +186,28 @@ namespace MWWorld
         std::map<MWWorld::Ptr, MWWorld::DoorState> mDoorStates;
         std::map<ESM::RefNum, std::vector<RagdollDroppedItem>> mRagdollDroppedItems;
         ///< only holds doors that are currently moving. 1 = opening, 2 = closing
+        struct WallPinRecord
+        {
+            SafePtr victim;
+            SafePtr weapon;
+            SafePtr surface;
+            osg::Matrixd surfaceLastTransform;
+            bool hasSurfaceTransform = false;
+            std::size_t part = 0;
+            osg::Vec3f wallPos;
+            osg::Vec3f wallNormal;
+            osg::Vec3f pinDir;
+            osg::Vec3f pinWorldPos;
+            osg::Vec3f weaponOrigin;
+            osg::Quat weaponRot;
+            float weaponTipY = 0.f;
+            float weaponLength = 40.f;
+            float weaponBladeLength = 30.f;
+            float partClearance = 11.f;
+            bool carrying = false;
+            bool adrenaline = false;
+        };
+        std::vector<WallPinRecord> mWallPins;
 
         uint32_t mRandomSeed{};
         bool mIdsRebuilt{};
@@ -219,6 +244,9 @@ namespace MWWorld
         void promoteNearbyUntouchedProps(float duration);
         void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
+        bool tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, const MWPhysics::ThrownObjectHitResult& res,
+            const osg::Vec3f& flight, float speed, const MWPhysics::WallPinProbeResult& probe);
+        void updateWallPins();
 
         void updateNavigator();
 
@@ -465,6 +493,9 @@ namespace MWWorld
         std::string getNpcCutState(const Ptr& ptr) const override;
         bool restoreNpcCutState(const Ptr& ptr, std::string_view state) override;
         std::string getNpcRagdollPoseData(const Ptr& ptr) const override;
+        std::string getNpcWallPinData(const Ptr& ptr, Ptr& outWeapon, Ptr& outSurface) const override;
+        bool restoreNpcWallPin(
+            const Ptr& ptr, std::string_view data, const Ptr& weapon, const Ptr& surface) override;
         MWWorld::RagdollStatus getNpcRagdollStatus(const Ptr& ptr) const override;
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
             bool knockDown = false, bool slideTrip = false) override;

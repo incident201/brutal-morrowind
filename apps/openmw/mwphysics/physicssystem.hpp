@@ -24,6 +24,7 @@
 #include "../mwworld/ptr.hpp"
 
 #include "joltlayers.hpp"
+#include "ragdollstep.hpp"
 #include "raycasting.hpp"
 
 namespace osg
@@ -200,6 +201,7 @@ namespace MWPhysics
         float weaponSupportY = 24.f;
         float weaponTipY = 30.f;
         float weaponLength = 30.f;
+        float weaponBladeLength = 24.f;
         float weaponWeight = 5.f;
         bool head = false;
         bool narrowEnd = false;
@@ -210,6 +212,7 @@ namespace MWPhysics
         bool shieldStraps = false;
         bool meleeWeapon = false;
         bool sharpWeapon = false;
+        bool pinWeapon = false;
         bool pocketTake = false;
     };
 
@@ -227,9 +230,11 @@ namespace MWPhysics
         bool worldHit = false;
         bool spearWeapon = false;
         bool sharpWeapon = false;
+        bool pinWeapon = false;
         float weaponWeight = 0.f;
         float weaponTipY = 0.f;
         float weaponLength = 0.f;
+        float weaponBladeLength = 0.f;
     };
 
     struct DynamicObjectImpact
@@ -247,6 +252,16 @@ namespace MWPhysics
         bool knockedDown = false;
         float damage = 0.f;
         std::string reaction;
+    };
+
+    struct WallPinProbeResult
+    {
+        bool found = false;
+        osg::Vec3f wallPos;
+        osg::Vec3f wallNormal;
+        osg::Vec3f pinDir;
+        MWWorld::Ptr surface;
+        float distance = 0.f;
     };
 
     template <class Ptr, class FrameData>
@@ -341,6 +356,30 @@ namespace MWPhysics
             float throwSpeed, bool adrenaline, bool leaveInPlace = false);
         bool stickDynamicObject(const MWWorld::Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation);
         void setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear, const osg::Vec3f& angular);
+        bool setDynamicObjectKinematicForPin(const MWWorld::Ptr& ptr);
+        void setPinnedWeaponPose(const MWWorld::Ptr& ptr, const osg::Vec3f& origin, const osg::Quat& rotation);
+        void excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim);
+        bool isDynamicObject(const MWWorld::ConstPtr& ptr) const;
+        std::optional<osg::Matrixd> getObjectTransform(const MWWorld::ConstPtr& ptr) const;
+        MWWorld::Ptr findObjectByBodyId(JPH::BodyID id) const;
+        WallPinProbeResult probeWallPinSurface(const osg::Vec3f& hitPos, const osg::Vec3f& flightDir,
+            float maxRange, const std::vector<MWWorld::ConstPtr>& ignore) const;
+        bool canPinVictim(const MWWorld::Ptr& ptr) const;
+        bool promoteRagdollToCorpse(const MWWorld::Ptr& ptr);
+        bool chooseRagdollWallPinPart(const MWWorld::Ptr& victim, const osg::Vec3f& hitPos, bool headHit,
+            std::size_t& outPart, float& outClearance) const;
+        osg::Vec3f getRagdollPartCenter(const MWWorld::Ptr& victim, std::size_t part) const;
+        bool startRagdollWallPinCarry(const MWWorld::Ptr& victim, std::size_t part, const osg::Vec3f& wallPos,
+            const osg::Vec3f& wallNormal, const osg::Vec3f& pinDir, float carrySpeed, float maxTime,
+            float partClearance);
+        WallPinCarryStatus pollRagdollWallPinCarry(const MWWorld::Ptr& victim,
+            osg::Vec3f& outWallPos, osg::Vec3f& outWallNormal, JPH::BodyID& outSurfaceId) const;
+        void cancelRagdollWallPinCarry(const MWWorld::Ptr& victim);
+        bool lockRagdollWallPin(const MWWorld::Ptr& victim, std::size_t part, const osg::Vec3f& pinWorldPos,
+            const osg::Vec3f& pinDir, const osg::Vec3f& wallNormal, bool freshImpact);
+        bool updateRagdollWallPinAnchor(const MWWorld::Ptr& victim, const osg::Vec3f& newPinWorldPos,
+            const osg::Vec3f& newPinDir, const osg::Vec3f& newWallNormal);
+        bool releaseRagdollWallPin(const MWWorld::Ptr& victim, bool wakeAndNudge = true);
         std::pair<osg::Vec3f, osg::Quat> getHeldBodyPose() const;
         void clearHeldObject();
         bool hasHeldObject() const;

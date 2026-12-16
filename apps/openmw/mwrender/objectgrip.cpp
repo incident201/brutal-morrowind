@@ -420,12 +420,12 @@ namespace MWRender
         const auto poseMeleeWeapon = [&](const std::array<osg::Matrixf, 2>& handMats) {
             const auto rNormal = direction(palms[0].normal, handMats[0]);
             const auto lNormal = direction(palms[1].normal, handMats[1]);
-            // Seat the measured handle axis inside the closed right fist, and seat the
-            // measured underside of the blade/shaft (+Z flat) flush on top of the open left palm.
-            const auto rightAnchor = palms[0].center * handMats[0] + rNormal * (grip.weaponHandleRadius * .65f + .55f);
+            // Seat the measured handle axis cleanly inside the closed right fist, and seat
+            // the measured underside of the blade/shaft (+Z flat) flush on top of the open left palm.
+            const auto rightAnchor = palms[0].center * handMats[0] + rNormal * (grip.weaponHandleRadius + .55f);
             const auto leftPalmSurface = palms[1].center * handMats[1]
-                + lNormal * 2.25f + direction(palms[1].forward, handMats[1]) * .45f;
-            const auto leftContact = leftPalmSurface + lNormal * grip.weaponSupportThickness;
+                + lNormal * 2.15f + direction(palms[1].forward, handMats[1]) * .35f;
+            const auto leftContact = leftPalmSurface + lNormal * (grip.weaponSupportThickness + .25f);
 
             auto holdDir = leftContact - rightAnchor;
             if (holdDir.normalize() < .001f)
@@ -484,24 +484,42 @@ namespace MWRender
 
         if (grip.meleeWeapon)
         {
-            // Match the left hand span to the weapon's actual measured handle-to-support
-            // distance (like shield strap anchors): wide on swords/spears, pulled in cleanly
-            // under the blade on short daggers or below bulky hammer/axe heads.
+            // Model-driven two-handed binding (like shieldStraps):
+            // 1) Measure the right-hand grip anchor and left-hand blade/shaft support span
+            //    from the weapon's actual geometry.
+            // 2) Turn the right palm squarely around the handle axis and seat the left palm
+            //    flat under the blade/shaft at the measured separation.
             const auto rNormal = direction(palms[0].normal, original[0]);
             const auto lNormal = direction(palms[1].normal, original[1]);
-            const auto rAnchor = palms[0].center * original[0] + rNormal * (grip.weaponHandleRadius * .65f + .55f);
+            const auto rAnchor = palms[0].center * original[0] + rNormal * (grip.weaponHandleRadius + .55f);
             const auto lContact = palms[1].center * original[1]
-                + lNormal * (2.25f + grip.weaponSupportThickness)
-                + direction(palms[1].forward, original[1]) * .45f;
+                + lNormal * (2.15f + grip.weaponSupportThickness + .25f)
+                + direction(palms[1].forward, original[1]) * .35f;
             const osg::Vec3f rToL = lContact - rAnchor;
             const float mocapDist = rToL.length();
             const float modelSpan = std::max(7.f, (grip.weaponSupport - grip.weaponHandle).length());
+            osg::Vec3f shaftDir = mocapDist > .5f ? (rToL / mocapDist) : -screenRight;
             if (mocapDist > .5f && std::abs(mocapDist - modelSpan) > 1.f && holdWeight > 0.f)
             {
-                const float clampedSpan = std::clamp(modelSpan, 10.f, 38.f);
-                const osg::Vec3f shift = (rToL / mocapDist) * ((clampedSpan - mocapDist) * holdWeight);
+                const float clampedSpan = std::clamp(modelSpan, 10.f, 34.f);
+                const osg::Vec3f shift = shaftDir * ((clampedSpan - mocapDist) * holdWeight);
                 goals[1].setTrans(goals[1].getTrans() + shift);
             }
+            // Align the right fist's grip axis squarely along the weapon handle/aim axis
+            // while keeping its authored palm-facing direction.
+            auto aimDir = ahead + up * (throwing ? .04f : .22f);
+            aimDir.normalize();
+            osg::Quat swing, partial;
+            swing.makeRotate(shaftDir, aimDir);
+            partial.slerp(overheadWeight, osg::Quat(), swing);
+            osg::Vec3f rightAxis = partial * shaftDir;
+            if (rightAxis.normalize() < .001f)
+                rightAxis = shaftDir;
+            goals[0] = turnPalmAroundHandle(original[0], palms[0], rightAxis, rNormal, ahead);
+            const auto rAlignedNormal = direction(palms[0].normal, goals[0]);
+            goals[0].setTrans(rAnchor - rAlignedNormal * (grip.weaponHandleRadius + .55f)
+                - osg::Matrixf::transform3x3(palms[0].center, goals[0]));
+
             poseMeleeWeapon(goals);
             center = (rAnchor + lContact) * .5f;
             depth = ahead;
@@ -674,7 +692,8 @@ namespace MWRender
                     const osg::Matrixf authoredHand = arm.source[2] * forearm;
                     auto desired = goals[i];
                     desired.setTrans(authoredHand.getTrans());
-                    hands[i] = grip.meleeWeapon ? authoredHand
+                    hands[i] = grip.meleeWeapon
+                        ? (i == 0 ? limitGripWrist(desired, forearm, authoredHand, palms[i], true) : authoredHand)
                         : (grip.uprightShaft ? fitPalmToUprightShaft(authoredHand, forearm, palms[i], lateral)
                                              : limitGripWrist(desired, forearm, authoredHand, palms[i], grip.shieldStraps));
                     arm.result[2] = hands[i] * osg::Matrixf::inverse(forearm);
@@ -1010,7 +1029,35 @@ namespace MWRender
             for (unsigned joint = 0; joint < arms[i].bones.size(); ++joint)
                 setPose(arms[i].bones[joint], arms[i].result[joint]);
 
-        if (!grip.meleeWeapon)
+        if (grip.meleeWeapon)
+        {
+            // Right hand: dynamically wrap fingers and thumb around the measured handle cylinder
+            // (same clearance solver as shieldStraps) so every weapon grip fits cleanly.
+            const GripClearance handleClearance{
+                position + rotation * grip.weaponHandle,
+                rotation * osg::Vec3f(0, 1, 0),
+                grip.weaponHandleRadius + .22f,
+                false
+            };
+            const float rightCurl = std::clamp(1.25f - (grip.weaponHandleRadius / palms[0].width) * .55f, .70f, 1.f);
+            curlGripFingers(nodes, "Bip01 R Finger", hands[0], palms[0], rightCurl * graspWeight,
+                handleClearance, setPose);
+            closeGripThumb(nodes, "Bip01 R Finger", hands[0], palms[0], grip.weaponHandleRadius,
+                .82f * graspWeight, handleClearance, setPose);
+
+            // Left hand: keep fingers gently open underneath the blade/shaft support plane
+            // so fingers never clip through the blade during hold.
+            if (count > 1 && holdWeight > .05f)
+            {
+                const auto lNormal = direction(palms[1].normal, hands[1]);
+                const auto leftBladeUnder = palms[1].center * hands[1]
+                    + lNormal * 2.15f + direction(palms[1].forward, hands[1]) * .35f;
+                const GripClearance bladePlane{ leftBladeUnder, lNormal, 0.f, true };
+                curlGripFingers(nodes, "Bip01 L Finger", hands[1], palms[1], .06f * holdWeight,
+                    bladePlane, setPose);
+            }
+        }
+        else
             for (unsigned i = 0; i < count; ++i)
             {
                 const auto& hand = hands[i];

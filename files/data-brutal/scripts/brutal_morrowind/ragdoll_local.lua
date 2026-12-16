@@ -13,6 +13,7 @@ local poweredHit = false
 local authoredVelocity
 local maxPoseBytes = types.Actor.MAX_RAGDOLL_POSE_BYTES
 local ragdollPose, restoreRagdoll, restoreDelay, poseWait, poseStableCount = '', false, 0, 0, 0
+local wallPin = nil
 local announceSavedPose = false
 local function capturePose()
     if types.Player.objectIsInstance(self) or not types.Actor.isDead(self) then return end
@@ -24,6 +25,14 @@ local function capturePose()
         else
             ragdollPose = pose
             poseStableCount = 0
+        end
+    end
+    if type(types.Actor.getWallPinData) == 'function' then
+        local pin = types.Actor.getWallPinData(self)
+        if type(pin) == 'table' and type(pin.data) == 'string' and #pin.data > 0 and pin.weapon and pin.weapon:isValid() then
+            wallPin = { data = pin.data, weapon = pin.weapon, surface = pin.surface }
+        else
+            wallPin = nil
         end
     end
 end
@@ -171,7 +180,7 @@ return {eventHandlers = {
     end,
     onSave = function()
         capturePose()
-        return { ragdollPose = ragdollPose }
+        return { ragdollPose = ragdollPose, wallPin = wallPin }
     end,
     onLoad = function(data)
         wasAlive, lastDirection, hitAge = not types.Actor.isDead(self), nil, 10
@@ -179,6 +188,8 @@ return {eventHandlers = {
         authoredVelocity = nil
         ragdollPose = data and type(data.ragdollPose) == 'string' and #data.ragdollPose <= maxPoseBytes
             and data.ragdollPose or ''
+        wallPin = (data and type(data.wallPin) == 'table' and type(data.wallPin.data) == 'string'
+            and #data.wallPin.data > 0 and data.wallPin.weapon) and data.wallPin or nil
         poseWait, poseStableCount = 0, 0
         announceSavedPose = ragdollPose ~= ''
         scheduleRestore()
@@ -197,7 +208,7 @@ return {eventHandlers = {
             -- Merge the saved pose with cut restores before their first native action,
             -- including when only a detached part is near the player.
             core.sendGlobalEvent('BrutalRagdollDeath', { actor = self, velocity = util.vector3(0, 0, 0),
-                savedPose = ragdollPose, fromSave = true, poseOnly = true })
+                savedPose = ragdollPose, wallPin = wallPin, fromSave = true, poseOnly = true })
         end
         -- Fast path for settled dead corpses: avoid per-frame C++ FFI calls
         -- until the periodic pose/resurrection timer expires.
@@ -210,6 +221,7 @@ return {eventHandlers = {
         local alive = not types.Actor.isDead(self)
         if alive then
             ragdollPose = ''
+            wallPin = nil
             restoreRagdoll, restoreDelay, poseWait, poseStableCount = false, 0, 0, 0
         else
             if settings.get('ragdollEnabled') and wasAlive then
@@ -227,6 +239,7 @@ return {eventHandlers = {
                         actor = self,
                         velocity = util.vector3(0, 0, 0),
                         savedPose = ragdollPose,
+                        wallPin = wallPin,
                         fromSave = true,
                     })
                 end

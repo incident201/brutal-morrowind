@@ -190,9 +190,11 @@ namespace MWPhysics
         {
             bool spearWeapon = false;
             bool sharpWeapon = false;
+            bool pinWeapon = false;
             float weaponWeight = 0.f;
             float weaponTipY = 0.f;
             float weaponLength = 0.f;
+            float weaponBladeLength = 0.f;
         };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
@@ -204,6 +206,9 @@ namespace MWPhysics
                 SpearFlightParams{}, leaveInPlace);
         }
         void setDynamicBodyVelocity(const JPH::Body* body, const osg::Vec3f& linear, const osg::Vec3f& angular);
+        void excludeBodyCollision(const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.5f);
+        void setObjectKinematicForPin(const Object& object);
+        void setPinnedWeaponPose(const Object& object, const osg::Vec3f& origin, const osg::Quat& rotation);
         void clearHeldState();
         bool hasHeldObject() const;
         osg::Vec3f getHeldCenter() const;
@@ -221,9 +226,11 @@ namespace MWPhysics
             bool worldHit = false;
             bool spearWeapon = false;
             bool sharpWeapon = false;
+            bool pinWeapon = false;
             float weaponWeight = 0.f;
             float weaponTipY = 0.f;
             float weaponLength = 0.f;
+            float weaponBladeLength = 0.f;
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
         struct DynamicObjectImpact

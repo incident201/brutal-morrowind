@@ -52,6 +52,25 @@ namespace MWPhysics
         bool alreadyApplied = false;
     };
 
+    enum class WallPinCarryStatus
+    {
+        None,
+        Carrying,
+        Arrived,
+        Failed,
+    };
+
+    struct WallPinCarryParams
+    {
+        std::size_t part = 0;
+        JPH::RVec3 targetWallPos{ 0, 0, 0 };
+        JPH::Vec3 targetWallNormal{ 0, 1, 0 };
+        JPH::Vec3 pinDir{ 0, -1, 0 };
+        float partClearance = 10.f;
+        float carrySpeed = 850.f;
+        float maxTime = 0.45f;
+    };
+
     class RagdollStepAction
     {
     public:
@@ -68,6 +87,12 @@ namespace MWPhysics
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee,
             unsigned ignoredFragmentMask = 0) = 0;
         virtual bool groundFinisherImpulse(const JPH::Vec3& point, float strength, bool pullOut) = 0;
+        virtual bool startWallPinCarry(const WallPinCarryParams& params) = 0;
+        virtual WallPinCarryStatus pollWallPinCarry(
+            JPH::RVec3& outWallPos, JPH::Vec3& outWallNormal, JPH::BodyID& outSurfaceId) const = 0;
+        virtual void clearWallPinCarry() = 0;
+        virtual void setWallPinned(bool pinned) = 0;
+        virtual void wakeAllForUnpin(const JPH::Vec3& nudge) = 0;
         virtual void inherit(const RagdollStepAction& previous, RagdollEnhancement::ConeTwist* removed,
             JPH::PhysicsSystem* world = nullptr) = 0;
         virtual std::map<std::string, double> snapshot() const = 0;

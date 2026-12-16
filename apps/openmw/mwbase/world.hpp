@@ -340,6 +340,16 @@ namespace MWBase
         virtual std::string getNpcCutState(const MWWorld::Ptr& ptr) const = 0;
         virtual bool restoreNpcCutState(const MWWorld::Ptr& ptr, std::string_view state) = 0;
         virtual std::string getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const = 0;
+        virtual std::string getNpcWallPinData(
+            const MWWorld::Ptr& ptr, MWWorld::Ptr& outWeapon, MWWorld::Ptr& outSurface) const
+        {
+            return {};
+        }
+        virtual bool restoreNpcWallPin(const MWWorld::Ptr& ptr, std::string_view data,
+            const MWWorld::Ptr& weapon, const MWWorld::Ptr& surface)
+        {
+            return false;
+        }
         virtual MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const = 0;
         // knockDown: a living ragdoll fall on open ground (Dark Messiah's chancetofall).
         // slideTrip: the sliding boot enters at the shins; other knockdowns use the chest.

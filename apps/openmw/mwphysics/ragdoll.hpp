@@ -23,6 +23,7 @@ namespace JPH
 {
     class RagdollSettings;
     class Shape;
+    class SixDOFConstraint;
 }
 
 namespace MWRender
@@ -173,6 +174,24 @@ namespace MWPhysics
             const JPH::Body* attacker);
         std::map<std::string, double> getSuperKickState() const;
         void guardSuperKickSpawn();
+        std::size_t chooseWallPinPart(const osg::Vec3f& hitPos, bool headHit, float& outClearance) const;
+        osg::Vec3f getPartCenter(std::size_t part) const;
+        bool startWallPinCarry(std::size_t part, const osg::Vec3f& wallPos, const osg::Vec3f& wallNormal,
+            const osg::Vec3f& pinDir, float carrySpeed, float maxTime, float partClearance);
+        WallPinCarryStatus pollWallPinCarry(
+            osg::Vec3f& outWallPos, osg::Vec3f& outWallNormal, JPH::BodyID& outSurfaceId) const;
+        void cancelWallPinCarry();
+        bool lockWallPin(std::size_t part, const osg::Vec3f& pinWorldPos, const osg::Vec3f& pinDir,
+            const osg::Vec3f& wallNormal, bool freshImpact);
+        bool updateWallPinAnchor(const osg::Vec3f& newPinWorldPos, const osg::Vec3f& newPinDir,
+            const osg::Vec3f& newWallNormal);
+        bool releaseWallPin(bool wakeAndNudge = true);
+        bool isWallPinned() const { return mWallPinned; }
+        bool isWallPinCarrying() const;
+        std::size_t wallPinPart() const { return mWallPinPart; }
+        const osg::Vec3f& wallPinPos() const { return mWallPinPos; }
+        const osg::Vec3f& wallPinDir() const { return mWallPinDir; }
+        const osg::Vec3f& wallPinNormal() const { return mWallPinNormal; }
     private:
         unsigned cutMask() const;
         std::string encodePartPoses(bool allCuts) const;
@@ -255,6 +274,12 @@ namespace MWPhysics
         bool mWaterEnabled = false;
         float mWaterHeight = 0.f;
         std::uint64_t mSuperKickToken = 0;
+        JPH::SixDOFConstraint* mWallPinConstraint = nullptr;
+        std::size_t mWallPinPart = 0;
+        osg::Vec3f mWallPinPos;
+        osg::Vec3f mWallPinDir;
+        osg::Vec3f mWallPinNormal;
+        bool mWallPinned = false;
     };
 }
 #endif
