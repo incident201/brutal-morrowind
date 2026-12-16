@@ -102,12 +102,20 @@ namespace MWRender
 
     void WaterAwareTransparentBin::drawImplementation(osg::RenderInfo& renderInfo, osgUtil::RenderLeaf*& previous)
     {
-        // Fallback to standard draw order for anything other then the scene camera and when there is no water plane
+        // Use the ordinary traversal outside the scene camera or without water.
         if (!isSceneCamera() || mWaterLeaves.empty())
         {
             osgUtil::RenderBin::drawImplementation(renderInfo, previous);
             return;
         }
+
+        // Preserve RenderBin's ordering around our split pass. Nested bins
+        // aren't in _renderLeafList, but their dynamic leaves are counted by
+        // SceneView. Skipping one can leave the viewer waiting for the draw
+        // thread forever when entering an exterior with visible water.
+        auto child = _bins.begin();
+        for (; child != _bins.end() && child->first < 0; ++child)
+            child->second->draw(renderInfo, previous);
 
         const RenderLeafList& farSideLeaves = mCameraUnderwater ? mAboveWaterLeaves : mUnderwaterLeaves;
         const RenderLeafList& nearSideLeaves = mCameraUnderwater ? mUnderwaterLeaves : mAboveWaterLeaves;
@@ -138,6 +146,9 @@ namespace MWRender
 
         drawLeavesWithClippedStraddlers(
             nearSideLeaves, mStraddlingLeaves, renderInfo, previous, nearSidePlane, inverseView, true);
+
+        for (; child != _bins.end(); ++child)
+            child->second->draw(renderInfo, previous);
     }
 
     void WaterAwareTransparentBin::drawLeavesWithClippedStraddlers(const osgUtil::RenderBin::RenderLeafList& leaves,
