@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -152,9 +153,37 @@ namespace MWPhysics
             return (std::uint64_t(std::min(first, second)) << 32) | std::max(first, second);
         }
 
+        static void conditionSupport(const JPH::Body& a, const JPH::Body& b, float normalZ,
+            JPH::ContactSettings& settings)
+        {
+            // A loaded container can be hundreds of times heavier than a
+            // cup or a limb trapped against a one-sided floor. Condition this
+            // support constraint in Jolt, including its angular response.
+            // Leave the bodies' actual masses and lateral impacts intact.
+            const bool firstBelow = normalZ > 0.f;
+            const auto& upper = firstBelow ? b : a;
+            const auto& lower = firstBelow ? a : b;
+            if (upper.GetObjectLayer() != Layers::FURNITURE || !upper.IsDynamic() || !lower.IsDynamic()
+                || std::abs(normalZ) <= .5f)
+                return;
+            const auto group = Layers::group(lower.GetObjectLayer());
+            if (group != Layers::PROP && group != Layers::RAGDOLL)
+                return;
+            constexpr float maxRatio = 6.f;
+            const float support = lower.GetMotionProperties()->GetInverseMass();
+            const float limit = maxRatio * upper.GetMotionProperties()->GetInverseMass();
+            if (support <= limit)
+                return;
+            if (firstBelow)
+                settings.mInvMassScale1 = settings.mInvInertiaScale1 = limit / support;
+            else
+                settings.mInvMassScale2 = settings.mInvInertiaScale2 = limit / support;
+        }
+
         void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
             JPH::ContactSettings& settings, bool added)
         {
+            conditionSupport(a, b, manifold.mWorldSpaceNormal.GetZ(), settings);
             // The kinematic hull stops rising links at first contact. Once
             // a step has put it inside a link, leave the downward load to
             // the force-limited feet so it cannot crush a limb into the floor.

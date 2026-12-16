@@ -82,6 +82,23 @@ namespace MWPhysics
         settings.mAngularDamping = .08f;
     }
 
+    // A heavily loaded crate can weigh as much as the entire stack below
+    // it. Spend extra solver iterations only on islands supporting such loads.
+    struct FurnishingIterations
+    {
+        unsigned velocity;
+        unsigned position;
+    };
+
+    constexpr FurnishingIterations furnishingIterations(float mass)
+    {
+        if (mass > 90.f)
+            return { 36, 8 };
+        if (mass > 38.f)
+            return { 24, 6 };
+        return { 12, 4 };
+    }
+
     inline void configureFurnishing(JPH::BodyCreationSettings& settings, float mass)
     {
         configureProp(settings, mass, false);
@@ -89,8 +106,9 @@ namespace MWPhysics
         settings.mRestitution = .01f;
         settings.mMaxAngularVelocity = 12.f;
         settings.mAngularDamping = .28f;
-        settings.mNumVelocityStepsOverride = 12;
-        settings.mNumPositionStepsOverride = 4;
+        const auto steps = furnishingIterations(mass);
+        settings.mNumVelocityStepsOverride = steps.velocity;
+        settings.mNumPositionStepsOverride = steps.position;
     }
 
     // Game-space contact positions and animation data use floats. Subtract

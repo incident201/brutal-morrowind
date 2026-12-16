@@ -26,6 +26,32 @@ namespace MWPhysics
         if (!body.IsActive() || !body.IsDynamic())
             return currentSteps;
 
+        // A crate's own inner radius says nothing about a small item or
+        // limb caught between it and the floor. Resolve the first impact
+        // before the sleeping target has a velocity of its own.
+        constexpr float supportTravel = 3.f;
+        const auto displacement = body.GetLinearVelocity() * dt;
+        if (body.GetObjectLayer() == Layers::FURNITURE && -displacement.GetZ() > supportTravel * currentSteps)
+        {
+            struct Supports final : JPH::ObjectLayerFilter
+            {
+                bool ShouldCollide(JPH::ObjectLayer layer) const override
+                {
+                    return layer == Layers::RAGDOLL || layer == Layers::PROP || layer == (Layers::PROP | Layers::RELEASED);
+                }
+            };
+            auto swept = body.GetWorldSpaceBounds();
+            auto end = swept;
+            end.Translate(displacement);
+            swept.Encapsulate(end);
+            swept.ExpandBy(JPH::Vec3::sReplicate(world.GetPhysicsSettings().mSpeculativeContactDistance));
+            JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> targets;
+            world.GetBroadPhaseQuery().CollideAABox(
+                swept, targets, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), Supports());
+            if (targets.HadHit())
+                currentSteps = std::min(maxCollisionSteps, static_cast<int>(std::ceil(-displacement.GetZ() / supportTravel)));
+        }
+
         // Jolt rotates before LinearCast. A contact at one end of a shaft
         // can spin it across a thin surface even if it entered the step
         // without any angular velocity. Resolve both the incoming motion
@@ -33,7 +59,7 @@ namespace MWPhysics
         const auto* shape = body.GetShape();
         const float diameter = 2.f * shape->GetInnerRadius();
         const float covered = diameter * currentSteps;
-        const float travelSq = body.GetLinearVelocity().LengthSq() * dt * dt;
+        const float travelSq = displacement.LengthSq();
         const auto turn = body.GetAngularVelocity() * dt;
         const auto bounds = shape->GetLocalBounds();
         const auto corner = JPH::Vec3::sMax(bounds.mMin.Abs(), bounds.mMax.Abs());

@@ -210,10 +210,17 @@ namespace MWPhysics
         if (!isDynamic())
             return;
         mass = std::clamp(mass, .05f, 500.f);
-        const auto configure = [](JPH::Body& part, float weight) {
+        const auto configure = [this](JPH::Body& part, float weight) {
             auto properties = part.GetShape()->GetMassProperties();
             properties.ScaleToMass(weight);
-            part.GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
+            auto* motion = part.GetMotionProperties();
+            motion->SetMassProperties(JPH::EAllowedDOFs::All, properties);
+            if (mScenery)
+            {
+                const auto steps = furnishingIterations(weight);
+                motion->SetNumVelocityStepsOverride(steps.velocity);
+                motion->SetNumPositionStepsOverride(steps.position);
+            }
         };
         const float fraction = mSack ? mScenery->sections->baseFraction : 1.f;
         configure(*mPhysicsBody, mass * fraction);
