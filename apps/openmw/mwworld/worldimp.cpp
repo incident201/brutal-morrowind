@@ -951,7 +951,8 @@ namespace MWWorld
 
         removeContainerScripts(getPlayerPtr());
         changeCellWithHeldObject(
-            [&] { mWorldScene->changeToInteriorCell(cellName, position, adjustPlayerPos, changeEvent); });
+            [&] { mWorldScene->changeToInteriorCell(cellName, position, adjustPlayerPos, changeEvent); },
+            adjustPlayerPos ? nullptr : &position);
         addContainerScripts(getPlayerPtr(), getPlayerPtr().getCell());
     }
 
@@ -972,12 +973,14 @@ namespace MWWorld
             mCurrentWorldSpace = destinationCell->getNameId();
         }
         removeContainerScripts(getPlayerPtr());
-        changeCellWithHeldObject([&] {
-            if (exteriorCell)
-                mWorldScene->changeToExteriorCell(cellId, position, adjustPlayerPos, changeEvent);
-            else
-                mWorldScene->changeToInteriorCell(destinationCell->getNameId(), position, adjustPlayerPos, changeEvent);
-        });
+        changeCellWithHeldObject(
+            [&] {
+                if (exteriorCell)
+                    mWorldScene->changeToExteriorCell(cellId, position, adjustPlayerPos, changeEvent);
+                else
+                    mWorldScene->changeToInteriorCell(destinationCell->getNameId(), position, adjustPlayerPos, changeEvent);
+            },
+            adjustPlayerPos ? nullptr : &position);
         addContainerScripts(getPlayerPtr(), getPlayerPtr().getCell());
     }
 
@@ -1132,7 +1135,7 @@ namespace MWWorld
                     }
                     else
                         changeCellWithHeldObject(
-                            [&] { mWorldScene->changeToExteriorCell(newCell->getCell()->getId(), pos, false); });
+                            [&] { mWorldScene->changeToExteriorCell(newCell->getCell()->getId(), pos, false); }, &pos);
                 }
                 addContainerScripts(getPlayerPtr(), newCell);
                 newPtr = getPlayerPtr();
@@ -3032,7 +3035,7 @@ namespace MWWorld
             MWBase::Environment::get().getLuaManager()->objectGripLost(player, item);
     }
 
-    void World::changeCellWithHeldObject(const std::function<void()>& change)
+    void World::changeCellWithHeldObject(const std::function<void()>& change, const ESM::Position* pendingPose)
     {
         if (!mPhysics->hasHeldObject())
         {
@@ -3089,7 +3092,10 @@ namespace MWWorld
             updateSeparatedCorpses();
             return;
         }
-        const auto& pose = player.getRefData().getPosition();
+        // Scripted teleports can load the cell first and move the player
+        // afterwards. Using the source coordinates here would immediately
+        // stream the carried reference into the wrong exterior cell.
+        const auto& pose = pendingPose ? *pendingPose : player.getRefData().getPosition();
         const auto view = osg::Quat(-pose.rot[0], osg::Vec3f(1, 0, 0)) * osg::Quat(-pose.rot[2], osg::Vec3f(0, 0, 1));
         const auto eye = pose.asVec3() + osg::Vec3f(0, 0, 1.85f * mPhysics->getHalfExtents(player).z());
         const auto position = eye + view * local;

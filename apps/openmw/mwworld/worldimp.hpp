@@ -138,7 +138,7 @@ namespace MWWorld
         bool mHadHeldObject = false;
         void clearHeldVisual();
         void resolveHeldThrow(bool released);
-        void changeCellWithHeldObject(const std::function<void()>& change);
+        void changeCellWithHeldObject(const std::function<void()>& change, const ESM::Position* pendingPose);
         std::map<ESM::RefNum, SeparatedCorpse> mSeparatedCorpses;
         bool mFragmentCellsChanged = false;
         bool captureSeparatedCorpse(const Ptr& owner, SeparatedCorpse& record) const;
