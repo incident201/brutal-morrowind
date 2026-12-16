@@ -11,6 +11,7 @@
 
 #include "../mwrender/animation.hpp"
 #include "brutalnpccombat.hpp"
+#include "npcapproach.hpp"
 
 namespace MWWorld
 {
@@ -180,6 +181,7 @@ namespace MWMechanics
         bool mBrutalNpcActionHit2Done{ false };
         bool mBrutalNpcActionBraceEnded{ false };
         BrutalNpcCombat::ActionTiming mBrutalNpcActionTiming;
+        NpcApproach mBrutalApproach;
         float mBrutalStepPhase{ 0.f }; // player footstep clock, a fraction of the leg cycle
         int mBrutalStepGait{ 0 }; // BrutalFootsteps::Gait of the last player step
         bool mMovementAnimationHasMovement{ false };
@@ -569,6 +571,8 @@ namespace MWMechanics
         bool startBrutalBowKick(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
+        bool startNpcApproach(const NpcApproach& plan, const MWWorld::Ptr& target);
+        bool isApproaching() const { return mBrutalApproach.active(); }
         BrutalNpcCombat::Group getBrutalNpcGroup(const MWWorld::Ptr& target) const;
         bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
             BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary,

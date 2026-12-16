@@ -668,6 +668,29 @@ def main():
     i.write(out,'brutal_npc_attack_fast',[(0,t,p)],
             [(0,'start'),(swings[0],'swing1'),(hit1[0],'hit1'),(swings[1],'swing2'),(hit2[0],'hit2'),(d,'stop')],
             blend_duration=0.16)
+    for clip in ('@attack_jump', '@attack_forward', '@attack_long'):
+        source = i.clip('guard', clip)
+        t, poses = i.segment(source)
+        duration = float(t[-1])
+        swing = event_times(clip, 2152, duration)
+        hit = event_times(clip, 2102, duration)
+        if len(swing) != 1 or len(hit) != 1 or not 0 < swing[0] < hit[0] < duration:
+            raise ValueError(f'{clip}: expected swing before contact')
+        keys = [(0, 'start'), (swing[0], 'swing'), (hit[0], 'hit'), (duration, 'stop')]
+        if clip == '@attack_jump':
+            # Last planted toe and first planted heel. The controller supplies
+            # the ballistic arc. Keep the crouch, leg tuck and landing flexion.
+            takeoff, landing = 13 / 24, 20 / 24
+            if not takeoff < swing[0] < landing < hit[0]:
+                raise ValueError('unsupported guard jump timing')
+            keys += [(takeoff, 'takeoff'), (landing, 'land')]
+            keys.sort()
+            up = i.rest[i.parents['Bip01 Pelvis']].T @ np.array([0., 0., i.height_scale])
+            for sec, pose in zip(t, poses):
+                u = (sec - takeoff) / (landing - takeoff)
+                if 0 < u < 1:
+                    pose['_pelvis_translation'] -= up * (4 * u * (1 - u) * 14.5)
+        i.write(out, 'brutal_npc_' + clip[1:], [(0, t, poses)], keys, blend_duration=0.15)
     # ACT_GRAB_WEAPON: a disarmed guard crouches and takes a weapon from the ground in its right
     # hand. The clip's NPC_Grab_Weapon sound marks the hand's lowest point (0.60 of 1.50 s); the
     # engine moves the world item into the hand at 'pickup contact'.

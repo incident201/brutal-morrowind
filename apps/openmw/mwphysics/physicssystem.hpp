@@ -506,6 +506,10 @@ namespace MWPhysics
         bool tripObstacleBehind(
             const osg::Vec3f& position, const osg::Vec3f& direction, const osg::Vec3f& half, float units) const;
 
+        /// Sweep the actual movement hull between two foot positions.
+        bool isActorPathClear(const MWWorld::Ptr& actor, const osg::Vec3f& from,
+            const osg::Vec3f& to) const override;
+
         /// Return true if actor1 can see actor2.
         bool getLineOfSight(const MWWorld::ConstPtr& actor1, const MWWorld::ConstPtr& actor2) const override;
 

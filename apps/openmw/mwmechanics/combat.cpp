@@ -1079,7 +1079,8 @@ namespace MWMechanics
                 const float blockerFraction = heavy
                     ? (npcBlocker ? BrutalStamina::NpcHeavyShieldBlockFraction : heavyBlockStaminaFraction)
                     : (npcBlocker ? BrutalStamina::NpcLightBlockFraction : 1.f / 9.f);
-                spend(blocker, defenderBlockStaminaCost(blocker, blockerFraction, true, heavy));
+                const float impact = attackerStats.mBrutalNpcLeapDrop ? 1.5f : 1.f;
+                spend(blocker, impact * defenderBlockStaminaCost(blocker, blockerFraction, true, heavy));
                 auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
                 if (npcBlocker)
                 {

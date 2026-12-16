@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -252,6 +253,11 @@ namespace MWMechanics
         BrutalStamina::State mBrutalStamina;
         BrutalHitReaction::State mBrutalHitReaction;
         BrutalNpcCombat::State mBrutalNpcCombat;
+        // A windup, launch and recovery belong to the transient animation.
+        std::optional<float> mBrutalNpcLeapDrop; // Height lost during the active jump attack.
+        osg::Vec3f mBrutalLeapLaunch;
+        double mBrutalNextApproach = 0.;
+        double mBrutalLeapReservedUntil = 0.;
         int mBrutalCounterPhase = 0;
         unsigned mBrutalCounterRequests = 0;
         unsigned mBrutalCounterStarts = 0;

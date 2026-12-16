@@ -115,6 +115,9 @@ namespace
             case A::BlockAttack: return "brutal_npc_block_attack";
             case A::AttackRight: return "brutal_npc_attack_right";
             case A::AttackFast: return "brutal_npc_attack_fast";
+            case A::AttackJump: return "brutal_npc_attack_jump";
+            case A::AttackForward: return "brutal_npc_attack_forward";
+            case A::AttackLong: return "brutal_npc_attack_long";
             case A::None: default: return {};
         }
     }
@@ -6365,6 +6368,34 @@ namespace MWMechanics
             ? mAnimation->getCurrentTime(mBrutalNpcActionGroup) : -1.f;
         if (npcActionFrom >= 0.f && !mSkipAnim && mBrutalNpcActionTiming.active())
             mAnimation->adjustSpeedMult(mBrutalNpcActionGroup, mBrutalNpcActionTiming.advance(duration));
+        if (npcActionFrom >= 0.f && !mSkipAnim && mBrutalApproach.launched && !mBrutalApproach.planted)
+        {
+            // Stretch only the airborne section. Hold the plant until
+            // physics confirms support, including frames with no Jolt tick.
+            auto& leap = mBrutalApproach;
+            leap.airTime += duration;
+            if (world->isOnGround(mPtr) && cls.getCreatureStats(mPtr).mBrutalLeapLaunch.z() == 0.f)
+            {
+                // A new obstruction can intercept the body after takeoff.
+                // Never strike from the top of a crate or the wrong floor.
+                if ((mPtr.getRefData().getPosition().asVec3() - leap.landing).length2() > 40.f * 40.f)
+                    cancelBrutalNpcAction();
+                else
+                {
+                    leap.planted = true;
+                    mAnimation->adjustSpeedMult(mBrutalNpcActionGroup, 1.f);
+                }
+            }
+            else if (leap.airTime > leap.flight + .35f || world->isFlying(mPtr))
+                cancelBrutalNpcAction();
+            else
+            {
+                constexpr float plant = 20.f / 24.f;
+                const float rate = (7.f / 24.f) / leap.flight;
+                mAnimation->adjustSpeedMult(mBrutalNpcActionGroup,
+                    std::clamp((plant - npcActionFrom) / std::max(duration, .0001f), 0.f, rate));
+            }
+        }
         osg::Vec3f movementFromAnimation
             = mAnimation->runAnimation(mSkipAnim && !isScriptedAnimPlaying() ? 0.f : duration);
         if (playerKnockdownRecovering)
@@ -6491,6 +6522,13 @@ namespace MWMechanics
                     {
                         osg::Vec2f delta = sampleBrutalNpcActionPos(mBrutalNpcAction, npcActionTo)
                             - sampleBrutalNpcActionPos(mBrutalNpcAction, npcActionFrom);
+                        if (mBrutalApproach.active())
+                        {
+                            const float advance = mBrutalApproach.travel(npcActionTo) - mBrutalApproach.travel(npcActionFrom);
+                            const auto local = osg::Quat(mPtr.getRefData().getPosition().rot[2], osg::Z_AXIS)
+                                * mBrutalApproach.direction;
+                            delta.set(local.x() * advance, local.y() * advance);
+                        }
                         if (isBrutalNpcActionOffensive() && delta.y() > 0.f)
                         {
                             const MWWorld::Ptr actionTarget = mBrutalNpcActionTarget.ptrOrEmpty();
@@ -7273,6 +7311,9 @@ namespace MWMechanics
             case BrutalNpcAction::BlockAttack:
             case BrutalNpcAction::AttackRight:
             case BrutalNpcAction::AttackFast:
+            case BrutalNpcAction::AttackForward:
+            case BrutalNpcAction::AttackLong:
+            case BrutalNpcAction::AttackJump:
                 return true;
             default:
                 return false;
@@ -7310,6 +7351,16 @@ namespace MWMechanics
         {
             mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
             mPtr.getClass().getCreatureStats(mPtr).mBrutalHitReaction.mCounterUntil = 0.;
+        }
+        if (mBrutalApproach.active())
+        {
+            if (mPtr.getRefData().getCustomData())
+            {
+                auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+                stats.mBrutalNpcLeapDrop.reset();
+                stats.mBrutalLeapLaunch = {};
+            }
+            mBrutalApproach = {};
         }
         if (mBrutalNpcAction == BrutalNpcAction::None && mBrutalNpcActionGroup.empty())
             return;
@@ -7377,6 +7428,14 @@ namespace MWMechanics
         return group;
     }
 
+    bool CharacterController::startNpcApproach(const NpcApproach& plan, const MWWorld::Ptr& target)
+    {
+        if (!plan.active() || !startBrutalNpcAction(plan.action, target))
+            return false;
+        mBrutalApproach = plan;
+        return true;
+    }
+
     bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
         BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers)
     {
@@ -7431,7 +7490,13 @@ namespace MWMechanics
         if (wt->mWeaponClass != ESM::WeaponType::Melee || (!unarmed && mWeapon.isEmpty()))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
-        const bool needsOneHanded = !dodge && action != BrutalNpcAction::MeleeKick;
+        // The guard releases the support hand during these full-body
+        // attacks. Keep thrust-only spears and unarmed attacks on their sets.
+        const bool approach = action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::AttackLong
+            || action == BrutalNpcAction::AttackForward;
+        if (approach && (unarmed || mWeaponTypeId == ESM::WeaponType::SpearTwoWide))
+            return false;
+        const bool needsOneHanded = !approach && !dodge && action != BrutalNpcAction::MeleeKick;
         if (needsOneHanded && !oneHanded)
             return false;
 
@@ -7462,6 +7527,12 @@ namespace MWMechanics
             || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
             || action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::AttackFast)
             fatigueCost = std::max(1.f, fatigue.getBase() * 0.10f);
+        if (approach && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
+        {
+            fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
+            if (fatigue.getCurrent() < fatigueCost)
+                return false;
+        }
         const bool lowReserveEscape = defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
             && stats.mBrutalKicksTaken >= 2 && brutalSimulationTime() - stats.mBrutalLastKickTakenAt <= 20.;
         if (!lowReserveEscape && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
@@ -7508,7 +7579,7 @@ namespace MWMechanics
         if (action == BrutalNpcAction::MeleeKick)
             ++stats.mBrutalKickAttempt;
         if (!dodge && action != BrutalNpcAction::MeleeKick && action != BrutalNpcAction::ShieldBash)
-            stats.mBrutalAttackKind = 1; // Authored weapon specials use slash contacts.
+            stats.mBrutalAttackKind = action == BrutalNpcAction::AttackJump ? 0 : 1;
         mBrutalNpcActionGroup = std::string(group);
         mBrutalNpcActionTarget = MWWorld::SafePtr(target);
         mBrutalNpcActionWeapon = mWeapon.isEmpty() ? ESM::RefNum() : mWeapon.getCellRef().getRefNum();
@@ -7598,6 +7669,16 @@ namespace MWMechanics
     {
         if (mBrutalNpcAction == BrutalNpcAction::None)
             return;
+        if (action == "takeoff" && mBrutalApproach.jump())
+        {
+            if (!mBrutalApproach.launch(mPtr))
+            {
+                cancelBrutalNpcAction();
+                return;
+            }
+            mPtr.getClass().getCreatureStats(mPtr).mBrutalNpcLeapDrop = mBrutalApproach.drop;
+            return;
+        }
         if (action == "guard end")
         {
             if (mBrutalNpcAction == BrutalNpcAction::BlockAttack)
@@ -7641,6 +7722,14 @@ namespace MWMechanics
             mBrutalNpcActionHit1Done = true;
             switch (mBrutalNpcAction)
             {
+                case BrutalNpcAction::AttackJump:
+                    if (mBrutalApproach.planted && MWBase::Environment::get().getWorld()->isOnGround(mPtr))
+                        hitBrutalNpcActionStrike(1.f, 0.f);
+                    break;
+                case BrutalNpcAction::AttackLong:
+                case BrutalNpcAction::AttackForward:
+                    hitBrutalNpcActionStrike(.9f, 0.f);
+                    break;
                 case BrutalNpcAction::BlockAttack:
                     hitBrutalNpcActionStrike(0.90f, 150.f);
                     break;
@@ -7691,14 +7780,19 @@ namespace MWMechanics
         const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         if (right == inv.end() || right->getCellRef().getRefNum() != mBrutalNpcActionWeapon)
             return;
-        mAttackType = "slash";
+        const bool leap = mBrutalApproach.jump();
+        mAttackType = leap ? "chop" : "slash";
         mAttackStrength = strength;
         mAttackWindUp = -1.f;
         mReadyToHit = false;
         ++mBrutalWallSwing;
         mBrutalWallBodyHit = false;
         mBrutalOffhandType = -1;
-        applyMeleeImpact(ESM::Weapon::AT_Slash);
+        const float previous = stats.mBrutalComboMultiplier;
+        if (leap)
+            stats.mBrutalComboMultiplier = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
+        applyMeleeImpact(leap ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Slash);
+        stats.mBrutalComboMultiplier = previous;
         mBrutalWallBodyHit = !mAttackVictim.isEmpty();
         mReadyToHit = false;
         if (extraPush > 0.f && mAttackSuccess && !mAttackVictim.isEmpty() && mAttackVictim == getPlayer())

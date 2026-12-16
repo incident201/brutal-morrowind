@@ -586,6 +586,9 @@ namespace MWMechanics
         // actor life/scene. Keep Lua configuration (gait and clinch policy).
         mBrutalStamina = {};
         mBrutalHitReaction = {};
+        mBrutalNpcLeapDrop.reset();
+        mBrutalLeapLaunch = {};
+        mBrutalNextApproach = mBrutalLeapReservedUntil = 0.;
         mBrutalMissileAimed = mBrutalMissileGuard = false;
         mBrutalMissileReadyAt = 0.;
         mBrutalCounterPhase = 0;

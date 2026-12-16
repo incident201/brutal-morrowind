@@ -720,7 +720,7 @@ namespace MWMechanics
             stopMovementForBrutalAction(actor);
             // Keep yaw locked during the initial lateral/back dodge escape burst so
             // local X/Y displacement exits the attack cone cleanly; turn into the target afterwards.
-            if (!characterController.isBrutalNpcDodgeEscapePhase())
+            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isApproaching())
             {
                 const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
                     - actor.getRefData().getPosition().asVec3();
@@ -779,6 +779,41 @@ namespace MWMechanics
                     && (storage.mDmTargetGuardTime >= 1.6f || recentBlocked >= 3)
                     && storage.mDmTargetGuardTime < 5.0f;
                 updateBrutalPursuit(actor, target, storage, duration);
+                storage.mDmRetreatPursuit = brutalMelee && storage.mDmTargetWithdrawing
+                    ? std::min(4.f, storage.mDmRetreatPursuit + duration)
+                    : std::max(0.f, storage.mDmRetreatPursuit - duration * 3.f);
+                storage.mDmApproachProbe -= duration;
+                const auto* meleeWeapon = brutalMelee ? storage.mCurrentAction->getWeapon() : nullptr;
+                if (meleeWeapon && meleeWeapon->mData.mType != ESM::WeaponType::SpearTwoWide
+                    && Settings::game().mBrutalEnabled
+                    && simNow >= actorStats.mBrutalNextApproach && storage.mDmApproachProbe <= 0.f
+                    && !actorStats.mBrutalNpcGuardRequested && !actorStats.mBrutalNpcCombat.mRecovering
+                    && !storage.mCombatMove && !actorStats.getAttackingOrSpell()
+                    && !isBrutalWoundedNpc(actor) && !isTargetKicking(target))
+                {
+                    storage.mDmApproachProbe = .16f;
+                    auto& receiver = target.getClass().getCreatureStats(target);
+                    if (receiver.mBrutalLeapReservedUntil <= simNow && !receiver.inPairedAnimation()
+                        && !receiver.getKnockedDown() && !receiver.mBrutalFullBodyRecovery)
+                    {
+                        auto& rng = MWBase::Environment::get().getWorld()->getPrng();
+                        const float roll = storage.mDmRetreatPursuit >= 1.25f ? Misc::Rng::rollProbability(rng) : 0.f;
+                        const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
+                            storage.mDmRetreatPursuit, storage.mAttackRange, roll);
+                        if (plan.active() && characterController.startNpcApproach(plan, target))
+                        {
+                            storage.stopAttack();
+                            stopMovementForBrutalAction(actor);
+                            zTurn(actor, getZAngleToDir(plan.direction));
+                            storage.mDmRetreatPursuit = 0.f;
+                            actorStats.mBrutalNextApproach = simNow + 6.f + 4.f * Misc::Rng::rollProbability(rng);
+                            // Cover windup, real flight, contact and a short margin.
+                            const float reserve = plan.jump() ? std::max(1.9f, plan.flight + .8f) : 1.f;
+                            receiver.mBrutalLeapReservedUntil = simNow + reserve;
+                            return false;
+                        }
+                    }
+                }
                 if (brutalMelee && targetReachedTolerance > 0.f)
                 {
                     // pathTo uses roots, while combat range uses the gap between
@@ -934,7 +969,7 @@ namespace MWMechanics
             storage.stopAttack();
             actorStats.setAttackingOrSpell(false);
             stopMovementForBrutalAction(actor);
-            if (!characterController.isBrutalNpcDodgeEscapePhase())
+            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isApproaching())
             {
                 const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
                     - actor.getRefData().getPosition().asVec3();

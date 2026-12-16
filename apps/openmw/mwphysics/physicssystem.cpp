@@ -407,6 +407,28 @@ namespace MWPhysics
             RayFilter(ignore, targets, group)));
     }
 
+    bool PhysicsSystem::isActorPathClear(const MWWorld::Ptr& ptr, const osg::Vec3f& from,
+        const osg::Vec3f& to) const
+    {
+        const auto* actor = getActor(ptr);
+        if (!actor || !actor->isActive() || actor->isRagdoll())
+            return false;
+        const auto* body = actor->getCollisionObject();
+        auto transform = body->GetWorldTransform();
+        // Match MovementSolver's vanilla foot offset and the hull orientation.
+        const auto start = Misc::Convert::toJolt<JPH::RVec3>(from + osg::Z_AXIS * actor->getHalfExtents().z());
+        transform.SetTranslation(start);
+        JPH::RShapeCast cast(body->GetShape(), JPH::Vec3::sReplicate(1.f), transform,
+            Misc::Convert::toJolt<JPH::Vec3>(to - from));
+        JPH::ShapeCastSettings settings;
+        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> collector;
+        const auto mask = Layers::SCENERY | Layers::DYNAMIC_WORLD | Layers::ACTOR;
+        mTaskScheduler->world().GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {},
+            MaskedObjectLayerFilter(mask, 0xff), JPH::IgnoreSingleBodyFilter(body->GetID()));
+        return !collector.HadHit();
+    }
+
     RayCastingResult PhysicsSystem::castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
         int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const
     {
@@ -5088,6 +5110,10 @@ namespace MWPhysics
             && hit.weaponWeight >= 18.f && speed >= 650.f
             && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
                 < std::clamp(.35f + (hit.weaponWeight - 18.f) * .012f, .35f, .80f);
+        // A body hit with enough momentum can interrupt a committed leap.
+        // Use the ordinary falling-object threshold to exclude light clutter.
+        const bool interruptLeap = stats.mBrutalNpcLeapDrop && !isOnGround(hit.victim)
+            && FallingImpact::transfer(hit.mass, speed) > 0.f;
         const bool headKnockdown = (!hit.adrenaline && result.headHit
             && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
                 < std::clamp(.6f + hit.mass * .1f, .6f, .9f)) || bluntHeavyKnockdown;
@@ -5108,7 +5134,7 @@ namespace MWPhysics
             hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
                 objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
         }
-        else if (headKnockdown
+        else if ((headKnockdown || interruptLeap)
             && (result.knockedDown = applyNpcKickImpl(hit.victim,
                     horiz * std::clamp(300.f + hit.mass * 10.f, 300.f, 440.f) + osg::Vec3f(0, 0, 70.f), hit.attacker,
                     false, true, false, false, {}, &hit.hitPos)))

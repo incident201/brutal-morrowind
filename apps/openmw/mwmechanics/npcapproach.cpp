@@ -1,0 +1,218 @@
+#include "npcapproach.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#include <components/misc/constants.hpp>
+
+#include "../mwbase/environment.hpp"
+#include "../mwbase/world.hpp"
+#include "../mwphysics/raycasting.hpp"
+#include "../mwworld/class.hpp"
+
+#include "character.hpp"
+#include "creaturestats.hpp"
+
+namespace MWMechanics
+{
+    namespace
+    {
+        constexpr int solid = MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD;
+        constexpr float gravity = Constants::GravityUnits;
+        const osg::Vec3f up(0.f, 0.f, 1.f);
+
+        struct Corridor
+        {
+            const MWWorld::Ptr& actor;
+            const MWBase::World* world = MWBase::Environment::get().getWorld();
+            const MWPhysics::RayCastingInterface* rays = world->getRayCasting();
+            osg::Vec3f half = world->getHalfExtents(actor);
+            float radius = std::max(half.x(), half.y());
+            bool clear(const osg::Vec3f& from, const osg::Vec3f& to) const
+            {
+                return rays->isActorPathClear(actor, from, to);
+            }
+
+            bool supported(const osg::Vec3f& pos) const
+            {
+                for (const auto& off : { osg::Vec3f(), osg::Vec3f(radius, 0, 0), osg::Vec3f(-radius, 0, 0),
+                         osg::Vec3f(0, radius, 0), osg::Vec3f(0, -radius, 0) })
+                {
+                    const auto floor = rays->castRay(pos + off + up * 15.f, pos + off - up * 16.f, solid);
+                    if (!floor.mHit || floor.mHitNormal.z() < .72f
+                        || (floor.mCollisionGroup & (MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::DOOR)))
+                        return false;
+                }
+                return !world->isUnderwater(actor.getCell(), pos + up * 4.f);
+            }
+
+            bool arc(NpcApproach& plan, const osg::Vec3f& start) const
+            {
+                const float dz = start.z() - plan.landing.z();
+                const float fall = dz + plan.lift;
+                if (fall < 0.f || calculateRagdollFallDamage(actor, fall) > 0.f)
+                    return false;
+                plan.flight = std::sqrt(2.f * plan.lift / gravity) + std::sqrt(2.f * fall / gravity);
+                auto travel = plan.landing - start;
+                travel.z() = 0.f;
+                if (travel.length() > 385.f * plan.flight)
+                    return false;
+                const float vz = std::sqrt(2.f * gravity * plan.lift);
+                auto prev = start;
+                for (int i = 1; i <= 10; ++i)
+                {
+                    const float t = i * .1f * plan.flight;
+                    const auto next = start + travel * (i * .1f) + up * (t * (vz - .5f * gravity * t));
+                    if (!clear(prev, next))
+                        return false;
+                    prev = next;
+                }
+                return true;
+            }
+        };
+    }
+
+    NpcApproach NpcApproach::plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
+        float pursuit, float reach, float roll)
+    {
+        const auto start = actor.getRefData().getPosition().asVec3();
+        const auto dest = target.getRefData().getPosition().asVec3();
+        NpcApproach p;
+        p.direction = dest - start;
+        p.direction.z() = 0.f;
+        const float distance = p.direction.normalize();
+        const float yaw = actor.getRefData().getPosition().rot[2];
+        if (distance < 116.f || distance > 310.f || start.z() < dest.z() - 15.f
+            || p.direction * osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f) < .96f)
+            return {};
+
+        const Corridor path{ actor };
+        if (!path.world->isOnGround(actor) || !path.world->isOnGround(target)
+            || path.world->isSwimming(actor) || path.world->isSwimming(target)
+            || path.world->isFlying(actor) || path.world->isFlying(target))
+            return {};
+
+        const float skill = std::clamp(actor.getClass().getSkill(actor, ESM::Skill::Acrobatics), 0.f, 100.f);
+        if (start.z() - dest.z() > 66.f + .75f * skill)
+            return {};
+        const auto probe = start + up * (Constants::sStepSizeUp + 2.f);
+        const auto barrier = path.rays->castRay(probe, probe + p.direction * (distance - 25.f), solid);
+        const bool ledge = start.z() - dest.z() > 32.f;
+        const bool chasing = pursuit >= 1.25f && retreat > 24.f;
+        if (!ledge && !barrier.mHit && !chasing)
+            return {};
+
+        const bool lunge = !ledge && !barrier.mHit && roll > .25f;
+        float strike = std::clamp(reach * .65f, 65.f, 88.f);
+        float twiceObstacleCenter = 0.f;
+        if (barrier.mHit)
+        {
+            // Centre the arc over the obstacle. A fixed landing offset can
+            // clip the near corner even when a slightly shorter jump fits.
+            strike = 60.f;
+            const auto back = path.rays->castRay(probe + p.direction * (distance - 25.f), probe, solid);
+            if (!ledge && back.mHit)
+            {
+                twiceObstacleCenter = (barrier.mHitPos - probe + (back.mHitPos - probe)) * p.direction;
+                strike = std::clamp(distance - twiceObstacleCenter, 60.f, std::clamp(reach * .75f, 60.f, 88.f));
+            }
+        }
+        const float ahead = std::clamp(retreat, 0.f, lunge ? 100.f : 23.f);
+        const float travel = distance - strike + ahead;
+        if (travel < 48.f || travel > 260.f)
+            return {};
+        // Leave landing room in front of the target. During a pursuit the
+        // target can keep retreating, but can also stop or evade sideways.
+        const auto end = start + p.direction * travel;
+        const auto floor = path.rays->castRay(end + up * (dest.z() - start.z() + 22.f),
+            end + up * (dest.z() - start.z() - 30.f), solid);
+        if (!floor.mHit || std::abs(floor.mHitPos.z() - dest.z()) > 22.f)
+            return {};
+        p.landing = floor.mHitPos + up;
+        if (!path.supported(p.landing))
+            return {};
+        p.drop = start.z() - p.landing.z();
+        if (p.drop > 66.f + .75f * skill || p.drop < -16.f)
+            return {};
+
+        // No shortcuts across missing floors, deep pits or water.
+        for (int i = 1; i < 6; ++i)
+        {
+            const auto pt = start + p.direction * (travel * i / 6.f);
+            const auto below = path.rays->castRay(pt + up * 100.f, pt - up * (std::max(0.f, p.drop) + 32.f), solid);
+            if (!below.mHit || path.world->isUnderwater(actor.getCell(), below.mHitPos + up * 4.f))
+                return {};
+        }
+        if (lunge)
+        {
+            p.action = roll < .62f ? BrutalNpcAction::AttackForward : BrutalNpcAction::AttackLong;
+            p.run = std::clamp(travel - ahead * .3f, 55.f, 155.f);
+            // The retreating target may be in the path now. Ground specials
+            // have normal actor collision and recheck support at each step.
+            if (path.rays->castSphere(start + up * path.half.z(),
+                    start + p.direction * p.run + up * path.half.z(), path.radius, solid).mHit)
+                return {};
+            return p;
+        }
+        p.action = BrutalNpcAction::AttackJump;
+        p.run = std::min(48.f, travel * .25f);
+        if (barrier.mHit)
+            p.run = std::clamp(twiceObstacleCenter - travel, 0.f, p.run);
+        while (p.run > 0.f && !path.supported(start + p.direction * p.run))
+            p.run = std::max(0.f, p.run - 10.f);
+        const auto takeoff = start + p.direction * p.run;
+        if (p.run > 0.f && !path.clear(start, takeoff))
+            return {};
+        // Try the lowest clear arc first. Do not query high arcs for a
+        // retreat on level ground with no obstacle.
+        // Each 32 points of Acrobatics opens a higher arc. Keep the
+        // highest one for cramped approaches by skilled jumpers.
+        const float maxLift = barrier.mHit ? std::min(118.f, 86.f + .5f * skill) : 42.f;
+        for (p.lift = barrier.mHit ? 54.f : 22.f; p.lift <= maxLift; p.lift += 16.f)
+            if (path.arc(p, takeoff))
+                return p;
+        return {};
+    }
+
+    bool NpcApproach::launch(const MWWorld::Ptr& actor)
+    {
+        const Corridor path{ actor };
+        const auto start = actor.getRefData().getPosition().asVec3();
+        auto horizontal = landing - start;
+        horizontal.z() = 0.f;
+        // Recheck the real departure point after windup. A moving crate,
+        // closing door or another actor can invalidate the original plan.
+        if (!path.world->isOnGround(actor) || !path.supported(landing) || !path.arc(*this, start))
+            return false;
+        auto& stats = actor.getClass().getCreatureStats(actor);
+        drop = std::max(0.f, start.z() - landing.z());
+        stats.mBrutalLeapLaunch = horizontal / flight + up * std::sqrt(2.f * gravity * lift);
+        launched = true;
+        return true;
+    }
+
+    float NpcApproach::travel(float time) const
+    {
+        // Preserve the approach rhythm. The long lunge plants much later
+        // than the quick one. Shorten the recovery step in tight interiors.
+        const float frame = time * 24.f;
+        const auto sample = [frame](const auto& points, float interval) {
+            const float f = std::clamp(frame / interval, 0.f, static_cast<float>(points.size() - 1));
+            const auto idx = std::min(static_cast<std::size_t>(f), points.size() - 2);
+            return std::lerp(points[idx], points[idx + 1], f - idx);
+        };
+        if (jump())
+        {
+            static constexpr std::array approach{ 0.f, 6.3f, 24.9f, 52.2f };
+            return run * std::min(1.f, sample(approach, 5.f) / 41.28f);
+        }
+        static constexpr std::array quick{ 0.f, 7.6f, 50.6f, 86.6f, 102.8f, 117.2f, 120.f };
+        static constexpr std::array slow{ 0.f, 2.9f, 11.3f, 22.8f, 43.7f, 78.f, 94.1f, 102.1f, 107.3f, 109.5f, 110.f };
+        const bool forward = action == BrutalNpcAction::AttackForward;
+        const float distance = forward ? sample(quick, 6.f) : sample(slow, 5.f);
+        const float hit = forward ? 80.6f : 43.7f;
+        const float end = forward ? quick.back() : slow.back();
+        return run * std::min(distance / hit, 1.f) + 22.f * std::max(0.f, (distance - hit) / (end - hit));
+    }
+}

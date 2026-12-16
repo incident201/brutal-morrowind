@@ -432,6 +432,23 @@ namespace
                         frameData.mExternalVelocity.z() = 0.f;
                     }
                 }
+                // Consume once per actual physics tick, never once per render
+                // frame or substep. From here on normal gravity and collision
+                // response own the entire jump, even if the pose is interrupted.
+                if (mAdvanceSimulation && !frameData.mIsPlayer && !frameData.mInert)
+                {
+                    auto& launch = actor->getPtr().getClass().getCreatureStats(actor->getPtr()).mBrutalLeapLaunch;
+                    if (launch.z() > 0.f)
+                    {
+                        if (frameData.mIsOnGround && !frameData.mFlying && !isUnderWater(frameData))
+                        {
+                            frameData.mInertia = launch;
+                            frameData.mIsOnGround = false;
+                            frameData.mMovement = {};
+                        }
+                        launch = {};
+                    }
+                }
                 frameData.mStuckFrames = actor->getStuckFrames();
                 frameData.mLastStuckPosition = actor->getLastStuckPosition();
                 actor->setCanReceiveSlideKnockdown(!frameData.mIsPlayer

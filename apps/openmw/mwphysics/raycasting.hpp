@@ -42,6 +42,10 @@ namespace MWPhysics
         virtual RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff, std::span<const MWWorld::ConstPtr> ignore = {}) const = 0;
 
+        /// Sweep the actual movement hull between two foot positions.
+        virtual bool isActorPathClear(const MWWorld::Ptr& actor, const osg::Vec3f& from,
+            const osg::Vec3f& to) const = 0;
+
         /// Return true if actor1 can see actor2.
         virtual bool getLineOfSight(const MWWorld::ConstPtr& actor1, const MWWorld::ConstPtr& actor2) const = 0;
     };

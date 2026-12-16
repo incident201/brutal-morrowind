@@ -628,7 +628,9 @@ namespace MWClass
             MWBase::Environment::get().getLuaManager()->meleeResolved(ptr, victim, weapon, brutalAttackId,
                 brutalToken, brutalPowered, brutalSuccessful, brutalBlocked, damage, attackStrength, hitPosition);
         } };
-        if (!followThroughWeapon)
+        // The jump already paid its full cost at commitment, even on a miss.
+        if (!followThroughWeapon && !(getCreatureStats(ptr).mBrutalNpcLeapDrop
+                && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat))
             MWMechanics::applyFatigueLoss(ptr, weapon, attackStrength);
 
         if (victim.isEmpty())
@@ -958,14 +960,37 @@ namespace MWClass
             else
                 stats.setHitRecovery(true); // Is this supposed to always occur?
 
+            // Only a damaging landing from a real drop can topple the player.
+            // A block, parry, zero damage or flat-ground leap never rolls.
+            if (ptr == MWMechanics::getPlayer() && allowReaction && healthDamage > 0.f && !stats.isDead()
+                && Settings::game().mBrutalRagdoll && sourceType == MWMechanics::DamageSourceType::Melee
+                && !attacker.isEmpty() && attacker.getClass().isNpc() && !stats.inPairedAnimation())
+            {
+                const auto drop = getCreatureStats(attacker).mBrutalNpcLeapDrop;
+                if (drop && *drop > 76.f
+                    && Misc::Rng::rollProbability(prng) < std::min(.3f, (*drop - 76.f) * .006f))
+                {
+                    auto away = ptr.getRefData().getPosition().asVec3() - attacker.getRefData().getPosition().asVec3();
+                    away.z() = 0.f;
+                    if (away.normalize() > .001f)
+                        MWBase::Environment::get().getWorld()->applyNpcKick(
+                            ptr, away * 220.f + osg::Vec3f(0.f, 0.f, 34.f), attacker, true);
+                }
+            }
+
+            // Share the deferred knockdown with wounded actors. Only a
+            // connected charged hit during real flight guarantees a fall.
+            const bool interruptedLeap = chargedMelee && stats.mBrutalNpcLeapDrop && !stats.isDead()
+                && !MWBase::Environment::get().getWorld()->isOnGround(ptr);
             // Dark Messiah's wounded NPC: a charged melee blow knocks it down (WoundedFallChance
             // 0.3), any melee blow may stagger it (WoundedStunChance 0.3). The fall is applied on
             // its next update. A kick or shield bash rolls its fall where its push lands (applyNpcKick).
             if (allowReaction && hasHealthDamage && healthDamage > 0.f && !attacker.isEmpty() && !clinchLossDamage && !silentBackstabHit
-                && sourceType == MWMechanics::DamageSourceType::Melee && MWMechanics::isBrutalWoundedNpc(ptr)
+                && sourceType == MWMechanics::DamageSourceType::Melee
+                && (interruptedLeap || MWMechanics::isBrutalWoundedNpc(ptr))
                 && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             {
-                const float roll = Misc::Rng::rollClosedProbability(prng);
+                const float roll = interruptedLeap ? 0.f : Misc::Rng::rollClosedProbability(prng);
                 osg::Vec3f direction
                     = ptr.getRefData().getPosition().asVec3() - attacker.getRefData().getPosition().asVec3();
                 direction.z() = 0.f;

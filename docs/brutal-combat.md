@@ -252,7 +252,38 @@ the death camera. The grab and cooldown are transient across loads.
 
 The [grab controller](../apps/openmw/mwmechanics/playergrab.cpp) reads contact
 and release keys from the [paired animation import](../tools/dm-import/scripts/animation/import_npc.py).
-Import recipe 53 builds both tracks locally from the selected Dark Messiah install.
+Import recipe 54 builds both tracks locally from the selected Dark Messiah install.
+
+### NPC jumping attacks and lunges
+
+With Dark Messiah NPC combat enabled, opponents with one-handed weapons,
+claymores, battle axes and warhammers can leap down from a ledge or over
+low cover. The guard releases the support hand during the overhead swing.
+Spears and unarmed attacks keep their existing moves.
+
+During a sustained pursuit, a retreating opponent can draw a quick lunge,
+a longer windup or an occasional leap. The attacker commits to a direction.
+A sidestep can leave them swinging at empty space. The approach has a
+6–10 second cooldown per attacker and a short reservation on the target
+so several guards cannot jump into the same landing at once.
+
+The [planner](../apps/openmw/mwmechanics/npcapproach.cpp) checks headroom
+and the entire arc with the actor's Jolt collision shape. It requires stable
+footing, checks Acrobatics and rejects falls expected to cause damage.
+It checks again at takeoff. Gravity and collisions determine the flight.
+The strike requires a landing near the planned spot and ordinary melee
+contact. Timed defense remains available. A kick, shield bash, charged hit
+or heavy throw that connects in flight can send the attacker tumbling
+with their current velocity.
+
+With combat fatigue enabled the jump costs 15% of base fatigue at commitment,
+including on a miss. Ordinary blocks cost the defender 50% more fatigue.
+Jump damage starts at 1.25 times normal and increases with the drop to a
+maximum of 1.6 times normal. A damaging hit from a high ledge can topple
+the player. A blocked strike or a leap on flat ground cannot trigger that roll.
+
+Select **Import and play** once to generate the three guard animations from
+the local game files with recipe 54. No new save records are required.
 
 ### Stamina settings subsection and jump stamina cost
 

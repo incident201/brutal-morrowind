@@ -1,7 +1,9 @@
 Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
-    Updated the engine to OpenMW 0.52 RC2. Select Import and play once to rebuild Dark Messiah assets with recipe 53.
+    Updated the engine to OpenMW 0.52 RC2. Select Import and play once to rebuild Dark Messiah assets with recipe 54.
+    Melee NPCs can leap from ledges, vault low obstacles and lunge after retreating opponents.
+    A well-timed kick, shield bash, charged blow or heavy thrown object can knock them out of the air.
     Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
     Dodge the reach or restore fatigue before contact. Enemies prefer a nearby drop when there is room to turn and throw.
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.

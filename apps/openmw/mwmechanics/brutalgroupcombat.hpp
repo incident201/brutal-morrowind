@@ -19,7 +19,10 @@ namespace MWMechanics
         MeleeKick,
         BlockAttack,
         AttackRight,
-        AttackFast
+        AttackFast,
+        AttackForward,
+        AttackLong,
+        AttackJump
     };
 }
 
@@ -30,7 +33,7 @@ namespace MWMechanics::BrutalNpcCombat
         unsigned rank = 0;
         unsigned count = 1;
         BrutalNpcAction previous = BrutalNpcAction::None;
-        std::bitset<static_cast<unsigned>(BrutalNpcAction::AttackFast) + 1> recent;
+        std::bitset<static_cast<unsigned>(BrutalNpcAction::AttackJump) + 1> recent;
 
         void observe(BrutalNpcAction action, double age, bool before)
         {

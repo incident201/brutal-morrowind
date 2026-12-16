@@ -94,6 +94,8 @@ namespace MWMechanics
         float mDmRhythmTimer = 0.f;
         float mDmTargetPassive = 0.f;
         float mDmDodgeCooldown = 0.f;
+        float mDmRetreatPursuit = 0.f;
+        float mDmApproachProbe = 0.f;
         float mDmPreventiveTimer = 0.f;
         float mDmTargetGuardTime = 0.f;
         float mDmChargedHold = 0.f;

@@ -56,7 +56,7 @@ and in `~/Library/Preferences/brutalmorrowind` and `~/Library/Application Suppor
 on macOS.
 
 The `nextgen` branch loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once
-to build the new animations with import recipe 53.
+to build the new animations with import recipe 54.
 When you load an older save, a body can shift slightly as it settles on the ground.
 Save in a new slot if you plan to return to 0.5.2. It cannot load saves written by `nextgen`.
 

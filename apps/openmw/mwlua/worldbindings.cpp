@@ -532,10 +532,14 @@ namespace MWLua
                 if (ptr.isEmpty() || !ptr.isInCell() || source.isEmpty())
                     return;
                 // A kick or shield bash knocks a wounded NPC down three times in ten (WoundedFallChance).
-                bool fall=knockDown;
+                const auto world = MWBase::Environment::get().getWorld();
+                // Only a connected strike in actual flight bypasses the normal
+                // knockdown roll. The regular kick inherits simulation velocity.
+                bool fall = knockDown || (strike && ptr.getClass().isNpc()
+                    && ptr.getClass().getCreatureStats(ptr).mBrutalNpcLeapDrop && !world->isOnGround(ptr));
                 if (strike && !fall && MWMechanics::isBrutalWoundedNpc(ptr))
                     fall=Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng())<.3f;
-                MWBase::Environment::get().getWorld()->applyNpcKick(ptr,kick,source,fall,slideTrip);
+                world->applyNpcKick(ptr, kick, source, fall, slideTrip);
             },"ApplyNpcKick");
         };
         // The receipt reports the completed native handoff, rather than queue acceptance.
