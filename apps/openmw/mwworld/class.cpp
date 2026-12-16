@@ -44,6 +44,8 @@ namespace MWWorld
     {
         if (ptr.getRefData().getReleasedEquipment())
             physics.addReleasedEquipment(ptr);
+        else if (ptr.getRefData().getReleasedMotion() && isItem(ptr))
+            physics.promoteSleepingProp(ptr);
     }
 
     void Class::insertObjectPhysics(
@@ -51,6 +53,8 @@ namespace MWWorld
     {
         if (ptr.getRefData().getReleasedEquipment())
             physics.addReleasedEquipment(ptr);
+        else if (ptr.getRefData().getReleasedMotion() && isItem(ptr))
+            physics.promoteSleepingProp(ptr);
     }
 
     bool Class::consume(const MWWorld::Ptr& consumable, const MWWorld::Ptr& actor) const

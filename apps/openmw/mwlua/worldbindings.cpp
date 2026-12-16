@@ -1043,11 +1043,12 @@ namespace MWLua
             if (mass < 0.05f || mass > 500.f || impulse.length2() > mass * mass * 2000.f * 2000.f)
                 throw std::runtime_error("Dynamic prop: mass must be 0.05..500 and impulse/mass <= 2000");
             const auto type = object.ptr().getType();
-            if (type != ESM::REC_MISC && type != ESM::REC_BOOK && type != ESM::REC_WEAP
+            if (type != ESM::REC_STAT && type != ESM::REC_CONT
+                && type != ESM::REC_MISC && type != ESM::REC_BOOK && type != ESM::REC_WEAP
                 && type != ESM::REC_ARMO && type != ESM::REC_CLOT && type != ESM::REC_ALCH
                 && type != ESM::REC_APPA && type != ESM::REC_INGR && type != ESM::REC_LIGH
                 && type != ESM::REC_LOCK && type != ESM::REC_PROB && type != ESM::REC_REPA)
-                throw std::runtime_error("Dynamic prop: a loose inventory object is required");
+                throw std::runtime_error("Dynamic prop: expected a loose inventory item or movable furnishing");
             context.mLuaManager->addAction([object, impulse, mass, contactOrigin] {
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty())

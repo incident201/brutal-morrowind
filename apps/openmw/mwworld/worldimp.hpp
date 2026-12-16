@@ -242,6 +242,7 @@ namespace MWWorld
         ///< Run physics simulation and modify \a world accordingly.
         void promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes);
         void promoteNearbyUntouchedProps(float duration);
+        bool prepareScenery(const Ptr& ptr);
         void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
         bool tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, const MWPhysics::ThrownObjectHitResult& res,
@@ -528,6 +529,7 @@ namespace MWWorld
             const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart) override;
         void applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt) override;
+        float getSceneryMass(const ConstPtr& ptr) const override;
         bool canHoldObject(const ConstPtr& ptr) const override;
         std::pair<Ptr, unsigned> findDetachedGrabFragment(const Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const override;

@@ -75,7 +75,10 @@ return {
         local item, attacker = data.item, data.attacker
         if not item or not item:isValid() or not item.enabled or not item.cell
             or not attacker or not attacker:isValid() or types.Actor.isDead(attacker)
-            or not item.cell:isInSameSpace(attacker) or not types.Item.objectIsInstance(item) then return end
+            or not item.cell:isInSameSpace(attacker) then return end
+        local scenery = not types.Item.objectIsInstance(item)
+        local sceneryMass = scenery and types.Actor.getSceneryMass and types.Actor.getSceneryMass(item) or 0
+        if scenery and sceneryMass <= 0 then return end
         if types.Light.objectIsInstance(item) then
             local lightRec = types.Light.record(item)
             if not lightRec or not lightRec.isCarriable then return end
@@ -84,9 +87,20 @@ return {
         local center = box and box.center or item.position
         local delta = center - attacker.position
         local flatDist = util.vector3(delta.x, delta.y, 0):length()
-        if flatDist > C.reach + 35 or delta.z < -40 or delta.z > 175 then return end
+        local margin = scenery and box and box.halfSize:length() or 0
+        if flatDist > C.reach + 35 + margin or delta.z < -40 - margin or delta.z > 175 + margin then return end
         local direction = util.vector3(data.direction.x, data.direction.y, 0)
         if direction:length() < 0.1 then return end
+        if scenery then
+            local bash = data.kind == 'bash'
+            -- Limit momentum as well as velocity. A heavy cabinet only rocks
+            -- under the same impulse that tips a chair or rolls a barrel.
+            local push = math.min(sceneryMass * (bash and 290 or 345), bash and 2700 or 3600)
+            local lift = math.min(push * 0.26, 420)
+            world.applyObjectImpulse(item, direction:normalize() * push + util.vector3(0, 0, lift),
+                sceneryMass, attacker.position + util.vector3(0, 0, bash and 72 or 40))
+            return
+        end
         -- Reuse an existing body's mass: released equipment has a lighter proxy
         -- than an ordinary prop, and a kick must not replace its mass/inertia.
         local record = item.type.record(item)

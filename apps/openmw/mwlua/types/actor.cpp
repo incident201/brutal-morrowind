@@ -727,6 +727,10 @@ namespace MWLua
                 }
             }, "SetBrutalOption");
         };
+        actor["getSceneryMass"] = [](const Object& object) {
+            const auto ptr = object.ptrOrEmpty();
+            return ptr.isEmpty() ? 0.f : MWBase::Environment::get().getWorld()->getSceneryMass(ptr);
+        };
         actor["canHoldObject"] = [](const Object& object) {
             const auto ptr = object.ptrOrEmpty();
             return !ptr.isEmpty() && MWBase::Environment::get().getWorld()->canHoldObject(ptr);

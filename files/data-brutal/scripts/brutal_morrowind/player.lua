@@ -100,6 +100,29 @@ local function hasPropLos(eyePos, item, center, halfZ, radius, physMask, visualH
     return false
 end
 
+-- Static furniture and containers are not in nearby.items. Only strike the
+-- first solid surface actually reached by the foot/shield or crosshair.
+local function sceneryTarget(direction, bash, aimed)
+    if not types.Actor.getSceneryMass then return end
+    local mask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
+    local reach = bash and math.min(C.reach, 130) or C.reach
+    local function probe(start, delta)
+        local hit = nearby.castRay(start, start + delta, {ignore = self, collisionType = mask})
+        if not hit.hit or not hit.hitObject or not hit.hitObject:isValid() then return end
+        local d = hit.hitPos - self.position
+        if d.x*d.x + d.y*d.y > reach*reach or d.z < -15 or d.z > 130 then return end
+        if types.Actor.getSceneryMass(hit.hitObject) > 0 then return hit.hitObject end
+    end
+    if aimed then
+        local eye, forward = propAimVectors()
+        return probe(eye, forward * (reach + 45))
+    end
+    for _, height in ipairs(bash and {72, 49} or {40, 23, 8}) do
+        local item = probe(self.position + util.vector3(0, 0, height), direction * reach)
+        if item then return item end
+    end
+end
+
 local function choosePropTargets(direction)
     local eyePos, aimForward = propAimVectors()
     local physMask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
@@ -141,6 +164,11 @@ local function choosePropTargets(direction)
         end
     end
     local primary = aimBest or footBest
+    if not primary or primary.item ~= kickVisualTarget then
+        local scenery = sceneryTarget(direction, false, true)
+        if not scenery and not primary then scenery = sceneryTarget(direction, false, false) end
+        if scenery then return { { item = scenery, dist = 0 } } end
+    end
     if not primary then return {} end
 
     -- Gather densely clustered props around the boot's strike zone so kicking into
@@ -231,6 +259,11 @@ local function chooseBashPropTargets(direction)
         end
     end
     table.sort(candidates, function(a, b) return a.score > b.score end)
+    if not candidates[1] or candidates[1].item ~= bashVisualTarget then
+        local scenery = sceneryTarget(direction, true, true)
+        if not scenery and not candidates[1] then scenery = sceneryTarget(direction, true, false) end
+        if scenery then return {scenery} end
+    end
     local result = {}
     for i = 1, math.min(4, #candidates) do
         result[i] = candidates[i].item

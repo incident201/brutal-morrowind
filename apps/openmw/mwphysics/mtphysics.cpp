@@ -58,14 +58,22 @@ namespace
     using LockedProjectileSimulation
         = std::pair<std::shared_ptr<MWPhysics::Projectile>, std::reference_wrapper<MWPhysics::ProjectileFrameData>>;
 
-    void pushDynamicPropsForActors(JPH::PhysicsSystem& world, std::vector<MWPhysics::Simulation>& simulations)
+    void pushDynamicPropsForActors(JPH::PhysicsSystem& world, std::vector<MWPhysics::Simulation>& simulations,
+        const auto& flights)
     {
+        // Do not change a throw before the solver sees its first contact.
+        // Overlap with the owner's crown is normal during an overhead release.
+        const auto airborne = [&](const JPH::Body& body) {
+            return std::any_of(flights.begin(), flights.end(), [&](const auto& flight) {
+                return std::find(flight.parts.begin(), flight.parts.end(), &body) != flight.parts.end();
+            });
+        };
         struct PropLayerFilter final : JPH::ObjectLayerFilter
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
                 return MWPhysics::Layers::group(layer) == MWPhysics::Layers::PROP
-                    && !(layer & MWPhysics::Layers::HELD);
+                    && !(layer & MWPhysics::Layers::HELD) && layer != MWPhysics::Layers::FURNITURE;
             }
         };
 
@@ -113,7 +121,7 @@ namespace
                     if (!bodyLock.SucceededAndIsInBroadPhase())
                         continue;
                     auto& body = bodyLock.GetBody();
-                    if (!body.IsDynamic())
+                    if (!body.IsDynamic() || airborne(body))
                         continue;
                     const JPH::AABox propBounds = body.GetWorldSpaceBounds();
                     if (propBounds.mMin.GetZ() < topZ - 18.f)
@@ -179,7 +187,7 @@ namespace
                 if (!bodyLock.SucceededAndIsInBroadPhase())
                     continue;
                 auto& body = bodyLock.GetBody();
-                if (!body.IsDynamic())
+                if (!body.IsDynamic() || airborne(body))
                     continue;
                 const JPH::Vec3 com = JPH::Vec3(body.GetCenterOfMassPosition());
                 const JPH::AABox propBounds = body.GetWorldSpaceBounds();
@@ -842,7 +850,7 @@ namespace MWPhysics
                 for (auto& sim : simulations)
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
                 if (!mDynamicTransforms.empty())
-                    pushDynamicPropsForActors(mWorld, simulations);
+                    pushDynamicPropsForActors(mWorld, simulations, mFlyingObjects);
                 simulateDynamics(dt);
                 if (slidingPlayer)
                 {

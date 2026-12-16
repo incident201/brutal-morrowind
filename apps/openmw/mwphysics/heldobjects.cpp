@@ -20,7 +20,8 @@ namespace MWPhysics
         public:
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return !(layer & Layers::DYNAMIC_WORLD) && (layer & (Layers::SCENERY | Layers::CAMERA_ONLY));
+                return layer == Layers::FURNITURE
+                    || (!(layer & Layers::DYNAMIC_WORLD) && (layer & (Layers::SCENERY | Layers::CAMERA_ONLY)));
             }
         };
 

@@ -17,6 +17,7 @@
 #include <Jolt/Geometry/RayAABox.h>
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/releasedequipmentstate.hpp>
 
 #include <components/esm3/cellref.hpp>
 #include <components/esm3/esmreader.hpp>
@@ -111,6 +112,7 @@
 
 #include "actionteleport.hpp"
 #include "cellstore.hpp"
+#include "sceneryplacement.hpp"
 #include "containerstore.hpp"
 #include "datetimemanager.hpp"
 #include "inventorystore.hpp"
@@ -2596,7 +2598,7 @@ namespace MWWorld
         Ptr visualTarget;
         osg::Vec3f visualPoint;
         if (centerSurface.mHit && !centerSurface.mObject.isEmpty() && centerSurface.mObject != held
-            && mPhysics->canHoldObject(centerSurface.mObject))
+            && (mPhysics->canHoldObject(centerSurface.mObject) || getSceneryMass(centerSurface.mObject) > 0.f))
         {
             visualTarget = centerSurface.mObject;
             visualPoint = centerSurface.mPosition;
@@ -2618,7 +2620,8 @@ namespace MWWorld
             if (!hit.mHit || hit.mHitObject == item)
                 return true;
             // Allow striking through another loose dynamic prop (e.g. sweeping a row of cups/books).
-            if (!hit.mHitObject.isEmpty() && mPhysics->canHoldObject(hit.mHitObject))
+            if (!hit.mHitObject.isEmpty() && mPhysics->canHoldObject(hit.mHitObject)
+                && !hit.mHitObject.getClass().isActor() && getSceneryMass(hit.mHitObject) == 0.f)
                 return true;
             return false;
         };
@@ -2646,7 +2649,7 @@ namespace MWWorld
             const osg::Vec3f approxPos = item.getRefData().getPosition().asVec3();
             if ((approxPos - searchCenter).length2() > searchRadius2 + 120.f * 120.f)
                 return true;
-            if (!mPhysics->canHoldObject(item))
+            if (item != visualTarget && !mPhysics->canHoldObject(item))
                 return true;
             const auto bounds = mRendering->getCullSafeBoundingBox(item);
             if (!bounds.valid())
@@ -2713,6 +2716,10 @@ namespace MWWorld
             cell->forEachType<ESM::Light>(visit);
         }
 
+        // Furniture is struck only by a direct, unobstructed hit. A sweep
+        // through a cup should not automatically launch the supporting table.
+        if (!visualTarget.isEmpty() && getSceneryMass(visualTarget) > 0.f)
+            visit(visualTarget);
         if (candidates.empty())
             return false;
 
@@ -2756,7 +2763,8 @@ namespace MWWorld
         for (std::size_t idx = 0; idx < candidates.size(); ++idx)
         {
             const auto& c = candidates[idx];
-            const float itemWeight = std::max(0.f, c.item.getClass().getWeight(c.item));
+            const float sceneryMass = getSceneryMass(c.item);
+            const float itemWeight = sceneryMass > 0.f ? sceneryMass * 2.f : std::max(0.f, c.item.getClass().getWeight(c.item));
             const float existingMass = mPhysics->getDynamicMass(c.item);
             const float mass = existingMass > 0.f ? existingMass : std::clamp(itemWeight * 0.5f, 0.25f, 50.f);
             const float multiDecay = idx == 0 ? 1.f : std::max(0.65f, 1.f - 0.12f * float(idx));
@@ -2764,7 +2772,9 @@ namespace MWWorld
                 310.f * weightScale * chargeScale * multiDecay / std::sqrt(1.f + itemWeight / 10.f),
                 130.f, 660.f);
             const float lift = std::clamp(speed * (isChop ? 0.34f : 0.28f), 50.f, 165.f);
-            const osg::Vec3f impulse = (pushDir * speed + osg::Vec3f(0.f, 0.f, lift)) * mass;
+            const osg::Vec3f impulse = sceneryMass > 0.f
+                ? (pushDir + osg::Vec3f(0.f, 0.f, .12f)) * std::min(sceneryMass * 380.f, 1900.f * weightScale * chargeScale)
+                : (pushDir * speed + osg::Vec3f(0.f, 0.f, lift)) * mass;
             // Slightly pull contact origin toward attacker so ObjectKick::apply computes a clean lever arm.
             const osg::Vec3f contactOrigin = c.contactPoint - dir * 4.f;
             try
@@ -2795,11 +2805,48 @@ namespace MWWorld
         return mPhysics->kickNpcRagdoll(origin, forward, reach, minimumDot, velocity, headHit, hitPoint, hitPart);
     }
 
+    float World::getSceneryMass(const ConstPtr& ptr) const
+    {
+        return mPhysics ? mPhysics->getSceneryMass(ptr) : 0.f;
+    }
+
+    bool World::prepareScenery(const Ptr& ptr)
+    {
+        std::vector<Ptr> supports;
+        if (!mPhysics->collectSceneryStack(ptr, supports))
+            return false;
+        for (const auto& support : supports)
+        {
+            const auto* object = mPhysics->getObject(support);
+            if (!object || (!object->isDynamic() && !safeSceneryPlacement(support, *mPhysics, *mRendering)))
+                return false;
+        }
+        mPhysics->activateSceneryStack(supports);
+        for (const auto& support : supports)
+        {
+            if (support != ptr)
+                mPhysics->wakeDynamicProp(support);
+            wakeSupportedProps(support, mRendering->getCullSafeBoundingBox(support));
+        }
+        return true;
+    }
+
     void World::applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
         const std::optional<osg::Vec3f>& contactOrigin)
     {
         if (!ptr.isInCell() || !ptr.getRefData().getBaseNode() || !ptr.getRefData().isEnabled())
             throw std::runtime_error("Dynamic prop must be enabled in an active scene");
+        if (ptr.getType() == ESM::REC_STAT || ptr.getType() == ESM::REC_CONT)
+        {
+            if (prepareScenery(ptr))
+            {
+                const float actual = mPhysics->getDynamicMass(ptr);
+                const float speed = impulse.length() / actual;
+                const auto bounded = speed > 340.f ? impulse * (340.f / speed) : impulse;
+                mPhysics->applyObjectImpulse(ptr, bounded, actual, contactOrigin);
+            }
+            return;
+        }
         const auto bounds = mRendering->getCullSafeBoundingBox(ptr);
         mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
         if (bounds.valid())
@@ -2874,6 +2921,9 @@ namespace MWWorld
             if ((closest - eye).length2() > reach * reach)
                 return false;
         }
+        const bool scenery = !fragment && (ptr.getType() == ESM::REC_CONT || ptr.getType() == ESM::REC_STAT);
+        if (scenery && (pocketTake || !mPhysics->canHoldObject(ptr) || !prepareScenery(ptr)))
+            return false;
         resolveHeldThrow(false);
         const bool held = mPhysics->holdObject(ptr, holder, info, fragment, pocketTake);
         if (held)
@@ -2883,7 +2933,7 @@ namespace MWWorld
         }
         if (held && !fragment)
         {
-            if (supportBounds.valid())
+            if (!scenery && supportBounds.valid())
                 wakeSupportedProps(ptr, supportBounds);
             if (!pocketTake)
             {
@@ -2892,7 +2942,7 @@ namespace MWWorld
                 if (!mechanics->isAllowedToUse(holder, ptr, victim))
                 {
                     const int count = std::max(1, ptr.getCellRef().getCount());
-                    const int value = count * std::max(0, ptr.getClass().getValue(ptr));
+                    const int value = scenery ? 1 : count * std::max(0, ptr.getClass().getValue(ptr));
                     mechanics->commitCrime(holder, victim, MWBase::MechanicsManager::OT_Theft,
                         ptr.getCellRef().getFaction(), value);
                 }
@@ -3070,8 +3120,13 @@ namespace MWWorld
         {
             item = moveObject(item, player.getCell(), position, false);
             updateSeparatedCorpses();
-            if (!mPhysics->hasHeldObject() && !mPhysics->holdObject(item, player))
-                return;
+            if (!mPhysics->hasHeldObject())
+            {
+                if ((item.getType() == ESM::REC_STAT || item.getType() == ESM::REC_CONT) && !prepareScenery(item))
+                    return;
+                if (!mPhysics->holdObject(item, player))
+                    return;
+            }
             mPhysics->teleportHeldObject(position, rotation);
             syncDynamicObject(item, position, rotation, position, rotation, true);
         }
@@ -3084,7 +3139,11 @@ namespace MWWorld
 
     bool World::wakeDynamicProp(const Ptr& ptr)
     {
-        return mPhysics && mPhysics->wakeDynamicProp(ptr);
+        if (!mPhysics)
+            return false;
+        if ((ptr.getType() == ESM::REC_STAT || ptr.getType() == ESM::REC_CONT) && !prepareScenery(ptr))
+            return false;
+        return mPhysics->wakeDynamicProp(ptr);
     }
 
     void World::processThrownObjects()
@@ -4044,6 +4103,9 @@ namespace MWWorld
     {
         if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return;
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalDynamicProps && duration > 0.f)
+            for (const auto& item : mPhysics->getSceneryImpacts(duration))
+                prepareScenery(item);
         auto boxes = mPhysics->getDynamicPropPromotionBoxes(duration);
         if (mProjectileManager && Settings::game().mBrutalDynamicProps)
         {
@@ -4157,7 +4219,9 @@ namespace MWWorld
                 if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
-                mPhysics->wakeDynamicProp(c.item);
+                if (mPhysics->wakeDynamicProp(c.item) && !c.item.getRefData().getReleasedMotion()
+                    && (support.getType() == ESM::REC_CONT || support.getType() == ESM::REC_STAT))
+                    c.item.getRefData().setReleasedMotion({ ESM::ReleasedEquipmentMotion::State::Moving });
                 queue.push_back(b);
             }
         }
@@ -4461,6 +4525,7 @@ namespace MWWorld
             || (fragment ? !mPhysics->hasResidentFragment(item, fragment)
                          : item.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace())
             || !isFirstPerson() || nodes.empty() || !grabControlsEnabled() || !Settings::game().mBrutalObjectGrab
+            || (mPhysics->getHeldGrip().scenery && !getSceneryMass(item))
             || player.getClass().getCreatureStats(player).isDead())
         {
             clearHeldVisual();

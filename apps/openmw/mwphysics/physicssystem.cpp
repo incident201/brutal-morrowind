@@ -1,4 +1,6 @@
 #include "physicssystem.hpp"
+#include "scenery.hpp"
+#include "sceneryshape.hpp"
 #include "../mwworld/separatedcorpse.hpp"
 
 #include <algorithm>
@@ -618,6 +620,9 @@ namespace MWPhysics
 
         auto obj = std::make_shared<Object>(ptr, shapeInstance, rotation, collisionType, mTaskScheduler.get());
         mObjects.emplace(ptr.mRef, obj);
+        if (collisionType == Layers::WORLD && !obj->isAnimated()
+            && (ptr.getType() == ESM::REC_STAT || ptr.getType() == ESM::REC_CONT))
+            initScenery(*obj);
 
         if (obj->isAnimated())
             mAnimatedObjects.emplace(obj.get(), false);
@@ -3383,17 +3388,13 @@ namespace MWPhysics
             return cbv.getBoundingBox();
         }
 
-        struct WeaponTriangle
-        {
-            osg::Vec3f a;
-            osg::Vec3f b;
-            osg::Vec3f c;
-        };
+        using WeaponTriangle = SurfaceTriangle;
 
         struct CollectTrianglesVisitor final : osg::NodeVisitor
         {
             osg::Matrixf mMatrix;
             std::vector<WeaponTriangle> mTriangles;
+            bool mMissingUVs = false;
 
             CollectTrianglesVisitor()
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
@@ -3417,6 +3418,8 @@ namespace MWPhysics
             {
                 if (!geometry || mTriangles.size() >= 16384)
                     return;
+                if (!geometry->getTexCoordArray(0))
+                    mMissingUVs = true;
                 osg::TriangleFunctor<Recorder> functor;
                 functor.out = &mTriangles;
                 functor.matrix = &mMatrix;
@@ -3460,14 +3463,16 @@ namespace MWPhysics
             }
         };
 
-        std::vector<WeaponTriangle> collectObjectTriangles(const osg::Node* baseNode)
+        std::vector<WeaponTriangle> collectObjectTriangles(const osg::Node* baseNode, bool requireUVs = false)
         {
             CollectTrianglesVisitor visitor;
             if (const auto* group = baseNode ? baseNode->asGroup() : nullptr)
                 for (unsigned i = 0; i < group->getNumChildren(); ++i)
                     if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
                         child->accept(visitor);
-            return visitor.mTriangles;
+            if (requireUVs && visitor.mMissingUVs)
+                return {};
+            return std::move(visitor.mTriangles);
         }
 
         std::vector<osg::Vec3f> collectObjectVertices(const osg::Node* baseNode)
@@ -3491,11 +3496,42 @@ namespace MWPhysics
         }
     }
 
+    void PhysicsSystem::initScenery(Object& object)
+    {
+        const auto ptr = object.getPtr();
+        const auto model = ptr.getClass().getModel(ptr).value();
+        const auto type = furnishingType(model);
+        const auto* node = ptr.getRefData().getBaseNode();
+        if (type == Furnishing::Fixed || !node || !node->getNumChildren() || !ptr.getClass().getScript(ptr).empty())
+            return;
+        auto found = mSceneryShapes.find(model);
+        if (found == mSceneryShapes.end())
+        {
+            const auto shape = buildSceneryShape(type, model, collectObjectTriangles(node, true));
+            found = mSceneryShapes.emplace(model, shape).first;
+        }
+        object.setScenery(found->second);
+        if (ptr.getRefData().getReleasedMotion())
+            if (const float mass = getSceneryMass(ptr); mass > 0.f)
+                mTaskScheduler->addSleepingProp(mObjects.at(ptr.mRef), {}, mass);
+    }
+
+    float PhysicsSystem::getSceneryMass(const MWWorld::ConstPtr& ptr) const
+    {
+        if (ptr.isEmpty() || !ptr.isInCell() || !Settings::game().mBrutalDynamicProps
+            || !Settings::game().mBrutalEnabled || !ptr.getRefData().isEnabled())
+            return 0.f;
+        const auto* object = getObject(ptr);
+        return object && object->getScenery() ? object->sceneryMass() : 0.f;
+    }
+
     bool PhysicsSystem::canHoldObject(const MWWorld::ConstPtr& ptr) const
     {
         if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled() || ptr.getClass().isActor())
             return false;
         const unsigned int type = ptr.getType();
+        if (type == ESM::REC_STAT || type == ESM::REC_CONT)
+            return getSceneryMass(ptr) > 0.f && getObject(ptr)->canLiftScenery();
         bool validType = (type == ESM::REC_MISC || type == ESM::REC_ALCH || type == ESM::REC_INGR
             || type == ESM::REC_BOOK || type == ESM::REC_APPA || type == ESM::REC_CLOT
             || type == ESM::REC_ARMO || type == ESM::REC_WEAP || type == ESM::REC_LOCK
@@ -3529,7 +3565,7 @@ namespace MWPhysics
     {
         if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return false;
-        if (!canHoldObject(ptr))
+        if (ptr.getType() == ESM::REC_STAT || ptr.getType() == ESM::REC_CONT || !canHoldObject(ptr))
             return false;
         std::shared_ptr<Object> object;
         if (auto found = mObjects.find(ptr.mRef); found != mObjects.end())
@@ -3567,9 +3603,17 @@ namespace MWPhysics
     {
         if (!(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return false;
-        if (!canHoldObject(ptr))
-            return false;
-        promoteSleepingProp(ptr);
+        if (ptr.getType() == ESM::REC_STAT || ptr.getType() == ESM::REC_CONT)
+        {
+            if (getSceneryMass(ptr) <= 0.f)
+                return false;
+        }
+        else
+        {
+            if (!canHoldObject(ptr))
+                return false;
+            promoteSleepingProp(ptr);
+        }
         const auto found = mObjects.find(ptr.mRef);
         if (found == mObjects.end())
             return false;
@@ -3735,8 +3779,11 @@ namespace MWPhysics
                 Layers::WORLD, mTaskScheduler.get());
             mObjects.emplace(ptr.mRef, object);
         }
-        const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = std::clamp(weight * .5f, .25f, 50.f);
+        const bool scenery = object->getScenery() != nullptr;
+        if (scenery && (pocketTake || !object->isDynamic()))
+            return false;
+        const float weight = scenery ? object->getDynamicMass() : std::max(0.f, ptr.getClass().getWeight(ptr));
+        const float mass = scenery ? weight : std::clamp(weight * .5f, .25f, 50.f);
         mHeldPickupTransform.makeRotate(baseNode->getAttitude());
         mHeldPickupTransform.setTrans(baseNode->getPosition());
         mTaskScheduler->holdObject(object, vertices, mass, owner);
@@ -3763,12 +3810,13 @@ namespace MWPhysics
                 || type == ESM::WeaponType::BluntTwoWide;
             isMeleeWeapon = isSharpWeapon || isBluntWeapon;
         }
-        const bool dualGrip = isMeleeWeapon || weight >= 6.f || radius >= 18.f;
+        const bool dualGrip = scenery || isMeleeWeapon || weight >= 6.f || radius >= 18.f;
         mHeldPoseReady = false;
         mHeldVelocity = {};
         mHeldGrip = {};
         auto& grip = mHeldGrip;
         grip.dual = dualGrip;
+        grip.scenery = scenery;
         grip.meleeWeapon = isMeleeWeapon;
         grip.sharpWeapon = isSharpWeapon;
         grip.pinWeapon = isPinWeapon;
@@ -4035,7 +4083,8 @@ namespace MWPhysics
             }
             // On a long prop, prefer the visibly narrower portion of its axis
             // rather than placing one hand on the heavy head.
-            if (!grip.shield && grip.span > grip.half[width] * 1.9f)
+            if (!scenery && !grip.shield && grip.span > grip.half[width] * 1.9f
+                && (grip.half[width] < 9.f || grip.span > grip.half[width] * 3.f || ptr.getType() == ESM::REC_WEAP))
             {
                 float bestWidth = grip.half[width];
                 for (const float end : { -.48f, .48f })
@@ -4114,6 +4163,9 @@ namespace MWPhysics
                 grip.thickness = std::max(grip.half.x(), grip.half.y());
             }
         }
+        if (!isMeleeWeapon && !grip.shield && !grip.pocketTake && ptr.getType() != ESM::REC_WEAP)
+            measureGripSurface(grip, collectObjectTriangles(baseNode), scale,
+                scenery ? object->getScenery()->type : Furnishing::Fixed);
         if (info)
         {
             info->halfExtents = half;
@@ -4252,7 +4304,14 @@ namespace MWPhysics
             osg::Vec3f launchDir = aimPoint - curCenter;
             if ((aimPoint - eyePos).length() < 35.f || launchDir.normalize() < 1e-3f)
                 launchDir = aim;
-            if (adrenaline)
+            if (grip.scenery)
+            {
+                // A fixed effort imparts less speed to a bulky loaded container.
+                const float bulk = grip.half.length() / 55.f;
+                const float speed = std::clamp(throwSpeed / std::sqrt(1.f + mass / 3.f + bulk * bulk), 145.f, 505.f);
+                vel = launchDir * (speed * (adrenaline ? 1.35f : 1.f)) + osg::Vec3f(0, 0, 65.f);
+            }
+            else if (adrenaline)
             {
                 const float massFactor = std::clamp(1.18f - std::log10(std::max(1.f, mass)) * .12f, .88f, 1.15f);
                 const float speed = std::clamp(throwSpeed * 1.45f * massFactor, 1250.f, 1750.f);
@@ -4266,12 +4325,17 @@ namespace MWPhysics
             }
             // Keep the aimed flight predictable while transferring the actual hand motion.
             const float along = mHeldVelocity * launchDir;
-            vel += launchDir * std::clamp(along * .35f, -110.f, 150.f)
-                + (mHeldVelocity - launchDir * along) * .10f;
+            if (grip.scenery)
+                vel += launchDir * std::clamp(along * .12f, -35.f, 48.f);
+            else
+                vel += launchDir * std::clamp(along * .35f, -110.f, 150.f)
+                    + (mHeldVelocity - launchDir * along) * .10f;
             osg::Vec3f right = launchDir ^ osg::Vec3f(0, 0, 1);
             if (right.normalize() < 1e-4f)
                 right = osg::Vec3f(1, 0, 0);
             ang = right * 8.f + launchDir * 3.f + osg::Vec3f(0, 0, -2.f);
+            if (grip.scenery)
+                ang *= std::clamp(8.f / std::max(1.f, grip.half.length()), .12f, .55f);
             thrown = true;
         }
         const bool released = mTaskScheduler->releaseHeldObject(owner, vel, ang, thrown, adrenaline, mass, spear);

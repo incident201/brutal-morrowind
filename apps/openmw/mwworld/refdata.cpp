@@ -137,7 +137,7 @@ namespace MWWorld
         , mPhysicsPostponed(false)
         , mChanged(true)
     {
-        if (objectState.mReleasedEquipment)
+        if (objectState.mReleasedEquipment || objectState.mReleasedMotion.mState != ESM::ReleasedEquipmentMotion::State::Unknown)
             mReleasedEquipment = std::make_unique<ReleasedEquipment>(
                 objectState.mReleasedEquipment, objectState.mReleasedMotion);
         // Brutal 0.5.2 used bit 3 before OpenMW assigned it to paused local scripts.
@@ -237,7 +237,7 @@ namespace MWWorld
     void RefData::setReleasedMotion(const ESM::ReleasedEquipmentMotion& motion)
     {
         if (!mReleasedEquipment)
-            return;
+            mReleasedEquipment = std::make_unique<ReleasedEquipment>();
         ESM::ReleasedEquipmentMotion sanitized = motion;
         if (sanitized.mState == ESM::ReleasedEquipmentMotion::State::Moving)
         {

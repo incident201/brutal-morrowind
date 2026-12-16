@@ -18,7 +18,7 @@ set(OPENMW_HEADERS
 source_group(apps/openmw FILES main.cpp androidmain.cpp ${OPENMW_SOURCES} ${OPENMW_HEADERS} ${OPENMW_RESOURCES})
 
 add_openmw_dir (mwrender
-    actors objects corpsebatcher renderingmanager animation rotatecontroller sky skyutil npcanimation playerviewcollision clinchpose npcguardpose npcguardtwopose swordwallcontact objectgrip npcblood brutalblood cutsurface limbsevering esm4npcanimation vismask
+    actors objects sceneryrepair corpsebatcher renderingmanager animation rotatecontroller sky skyutil npcanimation playerviewcollision clinchpose npcguardpose npcguardtwopose swordwallcontact objectgrip npcblood brutalblood cutsurface limbsevering esm4npcanimation vismask
     creatureanimation effectmanager util renderinginterface pathgrid rendermode weaponanimation projectilemodel screenshotmanager
     joltdebugdraw globalmap characterpreview camera localmap water terrainstorage ripplesimulation
     renderbin actoranimation landmanager navmesh actorspaths recastmesh fogmanager objectpaging groundcover
@@ -76,7 +76,7 @@ add_openmw_dir (mwsound
     )
 
 add_openmw_dir (mwworld
-    refdata worldimp separatedcorpse scene globals class action nullaction actionteleport
+    refdata worldimp sceneryplacement separatedcorpse scene globals class action nullaction actionteleport
     containerstore actiontalk actiontake manualref player cellvisitors failedaction
     worldmodel localscripts customdata inventorystore ptr actionopen actionread actionharvest
     actionequip timestamp actionalchemy cellstore actionapply actioneat
@@ -87,7 +87,7 @@ add_openmw_dir (mwworld
     )
 
 add_openmw_dir (mwphysics
-    physicssystem trace joltlayers joltfilters joltlisteners bodypush walkingfeet actor object heightfield dynamicprops dynamics heldobjects ragdollsimulation superkick
+    physicssystem trace joltlayers joltfilters joltlisteners bodypush walkingfeet actor object heightfield dynamicprops gripsurface scenery sceneryshape dynamics heldobjects ragdollsimulation superkick
     stepper movementsolver projectile actorconvexcallback raycasting mtphysics water ragdoll creaturerig creaturecuts
     )
 

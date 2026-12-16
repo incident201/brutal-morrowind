@@ -1,4 +1,5 @@
 #include "object.hpp"
+#include "scenery.hpp"
 #include "dynamics.hpp"
 #include "mtphysics.hpp"
 
@@ -102,7 +103,9 @@ namespace MWPhysics
 
         JPH::ShapeRefC shape;
         JPH::AABox bounds;
-        if (vertices.size() >= 4 && vertices.size() <= 262144)
+        if (mScenery)
+            shape = sceneryShape();
+        else if (vertices.size() >= 4 && vertices.size() <= 262144)
         {
             JPH::ConvexHullShapeSettings hull;
             hull.mPoints.reserve(vertices.size());
@@ -144,7 +147,8 @@ namespace MWPhysics
         // interpolation, on the other hand, are defined at the center of mass.
         const auto rotation = mPhysicsBody->GetRotation();
         JPH::BodyCreationSettings settings(shape, mPhysicsBody->GetPosition(), rotation,
-            JPH::EMotionType::Dynamic, release ? Layers::PROP | Layers::RELEASED : Layers::PROP);
+            JPH::EMotionType::Dynamic, mScenery ? Layers::FURNITURE
+                : release ? Layers::PROP | Layers::RELEASED : Layers::PROP);
         settings.mAngularVelocity = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
         settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(frameLinearVelocity)
             + settings.mAngularVelocity.Cross(rotation * shape->GetCenterOfMass());
@@ -153,6 +157,15 @@ namespace MWPhysics
             || settings.mAngularVelocity.LengthSq() > 200.f * 200.f)
             throw std::runtime_error("Invalid dynamic item motion");
         configureProp(settings, mass, release);
+        if (mScenery)
+        {
+            settings.mFriction = .68f;
+            settings.mRestitution = .01f;
+            settings.mMaxAngularVelocity = 12.f;
+            settings.mAngularDamping = .28f;
+            settings.mNumVelocityStepsOverride = 12;
+            settings.mNumPositionStepsOverride = 4;
+        }
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
 
         JPH::Body* body = mTaskScheduler->createPhysicsBody(settings);

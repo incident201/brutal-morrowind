@@ -4,6 +4,7 @@
 #include "joltfilters.hpp"
 #include "joltlisteners.hpp"
 #include "object.hpp"
+#include "scenery.hpp"
 
 #include "../mwmechanics/combat.hpp"
 #include "../mwworld/class.hpp"
@@ -11,6 +12,8 @@
 
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/misc/convert.hpp>
+#include <components/misc/constants.hpp>
+#include <components/settings/values.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <algorithm>
 #include <cmath>
@@ -75,13 +78,33 @@ namespace MWPhysics
     {
         if (mWaterEnabled)
             for (const auto& [body, prop] : mDynamicTransforms)
-                applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
+            {
+                if (body->GetObjectLayer() == Layers::FURNITURE)
+                    applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
+                else
+                    applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
+            }
+    }
+
+    namespace
+    {
+        float loadedDensity(const Object& object)
+        {
+            const auto* profile = object.getScenery();
+            const float scale = object.getPtr().getCellRef().getScale();
+            const float cargo = std::max(0.f, object.getDynamicMass() - profile->mass * scale * scale * scale);
+            // Inventory changes the mass but not the displaced volume. Let Jolt
+            // integrate the submerged portion of the actual scaled shape.
+            constexpr float units = Constants::UnitsPerMeter;
+            const float volume = object.getCollisionObject()->GetShape()->GetVolume();
+            return profile->density + cargo * (units * units * units / 1000.f) / std::max(.01f, volume);
+        }
     }
 
     void PhysicsTaskScheduler::trackDynamicProp(const Object& object, JPH::Body* body)
     {
         const auto& ptr = object.getPtr();
-        const float density = MWWorld::propWaterDensity(
+        const float density = object.getScenery() ? loadedDensity(object) : MWWorld::propWaterDensity(
             ptr.getClass().getModel(ptr).value(), ptr.getCellRef().getRefId().toString());
         mDynamicTransforms.insert_or_assign(
             body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density });
@@ -320,7 +343,23 @@ namespace MWPhysics
         bodies().DeactivateBody(body->GetID());
         trackDynamicProp(*object, body);
         // Keep the original display and picking pose until the item is hit.
-        mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, roomHint);
+        if (const auto* motion = object->getPtr().getRefData().getReleasedMotion())
+        {
+            // Restore between physics steps, after creation at the saved pose.
+            // A save made while carrying releases with zero hand velocity.
+            if (motion->mState == ESM::ReleasedEquipmentMotion::State::Moving)
+            {
+                const auto& v = motion->mLinear;
+                const auto& w = motion->mAngular;
+                body->SetLinearVelocityClamped(JPH::Vec3(v[0], v[1], v[2]));
+                body->SetAngularVelocityClamped(JPH::Vec3(w[0], w[1], w[2]));
+                bodies().ActivateBody(body->GetID());
+            }
+            else
+                mUnverifiedEquipment.push_back(body->GetID());
+        }
+        else if (!object->getScenery())
+            mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, roomHint);
     }
 
     void PhysicsTaskScheduler::wakeDynamicProp(const std::shared_ptr<Object>& object)
@@ -381,9 +420,25 @@ namespace MWPhysics
         std::vector<DynamicObjectTransform> result;
         for (auto& [body, prop] : mDynamicTransforms)
         {
+            auto* object = static_cast<Object*>(getUserPointer(body));
+            if (object->getScenery() && body->IsDynamic()
+                && object->getPtr().getRefData().getCustomData() && object->getPtr().getType() == ESM::REC_CONT)
+            {
+                // ContainerStore caches its weight. An inventory transaction
+                // can change the displacement of an otherwise sleeping crate.
+                const float mass = object->sceneryMass();
+                if (mass > 0.f && mass != object->getDynamicMass())
+                    object->restoreDynamicProperties(mass);
+                const float density = loadedDensity(*object);
+                if (density != prop.waterDensity)
+                {
+                    prop.waterDensity = density;
+                    if (mWaterEnabled && body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight)
+                        bodies().ActivateBody(body->GetID());
+                }
+            }
             if (prop.atPublishedRest(*body))
                 continue;
-            auto* object = static_cast<Object*>(getUserPointer(body));
             const bool missile = mSettlingMissiles.contains(body);
             const bool asleep = !body->IsActive() && body->IsDynamic();
             // Always publish the final transform and saved motion once. A
@@ -397,7 +452,7 @@ namespace MWPhysics
                 prop.publishedSleep = asleep && !missile;
                 if (result.empty())
                     result.reserve(mDynamicTransforms.size());
-                if (snapshot.ptr.getRefData().getReleasedEquipment())
+                if (snapshot.ptr.getRefData().getReleasedMotion() || (object->getScenery() && snapshot.authoritativeChanged))
                     snapshot.ptr.getRefData().setReleasedMotion(releasedMotion(*body));
                 result.push_back(std::move(snapshot));
             }
@@ -407,13 +462,20 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::disableDynamicObjects(bool props, bool equipment)
     {
-        if (!props && !equipment)
+        const bool scenery = !Settings::game().mBrutalEnabled || !Settings::game().mBrutalDynamicProps;
+        if (!props && !equipment && !scenery)
             return;
         for (auto it = mDynamicTransforms.begin(); it != mDynamicTransforms.end();)
         {
             auto* object = static_cast<Object*>(getUserPointer((it++)->first));
-            if (object->getPtr().getRefData().getReleasedEquipment() ? equipment : props)
+            if (object->getPtr().getRefData().getReleasedEquipment() ? equipment : (object->getScenery() ? scenery : props))
+            {
+                if (object->getCollisionObject() == mHeldState.body)
+                    continue;
+                if (object->getScenery())
+                    object->getPtr().getRefData().setReleasedMotion({ ESM::ReleasedEquipmentMotion::State::Asleep });
                 object->makeStatic();
+            }
         }
     }
 

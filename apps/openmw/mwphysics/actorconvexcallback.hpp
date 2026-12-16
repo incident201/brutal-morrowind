@@ -70,7 +70,7 @@ namespace MWPhysics
 
             // Dynamic physical props (goblets, plates, books, etc.) must never
             // act as immovable walls, ceilings, or jump blockers for actors.
-            if (collisionGroup == Layers::PROP && body->IsDynamic())
+            if (collisionGroup == Layers::PROP && body->IsDynamic() && body->GetObjectLayer() != Layers::FURNITURE)
                 return;
 
             // A fast-moving obstacle still blocks a horizontal sweep.

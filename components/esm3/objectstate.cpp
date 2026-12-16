@@ -223,8 +223,10 @@ namespace ESM
             auto state = std::make_shared<ReleasedEquipmentState>();
             state->load(esm);
             mReleasedEquipment = std::move(state);
-            mReleasedMotion.load(esm);
         }
+        // Moved scenery and loose props can have motion without a mesh
+        // snapshot. Old saves omit both optional records.
+        mReleasedMotion.load(esm);
 
         // FIXME: assuming "false" as default would make more sense, but also break compatibility with older save files
         mHasCustomState = true;
@@ -256,9 +258,10 @@ namespace ESM
 
         mAnimationState.save(esm);
 
-        if (!inInventory && mReleasedEquipment)
+        if (!inInventory)
         {
-            mReleasedEquipment->save(esm);
+            if (mReleasedEquipment)
+                mReleasedEquipment->save(esm);
             mReleasedMotion.save(esm);
         }
 

@@ -1,4 +1,5 @@
 #include "objectpaging.hpp"
+#include "../mwphysics/scenery.hpp"
 
 #include <limits>
 #include <unordered_map>
@@ -697,6 +698,11 @@ namespace MWRender
             const int type = store.findStatic(ref.mRefId);
             VFS::Path::Normalized model = getModel(type, ref.mRefId, store);
             if (model.empty())
+                continue;
+            // Movable scenery needs its own render node inside the active grid.
+            // Distant cells still use ordinary paging and LOD.
+            if (activeGrid && (type == ESM::REC_STAT || type == ESM::REC_CONT)
+                && MWPhysics::furnishingType(model.value()) != MWPhysics::Furnishing::Fixed)
                 continue;
             model = Misc::ResourceHelpers::correctMeshPath(model);
 

@@ -1,4 +1,5 @@
 #include "objects.hpp"
+#include <components/esm3/loadcont.hpp>
 
 #include <osg/Group>
 
@@ -16,6 +17,7 @@
 #include "creatureanimation.hpp"
 #include "esm4npcanimation.hpp"
 #include "npcanimation.hpp"
+#include "sceneryrepair.hpp"
 #include "vismask.hpp"
 
 namespace MWRender
@@ -90,6 +92,8 @@ namespace MWRender
 
         mObjects.emplace(
             ptr.mRef, new ObjectAnimation(ptr, animationMesh, mResourceSystem, animated, allowLight));
+        if (!animated && ptr.getType() == ESM::REC_CONT)
+            repairSceneryBase(*ptr.getRefData().getBaseNode(), mesh);
     }
 
     void Objects::insertCreature(const MWWorld::Ptr& ptr, const std::string& mesh, bool weaponsShields)

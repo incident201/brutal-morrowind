@@ -53,6 +53,10 @@ namespace MWPhysics
         constexpr JPH::ObjectLayer SLIDING_FOOT = FOOT | (1 << 12);
         constexpr JPH::ObjectLayer MOVEMENT_HULL = 1 << 13;
         constexpr JPH::ObjectLayer RIGID_SURFACE = WORLD | (1 << 14);
+        // Keep a movable piece of the level solid for character sweeps.
+        // This is a dynamic prop, with the movement bit distinguishing it
+        // from loose inventory clutter.
+        constexpr JPH::ObjectLayer FURNITURE = PROP | MOVEMENT_HULL;
         // Animation-only rigid meshes, independent of both the corpse
         // and inventory. They settle on scenery and never block queries.
         constexpr JPH::ObjectLayer LOOSE_MESH = DYNAMIC_WORLD | (1 << 15);
@@ -63,7 +67,7 @@ namespace MWPhysics
         {
             if (layer == MOVEMENT_HULL || layer == RIGID_SURFACE)
                 return WORLD;
-            return (layer & FOOT) || layer == LOOSE_MESH ? 0 : layer & ~(HELD | RELEASED);
+            return (layer & FOOT) || layer == LOOSE_MESH ? 0 : layer & ~(HELD | RELEASED | MOVEMENT_HULL);
         }
     }
 

@@ -20,6 +20,7 @@ namespace Resource
 namespace MWPhysics
 {
     class PhysicsTaskScheduler;
+    struct SceneryShape;
 
     enum ScriptedCollisionType : char
     {
@@ -48,6 +49,11 @@ namespace MWPhysics
         bool isAnimated() const;
         // Changes to the physics world are made between fixed steps.
         void makeDynamic(float mass);
+        void setScenery(std::shared_ptr<const SceneryShape> scenery) { mScenery = std::move(scenery); }
+        const SceneryShape* getScenery() const { return mScenery.get(); }
+        JPH::ShapeRefC sceneryShape() const;
+        float sceneryMass() const;
+        bool canLiftScenery() const;
         void makeStatic();
         // Release-only geometry is already expressed in this item's rigid local frame.
         void makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
@@ -87,6 +93,7 @@ namespace MWPhysics
         PhysicsTaskScheduler* mTaskScheduler;
         char mCollidedWith;
         JPH::ShapeRefC mDynamicShape;
+        std::shared_ptr<const SceneryShape> mScenery;
         void createStatic();
         void createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
             const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release);

@@ -143,14 +143,13 @@ namespace MWPhysics
         return hits.HadHit();
     }
 
-    inline void applyWaterForces(JPH::Body& body, float height, float density, JPH::Vec3Arg gravity, float dt)
+    inline void applyWaterForces(JPH::Body& body, float height, float density, JPH::Vec3Arg gravity, float dt,
+        float linearDrag = .5f, float angularDrag = .15f)
     {
         if (!body.IsActive() || !body.IsDynamic() || body.GetWorldSpaceBounds().mMin.GetZ() >= height || density <= 0.f)
             return;
         // Jolt integrates the submerged shape. Its drag model accounts for
         // projected area, velocity at the centre of buoyancy and inertia.
-        constexpr float linearDrag = .5f;
-        constexpr float angularDrag = .15f;
         if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), 1.f / density,
                 linearDrag, angularDrag, JPH::Vec3::sZero(), gravity, dt))
             return;

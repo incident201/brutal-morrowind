@@ -68,6 +68,8 @@ namespace MWPhysics
     class Actor;
     class Ragdoll;
     struct WalkingFeet;
+    struct SceneryShape;
+    struct GripSurface;
     class PhysicsTaskScheduler;
     class Projectile;
     class ProjectileMedium;
@@ -210,6 +212,8 @@ namespace MWPhysics
         bool uprightShaft = false;
         bool shield = false;
         bool shieldStraps = false;
+        bool scenery = false;
+        std::shared_ptr<const GripSurface> surface;
         bool meleeWeapon = false;
         bool sharpWeapon = false;
         bool pinWeapon = false;
@@ -336,6 +340,10 @@ namespace MWPhysics
 
         void updateScale(const MWWorld::Ptr& ptr);
 
+        float getSceneryMass(const MWWorld::ConstPtr& ptr) const;
+        bool collectSceneryStack(const MWWorld::Ptr& ptr, std::vector<MWWorld::Ptr>& supports);
+        void activateSceneryStack(const std::vector<MWWorld::Ptr>& supports);
+        std::vector<MWWorld::Ptr> getSceneryImpacts(float duration) const;
         bool canHoldObject(const MWWorld::ConstPtr& ptr) const;
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getDynamicPropPromotionBoxes(float dt) const;
         bool promoteSleepingProp(const MWWorld::Ptr& ptr);
@@ -606,6 +614,8 @@ namespace MWPhysics
         struct KickWatch { MWWorld::Ptr actor, attacker; osg::Vec3f direction; float age=0.f; float lift=0.f; };
         std::unordered_map<const MWWorld::LiveCellRefBase*, KickWatch> mKickWatches;
         ObjectMap mObjects;
+        void initScenery(Object& object);
+        std::map<std::string, std::shared_ptr<const SceneryShape>, std::less<>> mSceneryShapes;
         void updateFootContacts();
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<Ragdoll>> mRagdolls;
 
