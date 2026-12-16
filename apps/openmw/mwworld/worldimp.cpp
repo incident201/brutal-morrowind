@@ -2820,19 +2820,21 @@ namespace MWWorld
         std::vector<Ptr> supports;
         if (!mPhysics->collectSceneryStack(ptr, supports))
             return false;
+        std::vector<Ptr> cargo;
         for (const auto& support : supports)
         {
             const auto* object = mPhysics->getObject(support);
             if (!object || (!object->isDynamic() && !safeSceneryPlacement(support, *mPhysics, *mRendering)))
                 return false;
+            if (!collectSupportedProps(support, mRendering->getCullSafeBoundingBox(support), cargo,
+                    object->isDynamic() ? nullptr : object))
+                return false;
         }
         mPhysics->activateSceneryStack(supports);
         for (const auto& support : supports)
-        {
             if (support != ptr)
                 mPhysics->wakeDynamicProp(support);
-            wakeSupportedProps(support, mRendering->getCullSafeBoundingBox(support));
-        }
+        wakeCargo(cargo, true);
         return true;
     }
 
@@ -2860,7 +2862,20 @@ namespace MWWorld
 
     bool World::canHoldObject(const ConstPtr& ptr) const
     {
-        return mPhysics && mPhysics->canHoldObject(ptr);
+        if (!mPhysics || !mPhysics->canHoldObject(ptr))
+            return false;
+        // A crate carrying a live attachment still participates in physics,
+        // but the hand pose and cell transfer can only carry the crate itself.
+        if (ptr.getType() == ESM::REC_CONT || ptr.getType() == ESM::REC_STAT)
+        {
+            for (const auto& pin : mWallPins)
+                if (pin.surface.id().isSet() && pin.surface.id() == ptr.getCellRef().getRefNum())
+                    return false;
+            const auto* object = mPhysics->getObject(ptr);
+            if (!object->isDynamic() && hasSceneryTether(object->getPtr(), *mRendering))
+                return false;
+        }
+        return true;
     }
 
     // Allow one unit for motion between the Lua targeting frame and the queued native pickup.
@@ -2927,7 +2942,7 @@ namespace MWWorld
                 return false;
         }
         const bool scenery = !fragment && (ptr.getType() == ESM::REC_CONT || ptr.getType() == ESM::REC_STAT);
-        if (scenery && (pocketTake || !mPhysics->canHoldObject(ptr) || !prepareScenery(ptr)))
+        if (scenery && (pocketTake || !canHoldObject(ptr) || !prepareScenery(ptr)))
             return false;
         resolveHeldThrow(false);
         const bool held = mPhysics->holdObject(ptr, holder, info, fragment, pocketTake);
@@ -4015,7 +4030,7 @@ namespace MWWorld
         {
             if (const auto* profile = object->getScenery(); profile && profile->sections)
                 MWRender::bendSack(*updated.getRefData().getBaseNode(), *profile->sections, object->sackPose());
-            if (authoritativeChanged)
+            if (object->updateNavigationRequired(authoritativeChanged))
                 updateNavigatorObject(*object);
         }
     }
@@ -4030,6 +4045,16 @@ namespace MWWorld
     void World::updateAnimatedCollisionShape(const Ptr& ptr)
     {
         mPhysics->updateAnimatedCollisionShape(ptr);
+    }
+
+    bool World::isPinAttachment(const Ptr& item) const
+    {
+        if (item.getType() != ESM::REC_WEAP)
+            return false;
+        for (const auto& pin : mWallPins)
+            if (pin.weapon.id() == item.getCellRef().getRefNum())
+                return true;
+        return false;
     }
 
     void World::promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes)
@@ -4078,7 +4103,9 @@ namespace MWWorld
             const osg::BoundingSphere bs = baseNode->getBound();
             const osg::Vec3f center = bs.valid() ? bs.center() : pos;
             const float radius = bs.valid() ? std::min(bs.radius(), 110.f) : 16.f;
-            if (!intersectsAnyBox(center, radius))
+            // Moving furniture must not turn its own attachment back into
+            // loose cargo. Deliberate pickup still releases it normally.
+            if (!intersectsAnyBox(center, radius) || isPinAttachment(item))
                 return true;
             mPhysics->promoteSleepingProp(item);
             return true;
@@ -4141,9 +4168,24 @@ namespace MWWorld
 
     void World::wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds)
     {
+        std::vector<Ptr> cargo;
+        collectSupportedProps(support, supportBounds, cargo, nullptr);
+        wakeCargo(cargo, support.getType() == ESM::REC_CONT || support.getType() == ESM::REC_STAT);
+    }
+
+    void World::wakeCargo(std::span<const Ptr> cargo, bool persistent)
+    {
+        for (const auto& item : cargo)
+            if (mPhysics->wakeDynamicProp(item) && persistent && !item.getRefData().getReleasedMotion())
+                item.getRefData().setReleasedMotion({ ESM::ReleasedEquipmentMotion::State::Moving });
+    }
+
+    bool World::collectSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds,
+        std::vector<Ptr>& cargo, const MWPhysics::Object* proposed) const
+    {
         if (!mPhysics || !(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab)
             || !supportBounds.valid())
-            return;
+            return true;
         const Ptr held = mPhysics->getHeldObject();
         constexpr float xyMargin = 90.f;
         constexpr float zBelow = 8.f;
@@ -4169,7 +4211,7 @@ namespace MWWorld
                 || pos.y() < searchMin.y() - 120.f || pos.y() > searchMax.y() + 120.f
                 || pos.z() < searchMin.z() - 120.f || pos.z() > searchMax.z() + 120.f)
                 return true;
-            if (!mPhysics->canHoldObject(item))
+            if (!mPhysics->canHoldObject(item) || isPinAttachment(item))
                 return true;
             const auto bounds = mRendering->getCullSafeBoundingBox(item);
             if (!bounds.valid()
@@ -4197,7 +4239,7 @@ namespace MWWorld
             cell->forEachType<ESM::Light>(visit);
         }
         if (candidates.empty())
-            return;
+            return true;
 
         std::vector<osg::BoundingBoxf> queue{ supportBounds };
         for (std::size_t idx = 0; idx < queue.size(); ++idx)
@@ -4219,6 +4261,9 @@ namespace MWWorld
                 if (b._max.x() <= a._min.x() + insetX || b._min.x() >= a._max.x() - insetX
                     || b._max.y() <= a._min.y() + insetY || b._min.y() >= a._max.y() - insetY)
                     continue;
+                if (idx == 0 && proposed && b.zMin() < a.zMax() - .85f && b.zMax() > a.zMin() + .85f
+                    && mPhysics->overlapsScenery(*proposed, c.item))
+                    return false;
                 const bool restingAbove = b._min.z() >= a._min.z() + minStep && b._min.z() <= a._max.z() + 3.5f;
                 const float bCenterX = 0.5f * (b._min.x() + b._max.x());
                 const float bCenterY = 0.5f * (b._min.y() + b._max.y());
@@ -4231,12 +4276,12 @@ namespace MWWorld
                 if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
-                if (mPhysics->wakeDynamicProp(c.item) && !c.item.getRefData().getReleasedMotion()
-                    && (support.getType() == ESM::REC_CONT || support.getType() == ESM::REC_STAT))
-                    c.item.getRefData().setReleasedMotion({ ESM::ReleasedEquipmentMotion::State::Moving });
+                if (std::find(cargo.begin(), cargo.end(), c.item) == cargo.end())
+                    cargo.push_back(c.item);
                 queue.push_back(b);
             }
         }
+        return true;
     }
 
     void World::doPhysics(
@@ -4537,7 +4582,7 @@ namespace MWWorld
             || (fragment ? !mPhysics->hasResidentFragment(item, fragment)
                          : item.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace())
             || !isFirstPerson() || nodes.empty() || !grabControlsEnabled() || !Settings::game().mBrutalObjectGrab
-            || (mPhysics->getHeldGrip().scenery && !getSceneryMass(item))
+            || (mPhysics->getHeldGrip().scenery && !mPhysics->canHoldObject(item))
             || player.getClass().getCreatureStats(player).isDead())
         {
             clearHeldVisual();

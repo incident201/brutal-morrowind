@@ -208,6 +208,7 @@ namespace MWWorld
             bool adrenaline = false;
         };
         std::vector<WallPinRecord> mWallPins;
+        bool isPinAttachment(const Ptr& item) const;
 
         uint32_t mRandomSeed{};
         bool mIdsRebuilt{};
@@ -243,6 +244,9 @@ namespace MWWorld
         void promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes);
         void promoteNearbyUntouchedProps(float duration);
         bool prepareScenery(const Ptr& ptr);
+        bool collectSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds,
+            std::vector<Ptr>& cargo, const MWPhysics::Object* proposed) const;
+        void wakeCargo(std::span<const Ptr> cargo, bool persistent);
         void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
         bool tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, const MWPhysics::ThrownObjectHitResult& res,

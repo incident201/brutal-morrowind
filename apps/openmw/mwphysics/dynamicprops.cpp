@@ -12,7 +12,6 @@
 
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/misc/convert.hpp>
-#include <components/misc/constants.hpp>
 #include <components/settings/values.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <algorithm>
@@ -122,14 +121,11 @@ namespace MWPhysics
         {
             const auto* profile = object.getScenery();
             const float scale = object.getPtr().getCellRef().getScale();
-            const float cargo = std::max(0.f, object.getDynamicMass() - profile->mass * scale * scale * scale);
+            const float volumeScale = scale * scale * scale;
+            const float cargo = std::max(0.f, object.getDynamicMass() - std::max(.5f, profile->mass * volumeScale));
             // Inventory changes the mass but not the displaced volume. Let Jolt
             // integrate the submerged portion of the actual scaled shape.
-            constexpr float units = Constants::UnitsPerMeter;
-            float volume = object.getCollisionObject()->GetShape()->GetVolume();
-            if (const auto* tip = object.getSackTip())
-                volume += tip->GetShape()->GetVolume();
-            return profile->density + cargo * (units * units * units / 1000.f) / std::max(.01f, volume);
+            return profile->density + cargo / std::max(.00001f, profile->displacedMass * volumeScale);
         }
     }
 
@@ -148,6 +144,10 @@ namespace MWPhysics
         if (auto it = mDynamicTransforms.find(body); it != mDynamicTransforms.end())
         {
             it->second.publishedSleep = false;
+            // A script may have changed the scale of a sleeping container or
+            // static. Re-read its mass on the main thread, after the new
+            // collision shape has been installed.
+            it->second.refreshLoad = true;
             it->second.history.reset(body->GetCenterOfMassTransform());
             it->second.wallOffset = JPH::Vec3::sZero();
         }
@@ -477,12 +477,15 @@ namespace MWPhysics
             // Sleeping sacks would otherwise retain their old skinned mesh.
             if (object->getSackTip() && (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalDynamicProps))
                 object->removeSackJoint(true);
-            if (object->getScenery() && body->IsDynamic()
-                && object->getPtr().getRefData().getCustomData() && object->getPtr().getType() == ESM::REC_CONT)
+            const bool scenery = object->getScenery() && body->IsDynamic();
+            const bool hasInventory = scenery && object->getPtr().getType() == ESM::REC_CONT
+                && object->getPtr().getRefData().getCustomData();
+            if (scenery && (prop.refreshLoad || hasInventory))
             {
-                // ContainerStore caches its weight. An inventory transaction
-                // can change the displacement of an otherwise sleeping crate.
-                const float mass = object->sceneryMass();
+                // ContainerStore caches its weight. Check once more if the
+                // inventory gets reset, then stop polling untouched loot.
+                prop.refreshLoad = hasInventory;
+                const float mass = object->sceneryLoad().mass;
                 if (mass > 0.f && mass != object->getDynamicMass())
                     object->restoreDynamicProperties(mass);
                 const float density = loadedDensity(*object);
@@ -520,6 +523,37 @@ namespace MWPhysics
             }
         }
         return result;
+    }
+
+    bool Object::updateNavigationRequired(bool moved) const
+    {
+        return mScenery && isDynamic() ? mTaskScheduler->sceneryNavigationRequired(*mPhysicsBody, moved) : moved;
+    }
+
+    bool PhysicsTaskScheduler::sceneryNavigationRequired(JPH::Body& body, bool moved)
+    {
+        const auto it = mDynamicTransforms.find(&body);
+        if (it == mDynamicTransforms.end())
+            return moved;
+        auto& prop = it->second;
+        if (!moved && !prop.navigationPending)
+            return false;
+        // Jolt and the saved pose are exact every step. Rebuilding the same
+        // navigation tiles for every tiny wobble of a pile is expensive.
+        // Refresh on the first move, appreciable changes and at final rest.
+        const bool settled = body.IsDynamic() && !body.IsActive();
+        if (prop.navigationStarted && !settled
+            && (body.GetPosition() - prop.navigationPosition).LengthSq() < 12.f * 12.f
+            && std::abs(body.GetRotation().Dot(prop.navigationRotation)) > .99452f) // 12 degrees
+        {
+            prop.navigationPending = true;
+            return false;
+        }
+        prop.navigationStarted = true;
+        prop.navigationPending = false;
+        prop.navigationPosition = body.GetPosition();
+        prop.navigationRotation = body.GetRotation();
+        return true;
     }
 
     void PhysicsTaskScheduler::disableDynamicObjects(bool props, bool equipment)

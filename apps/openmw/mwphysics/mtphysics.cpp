@@ -887,7 +887,7 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::simulateDynamics(float dt)
     {
-        if (mRagdollTransforms.empty() && mDynamicTransforms.empty())
+        if (!hasTrackedDynamics())
             return;
 
         if (!mUnverifiedEquipment.empty())

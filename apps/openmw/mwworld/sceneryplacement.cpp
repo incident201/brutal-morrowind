@@ -13,6 +13,7 @@
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadstat.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -79,13 +80,56 @@ namespace MWWorld
         }
     }
 
+    bool hasSceneryTether(const Ptr& object, const MWRender::RenderingManager& rendering)
+    {
+        if (!object.getCellRef().hasContentFile() || object.getRefData().getReleasedMotion())
+            return false;
+        const auto bounds = rendering.getCullSafeBoundingBox(object);
+        if (!bounds.valid())
+            return false;
+        const auto center = bounds.center();
+        bool found = false;
+        const auto inspect = [&](const Ptr& ptr) {
+            if (ptr == object || !ptr.getRefData().isEnabled() || !ptr.getRefData().getBaseNode()
+                || ptr.getCellRef().getCount() <= 0)
+                return true;
+            const auto origin = ptr.getRefData().getPosition().asVec3();
+            if (origin.z() < bounds.zMin() || std::abs(origin.x() - center.x()) > 256.f
+                || std::abs(origin.y() - center.y()) > 256.f)
+                return true;
+            // Many Morrowind and TR baskets are ordinary floor models placed
+            // on a separate decorative hook. The hook need not collide, and
+            // the basket can almost touch a table or the floor underneath.
+            const auto path = ptr.getClass().getModel(ptr).value();
+            if (path.find("hook") == path.npos && path.find("rope") == path.npos
+                && path.find("chain") == path.npos && path.find("pulley") == path.npos)
+                return true;
+            const auto link = rendering.getCullSafeBoundingBox(ptr);
+            if (!link.valid() || link.zMax() < bounds.zMax() + 2.f || link.zMin() > bounds.zMax() + 9.f
+                || link.zMin() < center.z() - 3.f)
+                return true;
+            const auto size = link._max - link._min;
+            // Reject horizontal coils, rails and ropes running past the prop.
+            if (size.z() < std::max(size.x(), size.y()) * .7f)
+                return true;
+            const auto point = link.center();
+            found = point.x() > bounds.xMin() && point.x() < bounds.xMax()
+                && point.y() > bounds.yMin() && point.y() < bounds.yMax();
+            return !found;
+        };
+        object.getCell()->forEachType<ESM::Static>(inspect);
+        if (!found)
+            object.getCell()->forEachType<ESM::Activator>(inspect);
+        return found;
+    }
+
     bool safeSceneryPlacement(
         const Ptr& object, MWPhysics::PhysicsSystem& physics, MWRender::RenderingManager& rendering)
     {
         if (!object.getCellRef().hasContentFile())
             return true;
         const auto bounds = rendering.getCullSafeBoundingBox(object);
-        if (!bounds.valid() || fixedCargo(object, bounds, physics, rendering))
+        if (!bounds.valid() || hasSceneryTether(object, rendering) || fixedCargo(object, bounds, physics, rendering))
             return false;
         const auto center = bounds.center();
         const auto half = (bounds._max - bounds._min) * .5f;
@@ -94,12 +138,25 @@ namespace MWWorld
         const auto probe = [&](const Point& origin, const Point& delta) {
             return physics.castRay(origin, origin + delta, skip, {}, MWPhysics::Layers::SCENERY);
         };
+        // A seam between independently placed objects is not a hole in the
+        // level. They still provide support, but their faces must not be
+        // counted as a surrounding floor or wall panel.
+        const auto structural = [&](const Ptr& hit) {
+            if (hit.isEmpty())
+                return true;
+            if (hit.getType() == ESM::REC_CONT || hit.getClass().isItem(hit))
+                return false;
+            const auto* body = physics.getObject(hit);
+            return !body || !body->getScenery();
+        };
         // Require backing under the actual footprint. A ray exactly on a
         // triangle seam can miss both triangles, so confirm misses slightly
         // off the edge. A real hole must fail the adjacent probes too.
         if (!object.getCell()->isExterior())
         {
             const Point down(0.f, 0.f, -2048.f);
+            unsigned nearFootprint = 0;
+            bool lowerStorey = false;
             for (int x = -1; x <= 1; ++x)
                 for (int y = -1; y <= 1; ++y)
                 {
@@ -112,6 +169,11 @@ namespace MWWorld
                     }
                     if (!floor.mHit)
                         return false;
+                    if (x != 0 || y != 0)
+                        nearFootprint += std::abs(floor.mHitPos.z() - bounds.zMin()) < 6.f
+                            && structural(floor.mHitObject);
+                    else
+                        lowerStorey = floor.mHitPos.z() < bounds.zMin() - 16.f;
                     // Collision proxies sometimes bridge a gap in the art.
                     if (x == 0 && y == 0 && floor.mHitPos.z() > bounds.zMin() - 8.f)
                     {
@@ -121,6 +183,10 @@ namespace MWWorld
                             return false;
                     }
                 }
+            // If the rest of the footprint is framed by a level floor,
+            // hitting another floor well below the centre is still a hole.
+            if (nearFootprint >= 6 && lowerStorey)
+                return false;
         }
         // Look only for a wall that actually frames the object. A single
         // neighbouring pillar or an ordinary doorway is not a missing panel.
@@ -132,6 +198,7 @@ namespace MWWorld
                 Point ray;
                 ray[axis] = sign * (half[axis] + 14.f);
                 unsigned backed = 0;
+                float depth = 0.f;
                 for (float side : { -.84f, .84f })
                     for (float height : { -.7f, .7f })
                     {
@@ -139,12 +206,17 @@ namespace MWWorld
                         offset[1 - axis] = side * half[1 - axis];
                         offset.z() = height * half.z();
                         const auto hit = probe(center + offset, ray);
-                        if (hit.mHit && std::abs(hit.mHitNormal[axis]) > .6f)
+                        if (hit.mHit && std::abs(hit.mHitNormal[axis]) > .6f && structural(hit.mHitObject))
+                        {
+                            depth += std::abs(hit.mHitPos[axis] - center[axis]);
                             ++backed;
+                        }
                     }
                 if (backed < 3)
                     continue;
-                if (!rendering.castRay(center, center + ray * 1.25f, true, true, false, ignored).mHit)
+                // A second wall behind the opening is not a backing panel.
+                ray[axis] = sign * (depth / backed + 5.f);
+                if (!rendering.castRay(center, center + ray, true, true, false, ignored).mHit)
                     return false;
             }
         return true;

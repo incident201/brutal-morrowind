@@ -98,6 +98,26 @@ namespace MWPhysics
         createStatic();
     }
 
+    JPH::ShapeRefC Object::itemHull(
+        const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds)
+    {
+        JPH::ConvexHullShapeSettings hull;
+        hull.mPoints.reserve(vertices.size());
+        hull.mMaxConvexRadius = release ? .15f : .05f;
+        for (const auto& vertex : vertices)
+        {
+            const auto point = Misc::Convert::toJolt<JPH::Vec3>(vertex);
+            if (point.IsNaN() || point.Abs().ReduceMax() > 4096.f)
+                throw std::runtime_error("Invalid dynamic item vertex");
+            hull.mPoints.push_back(point * scale);
+            bounds.Encapsulate(hull.mPoints.back());
+        }
+        const auto result = hull.Create();
+        if (result.IsValid() && result.Get()->GetVolume() > 0.0001f && result.Get()->GetInnerRadius() > 0.001f)
+            return result.Get();
+        return {};
+    }
+
     void Object::createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
         const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release)
     {
@@ -109,22 +129,7 @@ namespace MWPhysics
         if (mScenery)
             shape = sceneryShape();
         else if (vertices.size() >= 4 && vertices.size() <= 262144)
-        {
-            JPH::ConvexHullShapeSettings hull;
-            hull.mPoints.reserve(vertices.size());
-            hull.mMaxConvexRadius = release ? .15f : .05f;
-            for (const auto& vertex : vertices)
-            {
-                const auto point = Misc::Convert::toJolt<JPH::Vec3>(vertex);
-                if (point.IsNaN() || point.Abs().ReduceMax() > 4096.f)
-                    throw std::runtime_error("Invalid dynamic item vertex");
-                hull.mPoints.push_back(point * mScale);
-                bounds.Encapsulate(hull.mPoints.back());
-            }
-            const auto result = hull.Create();
-            if (result.IsValid() && result.Get()->GetVolume() > 0.0001f && result.Get()->GetInnerRadius() > 0.001f)
-                shape = result.Get();
-        }
+            shape = itemHull(vertices, mScale, release, bounds);
         else
         {
             if (release)

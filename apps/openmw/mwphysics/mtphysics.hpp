@@ -63,6 +63,7 @@ namespace MWPhysics
         bool applyRagdollKick(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& velocity, std::uint64_t id);
         bool hasRagdollInBox(const JPH::AABox& box) const;
+        bool hasTrackedDynamics() const { return !mRagdollTransforms.empty() || !mDynamicTransforms.empty(); }
         bool applyRagdollCorpseImpulse(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee);
         bool applyRagdollCorpseImpulseAtPoint(RagdollStepAction* action, const JPH::Vec3& point,
@@ -173,6 +174,7 @@ namespace MWPhysics
         };
         std::vector<DynamicObjectTransform> readDynamicObjectTransforms();
         void disableDynamicObjects(bool props, bool equipment);
+        bool sceneryNavigationRequired(JPH::Body& body, bool moved);
         void addSleepingProp(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass,
             const std::optional<osg::Vec3f>& roomHint = std::nullopt);
         void wakeDynamicProp(const std::shared_ptr<Object>& object);
@@ -305,6 +307,11 @@ namespace MWPhysics
             float waterDensity;
             JPH::Vec3 wallOffset = JPH::Vec3::sZero();
             bool publishedSleep = false;
+            bool refreshLoad = false;
+            JPH::RVec3 navigationPosition = JPH::RVec3::sZero();
+            JPH::Quat navigationRotation = JPH::Quat::sIdentity();
+            bool navigationStarted = false;
+            bool navigationPending = false;
 
             bool atPublishedRest(const JPH::Body& body) const
             {

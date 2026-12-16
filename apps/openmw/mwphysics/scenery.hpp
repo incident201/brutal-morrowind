@@ -26,6 +26,7 @@ namespace MWPhysics
         Bench,
         Table,
         Cabinet,
+        Desk,
         Bookcase,
         OpenCrate,
         Cushion
@@ -48,6 +49,9 @@ namespace MWPhysics
         osg::BoundingBoxf bounds;
         float density;
         float mass;
+        // Mass of the water displaced by the fully submerged, unscaled shape.
+        float displacedMass;
+        bool hasHandhold;
         std::unique_ptr<SackSections> sections;
     };
 

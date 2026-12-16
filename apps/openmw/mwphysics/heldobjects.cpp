@@ -265,6 +265,8 @@ namespace MWPhysics
             launch(held.body);
             if (object)
             {
+                if (object->getScenery() && mass > 0.f && mass != object->getDynamicMass())
+                    object->restoreDynamicProperties(mass);
                 object->enableSackJoint();
                 if (auto* tip = object->getSackTip())
                 {

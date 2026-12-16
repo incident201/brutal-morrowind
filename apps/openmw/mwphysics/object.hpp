@@ -54,8 +54,14 @@ namespace MWPhysics
         void setScenery(std::shared_ptr<const SceneryShape> scenery) { mScenery = std::move(scenery); }
         const SceneryShape* getScenery() const { return mScenery.get(); }
         JPH::ShapeRefC sceneryShape() const;
-        float sceneryMass() const;
-        bool canLiftScenery() const;
+        struct SceneryLoad
+        {
+            float mass = 0.f;
+            bool liftable = false;
+        };
+        SceneryLoad sceneryLoad() const;
+        bool hasScenerySupport(std::optional<float> waterHeight) const;
+        bool updateNavigationRequired(bool moved) const;
         void enableSackJoint(const std::array<float, 6>& bend = {});
         void removeSackJoint(bool restoreShape);
         JPH::Body* getSackTip() const;
@@ -69,6 +75,8 @@ namespace MWPhysics
         void makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
             const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity);
         void makeGrabbableDynamic(float mass, const std::vector<osg::Vec3f>& vertices);
+        static JPH::ShapeRefC itemHull(
+            const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds);
         void restoreDynamicProperties(float mass);
         void applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
@@ -89,6 +97,7 @@ namespace MWPhysics
         void resetCollisions();
 
     private:
+        bool canLiftScenery(float mass) const;
         std::shared_ptr<Resource::PhysicsShapeInstance> mShapeInstance;
         std::map<int, osg::NodePath> mRecordIndexToNodePath;
         bool mSolid;

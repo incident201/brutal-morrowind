@@ -341,6 +341,7 @@ namespace MWPhysics
         void updateScale(const MWWorld::Ptr& ptr);
 
         float getSceneryMass(const MWWorld::ConstPtr& ptr) const;
+        bool overlapsScenery(const Object& support, const MWWorld::Ptr& item) const;
         bool collectSceneryStack(const MWWorld::Ptr& ptr, std::vector<MWWorld::Ptr>& supports);
         void activateSceneryStack(const std::vector<MWWorld::Ptr>& supports);
         std::vector<MWWorld::Ptr> getSceneryImpacts(float duration) const;

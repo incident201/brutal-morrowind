@@ -1,5 +1,6 @@
 #include "sceneryshape.hpp"
 
+#include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -118,6 +119,17 @@ namespace MWPhysics
             const float plane = bounds._min[axis] + length * (axis == 2 ? .56f : .52f);
             Bounds seam;
             std::vector<Point> base, tip;
+            // Cloth packed flat yields under load. Slice off just the peaks
+            // of the bulge to form contact patches on both halves. Leaving
+            // only a narrow ridge here lets a whole stack roll off at rest.
+            const bool flat = size.z() < .55f * std::min(size.x(), size.y());
+            const float yield = flat ? std::min(1.2f, size.z() * .085f) : 0.f;
+            const float bottom = bounds.zMin() + yield;
+            const float top = bounds.zMax() - yield;
+            const auto append = [&](const Point& p) {
+                if (p.z() >= bottom && p.z() <= top)
+                    (p[axis] <= plane ? base : tip).push_back(p);
+            };
             for (const auto& t : mesh)
             {
                 const Point v[] = { t.a, t.b, t.c };
@@ -125,10 +137,19 @@ namespace MWPhysics
                 {
                     const auto& a = v[i];
                     const auto& b = v[(i + 1) % 3];
-                    (a[axis] <= plane ? base : tip).push_back(a);
+                    append(a);
+                    if (flat)
+                        for (const float height : { bottom, top })
+                            if ((a.z() < height) != (b.z() < height))
+                            {
+                                Point p = a + (b - a) * ((height - a.z()) / (b.z() - a.z()));
+                                p.z() = height;
+                                append(p);
+                            }
                     if ((a[axis] <= plane) == (b[axis] <= plane))
                         continue;
-                    const auto split = a + (b - a) * ((plane - a[axis]) / (b[axis] - a[axis]));
+                    auto split = a + (b - a) * ((plane - a[axis]) / (b[axis] - a[axis]));
+                    split.z() = std::clamp(split.z(), bottom, top);
                     base.push_back(split);
                     tip.push_back(split);
                     seam.expandBy(split);
@@ -270,7 +291,40 @@ namespace MWPhysics
             return sections;
         }
 
-        JPH::ShapeRefC seating(Mesh mesh, const Bounds& bounds)
+        void shelfPanels(Parts& parts, Mesh mesh, const Bounds& bounds)
+        {
+            const Point size = bounds._max - bounds._min;
+            // The common shelves have a back panel. Open Dunmer shelves can
+            // be loaded from either side. Only add an actual full-height back.
+            const int wide = size.x() > size.y() ? 0 : 1;
+            const int deep = 1 - wide;
+            float rear = 0, front = 0;
+            for (const auto& t : mesh)
+            {
+                if (std::max({ t.a.z(), t.b.z(), t.c.z() }) <= bounds.zMin())
+                    continue;
+                const Point n = (t.b - t.a) ^ (t.c - t.a);
+                const float center = ((t.a + t.b + t.c) / 3.f - bounds.center())[deep];
+                const float area = .5f * std::abs(n[deep]);
+                if (center > size[deep] * .33f)
+                    rear += area;
+                if (center < -size[deep] * .33f)
+                    front += area;
+            }
+            auto panel = [&](int axis, float sign, float thickness) {
+                auto center = bounds.center();
+                auto half = size * .5f;
+                center[axis] += sign * (half[axis] - thickness * .5f);
+                half[axis] = thickness * .5f;
+                parts.box(center, half);
+            };
+            for (float sign : { -1.f, 1.f })
+                panel(wide, sign, 4.f);
+            if (std::max(front, rear) > size[wide] * size.z() * .6f)
+                panel(deep, front > rear ? -1.f : 1.f, 2.5f);
+        }
+
+        JPH::ShapeRefC seating(Mesh mesh, const Bounds& bounds, Furnishing type, bool& hasHandhold)
         {
             const auto size = bounds._max - bounds._min;
             auto levels = planes(mesh, bounds);
@@ -278,8 +332,12 @@ namespace MWPhysics
                 levels.begin(), levels.end(), [](const auto& a, const auto& b) { return a.area < b.area; });
             if (top == levels.end() || top->area < .12f || top->z < bounds.zMin() + size.z() * .16f)
                 return {};
+            // Some nominal stools are open frames with a few narrow rods,
+            // or have a tall projecting rail in the way of the wrists.
+            if (type == Furnishing::Stool)
+                hasHandhold = top->area >= .35f && bounds.zMax() - top->z <= .22f * size.z();
             const float height = top->z - bounds.zMin();
-            const float thickness = std::clamp(height * .1f, 2.f, 7.f);
+            const float thickness = type == Furnishing::Desk ? height * .32f : std::clamp(height * .1f, 2.f, 7.f);
             Parts parts;
             if (!slab(parts, *top, thickness))
                 return {};
@@ -300,8 +358,25 @@ namespace MWPhysics
 
             if (parts.parts.mSubShapes.size() < 2)
                 return {};
+            // Writing desks combine a work surface and a shallow bookcase.
+            // A single convex hull would eject loose items from both levels.
+            if (type == Furnishing::Desk)
+            {
+                Bounds rack;
+                for (const auto& t : mesh)
+                    for (const auto& p : { t.a, t.b, t.c })
+                        if (p.z() > top->z + 6.f)
+                            rack.expandBy(p);
+                if (!rack.valid() || rack.xMax() - rack.xMin() < 5.f || rack.yMax() - rack.yMin() < 5.f)
+                    return {};
+                rack._min.z() = top->z;
+                shelfPanels(parts, mesh, rack);
+                for (const auto& plane : levels)
+                    if (plane.z > top->z + 8.f && plane.area > .10f && !slab(parts, plane, 3.f))
+                        return {};
+            }
             // Do not fill the space between the seat and the chair back.
-            if (bounds.zMax() - top->z > 7.f)
+            else if (bounds.zMax() - top->z > 7.f)
             {
                 std::vector<Point> back;
                 for (const auto& t : mesh)
@@ -318,14 +393,16 @@ namespace MWPhysics
 
         JPH::ShapeRefC shelving(Mesh mesh, const Bounds& bounds)
         {
-            const Point size = bounds._max - bounds._min;
             const auto levels = planes(mesh, bounds);
             Parts parts;
-            float last = -std::numeric_limits<float>::max();
+            float last = std::numeric_limits<float>::max();
             unsigned count = 0;
-            for (const auto& p : levels)
+            // Some shelves sit on a raised plinth which has a second,
+            // lower upward face. The highest board carries the load.
+            for (auto it = levels.rbegin(); it != levels.rend(); ++it)
             {
-                if (p.area < .21f || p.z - last < 11.f)
+                const auto& p = *it;
+                if (p.area < .21f || last - p.z < 11.f)
                     continue;
                 if (!slab(parts, p, 3.5f))
                     return {};
@@ -334,40 +411,16 @@ namespace MWPhysics
             }
             if (count < 2)
                 return {};
-            // The common shelves have a back panel. Open Dunmer shelves can
-            // be loaded from either side. Only add an actual full-height back.
-            const int wide = size.x() > size.y() ? 0 : 1;
-            const int deep = 1 - wide;
-            float rear = 0, front = 0;
-            for (const auto& t : mesh)
-            {
-                const Point n = (t.b - t.a) ^ (t.c - t.a);
-                const float center = ((t.a + t.b + t.c) / 3.f - bounds.center())[deep];
-                const float area = .5f * std::abs(n[deep]);
-                if (center > size[deep] * .33f)
-                    rear += area;
-                if (center < -size[deep] * .33f)
-                    front += area;
-            }
-            auto panel = [&](int axis, float sign, float thickness) {
-                auto center = bounds.center();
-                auto half = size * .5f;
-                center[axis] += sign * (half[axis] - thickness * .5f);
-                half[axis] = thickness * .5f;
-                parts.box(center, half);
-            };
-            for (float sign : { -1.f, 1.f })
-                panel(wide, sign, 4.f);
-            if (std::max(front, rear) > size[wide] * size.z() * .6f)
-                panel(deep, front > rear ? -1.f : 1.f, 2.5f);
+            shelfPanels(parts, mesh, bounds);
             return parts.finish();
         }
 
-        bool opening(Mesh mesh, const Bounds& bounds)
+        float lidHeight(Mesh mesh, const Bounds& bounds)
         {
             // A centre ray distinguishes a lid from a hollow vessel even if
             // both are defined as TES3 containers of the same kind.
             const auto mid = bounds.center();
+            float height = bounds.zMin();
             for (const auto& t : mesh)
             {
                 const auto a = t.b - t.a, b = t.c - t.a, c = mid - t.a;
@@ -375,10 +428,65 @@ namespace MWPhysics
                 if (det < .001f)
                     continue;
                 const float u = (c ^ b).z() / det, v = (a ^ c).z() / det;
-                if (u >= -.001f && v >= -.001f && u + v <= 1.001f && t.a.z() + u * a.z() + v * b.z() > mid.z())
-                    return false;
+                if (u >= -.001f && v >= -.001f && u + v <= 1.001f)
+                    height = std::max(height, t.a.z() + u * a.z() + v * b.z());
             }
-            return true;
+            return height;
+        }
+
+        JPH::ShapeRefC recessedBarrel(Mesh mesh, const Bounds& bounds, float lid)
+        {
+            // Cups on a barrel rest on the recessed lid. A single hull up
+            // to the hoop would put them several units inside the barrel.
+            const auto center = bounds.center();
+            const auto radius = [&](Point p) {
+                p.z() = center.z();
+                return (p - center).length();
+            };
+            const float top = bounds.zMax();
+            float inner = std::numeric_limits<float>::max(), outer = 0.f;
+            std::vector<Point> body;
+            std::vector<SurfaceTriangle> rim;
+            for (const auto& t : mesh)
+            {
+                for (const auto& p : { t.a, t.b, t.c })
+                    body.emplace_back(p.x(), p.y(), std::min(p.z(), lid));
+                if (std::min({ t.a.z(), t.b.z(), t.c.z() }) < top - .5f
+                    || ((t.b - t.a) ^ (t.c - t.a)).z() <= .001f)
+                    continue;
+                rim.push_back(t);
+                for (const auto& p : { t.a, t.b, t.c })
+                {
+                    inner = std::min(inner, radius(p));
+                    outer = std::max(outer, radius(p));
+                }
+            }
+            if (inner < outer * .65f || outer - inner < .5f || rim.size() > 64)
+                return {};
+            Parts parts;
+            if (!parts.convex(body))
+                return {};
+            const float middle = (inner + outer) * .5f;
+            for (const auto& t : rim)
+            {
+                // Extrude the actual outside edges into annular wedges.
+                std::vector<Point> segment;
+                for (const auto& p : { t.a, t.b, t.c })
+                {
+                    const float r = radius(p);
+                    if (r <= middle)
+                        continue;
+                    const Point q = center + (p - center) * (inner / r);
+                    for (float z : { lid, top })
+                    {
+                        segment.emplace_back(q.x(), q.y(), z);
+                        segment.emplace_back(p.x(), p.y(), z);
+                    }
+                }
+                if (segment.size() == 8 && !parts.convex(segment))
+                    return {};
+            }
+            return parts.parts.mSubShapes.size() >= 7 ? parts.finish() : JPH::ShapeRefC{};
         }
 
         JPH::ShapeRefC openContainer(Mesh mesh, const Bounds& bounds, bool rectangular)
@@ -447,7 +555,7 @@ namespace MWPhysics
             return parts.finish();
         }
 
-        JPH::ShapeRefC makeShape(Furnishing type, Mesh mesh, const Bounds& bounds)
+        JPH::ShapeRefC makeShape(Furnishing type, Mesh mesh, const Bounds& bounds, bool& hasHandhold)
         {
             switch (type)
             {
@@ -455,7 +563,8 @@ namespace MWPhysics
                 case Furnishing::Chair:
                 case Furnishing::Bench:
                 case Furnishing::Table:
-                    return seating(mesh, bounds);
+                case Furnishing::Desk:
+                    return seating(mesh, bounds, type, hasHandhold);
                 case Furnishing::Bookcase:
                     return shelving(mesh, bounds);
                 case Furnishing::Crate:
@@ -469,9 +578,15 @@ namespace MWPhysics
                 case Furnishing::Barrel:
                 case Furnishing::Basket:
                 case Furnishing::Urn:
-                    if (opening(mesh, bounds))
+                {
+                    const float lid = lidHeight(mesh, bounds);
+                    if (lid <= bounds.center().z())
                         return openContainer(mesh, bounds, false);
+                    if (type == Furnishing::Barrel && lid < bounds.zMax() - 1.f)
+                        if (auto barrel = recessedBarrel(mesh, bounds, lid))
+                            return barrel;
                     break;
+                }
                 default:
                     break;
             }
@@ -494,7 +609,8 @@ namespace MWPhysics
             const float area = 2.f * (size.x() * size.y() + (size.x() + size.y()) * size.z());
             const float volume = size.x() * size.y() * size.z();
             const bool metal = model.find("dwrv") != model.npos || model.find("ironbox") != model.npos
-                || model.find("daedric") != model.npos || model.ends_with("chest_small_01.nif");
+                || model.find("daedric") != model.npos || model.ends_with("chest_small_01.nif")
+                || model.ends_with("tr_cont_dae_amulet.nif") || model.ends_with("contain_couldron10.nif");
             if (metal)
                 return { area * .0024f, 2.8f };
             switch (type)
@@ -516,6 +632,7 @@ namespace MWPhysics
                 case Furnishing::Table:
                     return { area * .00086f, .68f };
                 case Furnishing::Bookcase:
+                case Furnishing::Desk:
                 case Furnishing::Cabinet:
                     return { area * .00136f, .74f };
                 case Furnishing::Chest:
@@ -545,12 +662,18 @@ namespace MWPhysics
         if (!bounds.valid() || std::min({ size.x(), size.y(), size.z() }) < 2.f
             || std::max({ size.x(), size.y(), size.z() }) > 304.f || !closedSurfaces(triangles, bounds))
             return {};
-        auto shape = makeShape(type, triangles, bounds);
+        bool hasHandhold = true;
+        auto shape = makeShape(type, triangles, bounds, hasHandhold);
         if (!shape || shape->GetInnerRadius() <= .05f || shape->GetVolume() <= .1f)
             return {};
         const auto [mass, density] = material(type, size, model);
         auto sections = type == Furnishing::Sack ? splitSack(triangles, bounds) : nullptr;
+        // GetVolume walks every child of a compound. Measure it once per
+        // model, including the compressed volumes of both sack sections.
+        constexpr float units = Constants::UnitsPerMeter;
+        const float volume = sections ? sections->base->GetVolume() + sections->tip->GetVolume() : shape->GetVolume();
+        const float displaced = volume * (1000.f / (units * units * units));
         return std::make_shared<SceneryShape>(SceneryShape{ type, shape, bounds, density, std::max(mass, .5f),
-            std::move(sections) });
+            displaced, hasHandhold, std::move(sections) });
     }
 }

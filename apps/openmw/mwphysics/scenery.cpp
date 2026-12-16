@@ -14,10 +14,12 @@
 #include "../mwworld/manualref.hpp"
 
 #include <components/esm3/loadcont.hpp>
+#include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 
@@ -60,6 +62,17 @@ namespace MWPhysics
             }
             return load;
         }
+
+        struct ActivationObstacles final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                if (layer & Layers::HELD)
+                    return false;
+                return FixedScenery().ShouldCollide(layer) || layer == Layers::ACTOR
+                    || Layers::group(layer) == Layers::PROP || layer == Layers::RAGDOLL;
+            }
+        };
     }
 
     JPH::ShapeRefC Object::sceneryShape() const
@@ -69,22 +82,145 @@ namespace MWPhysics
         return new JPH::ScaledShape(mScenery->shape, JPH::Vec3::sReplicate(mScale));
     }
 
-    float Object::sceneryMass() const
+    Object::SceneryLoad Object::sceneryLoad() const
     {
         const auto ptr = getPtr();
         if (!mScenery || !isSolid() || ptr.getCellRef().getCount() <= 0 || ptr.getCellRef().isLocked()
             || !ptr.getCellRef().getTrap().empty() || !(mScale >= .2f && mScale * mScenery->bounds.radius() <= 168.f))
-            return 0.f;
-        const auto mass = mScenery->mass * mScale * mScale * mScale + cargoMass(ptr);
-        return std::isfinite(mass) && mass < 500.f ? std::max(.5f, mass) : 0.f;
+            return {};
+        const float emptyMass = mScenery->mass * mScale * mScale * mScale;
+        constexpr float solverLimit = 500.f;
+        if (!(emptyMass < solverLimit))
+            return {};
+
+        const float cargo = cargoMass(ptr);
+        const bool liftable = std::isfinite(cargo) && canLiftScenery(emptyMass + std::max(0.f, cargo));
+        if (std::isfinite(cargo) && cargo <= 0.f)
+            return { std::max(.5f, emptyMass), liftable };
+
+        // Stacks inserted by scripts can exceed the container's nominal capacity
+        // by orders of magnitude. Limit the *simulated* load by the outside volume
+        // in cubic metres. A hollow collider's GetVolume() only measures its walls.
+        // A small overfilled container must still fail the uncapped lift test.
+        const auto size = (mScenery->bounds._max - mScenery->bounds._min) * (mScale / Constants::UnitsPerMeter);
+        float kgPerCubicMetre = 500.f;
+        if (mScenery->type == Furnishing::Basket)
+            kgPerCubicMetre = 120.f;
+        else if (mScenery->type == Furnishing::Sack)
+            kgPerCubicMetre = 220.f;
+        const float capacity = size.x() * size.y() * size.z() * kgPerCubicMetre;
+        const float load = std::isfinite(cargo) ? std::min(cargo, capacity) : capacity;
+        return { std::clamp(emptyMass + load, .5f, solverLimit), liftable };
     }
 
-    bool Object::canLiftScenery() const
+    bool Object::canLiftScenery(float mass) const
     {
-        const float mass = sceneryMass();
-        return mass > 0.f && mass <= 60.f && mScale * mScenery->bounds.radius() <= 68.f
-            && mScenery->type != Furnishing::Cabinet && mScenery->type != Furnishing::Bookcase
-            && mScenery->type != Furnishing::Table;
+        if (!mScenery->hasHandhold || !(mass > 0.f && mass <= 60.f))
+            return false;
+
+        // A light bench can still be much too wide to carry. Test the actual
+        // scaled span and height independently of the mass used for impacts.
+        const auto size = (mScenery->bounds._max - mScenery->bounds._min) * mScale;
+        const float span = std::max(size.x(), size.y());
+        switch (mScenery->type)
+        {
+            case Furnishing::Desk:
+            case Furnishing::Cabinet:
+            case Furnishing::Bookcase:
+            case Furnishing::Table:
+            case Furnishing::Bench:
+                return false;
+            case Furnishing::Chest:
+                return span <= 52.f && size.z() <= 42.f;
+            case Furnishing::Chair:
+                return size.x() <= 50.f && size.y() <= 56.f && size.z() <= 76.f;
+            case Furnishing::Sack:
+                return span <= 72.f && size.z() <= 76.f;
+            default:
+                return span <= 68.f && size.z() <= 76.f;
+        }
+    }
+
+    bool Object::hasScenerySupport(std::optional<float> waterHeight) const
+    {
+        // A placed basket on a separate hook can use exactly the same mesh
+        // as a basket on a table. Require a real support just below it before
+        // first activation. A carried, dropped or scripted prop can be in air.
+        const auto ptr = getPtr();
+        if (isDynamic() || !ptr.getCellRef().hasContentFile() || ptr.getRefData().getReleasedMotion()
+            || (ptr.getCellRef().getPosition().asVec3() - ptr.getRefData().getPosition().asVec3()).length2() > 1.f)
+            return true;
+        const auto shape = sceneryShape();
+        const auto* body = getCollisionObject();
+        const auto transform = body->GetWorldTransform() * JPH::Mat44::sTranslation(shape->GetCenterOfMass());
+        const auto bounds = shape->GetWorldSpaceBounds(transform, JPH::Vec3::sReplicate(1));
+        if (waterHeight && mScenery->density < 1.f && bounds.mMin.GetZ() <= *waterHeight + 4.f)
+            return true;
+        // A single leg touching a ledge is not a stable support. Clip the
+        // supporting faces as in Jolt's contact solver and check that the
+        // resulting contact patch contains the projected centre of mass.
+        struct Support final : JPH::CastShapeCollector
+        {
+            JPH::RVec3 mOrigin;
+            float mLimit, mTolerance;
+            JPH::Vec3 mFirst = JPH::Vec3::sZero();
+            float mMinAngle = 0.f, mMaxAngle = 0.f;
+            bool mFound = false, mBalanced = false;
+            void AddHit(const JPH::ShapeCastResult& hit) override
+            {
+                if (hit.mContactPointOn2.GetZ() > mLimit
+                    || hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() > -.55f)
+                    return;
+                JPH::ContactPoints onObject, onSupport;
+                JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1, hit.mContactPointOn2, hit.mPenetrationAxis,
+                    mTolerance, hit.mShape1Face, hit.mShape2Face, onObject, onSupport JPH_IF_DEBUG_RENDERER(, mOrigin));
+                for (const auto& p : onSupport)
+                {
+                    if (!mFound)
+                        mFirst = p;
+                    mFound = true;
+                    // The origin lies inside the convex hull if no half-plane
+                    // through it contains all the contact points.
+                    const float angle = std::atan2(mFirst.GetX() * p.GetY() - mFirst.GetY() * p.GetX(),
+                        mFirst.GetX() * p.GetX() + mFirst.GetY() * p.GetY());
+                    mMinAngle = std::min(mMinAngle, angle);
+                    mMaxAngle = std::max(mMaxAngle, angle);
+                    if (mMaxAngle - mMinAngle > JPH::JPH_PI || p.GetX() * p.GetX() + p.GetY() * p.GetY() < .25f)
+                    {
+                        mBalanced = true;
+                        ForceEarlyOut();
+                        break;
+                    }
+                }
+            }
+        };
+        Support support;
+        support.mOrigin = transform.GetTranslation();
+        support.mLimit = bounds.mMin.GetZ() - support.mOrigin.GetZ() + std::min(12.f, .3f * bounds.GetSize().GetZ());
+        const auto& world = mTaskScheduler->world();
+        const auto& physics = world.GetPhysicsSettings();
+        support.mTolerance = physics.mSpeculativeContactDistance + physics.mManifoldTolerance;
+        JPH::ShapeCastSettings settings;
+        settings.mCollectFacesMode = JPH::ECollectFacesMode::CollectFaces;
+        const JPH::RShapeCast cast(shape, JPH::Vec3::sReplicate(1), transform, JPH::Vec3(0, 0, -9.f));
+        const MaskedObjectLayerFilter scenery(Layers::SCENERY);
+        const JPH::IgnoreSingleBodyFilter ignore(body->GetID());
+        const auto& query = world.GetNarrowPhaseQuery();
+        query.CastShape(cast, settings, support.mOrigin, support, {}, scenery, ignore);
+        if (support.mBalanced || !support.mFound)
+            return support.mBalanced;
+        // A ray between two legs can see the tabletop even when only one
+        // leg actually rests on it. Keep such authored arrangements fixed.
+        if (mScenery->type == Furnishing::Desk || mScenery->type == Furnishing::Table
+            || mScenery->type == Furnishing::Stool
+            || mScenery->type == Furnishing::Chair || mScenery->type == Furnishing::Bench)
+            return false;
+        // Curved feet, tilted pots and convex sacks can start on one point
+        // even on a flat floor. Confirm that there is ground under the load.
+        auto start = support.mOrigin;
+        start.SetZ(bounds.mMin.GetZ() + 3.f);
+        JPH::RayCastResult floor;
+        return query.CastRay(JPH::RRayCast(start, JPH::Vec3(0, 0, -12.f)), floor, {}, scenery, ignore);
     }
 
     bool PhysicsSystem::collectSceneryStack(const MWWorld::Ptr& ptr, std::vector<MWWorld::Ptr>& supports)
@@ -102,6 +238,8 @@ namespace MWPhysics
             if (object->isDynamic())
                 continue;
             object->commitPositionChange();
+            if (!object->hasScenerySupport(getWaterHeight()))
+                return false;
             const auto* body = object->getCollisionObject();
             const auto shape = object->sceneryShape();
             const auto transform = body->GetWorldTransform() * JPH::Mat44::sTranslation(shape->GetCenterOfMass());
@@ -111,17 +249,37 @@ namespace MWPhysics
             settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
             JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
             world.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1), transform, settings, center, hits,
-                {}, FixedScenery(), JPH::IgnoreSingleBodyFilter(body->GetID()));
+                {}, ActivationObstacles(), JPH::IgnoreSingleBodyFilter(body->GetID()));
             const auto bounds = shape->GetWorldSpaceBounds(transform, JPH::Vec3::sReplicate(1));
+            const auto* profile = object->getScenery();
+            const auto size = (profile->bounds._max - profile->bounds._min) * current.getCellRef().getScale();
+            // A thin object already pressed into a one-sided floor can
+            // be squeezed through it by the weight of the object above.
+            const float thickness = std::min({ size.x(), size.y(), size.z() });
+            const float settle = profile->type == Furnishing::Sack ? 3.f : std::min(2.f, .08f * thickness);
             for (const auto& hit : hits.mHits)
             {
-                if (hit.mPenetrationDepth > 3.f)
-                    return false;
+                // A broad flat support can tolerate a little settling. A
+                // side overlap (e.g. chair legs inside a table) turns that
+                // same correction into a large horizontal kick. The full
+                // sack hull also includes the two compressible cloth layers.
+                const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
                 const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
-                if (!other || other->GetWorldSpaceBounds().mMin.GetZ() < bounds.mMin.GetZ() + 1.f
+                // A corner of a wide, level box can be slightly inside
+                // sloping terrain while its centre is still above ground.
+                // Heightfields have no underside to fall through. Keep the
+                // tighter limits on thin floors, platforms and other props.
+                const bool terrain = other && other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.92f;
+                const float allowance = terrain ? std::max(settle, std::min(4.f, .08f * thickness))
+                    : std::abs(vertical) < .85f ? std::min(.85f, settle)
+                                                : settle;
+                if (hit.mPenetrationDepth > allowance)
+                    return false;
+                if (!other || !FixedScenery().ShouldCollide(other->GetObjectLayer())
+                    || other->GetWorldSpaceBounds().mMin.GetZ() < bounds.mMin.GetZ() + 1.f
                     || other->GetWorldSpaceBounds().mMin.GetZ() < center.GetZ() + hit.mContactPointOn2.GetZ() - 4.f)
                     continue;
-                if (hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ() < .4f)
+                if (vertical < .4f)
                     continue;
                 const auto* holder = mTaskScheduler->getUserPointer(other);
                 if (!holder)
@@ -147,7 +305,7 @@ namespace MWPhysics
         for (const auto& support : supports)
         {
             const auto& object = mObjects.at(support.mRef);
-            const float mass = object->sceneryMass();
+            const float mass = object->sceneryLoad().mass;
             if (!object->isDynamic())
                 mTaskScheduler->addSleepingProp(object, {}, mass);
             else if (object->getDynamicMass() != mass && object->getCollisionObject()->IsDynamic())
@@ -157,6 +315,8 @@ namespace MWPhysics
 
     std::vector<MWWorld::Ptr> PhysicsSystem::getSceneryImpacts(float duration) const
     {
+        if (mSceneryShapes.empty() || !mTaskScheduler->hasTrackedDynamics())
+            return {};
         // Only a body on an actual collision course can convert a fixed
         // furnishing. An AABB overlap alone wakes neighbouring shelves through
         // walls and makes idle clutter consume simulation time.

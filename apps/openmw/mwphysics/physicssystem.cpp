@@ -3496,6 +3496,38 @@ namespace MWPhysics
         }
     }
 
+    bool PhysicsSystem::overlapsScenery(const Object& support, const MWWorld::Ptr& item) const
+    {
+        // Inventory items can be drawn without any collision body. Check
+        // their prospective hull before either side of the stack moves.
+        // A heavy helmet embedded in a thin cushion can push it through
+        // the altar underneath in a single position correction.
+        const auto* node = item.getRefData().getBaseNode();
+        const auto* existing = getObject(item);
+        JPH::TransformedShape cargo;
+        if (existing && existing->isDynamic())
+            cargo = existing->getCollisionObject()->GetTransformedShape();
+        else
+        {
+            const auto vertices = collectObjectVertices(node);
+            if (!node || vertices.size() < 4 || vertices.size() > 262144)
+                return true;
+            JPH::AABox bounds;
+            const auto hull = Object::itemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            if (!hull)
+                return true;
+            const auto origin = Misc::Convert::toJolt<JPH::RVec3>(item.getRefData().getPosition().asVec3());
+            const auto rotation = Misc::Convert::toJolt(node->getAttitude()).Normalized();
+            cargo = JPH::TransformedShape(origin + rotation * hull->GetCenterOfMass(), rotation, hull, {});
+        }
+        const auto shape = support.sceneryShape();
+        const auto transform = support.getCollisionObject()->GetWorldTransform()
+            * JPH::Mat44::sTranslation(shape->GetCenterOfMass());
+        JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        cargo.CollideShape(shape, JPH::Vec3::sReplicate(1.f), transform, {}, transform.GetTranslation(), hits);
+        return hits.HadHit() && hits.mHit.mPenetrationDepth > .85f;
+    }
+
     void PhysicsSystem::initScenery(Object& object)
     {
         const auto ptr = object.getPtr();
@@ -3522,7 +3554,7 @@ namespace MWPhysics
             || !Settings::game().mBrutalEnabled || !ptr.getRefData().isEnabled())
             return 0.f;
         const auto* object = getObject(ptr);
-        return object && object->getScenery() ? object->sceneryMass() : 0.f;
+        return object && object->getScenery() ? object->sceneryLoad().mass : 0.f;
     }
 
     bool PhysicsSystem::canHoldObject(const MWWorld::ConstPtr& ptr) const
@@ -3531,7 +3563,13 @@ namespace MWPhysics
             return false;
         const unsigned int type = ptr.getType();
         if (type == ESM::REC_STAT || type == ESM::REC_CONT)
-            return getSceneryMass(ptr) > 0.f && getObject(ptr)->canLiftScenery();
+        {
+            if (!Settings::game().mBrutalDynamicProps || !Settings::game().mBrutalEnabled)
+                return false;
+            const auto* object = getObject(ptr);
+            return object && object->getScenery() && object->sceneryLoad().liftable
+                && object->hasScenerySupport(getWaterHeight());
+        }
         bool validType = (type == ESM::REC_MISC || type == ESM::REC_ALCH || type == ESM::REC_INGR
             || type == ESM::REC_BOOK || type == ESM::REC_APPA || type == ESM::REC_CLOT
             || type == ESM::REC_ARMO || type == ESM::REC_WEAP || type == ESM::REC_LOCK
@@ -4253,8 +4291,19 @@ namespace MWPhysics
             mHeldGrip = {};
             return released;
         }
-        const float mass = mHeldMass;
         const HeldObjectGrip grip = mHeldGrip;
+        float mass = mHeldMass;
+        if (grip.scenery)
+        {
+            // A script may put items in the container after pickup, including
+            // on the release frame. Never launch it with its old empty mass.
+            const auto* object = getObject(mHeldObject);
+            const auto load = object ? object->sceneryLoad() : Object::SceneryLoad{};
+            if (load.mass > 0.f)
+                mass = load.mass;
+            if (!load.liftable)
+                throwSpeed = 0.f;
+        }
         const Actor* holderActor = holder.isEmpty() ? nullptr : getActor(holder);
         const JPH::Body* owner = holderActor ? holderActor->getCollisionObject() : nullptr;
 
@@ -4464,7 +4513,7 @@ namespace MWPhysics
                     return false;
                 // Skip small pickable clutter (cups, forks, loose weapons); allow all statics,
                 // crates/containers, barrels, furniture, doors, activators, and terrain.
-                if (canHoldObject(res.mHitObject))
+                if (res.mHitObject.getClass().isItem(res.mHitObject) && canHoldObject(res.mHitObject))
                     return false;
             }
             const float dist = std::max(0.f, (res.mHitPos - origin) * probeDir);
