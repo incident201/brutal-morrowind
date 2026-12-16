@@ -20,6 +20,12 @@ namespace MWPhysics
 
     struct HeldObjectGrip;
     enum class Furnishing : unsigned char;
+    enum class BottleHint
+    {
+        None,
+        NamedBottle,
+        Consumable
+    };
 
     // Silhouette at palm height in scaled model space. Keep the segment
     // normals too, so both hands can brace a tapered or faceted surface.
@@ -44,6 +50,7 @@ namespace MWPhysics
             Cradle
         };
         Support support = Support::Free;
+        bool bottleNeck = false;
         std::array<Contact, 2> pads;
         Contact at(float x) const;
         bool broad() const { return support != Support::Free; }
@@ -63,8 +70,8 @@ namespace MWPhysics
         float clearance(const osg::Vec3f& point, osg::Vec3f* outward = nullptr) const;
     };
 
-    void measureGripSurface(
-        HeldObjectGrip& grip, std::span<const SurfaceTriangle> triangles, float scale, Furnishing furnishing);
+    void measureGripSurface(HeldObjectGrip& grip, std::span<const SurfaceTriangle> triangles, float scale,
+        Furnishing furnishing, BottleHint bottle);
 }
 
 #endif

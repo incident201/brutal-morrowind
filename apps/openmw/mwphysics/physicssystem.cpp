@@ -4202,14 +4202,36 @@ namespace MWPhysics
             }
         }
         if (!isMeleeWeapon && !grip.shield && !grip.pocketTake && ptr.getType() != ESM::REC_WEAP)
+        {
+            // A vase can have the same silhouette as a bottle. Only
+            // consider bottle assets for an inverted neck grip. Use
+            // stable asset and record identifiers, never localised names.
+            auto bottle = BottleHint::None;
+            if (weight < 6.f && (ptr.getType() == ESM::REC_MISC || ptr.getType() == ESM::REC_ALCH))
+            {
+                const auto model = ptr.getClass().getModel(ptr).value();
+                const auto id = Misc::StringUtils::lowerCase(ptr.getCellRef().getRefId().toString());
+                const auto has = [&](std::string_view word) {
+                    return model.find(word) != std::string_view::npos || id.find(word) != std::string::npos;
+                };
+                if (!has("vase") && !has("pitcher") && !has("broken") && !has("cork") && !has("goblet") && !has("_jug")
+                    && !has("_cup") && !has("_pot_") && !has("_jar"))
+                {
+                    if (ptr.getType() == ESM::REC_ALCH)
+                        bottle = BottleHint::Consumable;
+                    else if (has("bottle") || has("flask") || has("vial") || has("potion") || has("_bott_"))
+                        bottle = BottleHint::NamedBottle;
+                }
+            }
             measureGripSurface(grip, collectObjectTriangles(baseNode), scale,
-                scenery ? object->getScenery()->type : Furnishing::Fixed);
+                scenery ? object->getScenery()->type : Furnishing::Fixed, bottle);
+        }
         if (info)
         {
             info->halfExtents = half;
             info->mass = mass;
             info->radius = radius;
-            info->dualGrip = dualGrip;
+            info->dualGrip = grip.dual;
             info->meleeWeapon = isMeleeWeapon;
             info->pocketTake = pocketTake;
         }

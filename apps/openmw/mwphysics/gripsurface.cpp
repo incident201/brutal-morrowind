@@ -129,14 +129,12 @@ namespace MWPhysics
             // Approximate the fleshy heel, thumb socket and knuckle line
             // in the hand's frame. Only the clearance along the closing
             // axis is shared by the digits. Each hand fits independently.
-            const osg::Vec3f samples[] = {
-                { .82f, -6.5f, -1.f }, { .81f, -5.2f, .2f }, { .84f, -5.1f, -1.78f }, { .52f, -5.2f, 1.95f },
-                { 1.18f, -3.3f, 1.54f }, { 1.34f, -2.37f, 2.8f }, { .87f, -2.33f, -1.9f },
-                { 1.35f, -1.14f, 2.55f }, { 1.f, -1.42f, 3.6f }, { 1.22f, 0.f, 2.38f },
-                { 1.16f, -1.6f, 1.4f }, { 1.06f, -1.8f, .4f }, { .94f, -.3f, .85f }, { .8f, -.25f, -.74f },
-                { .93f, -1.3f, -1.33f }, { .95f, -1.3f, -.55f }, { .8f, 0.f, -2.1f }, { .94f, -.3f, 0.f },
-                { .56f, 1.3f, -2.4f }, { .58f, 1.3f, -.8f }, { .58f, 1.3f, .8f }, { .64f, 1.3f, 2.4f }
-            };
+            const osg::Vec3f samples[] = { { .82f, -6.5f, -1.f }, { .81f, -5.2f, .2f }, { .84f, -5.1f, -1.78f },
+                { .52f, -5.2f, 1.95f }, { 1.18f, -3.3f, 1.54f }, { 1.34f, -2.37f, 2.8f }, { .87f, -2.33f, -1.9f },
+                { 1.35f, -1.14f, 2.55f }, { 1.f, -1.42f, 3.6f }, { 1.22f, 0.f, 2.38f }, { 1.16f, -1.6f, 1.4f },
+                { 1.06f, -1.8f, .4f }, { .94f, -.3f, .85f }, { .8f, -.25f, -.74f }, { .93f, -1.3f, -1.33f },
+                { .95f, -1.3f, -.55f }, { .8f, 0.f, -2.1f }, { .94f, -.3f, 0.f }, { .56f, 1.3f, -2.4f },
+                { .58f, 1.3f, -.8f }, { .58f, 1.3f, .8f }, { .64f, 1.3f, 2.4f } };
             float width = -std::numeric_limits<float>::max();
             for (const auto& sample : samples)
             {
@@ -167,10 +165,99 @@ namespace MWPhysics
                     }
                 }
         }
+
+        bool fitBottleNeck(const GripSurface& surface, HeldObjectGrip& grip, BottleHint hint)
+        {
+            const float top = grip.center.z() + grip.half.z();
+            const float body = std::min(grip.half.x(), grip.half.y());
+            if (grip.half.z() < 7.f || grip.half.z() > 20.f || body < 2.f || body > 10.f)
+                return false;
+            // Many drinks only identify the contents in their record and
+            // model names. Look for an actual seal near the top of a full
+            // vessel. Open decanters and off-centre spouts stay upright.
+            if (hint == BottleHint::Consumable && extentAlong<2>(surface, grip.center, 1.f) < grip.half.z() - .75f)
+                return false;
+
+            // Sample actual triangle edges. Sparse vertices can put a
+            // nominally narrow grip on a shoulder or on the stopper.
+            constexpr float step = .5f;
+            std::array<osg::BoundingBoxf, 27> slices;
+            for (const auto& face : surface.faces)
+            {
+                const JPH::Vec3 vertices[] = { face.a, face.b, face.c };
+                for (int i = 0; i < 3; ++i)
+                {
+                    auto a = vertices[i], b = vertices[(i + 1) % 3];
+                    if (a.GetZ() < b.GetZ())
+                        std::swap(a, b);
+                    if (a.GetZ() - b.GetZ() < .0001f)
+                        continue;
+                    for (std::size_t j = 0; j < slices.size(); ++j)
+                    {
+                        const float z = top - float(j) * step;
+                        if (z <= a.GetZ() && z >= b.GetZ())
+                        {
+                            const float t = (z - a.GetZ()) / (b.GetZ() - a.GetZ());
+                            slices[j].expandBy(Misc::Convert::toOsg(a + (b - a) * t));
+                        }
+                    }
+                }
+            }
+
+            // Fit a full hand between the lip and the shoulder, including
+            // the thumb on the body side. A handle crossing this interval
+            // or an abrupt flare makes a two-handed hold more appropriate.
+            float best = std::numeric_limits<float>::max();
+            for (std::size_t i = 6; i + 7 < slices.size() && float(i) * step < grip.half.z(); ++i)
+            {
+                osg::BoundingBoxf band;
+                float narrowest = body;
+                for (std::size_t j = i - 5; j <= i + 7; ++j)
+                {
+                    const auto& slice = slices[j];
+                    if (!slice.valid())
+                    {
+                        narrowest = 0.f;
+                        break;
+                    }
+                    band.expandBy(slice);
+                    const auto size = slice._max - slice._min;
+                    narrowest = std::min(narrowest, .5f * std::min(size.x(), size.y()));
+                }
+                if (narrowest < .65f)
+                    continue;
+                const auto half = (band._max - band._min) * .5f;
+                if (hint == BottleHint::Consumable)
+                {
+                    auto offset = band.center() - grip.center;
+                    offset.z() = 0.f;
+                    if (offset.length2() > 1.f)
+                        continue;
+                }
+                const float radius = std::max(half.x(), half.y());
+                if (radius > std::min(3.1f, body * .67f) || radius - narrowest > 1.15f)
+                    continue;
+                const float score = radius - narrowest + .18f * std::abs(float(i) * step - 5.f);
+                if (score >= best)
+                    continue;
+                best = score;
+                grip.contact = band.center();
+                grip.contact.z() = top - float(i) * step;
+                grip.thickness = radius;
+            }
+            if (best == std::numeric_limits<float>::max())
+                return false;
+            grip.dual = false;
+            grip.shaft = false;
+            grip.narrowEnd = true;
+            grip.lengthAxis = 2;
+            grip.depthAxis = 0;
+            return true;
+        }
     }
 
-    void measureGripSurface(
-        HeldObjectGrip& grip, std::span<const SurfaceTriangle> triangles, float scale, Furnishing furnishing)
+    void measureGripSurface(HeldObjectGrip& grip, std::span<const SurfaceTriangle> triangles, float scale,
+        Furnishing furnishing, BottleHint bottle)
     {
         // Build once on pickup. Finger fitting uses the visible triangles,
         // including bevels, rather than a physics proxy or the item's AABB.
@@ -184,21 +271,95 @@ namespace MWPhysics
             if (!normal.IsNaN() && normal.LengthSq() > .000001f && normal.LengthSq() < 1e16f)
                 surface->faces.push_back({ a, b, c, normal.Normalized() });
         }
+        // Some small flat pickups have only the upper skin. A finger
+        // reaching through the open underside must not curl into the
+        // model. Use its projected footprint as a palm support, keeping
+        // the silhouette instead of filling the entire bounding box.
+        if (!grip.dual && !grip.narrowEnd && grip.depthAxis == 2 && grip.half.z() < 3.f)
+        {
+            float missingArea = 0.f;
+            for (const auto& face : surface->faces)
+                missingArea += (face.b - face.a).Cross(face.c - face.a).GetZ() * .5f;
+            if (missingArea > 2.f * grip.half.x() * grip.half.y())
+            {
+                const float bottom = grip.center.z() - grip.half.z();
+                const auto project = [bottom](JPH::Vec3 p) { return JPH::Vec3(p.GetX(), p.GetY(), bottom); };
+                const auto count = surface->faces.size();
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const auto& face = surface->faces[i];
+                    if (face.normal.GetZ() > .001f)
+                        surface->faces.push_back(
+                            { project(face.a), project(face.c), project(face.b), -JPH::Vec3::sAxisZ() });
+                }
+            }
+        }
         if (!surface->faces.empty())
         {
             surface->build(0, static_cast<unsigned>(surface->faces.size()));
             grip.surface = surface;
         }
-        if (!grip.dual || grip.shaft || grip.shield)
+        if (grip.shield || surface->faces.empty())
             return;
-        grip.lengthAxis = 0;
-        grip.depthAxis = 1;
-        if (surface->faces.empty())
+        if (bottle != BottleHint::None && fitBottleNeck(*surface, grip, bottle))
+        {
+            surface->bottleNeck = true;
             return;
+        }
+        const bool drink = bottle == BottleHint::Consumable && grip.half.z() >= 7.f;
+        const auto narrow = std::min(grip.half.x(), grip.half.y());
+        const bool uprightVessel = narrow >= 4.f
+            && (drink || (grip.narrowEnd && grip.lengthAxis == 2 && grip.contact.z() > grip.center.z()));
+        if (uprightVessel)
+        {
+            // A lid or jug handle can mimic a neck. Support a small
+            // vessel from below and a wider one by the two walls.
+            grip.dual = (drink ? narrow : std::max(grip.half.x(), grip.half.y())) > 5.5f;
+            grip.shaft = false;
+            grip.narrowEnd = false;
+            grip.contact = grip.center;
+            grip.thickness = 0.f;
+            grip.span = grip.half.x();
+            if (!grip.dual)
+            {
+                grip.lengthAxis = grip.half.x() >= grip.half.y() ? 0 : 1;
+                grip.depthAxis = 2;
+                grip.contact.z() -= grip.half.z();
+                grip.thickness = grip.half[grip.lengthAxis];
+            }
+        }
+        if (!grip.dual)
+        {
+            if (!grip.narrowEnd && grip.depthAxis == 2)
+            {
+                // A small cup can fit between the knuckles and the heel
+                // of the hand. Place its actual base on the fleshy pad.
+                const osg::Vec3f normal(0, 0, 1);
+                osg::Vec3f along;
+                along[grip.lengthAxis] = 1.f;
+                surface->pads[0].standOff
+                    = std::clamp(fitPad<2>(*surface, grip.contact, normal, along, along ^ normal, -1.f), .35f, 1.55f);
+            }
+            else if (grip.narrowEnd && grip.lengthAxis == 2 && grip.contact.z() < grip.center.z())
+            {
+                // Keep the little finger above a goblet's flared foot.
+                float lower = grip.contact.z(), upper = grip.center.z();
+                for (const auto& face : surface->faces)
+                    for (const auto& v : { face.a, face.b, face.c })
+                        if (std::abs(v.GetX() - grip.contact.x()) > grip.thickness + .6f)
+                        {
+                            if (v.GetZ() < grip.contact.z())
+                                lower = std::max(lower, v.GetZ() + 4.f);
+                            else
+                                upper = std::min(upper, v.GetZ() - 3.75f);
+                        }
+                if (lower <= upper)
+                    grip.contact.z() = lower;
+            }
+            return;
+        }
 
-        // A grip on a side wall needs two opposing surfaces, not just
-        // two points on the face that happens to be nearest the eye.
-        const auto section = [&](float z, auto&& accept) {
+        const auto section = [&](int axis, float plane, auto&& accept) {
             for (const auto& face : surface->faces)
             {
                 const osg::Vec3f vertices[]
@@ -209,13 +370,36 @@ namespace MWPhysics
                 {
                     const auto& a = vertices[i];
                     const auto& b = vertices[(i + 1) % 3];
-                    if ((a.z() < z) != (b.z() < z))
-                        ends[n++] = a + (b - a) * ((z - a.z()) / (b.z() - a.z()));
+                    if ((a[axis] < plane) != (b[axis] < plane))
+                        ends[n++] = a + (b - a) * ((plane - a[axis]) / (b[axis] - a[axis]));
                 }
                 if (n == 2)
                     accept(ends[0], ends[1], -Misc::Convert::toOsg(face.normal));
             }
         };
+        if (grip.shaft)
+        {
+            // A narrow neck does not mean that two fists can wrap around
+            // a bottle. Test the actual cross sections at both hand centres.
+            const auto fits = [&](float offset) {
+                constexpr float maxRadius = 4.f;
+                auto center = grip.contact;
+                center[grip.lengthAxis] += offset;
+                float radiusSq = 0.f;
+                section(grip.lengthAxis, center[grip.lengthAxis], [&](auto a, auto b, const auto&) {
+                    radiusSq = std::max({ radiusSq, (a - center).length2(), (b - center).length2() });
+                });
+                return radiusSq > 0.f && radiusSq <= maxRadius * maxRadius;
+            };
+            if (fits(-grip.span) && fits(grip.span))
+                return;
+            grip.shaft = false;
+            grip.contact = grip.center;
+            grip.thickness = 0.f;
+            grip.span = grip.half.x();
+        }
+        grip.lengthAxis = 0;
+        grip.depthAxis = 1;
         using Support = GripSurface::Support;
         const auto setPads = [&](Support kind, GripSurface::Contact a, GripSurface::Contact b) {
             surface->support = kind;
@@ -229,12 +413,17 @@ namespace MWPhysics
             || furnishing == Furnishing::Basket || furnishing == Furnishing::Chest
             || furnishing == Furnishing::OpenCrate;
         const bool cradle = furnishing == Furnishing::Chest && grip.half.z() <= 10.f;
-        if (!cradle && grip.half.x() <= (wideSides ? 36.f : 23.f) && grip.half.z() >= 3.f)
+        // A shallow dish with a flared lip rests in the palms. Trying
+        // to pinch its thin upper edge leaves the palms clear of the bowl.
+        const bool dish = furnishing == Furnishing::Fixed && grip.half.z() < 8.f
+            && std::min(grip.half.x(), grip.half.y()) > 1.8f * grip.half.z();
+        if (!cradle && !dish && grip.half.x() <= (wideSides ? 36.f : 23.f) && grip.half.z() >= 3.f)
         {
             float best = std::numeric_limits<float>::max();
             const bool large = grip.half.x() > 23.f;
             const auto prefer = furnishing == Furnishing::Stool ? 2.1f
-                : std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
+                : furnishing == Furnishing::Fixed               ? std::clamp(grip.half.z() + 1.f, 7.7f, 17.f)
+                                                                : std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
             // The outermost point can be a handle, knot or protruding hoop.
             // Test a palm-sized patch as well as the central cross section.
             const auto patchPenalty = [&](const GripSurface::Contact& pad) {
@@ -246,22 +435,33 @@ namespace MWPhysics
                 for (float height : { -2.7f, 0.f, 2.7f })
                     for (float offset : { -1.6f, 1.5f, 4.f })
                     {
-                        const auto point = pad.point - normal * 1.15f + forward * offset + osg::Vec3f(0, 0, height);
+                        const auto patch = pad.point + forward * offset + osg::Vec3f(0, 0, height);
+                        const auto point = patch - normal * 1.15f;
                         const float gap = surface->clearance(point);
                         error += std::min(5.f, std::abs(gap - 1.15f)) + 3.f * std::max(.7f - gap, 0.f);
+                        // A kettle spout or jug handle can be closer than
+                        // the vessel itself. Prefer a continuous support
+                        // spanning the hand over a point near the tip.
+                        if (furnishing == Furnishing::Fixed)
+                        {
+                            const float side = normal.x() < 0.f ? 1.f : -1.f;
+                            const float step = extentAlong<0>(*surface, patch, side);
+                            error += std::min(6.f, std::abs(step));
+                        }
                     }
                 return error;
             };
             for (float drop : { prefer, 4.f, 6.f, 10.f, 13.f, 16.f, 19.f, 22.f, grip.half.z() })
             {
-                if (drop >= 2.f * grip.half.z() - 1.f)
+                // Brace a tall jug below its handles and flared mouth.
+                if (drop >= 2.f * grip.half.z() - 1.f || (drink && drop < .85f * grip.half.z()))
                     continue;
                 for (float offset :
                     { 1.8f, 3.5f, 6.f, 10.f, 13.f, grip.half.y() * .65f, grip.half.y() * .82f, grip.half.y() })
                 {
                     const float y = front + offset;
                     std::array<GripSurface::Contact, 2> pads{};
-                    section(top - drop, [&](auto a, auto b, const osg::Vec3f& inward) {
+                    section(2, top - drop, [&](auto a, auto b, const osg::Vec3f& inward) {
                         if (std::abs(a.y() - b.y()) < .001f || y < std::min(a.y(), b.y()) || y > std::max(a.y(), b.y()))
                             return;
                         const float side = inward.x() < 0.f ? 1.f : -1.f;
@@ -275,9 +475,14 @@ namespace MWPhysics
                     const float width = (a.point.x() - b.point.x()) * .5f;
                     if (std::min(-a.inward.x(), b.inward.x()) < .58f || width < 4.f || width > 34.5f)
                         continue;
-                    const float fit = (grip.half.z() > 21.f ? .7f : 1.1f) * (grip.half.x() - width) + .30f * offset
+                    float fit = (grip.half.z() > 21.f ? .7f : 1.1f) * (grip.half.x() - width) + .30f * offset
                         + (grip.half.z() > 21.f ? .95f : .65f) * std::abs(drop - prefer)
                         + 1.7f * (2.f + a.inward.x() - b.inward.x()) + (large && offset > 2.f ? .14f * offset : 0.f);
+                    // Keep the palm on the near half of a rounded vessel.
+                    // A rear-facing facet reaches over the widest part of
+                    // the pot, driving its rim into the hand during closure.
+                    if (uprightVessel)
+                        fit += 8.f * std::max(0.f, -std::min(a.inward.y(), b.inward.y()));
                     if (fit >= best)
                         continue;
                     float score = fit + .55f * (patchPenalty(a) + patchPenalty(b));
@@ -302,12 +507,32 @@ namespace MWPhysics
                 }
             }
             if (surface->broad())
+            {
+                if (furnishing == Furnishing::Fixed)
+                {
+                    // A narrow projection (e.g. a rising spout) can slip
+                    // between pad samples. Brace the palm against its tip.
+                    for (auto& pad : surface->pads)
+                    {
+                        const float side = pad.inward.x() < 0.f ? 1.f : -1.f;
+                        if (extentAlong<0>(*surface, pad.point - osg::Vec3f(0, 2.4f, 0), side) >= -3.5f
+                            || extentAlong<0>(*surface, pad.point + osg::Vec3f(0, 2.4f, 0), side) >= -3.5f)
+                            continue;
+                        for (float height = -2.f; height <= 2.5f; height += .25f)
+                        {
+                            const float tip = extentAlong<0>(*surface, pad.point + osg::Vec3f(0, 0, height), side);
+                            pad.standOff = std::max(pad.standOff, tip + .68f);
+                        }
+                    }
+                }
                 return;
+            }
         }
 
         // Wide pieces are carried by a reachable edge. A thin parcel is
         // supported from below. For tall pieces keep fingers over the rim.
-        const bool base = cradle || grip.half.z() < 8.f;
+        const bool base = cradle || drink || grip.half.z() < 8.f
+            || (furnishing == Furnishing::Fixed && grip.half.z() <= std::max(grip.half.x(), grip.half.y()));
         float best = std::numeric_limits<float>::max();
         GripSurface slice;
         for (float inset : { .12f, .8f, 1.8f, 3.f, 5.f, 8.f, 12.f, 16.f, grip.half.z() })
@@ -316,7 +541,7 @@ namespace MWPhysics
                 continue;
             const float height = (base ? -1.f : 1.f) * (grip.half.z() - inset);
             slice.edges.clear();
-            section(grip.center.z() + height, [&](auto a, auto b, const osg::Vec3f& inward) {
+            section(2, grip.center.z() + height, [&](auto a, auto b, const osg::Vec3f& inward) {
                 if (std::abs(b.x() - a.x()) > .001f && inward.y() > .02f)
                     slice.edges.push_back({ a, b, inward });
             });
@@ -352,8 +577,8 @@ namespace MWPhysics
             for (auto& pad : surface->pads)
             {
                 const float hand = pad.point.x() > grip.center.x() ? 1.f : -1.f;
-                const float z = fitPad<2>(*surface, pad.point - osg::Vec3f(0, .55f, 0),
-                    { 0, 0, -side }, { 0, 1, 0 }, { -hand * side, 0, 0 }, side);
+                const float z = fitPad<2>(*surface, pad.point - osg::Vec3f(0, .55f, 0), { 0, 0, -side }, { 0, 1, 0 },
+                    { -hand * side, 0, 0 }, side);
                 pad.standOff = z < -4.f ? .85f : std::clamp(z, -3.6f, 3.8f);
             }
         }

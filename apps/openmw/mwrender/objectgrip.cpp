@@ -75,7 +75,13 @@ namespace MWRender
             osg::Vec3f origin;
             osg::Quat inverse;
             std::optional<osg::Vec3f> thumbTarget;
-            bool sideBrace = false;
+            enum class Thumb
+            {
+                Reach,
+                Brace,
+                Wrap
+            };
+            Thumb thumb = Thumb::Reach;
             bool corner = false;
 
             GripClearance() = default;
@@ -90,7 +96,7 @@ namespace MWRender
             // On a broad side the thumb braces the load. Fit the entire
             // chain as one gently curved arc. Projecting each short bone
             // independently can fold it back around a rim or a handle.
-            std::array<osg::Vec3f, 3> braceThumb(const osg::Vec3f& base, const osg::Vec3f& along,
+            std::array<osg::Vec3f, 3> fitThumb(const osg::Vec3f& base, const osg::Vec3f& along,
                 const osg::Vec3f& normal, const osg::Vec3f& up, const std::array<float, 3>& lengths) const
             {
                 const auto start = inverse * (base - origin);
@@ -101,17 +107,30 @@ namespace MWRender
                 const auto across = corner ? inward : forward;
                 std::array<osg::Vec3f, 3> best{};
                 float cost = std::numeric_limits<float>::max();
-                for (float rise : { .47f, .8f, .18f })
-                    for (float angle : { .28f, .07f, .50f, -.16f, .73f, -.4f, .95f, -.65f, -.89f })
+                const bool wrap = thumb == Thumb::Wrap;
+                const float curl = std::clamp(lengths[1] / (radius + .5f), .22f, .62f);
+                for (float pitch : { 0.f, .33f, -.29f })
+                    for (float yaw : { 0.f, -.21f, .22f, -.44f, .45f, -.68f, .67f, -.93f, -1.17f })
                     {
+                        const float rise = pitch + (wrap ? -.19f : .47f);
+                        const float angle = yaw + .28f;
                         const auto flat = across * std::cos(angle) + bend * std::sin(angle);
                         const auto aim = flat * std::cos(rise) + above * std::sin(rise);
-                        float score = .4f * std::abs(angle - .28f) + .75f * std::abs(rise - .47f);
+                        float score = .4f * std::abs(yaw) + .75f * std::abs(pitch);
                         std::array<osg::Vec3f, 3> trial;
                         auto p = start;
                         for (unsigned j = 0; j < trial.size() && score < cost; ++j)
                         {
                             auto tangent = aim + (bend - above * .5f) * (.18f * (float(j) - 1.f));
+                            if (wrap)
+                            {
+                                // Oppose the fingers, sweeping around the
+                                // neck towards the index finger. Independent
+                                // projections can kink the tip away from it.
+                                const float a = yaw + curl * (float(j) - .6f);
+                                tangent = (inward * std::cos(a) + forward * std::sin(a)) * std::cos(rise)
+                                    + above * std::sin(rise);
+                            }
                             tangent.normalize();
                             trial[j] = tangent;
                             const float middle = surface->clearance(p + tangent * (.5f * lengths[j]));
@@ -178,6 +197,17 @@ namespace MWRender
                     }
                     along = candidate;
                 }
+                // Score the reachable direction. Clamping a good but
+                // unreachable candidate afterwards can put the fingertip
+                // straight back through the edge of a plate.
+                const auto parent = inverse * previous;
+                const auto reachable = [&](const osg::Vec3f& dir) {
+                    if (parent.length2() < .5f || parent * dir >= std::cos(limit))
+                        return dir;
+                    auto tangent = dir - parent * (parent * dir);
+                    return tangent.normalize() > .001f ? parent * std::cos(limit) + tangent * std::sin(limit) : parent;
+                };
+                along = reachable(along);
                 // Around a sharp lip the nearest face can switch as the
                 // fingertip moves. Recover a feasible nearby direction when
                 // the projection alone has converged to the wrong side.
@@ -199,8 +229,8 @@ namespace MWRender
                         for (int i = 0; i < 8; ++i)
                         {
                             const float phi = float(i) * float(osg::PI_4);
-                            const auto trial = original * std::cos(angle)
-                                + (u * std::cos(phi) + v * std::sin(phi)) * std::sin(angle);
+                            const auto trial = reachable(
+                                original * std::cos(angle) + (u * std::cos(phi) + v * std::sin(phi)) * std::sin(angle));
                             const float quality = std::min(gap(trial), pad) + .25f * (trial * original);
                             if (quality > score)
                             {
@@ -208,19 +238,6 @@ namespace MWRender
                                 along = trial;
                             }
                         }
-                    }
-                }
-                // Keep the result inside the joint's range even if two
-                // neighbouring segments project to opposite sides of a lip.
-                if (previous.length2() > .5f)
-                {
-                    const auto parent = inverse * previous;
-                    const float cosine = parent * along;
-                    if (cosine < std::cos(limit))
-                    {
-                        auto tangent = along - parent * cosine;
-                        along = tangent.normalize() > .001f
-                            ? parent * std::cos(limit) + tangent * std::sin(limit) : parent;
                     }
                 }
                 if ((along - original).length2() > 1e-6f)
@@ -345,13 +362,14 @@ namespace MWRender
                 std::string(prefix) + "02" };
             osg::Vec3f previous;
             std::array<osg::Vec3f, 3> brace{};
-            if (clearance.sideBrace)
+            const bool fitChain = clearance.thumb != GripClearance::Thumb::Reach;
+            if (fitChain)
             {
                 std::array<float, 3> lengths{ 1.f, 1.f, 1.f };
                 for (unsigned joint = 0; joint + 1 < names.size(); ++joint)
                     if (const auto next = nodes.find(names[joint + 1]); next != nodes.end())
                         lengths[joint] = next->second->getMatrix().getTrans().length();
-                brace = clearance.braceThumb(
+                brace = clearance.fitThumb(
                     osg::Vec3f(thumb->second->getMatrix().getTrans()) * hand, along, normal, axis * side, lengths);
             }
             for (unsigned joint = 0; joint < names.size(); ++joint)
@@ -361,7 +379,7 @@ namespace MWRender
                     break;
                 const osg::Matrixf local = bone->second->getMatrix();
                 const osg::Matrixf world = local * parent;
-                auto desired = clearance.sideBrace ? brace[joint] : target - world.getTrans();
+                auto desired = fitChain ? brace[joint] : target - world.getTrans();
                 if (desired.normalize() < .001f)
                     break;
                 const auto child = joint + 1 < names.size() ? nodes.find(names[joint + 1]) : nodes.end();
@@ -371,7 +389,7 @@ namespace MWRender
                 osg::Quat alignment, turn;
                 alignment.makeRotate(axisTurn, desired);
                 const float angle = std::acos(std::clamp(axisTurn * desired, -1.f, 1.f));
-                if (clearance.sideBrace)
+                if (fitChain)
                 {
                     turn.slerp(std::min(1.f, maxTurn / .65f), osg::Quat(), alignment);
                     osg::Matrixf bent = world * osg::Matrixf::rotate(turn);
@@ -636,6 +654,8 @@ namespace MWRender
         const osg::Vec3f up = view * osg::Vec3f(0, 0, 1);
         const osg::Vec3f ahead = view * osg::Vec3f(0, 1, 0);
         const osg::Vec3f screenRight = view * osg::Vec3f(1, 0, 0);
+        const bool stem = grip.surface && grip.narrowEnd && grip.lengthAxis == 2;
+        const bool neck = stem && grip.surface->bottleNeck;
         osg::Vec3f lateral, depth, center;
         const auto soloPose = [&](const osg::Matrixf& hand) {
             const auto normal = direction(palms[0].normal, hand);
@@ -660,13 +680,17 @@ namespace MWRender
             if (grip.narrowEnd)
             {
                 length = along ^ normal;
-                if (grip.surface && grip.lengthAxis == 2 ? length * up < 0.f
-                    : grip.contact[grip.lengthAxis] < grip.center[grip.lengthAxis])
+                // Point the broad end above the fist. A bottle held by
+                // the neck is inverted, a goblet held by its stem stays
+                // upright. Keep that sign throughout the throw.
+                if (stem ? neck : grip.contact[grip.lengthAxis] < grip.center[grip.lengthAxis])
                     length = -length;
             }
             rotation = alignObject(grip, length, normal);
-            position = palms[0].center * hand + normal * (grip.narrowEnd ? grip.thickness + .35f : .35f)
-                - rotation * grip.contact;
+            const float rest = grip.narrowEnd         ? grip.thickness + .35f
+                : grip.surface && grip.depthAxis == 2 ? grip.surface->pads[0].standOff
+                                                      : .35f;
+            position = palms[0].center * hand + normal * rest - rotation * grip.contact;
         };
 
         const auto poseMeleeWeapon = [&](const std::array<osg::Matrixf, 2>& handMats) {
@@ -836,18 +860,25 @@ namespace MWRender
             if (grip.surface && holdWeight > 0.f)
             {
                 const auto wrist = goals[0].getTrans();
-                const bool vertical = grip.narrowEnd && grip.lengthAxis == 2;
-                if (!grip.narrowEnd || vertical)
+                if (!grip.narrowEnd || stem)
                 {
                     const auto forward = ahead * .8f - screenRight * .6f;
-                    const auto facing = vertical ? (up ^ forward) : up;
-                    const auto turned = turnPalmAroundHandle(original[0], palms[0], forward ^ facing, facing, forward);
+                    const auto facing = stem ? (up ^ forward) : up;
+                    auto axis = forward ^ facing;
+                    if (neck)
+                    {
+                        // Tilt the whole fist away from the face. Keep the
+                        // neck and all fingers in the same frame.
+                        axis += ahead * .31f + screenRight * .14f;
+                        axis.normalize();
+                    }
+                    const auto turned = turnPalmAroundHandle(original[0], palms[0], axis, facing, forward);
                     osg::Quat roll;
                     roll.slerp(holdWeight, original[0].getRotate(), turned.getRotate());
                     goals[0].makeRotate(roll);
-                    const bool foot = vertical && grip.contact.z() < grip.center.z();
-                    goals[0].setTrans(wrist + (up * (foot ? -4.f : vertical ? 0.f : 3.5f) + screenRight * 2.5f)
-                        * holdWeight);
+                    const bool foot = stem && grip.contact.z() < grip.center.z();
+                    const float height = neck ? -7.5f : foot ? -4.f : stem ? 0.f : 3.5f;
+                    goals[0].setTrans(wrist + (up * height + screenRight * 2.5f) * holdWeight);
                 }
             }
             else if (!grip.narrowEnd && holdWeight > 0.f)
@@ -1504,7 +1535,8 @@ namespace MWRender
                         ? grip.surface->pads[i]
                         : grip.surface->at((rotation.inverse() * (palms[i].center * hand - position)).x());
                     clearance = { position + rotation * pad.point, direction(palms[i].normal, hand), 0.f, true };
-                    clearance.sideBrace = sides;
+                    if (sides || (bottom && !grip.scenery))
+                        clearance.thumb = GripClearance::Thumb::Brace;
                     clearance.corner = corner;
                     const auto near = pad.point
                         + (cradle ? osg::Vec3f(i == 0 ? 2.15f : -2.15f, 2.8f, 4.65f)
@@ -1516,6 +1548,8 @@ namespace MWRender
                     osg::Vec3f axis;
                     axis[grip.lengthAxis] = 1.f;
                     clearance = { position + rotation * grip.contact, rotation * axis, grip.thickness + .43f, false };
+                    if (neck)
+                        clearance.thumb = GripClearance::Thumb::Wrap;
                 }
                 if (grip.surface)
                 {
