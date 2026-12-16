@@ -247,6 +247,7 @@ namespace MWPhysics
         JPH::Body* createPhysicsBody(const JPH::BodyCreationSettings& settings);
         void addCollisionObject(JPH::Body* body, bool activate = false);
         void destroyCollisionObject(JPH::Body* body);
+        void resetDynamicObjectHistory(const Object& object);
         void updateSingleAabb(const std::shared_ptr<PtrHolder>& ptr);
         bool getLineOfSight(const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2);
         PtrHolder* getUserPointer(const JPH::Body* object) const;
@@ -322,7 +323,6 @@ namespace MWPhysics
         void wakePropsAbove(const JPH::Body& body);
         bool mWaterEnabled = false;
         float mWaterHeight = 0.f;
-        void resetDynamicObjectHistory(const Object& object);
         struct HeldState
         {
             JPH::Body* body = nullptr;

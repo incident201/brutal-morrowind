@@ -99,6 +99,13 @@ namespace MWPhysics
         const std::vector<osg::Vec3f>& vertices, float mass, const JPH::Body* owner)
     {
         object->commitPositionChange();
+        // Both hands support the complete sack. Keep one kinematic hull for
+        // the grip, camera and placement sweep until the hands let go.
+        if (auto* tip = object->getSackTip())
+        {
+            wakePropsAbove(*tip);
+            object->removeSackJoint(true);
+        }
         object->makeGrabbableDynamic(mass, vertices);
         auto* body = object->getCollisionObject();
         makeKinematic(body);
@@ -215,6 +222,7 @@ namespace MWPhysics
         if (!held.body || !held.body->IsInBroadPhase())
             return false;
 
+        auto* object = held.fragment.empty() ? dynamic_cast<Object*>(getUserPointer(held.body)) : nullptr;
         if (leaveInPlace && held.fragment.empty())
         {
             const auto id = held.body->GetID();
@@ -222,6 +230,8 @@ namespace MWPhysics
             bodies().SetObjectLayer(id, held.body->GetObjectLayer() & ~Layers::HELD);
             bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
             bodies().DeactivateBody(id);
+            if (object)
+                object->enableSackJoint();
             return true;
         }
 
@@ -251,7 +261,20 @@ namespace MWPhysics
                 flight.parts.push_back(body);
         };
         if (held.fragment.empty())
+        {
             launch(held.body);
+            if (object)
+            {
+                object->enableSackJoint();
+                if (auto* tip = object->getSackTip())
+                {
+                    bodies().SetLinearAndAngularVelocity(held.body->GetID(),
+                        velocity + angular.Cross(JPH::Vec3(held.body->GetCenterOfMassPosition() - root)), angular);
+                    launch(tip);
+                    trackDynamicProp(*object, held.body);
+                }
+            }
+        }
         for (const auto& part : held.fragment)
             launch(part.body);
         for (auto* joint : held.joints)

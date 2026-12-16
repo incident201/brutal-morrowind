@@ -106,6 +106,49 @@ namespace MWPhysics
             return result.Get();
         }
 
+        std::unique_ptr<SackSections> splitSack(Mesh mesh, const Bounds& bounds)
+        {
+            const auto size = bounds._max - bounds._min;
+            // Flat sacks bend along the ground. Upright ones yield above
+            // the weight of the contents, close to the tied end.
+            const int axis = size.z() >= .85f * std::max(size.x(), size.y()) ? 2 : size.x() > size.y() ? 0 : 1;
+            const float length = size[axis];
+            if (length < 20.f)
+                return {};
+            const float plane = bounds._min[axis] + length * (axis == 2 ? .56f : .52f);
+            Bounds seam;
+            std::vector<Point> base, tip;
+            for (const auto& t : mesh)
+            {
+                const Point v[] = { t.a, t.b, t.c };
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto& a = v[i];
+                    const auto& b = v[(i + 1) % 3];
+                    (a[axis] <= plane ? base : tip).push_back(a);
+                    if ((a[axis] <= plane) == (b[axis] <= plane))
+                        continue;
+                    const auto split = a + (b - a) * ((plane - a[axis]) / (b[axis] - a[axis]));
+                    base.push_back(split);
+                    tip.push_back(split);
+                    seam.expandBy(split);
+                }
+            }
+            if (!seam.valid() || seam.radius() < 1.f)
+                return {};
+            auto lower = hull(base);
+            auto upper = hull(tip);
+            if (!lower || !upper)
+                return {};
+            const float fraction = lower->GetVolume() / (lower->GetVolume() + upper->GetVolume());
+            if (fraction < .2f || fraction > .90f)
+                return {};
+            Point direction;
+            direction[axis] = 1.f;
+            return std::make_unique<SackSections>(SackSections{ lower, upper, direction, seam.center(),
+                length * .20f, fraction });
+        }
+
         struct Parts
         {
             JPH::StaticCompoundShapeSettings parts;
@@ -506,6 +549,8 @@ namespace MWPhysics
         if (!shape || shape->GetInnerRadius() <= .05f || shape->GetVolume() <= .1f)
             return {};
         const auto [mass, density] = material(type, size, model);
-        return std::make_shared<SceneryShape>(SceneryShape{ type, shape, bounds, density, std::max(mass, .5f) });
+        auto sections = type == Furnishing::Sack ? splitSack(triangles, bounds) : nullptr;
+        return std::make_shared<SceneryShape>(SceneryShape{ type, shape, bounds, density, std::max(mass, .5f),
+            std::move(sections) });
     }
 }

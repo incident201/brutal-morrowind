@@ -1,5 +1,6 @@
 #include "object.hpp"
 #include "scenery.hpp"
+#include "sackjoint.hpp"
 #include "dynamics.hpp"
 #include "mtphysics.hpp"
 
@@ -40,6 +41,7 @@ namespace MWPhysics
 
     Object::~Object()
     {
+        removeSackJoint(false);
         mTaskScheduler->destroyCollisionObject(mMovementHull);
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
@@ -88,6 +90,7 @@ namespace MWPhysics
     {
         if (!isDynamic())
             return;
+        removeSackJoint(false);
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
         mDynamicShape = nullptr;
         mDynamicMass = 0.f;
@@ -156,16 +159,10 @@ namespace MWPhysics
             || settings.mLinearVelocity.LengthSq() > 2000.f * 2000.f
             || settings.mAngularVelocity.LengthSq() > 200.f * 200.f)
             throw std::runtime_error("Invalid dynamic item motion");
-        configureProp(settings, mass, release);
         if (mScenery)
-        {
-            settings.mFriction = .68f;
-            settings.mRestitution = .01f;
-            settings.mMaxAngularVelocity = 12.f;
-            settings.mAngularDamping = .28f;
-            settings.mNumVelocityStepsOverride = 12;
-            settings.mNumPositionStepsOverride = 4;
-        }
+            configureFurnishing(settings, mass);
+        else
+            configureProp(settings, mass, release);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
 
         JPH::Body* body = mTaskScheduler->createPhysicsBody(settings);
@@ -213,9 +210,15 @@ namespace MWPhysics
         if (!isDynamic())
             return;
         mass = std::clamp(mass, .05f, 500.f);
-        auto properties = mPhysicsBody->GetShape()->GetMassProperties();
-        properties.ScaleToMass(mass);
-        mPhysicsBody->GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
+        const auto configure = [](JPH::Body& part, float weight) {
+            auto properties = part.GetShape()->GetMassProperties();
+            properties.ScaleToMass(weight);
+            part.GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
+        };
+        const float fraction = mSack ? mScenery->sections->baseFraction : 1.f;
+        configure(*mPhysicsBody, mass * fraction);
+        if (mSack)
+            configure(*mSack->tip, mass * (1.f - fraction));
         mDynamicMass = mass;
     }
 
@@ -236,12 +239,29 @@ namespace MWPhysics
             return;
         if (mass != mDynamicMass)
             restoreDynamicProperties(mass);
-        mTaskScheduler->bodies().ActivateBody(getPhysicsBody());
-        ObjectKick::apply(*mPhysicsBody, Misc::Convert::toJolt<JPH::Vec3>(impulse), contactOrigin
-            ? std::optional(Misc::Convert::toJolt<JPH::RVec3>(*contactOrigin)) : std::nullopt);
-        const auto velocity = mPhysicsBody->GetLinearVelocity();
-        if (velocity.LengthSq() > 1400.f * 1400.f)
-            mPhysicsBody->SetLinearVelocity(velocity.Normalized() * 1400.f);
+        const auto push = [&](JPH::Body& part, float fraction) {
+            mTaskScheduler->bodies().ActivateBody(part.GetID());
+            ObjectKick::apply(part, Misc::Convert::toJolt<JPH::Vec3>(impulse) * fraction, contactOrigin
+                ? std::optional(Misc::Convert::toJolt<JPH::RVec3>(*contactOrigin)) : std::nullopt);
+            const auto velocity = part.GetLinearVelocity();
+            if (velocity.LengthSq() > 1400.f * 1400.f)
+                part.SetLinearVelocity(velocity.Normalized() * 1400.f);
+        };
+        if (!mSack)
+            return push(*mPhysicsBody, 1.f);
+        // Share a centred impulse by weight. Bias an actual contact towards
+        // the nearer half without injecting extra linear momentum.
+        const auto& sections = *mScenery->sections;
+        float fraction = sections.baseFraction;
+        if (contactOrigin)
+        {
+            const auto p = JPH::Vec3(mPhysicsBody->GetWorldTransform().InversedRotationTranslation()
+                * Misc::Convert::toJolt<JPH::RVec3>(*contactOrigin));
+            const float distance = (Misc::Convert::toOsg(p) / mScale - sections.pivot) * sections.axis;
+            fraction = std::clamp(fraction - .45f * distance / sections.halfBand, .18f, .86f);
+        }
+        push(*mPhysicsBody, fraction);
+        push(*mSack->tip, 1.f - fraction);
     }
 
     void Object::captureDynamicTransform()
@@ -304,6 +324,10 @@ namespace MWPhysics
         if (!mScaleUpdatePending && !mTransformUpdatePending)
             return false;
         auto& bodies = mTaskScheduler->bodies();
+        // Scripted teleport/scale changes apply to both halves together.
+        const bool reconnect = mSack != nullptr;
+        if (reconnect)
+            removeSackJoint(true);
         const auto activation = isDynamic() ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         if (mScaleUpdatePending)
         {
@@ -321,6 +345,8 @@ namespace MWPhysics
         if (mMovementHull)
             bodies.SetPositionAndRotation(mMovementHull->GetID(), position, rotation, activation);
         bodies.SetPositionAndRotation(getPhysicsBody(), position, rotation, activation);
+        if (reconnect)
+            enableSackJoint();
         mTransformUpdatePending = false;
         return true;
     }

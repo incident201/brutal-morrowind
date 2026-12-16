@@ -113,6 +113,8 @@
 #include "actionteleport.hpp"
 #include "cellstore.hpp"
 #include "sceneryplacement.hpp"
+#include "../mwphysics/scenery.hpp"
+#include "../mwrender/sackskin.hpp"
 #include "containerstore.hpp"
 #include "datetimemanager.hpp"
 #include "inventorystore.hpp"
@@ -4003,9 +4005,13 @@ namespace MWWorld
                 return false;
             });
         }
-        if (authoritativeChanged)
-            if (const auto* object = mPhysics->getObject(updated))
+        if (const auto* object = mPhysics->getObject(updated))
+        {
+            if (const auto* profile = object->getScenery(); profile && profile->sections)
+                MWRender::bendSack(*updated.getRefData().getBaseNode(), *profile->sections, object->sackPose());
+            if (authoritativeChanged)
                 updateNavigatorObject(*object);
+        }
     }
 
     void World::queueMovement(const Ptr& ptr, const osg::Vec3f& velocity)

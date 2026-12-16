@@ -67,6 +67,15 @@ namespace ESM
                     || std::abs(mAngular[i]) > 1e6f)
                     esm.fail("Invalid released equipment velocity");
         }
+        if (esm.peekNextSub("RBND"))
+        {
+            esm.getHNT("RBND", mBend);
+            for (float v : mBend)
+                if (!std::isfinite(v) || std::abs(v) > 200.f)
+                    esm.fail("Invalid prop joint motion");
+            if (mBend[0] * mBend[0] + mBend[1] * mBend[1] + mBend[2] * mBend[2] > .25f)
+                esm.fail("Invalid prop joint bend");
+        }
     }
 
     void ReleasedEquipmentMotion::save(ESMWriter& esm) const
@@ -79,6 +88,8 @@ namespace ESM
             esm.writeHNT("RVEC", mLinear);
             esm.writeHNT("RANG", mAngular);
         }
+        if (mBend != std::array<float, 6>{})
+            esm.writeHNT("RBND", mBend);
     }
 
     bool ReleasedEquipmentState::valid() const

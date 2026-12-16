@@ -2,6 +2,7 @@
 #define OPENMW_MWPHYSICS_OBJECT_H
 
 #include "ptrholder.hpp"
+#include <array>
 #include <memory>
 
 #include <osg/Matrixd>
@@ -21,6 +22,7 @@ namespace MWPhysics
 {
     class PhysicsTaskScheduler;
     struct SceneryShape;
+    struct SackJoint;
 
     enum ScriptedCollisionType : char
     {
@@ -54,6 +56,14 @@ namespace MWPhysics
         JPH::ShapeRefC sceneryShape() const;
         float sceneryMass() const;
         bool canLiftScenery() const;
+        void enableSackJoint(const std::array<float, 6>& bend = {});
+        void removeSackJoint(bool restoreShape);
+        JPH::Body* getSackTip() const;
+        std::array<float, 6> sackMotion() const;
+        osg::Vec3f sackDiagnostics() const;
+        void advanceSackPose();
+        void interpolateSackPose(float fraction);
+        osg::Quat sackPose() const;
         void makeStatic();
         // Release-only geometry is already expressed in this item's rigid local frame.
         void makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
@@ -94,6 +104,7 @@ namespace MWPhysics
         char mCollidedWith;
         JPH::ShapeRefC mDynamicShape;
         std::shared_ptr<const SceneryShape> mScenery;
+        std::unique_ptr<SackJoint> mSack;
         void createStatic();
         void createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
             const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release);

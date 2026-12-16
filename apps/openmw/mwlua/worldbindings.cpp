@@ -1,4 +1,5 @@
 #include "worldbindings.hpp"
+#include "../mwrender/sackskin.hpp"
 #include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/limbsevering.hpp"
 #include "../mwphysics/physicssystem.hpp"
@@ -762,6 +763,14 @@ namespace MWLua
             state["worldContacts"] = data[4].x();
             state["ragdollContacts"] = data[4].y();
             state["mass"] = data[4].z();
+            if (data.size() > 5)
+            {
+                state["bendAngle"] = data[5].x();
+                state["jointError"] = data[5].y();
+                state["tipActive"] = data[5].z() > 0;
+                if (const auto* node = ptr.getRefData().getBaseNode())
+                    state["surfaceDeflection"] = MWRender::sackDeflection(*node);
+            }
             // Actual scene-graph pose, distinct from authoritative item.position
             // and physics COM; scripts may read this every rendered frame.
             if (const auto* root = ptr.getRefData().getBaseNode())

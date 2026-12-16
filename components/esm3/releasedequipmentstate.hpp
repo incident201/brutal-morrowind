@@ -20,6 +20,9 @@ namespace ESM
         State mState = State::Unknown;
         std::array<float, 3> mLinear{};
         std::array<float, 3> mAngular{};
+        // Optional state of a compliant prop. Positive-w relative quaternion
+        // (xyz) and angular velocity of the second body in world space.
+        std::array<float, 6> mBend{};
 
         bool operator==(const ReleasedEquipmentMotion&) const = default;
         void load(ESMReader& esm);

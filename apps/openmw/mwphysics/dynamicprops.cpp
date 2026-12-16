@@ -80,7 +80,11 @@ namespace MWPhysics
             for (const auto& [body, prop] : mDynamicTransforms)
             {
                 if (body->GetObjectLayer() == Layers::FURNITURE)
+                {
                     applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
+                    if (auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
+                        applyWaterForces(*tip, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
+                }
                 else
                     applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
             }
@@ -96,7 +100,9 @@ namespace MWPhysics
             // Inventory changes the mass but not the displaced volume. Let Jolt
             // integrate the submerged portion of the actual scaled shape.
             constexpr float units = Constants::UnitsPerMeter;
-            const float volume = object.getCollisionObject()->GetShape()->GetVolume();
+            float volume = object.getCollisionObject()->GetShape()->GetVolume();
+            if (const auto* tip = object.getSackTip())
+                volume += tip->GetShape()->GetVolume();
             return profile->density + cargo * (units * units * units / 1000.f) / std::max(.01f, volume);
         }
     }
@@ -199,6 +205,8 @@ namespace MWPhysics
         auto* body = object->getCollisionObject();
         placeWakingProp(*body, mDynamicTransforms.at(body));
         wakePropsAbove(*body);
+        if (const auto* tip = object->getSackTip())
+            wakePropsAbove(*tip);
         object->applyDynamicImpulse(impulse, mass, contactOrigin);
         const auto& item = object->getPtr();
         if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
@@ -243,15 +251,25 @@ namespace MWPhysics
                 continue;
             JPH::CollideShapeSettings settings;
             settings.mMaxSeparationDistance = mWorld.GetPhysicsSettings().mSpeculativeContactDistance;
-            JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
-            mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
-                body->GetCenterOfMassTransform(), settings, body->GetCenterOfMassPosition(), hits, {},
-                MaskedObjectLayerFilter(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD),
-                JPH::IgnoreSingleBodyFilter(id));
-            if (std::none_of(hits.mHits.begin(), hits.mHits.end(), [](const auto& hit) {
-                    return hit.mPenetrationAxis.GetZ() < 0.f;
-                }))
+            // A bent sack may rest on either half. Their common seam is
+            // never external support, even when the lower part is inverted.
+            const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip();
+            const auto supported = [&](const JPH::Body& part, const JPH::Body* sibling) {
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                mWorld.GetNarrowPhaseQuery().CollideShape(part.GetShape(), JPH::Vec3::sReplicate(1),
+                    part.GetCenterOfMassTransform(), settings, part.GetCenterOfMassPosition(), hits, {},
+                    MaskedObjectLayerFilter(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD),
+                    JPH::IgnoreSingleBodyFilter(part.GetID()));
+                return std::any_of(hits.mHits.begin(), hits.mHits.end(), [&](const auto& hit) {
+                    return (!sibling || hit.mBodyID2 != sibling->GetID()) && hit.mPenetrationAxis.GetZ() < 0.f;
+                });
+            };
+            if (!supported(*body, tip) && (!tip || !supported(*tip, body)))
+            {
                 bodies().ActivateBody(id);
+                if (tip)
+                    bodies().ActivateBody(tip->GetID());
+            }
         }
         mUnverifiedEquipment.clear();
     }
@@ -323,13 +341,16 @@ namespace MWPhysics
         for (const auto& hit : hits.mHits)
         {
             auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
-            if (other && !mContacts->excluded(*body, *other))
+            if (other && other != object->getSackTip() && !mContacts->excluded(*body, *other))
                 ++(mRagdollTransforms.contains(other) ? ragdollContacts : worldContacts);
         }
-        return { Misc::Convert::toOsg(body->GetCenterOfMassPosition()),
+        std::vector<osg::Vec3f> result{ Misc::Convert::toOsg(body->GetCenterOfMassPosition()),
             Misc::Convert::toOsg(body->GetLinearVelocity()), Misc::Convert::toOsg(body->GetAngularVelocity()),
             osg::Vec3f(body->IsActive() ? 1.f : 0.f, worldContacts + ragdollContacts, ignored),
             osg::Vec3f(worldContacts, ragdollContacts, object->getDynamicMass()) };
+        if (object->getSackTip())
+            result.push_back(object->sackDiagnostics());
+        return result;
     }
 
     void PhysicsTaskScheduler::addSleepingProp(const std::shared_ptr<Object>& object,
@@ -341,7 +362,6 @@ namespace MWPhysics
         object->makeGrabbableDynamic(mass, vertices);
         auto* body = object->getCollisionObject();
         bodies().DeactivateBody(body->GetID());
-        trackDynamicProp(*object, body);
         // Keep the original display and picking pose until the item is hit.
         if (const auto* motion = object->getPtr().getRefData().getReleasedMotion())
         {
@@ -357,8 +377,12 @@ namespace MWPhysics
             }
             else
                 mUnverifiedEquipment.push_back(body->GetID());
+            object->enableSackJoint(motion->mBend);
         }
-        else if (!object->getScenery())
+        else
+            object->enableSackJoint();
+        trackDynamicProp(*object, body);
+        if (!object->getScenery() && !object->getPtr().getRefData().getReleasedMotion())
             mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, roomHint);
     }
 
@@ -406,6 +430,8 @@ namespace MWPhysics
             const auto sweep = JPH::Vec3::sClamp(body->GetLinearVelocity() * step,
                 JPH::Vec3::sReplicate(-120), JPH::Vec3::sReplicate(120));
             auto bounds = body->GetWorldSpaceBounds();
+            if (const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
+                bounds.Encapsulate(tip->GetWorldSpaceBounds());
             auto future = bounds;
             future.Translate(sweep);
             bounds.Encapsulate(future);
@@ -421,6 +447,10 @@ namespace MWPhysics
         for (auto& [body, prop] : mDynamicTransforms)
         {
             auto* object = static_cast<Object*>(getUserPointer(body));
+            // Publish one final unbent pose before disabling the simulation.
+            // Sleeping sacks would otherwise retain their old skinned mesh.
+            if (object->getSackTip() && (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalDynamicProps))
+                object->removeSackJoint(true);
             if (object->getScenery() && body->IsDynamic()
                 && object->getPtr().getRefData().getCustomData() && object->getPtr().getType() == ESM::REC_CONT)
             {
@@ -452,8 +482,14 @@ namespace MWPhysics
                 prop.publishedSleep = asleep && !missile;
                 if (result.empty())
                     result.reserve(mDynamicTransforms.size());
+                object->interpolateSackPose(asleep ? 1.f : mRagdollInterpolation);
                 if (snapshot.ptr.getRefData().getReleasedMotion() || (object->getScenery() && snapshot.authoritativeChanged))
-                    snapshot.ptr.getRefData().setReleasedMotion(releasedMotion(*body));
+                {
+                    auto motion = releasedMotion(*body);
+                    if (object->getSackTip())
+                        motion.mBend = object->sackMotion();
+                    snapshot.ptr.getRefData().setReleasedMotion(motion);
+                }
                 result.push_back(std::move(snapshot));
             }
         }

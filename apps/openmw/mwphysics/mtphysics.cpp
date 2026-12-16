@@ -958,6 +958,9 @@ namespace MWPhysics
                     if (collisionSteps == maxCollisionSteps)
                         break;
                     collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps);
+                    if (body->IsActive() && body->GetObjectLayer() == Layers::FURNITURE)
+                        if (const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
+                            collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps);
                 }
             }
             const auto error = mWorld.Update(subDt, collisionSteps, mAllocator.get(), mJobs.get());
@@ -1037,6 +1040,7 @@ namespace MWPhysics
                 continue;
             prop.publishedSleep = false;
             prop.history.advance(body->GetCenterOfMassTransform());
+            static_cast<Object*>(getUserPointer(body))->advanceSackPose();
         }
     }
 

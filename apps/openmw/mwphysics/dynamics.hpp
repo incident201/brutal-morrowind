@@ -82,6 +82,17 @@ namespace MWPhysics
         settings.mAngularDamping = .08f;
     }
 
+    inline void configureFurnishing(JPH::BodyCreationSettings& settings, float mass)
+    {
+        configureProp(settings, mass, false);
+        settings.mFriction = .68f;
+        settings.mRestitution = .01f;
+        settings.mMaxAngularVelocity = 12.f;
+        settings.mAngularDamping = .28f;
+        settings.mNumVelocityStepsOverride = 12;
+        settings.mNumPositionStepsOverride = 4;
+    }
+
     // Game-space contact positions and animation data use floats. Subtract
     // world positions at Jolt precision before converting a local displacement.
     inline JPH::Vec3 centerOfMass(const JPH::Body& body)

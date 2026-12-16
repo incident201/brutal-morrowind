@@ -33,6 +33,14 @@ namespace MWPhysics
 
     Furnishing furnishingType(std::string_view model);
 
+    struct SackSections
+    {
+        JPH::ShapeRefC base, tip;
+        osg::Vec3f axis, pivot;
+        float halfBand;
+        float baseFraction;
+    };
+
     struct SceneryShape
     {
         Furnishing type;
@@ -40,6 +48,7 @@ namespace MWPhysics
         osg::BoundingBoxf bounds;
         float density;
         float mass;
+        std::unique_ptr<SackSections> sections;
     };
 
 }
