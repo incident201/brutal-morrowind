@@ -1773,7 +1773,7 @@ namespace MWRender
         const bool brutalPlayerArms = is1stPerson && !isWerewolf && !mBodyAwareness
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
         mViewmodelSet = brutalPlayerArms ? brutalViewmodelSet() : BrutalViewmodel_Default;
-        mShieldAttackDrop = mShieldAttackBlend = 0.f;
+        mShieldHeight = mShieldAttackBlend = mShieldRestBlend = 0.f;
         constexpr VFS::Path::NormalizedView brutalSkeleton("meshes/brutal_fp/xbase_anim.1st.nif");
         // Crossbows keep vanilla first-person animations; running them on the Dark Messiah
         // viewmodel skeleton mixes DM lower-body pelvis motion with vanilla upper-body tracks.
@@ -3868,7 +3868,7 @@ namespace MWRender
             const osg::BoundingBox bb = bounds.getBoundingBox();
             // The upper corners of a tall shield can obscure a close thrust.
             // Make space with the entire arm, leaving the strap transform intact.
-            mShieldAttackDrop = bb.valid() ? std::clamp(.105f * (bb.yMax() - bb.yMin() - 50.f), 0.f, 1.5f) : 0.f;
+            mShieldHeight = bb.valid() ? bb.yMax() - bb.yMin() : 0.f;
             osg::Matrixf align;
             bool hasAlign = false;
             if (handRawCount > 0)
@@ -4898,8 +4898,9 @@ namespace MWRender
         mThrownDaggerModel.clear();
     }
 
-    float NpcAnimation::targetFirstPersonArmPitchFactor(float pitch) const
+    float NpcAnimation::targetFirstPersonArmPitchFactor(float pitch, bool& restShield) const
     {
+        restShield = false;
         if (mBodyAwareness || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
             || mNpcType == Type_Werewolf || mPtr != MWMechanics::getPlayer() || !MWMechanics::brutalDmFirstPerson()
             || mGroundFinisherPitch.has_value())
@@ -5002,9 +5003,10 @@ namespace MWRender
                 return 1.f;
         }
 
-        // Dark Messiah FirstturnPitch = 0.4 for armed melee passive stance and
-        // weapon draw/sheath: keeps hands, shield and hilt naturally beside the
-        // torso/legs when looking down without rising above the crosshair.
+        // Only a drawn, resting shield is free to move aside. Block and
+        // block-hit groups above keep the authored protective pose.
+        restShield = mShieldElbowController && mShowCarriedLeft && !mDmInput.mBlocking;
+        // Dark Messiah FirstturnPitch = 0.4 for armed melee and draw/sheath.
         return 0.4f;
     }
 
@@ -5620,6 +5622,8 @@ namespace MWRender
                 for (auto& ctrl : mFirstPersonArmPitchControllers)
                     if (ctrl)
                         ctrl->setEnabled(false);
+                if (mShieldElbowController)
+                    mShieldElbowController->setEnabled(false);
             }
             else if (dmFirstPerson)
             {
@@ -5664,7 +5668,8 @@ namespace MWRender
                 updateDmBodyMechanics(timepassed);
 
                 const float pitch = mPtr.getRefData().getPosition().rot[0];
-                const float target = targetFirstPersonArmPitchFactor(pitch);
+                bool restShield;
+                const float target = targetFirstPersonArmPitchFactor(pitch, restShield);
                 if (!mArmPitchFactorInitialized)
                 {
                     mArmPitchFactor = target;
@@ -5690,6 +5695,25 @@ namespace MWRender
                     ? getAttackView() : std::nullopt;
                 const float shieldStep = std::max(timepassed, 0.f) / .20f;
                 mShieldAttackBlend = std::clamp(mShieldAttackBlend + (strikeView ? shieldStep : -shieldStep), 0.f, 1.f);
+                osg::Quat leftAdjust = armAdjust;
+                if (mShieldElbowController)
+                {
+                    mShieldRestBlend = std::clamp(mShieldRestBlend + (restShield ? shieldStep : -shieldStep), 0.f, 1.f);
+                    const float weight = mShieldRestBlend * mShieldRestBlend * (3.f - 2.f * mShieldRestBlend);
+                    const float lag = std::max(-deltaPitch, 0.f) * weight;
+                    mShieldElbowController->setEnabled(lag > 1e-4f);
+                    if (lag > 1e-4f)
+                    {
+                        // Open the elbow a little as the arm swings out. A tall
+                        // shield needs to follow more of the downward look.
+                        const float tall = std::clamp((mShieldHeight - 40.f) / 30.f, 0.f, 1.f);
+                        const osg::Quat lower(-lag * (.44f + .50f * tall), osg::X_AXIS);
+                        const osg::Quat look(-pitch, osg::X_AXIS);
+                        const osg::Quat outward(.36f * lag, osg::Z_AXIS);
+                        leftAdjust = lower * armAdjust * look.inverse() * outward * look;
+                        mShieldElbowController->setRotate(osg::Quat(.32f * lag, osg::Z_AXIS));
+                    }
+                }
                 for (auto& ctrl : mFirstPersonArmPitchControllers)
                 {
                     if (!ctrl)
@@ -5702,7 +5726,7 @@ namespace MWRender
                         if (left)
                             ctrl->setPostPivotOffset({});
                         if (rotateArms)
-                            ctrl->setRotate(armAdjust);
+                            ctrl->setRotate(left ? leftAdjust : armAdjust);
                         continue;
                     }
                     // Turn the rim down and out to the left as one unit with
@@ -5714,10 +5738,11 @@ namespace MWRender
                     const osg::Quat lower(osg::DegreesToRadians(-6.f * lowerWeight), osg::Y_AXIS,
                         osg::DegreesToRadians(-26.f * lowerWeight), osg::X_AXIS,
                         osg::DegreesToRadians(11.f * lowerWeight), osg::Z_AXIS);
-                    ctrl->setRotate(armAdjust * look.inverse() * lower * motion * look);
+                    ctrl->setRotate(leftAdjust * look.inverse() * lower * motion * look);
                     // Clear the near corner of a tower shield while the wrist
                     // crosses the body at the start of a high lateral windup.
-                    const osg::Vec3f offset(-9.5f, 8.4f, -6.f - mShieldAttackDrop);
+                    const float drop = std::clamp(.105f * (mShieldHeight - 50.f), 0.f, 1.5f);
+                    const osg::Vec3f offset(-9.5f, 8.4f, -6.f - drop);
                     ctrl->setPostPivotOffset(look * (motion * (offset * lowerWeight)));
                 }
             }
@@ -5732,6 +5757,8 @@ namespace MWRender
                 for (auto& ctrl : mFirstPersonArmPitchControllers)
                     if (ctrl)
                         ctrl->setEnabled(false);
+                if (mShieldElbowController)
+                    mShieldElbowController->setEnabled(false);
             }
         }
 
@@ -7291,6 +7318,7 @@ namespace MWRender
             return;
         mFirstPersonNeckController = nullptr;
         mFirstPersonArmPitchControllers = {};
+        mShieldElbowController = nullptr;
         if (mViewMode != VM_FirstPerson)
         {
             mArmPitchFactor = 1.f;
@@ -7337,6 +7365,20 @@ namespace MWRender
                                 mFirstPersonArmPitchControllers[idx] = ctrl;
                             }
                             ++idx;
+                        }
+                        if (hasShieldViewmodel())
+                        {
+                            if (auto it = mNodeMap.find("bip01 l forearm"); it != mNodeMap.end())
+                            {
+                                // Stop the transform path at the forearm itself so the
+                                // rotation is in its parent's (upper arm) joint frame.
+                                auto* forearm = it->second.get();
+                                mShieldElbowController = new RotateController(forearm);
+                                mShieldElbowController->setEnabled(false);
+                                mShieldElbowController->setTransientPose(true);
+                                forearm->addUpdateCallback(mShieldElbowController);
+                                mActiveControllers.emplace_back(forearm, mShieldElbowController);
+                            }
                         }
                     }
                 }

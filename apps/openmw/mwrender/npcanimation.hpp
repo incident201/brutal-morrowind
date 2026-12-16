@@ -622,11 +622,13 @@ namespace MWRender
 
         osg::ref_ptr<RotateController> mFirstPersonNeckController;
         std::array<osg::ref_ptr<RotateController>, 2> mFirstPersonArmPitchControllers;
+        osg::ref_ptr<RotateController> mShieldElbowController;
         float mArmPitchFactor = 1.f;
         bool mArmPitchFactorInitialized = false;
-        float mShieldAttackDrop = 0.f;
+        float mShieldHeight = 0.f;
         float mShieldAttackBlend = 0.f;
-        float targetFirstPersonArmPitchFactor(float pitch) const;
+        float mShieldRestBlend = 0.f;
+        float targetFirstPersonArmPitchFactor(float pitch, bool& restShield) const;
         float mSwimCameraPivotBlend = 0.f;
 
         static bool isFemalePart(const ESM::BodyPart* bodypart);
