@@ -2028,16 +2028,18 @@ namespace MWMechanics
                 // so we have to do this early.
                 prepareHit();
                 resolveMeleeHit();
+                const MWWorld::Ptr victim = mAttackVictim;
+                const osg::Vec3f position = mAttackHitPos;
 
                 if (groupname == "attack1" || groupname == "swimattack1")
                     charClass.hit(
-                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Chop, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
+                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Chop, victim, position, mAttackSuccess, mAttackContactPart);
                 else if (groupname == "attack2" || groupname == "swimattack2")
                     charClass.hit(
-                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Slash, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
+                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Slash, victim, position, mAttackSuccess, mAttackContactPart);
                 else if (groupname == "attack3" || groupname == "swimattack3")
                     charClass.hit(
-                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Thrust, mAttackVictim, mAttackHitPos, mAttackSuccess,mAttackContactPart);
+                        mPtr, mAttackStrength, mAttackWindUp, ESM::Weapon::AT_Thrust, victim, position, mAttackSuccess, mAttackContactPart);
                 mReadyToHit=false;
             }
         }
@@ -2334,6 +2336,10 @@ namespace MWMechanics
         const float strength = mAttackStrength;
         std::vector<MeleeFollowThrough> contacts;
         resolveMeleeHit(sweep ? &contacts : nullptr);
+        // Unequipping a broken weapon can synchronously reset the controller
+        // inside hit(). Keep the target and point alive through damage and Lua.
+        const MeleeFollowThrough impact{ mAttackVictim, mAttackHitPos, mAttackContactPart, mAttackSuccess };
+        const float windUp = mAttackWindUp;
         const auto& cls = mPtr.getClass();
         if (swordKey)
         {
@@ -2341,7 +2347,7 @@ namespace MWMechanics
             // confirmed target wins as usual. On an empty swing the rendered
             // blade can still find a wall *in this frame*. Wait for its sweep
             // before sending a miss to Lua, spending stamina or moving props.
-            if (mAttackVictim.isEmpty() && contacts.empty())
+            if (impact.mTarget.isEmpty() && contacts.empty())
             {
                 const auto& stats = cls.getCreatureStats(mPtr);
                 mPendingSwordMiss.emplace(PendingSwordMiss{ *swordKey, mBrutalWallSwing, attackType, mAttackStrength,
@@ -2351,9 +2357,10 @@ namespace MWMechanics
             ++mBrutalAcceptedStrikes;
             MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, *swordKey);
         }
-        cls.hit(mPtr, mAttackStrength, mAttackWindUp, attackType, mAttackVictim, mAttackHitPos, mAttackSuccess, mAttackContactPart);
+        cls.hit(mPtr, mAttackStrength, windUp, attackType, impact.mTarget, impact.mPosition, impact.mSuccessful,
+            impact.mPart);
         for (const auto& contact : contacts)
-            cls.hit(mPtr, strength, mAttackWindUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
+            cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
                 contact.mPart, false, &weapon);
     }
 
@@ -3057,6 +3064,11 @@ namespace MWMechanics
         auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         MWWorld::Ptr rightWeapon = mBackstab.mWeapon.ptrOrEmpty();
+        // Breaking the dagger can rebuild the viewmodel and clear mBackstab
+        // inside unequipItem. The release key has already committed the hit.
+        const float totalDamage = mBackstab.mTotalDamage;
+        float remaining = std::max(0.f, totalDamage - mBackstab.mDealtDamage);
+        const bool lethal = mBackstab.mLethal;
 
         mPtr.getClass().skillUsageSucceeded(mPtr, ESM::Skill::Sneak, ESM::Skill::Sneak_AvoidNotice);
         mPtr.getClass().skillUsageSucceeded(mPtr, ESM::Skill::ShortBlade, ESM::Skill::Weapon_SuccessfulHit);
@@ -3064,14 +3076,13 @@ namespace MWMechanics
         const osg::Vec3f neckPos = getMeleeTorsoPosition(victim) + osg::Vec3f(0.f, 0.f, 14.f);
         if (!rightWeapon.isEmpty())
         {
-            MWMechanics::reduceWeaponCondition(mBackstab.mTotalDamage * 0.25f, true, rightWeapon, mPtr);
+            MWMechanics::reduceWeaponCondition(totalDamage * 0.25f, true, rightWeapon, mPtr);
             MWMechanics::applyOnStrikeEnchantment(mPtr, victim, rightWeapon, neckPos);
         }
 
         if (!victimStats.isDead())
         {
-            float remaining = std::max(0.f, mBackstab.mTotalDamage - mBackstab.mDealtDamage);
-            if (mBackstab.mLethal)
+            if (lethal)
                 remaining = std::max(remaining, victimStats.getHealth().getCurrent() + 1.f);
             const ESM::RefId weaponId = rightWeapon.isEmpty() ? ESM::RefId() : rightWeapon.getCellRef().getRefId();
             victim.getClass().onHit(
@@ -3631,6 +3642,11 @@ namespace MWMechanics
             mAnimation->disable(sImpaleSword);
             mAnimation->disable(sDaggerThrow);
         }
+        // An interrupted impale still wears the blade if it made contact.
+        // Clear the action before unequipping can re-enter cancellation.
+        const bool interrupted = mAdrenalineFinisher.mImpaled && !mAdrenalineFinisher.mReleased;
+        const float damage = mAdrenalineFinisher.mTotalDamage;
+        MWWorld::Ptr weapon = interrupted ? mAdrenalineFinisher.mWeapon.ptrOrEmpty() : MWWorld::Ptr();
         mAdrenalineFinisher = {};
         if (mPtr.getClass().isActor() && mPtr.getRefData().getCustomData())
         {
@@ -3638,6 +3654,13 @@ namespace MWMechanics
             stats.mBrutalAdrenalineFinisherKind = 0;
             stats.mBrutalAdrenalineFinisherTarget = {};
             stats.mBrutalAdrenalineFinisherEyeLift = 0.f;
+            if (mAnimation && !weapon.isEmpty())
+            {
+                const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+                const auto slot = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                if (slot != inventory.end() && *slot == weapon)
+                    MWMechanics::reduceWeaponCondition(damage * .2f, true, weapon, mPtr);
+            }
         }
     }
 
@@ -3645,13 +3668,13 @@ namespace MWMechanics
     {
         if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::SwordImpale || mAdrenalineFinisher.mImpaled)
             return;
-        mAdrenalineFinisher.mImpaled = true;
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
         if (victim.isEmpty() || !victim.getClass().isNpc())
             return;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         if (victimStats.isDead())
             return;
+        mAdrenalineFinisher.mImpaled = true;
 
         const auto world = MWBase::Environment::get().getWorld();
         const auto sndMgr = MWBase::Environment::get().getSoundManager();
@@ -3697,7 +3720,6 @@ namespace MWMechanics
             const auto& skill = weapon.getClass().getEquipmentSkill(weapon);
             if (!skill.empty())
                 mPtr.getClass().skillUsageSucceeded(mPtr, skill, ESM::Skill::Weapon_SuccessfulHit);
-            MWMechanics::reduceWeaponCondition(mAdrenalineFinisher.mTotalDamage * .2f, true, weapon, mPtr);
             MWMechanics::applyOnStrikeEnchantment(mPtr, victim, weapon, contact);
         }
 
@@ -3738,7 +3760,8 @@ namespace MWMechanics
 
         auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
         auto& victimStats = victim.getClass().getCreatureStats(victim);
-        const MWWorld::Ptr weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
+        MWWorld::Ptr weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
+        const float wear = mAdrenalineFinisher.mImpaled ? mAdrenalineFinisher.mTotalDamage * .2f : 0.f;
 
         if (!victimStats.isDead())
         {
@@ -3764,6 +3787,10 @@ namespace MWMechanics
             victimStats.setHitRecovery(true);
             MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
         }
+        // A broken blade unequips synchronously and clears the paired action.
+        // Finish the hit and hand the victim to physics before releasing it.
+        if (wear > 0.f && !weapon.isEmpty())
+            MWMechanics::reduceWeaponCondition(wear, true, weapon, mPtr);
     }
 
     void CharacterController::onAdrenalineDaggerThrowRelease()
@@ -3906,7 +3933,6 @@ namespace MWMechanics
         if (!weapon.isEmpty())
         {
             mPtr.getClass().skillUsageSucceeded(mPtr, ESM::Skill::ShortBlade, ESM::Skill::Weapon_SuccessfulHit);
-            MWMechanics::reduceWeaponCondition(mAdrenalineFinisher.mTotalDamage * .2f, true, weapon, mPtr);
             MWMechanics::applyOnStrikeEnchantment(mPtr, victim, weapon, contact);
         }
 
@@ -3932,6 +3958,10 @@ namespace MWMechanics
         victimStats.mBrutalAdrenalineFinisherVictimWeapon = mAdrenalineFinisher.mWeapon;
         victimStats.mBrutalAdrenalineFinisherVictimPush = flatDir * 22.f + osg::Vec3f(0.f, 0.f, -15.f);
         victimStats.mBrutalAdrenalineFinisherVictimLethal = mAdrenalineFinisher.mLethal;
+        // The victim must own the complete payload before a broken dagger
+        // changes the equipped set and resets the player's action.
+        if (!weapon.isEmpty())
+            MWMechanics::reduceWeaponCondition(mAdrenalineFinisher.mTotalDamage * .2f, true, weapon, mPtr);
     }
 
     bool CharacterController::updateAdrenalineFinisherVictim(float duration)
