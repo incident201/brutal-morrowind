@@ -280,7 +280,7 @@ namespace MWClass
 
         MWMechanics::applyFatigueLoss(ptr, weapon, attackStrength);
 
-        if (victim.isEmpty() || MWMechanics::isBrutalClinchProtected(victim))
+        if (victim.isEmpty() || MWMechanics::isPairedHitProtected(victim))
             return;
 
         const MWWorld::Class& othercls = victim.getClass();

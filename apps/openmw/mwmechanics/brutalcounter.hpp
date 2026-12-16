@@ -5,7 +5,14 @@ namespace MWMechanics::BrutalCounter
 {
     constexpr double ReactionTime = .25;
     constexpr double ReservationTime = 1.5;
-    constexpr float MinimumReserve = .15f;
+    constexpr double MinimumReserve = .15;
+
+    constexpr bool hasReserve(float current, float maximum)
+    {
+        // Round once to the stat's precision. A float multiplier rejects
+        // 60/400, while dividing the pool can reject 44.85/299.
+        return current >= 1.f && maximum > 0.f && current >= static_cast<float>(maximum * MinimumReserve);
+    }
 
     enum class Phase { None, Reaction, Ready, Committed };
 

@@ -33,7 +33,8 @@ local bash, bashWindup, bashes, usePrev, guardPress = nil, nil, 0, false, nil
 local function sliding()
     return I.BrutalSlide and I.BrutalSlide.status().phase ~= 0
 end
-local function clinching()
+local function pairedAction()
+    if types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self) then return true end
     if not I.BrutalClinch then return false end
     local s=I.BrutalClinch.status()
     return s.active or s.pending
@@ -335,7 +336,7 @@ local function tryKick()
     end
     -- A kick interrupts any sword phase (the engine cancels its pending hit), but
     -- not an unfinished kick: its own animation is the kick's cooldown.
-    if bash or sliding() or clinching() or carrying() or animation.getCompletion(self, 'brutal_kick') ~= nil
+    if bash or sliding() or pairedAction() or carrying() or animation.getCompletion(self, 'brutal_kick') ~= nil
         or animation.getCompletion(self, 'brutal_kick1h') ~= nil
         or animation.getCompletion(self, 'brutal_kick1h_low') ~= nil then
         lastResult = 'busy'
@@ -464,7 +465,7 @@ local function tryBash()
         if kind~=W.ShortBladeOneHand and kind~=W.LongBladeOneHand
             and kind~=W.BluntOneHand and kind~=W.AxeOneHand then return false end
     end
-    if bash or windup or sliding() or clinching() or carrying() or I.UI.getMode() or not isBlockRaised or not isBlockRaised(self)
+    if bash or windup or sliding() or pairedAction() or carrying() or I.UI.getMode() or not isBlockRaised or not isBlockRaised(self)
         or not animation.hasGroup(self, 'brutal_shieldbash')
         or animation.getCompletion(self, 'brutal_kick') ~= nil
         or animation.getCompletion(self, 'brutal_kick1h') ~= nil
@@ -548,7 +549,7 @@ local function updateBlock()
             or kind==types.Weapon.TYPE.MarksmanThrown
     end
     -- For ranged weapons this requests aim/draw cancellation, even when melee guards are disabled.
-    local held = not not request and not types.NPC.isWerewolf(self) and not I.UI.getMode() and not clinching() and not carrying() and input.isMouseButtonPressed(C.blockButton)
+    local held = not not request and not types.NPC.isWerewolf(self) and not I.UI.getMode() and not pairedAction() and not carrying() and input.isMouseButtonPressed(C.blockButton)
     -- Send changes only; the native controller decides whether the shield can rise.
     if held ~= blockHeld then
         blockHeld = held
@@ -566,7 +567,7 @@ local function update(dt)
         if bash then animation.cancel(self,'brutal_shieldbash') end
         bash,bashWindup,guardPress,bashVisualTarget=nil,nil,nil,nil
     end
-    if clinching()then
+    if pairedAction()then
         -- A queued local hit must not leak into the paired action after its
         -- animation was rejected by native ownership.
         windup,bash,bashWindup,activeKick,activeKickSpeed,bashVisualTarget=nil,nil,nil,nil,nil,nil
@@ -667,7 +668,7 @@ local function tryWipeWeapon()
     if not settings.get('enabled') or I.UI.getMode() or types.Actor.isDead(self)
         or types.NPC.isWerewolf(self)
         or types.Actor.getStance(self) ~= types.Actor.STANCE.Weapon
-        or clinching() or carrying() then return end
+        or pairedAction() or carrying() then return end
     if type(types.Player._requestWeaponWipe) == 'function' then
         types.Player._requestWeaponWipe(self, true)
     end

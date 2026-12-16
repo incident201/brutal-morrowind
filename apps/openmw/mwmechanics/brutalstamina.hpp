@@ -8,7 +8,7 @@ namespace MWMechanics::BrutalStamina
     constexpr double RecoveryDelay = .35;
     constexpr double SeriesWindow = 1.5;
     constexpr float PlayerRegenFraction = 1.56f / 18.f;
-    constexpr float ExhaustionReserve = .15f;
+    constexpr double ExhaustionReserve = .20;
     constexpr float ExhaustedDamageMultiplier = .25f;
     constexpr float JumpBaseFraction = .5f / 9.f;
     // Adaptive NPC combat stamina: slower regen and longer impact pauses than the player
@@ -37,18 +37,22 @@ namespace MWMechanics::BrutalStamina
         int mFastSeries = 0;
         float mSwingCost = 0.f; // Current stroke's ordinary fee, replaced by a guard fee on contact.
         bool mExhausted = false;
+        bool mGrabAttempted = false; // One opportunity shared by the player's opponents until actual recovery.
         bool mGuardCostPaid = false; // Reset for each independent native melee stroke.
         bool mExhaustedStrike = false; // Snapshot before this stroke spends fatigue; shared by sweep contacts.
     };
 
     inline bool exhausted(const State& state, float current, float maximum)
     {
-        return current <= 0.f || (state.mExhausted && current < std::max(0.f, maximum) * ExhaustionReserve);
+        const float reserve = static_cast<float>(std::max(0.f, maximum) * ExhaustionReserve);
+        return current <= 0.f || (state.mExhausted && current < reserve);
     }
 
     inline bool updateExhaustion(State& state, float current, float maximum)
     {
         state.mExhausted = exhausted(state, current, maximum);
+        if (!state.mExhausted)
+            state.mGrabAttempted = false;
         return state.mExhausted;
     }
 
@@ -58,8 +62,10 @@ namespace MWMechanics::BrutalStamina
         state.mSwingCost = 0.f;
         state.mExhaustedStrike = weak;
         // A strong snapshot also ends a recovered episode before its cost
-        // can take the reserve below 15% again without reaching zero.
+        // can take the reserve below 20% again without reaching zero.
         state.mExhausted = weak;
+        if (!weak)
+            state.mGrabAttempted = false;
     }
 
     inline float blockSkillMultiplier(float skill)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Import Dark Messiah's guard animation clips for humanoid NPCs.
+"""Import Dark Messiah's humanoid combat clips and the paired player reaction.
 
-The output contains data from the user's game. Player animation is not touched.
+The output contains data from the user's game.
 """
 import argparse
 import hashlib
@@ -16,7 +16,7 @@ from dm_sources import archives, entries, extract, store
 from import_first_person import Importer, ROOT, FPS
 from inspect_mdl import load_mdl
 from retarget_kf import quat_matrix, matrix_quat
-from import_viewmodel import frame, to4, SIDES
+from import_viewmodel import frame, to4, SIDES, Viewmodel
 
 
 def sample_quaternion(values, frame):
@@ -189,6 +189,13 @@ class GuardImporter(Importer):
             clav,upper,fore,hand=names['mw'];_,ds,de,dh=names['dm'];scale=self.arm_scale[side]
             shoulder=world[upper][:3,3];Rh=self.basis@dm[dh][:3,:3]@self.hand_map[side]
             target=shoulder+scale*self.basis@(dm[dh][:3,3]-dm[ds][:3,3])
+            if side == 'L' and base[2].name == '@attack_grab':
+                # The orc can hold a human above the floor with a level forearm.
+                # A human attacker has to raise the arm and keep the held body
+                # outside its own chest through the backswing.
+                weight = np.interp(time * base[2].fps, [0, 6, 32, 63, 67, 73], [0, 14, 17, 15, 26, 0])
+                target[2] += weight
+                target[1] = max(target[1], min(weight / 14., 1.) * 39.)
             if side=='R':
                 handle=dm[self.attachments['RightHand'][0]]@self.attachments['RightHand'][1]@self.sword_idle
                 target=shoulder+scale*self.basis@(handle[:3,3]-dm[ds][:3,3])-Rh@self.nodes['Weapon Bone'].translation
@@ -290,8 +297,15 @@ class GuardImporter(Importer):
                                                     'brutal_npc_bow_kick') or group.startswith((
                 'hit','brutal_clinch','brutal_npc_dodge','brutal_npc_bash','brutal_npc_kick',
                 'brutal_npc_block_attack','brutal_npc_attack'))
-            q=q if armed else matrix_quat(self.nodes[name].rotation)
+            relaxed = matrix_quat(self.nodes[name].rotation)
+            q=q if armed or (group in ('brutal_npc_grab', 'brutal_player_held') and name.startswith('Bip01 R')) else relaxed
             keys=[[rows[0][0],*q],[rows[-1][0],*q]]
+            if group == 'brutal_npc_grab' and name.startswith('Bip01 L'):
+                marks = {label: float(t) for t, label in textkeys}
+                contact, release = marks['grab contact'], marks['grab release']
+                curled = sample_quaternion(np.array([relaxed, self.grip[name]]), .56)
+                keys = [[0., *relaxed], [contact, *relaxed], [contact+.1, *curled],
+                        [release-.06, *curled], [release+.04, *relaxed], [rows[-1][0], *relaxed]]
             if grip_at is not None and name.startswith('Bip01 R'):
                 relaxed=matrix_quat(self.nodes[name].rotation);held=self.grip[name]
                 keys=[[rows[0][0],*relaxed],[grip_at-.06,*relaxed],[grip_at,*held],[rows[-1][0],*held]]
@@ -323,6 +337,115 @@ class GuardImporter(Importer):
             t, p = self.segment(self.clip('guard', clip))
             marks = [(0, 'start'), (float(t[-1]), 'stop')]
             self.write(out, group, [(0, t, p)], marks)
+
+    def player_grab(self, out):
+        """One retimed clock for the orc, player and original head track."""
+        from SourceIO.library.models.mdl.structs.sequence import StudioSequence
+        model = self.resource('mm/models/npc/orc/npc_orc_animations_combat.mdl')
+        self.models['orc'] = load_mdl(model, ROOT/'third_party/SourceIO')
+        buf, header, _, animations = self.models['orc']
+        grab = self.clip('orc', '@attack_grab')
+        victim = self.clip('player_animations', '@player_grabed')
+        head = self.clip('player_head_mvt', '@player_grabed')
+        buf.seek(header.local_sequence_offset)
+        for _ in range(header.local_sequence_count):
+            seq = StudioSequence.from_buffer(buf, header.version)
+            if any(animations[k].name == grab[2].name for k in seq.anim_desc_indices):
+                events = {e.event: e.cycle * self.duration(grab) for e in seq.events}
+                if 2137 in events and 2138 in events:
+                    break
+        else:
+            raise ValueError('Missing orc grab sequence')
+        # The source attachment and release events delimit the paired tracks.
+        start, end = events[2137], events[2138]
+        if abs(end - start - self.duration(victim)) > 1 / victim[2].fps or self.duration(head) != self.duration(victim):
+            raise ValueError('Unsynchronised orc and player grab clips')
+
+        # Give the player time to evade. Shorten the stationary hold, retaining
+        # the lifted struggle and the last half-second of the throwing motion.
+        contact, release = .5, 2.3
+        stop = release + self.duration(grab) - end
+        keys = [0., contact, contact + .8, release - .5, release, stop]
+        frames = [0., start, start + .9, end - .5, end, self.duration(grab)]
+        original = self.reference
+        try:
+            self.reference = self.globals(self.clip('orc', '@idle_0'), 0.)
+            # Calibrate floor height to native feet, independently from the
+            # larger orc's bind height. Horizontal movement belongs to the engine.
+            neutral = self.target_world({})
+            feet = ['Bip01 L Foot', 'Bip01 R Foot']
+            ground = min(neutral[k][2, 3] for k in feet)
+            times = np.unique(np.r_[np.linspace(0., stop, round(stop * FPS) + 1), contact, release])
+            poses = []
+            self.roll_state = {}
+            for t in times:
+                pose = self.pose(grab, float(np.interp(t, keys, frames)))
+                world = self.target_world(pose)
+                dz = ground - min(world[k][2, 3] for k in feet)
+                pose['_pelvis_translation'] = self.nodes['Bip01 Pelvis'].translation + self.rest['Bip01'].T @ [0., 0., dz]
+                poses.append(pose)
+            self.segment_records.append(dict(clip=grab[2].name, source=frames, clock=keys))
+            # Key the rest root explicitly. Native two-handed stances can
+            # otherwise leave a residual body yaw underneath both clips.
+            self.write(out, 'brutal_npc_grab', [(0., times, poses)],
+                       [(0., 'start'), (contact, 'grab contact'), (release, 'grab release'), (stop, 'stop')],
+                       root_velocity=(0., 0., 0.), blend_duration=.12)
+
+            self.reference = self.globals(self.clip('player_animations', '@reference'), 0.)
+            self.roll_state = {}
+            times = np.linspace(0., release - contact, round((release - contact) * FPS) + 1)
+            poses = []
+            for t in times:
+                source = float(np.interp(t + contact, keys, frames) - start)
+                pose = self.pose(victim, source)
+                pose['_pelvis_translation'] = self.nodes['Bip01 Pelvis'].translation
+                # Bake the camera layer into the visible full-body rig. The
+                # first-person eye follows the same head into physical flight.
+                matrix = self.source_world(head, source)['polySurface1']
+                pitch, yaw, roll = Viewmodel.camera_motion(matrix)[1] * [.50, .40, .40]
+                turn = np.eye(3)
+                for angle, axis in [(-yaw, 2), (-pitch, 0), (roll, 1)]:
+                    q = np.zeros(4)
+                    q[axis], q[3] = np.sin(angle/2), np.cos(angle/2)
+                    turn = turn @ quat_matrix(q)
+                world = self.target_world(pose)
+                # This motion was authored without equipped items. Open from
+                # the shoulders on contact and let the arms swing back out on
+                # release. Keep the elbow, wrist, shield and grip local to the
+                # existing chain, so a blade cannot pivot inside a closed fist.
+                spread = np.radians(np.interp(t, [0., .18, .62, 1.28, 1.8], [19, 26, 13, 16, 23]))
+                wind = np.clip((t - 1.56) / .24, 0., 1.)
+                wind = wind * wind * (3. - 2. * wind)
+                for side, sign in [('L', 1.), ('R', -1.)]:
+                    clav, upper, _, _ = SIDES[side]['mw']
+                    swing = quat_matrix([0., sign * np.sin(.5 * spread), 0., np.cos(.5 * spread)])
+                    # Sweep the flexed arm out as well. A long pommel would
+                    # otherwise pass through the outstretched forearm.
+                    if side == 'L':
+                        angle = .45 * np.radians(np.interp(t, [0., .1, .24, .45], [0., 29., 29., 0.]))
+                    else:
+                        # Keep a long haft outboard throughout the struggle.
+                        angle = -np.radians(np.interp(t, [0., .1, .24, .45, 1.34, 1.54],
+                                                       [0., 29., 29., 15., 15., 0.]))
+                    swing = quat_matrix([0., 0., np.sin(angle/2), np.cos(angle/2)]) @ swing
+                    pose[upper] = matrix_quat(world[clav][:3, :3].T @ swing @ world[upper][:3, :3])
+                    # As the shoulder accelerates the torso, let the knees
+                    # lead the free flight. Keep a little asymmetry and fold
+                    # the shins, so the feet clear the attacker on the way out.
+                    for part, degrees in [('Thigh', 30 + 6 * sign), ('Calf', -22)]:
+                        bone = f'Bip01 {side} {part}'
+                        angle = np.radians(degrees) * wind
+                        swing = quat_matrix([np.sin(.5 * angle), 0., 0., np.cos(.5 * angle)])
+                        parent = world[self.parents[bone]][:3, :3]
+                        pose[bone] = matrix_quat(parent.T @ swing @ world[bone][:3, :3])
+                neck = world['Bip01 Neck'][:3, :3]
+                pose['Bip01 Head'] = matrix_quat(neck.T @ turn @ world['Bip01 Head'][:3, :3])
+                poses.append(pose)
+            self.segment_records.append(dict(clip=victim[2].name, duration=release - contact))
+            self.write(out, 'brutal_player_held', [(0., times, poses)],
+                       [(0., 'start'), (release - contact, 'stop')], root_velocity=(0., 0., 0.), blend_duration=.1)
+        finally:
+            self.reference = original
 
     def weapon_guard(self,out,attacks=(('chop','@attack_top'),('slash','@attack_left'),('thrust','@attack_bottom'))):
         segments=[];marks=[(0,'start'),(0,'brutal continuous release')];offset=0.
@@ -574,6 +697,7 @@ def main():
             i.loop_guard(wounded,'walk'+direction+suffix,'a_Hurtwalk'+compass,vector)
     i.weapon_guard(wounded,(('chop','@attack_wounded_1'),('slash','@attack_wounded_2'),('thrust','@attack_wounded_1')))
     wounded_records,i.group_records=i.group_records,records
+    i.player_grab(out)
     if a.native_guard_animation is not None:
         paired=write_native_paired_guards(a.skeleton,a.native_guard_animation,a.output)
         i.group_records.update(paired['groups'])
@@ -581,9 +705,10 @@ def main():
     (a.output/'npc-import.json').write_text(json.dumps({'converter':'import_npc.py','clips':i.provenance,
         'source_sha256':hashlib.sha256((a.work_dir/'npc_guard_combat_animations.mdl').read_bytes()).hexdigest(),
         'outputs':{path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(out.iterdir()) if path.suffix in ('.kf','.yaml')},
-        'inputs':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (a.skeleton,a.grip_animation,i.attachment_model,*native_guard_sources)},
+        'inputs':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (a.skeleton,a.grip_animation,i.attachment_model,a.work_dir/'npc_orc_animations_combat.mdl',a.work_dir/'player_animations.mdl',a.work_dir/'player_head_mvt.mdl',*native_guard_sources)},
         'coverage':{'converted':['idle','one-handed sword','shield block','hanging weapon guard','small upper-body hit reactions','heavy full-body kick reaction','walk/run in four directions',
-                                 'wounded idle, hurt walk and one-handed attacks','weapon pickup from the ground and from a table']
+                                 'wounded idle, hurt walk and one-handed attacks','weapon pickup from the ground and from a table',
+                                 'paired NPC grab and player lift with head motion']
                     +(['native paired close/wide weapon guards'] if native_guard_sources else []),
                     'fallback':['two-handed melee attacks and locomotion','hand-to-hand','bow','crossbow','thrown weapons','spell casting','sneak','jump','death/get-up']},
         'groups':i.group_records,'wounded_groups':wounded_records,

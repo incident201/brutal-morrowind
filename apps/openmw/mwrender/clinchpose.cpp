@@ -242,6 +242,70 @@ namespace MWRender
         return carrier && root ? -osg::Matrixf::transform3x3(osg::Vec3f(carrier->getTrans()), *root).z() : 0.f;
     }
 
+    void NpcAnimation::fitPlayerGrabPose()
+    {
+        if (!mPlayerDeathView || isRagdollPose() || mPtr.isEmpty())
+            return;
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (!stats.isHeldByNpc() || stats.isDead())
+            return;
+        const auto npc = stats.mBrutalGrabber.ptrOrEmpty();
+        auto* attacker = npc.isEmpty() ? nullptr
+            : dynamic_cast<NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(npc));
+        if (!attacker)
+            return;
+        const auto hand = attacker->getBoneWorldMatrix("Bip01 L Hand");
+        const auto neck = getBoneWorldMatrix("Bip01 Neck");
+        auto pelvis = getBoneWorldMatrix("Bip01 Pelvis");
+        if (!hand || !neck || !pelvis)
+            return;
+
+        // Both skeletons have just evaluated their native keyframes. Carry the
+        // entire animated body by the neck, never stretch a spine or constrain
+        // the ragdoll by one joint. The next frame re-evaluates the pelvis KF.
+        const float yaw = npc.getRefData().getPosition().rot[2];
+        const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+        const auto finger = attacker->getBoneWorldMatrix("Bip01 L Finger2");
+        osg::Vec3f palm = finger ? (hand->getTrans() + finger->getTrans()) * .5f : hand->getTrans();
+
+        // Shorter attackers need to raise the shoulder angle, especially in
+        // the follow-through. Measure the animated leg extension (including
+        // the struggle) and rotate the entire arm about its real socket.
+        const auto left = getBoneWorldMatrix("Bip01 L Foot");
+        const auto right = getBoneWorldMatrix("Bip01 R Foot");
+        const auto shoulder = attacker->getBoneWorldMatrix("Bip01 L UpperArm");
+        if (left && right && shoulder)
+        {
+            const float floor = std::max(npc.getRefData().getPosition().pos[2], mPtr.getRefData().getPosition().pos[2]);
+            const float height = neck->getTrans().z() - std::min(left->getTrans().z(), right->getTrans().z());
+            const osg::Vec3f pivot = shoulder->getTrans();
+            const osg::Vec3f arm = palm - pivot;
+            const float z = std::min(floor + height + 10.f - pivot.z(), arm.length() * .85f);
+            const auto upper = attacker->getNodeMap().find("Bip01 L UpperArm");
+            if (z > arm.z() && upper != attacker->getNodeMap().end())
+            {
+                osg::Vec3f desired(arm.x(), arm.y(), 0.f);
+                desired.normalize();
+                desired *= std::sqrt(std::max(0.f, arm.length2() - z * z));
+                desired.z() = z;
+                osg::Quat rise;
+                rise.makeRotate(arm, desired);
+                mClinchSourcePose.emplace_back(upper->second, upper->second->getMatrix());
+                attacker->setBoneWorldMatrix("Bip01 L UpperArm", *shoulder * osg::Matrixf::translate(-pivot)
+                    * osg::Matrixf::rotate(rise) * osg::Matrixf::translate(pivot));
+                if (attacker->mSkeleton)
+                    attacker->mSkeleton->markDirty();
+                palm = pivot + desired;
+            }
+        }
+        const auto target = palm + forward * 5.f;
+        const float t = std::clamp(getCurrentTime("brutal_player_held") / .12f, 0.f, 1.f);
+        pelvis->setTrans(pelvis->getTrans() + (target - neck->getTrans()) * (t * t * (3.f - 2.f * t)));
+        setBoneWorldMatrix("Bip01 Pelvis", *pelvis);
+        if (mSkeleton)
+            mSkeleton->markDirty();
+    }
+
     void NpcAnimation::fitSwordClinchPose(osg::NodeVisitor& visitor)
     {
         // Refresh even on cancellation/death/paused frames without runAnimation.

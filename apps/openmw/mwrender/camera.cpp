@@ -268,11 +268,32 @@ namespace MWRender
         mPlayerDeathView->elapsed = *elapsed;
     }
 
-    void Camera::startPlayerKnockdownView()
+    void Camera::startPlayerGrabView()
+    {
+        initPlayerHeadView(false);
+        // Keep looking at the attacker through the paired head animation.
+        // The fall nod starts only when the physical body leaves the hand.
+        mPlayerDeathView->pitchDrop = 0.f;
+        mPlayerDeathView->grabEntry = mPlayerDeathView->orientation;
+        mPlayerDeathView->grabEye = mPosition;
+        // The normal gameplay camera sits behind the full-body brow. Use
+        // the front of the head for the lift and the subsequent fall.
+        if (const auto head = mAnimation ? mAnimation->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
+        {
+            const osg::Quat heading(-mTrackingPtr.getRefData().getPosition().rot[2], osg::Z_AXIS);
+            const auto eye = osg::Vec3d(head->getTrans()) + heading * osg::Vec3d(0., 8., 8.);
+            mPlayerDeathView->eyeInHead = eye * osg::Matrixd::inverse(*head);
+        }
+        updatePlayerDeathView();
+    }
+
+    void Camera::startPlayerKnockdownView(bool thrown)
     {
         if (mPlayerDeathView && mPlayerDeathView->death)
             return;
         initPlayerHeadView(false);
+        if (thrown)
+            mPlayerDeathView->nodDuration = .42f;
         updatePlayerDeathView();
     }
 
@@ -330,7 +351,7 @@ namespace MWRender
         }
         else
         {
-            const float t = std::clamp(death.elapsed / .72f, 0.f, 1.f);
+            const float t = std::clamp(death.elapsed / death.nodDuration, 0.f, 1.f);
             droop = death.initialDroop + (death.pitchDrop - death.initialDroop) * t * t * (3.f - 2.f * t);
         }
 
@@ -359,6 +380,14 @@ namespace MWRender
                 * std::sqrt(1.f + dx * dx + dy * dy) + .25f, 2.f, 6.f);
             const float radius = std::max(3.f, eyeRadius);
             osg::Vec3d headPos = eye;
+            const auto& stats = mTrackingPtr.getClass().getCreatureStats(mTrackingPtr);
+            if (stats.isHeldByNpc() && mMode == Mode::FirstPerson)
+            {
+                // A steep pitch moves the normal first-person eye around its
+                // neck pivot. Ease that offset out before resolving clearance.
+                const double t = std::clamp(death.elapsed / .13, 0., 1.);
+                headPos = death.grabEye + (eye - death.grabEye) * (t * t * (3. - 2. * t));
+            }
             constexpr int worldGeometry = (MWPhysics::CollisionMask_Default & ~MWPhysics::Layers::ACTOR)
                 | MWPhysics::Layers::CAMERA_ONLY;
             const auto findFloor = [&](const osg::Vec3d& point) {
@@ -402,7 +431,29 @@ namespace MWRender
                 }
             }
 
-            const osg::Quat eyes = death.orientationInHead * boneRotation(*head);
+            osg::Quat eyes = death.orientationInHead * boneRotation(*head);
+            // Attacker and victim can have quite different heights. Follow the
+            // face during the lift, retaining part of the authored head motion.
+            // Rebase the physical fall on this last gaze at release.
+            if (stats.isHeldByNpc())
+            {
+                const auto npc = stats.mBrutalGrabber.ptrOrEmpty();
+                const auto* actor = npc.isEmpty() ? nullptr : MWBase::Environment::get().getWorld()->getAnimation(npc);
+                if (const auto face = actor ? actor->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
+                {
+                    const osg::Vec3d delta = osg::Vec3d(face->getTrans()) - headPos + up * 3.;
+                    const double pitch = std::atan2(delta.z(), std::hypot(delta.x(), delta.y()));
+                    const auto look = osg::Quat(pitch, osg::Vec3d(1., 0., 0.))
+                        * osg::Quat(-std::atan2(delta.x(), delta.y()), up);
+                    const double t = std::clamp(death.elapsed / .38, 0., 1.);
+                    // Let the gaze follow the head back into the throw. Tracking
+                    // the face too closely as the arm swings past it causes a whip pan.
+                    const double swing = std::clamp((death.elapsed - .85) / .55, 0., 1.);
+                    osg::Quat mixed;
+                    mixed.slerp(.86 - .28 * swing * swing * (3. - 2. * swing), eyes, look);
+                    eyes.slerp(t * t * (3. - 2. * t), death.grabEntry, mixed);
+                }
+            }
             const auto neck = mAnimation->getBoneWorldMatrix("Bip01 Neck");
             const double step = osg::DegreesToRadians(180.) * std::exchange(death.nodTimeStep, 0.f);
             PlayerViewGaze gaze;

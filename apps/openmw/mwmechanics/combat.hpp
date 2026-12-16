@@ -52,7 +52,7 @@ namespace MWMechanics
     void restoreCombatAttackId(std::uint64_t id);
     bool supportsRangedFinisher(ESM::RefId weaponType);
 
-    bool isBrutalClinchProtected(const MWWorld::Ptr& actor);
+    bool isPairedHitProtected(const MWWorld::Ptr& actor);
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor);
     bool rollExhaustedPlayerGuardBreakerKnockdown(const MWWorld::Ptr& target);
     bool isBrutalWeakMeleeStrike(const MWWorld::Ptr& actor);

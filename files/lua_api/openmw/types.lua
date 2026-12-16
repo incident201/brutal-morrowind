@@ -208,6 +208,13 @@
 -- @return #boolean
 
 ---
+-- Returns true while a hostile NPC is physically holding this actor.
+-- The approach, reach and subsequent ragdoll fall are excluded.
+-- @function [parent=#Actor] isHeldByNpc
+-- @param openmw.core#GameObject actor
+-- @return #boolean
+
+---
 -- Sets whether the actor is in hit recovery.
 -- Available in global and local scripts. Can only be used on self in local scripts.
 -- @function [parent=#Actor] setHitRecovery

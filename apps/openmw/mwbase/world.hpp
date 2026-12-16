@@ -351,6 +351,7 @@ namespace MWBase
             return false;
         }
         virtual MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const = 0;
+        virtual bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity) = 0;
         // knockDown: a living ragdoll fall on open ground (Dark Messiah's chancetofall).
         // slideTrip: the sliding boot enters at the shins; other knockdowns use the chest.
         virtual bool applyNpcKick(

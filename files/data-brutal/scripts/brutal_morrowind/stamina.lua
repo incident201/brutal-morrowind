@@ -38,6 +38,7 @@ local function actionUsesStamina()
     return settings.get('enabled') == true
 end
 
+local exhaustionReserve = 0.20 -- BrutalStamina::ExhaustionReserve, including the vanilla fallback
 local function updateVanillaExhaustion()
     if not settings.get('enabled') or isGodMode() then
         vanillaExhausted = false
@@ -46,7 +47,7 @@ local function updateVanillaExhaustion()
     local frac = fatigueFraction()
     if frac <= 0 then
         vanillaExhausted = true
-    elseif frac >= 0.15 then
+    elseif frac >= exhaustionReserve then
         vanillaExhausted = false
     end
     return vanillaExhausted
@@ -65,7 +66,7 @@ local function isExhausted()
         local frac = fatigueFraction()
         if frac <= 0 then
             sprintExhausted = true
-        elseif frac >= 0.15 then
+        elseif frac >= exhaustionReserve then
             sprintExhausted = false
         end
         return sprintExhausted
@@ -113,14 +114,17 @@ local function update()
     elseif not I.UI.getMode() then
         shift, alt = input.getBooleanActionValue('BrutalSprint'), input.isAltPressed()
     end
-    if I.BrutalClinch and I.BrutalClinch.status().active then shift,alt=false,false end
+    if types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
+        or (I.BrutalClinch and I.BrutalClinch.status().active) then
+        shift,alt=false,false
+    end
     local fraction = fatigueFraction()
     local staminaEnabled = sprintUsesStamina() and not isGodMode()
     local overloaded = types.Actor.getEncumbrance(self) > types.Actor.getCapacity(self)
     local exhausted = staminaEnabled and (settings.get('staminaEnabled') and isExhausted() or updateVanillaExhaustion())
     -- Unified exhaustion rule (same as kick, slide, and shield bash):
     -- sprint can start whenever not exhausted and fatigue > 0; draining to 0
-    -- triggers exhaustion until fatigue recovers to the 15% reserve.
+    -- triggers exhaustion until fatigue recovers to the 20% reserve.
     if not shift or overloaded or (staminaEnabled and fraction <= 0) or types.Actor.isSwimming(self) then
         sprinting = false
     elseif not shiftWasDown and (not staminaEnabled or (not exhausted and fraction > 0)) then

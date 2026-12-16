@@ -1,0 +1,508 @@
+#include "playergrab.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <utility>
+
+#include <components/esm3/loadweap.hpp>
+#include <components/settings/values.hpp>
+
+#include "../mwbase/environment.hpp"
+#include "../mwbase/luamanager.hpp"
+#include "../mwbase/mechanicsmanager.hpp"
+#include "../mwbase/world.hpp"
+#include "../mwphysics/raycasting.hpp"
+#include "../mwrender/camera.hpp"
+#include "../mwrender/npcanimation.hpp"
+#include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
+#include "../mwworld/inventorystore.hpp"
+
+#include "actors.hpp"
+#include "actorutil.hpp"
+#include "character.hpp"
+#include "combat.hpp"
+#include "creaturestats.hpp"
+#include "npcstats.hpp"
+#include "weapontype.hpp"
+
+namespace MWMechanics
+{
+    namespace
+    {
+        using Phase = CreatureStats::GrabPhase;
+        using namespace MWPhysics;
+        constexpr int surfaces = Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR;
+        constexpr int obstacles = surfaces | Layers::DYNAMIC_WORLD | Layers::ACTOR;
+        constexpr std::string_view grabGroup = "brutal_npc_grab";
+        constexpr std::string_view heldGroup = "brutal_player_held";
+
+        osg::Vec3f forward(float yaw)
+        {
+            return { std::sin(yaw), std::cos(yaw), 0.f };
+        }
+
+        float yawOf(const osg::Vec3f& v)
+        {
+            return std::atan2(v.x(), v.y());
+        }
+
+        float angle(float radians)
+        {
+            return std::remainder(radians, 2.f * osg::PIf);
+        }
+
+        osg::Vec3f up(float amount)
+        {
+            return { 0.f, 0.f, amount };
+        }
+
+        bool ready(const MWWorld::Ptr& ptr, const CharacterController& ctrl)
+        {
+            const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            return ptr.isInCell() && ptr.getRefData().isEnabled() && ptr.getRefData().getBaseNode()
+                && !ptr.getClass().getNpcStats(ptr).isWerewolf() && !stats.isDead() && !stats.isParalyzed()
+                && !stats.getKnockedDown() && (stats.isHeldByNpc() || !ctrl.isKnockedDown()) && !ctrl.isKnockedOut()
+                && !stats.wasTeleported() && !stats.mBrutalClinchActive && !ctrl.isScriptedAnimPlaying()
+                && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() && !stats.mBrutalBackstabVictim
+                && !stats.mBrutalGroundFinisherVictim && !stats.mBrutalAdrenalineFinisherVictim
+                && !stats.mBrutalBackstabPhase && !stats.mBrutalAdrenalineFinisherKind && !stats.mBrutalSlidePhase;
+        }
+
+        bool meleeHandFree(const MWWorld::Ptr& actor)
+        {
+            auto& inv = actor.getClass().getInventoryStore(actor);
+            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            // A two-handed weapon rests in the right hand during the reach.
+            // A shield stored behind it in the inventory is not drawn.
+            if (right != inv.end())
+            {
+                if (right->getType() != ESM::Weapon::sRecordId)
+                    return false;
+                const auto* weapon = getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType);
+                if (weapon->mWeaponClass != ESM::WeaponType::Melee)
+                    return false;
+                if (weapon->mFlags & ESM::WeaponType::TwoHanded)
+                    return true;
+            }
+            return inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) == inv.end();
+        }
+
+        bool canGrab(
+            const MWWorld::Ptr& attacker, const MWWorld::Ptr& player, const CharacterController& ctrl, double now)
+        {
+            const auto& stats = attacker.getClass().getCreatureStats(attacker);
+            const auto& ai = stats.getAiSequence();
+            MWWorld::Ptr target;
+            if (!ai.getCombatTarget(target) || target != player || ai.isFleeing() || ai.isBrutalFleeing()
+                || stats.getDrawState() != DrawState::Weapon || stats.getHitRecovery() || ctrl.isRecovery()
+                || !ready(attacker, ctrl) || stats.mBrutalPickupPhase || stats.mBrutalGuardBrokenUntil > now
+                || !BrutalGrab::able(stats.getAttribute(ESM::Attribute::Strength).getModified(),
+                    stats.getFatigue().getCurrent(), stats.getFatigue().getBase())
+                || !meleeHandFree(attacker))
+                return false;
+            const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(attacker);
+            return !controls || (!controls->mDisableAI && !controls->mBrutalExternalAiBlockNative);
+        }
+
+        // All tests below use the same Jolt geometry as the living ragdoll.
+        // Query full trajectories only when the low-health exhaustion gate opens.
+        struct ThrowSpace
+        {
+            const RayCastingInterface& rays;
+            const MWWorld::Ptr& player;
+            std::array<MWWorld::ConstPtr, 2> participants;
+            osg::Vec3f base;
+            float radius;
+            float halfHeight;
+            float arm;
+
+            bool clear(const osg::Vec3f& from, const osg::Vec3f& to, float size) const
+            {
+                return !rays.castSphere(from, to, size, obstacles, 0xff, participants).mHit;
+            }
+
+            bool canLift(float yaw) const
+            {
+                const auto start = player.getRefData().getPosition().asVec3();
+                const auto hold = base + forward(yaw) * arm;
+                return clear(start + up(halfHeight), hold + up(halfHeight * 1.4f), radius)
+                    && clear(start + up(halfHeight * 1.8f), hold + up(halfHeight * 2.35f), radius * .75f);
+            }
+
+            bool canTurn(float yaw, float turn) const
+            {
+                const int steps = std::max(1, static_cast<int>(std::ceil(std::abs(turn) / .4f)));
+                auto pos = base + forward(yaw) * arm;
+                for (int i = 1; i <= steps; ++i)
+                {
+                    const auto next = base + forward(yaw + turn * i / steps) * arm;
+                    for (float height : { .6f, 1.4f, 2.15f })
+                        if (!clear(pos + up(halfHeight * height), next + up(halfHeight * height), radius))
+                            return false;
+                    pos = next;
+                }
+                return true;
+            }
+
+            bool flightClear(const osg::Vec3f& start, const osg::Vec3f& direction, float speed) const
+            {
+                // A hip trajectory alone can just clear a bridge railing,
+                // leaving both legs on its other side. Check the bent knees
+                // until the descending part of the arc reaches walkable steps.
+                for (float offset : { -.5f, 0.f, .65f })
+                {
+                    auto prev = start + up(offset * halfHeight);
+                    const int steps = offset < 0.f ? 3 : 5;
+                    for (int i = 1; i <= steps; ++i)
+                    {
+                        const float time = BrutalGrab::FlightTime * i / 5.f;
+                        const auto next = start + direction * (speed * time)
+                            + up(offset * halfHeight + BrutalGrab::flightHeight(time));
+                        if (!clear(prev, next, radius))
+                            return false;
+                        prev = next;
+                    }
+                }
+                return true;
+            }
+
+            float launchSpeed(const osg::Vec3f& start, const osg::Vec3f& direction, bool planning) const
+            {
+                for (float speed : { BrutalGrab::Speed, BrutalGrab::ShortSpeed })
+                {
+                    // The hand releases the pelvis off centre. Leave shoulder
+                    // room past bystanders while planning. At release the
+                    // actual pelvis and the arc sweeps replace this estimate.
+                    if (planning
+                        && rays
+                            .castSphere(start, start + direction * (speed * BrutalGrab::FlightTime), 1.65f * radius,
+                                Layers::ACTOR, 0xff, participants)
+                            .mHit)
+                        continue;
+                    if (flightClear(start, direction, speed))
+                        return speed;
+                }
+                return 0.f;
+            }
+
+            float depth(const osg::Vec3f& direction, float reach) const
+            {
+                float drop = std::numeric_limits<float>::max();
+                const osg::Vec3f side(-direction.y(), direction.x(), 0.f);
+                for (float width : { 0.f, -.7f, .7f })
+                {
+                    const auto origin = base + side * (radius * width);
+                    const auto floor = [&](float distance, float z) -> std::optional<float> {
+                        // Start above the original floor even after a drop so
+                        // that a narrow trench with a far bank is not a cliff.
+                        const auto p = origin + direction * distance;
+                        const auto hit
+                            = rays.castRay(p + up(.65f * halfHeight), p - up(4096.f), surfaces | Layers::WATER);
+                        if (!hit.mHit)
+                            return std::nullopt;
+                        // The bevel on the lip is not a new walkable tread.
+                        return hit.mHitNormal.z() < .5f ? z : hit.mHitPos.z() - base.z();
+                    };
+                    drop = std::min(drop, BrutalGrab::dropAlong(arm + reach, halfHeight, floor));
+                    if (drop == 0.f)
+                        break;
+                }
+                return drop;
+            }
+
+            std::optional<float> chooseTurn(float yaw) const
+            {
+                if (!canLift(yaw))
+                    return std::nullopt;
+                float best = -std::numeric_limits<float>::max();
+                std::optional<float> result;
+                for (int i = -8; i <= 8; ++i)
+                {
+                    const float turn = i * (osg::PIf / 8.f);
+                    const auto dir = forward(yaw + turn);
+                    const auto start = base + dir * arm + up(1.25f * halfHeight);
+                    if (!canTurn(yaw, turn))
+                        continue;
+                    const float reach = launchSpeed(start, dir, true) * BrutalGrab::FlightTime;
+                    if (reach <= 0.f)
+                        continue;
+                    const float drop = depth(dir, reach);
+                    // Real drops outrank open floor. Prefer a short pivot and
+                    // enough space to land, even with no ledge in reach.
+                    const float score
+                        = (drop > 0.f ? 300.f + std::min(500.f, drop) : 0.f) + reach - 24.f * std::abs(turn);
+                    if (score > best)
+                    {
+                        best = score;
+                        result = turn;
+                    }
+                }
+                return result;
+            }
+        };
+    }
+
+    void Actors::updatePlayerGrab(float duration)
+    {
+        const auto& game = Settings::game();
+        auto world = MWBase::Environment::get().getWorld();
+        const double now = world->getTimeManager()->getSimulationTime();
+        if (!mPlayerGrab && (now < mNextGrabCheck || !game.mBrutalEnabled))
+            return;
+
+        const auto player = getPlayer();
+        const auto playerIt = mIndex.find(player.mRef);
+        if (!game.mBrutalEnabled || !game.mBrutalRagdoll || !game.mDarkMessiahNpcCombat
+            || game.mBrutalClassicNpcAnimations || !game.mUseAdditionalAnimSources || playerIt == mIndex.end()
+            || mSwordClinch || world->getGodModeState()
+            || !MWBase::Environment::get().getMechanicsManager()->isAIActive())
+        {
+            finishPlayerGrab();
+            return;
+        }
+        auto& stats = player.getClass().getCreatureStats(player);
+        auto& pc = playerIt->second->getCharacterController();
+        const auto& health = stats.getHealth();
+        const bool held = mPlayerGrab && mPlayerGrab->holding;
+        if ((!held
+                && !BrutalGrab::vulnerable(isBrutalMeleeExhausted(player), health.getCurrent(), health.getModified()))
+            || (!mPlayerGrab && stats.mBrutalStamina.mGrabAttempted) || !ready(player, pc) || world->isFlying(player)
+            || world->isSwimming(player) || (!held && !world->isOnGround(player)))
+        {
+            finishPlayerGrab();
+            return;
+        }
+
+        auto* body = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(player));
+        if (!body || body->isRagdollPose() || body->hasPlayerDeathView() != held)
+        {
+            finishPlayerGrab();
+            return;
+        }
+        const auto pos = player.getRefData().getPosition().asVec3();
+        const auto half = world->getHalfExtents(player, true);
+        const auto spaceFor = [&](const MWWorld::Ptr& npc) {
+            const auto size = world->getHalfExtents(npc, true);
+            return ThrowSpace{ *world->getRayCasting(), player, { player, npc },
+                npc.getRefData().getPosition().asVec3(), std::clamp(half.x(), 14.f, 24.f), std::max(40.f, half.z()),
+                BrutalGrab::armLength(size.z()) };
+        };
+
+        const auto eligible
+            = [&](const MWWorld::Ptr& npc, const CharacterController& ctrl, float distance, const osg::Vec3f& delta) {
+                  if (distance > BrutalGrab::ApproachRange || distance < 20.f || std::abs(delta.z()) > 18.f
+                      || forward(npc.getRefData().getPosition().rot[2]) * delta < distance * .80f
+                      || forward(player.getRefData().getPosition().rot[2]) * delta > -distance * .15f
+                      || !canGrab(npc, player, ctrl, now) || ctrl.isBrutalMeleeAttackActive()
+                      || ctrl.isBrutalNpcActionActive() || ctrl.isCastingSpell() || ctrl.isAttackingOrSpell()
+                      || ctrl.isBrutalBowKicking() || world->isFlying(npc) || world->isSwimming(npc)
+                      || !world->isOnGround(npc) || !world->getLOS(npc, player))
+                      return false;
+                  const auto* animation = world->getAnimation(npc);
+                  return animation && !animation->isRagdollPose() && animation->hasAnimation(grabGroup);
+              };
+        if (!mPlayerGrab)
+        {
+            // Reserve the approach for one opponent, even in a crowd.
+            MWWorld::Ptr best;
+            float bestDistance2 = BrutalGrab::ApproachRange * BrutalGrab::ApproachRange;
+            for (auto& actor : mActors)
+            {
+                if (actor.isInvalid())
+                    continue;
+                const auto& npc = actor.getPtr();
+                if (npc == player || !npc.getClass().isNpc())
+                    continue;
+                const auto delta = pos - npc.getRefData().getPosition().asVec3();
+                const float distance2 = delta.length2();
+                if (distance2 > bestDistance2
+                    || !eligible(npc, actor.getCharacterController(), std::sqrt(distance2), delta))
+                    continue;
+                best = npc;
+                bestDistance2 = distance2;
+            }
+            // Combat can start on the next frame. A delayed retry here gives
+            // an unarmed opponent time to commit to a distant pickup first.
+            if (best.isEmpty())
+                return;
+            auto& g = mPlayerGrab.emplace();
+            g.player = player;
+            g.attacker = best;
+            best.getClass().getCreatureStats(best).mBrutalGrab = Phase::Approach;
+            // Do not suppress ordinary attacks indefinitely if the approach
+            // fails or the room proves too tight to lift the player.
+            mNextGrabCheck = now + BrutalGrab::ApproachTime + .5;
+        }
+
+        auto& g = *mPlayerGrab;
+        const auto npc = g.attacker;
+        const auto it = mIndex.find(npc.mRef);
+        if (it == mIndex.end() || player != g.player || (held && (pos - g.playerStart).length2() > 32.f * 32.f))
+        {
+            finishPlayerGrab();
+            return;
+        }
+        auto& ctrl = it->second->getCharacterController();
+        auto& attackerStats = npc.getClass().getCreatureStats(npc);
+        auto* animation = world->getAnimation(npc);
+        const auto space = spaceFor(npc);
+        if (attackerStats.mBrutalGrab == Phase::Approach)
+        {
+            const auto delta = pos - space.base;
+            const float distance = delta.length();
+            if (g.elapsed > BrutalGrab::ApproachTime || !eligible(npc, ctrl, distance, delta))
+            {
+                finishPlayerGrab();
+                return;
+            }
+            g.elapsed += duration;
+            if (distance > space.arm * 1.4f)
+                return;
+            const float start = animation->getTextKeyTime("brutal_npc_grab: start");
+            const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
+            const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
+            const float yaw = yawOf(delta);
+            const auto turn = space.chooseTurn(yaw);
+            if (!turn || contact <= 0.f || release <= contact + .55f)
+            {
+                finishPlayerGrab();
+                return;
+            }
+            g.elapsed = 0.f;
+            g.attackerStart = space.base;
+            g.approachYaw = yaw;
+            g.turn = *turn;
+            g.contact = contact;
+            g.release = release;
+            stats.mBrutalStamina.mGrabAttempted = true;
+            mNextGrabCheck = now + BrutalGrab::Cooldown;
+            attackerStats.mBrutalGrab = Phase::Reach;
+            ctrl.playPairedAnimation(grabGroup);
+            return;
+        }
+        if (!animation || !canGrab(npc, player, ctrl, now) || !animation->isPlaying(grabGroup)
+            || !world->isOnGround(npc) || (space.base - g.attackerStart).length2() > 24.f * 24.f)
+        {
+            // If interrupted in the air let gravity take over at the visible
+            // pose. Never pull the player back up to their standing origin.
+            dropHeldPlayer();
+            return;
+        }
+        const float t = animation->getCurrentTime(grabGroup) - animation->getTextKeyTime("brutal_npc_grab: start");
+        g.elapsed += duration;
+        if (g.elapsed > g.release + 1.f)
+        {
+            finishPlayerGrab();
+            return;
+        }
+        if (!held)
+        {
+            const float yaw = npc.getRefData().getPosition().rot[2];
+            const float limit = 5.f * duration;
+            world->rotateObject(npc, { 0.f, 0.f, std::clamp(angle(g.approachYaw - yaw), -limit, limit) }, true);
+            if (t < g.contact)
+                return;
+            // No magnetism. Once the hand starts reaching, the attack line is
+            // fixed and a sidestep or a restored reserve can evade the grab.
+            const auto delta = pos - space.base;
+            const auto dir = forward(g.approachYaw);
+            if (forward(player.getRefData().getPosition().rot[2]) * delta > -delta.length() * .15f || delta * dir < 20.f
+                || delta * dir > space.arm * 1.42f || std::abs((dir ^ delta).z()) > space.radius * 1.15f
+                || std::abs(delta.z()) > 20.f || !world->getLOS(npc, player) || !space.canLift(g.approachYaw)
+                || !space.canTurn(g.approachYaw, g.turn))
+            {
+                finishPlayerGrab();
+                return;
+            }
+            if (stats.mBrutalCarryingObject)
+                world->forceDropHeldObject();
+            MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
+            body->preparePlayerDeathPose();
+            if (!body->hasAnimation(heldGroup))
+            {
+                body->restorePlayerDeathView();
+                finishPlayerGrab();
+                return;
+            }
+            g.playerStart = pos;
+            g.holding = true;
+            attackerStats.mBrutalGrab = Phase::Lift;
+            stats.mBrutalGrabber = MWWorld::SafePtr(npc);
+            stats.mBrutalGrab = Phase::Held;
+            stats.mBrutalBlockRequested = false;
+            pc.playPairedAnimation(heldGroup);
+            if (auto* camera = world->getCamera())
+                camera->startPlayerGrabView();
+        }
+
+        const float turnFraction = std::clamp((t - g.contact - .22f) / (g.release - g.contact - .55f), 0.f, 1.f);
+        const float yaw = g.approachYaw + g.turn * turnFraction * turnFraction * (3.f - 2.f * turnFraction);
+        const float previousYaw = npc.getRefData().getPosition().rot[2];
+        const float deltaYaw = angle(yaw - previousYaw);
+        // Actors and doors can move after the initial plan. Only recheck the
+        // small arc about to be traversed, never sweep through the obstruction.
+        if (held && std::abs(deltaYaw) > .0001f && !space.canTurn(previousYaw, deltaYaw))
+        {
+            dropHeldPlayer();
+            return;
+        }
+        world->rotateObject(npc, { 0.f, 0.f, angle(yaw) });
+        // The full-body rig must enter the pair facing the hand. Rotating
+        // through a side-on pose would sweep the shield through the wrist.
+        // The camera eases in from the player's actual viewing direction.
+        world->rotateObject(player, { 0.f, 0.f, angle(yaw + osg::PIf) });
+        if (t >= g.release - 1e-5f)
+        {
+            const auto dir = forward(yaw);
+            const auto pelvis = body->getBoneWorldMatrix("Bip01 Pelvis");
+            const float speed = pelvis ? space.launchSpeed(pelvis->getTrans(), dir, false) : 0.f;
+            if (speed > 0.f)
+                finishPlayerGrab(dir * speed + up(BrutalGrab::LiftSpeed));
+            else
+                dropHeldPlayer();
+        }
+    }
+
+    void Actors::dropHeldPlayer()
+    {
+        // Give a released body only enough separation to clear the hand.
+        const auto& npc = mPlayerGrab->attacker;
+        finishPlayerGrab(forward(npc.getRefData().getPosition().rot[2]) * 12.f);
+    }
+
+    void Actors::finishPlayerGrab(std::optional<osg::Vec3f> launch)
+    {
+        if (!mPlayerGrab)
+            return;
+        const auto g = *std::exchange(mPlayerGrab, std::nullopt);
+        auto world = MWBase::Environment::get().getWorld();
+        const auto npc = mIndex.find(g.attacker.mRef);
+        if (npc != mIndex.end())
+        {
+            auto& stats = g.attacker.getClass().getCreatureStats(g.attacker);
+            stats.mBrutalGrab = Phase::None;
+            npc->second->getCharacterController().finishPairedAnimation(launch && launch->z() > 0.f && !stats.isDead());
+        }
+        const auto player = mIndex.find(g.player.mRef);
+        if (!g.holding || player == mIndex.end())
+            return;
+        auto& stats = g.player.getClass().getCreatureStats(g.player);
+        stats.mBrutalGrab = Phase::None;
+        stats.mBrutalGrabber = {};
+        auto& ctrl = player->second->getCharacterController();
+        ctrl.finishPairedAnimation(false);
+        if (stats.isDead() || (launch && world->throwPlayer(g.attacker, *launch)))
+            return;
+        if (auto* camera = world->getCamera())
+            camera->endPlayerKnockdownView();
+        if (auto* body = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(g.player)))
+            body->restorePlayerDeathView();
+        if (auto* camera = world->getCamera())
+            camera->processViewChange();
+        ctrl.forceStateUpdate();
+    }
+}

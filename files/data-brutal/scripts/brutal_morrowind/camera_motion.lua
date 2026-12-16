@@ -469,13 +469,16 @@ return {
         end,
         onFrame=function(dt)
             local werewolf=types.NPC.isWerewolf(self)
+            -- The physical eye already follows the head. Discard airborne
+            -- time so swimming after a throw cannot replay a landing nod.
+            local physical=types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
             if not data or not settings.get('enabled')
                 or camera.getMode()~=camera.MODE.FirstPerson
                 or types.Actor.isDead(self)
-                or werewolf
+                or werewolf or physical
                 or settings.get('firstPersonAnimations')~='darkMessiah'
                 or (I.BrutalClinch and I.BrutalClinch.status().active) then
-                if werewolf then
+                if werewolf or physical then
                     weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil
                 end
                 current={0,0,0,0,0,0}

@@ -405,11 +405,12 @@ namespace MWPhysics
             RayFilter(ignore, targets, group)));
     }
 
-    RayCastingResult PhysicsSystem::castSphere(
-        const osg::Vec3f& from, const osg::Vec3f& to, float radius, int mask, int group) const
+    RayCastingResult PhysicsSystem::castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+        int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const
     {
+        const auto& world = mTaskScheduler->world();
         if (radius <= 0.f)
-            return castRay(from, to, {}, {}, mask, group);
+            return makeRayResult(traceSurface(world, from, to, mask, group, RayFilter(ignore, {}, group)));
         JPH::SphereShape shape(radius);
         shape.SetEmbedded();
         const auto start = Misc::Convert::toJolt<JPH::RVec3>(from);
@@ -419,8 +420,11 @@ namespace MWPhysics
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         settings.mReturnDeepestPoint = true;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
-        const auto& world = mTaskScheduler->world();
-        world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {}, MaskedObjectLayerFilter(mask, group));
+        const auto layers = MaskedObjectLayerFilter(mask, group);
+        if (ignore.empty())
+            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {}, layers);
+        else
+            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {}, layers, RayFilter(ignore, {}, group));
         if (!collector.HadHit())
             return {};
         const auto& hit = collector.mHit;
@@ -1477,9 +1481,17 @@ namespace MWPhysics
         return applyNpcKickImpl(ptr, velocity, attacker, false, false, false, false, {}, nullptr, true);
     }
 
+    bool PhysicsSystem::throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity)
+    {
+        // Release the already posed body with its centre of mass moving along
+        // the chosen trajectory. A small chest lead turns it into the fall.
+        return applyNpcKickImpl(MWMechanics::getPlayer(), velocity, attacker, false, true, false, false, {}, nullptr,
+            false, true);
+    }
+
     bool PhysicsSystem::applyNpcKickImpl(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
         const MWWorld::Ptr& attacker, bool continuing, bool knockDown, bool superKick, bool slideTrip,
-        std::string_view reactionOverride, const osg::Vec3f* impactPointOverride, bool ledgeOnly)
+        std::string_view reactionOverride, const osg::Vec3f* impactPointOverride, bool ledgeOnly, bool playerThrow)
     {
         auto world=MWBase::Environment::get().getWorld();
         auto* actor=getActor(ptr);
@@ -1491,6 +1503,8 @@ namespace MWPhysics
         if (isPlayer)
         {
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            if (stats.isHeldByNpc() && !playerThrow)
+                return false;
             if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
                 || ptr.getClass().getNpcStats(ptr).isWerewolf()
                 || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
@@ -1607,7 +1621,7 @@ namespace MWPhysics
         {
             // A charged melee ledge probe must not introduce the kick's ordinary
             // ground push, trip tests or continuing kick watch on supported ground.
-            if (superKick || ledgeOnly) return false;
+            if (playerThrow || superKick || ledgeOnly) return false;
             if (!continuing)
             {
                 if (!immobile) actor->addExternalVelocity(push);
@@ -1631,7 +1645,9 @@ namespace MWPhysics
         // subtracting it from inherited COM motion so momentum is not doubled.
         bool clear=false;
         const auto pending=actor->consumeExternalVelocity(clear);
-        const auto inherited=(clear ? osg::Vec3f() : actor->getSimulationVelocity())+pending-(continuing ? push : osg::Vec3f());
+        constexpr float throwLead = .085f;
+        const auto inherited = playerThrow ? kick * (1.f - throwLead)
+            : (clear ? osg::Vec3f() : actor->getSimulationVelocity()) + pending - (continuing ? push : osg::Vec3f());
         const bool lowTrip = slideTrip && knockDown && !superKick && !continuing;
         // The sliding boot removes support at the posed shins. Ordinary kicks
         // and continuing ledge pushes still enter through the chest.
@@ -1726,7 +1742,7 @@ namespace MWPhysics
             const auto profile = lowTrip ? Ragdoll::KickProfile::LowTrip : Ragdoll::KickProfile::Chest;
             auto body = rig
                 ? std::make_unique<Ragdoll>(ptr,*rig,bones,inherited,kick*weight,mTaskScheduler.get(),contact,motion,profile)
-                : std::make_unique<Ragdoll>(ptr,bones,inherited,kick,mTaskScheduler.get(),contact,motion,
+                : std::make_unique<Ragdoll>(ptr,bones,inherited,playerThrow ? kick * throwLead : kick,mTaskScheduler.get(),contact,motion,
                     surfaceVertices,unsupportedBones,profile);
             if (fullKnockdown) body->guardSuperKickSpawn();
             body->setLivingRagdoll(true);
@@ -1745,7 +1761,7 @@ namespace MWPhysics
                 playerStats.mBrutalSlidePhase = 0;
                 playerStats.mBrutalSliding = playerStats.mBrutalSlideLow = false;
                 if (auto* camera = world->getCamera())
-                    camera->startPlayerKnockdownView();
+                    camera->startPlayerKnockdownView(playerThrow && kick.z() > 0.f);
             }
             else
             {
@@ -4879,7 +4895,7 @@ namespace MWPhysics
             || !hit.victim.getClass().isActor() || hit.victim == hit.attacker)
             return result;
         auto& stats = hit.victim.getClass().getCreatureStats(hit.victim);
-        if (!stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        if (MWMechanics::isPairedHitProtected(hit.victim))
             return result;
 
         if (const auto ragIt = mRagdolls.find(hit.victim.mRef); ragIt != mRagdolls.end())
@@ -5026,7 +5042,7 @@ namespace MWPhysics
         : mPosition()
         , mKineticMovement(isPlayer && (Settings::game().mKineticPlayerMovement
               || (Settings::game().mBrutalSlide && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSlideLow))
-              && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalClinchActive)
+              && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).inPairedAnimation())
         , mBrutalRushing(isPlayer && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalRushing)
         , mHasMovementInput(actor.getPtr().getClass().getMovementSettings(actor.getPtr()).mSpeedFactor > 0.f)
         , mBrutalSliding(mKineticMovement && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSliding)

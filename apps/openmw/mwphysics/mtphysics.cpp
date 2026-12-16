@@ -450,7 +450,7 @@ namespace
                         const auto& npcStats = cls.getNpcStats(ptr);
                         const auto& seq = stats.getAiSequence();
                         peacefulEligible = !npcStats.isWerewolf() && !stats.isDead() && !stats.getKnockedDown()
-                            && !stats.mBrutalClinchActive && !seq.isInCombat()
+                            && !stats.inPairedAnimation() && !seq.isInCombat()
                             && !seq.hasPackage(MWMechanics::AiPackageTypeId::Pursue);
                         if (peacefulEligible && !frameData.mIsPlayer)
                             peacefulEligible = stats.getDrawState() != MWMechanics::DrawState::Weapon

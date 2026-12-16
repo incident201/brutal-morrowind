@@ -1528,6 +1528,8 @@ namespace MWLua
             result["lastBlockedFastAt"] = stats.mBrutalStamina.mLastBlockedFastAt;
             result["attackRecoveryUntil"] = stats.mBrutalStamina.mRecoveryUntil;
             result["attackExhausted"] = stats.mBrutalStamina.mExhausted;
+            result["grabPhase"] = static_cast<int>(stats.mBrutalGrab);
+            result["grabAttempted"] = stats.mBrutalStamina.mGrabAttempted;
             result["weakMeleeStrike"] = stats.mBrutalStamina.mExhaustedStrike;
             result["lightHitProtectedUntil"] = stats.mBrutalHitReaction.mProtectedUntil;
             result["lightReplyProtectedUntil"] = stats.mBrutalHitReaction.mReplyUntil;
@@ -2170,6 +2172,10 @@ namespace MWLua
                 "SetKnockedDownAction");
         };
 
+        actor["isHeldByNpc"] = [](const Object& object) {
+            const MWWorld::Ptr ptr = object.ptr();
+            return ptr.getClass().getCreatureStats(ptr).isHeldByNpc();
+        };
         actor["getKnockedDown"] = [](const Object& object) {
             const MWWorld::Ptr ptr = object.ptr();
             return ptr.getClass().getCreatureStats(ptr).getKnockedDown();

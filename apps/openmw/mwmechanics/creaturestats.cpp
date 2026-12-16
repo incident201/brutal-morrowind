@@ -615,6 +615,8 @@ namespace MWMechanics
         mBrutalAdrenalineEffectActive = false;
         // Paired actions and their receipts belong to the old live scene, never
         // to a saved actor. Lua reconfigures the supported player rig after load.
+        mBrutalGrab = GrabPhase::None;
+        mBrutalGrabber = {};
         mBrutalClinchActive = mBrutalClinchInterrupted = mBrutalClinchReleaseUse = false;
         mBrutalClinchBlendOut = 0.f;
         mBrutalClinchOpponent = {};

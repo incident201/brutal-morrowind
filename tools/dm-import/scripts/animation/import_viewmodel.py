@@ -571,7 +571,10 @@ class Viewmodel:
         Lua extras negate native X/Z/Y, so the corrected Source angles become
         Lua pitch/-yaw/-roll in radians.
         """
-        matrix = self.dm_world('player_head_mvt', clip, time)['polySurface1']
+        return self.camera_motion(self.dm_world('player_head_mvt', clip, time)['polySurface1'])
+
+    @staticmethod
+    def camera_motion(matrix):
         R = matrix[:3, :3]
         pitch = -np.arctan2(-R[2, 0], np.hypot(R[0, 0], R[1, 0]))
         yaw = np.arctan2(R[1, 0], R[0, 0])

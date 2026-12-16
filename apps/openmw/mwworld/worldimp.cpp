@@ -1492,7 +1492,8 @@ namespace MWWorld
         if (ptr.getClass().isActor())
         {
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
-            if (!stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() && !stats.mBrutalClinchApplyingLossDamage)
+            if (stats.isHeldByNpc()
+                || (!stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() && !stats.mBrutalClinchApplyingLossDamage))
                 return;
         }
         if (auto* actor = mPhysics->getActor(ptr); actor && actor->isActive() && actor->getCollisionMode())
@@ -2134,25 +2135,27 @@ namespace MWWorld
         return true;
     }
 
+    bool World::throwPlayer(const Ptr& attacker, const osg::Vec3f& velocity)
+    {
+        return mPhysics->throwPlayer(attacker, velocity);
+    }
+
     bool World::applyNpcKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, bool knockDown, bool slideTrip)
     {
-        if (!ptr.isEmpty() && ptr.getClass().isActor()
-            && !ptr.getClass().getCreatureStats(ptr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        if (MWMechanics::isPairedHitProtected(ptr))
             return false;
         return mPhysics->applyNpcKick(ptr,kick,attacker,false,knockDown,slideTrip);
     }
     bool World::applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker)
     {
-        if (ptr.isEmpty() || !ptr.getClass().isActor()
-            || !ptr.getClass().getCreatureStats(ptr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        if (ptr.isEmpty() || !ptr.getClass().isActor() || MWMechanics::isPairedHitProtected(ptr))
             return false;
         return mPhysics->applyNpcMeleeLedgePush(ptr, velocity, attacker);
     }
 
     bool World::applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, std::uint64_t kickId)
     {
-        if (!ptr.isEmpty() && ptr.getClass().isActor()
-            && !ptr.getClass().getCreatureStats(ptr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        if (MWMechanics::isPairedHitProtected(ptr))
             return false;
         return mPhysics->applyNpcSuperKick(ptr,kick,attacker,kickId);
     }

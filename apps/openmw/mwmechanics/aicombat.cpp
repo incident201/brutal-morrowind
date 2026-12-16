@@ -42,6 +42,7 @@
 #include "movement.hpp"
 #include "npcstats.hpp"
 #include "pathgrid.hpp"
+#include "playergrab.hpp"
 #include "spellpriority.hpp"
 #include "steering.hpp"
 #include "weaponpriority.hpp"
@@ -662,7 +663,7 @@ namespace MWMechanics
         }
 
         // Paired animations own movement, stance and actions until they release this actor.
-        if (actorStats.mBrutalClinchActive || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+        if (actorStats.inPairedAnimation() || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim)
         {
             clearDefence();
@@ -674,6 +675,25 @@ namespace MWMechanics
 
         const auto* luaControls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
         const bool blockNativeActions = luaControls && luaControls->mBrutalExternalAiBlockNative;
+
+        // The sword's normal stopping distance is beyond arm's reach.
+        // Follow the regular navigation path for a bounded approach, with
+        // no queued strike or backward tactical step competing for control.
+        if (actorStats.mBrutalGrab == CreatureStats::GrabPhase::Approach && target == getPlayer())
+        {
+            clearDefence();
+            storage.stopAttack();
+            storage.mReadyToAttack = false;
+            storage.mActionCooldown -= duration;
+            actorStats.setAttackingOrSpell(false);
+            const auto world = MWBase::Environment::get().getWorld();
+            const auto dest = target.getRefData().getPosition().asVec3();
+            const float arm = BrutalGrab::armLength(world->getHalfExtents(actor, true).z());
+            actorStats.setMovementFlag(CreatureStats::Flag_Run,
+                (dest - actor.getRefData().getPosition().asVec3()).length() > 2.f * arm);
+            pathTo(actor, dest, duration, characterController.getSupportedMovementDirections(), arm * 1.15f);
+            return false;
+        }
 
         if (characterController.isBrutalBowKicking()
             || (!blockNativeActions && !storage.isFleeing() && characterController.startBrutalBowKick(target)))
@@ -881,7 +901,7 @@ namespace MWMechanics
         storage.mDmExternalSpecialCooldown = std::max(0.f, storage.mDmExternalSpecialCooldown - duration);
 
         // Paired animations always own movement, facing and attacks regardless of external AI state.
-        if (actorStats.mBrutalClinchActive || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+        if (actorStats.inPairedAnimation() || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim)
         {
             clearDefence();
@@ -1267,7 +1287,7 @@ namespace MWMechanics
         const auto& stats = actor.getClass().getCreatureStats(actor);
         const bool canPursue = (!stats.mBrutalNpcGuardRequested || storage.mDmMissileGuard)
             && !storage.mCombatMove && !stats.getKnockedDown()
-            && !stats.isParalyzed() && !stats.mBrutalClinchActive;
+            && !stats.isParalyzed() && !stats.inPairedAnimation();
         // Keep the navigator in control until its existing inner stopping gap is
         // reached. Attack readiness above still uses the physical strike range.
         float followRange = std::max(0.f, storage.mDmStrikeRange - DmPursuitInset);
@@ -1470,7 +1490,7 @@ namespace MWMechanics
         }
         const bool shouldFlee = !externalAI && Settings::game().mBrutalNpcFlee && now < stats.mBrutalFleeUntil;
         if ((!externalAI && (storage.isFleeing() || shouldFlee)) || stats.getKnockedDown() || stats.isParalyzed()
-            || characterController.isKnockedDown() || characterController.isKnockedOut() || stats.mBrutalClinchActive
+            || characterController.isKnockedDown() || characterController.isKnockedOut() || stats.inPairedAnimation()
             || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return finish(false);
 
@@ -2275,7 +2295,7 @@ namespace MWMechanics
         const bool exhausted = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
             && stats.getFatigue().getCurrent() <= 0.f;
         const bool mobile = !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown()
-            && !stats.mBrutalClinchActive && now >= stats.mBrutalGuardBrokenUntil && mLOS;
+            && !stats.inPairedAnimation() && now >= stats.mBrutalGuardBrokenUntil && mLOS;
         const bool able = mobile && !exhausted;
         if (mDmCounterTarget.ptrOrEmpty() != target)
         {
@@ -2330,8 +2350,8 @@ namespace MWMechanics
         const bool targetExhausted = isBrutalMeleeExhausted(target);
         const bool counterAble = able && hasMeleeDrawn(target) && !stats.getHitRecovery() && !stats.mBrutalBackstabVictim
             && !stats.mBrutalGroundFinisherVictim;
-        const bool hasReserve = stats.getFatigue().getCurrent()
-            >= std::max(1.f, stats.getFatigue().getBase() * BrutalCounter::MinimumReserve);
+        const bool hasReserve
+            = BrutalCounter::hasReserve(stats.getFatigue().getCurrent(), stats.getFatigue().getBase());
         const bool actualAttack = characterController.isBrutalMeleeAttackActive();
         if (mDmCounter.ready() && actualAttack)
         {

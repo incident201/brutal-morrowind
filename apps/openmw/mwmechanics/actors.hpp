@@ -178,6 +178,21 @@ namespace MWMechanics
         GreetingState getGreetingState(const MWWorld::Ptr& ptr) const;
 
     private:
+        struct PlayerGrab
+        {
+            MWWorld::Ptr player, attacker;
+            osg::Vec3f playerStart, attackerStart;
+            float approachYaw = 0.f, turn = 0.f;
+            float contact = 0.f, release = 0.f;
+            float elapsed = 0.f;
+            bool holding = false;
+        };
+        std::optional<PlayerGrab> mPlayerGrab;
+        double mNextGrabCheck = 0.;
+        void updatePlayerGrab(float duration);
+        void dropHeldPlayer();
+        void finishPlayerGrab(std::optional<osg::Vec3f> launch = std::nullopt);
+
         struct SwordClinch
         {
             MWWorld::Ptr player, opponent, playerWeapon, opponentWeapon;

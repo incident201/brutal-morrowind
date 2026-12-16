@@ -699,6 +699,7 @@ namespace MWRender
         SwordClinchGeometry mSwordClinchGeometry;
         void restoreTransientPose() override;
         void fitSprintStride();
+        void fitPlayerGrabPose();
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);
         void fitAdrenalineFinisherPose(osg::NodeVisitor& visitor);

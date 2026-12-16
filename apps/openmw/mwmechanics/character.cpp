@@ -2115,7 +2115,7 @@ namespace MWMechanics
             const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
             drawActive = stats.getDrawState() != DrawState::Nothing;
             actionBusy = mBrutalSprinting || stats.mBrutalCarryingObject
-                || stats.mBrutalSlidePhase != 0 || stats.mBrutalClinchActive
+                || stats.mBrutalSlidePhase != 0 || stats.inPairedAnimation()
                 || stats.mBrutalClinchBlendOut > 0.f || mGroundFinisher
                 || mBackstab.mPhase != BrutalBackstabPhase::None
                 || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
@@ -2414,7 +2414,7 @@ namespace MWMechanics
         if (!world->isFirstPerson() || !world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr)
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.getHitRecovery()
             || stats.mBrutalBlockRequested || stats.mBrutalSlidePhase || stats.mBrutalSlideAttack
-            || stats.mBrutalClinchActive || isScriptedAnimPlaying() || stats.wasTeleported()
+            || stats.inPairedAnimation() || isScriptedAnimPlaying() || stats.wasTeleported()
             || stats.getDrawState() != DrawState::Weapon)
             return false;
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
@@ -2705,7 +2705,7 @@ namespace MWMechanics
         if (!world->isFirstPerson() || !world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr)
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.getHitRecovery()
             || stats.mBrutalBlockRequested || stats.mBrutalSlidePhase || stats.mBrutalSlideAttack
-            || stats.mBrutalClinchActive || stats.mBrutalCarryingObject || mGroundFinisher
+            || stats.inPairedAnimation() || stats.mBrutalCarryingObject || mGroundFinisher
             || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
             || isScriptedAnimPlaying() || stats.wasTeleported()
             || stats.getDrawState() != DrawState::Weapon)
@@ -2734,7 +2734,7 @@ namespace MWMechanics
         const auto& stats = target.getClass().getCreatureStats(target);
         const auto& npcStats = target.getClass().getNpcStats(target);
         if (stats.isDead() || stats.getHealth().getCurrent() <= 0.f || npcStats.isWerewolf()
-            || stats.getKnockedDown() || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || stats.getKnockedDown() || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.mBrutalBackstabVictim || stats.mBrutalAdrenalineFinisherVictim)
             return false;
         const auto& seq = stats.getAiSequence();
@@ -3291,7 +3291,7 @@ namespace MWMechanics
         if (!world->isFirstPerson() || !world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr)
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.getHitRecovery()
             || stats.mBrutalBlockRequested || stats.mBrutalSlidePhase || stats.mBrutalSlideAttack
-            || stats.mBrutalClinchActive || stats.mBrutalCarryingObject || mGroundFinisher
+            || stats.inPairedAnimation() || stats.mBrutalCarryingObject || mGroundFinisher
             || mBackstab.mPhase != BrutalBackstabPhase::None || isScriptedAnimPlaying() || stats.wasTeleported()
             || stats.getDrawState() != DrawState::Weapon)
             return false;
@@ -3370,7 +3370,7 @@ namespace MWMechanics
             const auto& vStats = actor.getClass().getCreatureStats(actor);
             const auto& vNpcStats = actor.getClass().getNpcStats(actor);
             if (vStats.isDead() || vStats.getHealth().getCurrent() <= 0.f || vNpcStats.isWerewolf()
-                || vStats.getKnockedDown() || vStats.mBrutalClinchActive
+                || vStats.getKnockedDown() || vStats.inPairedAnimation()
                 || !vStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
                 || vStats.mBrutalBackstabVictim || vStats.mBrutalGroundFinisherVictim
                 || vStats.mBrutalAdrenalineFinisherVictim)
@@ -4305,7 +4305,7 @@ namespace MWMechanics
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const DrawState requiredState = manual ? DrawState::Weapon : DrawState::Nothing;
         if (stats.getDrawState() != requiredState || stats.isDead() || stats.isParalyzed()
-            || stats.mBrutalClinchActive || stats.mBrutalCarryingObject || stats.mBrutalSlidePhase != 0
+            || stats.inPairedAnimation() || stats.mBrutalCarryingObject || stats.mBrutalSlidePhase != 0
             || stats.mBrutalBlockRequested || !world->isFirstPerson() || !world->isOnGround(mPtr)
             || world->isSwimming(mPtr) || world->isFlying(mPtr)
             || (!manual && world->getPlayer().isInCombat()))
@@ -5503,7 +5503,7 @@ namespace MWMechanics
         }
         // A living falling ragdoll owns all body motion, without a canned fall
         // or a latent weapon hit. Magic/death updates above remain live.
-        if (updateSwordClinch(duration) || updateBackstabVictim(duration)
+        if (updatePairedAnimation(duration) || updateBackstabVictim(duration)
             || updateAdrenalineFinisherVictim(duration) || updateGroundFinisherVictim()
             || (mAnimation->isRagdollPose() && !cls.getCreatureStats(mPtr).isDead()))
         {
@@ -5554,7 +5554,7 @@ namespace MWMechanics
             if (std::exchange(stats.mBrutalInterruptMelee, false) && isBrutalMeleeAttackActive()
                 && !mGroundFinisher && mBackstab.mPhase == BrutalBackstabPhase::None
                 && mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None
-                && mBrutalCombo == BrutalCombo::None && !stats.mBrutalClinchActive)
+                && mBrutalCombo == BrutalCombo::None && !stats.inPairedAnimation())
             {
                 // A released swing keeps its authored recovery but loses all pending contacts/queue.
                 // A still-held charge has no released recovery to preserve.
@@ -6210,7 +6210,7 @@ namespace MWMechanics
                         || stats.getAttackingOrSpell();
                     dmInput.mActionBlocked = attackOrCast || mBrutalCombo != BrutalCombo::None
                         || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideBlocked || stats.mBrutalSlideBlend > 0.f
-                        || stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f
+                        || stats.inPairedAnimation() || stats.mBrutalClinchBlendOut > 0.f
                         || stats.mBrutalCarryingObject || isKnockedDown() || isKnockedOut()
                         || isScriptedAnimPlaying();
                     dmInput.mBlocking = stats.mBrutalBlockRaised || stats.mBrutalParry;
@@ -6548,7 +6548,7 @@ namespace MWMechanics
             st.mBrutalCombatAction = !st.isDead()
                 && (st.mBrutalStrikeCommitted || mBrutalBlock != BrutalBlock::None || st.mBrutalBlockRequested
                     || st.mBrutalBlockRaised || st.mBrutalParry || st.mBrutalSlidePhase != 0 || kicking
-                    || st.mBrutalClinchActive);
+                    || st.inPairedAnimation());
         }
 
         mSkipAnim = false;
@@ -6845,7 +6845,7 @@ namespace MWMechanics
             && mAnimation->hasAnimation("brutal_clinch_lose");
     }
 
-    void CharacterController::playSwordClinch(std::string_view group, float speed)
+    void CharacterController::playPairedAnimation(std::string_view group, float speed)
     {
         if (!mAnimation)
             return;
@@ -6856,8 +6856,8 @@ namespace MWMechanics
         cancelBrutalNpcAction();
         if (!mCurrentWeapon.empty())
             mAnimation->disable(mCurrentWeapon);
-        if (!mSwordClinchGroup.empty())
-            mAnimation->disable(mSwordClinchGroup);
+        if (!mPairedGroup.empty())
+            mAnimation->disable(mPairedGroup);
         if (!mBrutalNpcGuardGroup.empty())
             mAnimation->disable(mBrutalNpcGuardGroup);
         mBrutalNpcGuardGroup.clear();
@@ -6885,21 +6885,21 @@ namespace MWMechanics
         stats.mBrutalSlashRight = stats.mBrutalSlideAttack = false;
         stats.setHitRecovery(false);
         stats.setBlock(false);
-        mSwordClinchGroup = group;
+        mPairedGroup = group;
         // The session is the sole animation owner. Autodisable would expose an
         // armed idle for one frame between a completed clip and the next phase.
-        const bool npcRecovery = mPtr != getPlayer() && group == "brutal_clinch_lose";
-        mAnimation->play(mSwordClinchGroup, Priority_Knockdown, MWRender::BlendMask_All,
+        const bool npcRecovery = mPtr != getPlayer() && (group == "brutal_clinch_lose" || group == "brutal_npc_grab");
+        mAnimation->play(mPairedGroup, Priority_Knockdown, MWRender::BlendMask_All,
             npcRecovery, speed, "start", "stop", 0.f, 0);
         mAnimation->enableHeadAnimation(false);
     }
 
-    bool CharacterController::updateSwordClinch(float duration)
+    bool CharacterController::updatePairedAnimation(float duration)
     {
-        if (mSwordClinchGroup.empty() || !mPtr.getClass().isActor())
+        if (mPairedGroup.empty() || !mPtr.getClass().isActor())
             return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (!stats.mBrutalClinchActive)
+        if (!stats.inPairedAnimation())
             return false;
         auto world = MWBase::Environment::get().getWorld();
         auto& movement = mPtr.getClass().getMovementSettings(mPtr);
@@ -6912,34 +6912,46 @@ namespace MWMechanics
         mAnimation->setUpperBodyYawRadians(0.f);
         mAnimation->setBodyPitchRadians(0.f);
         mAnimation->enableHeadAnimation(false);
-        const osg::Vec3f rootMotion = mAnimation->runAnimation(std::max(duration, 0.f));
+        // The next mechanics step reads the displayed pose to spawn Jolt.
+        // Never advance beyond release into the descending follow-through,
+        // even at low frame rates.
+        float step = std::max(duration, 0.f);
+        if (stats.mBrutalGrab == CreatureStats::GrabPhase::Lift)
+        {
+            const float remaining = mAnimation->getTextKeyTime("brutal_npc_grab: grab release")
+                - mAnimation->getCurrentTime(mPairedGroup);
+            step = std::min(step, std::max(0.f, remaining));
+        }
+        const osg::Vec3f rootMotion = mAnimation->runAnimation(step);
         const float yaw = mPtr.getRefData().getPosition().rot[2];
-        osg::Vec3f velocity = osg::Quat(yaw, osg::Vec3f(0, 0, 1)) * stats.mBrutalClinchVelocity;
+        osg::Vec3f velocity;
+        if (stats.mBrutalClinchActive)
+            velocity = osg::Quat(yaw, osg::Vec3f(0, 0, 1)) * stats.mBrutalClinchVelocity;
         // Preserve authored exit root motion through the usual collision solver.
-        if (stats.mBrutalClinchPhase >= 3 && mPtr != getPlayer() && duration > 0.f)
+        if (stats.mBrutalClinchActive && stats.mBrutalClinchPhase >= 3 && mPtr != getPlayer() && duration > 0.f)
             velocity += rootMotion / duration * mPtr.getCellRef().getScale();
         world->queueMovement(mPtr, velocity);
         mSkipAnim = false;
         return true;
     }
 
-    void CharacterController::finishSwordClinch(bool preserveRecovery)
+    void CharacterController::finishPairedAnimation(bool preserveRecovery)
     {
-        if (mSwordClinchGroup.empty())
+        if (mPairedGroup.empty())
             return;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         stats.mBrutalClinchBlendOut = .2f;
-        if (preserveRecovery && mAnimation && mAnimation->isPlaying(mSwordClinchGroup))
+        if (preserveRecovery && mAnimation && mAnimation->isPlaying(mPairedGroup))
         {
-            // Continue the already-playing NPC loss clip as genuine full-body
+            // Continue the existing NPC follow-through as genuine full-body
             // recovery, without replaying its first frame when the player exits.
-            mCurrentHit = mSwordClinchGroup;
+            mCurrentHit = mPairedGroup;
             mHitState = CharState_Hit;
             stats.setHitRecovery(true);
         }
         else if (mAnimation)
-            mAnimation->disable(mSwordClinchGroup);
-        mSwordClinchGroup.clear();
+            mAnimation->disable(mPairedGroup);
+        mPairedGroup.clear();
         stats.setAttackingOrSpell(false);
         stats.mBrutalBlockLoweredAt = brutalSimulationTime();
         mBrutalComboRelease = true;
@@ -6958,8 +6970,7 @@ namespace MWMechanics
         // a full-body reaction on every following hit. Named kicks remain separate.
         if (preferred.empty() && isRecovery() && !isUpperBodyRecovery())
             return false;
-        if (mPtr.getClass().isActor() && (mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchActive
-                || !mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty()))
+        if (mPtr.getClass().isActor() && isPairedHitProtected(mPtr))
             return false; // The paired animation owns recovery until it releases this actor.
         const bool playerStandUp = mPtr == getPlayer()
             && (preferred == "brutal_standup_front" || preferred == "brutal_standup_back");
@@ -7404,7 +7415,7 @@ namespace MWMechanics
             return false;
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || isDead()
             || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
-            || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || mAnimation->isRagdollPose()
             || (mHitState != CharState_None && mHitState != CharState_Block && !minorRecovery)
             || (stats.getHitRecovery() && !minorRecovery)
@@ -7560,7 +7571,7 @@ namespace MWMechanics
         if (!mAnimation || !mAnimation->isPlaying(mBrutalNpcActionGroup)
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
-            || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || mAnimation->isRagdollPose()
             || stats.getDrawState() != DrawState::Weapon
             || mUpperBodyState != UpperBodyState::WeaponEquipped
@@ -7649,7 +7660,7 @@ namespace MWMechanics
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const MWWorld::Ptr target = mBrutalNpcActionTarget.ptrOrEmpty();
         if (target.isEmpty() || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
-            || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.getDrawState() != DrawState::Weapon)
             return;
         if (isBash)
@@ -7672,7 +7683,7 @@ namespace MWMechanics
     {
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.mBrutalParried
-            || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.getDrawState() != DrawState::Weapon || mWeapon.isEmpty()
             || !mBrutalNpcActionWeapon.isSet())
             return;
@@ -7694,7 +7705,7 @@ namespace MWMechanics
         {
             auto world = MWBase::Environment::get().getWorld();
             const auto& victimStats = mAttackVictim.getClass().getCreatureStats(mAttackVictim);
-            if (!world->getGodModeState() && !victimStats.mBrutalClinchActive
+            if (!world->getGodModeState() && !victimStats.inPairedAnimation()
                 && victimStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             {
                 osg::Vec3f away = mAttackVictim.getRefData().getPosition().asVec3()
@@ -8745,7 +8756,7 @@ namespace MWMechanics
         // Keep the idle path free of animation key searches, but always disarm
         // a previous sweep when the attack ends or is interrupted.
         if ((!fast && !released) || !Settings::game().mBrutalWallBounce || mBrutalWallBodyHit
-            || stats.isDead() || stats.mBrutalClinchActive || stats.mBrutalSlideAttack || stats.mBrutalSlidePhase != 0
+            || stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlideAttack || stats.mBrutalSlidePhase != 0
             || !brutalDmFirstPerson() || !isBrutalWallWeapon() || isScriptedAnimPlaying())
         {
             animation->configureSwordWallSweep(mBrutalWallSwing, mCurrentWeapon, "");
@@ -8786,7 +8797,7 @@ namespace MWMechanics
         if (!animation->consumeSwordWallContact(mBrutalWallSwing, key))
             return false;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (stats.isDead() || stats.mBrutalClinchActive || stats.mBrutalSlidePhase != 0 || !isBrutalWallWeapon()
+        if (stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0 || !isBrutalWallWeapon()
             || mBrutalWallBodyHit
             || (mUpperBodyState != UpperBodyState::AttackRelease && mUpperBodyState != UpperBodyState::AttackEnd))
             return false;
@@ -9206,7 +9217,7 @@ namespace MWMechanics
             && !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown()
             && !isKnockedOut() && !isKnockedDown() && !isScriptedAnimPlaying()
             && mBrutalNpcAction == BrutalNpcAction::None
-            && !stats.mBrutalClinchActive && !mAnimation->isRagdollPose()
+            && !stats.inPairedAnimation() && !mAnimation->isRagdollPose()
             && (!stats.getHitRecovery() || minorRecovery)
             && stats.getAiSequence().isInCombat() && stats.getDrawState() == DrawState::Weapon
             && mWeaponTypeId != ESM::WeaponType::HandToHand
@@ -9521,7 +9532,7 @@ namespace MWMechanics
             return;
         const bool wounded = isBrutalWoundedNpc(mPtr);
         // A claimed paired animation keeps its pose; the change waits until it ends.
-        if (wounded == mBrutalWounded || stats.mBrutalClinchActive || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        if (wounded == mBrutalWounded || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return;
         mBrutalWounded = wounded;
         if (mAnimation->setBrutalWounded(wounded))
@@ -9530,7 +9541,7 @@ namespace MWMechanics
 
     void CharacterController::forceStateUpdate()
     {
-        if (mPtr.getClass().isActor() && (mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchActive
+        if (mPtr.getClass().isActor() && (mPtr.getClass().getCreatureStats(mPtr).inPairedAnimation()
                 || !mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty()))
             return; // Equipment/control refreshes must not replace a claimed paired animation.
         if (!mAnimation)
@@ -10032,7 +10043,7 @@ namespace MWMechanics
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         return mBrutalNpcAction == BrutalNpcAction::None
-            && !stats.mBrutalClinchActive && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+            && !stats.inPairedAnimation() && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             && !stats.mBrutalBackstabVictim && !stats.mBrutalGroundFinisherVictim
             && !stats.mBrutalAdrenalineFinisherVictim
             && (mHitState == CharState_None || mHitState == CharState_Block)
@@ -10046,7 +10057,7 @@ namespace MWMechanics
             || mBrutalNpcAction != BrutalNpcAction::None
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
-            || stats.mBrutalClinchActive || !mAnimation || mAnimation->isRagdollPose()
+            || stats.inPairedAnimation() || !mAnimation || mAnimation->isRagdollPose()
             || (stats.getHitRecovery() && !isUpperBodyRecovery())
             || !stats.getAiSequence().isInCombat() || stats.getDrawState() != DrawState::Weapon
             || mWeaponTypeId == ESM::WeaponType::HandToHand
@@ -10102,7 +10113,7 @@ namespace MWMechanics
     bool CharacterController::getAttackingOrSpell() const
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        return stats.getAttackingOrSpell() && (!mBrutalAttackCancelled || mCastingScriptedSpell) && !stats.mBrutalClinchActive
+        return stats.getAttackingOrSpell() && (!mBrutalAttackCancelled || mCastingScriptedSpell) && !stats.inPairedAnimation()
             && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() && !stats.mBrutalClinchReleaseUse;
     }
 

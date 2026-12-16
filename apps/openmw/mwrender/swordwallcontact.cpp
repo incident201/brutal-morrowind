@@ -379,7 +379,7 @@ namespace MWRender
             return false;
         }
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (stats.isDead() || stats.mBrutalClinchActive || stats.mBrutalSlidePhase != 0)
+        if (stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0)
         {
             mSwordWallCorrectionValid = false;
             mSwordWallTailAge = -1.f;
@@ -589,7 +589,7 @@ namespace MWRender
         const bool pairedGrasp = hasPolearmViewmodel() || paired;
         const auto recoil = [&](bool fresh) {
             if (!weapon.materialWitness || weapon.recoilAge < 0.f || stats.isDead()
-                || stats.mBrutalClinchActive || stats.mBrutalSlidePhase != 0)
+                || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0)
                 return;
             if (!fresh)
             {
@@ -936,7 +936,7 @@ namespace MWRender
             contact.currentTip = osg::Vec3f(0, weapon.tip, 0) * final;
             contact.currentContactPoint = weapon.materialPoint * final;
         };
-        if (!contact.armed || mSwordWallStruck || stats.isDead() || stats.mBrutalClinchActive
+        if (!contact.armed || mSwordWallStruck || stats.isDead() || stats.inPairedAnimation()
             || stats.mBrutalSlidePhase != 0)
         {
             recoil(false);

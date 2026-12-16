@@ -356,7 +356,7 @@ namespace MWMechanics
         bool mBrutalSlideStopped{ false };
         osg::Vec3f mBrutalSlideTravelStart;
         bool mResetIdleOnAttackEnd{ false };
-        std::string mSwordClinchGroup;
+        std::string mPairedGroup;
 
 
         JumpingState mJumpState{ JumpState_None };
@@ -585,9 +585,9 @@ namespace MWMechanics
         bool isBrutalPlayerChargingAttack() const;
         bool canSwordClinch() const;
         bool hasPhysicalDeath() const;
-        void playSwordClinch(std::string_view group, float speed = 1.f);
-        void finishSwordClinch(bool preserveRecovery);
-        bool updateSwordClinch(float duration);
+        void playPairedAnimation(std::string_view group, float speed = 1.f);
+        void finishPairedAnimation(bool preserveRecovery);
+        bool updatePairedAnimation(float duration);
 
         void cancelAttackForKick();
         void cancelBrutalActionsForFormChange();

@@ -174,6 +174,15 @@ namespace MWMechanics
         bool mBrutalClinchScaleClicks = false;
         bool mBrutalClinchScaleLossDamage = false;
         double mBrutalClinchCooldownUntil = -1e9;
+        // A reach locks the attacker only. The player can still dodge until hand contact.
+        enum class GrabPhase : std::uint8_t { None, Reach, Lift, Held, Approach };
+        GrabPhase mBrutalGrab = GrabPhase::None;
+        MWWorld::SafePtr mBrutalGrabber; // Only the held player follows the other rig.
+        bool isHeldByNpc() const { return mBrutalGrab == GrabPhase::Held; }
+        bool inPairedAnimation() const
+        {
+            return mBrutalClinchActive || (mBrutalGrab != GrabPhase::None && mBrutalGrab != GrabPhase::Approach);
+        }
         bool mBrutalClinchActive = false;
         bool mBrutalClinchInterrupted = false;
         bool mBrutalClinchApplyingLossDamage = false; // Scoped native hit; never exposed to Lua.

@@ -905,7 +905,7 @@ namespace MWWorld
         using MWPhysics::ProjectileHitType;
         const bool hitWater = hitType == ProjectileHitType::Water;
         bool shieldHit = hitType == ProjectileHitType::Shield;
-        const bool clinchProtected = MWMechanics::isBrutalClinchProtected(target);
+        const bool clinchProtected = MWMechanics::isPairedHitProtected(target);
         std::pair<osg::Vec3f, osg::Vec3f> path;
         const std::pair<osg::Vec3f, osg::Vec3f>* flightPath = nullptr;
         auto world = MWBase::Environment::get().getWorld();

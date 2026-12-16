@@ -502,6 +502,7 @@ namespace MWWorld
         bool restoreNpcWallPin(
             const Ptr& ptr, std::string_view data, const Ptr& weapon, const Ptr& surface) override;
         MWWorld::RagdollStatus getNpcRagdollStatus(const Ptr& ptr) const override;
+        bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity) override;
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
             bool knockDown = false, bool slideTrip = false) override;
         bool applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker,

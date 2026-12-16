@@ -456,6 +456,7 @@ namespace MWPhysics
         void moveNpcRagdolls(float duration);
         // Called after OSG has evaluated this frame's animation controllers.
         void sampleNpcRagdollAnimation(float duration);
+        bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity);
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker, bool continuing = false,
             bool knockDown = false, bool slideTrip = false);
         bool applyNpcSuperKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
@@ -499,7 +500,8 @@ namespace MWPhysics
         RayCastingResult castRagdollRay(const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer) const;
 
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
-            int mask = CollisionMask_Default, int group = 0xff) const override;
+            int mask = CollisionMask_Default, int group = 0xff,
+            std::span<const MWWorld::ConstPtr> ignore = {}) const override;
         // Something below the shoulders right behind a kicked actor that it trips over.
         bool tripObstacleBehind(
             const osg::Vec3f& position, const osg::Vec3f& direction, const osg::Vec3f& half, float units) const;
@@ -582,7 +584,7 @@ namespace MWPhysics
         bool applyNpcKickImpl(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
             bool continuing, bool knockDown, bool superKick, bool slideTrip = false,
             std::string_view reactionOverride = {}, const osg::Vec3f* impactPointOverride = nullptr,
-            bool ledgeOnly = false);
+            bool ledgeOnly = false, bool playerThrow = false);
         void refreshSuperKickActors();
         void processSuperKickContacts();
         osg::Vec3f findSafeRecoveryPosition(Actor* actor, const osg::Vec3f& com, float bottomZ,

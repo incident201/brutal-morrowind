@@ -652,7 +652,7 @@ namespace MWClass
             }
             return;
         }
-        if (MWMechanics::isBrutalClinchProtected(victim))
+        if (MWMechanics::isPairedHitProtected(victim))
             return;
 
         const MWWorld::Class& othercls = victim.getClass();
@@ -778,7 +778,7 @@ namespace MWClass
         // do not fire on-strike enchantments or elemental shields (vanilla shield blocks still trigger them).
         const bool bladeDeflected = brutalBlocked
             && (hadWeaponParry || othercls.getCreatureStats(victim).mBrutalParry
-                || MWMechanics::isBrutalClinchProtected(victim));
+                || MWMechanics::isPairedHitProtected(victim));
 
         // Apply "On hit" enchanted weapons
         bool appliedOnStrikeMagic = false;
@@ -819,7 +819,7 @@ namespace MWClass
             && attacker == stats.mBrutalClinchOpponent.ptrOrEmpty() && sourceType == MWMechanics::DamageSourceType::Melee;
         // Claim protection starts during alignment and lasts through the paired exit.
         // Only the authored loss hit may affect either participant during that interval.
-        if (!clinchLossDamage && MWMechanics::isBrutalClinchProtected(ptr))
+        if (!clinchLossDamage && MWMechanics::isPairedHitProtected(ptr))
             return;
 
         bool setOnPcHitMe = true;

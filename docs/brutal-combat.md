@@ -2,7 +2,7 @@
 
 This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
-clinch, and AI pursuit) introduced since 0.3.4. For the current
+clinch, throws, and AI pursuit) introduced since 0.3.4. For the current
 Dark Messiah import recipe version (51 in 0.5.2), see `CHANGELOG.md` and
 `tools/dm-import/dm_import.py`.
 
@@ -120,7 +120,7 @@ and 100 natural Speed respectively.
 The sprint cost curve levels off at 1000. Athletics multiplies the cost by
 `1.2 - 0.004 * clamp(Athletics, 0, 100)`. At 100 Athletics, sprinting at
 250 Speed takes 16% per second, giving 6.25 seconds on a full bar. After
-exhaustion, recover at least 15% and press sprint again.
+exhaustion, recover at least 20% and press sprint again.
 
 ## Jump magic and levitation
 
@@ -203,12 +203,12 @@ reserve remains normal throughout its sweep; subsequent strokes are weak.
 Paired dagger/staff strikes take separate samples. On-strike enchantments and
 successful scripted finishers retain their existing effects.
 
-Exhaustion persists until 15% of base maximum fatigue has recovered. Weak attacks
+Exhaustion persists until 20% of base maximum fatigue has recovered. Weak attacks
 still suppress natural recovery, so continuous spam cannot restore full strength;
 the player must pause or use Restore Fatigue. Switching equipment does not clear
 the reserve. Fatigue writes synchronize the exhaustion latch immediately,
 including regeneration, sprint depletion and Restore Fatigue. A recovered
-strong stroke can spend below 15% without starting another exhaustion episode
+strong stroke can spend below 20% without starting another exhaustion episode
 unless it reaches zero; strength snapshots remain per stroke. Depletion from
 sprinting or an incidental lowered-shield interception also counts. Non-exhausted charged guard-breaking contacts retain their one-third
 attacker cost. The exhaustion rule adds no UI message and is bypassed by god mode.
@@ -220,6 +220,39 @@ heavy contact costs twice that amount. Player defensive costs and projectile
 block costs retain their previous formulas. Disabling Brutal stamina restores
 the previous recovery and attack-cost behavior. These runtime states reset on
 loading a save; the NPC's decision to guard against a drawn bow is separate.
+
+### NPC grabs and throws
+
+An exhausted player at or below 30% of modified maximum health is vulnerable
+to a strong melee opponent. The threshold is inclusive. Reaching zero starts
+exhaustion. A player with 10% fatigue who has never emptied the bar is safe.
+
+The NPC must be fighting the player with at least 90 modified Strength and
+15% of its own base fatigue. Both must be on foot, on solid ground, close,
+and facing each other with a clear line of sight. A shield or other occupied
+left hand prevents the grab. A two-handed stance can release the supporting
+hand. The feature uses the Brutal stamina rules, NPC AI tweaks, Dark Messiah
+NPC animations and ragdolls. It is unavailable in werewolf form or god mode.
+
+One eligible opponent can spend up to one second closing to arm’s reach
+using ordinary navigation. The reach gives the player half a second to dodge,
+interrupt the attacker, heal or restore the reserve. All opponents share one attempt per exhaustion
+episode and a twelve-second cooldown, including a missed reach. Once the hand
+connects, regeneration does not end the hold. Other melee and ranged hits
+cannot strike the held player. Killing or staggering the NPC releases the
+player under gravity.
+
+Jolt sweeps check the lift, turn and launch against scenery and other actors.
+Directions with clearance and a sustained drop take priority. Stairs, ramps
+and narrow trenches do not qualify. If the way out becomes obstructed during
+the lift, the NPC can release the player in place. The normal living ragdoll
+takes over at the last animated pose after a 1.8-second hold. Only ordinary
+fall damage applies. A survivor gets up or swims, a fatal fall continues into
+the death camera. The grab and cooldown are transient across loads.
+
+The [grab controller](../apps/openmw/mwmechanics/playergrab.cpp) reads contact
+and release keys from the [paired animation import](../tools/dm-import/scripts/animation/import_npc.py).
+Import recipe 53 builds both tracks locally from the selected Dark Messiah install.
 
 ### Stamina settings subsection and jump stamina cost
 
@@ -240,7 +273,7 @@ players can mix Dark Messiah stamina rules with vanilla fatigue and balance mods
   swings, fast-attack chains, guard contacts, kicks, slides and the exhaustion
   state.
 - **Sprint stamina cost** (`brutal stamina sprint`, default `on`): Dark Messiah
-  sprint drain scaled by Speed and Athletics, with a 15% recovery threshold after exhaustion.
+  sprint drain scaled by Speed and Athletics, with a 20% recovery threshold after exhaustion.
 - **Vanilla run, swim and sneak drain** (`brutal stamina vanilla movement`,
   default `off`): keeps Morrowind's `fFatigueRun*`, `fFatigueSwim*` and
   `fFatigueSneak*` drain active for the player without double-charging during an

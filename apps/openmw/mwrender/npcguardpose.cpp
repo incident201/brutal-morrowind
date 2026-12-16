@@ -389,7 +389,7 @@ namespace MWRender
             return;
         if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mViewMode != VM_Normal
             || !Settings::game().mDarkMessiahNpcCombat || Settings::game().mBrutalClassicNpcAnimations || stats.isDead()
-            || stats.getKnockedDown() || stats.isParalyzed() || isRagdollPose() || stats.mBrutalClinchActive
+            || stats.getKnockedDown() || stats.isParalyzed() || isRagdollPose() || stats.inPairedAnimation()
             || (stats.getHitRecovery() && !stats.mBrutalNpcGuardRequested))
         {
             pose.enabled = pose.prepared = false;

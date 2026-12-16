@@ -89,10 +89,13 @@ namespace MWMechanics
         return isBelowWoundedThreshold(actor);
     }
 
-    bool isBrutalClinchProtected(const MWWorld::Ptr& actor)
+    bool isPairedHitProtected(const MWWorld::Ptr& actor)
     {
-        return !actor.isEmpty() && actor.getClass().isNpc()
-            && !actor.getClass().getCreatureStats(actor).mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
+        if (actor.isEmpty() || !actor.getClass().isNpc())
+            return false;
+        const auto& stats = actor.getClass().getCreatureStats(actor);
+        // A grab leaves the attacker vulnerable, including during the lift.
+        return stats.isHeldByNpc() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
     }
 
     void recordBrutalNpcHealthLoss(const MWWorld::Ptr& actor, float previousHealth)
@@ -121,7 +124,7 @@ namespace MWMechanics
             return false;
         const auto& stats = target.getClass().getCreatureStats(target);
         if (stats.isDead() || stats.mBrutalBackstabVictim || stats.mBrutalAdrenalineFinisherVictim
-            || isBrutalClinchProtected(target))
+            || isPairedHitProtected(target))
             return false;
         const ESM::RefId& script = target.getClass().getScript(target);
         if (!script.empty()
@@ -1938,7 +1941,7 @@ namespace MWMechanics
 
     bool canInterceptProjectileWithShield(const MWWorld::Ptr& blocker)
     {
-        if (!canBlockProjectile(blocker) || isBrutalClinchProtected(blocker)
+        if (!canBlockProjectile(blocker) || isPairedHitProtected(blocker)
             || blocker.getClass().getCreatureStats(blocker).mBrutalParry)
             return false;
         const auto& inventory = blocker.getClass().getInventoryStore(blocker);
@@ -2027,7 +2030,7 @@ namespace MWMechanics
         const std::pair<osg::Vec3f, osg::Vec3f>* flight, std::uint64_t attackId, bool finisherHit,
         const MWRender::ProjectileContact* contact, bool shieldHit, float kineticEnergyScale)
     {
-        if (isBrutalClinchProtected(victim))
+        if (isPairedHitProtected(victim))
             return ProjectileOutcome::Missed;
         MWBase::World* world = MWBase::Environment::get().getWorld();
         const MWWorld::Store<ESM::GameSetting>& gmst = world->getStore().get<ESM::GameSetting>();

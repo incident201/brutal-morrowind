@@ -54,7 +54,7 @@ staminaRegenDescription: "Percentage-based recovery (~5.6%/s, scaled by Athletic
 staminaCombat: Combat stamina costs
 staminaCombatDescription: "Melee swings spend fatigue by weapon weight, charge and fast-attack chains; guard contacts, kicks and slides spend Dark Messiah stamina with exhaustion at zero."
 staminaSprint: Sprint stamina cost
-staminaSprintDescription: "Higher Speed increases sprint fatigue cost. Athletics reduces it. After exhaustion, recover 15% of your fatigue and press sprint again."
+staminaSprintDescription: "Higher Speed increases sprint fatigue cost. Athletics reduces it. After exhaustion, recover 20% of your fatigue and press sprint again."
 staminaVanillaMovement: Vanilla run, swim and sneak drain
 staminaVanillaMovementDescription: "Keep Morrowind's fatigue drain while running, swimming and sneaking (sprinting still uses its own cost when enabled)."
 staminaJump: Jump stamina cost
@@ -82,7 +82,7 @@ swapSideAttacksDescription: "Swap left and right sidestep slash directions (Dark
 wallBounceEnabled: Weapon recoil from walls
 wallBounceEnabledDescription: "Weapons recoil after striking scenery."
 npcAiTweaks: NPC AI tweaks
-npcAiTweaksDescription: "Dark Messiah combat pacing, windups and dodges."
+npcAiTweaksDescription: "Dark Messiah combat pacing, windups and dodges. At 30% health or less, a strong opponent can grab and throw you if you are exhausted."
 npcStagger: NPC hit reactions
 npcStaggerDescription: "Enemies flinch and stagger when hit."
 woundedNpcs: Wounded NPCs

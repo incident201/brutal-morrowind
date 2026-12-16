@@ -1117,7 +1117,13 @@ namespace MWRender
             return { 0.f, Settings::game().mFirstPersonBodyForward.get(), 0.f };
         // The standing first-person rig returns only after the blend ends.
         // Match the horizontal eye offset used when changing viewmodels.
-        return MWMechanics::brutalDmFirstPerson() ? sDmEyeXY : osg::Vec3f();
+        if (!MWMechanics::brutalDmFirstPerson())
+            return {};
+        ESM::RefId weaponTypeId;
+        MWMechanics::getActiveWeapon(mPtr, &weaponTypeId);
+        // The native hand-to-hand idle keeps its eye at the actor origin.
+        // Sheathed hands, like equipped weapons, use the DM camera offset.
+        return weaponTypeId == ESM::WeaponType::HandToHand ? osg::Vec3f() : sDmEyeXY;
     }
 
     bool NpcAnimation::useStableCrossbowCamera() const
@@ -1304,6 +1310,12 @@ namespace MWRender
                 updateParts();
             else
                 setViewMode(*previous);
+            // Standing up already blended to the normal eye. Rebase the
+            // reconstructed visible body on the first standing pose. Beast
+            // races in particular have a different neck in idle and idle1h.
+            // A crouch, swim or step still uses the normal settling interval.
+            if (*previous == VM_FirstPerson && hasBodyEyeFollow())
+                mBodyEyeStandingSettled = true;
         }
     }
 
@@ -1906,6 +1918,7 @@ namespace MWRender
         else if (!isWerewolf && mPtr == MWMechanics::getPlayer() && mViewMode == VM_Normal
             && Settings::game().mUseAdditionalAnimSources && !Settings::game().mBrutalClassicNpcAnimations)
         {
+            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_player_held.kf"), smodel);
             // Load Dark Messiah stand-up clips for the player's full-body living ragdoll recovery.
             addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_front.kf"), smodel, true);
             addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_back.kf"), smodel, true);
@@ -1916,6 +1929,10 @@ namespace MWRender
 
     bool NpcAnimation::skipAdditionalAnimation(const VFS::Path::Normalized& kf) const
     {
+        // The player loads this reaction explicitly on the full-body rig.
+        // Do not bind a second, unused set of controllers on every NPC.
+        if (kf.value() == "animations/brutal_npc/brutal_player_held.kf")
+            return true;
         // Dark Messiah's human legs do not fit digitigrade beast anatomy. Beast NPCs
         // and a beast player's visible body keep their native gait and anatomy.
         // The player additionally has digitigrade crouch and sprint variants.
@@ -2550,7 +2567,7 @@ namespace MWRender
         mBodyEyeStandingTime = standing ? mBodyEyeStandingTime + duration : 0.f;
         if (!standing)
             mBodyEyeStandingSettled = false;
-        if (mBodyEyeStandingTime > .6f)
+        if (mBodyEyeStandingSettled || mBodyEyeStandingTime > .6f)
         {
             if (!mBodyEyeReferenceValid || mBodyEyeStandingSettled)
             {

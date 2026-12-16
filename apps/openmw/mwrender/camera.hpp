@@ -89,7 +89,8 @@ namespace MWRender
 
         void update(float duration, bool paused = false);
         void setPlayerDeathTime(std::optional<float> elapsed);
-        void startPlayerKnockdownView();
+        void startPlayerGrabView();
+        void startPlayerKnockdownView(bool thrown = false);
         void beginPlayerKnockdownRecovery(float targetYaw, float duration, std::string_view standUpGroup);
         void endPlayerKnockdownView();
         bool isPlayerKnockdownView() const { return mPlayerDeathView && !mPlayerDeathView->death; }
@@ -168,11 +169,14 @@ namespace MWRender
         struct PlayerDeathView
         {
             osg::Quat orientationInHead;
+            osg::Quat grabEntry;
+            osg::Vec3d grabEye;
             osg::Quat orientation;
             osg::Vec3d eyeInHead;
             bool headAnchored = false;
             double initialDroop = 0.;
             float pitchDrop = 0.f;
+            float nodDuration = .72f;
             float elapsed = 0.f;
             bool death = true;
             bool recovering = false;

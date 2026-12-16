@@ -1052,7 +1052,10 @@ namespace MWMechanics
             if (player && (brutalCombat || brutalSprint) && !MWBase::Environment::get().getWorld()->getGodModeState())
                 BrutalStamina::updateExhaustion(stats.mBrutalStamina, fatigue.getCurrent(), fatigue.getBase());
             else if (!brutalCombat && !brutalSprint)
+            {
                 stats.mBrutalStamina.mExhausted = stats.mBrutalStamina.mExhaustedStrike = false;
+                stats.mBrutalStamina.mGrabAttempted = false;
+            }
         }
         else
         {
@@ -1358,7 +1361,7 @@ namespace MWMechanics
             }
             return;
         }
-        if (!charged || playerStats.mBrutalClinchActive || !sequence.isInPursuit() || sequence.isInCombat(player))
+        if (!charged || playerStats.inPairedAnimation() || !sequence.isInPursuit() || sequence.isInCombat(player))
             return;
         // A player charged with adrenaline who is already fighting someone else is not
         // stopped for a conversation: the pursuing guard joins the fight.
@@ -1536,6 +1539,17 @@ namespace MWMechanics
 
     void Actors::removeActor(const MWWorld::Ptr& ptr, bool keepActive)
     {
+        if (mPlayerGrab && (mPlayerGrab->attacker == ptr || mPlayerGrab->player == ptr))
+        {
+            // A disappearing hand releases the player. A scene change must
+            // detach the pair without spawning a body at the old location.
+            const auto& player = mPlayerGrab->player;
+            if (mPlayerGrab->attacker == ptr && !ptr.getRefData().isEnabled()
+                && !player.getClass().getCreatureStats(player).wasTeleported())
+                dropHeldPlayer();
+            else
+                finishPlayerGrab();
+        }
         cancelSwordClinch(ptr, "removed");
         const auto iter = mIndex.find(ptr.mRef);
         if (iter != mIndex.end())
@@ -1587,6 +1601,13 @@ namespace MWMechanics
 
     void Actors::updateActor(const MWWorld::Ptr& old, const MWWorld::Ptr& ptr)
     {
+        if (mPlayerGrab)
+        {
+            if (mPlayerGrab->attacker == old)
+                mPlayerGrab->attacker = ptr;
+            if (mPlayerGrab->player == old)
+                mPlayerGrab->player = ptr;
+        }
         if (mSwordClinch)
         {
             if (mSwordClinch->player == old)
@@ -1601,6 +1622,8 @@ namespace MWMechanics
 
     void Actors::dropActors(const MWWorld::CellStore* cellStore, const MWWorld::Ptr& ignore)
     {
+        if (mPlayerGrab && (mPlayerGrab->player.getCell() == cellStore || mPlayerGrab->attacker.getCell() == cellStore))
+            finishPlayerGrab();
         if (mSwordClinch && ((mSwordClinch->player.isInCell() && mSwordClinch->player.getCell() == cellStore)
                 || (mSwordClinch->opponent.isInCell() && mSwordClinch->opponent.getCell() == cellStore)))
             finishSwordClinch("cell_unloaded");
@@ -1803,7 +1826,7 @@ namespace MWMechanics
         const MWBase::World* world = MWBase::Environment::get().getWorld();
         const CreatureStats& playerStats = player.getClass().getCreatureStats(player);
         if (playerStats.isDead() || playerStats.getKnockedDown() || playerStats.isParalyzed()
-            || playerStats.mBrutalSliding || playerStats.mBrutalClinchActive
+            || playerStats.mBrutalSliding || playerStats.inPairedAnimation()
             || world->isSwimming(player) || world->isFlying(player))
         {
             mPushYieldTime = 0.f;
@@ -1923,7 +1946,7 @@ namespace MWMechanics
 
         const bool playerEligible = !playerStats.isDead() && !playerStats.getKnockedDown()
             && !playerStats.mBrutalSliding && !playerStats.mBrutalSlideLow
-            && !playerStats.mBrutalClinchActive && !world->isSwimming(player) && !world->isFlying(player);
+            && !playerStats.inPairedAnimation() && !world->isSwimming(player) && !world->isFlying(player);
 
         constexpr float kStartDist = 58.f;
         constexpr float kFullDist = 40.f;
@@ -1952,7 +1975,7 @@ namespace MWMechanics
 
             if (playerEligible && ptr.isInCell() && ptr.getCell() == player.getCell()
                 && ptr.getClass().isNpc() && !stats.isDead() && !stats.getKnockedDown()
-                && !stats.mBrutalClinchActive && stats.getDrawState() == DrawState::Nothing
+                && !stats.inPairedAnimation() && stats.getDrawState() == DrawState::Nothing
                 && !stats.getAiSequence().isInCombat()
                 && !stats.getAiSequence().hasPackage(AiPackageTypeId::Pursue)
                 && !world->isSwimming(ptr) && !world->isFlying(ptr))
@@ -1999,6 +2022,7 @@ namespace MWMechanics
         updateSwordClinch(duration, paused);
         if (!paused)
         {
+            updatePlayerGrab(duration);
             const float updateEquippedLightInterval = 1.0f;
 
             if (mTimerUpdateHeadTrack >= 0.3f)
@@ -2103,7 +2127,7 @@ namespace MWMechanics
                     {
                         CreatureStats& npcStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
                         npcStats.mBrutalFullBodyRecovery = ctrl.isFullBodyRecovery();
-                        if (npcStats.mBrutalClinchActive || !npcStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+                        if (npcStats.inPairedAnimation() || !npcStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
                             || npcStats.mBrutalBackstabVictim || npcStats.mBrutalGroundFinisherVictim
                             || npcStats.mBrutalAdrenalineFinisherVictim)
                             externalControlLock = 3;
@@ -2134,7 +2158,7 @@ namespace MWMechanics
                         if (!isPlayer)
                         {
                             CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
-                            if (isConscious(actor.getPtr()) && !stats.mBrutalClinchActive
+                            if (isConscious(actor.getPtr()) && !stats.inPairedAnimation()
                                 && !stats.mBrutalGroundFinisherVictim && !stats.mBrutalAdrenalineFinisherVictim)
                             {
                                 if (!(luaControls && luaControls->mDisableAI))
@@ -2154,7 +2178,7 @@ namespace MWMechanics
                         }
                     }
                     else if (aiActive && !isPlayer && isConscious(actor.getPtr())
-                        && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalClinchActive
+                        && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).inPairedAnimation()
                         && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalGroundFinisherVictim
                         && !(luaControls && luaControls->mDisableAI))
                     {
@@ -2940,6 +2964,8 @@ namespace MWMechanics
 
     void Actors::clear()
     {
+        finishPlayerGrab();
+        mNextGrabCheck = 0.;
         finishSwordClinch("loaded");
         AiCombat::clearBrutalPickupClaims();
         mSwordClinchUseHeld = false;

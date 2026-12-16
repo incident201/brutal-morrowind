@@ -114,7 +114,7 @@ namespace MWMechanics
 
     bool Actors::requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent)
     {
-        if (player != getPlayer() || opponent == player || opponent.isEmpty() || mSwordClinch)
+        if (player != getPlayer() || opponent == player || opponent.isEmpty() || mSwordClinch || mPlayerGrab)
             return false;
         const auto& playerStats = player.getClass().getCreatureStats(player);
         if (!Settings::game().mBrutalClinch || !playerStats.mBrutalClinchEnabled || !Settings::game().mDarkMessiahSwordParry || !brutalDmFirstPerson())
@@ -340,7 +340,7 @@ namespace MWMechanics
             stats.mBrutalClinchVelocity = {};
             if (actor == session.player)
                 stats.mBrutalClinchReleaseUse = mSwordClinchUseHeld;
-            it->second->getCharacterController().finishSwordClinch(
+            it->second->getCharacterController().finishPairedAnimation(
                 preserveRecovery && actor == session.opponent && session.phase == 3);
             auto& movement = actor.getClass().getMovementSettings(actor);
             std::fill(std::begin(movement.mPosition), std::end(movement.mPosition), 0.f);
@@ -414,8 +414,8 @@ namespace MWMechanics
             publishSwordClinch();
             // Start the arms and their item-grip keys together, as in DM. The
             // placement below must not freeze or later restart that animation.
-            playerController.playSwordClinch("brutal_clinch");
-            opponentController.playSwordClinch("brutal_clinch");
+            playerController.playPairedAnimation("brutal_clinch");
+            opponentController.playPairedAnimation("brutal_clinch");
             // A timed parry can be ineligible or lose its pending claim before
             // this update. Play the versus grind once, with the committed pair.
             if (Settings::game().mBrutalCombatSounds)
@@ -462,8 +462,8 @@ namespace MWMechanics
                 actor.getClass().getCreatureStats(actor).mBrutalClinchVelocity = {};
                 world->queueMovement(actor, {});
             }
-            playerController.playSwordClinch(won ? "brutal_clinch_win" : "brutal_clinch_lose");
-            opponentController.playSwordClinch(won ? "brutal_clinch_lose" : "brutal_clinch_win");
+            playerController.playPairedAnimation(won ? "brutal_clinch_win" : "brutal_clinch_lose");
+            opponentController.playPairedAnimation(won ? "brutal_clinch_lose" : "brutal_clinch_win");
             resolveSwordClinch(won ? "win" : "lose", won ? "contest_complete" : "timeout");
             publishSwordClinch();
             {

@@ -1,7 +1,9 @@
 Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
-    Updated the engine to OpenMW 0.52 RC2. Import recipe 51 is unchanged.
+    Updated the engine to OpenMW 0.52 RC2. Select Import and play once to rebuild Dark Messiah assets with recipe 53.
+    Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
+    Dodge the reach or restore fatigue before contact. Enemies prefer a nearby drop when there is room to turn and throw.
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
     Ragdolls use joint motors, self-collision and the visible surfaces of solid stairs and rocks.
     Disarmed NPCs now reach for the physical weapon even when its model origin is below the floor.

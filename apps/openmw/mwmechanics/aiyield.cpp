@@ -168,7 +168,7 @@ namespace MWMechanics
             return false;
 
         const CreatureStats& stats = cls.getCreatureStats(actor);
-        if (stats.isDead() || stats.getKnockedDown() || stats.isParalyzed() || stats.mBrutalClinchActive)
+        if (stats.isDead() || stats.getKnockedDown() || stats.isParalyzed() || stats.inPairedAnimation())
             return false;
         if (stats.getDrawState() != DrawState::Nothing)
             return false;
