@@ -11,6 +11,15 @@
 -- @type Actor
 
 ---
+-- Brutal engine extension. Get a furnishing's simulated mass in kilograms
+-- including a bounded contribution from its contents. This query does not
+-- roll unopened levelled loot. A positive result still requires a safe
+-- placement to move and a separate size and uncapped load check to lift.
+-- @function [parent=#Actor] getSceneryMass
+-- @param openmw.core#GameObject object A potential furnishing in the active scene.
+-- @return #number Mass, or zero if the object is ineligible.
+
+---
 -- Get the total weight of everything the actor is carrying, plus modifications from magic effects.
 -- @function [parent=#Actor] getEncumbrance
 -- @param openmw.core#GameObject actor

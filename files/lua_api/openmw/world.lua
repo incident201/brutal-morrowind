@@ -5,14 +5,16 @@
 -- @usage local world = require('openmw.world')
 
 ---
--- Brutal engine extension. Promotes a loose item to a dynamic body and queues
--- one impulse. An optional kick origin selects the nearest collision surface
+-- Brutal engine extension. Queues an impulse on a loose item or movable furnishing.
+-- Furnishings move only if the whole stack can be activated safely. The engine
+-- recomputes their loaded mass and limits the change in speed to 340 game units/s.
+-- An optional kick origin selects the nearest collision surface
 -- and adds that contact's r-cross-J, capped at 10 rad/s of added
 -- spin. Without an origin the impulse acts through the centre of mass.
 -- @function [parent=#world] applyObjectImpulse
--- @param openmw.core#GameObject object Loose inventory item in the active scene.
+-- @param openmw.core#GameObject object Loose item or furnishing in the active scene.
 -- @param openmw.util#Vector3 impulse Finite mass*game-units/s, impulse/mass <=2000.
--- @param #number mass Body mass, 0.05..500; use the existing mass for released equipment.
+-- @param #number mass Body mass, 0.05..500. Use the existing mass for released equipment and types.Actor.getSceneryMass for furnishings.
 -- @param openmw.util#Vector3 contactOrigin Optional finite world-space kick origin.
 
 ---
