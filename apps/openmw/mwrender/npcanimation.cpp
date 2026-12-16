@@ -5715,7 +5715,9 @@ namespace MWRender
                         osg::DegreesToRadians(-26.f * lowerWeight), osg::X_AXIS,
                         osg::DegreesToRadians(11.f * lowerWeight), osg::Z_AXIS);
                     ctrl->setRotate(armAdjust * look.inverse() * lower * motion * look);
-                    const osg::Vec3f offset(-8.f, 9.4f, -5.f - mShieldAttackDrop);
+                    // Clear the near corner of a tower shield while the wrist
+                    // crosses the body at the start of a high lateral windup.
+                    const osg::Vec3f offset(-9.5f, 8.4f, -6.f - mShieldAttackDrop);
                     ctrl->setPostPivotOffset(look * (motion * (offset * lowerWeight)));
                 }
             }
