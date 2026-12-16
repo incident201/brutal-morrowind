@@ -15,6 +15,14 @@ set(BRUTAL_DATA_FILES
     animations/brutal_fp/idlestorm.yaml
     animations/brutal_fp_shield/brutal_sword_wipe.kf
     animations/brutal_fp_shield/brutal_sword_wipe.yaml
+    animations/brutal_strikes/axe.kf
+    animations/brutal_strikes/axe.yaml
+    animations/brutal_strikes/claymore.kf
+    animations/brutal_strikes/claymore.yaml
+    animations/brutal_strikes/hammer.kf
+    animations/brutal_strikes/hammer.yaml
+    animations/brutal_strikes/shortblade.kf
+    animations/brutal_strikes/shortblade.yaml
     l10n/BrutalMorrowind/en.yaml
     l10n/BrutalMorrowind/ru.yaml
     scripts/brutal_morrowind/actor.lua

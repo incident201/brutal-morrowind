@@ -300,7 +300,7 @@ namespace MWRender
         struct WallWeaponState
         {
             osg::observer_ptr<osg::Node> node;
-            std::vector<osg::Vec3f> vertices;
+            std::vector<osg::Vec3f> vertices, recoilHull;
             std::vector<std::pair<std::size_t, std::size_t>> edges;
             osg::Matrixf previousMatrix, previousCamera;
             osg::Vec3f previousRootScale{ 1.f, 1.f, 1.f }, previousRootPosition;
@@ -515,7 +515,10 @@ namespace MWRender
             BrutalViewmodel_Spear,
             BrutalViewmodel_Dagger,
             BrutalViewmodel_Paired,
-            BrutalViewmodel_PairedBlunt,
+            BrutalViewmodel_BattleAxe,
+            BrutalViewmodel_Warhammer,
+            BrutalViewmodel_ShortBlade,
+            BrutalViewmodel_ShortBladeShield,
             BrutalViewmodel_Bow,
             BrutalViewmodel_Crossbow,
         };
@@ -554,6 +557,9 @@ namespace MWRender
         {
             osg::observer_ptr<const osg::Node> source;
             osg::Vec3f shift;
+            float turn = 0.f;
+            float extension = 0.f;
+            float pommel = 0.f;
             float cx = 0.f, cz = 0.f, rx = 0.f, rz = 0.f;
         };
         // Bounded per-player cache, invalidated when SceneManager replaces a template.
@@ -576,7 +582,16 @@ namespace MWRender
         }
         bool hasPairedViewmodel() const
         {
-            return mViewmodelSet == BrutalViewmodel_Paired || mViewmodelSet == BrutalViewmodel_PairedBlunt;
+            return mViewmodelSet == BrutalViewmodel_Paired || mViewmodelSet == BrutalViewmodel_BattleAxe
+                || mViewmodelSet == BrutalViewmodel_Warhammer;
+        }
+        bool hasShortBladeViewmodel() const
+        {
+            return mViewmodelSet == BrutalViewmodel_ShortBlade || mViewmodelSet == BrutalViewmodel_ShortBladeShield;
+        }
+        bool hasShieldViewmodel() const
+        {
+            return mViewmodelSet == BrutalViewmodel_Shield || mViewmodelSet == BrutalViewmodel_ShortBladeShield;
         }
         BrutalViewmodel brutalViewmodelSet() const;
         bool carriesLeftWeapon() const;
@@ -609,6 +624,8 @@ namespace MWRender
         std::array<osg::ref_ptr<RotateController>, 2> mFirstPersonArmPitchControllers;
         float mArmPitchFactor = 1.f;
         bool mArmPitchFactorInitialized = false;
+        float mShieldAttackDrop = 0.f;
+        float mShieldAttackBlend = 0.f;
         float targetFirstPersonArmPitchFactor(float pitch) const;
         float mSwimCameraPivotBlend = 0.f;
 

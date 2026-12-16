@@ -1,0 +1,66 @@
+blending_rules:
+  - from: '*'
+    to: 'blunttwohand:neutral start'
+    easing: sineInOut
+    duration: 0.15
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:slash start'
+    easing: sineInOut
+    duration: 0.15
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:slashright start'
+    easing: sineInOut
+    duration: 0.15
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:chop start'
+    easing: sineInOut
+    duration: 0.15
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:thrust start'
+    easing: sineInOut
+    duration: 0.15
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:fasta start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:fastb start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation
+  - from: 'blunttwohand:fasta start'
+    to: 'blunttwohand:fastb start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:fastc start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation
+  - from: 'blunttwohand:fastb start'
+    to: 'blunttwohand:fastc start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'blunttwohand:fastd start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation
+  - from: 'blunttwohand:fastc start'
+    to: 'blunttwohand:fastd start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'brutal_fallattack:start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation

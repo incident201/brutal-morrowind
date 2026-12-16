@@ -15,6 +15,8 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm/defs.hpp>
 #include <components/esm3/loadweap.hpp>
+#include <components/misc/convert.hpp>
+#include <Jolt/Geometry/ConvexHullBuilder.h>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/skeleton.hpp>
 
@@ -45,7 +47,6 @@ namespace MWRender
         {
             osg::Matrixf mRootInverse;
         public:
-            std::vector<osg::Vec3f> vertices;
             std::vector<std::pair<osg::Vec3f, osg::Vec3f>> edges;
             float tip = 0.f;
             explicit BladeMeshVisitor(osg::Node* root)
@@ -54,6 +55,46 @@ namespace MWRender
             {
                 setTraversalMask(~(Mask_UpdateVisitor | Mask_Effect | Mask_ParticleSystem));
             }
+            // Edge sampling can miss a rounded guard or the corner of a broad
+            // head. Plane clearance only needs the convex hull of the mesh.
+            // Build it once per mount, keeping the real edges for hit detection.
+            std::vector<osg::Vec3f> buildRecoilHull() const
+            {
+                if (edges.size() < 3 || edges.size() > 100000)
+                    return {};
+                JPH::ConvexHullBuilder::Positions points;
+                points.reserve(edges.size() * 2);
+                for (const auto& [a, b] : edges)
+                {
+                    points.push_back(Misc::Convert::toJolt<JPH::Vec3>(a));
+                    points.push_back(Misc::Convert::toJolt<JPH::Vec3>(b));
+                }
+                JPH::ConvexHullBuilder hull(points);
+                const char* error = nullptr;
+                const auto result = hull.Initialize(128, .01f, error);
+                if (result != JPH::ConvexHullBuilder::EResult::Success
+                    && result != JPH::ConvexHullBuilder::EResult::MaxVerticesReached)
+                    return {};
+                std::vector<osg::Vec3f> support;
+                support.reserve(hull.GetNumVerticesUsed());
+                std::vector<bool> used(points.size());
+                for (const auto* face : hull.GetFaces())
+                {
+                    const auto* edge = face->mFirstEdge;
+                    do
+                    {
+                        const int index = edge->mStartIdx;
+                        if (!used[index])
+                        {
+                            support.push_back(Misc::Convert::toOsg(points[index]));
+                            used[index] = true;
+                        }
+                        edge = edge->mNextEdge;
+                    } while (edge != face->mFirstEdge);
+                }
+                return support;
+            }
+
             void limitSamples()
             {
                 // Keep real material edges, including all six coordinate
@@ -429,11 +470,14 @@ namespace MWRender
             weapon.recoilAge = -1.f;
             contact.pending = false;
             weapon.vertices.clear();
+            weapon.recoilHull.clear();
             weapon.edges.clear();
             if (node)
             {
                 BladeMeshVisitor mesh(node);
                 node->accept(mesh);
+                if (hasPairedViewmodel())
+                    weapon.recoilHull = mesh.buildRecoilHull();
                 mesh.limitSamples();
                 weapon.tip = mesh.tip;
                 weapon.base = 0.f;
@@ -522,6 +566,7 @@ namespace MWRender
         const osg::Vec3f previousRootPosition = weapon.previousRootPosition;
         const osg::Quat previousRootAttitude = weapon.previousRootAttitude;
         const float previousFovRatio = weapon.previousFovRatio;
+        const osg::Matrixf previousRaw = weapon.previousMatrix;
         weapon.previousMatrix = raw;
         weapon.previousCamera = cameraWorld;
         weapon.previousRootScale = rootScale;
@@ -540,7 +585,8 @@ namespace MWRender
         const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         const bool shortBlade = right != inventory.end() && right->getType() == ESM::Weapon::sRecordId
             && right->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
-        const bool pairedGrasp = hasPolearmViewmodel() || hasPairedViewmodel();
+        const bool paired = hasPairedViewmodel();
+        const bool pairedGrasp = hasPolearmViewmodel() || paired;
         const auto recoil = [&](bool fresh) {
             if (!weapon.materialWitness || weapon.recoilAge < 0.f || stats.isDead()
                 || stats.mBrutalClinchActive || stats.mBrutalSlidePhase != 0)
@@ -651,13 +697,14 @@ namespace MWRender
             const float normalTowardEye = osg::Matrixf::transform3x3(normalRaw, view).z();
             float bestMovement = std::numeric_limits<float>::infinity();
             const auto fitStarted = std::chrono::steady_clock::now();
+            const auto& envelope = weapon.recoilHull.empty() ? weapon.vertices : weapon.recoilHull;
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Matrixf turn = osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(osg::DegreesToRadians(float(degrees)), foldAxis)
                     * osg::Matrixf::translate(pivot);
                 const osg::Matrixf candidate = projected(raw * turn, cameraWorld, fovRatio);
                 float clearance = std::numeric_limits<float>::infinity();
-                for (const auto& vertex : weapon.vertices)
+                for (const auto& vertex : envelope)
                     clearance = std::min(clearance, (vertex * candidate - contact.position) * contact.normal);
                 const float required = std::max(.25f + retreat - clearance, 0.f);
                 // Never pull the wrist into the camera face even in a tight corner:
@@ -674,14 +721,18 @@ namespace MWRender
                 const osg::Vec3f delta = normalRaw * std::min(required, safeBudget);
                 const osg::Matrixf adjusted = turn * osg::Matrixf::translate(delta);
                 const osg::Matrixf visible = projected(raw * adjusted, cameraWorld, fovRatio);
-                float nearest = std::numeric_limits<float>::infinity(), movement = 0.f;
-                for (const auto& vertex : weapon.vertices)
+                float nearest = std::numeric_limits<float>::infinity(), movement = 0.f, travel2 = 0.f;
+                for (const auto& vertex : envelope)
                 {
                     const auto point = vertex * visible;
                     nearest = std::min(nearest, -(point * view).z());
                     movement += (point - vertex * matrix).length2();
                     if (!fresh)
-                        movement += (point - vertex * previous).length2() * 2.f;
+                    {
+                        const float step2 = (point - vertex * previous).length2();
+                        travel2 = std::max(travel2, step2);
+                        movement += step2 * 2.f;
+                    }
                 }
                 float reachPenalty = 0.f;
                 float handDepthPenalty = 0.f;
@@ -694,10 +745,16 @@ namespace MWRender
                     const float wristDepth = -(wristTarget * view).z();
                     handDepthPenalty += std::max(minimumHandDepth - wristDepth, 0.f);
                 }
-                const float penalty = std::max(required - safeBudget, 0.f) * 10.f
-                    + std::max(minimumDepth - nearest, 0.f) * 20.f
-                    + handDepthPenalty * 30.f
-                    + reachPenalty * 40.f;
+                // A tiny improvement to the retreat envelope must not flip
+                // the broad side of a hammer through the other hand.
+                const float jump = paired
+                    ? std::max(std::sqrt(travel2) - 720.f * duration, 0.f) : 0.f;
+                const float shortage = std::max(required - safeBudget, 0.f);
+                const float withdrawalPenalty = paired
+                    ? 2.f * shortage + 35.f * std::max(shortage - retreat, 0.f)
+                    : 10.f * shortage;
+                const float penalty = withdrawalPenalty + std::max(minimumDepth - nearest, 0.f) * 20.f
+                    + handDepthPenalty * 30.f + reachPenalty * (paired ? 60.f : 40.f) + jump * 3.f;
                 if (penalty < bestPenalty
                     || (penalty < .001f && bestPenalty < .001f && movement < bestMovement))
                 {
@@ -740,7 +797,7 @@ namespace MWRender
                                 consider(foldAxis, coarse + delta, budget);
             };
             const bool lockFold = !fresh && weapon.recoilFoldValid;
-            const int prevDegrees = lockFold ? weapon.recoilFoldDegrees : 0;
+            const int prevDegrees = lockFold ? std::clamp(weapon.recoilFoldDegrees, -maxDegrees, maxDegrees) : 0;
             const float maxRate = age <= .05f ? 600.f : 420.f;
             const int minStep = age <= .05f ? 10 : 6;
             const int maxStep = std::max(minStep, int(std::ceil(std::max(duration, 1.f / 120.f) * maxRate)));
@@ -791,6 +848,66 @@ namespace MWRender
                 osg::Vec3f outward = bladeDirection ^ normalRaw;
                 if (outward.normalize() > .01f)
                     search(outward, fallbackWithdrawal, 0, -maxDegrees, maxDegrees);
+            }
+            if (bestPenalty > .001f && paired)
+            {
+                // A wide hammer head can straddle the wall even with the
+                // shaft parallel to it. Try the two actual cross-section
+                // axes, scoring the entire mesh and both arms as above.
+                const osg::Matrixf projection = view * osg::Matrixf::scale(fovRatio, fovRatio, 1.f) * cameraWorld;
+                osg::Vec3f plane = osg::Matrixf::transform3x3(contact.normal, projection);
+                plane.normalize();
+                const auto tryTurn = [&](osg::Quat turn, int spread) {
+                    if (turn.w() < 0.)
+                        turn = -turn;
+                    double radians;
+                    osg::Vec3f fold;
+                    turn.getRotate(radians, fold);
+                    const int center = std::lround(osg::RadiansToDegrees(radians));
+                    for (int d = std::max(0, center - spread); d <= std::min(fresh ? maxDegrees : 175, center + spread); ++d)
+                        consider(fold, d, fallbackWithdrawal);
+                };
+                for (const auto& local : { osg::X_AXIS, osg::Z_AXIS })
+                {
+                    osg::Vec3f face = osg::Matrixf::transform3x3(local, raw);
+                    if (face.normalize() < .001f)
+                        continue;
+                    const osg::Vec3f ref = fresh ? face : osg::Matrixf::transform3x3(local, previousRaw);
+                    if (ref * plane < 0.f)
+                        face = -face;
+                    osg::Quat align;
+                    align.makeRotate(face, plane);
+                    tryTurn(align, 5);
+                    for (int spin = -60; spin <= 60; spin += 10)
+                        if (spin != 0)
+                            tryTurn(align * osg::Quat(osg::DegreesToRadians(float(spin)), plane), 0);
+                }
+                if (!fresh)
+                {
+                    // Retain the last orientation as the hands start their
+                    // authored recoil. The grip still follows this frame's pose.
+                    const osg::Quat previousTurn = Pose(raw).rotation.inverse() * Pose(previousRaw).rotation;
+                    tryTurn(previousTurn, 5);
+                    const osg::Quat target = correction.getRotate();
+                    for (int step = 1; step <= 6; ++step)
+                    {
+                        osg::Quat partial;
+                        partial.slerp(step / 8., previousTurn, target);
+                        tryTurn(partial, 0);
+                    }
+                }
+                // Refine a compromise about the fitted pose. A few degrees of
+                // roll can clear a guard that the broad fold would otherwise
+                // pull through the wall when the wrists reach their near limit.
+                for (const float step : { 4.f, 2.f, 1.f })
+                {
+                    if (bestPenalty < .001f)
+                        break;
+                    const osg::Quat current = correction.getRotate();
+                    for (const auto& local : { osg::X_AXIS, osg::Y_AXIS, osg::Z_AXIS })
+                        for (const float sign : { -1.f, 1.f })
+                            tryTurn(current * osg::Quat(osg::DegreesToRadians(step * sign), local), 0);
+                }
             }
             if (bestPenalty > .001f && std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS"))
                 Log(Debug::Info) << "Sword recoil clearance compromise: age=" << age

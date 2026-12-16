@@ -1,0 +1,66 @@
+blending_rules:
+  - from: '*'
+    to: 'weapononehand:neutral start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:slash start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:slashright start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:chop start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:thrust start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:fasta start'
+    easing: sineInOut
+    duration: 0.1
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:fastb start'
+    easing: sineInOut
+    duration: 0.1
+    clock: animation
+  - from: 'weapononehand:fasta start'
+    to: 'weapononehand:fastb start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:fastc start'
+    easing: sineInOut
+    duration: 0.1
+    clock: animation
+  - from: 'weapononehand:fastb start'
+    to: 'weapononehand:fastc start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:fastd start'
+    easing: sineInOut
+    duration: 0.1
+    clock: animation
+  - from: 'weapononehand:fastc start'
+    to: 'weapononehand:fastd start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'brutal_fallattack:start'
+    easing: sineInOut
+    duration: 0.13
+    clock: animation

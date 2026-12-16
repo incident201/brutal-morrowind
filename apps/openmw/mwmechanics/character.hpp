@@ -308,7 +308,7 @@ namespace MWMechanics
         BrutalFast mBrutalFast{ BrutalFast::None };
         int mBrutalFastIndex{ 0 }; // First_basic chain counter: 1 is A.
         std::string mBrutalFastClip;
-        bool mBrutalFastQueued{ false };
+        unsigned mBrutalFastQueued{ 0 };
         bool mBrutalStrokeInterrupted{ false };
         bool mBrutalWasKicking{ false };
         bool mBrutalFastButton{ false };
@@ -346,6 +346,7 @@ namespace MWMechanics
         std::uint64_t mBrutalAcceptedStrikes = 0;
         float mBrutalFallPeakZ{ 0.f };
         bool mBrutalFallReleased{ false }; // A short tap still finishes the minimum raise.
+        bool mBrutalFallQuick = false; // Airborne tap uses the overhead motion with ordinary quick damage.
         bool mBrutalFallPreview = false; // Airborne preparation before the quick/heavy decision.
         float mBrutalSlideAge{ 0.f };
         float mBrutalSlideExitAge{ 0.f };
@@ -612,6 +613,9 @@ namespace MWMechanics
         void cancelBrutalSlide();
         void cancelBrutalCombo();
         bool brutalChargedAvailable() const;
+        bool usesBrutalStrikeSet() const;
+        float brutalChargeThreshold() const;
+        void startBrutalWindup();
         void cancelBrutalAttackForBlock();
         bool brutalFastAvailable() const;
         void chooseBrutalChargedAttack();

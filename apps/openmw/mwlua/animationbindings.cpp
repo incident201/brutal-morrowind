@@ -145,6 +145,11 @@ namespace MWLua
         api["isPlaying"] = [](const LObject& object, std::string_view groupname) {
             return getConstAnimationOrThrow(object)->isPlaying(groupname);
         };
+        api["_getAttackView"] = [](const SelfObject& object) -> sol::optional<osg::Vec3f> {
+            if (const auto gaze = getConstAnimationOrThrow(object)->getAttackView())
+                return *gaze;
+            return sol::nullopt;
+        };
         api["getCurrentTime"] = [](const LObject& object, std::string_view groupname) -> sol::optional<float> {
             float time = getConstAnimationOrThrow(object)->getCurrentTime(groupname);
             if (time >= 0.f)

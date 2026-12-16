@@ -15,6 +15,7 @@
 #include <components/sceneutil/statesetupdater.hpp>
 #include <osg/BlendFunc>
 #include <osg/ColorMaski>
+#include <osgParticle/ParticleSystem>
 #include <osg/Texture2D>
 #include <cmath>
 #include <limits>
@@ -99,6 +100,51 @@
 
 namespace
 {
+    // A few two-handed models have a one-hand hilt. Lengthen only the
+    // wrap behind the primary palm in this first-person instance. Moving
+    // the whole model would bury the guard in the fingers. The pommel moves
+    // as a unit and the striking end, world model and hand tracks stay intact.
+    struct ExtendGrip final : osg::NodeVisitor
+    {
+        const float mAmount;
+        const float mPommel;
+
+        ExtendGrip(float amount, float pommel)
+            : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+            , mAmount(amount)
+            , mPommel(pommel)
+        {
+        }
+
+        void apply(osg::Geometry& geometry) override
+        {
+            const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
+            if (!vertices || vertices->size() > 300000)
+                return;
+            const osg::Matrixf toGrip = osg::computeLocalToWorld(getNodePath());
+            osg::Matrixf fromGrip;
+            if (!fromGrip.invert(toGrip))
+                return;
+            osg::ref_ptr<osg::Vec3Array> adjusted;
+            for (std::size_t i = 0; i < vertices->size(); ++i)
+            {
+                osg::Vec3f point = (*vertices)[i] * toGrip;
+                if (point.y() >= 0.f)
+                    continue;
+                if (!adjusted)
+                    adjusted = new osg::Vec3Array(*vertices);
+                point.y() -= mAmount * std::min(point.y() / mPommel, 1.f);
+                (*adjusted)[i] = point * fromGrip;
+            }
+            if (adjusted)
+            {
+                geometry.setVertexArray(adjusted);
+                geometry.dirtyBound();
+                geometry.dirtyGLObjects();
+            }
+        }
+    };
+
     // The native digitigrade torso leans farther forward than the imported
     // viewmodel's standing eye. Leave room for the chest and its armor.
     constexpr double sBeastBodyRetreat = 14.;
@@ -1727,6 +1773,7 @@ namespace MWRender
         const bool brutalPlayerArms = is1stPerson && !isWerewolf && !mBodyAwareness
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
         mViewmodelSet = brutalPlayerArms ? brutalViewmodelSet() : BrutalViewmodel_Default;
+        mShieldAttackDrop = mShieldAttackBlend = 0.f;
         constexpr VFS::Path::NormalizedView brutalSkeleton("meshes/brutal_fp/xbase_anim.1st.nif");
         // Crossbows keep vanilla first-person animations; running them on the Dark Messiah
         // viewmodel skeleton mixes DM lower-body pelvis motion with vanilla upper-body tracks.
@@ -1784,7 +1831,7 @@ namespace MWRender
         if (brutalRig)
         {
             loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp.nif"), smodel);
-            if (mViewmodelSet == BrutalViewmodel_Shield)
+            if (hasShieldViewmodel())
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_shield.nif"), smodel);
             else if (hasPolearmViewmodel())
             {
@@ -1796,12 +1843,29 @@ namespace MWRender
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_dagger.nif"), smodel);
             else if (mViewmodelSet == BrutalViewmodel_Paired)
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_paired.nif"), smodel);
-            else if (mViewmodelSet == BrutalViewmodel_PairedBlunt)
+            else if (hasPairedViewmodel())
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_paired_blunt.nif"), smodel);
             else if (mViewmodelSet == BrutalViewmodel_Bow)
             {
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_bow.nif"), smodel);
                 loadArrowMount();
+            }
+            // Override only the attack sections. Drawing, sheathing, blocking, locomotion
+            // and special actions remain on the equipment set loaded above.
+            if (hasPairedViewmodel())
+            {
+                const VFS::Path::NormalizedView file(mViewmodelSet == BrutalViewmodel_Paired
+                        ? "animations/brutal_strikes/claymore.kf"
+                        : mViewmodelSet == BrutalViewmodel_BattleAxe ? "animations/brutal_strikes/axe.kf"
+                                                                    : "animations/brutal_strikes/hammer.kf");
+                addSingleAnimSource(file, smodel);
+            }
+            else if (hasShortBladeViewmodel())
+            {
+                const auto strikes = addSingleAnimSource(
+                    VFS::Path::NormalizedView("animations/brutal_strikes/shortblade.kf"), smodel);
+                if (hasShieldViewmodel())
+                    useIdleShieldArm(strikes);
             }
             loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_thrown.nif"), smodel);
         }
@@ -3168,7 +3232,9 @@ namespace MWRender
             const VFS::Path::NormalizedView clips(sword ? "animations/brutal_fp_paired/weapontwohand.kf"
                                                         : "animations/brutal_fp_paired_blunt/blunttwohand.kf");
             if (mResourceSystem->getVFS()->exists(clips))
-                return sword ? BrutalViewmodel_Paired : BrutalViewmodel_PairedBlunt;
+                return sword ? BrutalViewmodel_Paired
+                    : type == ESM::WeaponType::AxeTwoHand ? BrutalViewmodel_BattleAxe
+                                                         : BrutalViewmodel_Warhammer;
         }
         if (type == ESM::WeaponType::MarksmanBow
             && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("animations/brutal_fp_bow/bowandarrow.kf")))
@@ -3177,16 +3243,15 @@ namespace MWRender
             return BrutalViewmodel_Crossbow;
         if (MWMechanics::getWeaponType(type)->mFlags & ESM::WeaponType::TwoHanded)
             return BrutalViewmodel_Default;
+        if (type != ESM::WeaponType::ShortBladeOneHand)
+            return carriesShield() ? BrutalViewmodel_Shield : BrutalViewmodel_Default;
         if (carriesShield())
-            return BrutalViewmodel_Shield;
-        // The paired source rig is meaningful only with two actual short
-        // blades. A single blade uses the sword palm/mount and animation set;
-        // the shield case above already selects the sword-and-shield set.
+            return BrutalViewmodel_ShortBladeShield;
         const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-        const bool twoDaggers = MWMechanics::brutalDualWield() && type == ESM::WeaponType::ShortBladeOneHand && left != inv.end()
+        const bool twoDaggers = MWMechanics::brutalDualWield() && left != inv.end()
             && left->getType() == ESM::Weapon::sRecordId
             && left->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
-        return twoDaggers ? BrutalViewmodel_Dagger : BrutalViewmodel_Default;
+        return twoDaggers ? BrutalViewmodel_Dagger : BrutalViewmodel_ShortBlade;
     }
 
     bool NpcAnimation::useBrutalStaffSet() const
@@ -3696,7 +3761,7 @@ namespace MWRender
         }
         if (bonename == "Shield Bone" && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
             && !mBodyAwareness && !mShadowOnly && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && mViewmodelSet == BrutalViewmodel_Shield
+            && hasShieldViewmodel()
             && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("meshes/brutal_fp/xbase_anim.1st.nif")))
         {
             // Dark Messiah first-person shield clips orient Shield Bone with +Y downward
@@ -3798,6 +3863,12 @@ namespace MWRender
                 }
             }
 
+            osg::ComputeBoundsVisitor bounds;
+            attached->accept(bounds);
+            const osg::BoundingBox bb = bounds.getBoundingBox();
+            // The upper corners of a tall shield can obscure a close thrust.
+            // Make space with the entire arm, leaving the strap transform intact.
+            mShieldAttackDrop = bb.valid() ? std::clamp(.105f * (bb.yMax() - bb.yMin() - 50.f), 0.f, 1.5f) : 0.f;
             osg::Matrixf align;
             bool hasAlign = false;
             if (handRawCount > 0)
@@ -3871,9 +3942,6 @@ namespace MWRender
             }
             else
             {
-                osg::ComputeBoundsVisitor bounds;
-                attached->accept(bounds);
-                const osg::BoundingBox bb = bounds.getBoundingBox();
                 if (bb.valid())
                 {
                     const osg::Vec3f center = bb.center();
@@ -3902,9 +3970,9 @@ namespace MWRender
         else if ((bonename == "Weapon Bone" || bonename == sBrutalLeftWeaponBone) && !isLight
             && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && !mBodyAwareness && !mShadowOnly
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && (mViewmodelSet == BrutalViewmodel_Default || mViewmodelSet == BrutalViewmodel_Shield
-                || mViewmodelSet == BrutalViewmodel_Dagger || mViewmodelSet == BrutalViewmodel_Paired
-                || mViewmodelSet == BrutalViewmodel_PairedBlunt)
+            && (mViewmodelSet == BrutalViewmodel_Default || hasShieldViewmodel()
+                || mViewmodelSet == BrutalViewmodel_ShortBlade || mViewmodelSet == BrutalViewmodel_Dagger
+                || hasPairedViewmodel())
             && mPtr.getClass().hasInventoryStore(mPtr)
             && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("meshes/brutal_fp/xbase_anim.1st.nif")))
         {
@@ -4004,6 +4072,38 @@ namespace MWRender
 
                         WeaponTriangleCollector collector;
                         attached->accept(collector);
+                        const bool shortBlade = hasShortBladeViewmodel();
+                        // Some improvised short blades are authored crosswise
+                        // like utensils. Turn the wider end out of the palm.
+                        if (shortBlade && !collector.tooComplex && collector.yMax - collector.yMin < 8.f)
+                        {
+                            osg::BoundingBox box;
+                            for (const auto& tri : collector.tris)
+                                for (const auto& point : { tri.a, tri.b, tri.c })
+                                    box.expandBy(point);
+                            if (box.valid() && box.xMin() < -6.f && box.xMax() > 6.f
+                                && box.xMax() - box.xMin() > 3.f * std::max(box.yMax() - box.yMin(), box.zMax() - box.zMin()))
+                            {
+                                float widths[2]{};
+                                for (const auto& tri : collector.tris)
+                                    for (const auto& point : { tri.a, tri.b, tri.c })
+                                    {
+                                        auto& width = widths[point.x() > 0.f];
+                                        width = std::max(width, std::abs(point.y() - box.center().y()));
+                                    }
+                                seat.turn = widths[1] > widths[0] ? osg::PI_2 : -osg::PI_2;
+                                const osg::Matrixf turn = osg::Matrixf::rotate(seat.turn, osg::Z_AXIS);
+                                collector.yMin = widths[1] > widths[0] ? box.xMin() : -box.xMax();
+                                collector.yMax = widths[1] > widths[0] ? box.xMax() : -box.xMin();
+                                seat.shift.y() = -6.5f - collector.yMin;
+                                for (auto& tri : collector.tris)
+                                {
+                                    tri.a = tri.a * turn;
+                                    tri.b = tri.b * turn;
+                                    tri.c = tri.c * turn;
+                                }
+                            }
+                        }
                         if (!collector.tooComplex && collector.tris.size() >= 4
                             && (collector.yMax - collector.yMin) >= 8.f)
                         {
@@ -4231,10 +4331,9 @@ namespace MWRender
                             };
 
                             const bool isDaggerSet = mViewmodelSet == BrutalViewmodel_Dagger;
-                            const bool isPairedSet = mViewmodelSet == BrutalViewmodel_Paired
-                                || mViewmodelSet == BrutalViewmodel_PairedBlunt;
-                            const float winLo = isDaggerSet ? -5.5f : -3.0f;
-                            const float winHi = isDaggerSet ? -1.0f : 1.0f;
+                            const bool isPairedSet = hasPairedViewmodel();
+                            const float winLo = isDaggerSet || shortBlade ? -5.5f : -3.0f;
+                            const float winHi = isDaggerSet || shortBlade ? -1.0f : 1.0f;
 
                             std::vector<SliceStats> slices;
                             float minR = std::numeric_limits<float>::max();
@@ -4271,8 +4370,8 @@ namespace MWRender
                                     rx /= static_cast<float>(n);
                                     rz /= static_cast<float>(n);
 
-                                    float dy = 0.f;
-                                    if (!isDaggerSet && !isPairedSet)
+                                    float dy = seat.shift.y();
+                                    if (!isDaggerSet && seat.turn == 0.f)
                                     {
                                         const float guardThresh = std::max(2.1f, 1.75f * std::max(rx, rz));
                                         std::optional<float> yGuard;
@@ -4291,18 +4390,27 @@ namespace MWRender
                                                 break;
                                             }
                                         }
-                                        constexpr float kTargetGuard = 2.75f;
+                                        const float kTargetGuard = shortBlade || isPairedSet ? 2.5f : 2.75f;
                                         if (yGuard && *yGuard < kTargetGuard)
                                         {
                                             const float maxLift = std::clamp(-4.5f - collector.yMin, 0.f, 2.0f);
                                             dy = std::min(kTargetGuard - *yGuard, maxLift);
                                         }
-                                        else if (yGuard && *yGuard > 4.5f)
+                                        else if (!isPairedSet && yGuard && *yGuard > 4.5f)
                                         {
                                             dy = -std::min(1.5f, *yGuard - 4.5f);
                                         }
                                     }
 
+                                    // The rear fingers sweep to -16.9 on a two-hand
+                                    // take and -6 on a short blade, including regrips.
+                                    if ((isPairedSet || shortBlade) && seat.turn == 0.f && collector.yMin < -4.f)
+                                    {
+                                        const float rear = isPairedSet ? -17.5f : -6.25f;
+                                        seat.pommel = collector.yMin + 1.5f;
+                                        seat.extension = std::clamp(collector.yMin + dy - rear, 0.f,
+                                            std::min(8.f, -seat.pommel));
+                                    }
                                     const float dx = std::clamp(-cx, -1.5f, 1.5f);
                                     const float dzCenter = std::clamp(-cz, -1.5f, 1.5f);
                                     // In Weapon Bone local space (+Z = dorsal / back-of-hand, -Z = palm/fingers):
@@ -4321,6 +4429,7 @@ namespace MWRender
                         if (collector.tooComplex)
                         {
                             seat.shift = osg::Vec3f();
+                            seat.turn = seat.extension = 0.f;
                             Log(Debug::Verbose)
                                 << "First-person weapon handle seat: complexity budget exceeded for " << model.value();
                         }
@@ -4331,12 +4440,23 @@ namespace MWRender
                     cached = mWeaponHandleSeats.insert_or_assign(key, measureSeat()).first;
                 }
                 const auto& seat = cached->second;
-                if (seat.shift.length2() > 1e-4f)
+                if (seat.extension > .01f && attached->getNumParents() > 0)
+                {
+                    auto* parent = attached->getParent(0);
+                    osg::ref_ptr<osg::Node> fitted = osg::clone(attached.get(),
+                        osg::CopyOp(osg::CopyOp::DEEP_COPY_NODES | osg::CopyOp::DEEP_COPY_DRAWABLES));
+                    ExtendGrip extend(seat.extension, seat.pommel);
+                    fitted->accept(extend);
+                    parent->replaceChild(attached, fitted);
+                    attached = fitted;
+                }
+                if (seat.shift.length2() > 1e-4f || seat.turn != 0.f)
                 {
                     if (osg::Group* parent = attached->getNumParents() > 0 ? attached->getParent(0) : nullptr)
                     {
                         osg::ref_ptr<osg::MatrixTransform> wrapper
-                            = new osg::MatrixTransform(osg::Matrixf::translate(seat.shift));
+                            = new osg::MatrixTransform(osg::Matrixf::rotate(seat.turn, osg::Z_AXIS)
+                                * osg::Matrixf::translate(seat.shift));
                         wrapper->addChild(attached);
                         parent->replaceChild(attached, wrapper);
                         attached = wrapper;
@@ -4838,7 +4958,7 @@ namespace MWRender
         // FirstturnPitchParry = 0.8; FirstturnPitchParryShieldDown = 0.3, Up = 0.8.
         if (isBlockGroup(right) || isBlockGroup(left) || isBlockGroup(torso))
         {
-            if (mViewmodelSet == BrutalViewmodel_Shield)
+            if (hasShieldViewmodel())
                 return pitch > 0.f ? 0.3f : 0.8f;
             return 0.8f;
         }
@@ -5566,13 +5686,37 @@ namespace MWRender
                 // First undo camera pitch in actor-local X, then lag arms around vertical Z.
                 const osg::Quat armAdjust
                     = osg::Quat(deltaPitch, osg::Vec3f(-1, 0, 0)) * osg::Quat(armYaw, osg::Vec3f(0, 0, 1));
+                const auto strikeView = mViewmodelSet == BrutalViewmodel_ShortBladeShield
+                    ? getAttackView() : std::nullopt;
+                const float shieldStep = std::max(timepassed, 0.f) / .20f;
+                mShieldAttackBlend = std::clamp(mShieldAttackBlend + (strikeView ? shieldStep : -shieldStep), 0.f, 1.f);
                 for (auto& ctrl : mFirstPersonArmPitchControllers)
                 {
                     if (!ctrl)
                         continue;
-                    ctrl->setEnabled(rotateArms);
-                    if (rotateArms)
-                        ctrl->setRotate(armAdjust);
+                    const bool left = ctrl == mFirstPersonArmPitchControllers[0];
+                    const bool shield = left && mShieldAttackBlend > 0.f;
+                    ctrl->setEnabled(rotateArms || shield);
+                    if (!shield)
+                    {
+                        if (left)
+                            ctrl->setPostPivotOffset({});
+                        if (rotateArms)
+                            ctrl->setRotate(armAdjust);
+                        continue;
+                    }
+                    // Turn the rim down and out to the left as one unit with
+                    // the arm. Keep a little shoulder movement in the eye frame.
+                    const float lowerWeight = mShieldAttackBlend * mShieldAttackBlend * (3.f - 2.f * mShieldAttackBlend);
+                    const osg::Quat look(-pitch, osg::X_AXIS);
+                    const osg::Vec3f turn = strikeView.value_or(osg::Vec3f()) * (-.85f * lowerWeight);
+                    const osg::Quat motion(turn.z(), osg::Y_AXIS, turn.x(), osg::X_AXIS, turn.y(), osg::Z_AXIS);
+                    const osg::Quat lower(osg::DegreesToRadians(-6.f * lowerWeight), osg::Y_AXIS,
+                        osg::DegreesToRadians(-26.f * lowerWeight), osg::X_AXIS,
+                        osg::DegreesToRadians(11.f * lowerWeight), osg::Z_AXIS);
+                    ctrl->setRotate(armAdjust * look.inverse() * lower * motion * look);
+                    const osg::Vec3f offset(-8.f, 9.4f, -5.f - mShieldAttackDrop);
+                    ctrl->setPostPivotOffset(look * (motion * (offset * lowerWeight)));
                 }
             }
             else
@@ -5760,7 +5904,18 @@ namespace MWRender
             if (!paths.empty())
                 result.roots[name] = osg::computeLocalToWorld(paths.front());
             std::vector<DecapitationGeometry::Snapshot> snapshots;
-            DecapitationGeometry::SnapshotVisitor visitor(snapshots, boneWorld, osg::Matrixf(), true);
+            struct GripSnapshot final : DecapitationGeometry::SnapshotVisitor
+            {
+                using SnapshotVisitor::SnapshotVisitor;
+                // Enchanted items can include emitters. They are drawables
+                // but have no solid triangles to include in a grip audit.
+                void apply(osg::Drawable& drawable) override
+                {
+                    if (!dynamic_cast<osgParticle::ParticleSystem*>(&drawable))
+                        SnapshotVisitor::apply(drawable);
+                }
+            };
+            GripSnapshot visitor(snapshots, boneWorld, osg::Matrixf(), true);
             visitor.snapshot(node);
             if (visitor.failed)
                 throw std::runtime_error("Failed to snapshot actual weapon grip geometry");
@@ -7177,8 +7332,9 @@ namespace MWRender
                                 ctrl->setEnabled(false);
                                 clavicle->addUpdateCallback(ctrl);
                                 mActiveControllers.emplace_back(clavicle, ctrl);
-                                mFirstPersonArmPitchControllers[idx++] = ctrl;
+                                mFirstPersonArmPitchControllers[idx] = ctrl;
                             }
+                            ++idx;
                         }
                     }
                 }

@@ -399,6 +399,7 @@ namespace MWRender
         void addAnimSource(std::string_view model, const std::string& baseModel);
         std::shared_ptr<AnimSource> addSingleAnimSource(
             VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly = false);
+        void useIdleShieldArm(const std::shared_ptr<AnimSource>& strikes);
 
         /** Adds an additional light to the given node using the specified ESM record. */
         void addExtraLight(osg::ref_ptr<osg::Group> parent, const SceneUtil::LightCommon& light);
@@ -546,6 +547,9 @@ namespace MWRender
         bool activeSourceHasTextKey(std::string_view owner, std::string_view key) const;
 
         void getTextKeyMaps(std::vector<const SceneUtil::TextKeyMap*>& out) const;
+
+        /// Camera angles carried by the active first-person attack, on the same clock as its hands.
+        std::optional<osg::Vec3f> getAttackView() const;
 
         /// Get the current absolute position in the animation track for the animation that is currently playing from
         /// the given group.

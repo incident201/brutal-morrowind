@@ -803,7 +803,7 @@ namespace MWMechanics
         mUpperBodyState = UpperBodyState::None;
         mBrutalChargedHold = mBrutalGuardCharge = false;
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mBrutalFastIndex = 0;
         resetBrutalFastContinuation();
         mBrutalBowRepeatUntil = -1.;
@@ -840,7 +840,7 @@ namespace MWMechanics
         mBrutalGuardPress = false;
         mBrutalGuardHeld = 0.f;
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mBrutalFastIndex = 0;
         mBrutalFastButton = false;
         mBrutalFastHeld = 0.f;
@@ -1898,6 +1898,8 @@ namespace MWMechanics
             // 1.5 with a shield.
             if (action == "swing" || action == "swing2")
                 playSwishSound();
+            else if (action == "hit" && groupname == "brutal_fallattack" && mBrutalFallQuick)
+                brutalFastHit("fast chop hit", nullptr);
             else if (action == "hit" && groupname == "brutal_rush")
                 brutalComboHit(.5f / 1.5f, 0.f, false); // event0 "push 0": an ordinary hit reaction
             else if (action == "hit2")
@@ -1939,6 +1941,9 @@ namespace MWMechanics
             else if (fastHit)
                 brutalFastHit(action, swordKey);
         }
+        else if (action.ends_with(" swing") && mReadyToHit && mPtr == getPlayer()
+            && groupname == mCurrentWeapon && usesBrutalStrikeSet())
+            playSwishSound();
         else if (meleeHit)
         {
             int attackType = -1;
@@ -2289,7 +2294,10 @@ namespace MWMechanics
                         && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat))
                     mAttackStrength = 0.f;
             }
-            playSwishSound();
+            // A partial release can precede the downswing by half a second.
+            // Only defer the sound if the selected clip has its own cue.
+            if (mPtr != getPlayer() || !usesBrutalStrikeSet() || !brutalActiveKey(getAttackAnimationType() + " swing"))
+                playSwishSound();
         }
 
         mReadyToHit = true;
@@ -4406,6 +4414,7 @@ namespace MWMechanics
         // masked until Use is released, so it cannot charge again under the guard.
         const bool use = getAttackingOrSpell();
         const bool freshPress = use && !mBrutalUseButton;
+        const float previousUseHeld = mBrutalUseHeld;
         mBrutalUseHeld = use && mBrutalUseButton
             ? mBrutalUseHeld + MWBase::Environment::get().getFrameDuration() : 0.f;
         mBrutalUseButton = use;
@@ -5146,15 +5155,18 @@ namespace MWMechanics
             }
             // In Dark Messiah a release before the windup clip ends is a click: it strikes the
             // first fast attack instead of a partly charged swing.
-            const float windupEnd = !brutalFastAvailable() ? -1.f
-                : mAnimation->getTextKeyTime(mCurrentWeapon + ": " + getAttackAnimationType() + " max attack");
-            const bool brutalClick = windupEnd >= 0.f && mAnimation->getCurrentTime(mCurrentWeapon) < windupEnd - 1e-3f;
+            const std::string prefix = mCurrentWeapon + ": " + getAttackAnimationType();
+            const float clickEnd = brutalFastAvailable() ? mAnimation->getTextKeyTime(prefix + " max attack") : -1.f;
+            // Count time spent leaving a guard or finishing the preceding stroke.
+            // A new windup may have started well after the player pressed Use.
+            const bool brutalClick = clickEnd >= 0.f && mAnimation->getCurrentTime(mCurrentWeapon) < clickEnd - 1e-3f
+                && (!usesBrutalStrikeSet() || previousUseHeld < brutalChargeThreshold());
             mUpperBodyState = UpperBodyState::AttackRelease;
             world->breakInvisibility(mPtr);
             if (brutalClick)
             {
                 mBrutalFastIndex = mBrutalFastWindupIndex;
-                mBrutalFastQueued = false;
+                mBrutalFastQueued = 0;
                 mBrutalFastButton = false;
                 mBrutalFastHeld = 0.f;
                 mUpperBodyState = UpperBodyState::AttackEnd;
@@ -5210,10 +5222,11 @@ namespace MWMechanics
                 = continuousPlayerSwordRelease || continuousNpcSwordRelease || continuousThrowRelease;
             if (continuousRelease && currentTime < maxAttackTime)
             {
-                // Strength was captured by prepareHit at release. Traverse the remaining
-                // authored windup without seeking to its final pose; then restore normal
-                // speed for the strike. At 3x, an early tap adds at most about .22 seconds.
-                mAnimation->adjustSpeedMult(mCurrentWeapon, weapSpeed * 3.f);
+                // prepareHit captured strength at release. Preserve the authored
+                // windup speed for four-strike sets. Other continuous attacks
+                // accelerate through the remaining windup before the strike.
+                if (!continuousPlayerSwordRelease || !usesBrutalStrikeSet())
+                    mAnimation->adjustSpeedMult(mCurrentWeapon, weapSpeed * 3.f);
             }
             if (minAttackTime <= currentTime && currentTime <= maxAttackTime
                 && (!continuousRelease || currentTime >= maxAttackTime))
@@ -5549,7 +5562,7 @@ namespace MWMechanics
                     cancelAttackForKick();
                 mReadyToHit = false;
                 mBrutalOffhandType = -1;
-                mBrutalFastQueued = false;
+                mBrutalFastQueued = 0;
                 mBrutalFastHeld = 0.f;
                 resetBrutalFastContinuation();
                 mBrutalAttackCancelled = true;
@@ -6961,7 +6974,7 @@ namespace MWMechanics
         mCanCast = false;
         mCastingScriptedSpell = false;
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mBrutalFastIndex = 0;
         resetBrutalFastContinuation();
         setAttackingOrSpell(false);
@@ -8025,7 +8038,7 @@ namespace MWMechanics
         mReadyToHit = false;
         mBrutalChargedHold = mBrutalGuardCharge = false;
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         resetBrutalFastContinuation();
         mUpperBodyState = UpperBodyState::WeaponEquipped;
         mAttackVictim = {};
@@ -8154,8 +8167,8 @@ namespace MWMechanics
                     // Show the airborne preparation from the first press, while
                     // the ordinary windup underneath still decides click strength
                     // and direction. It cannot hit until heavy input is accepted.
-                    // A short release drops this layer and follows the normal
-                    // quick attack path; no falling hit or cost is synthesized.
+                    // The four-strike sets also finish a tap overhead. Keep the
+                    // current raise, but never award a heavy falling hit for it.
                     if (freshPress && mUpperBodyState == UpperBodyState::WeaponEquipped
                         && mBrutalFast == BrutalFast::None && !stats.mBrutalBlockRequested)
                     {
@@ -8163,9 +8176,11 @@ namespace MWMechanics
                             "start", "loop start", 0.f, 0);
                         mBrutalFallPreview = true;
                     }
-                    const bool charged = mBrutalChargedHold
-                        || (charging && mBrutalUseHeld >= (isBrutalDaggerSet() ? .18f : .36f));
-                    if (!charging || !charged || (!getAttackingOrSpell() && !mBrutalChargedHold))
+                    const bool strikes = usesBrutalStrikeSet();
+                    const bool charged = mBrutalChargedHold || (charging && mBrutalUseHeld >= brutalChargeThreshold());
+                    const bool tap = strikes && mBrutalFallPreview && charging && brutalFastAvailable()
+                        && !getAttackingOrSpell() && !mBrutalChargedHold;
+                    if (!tap && (!charging || !charged || (!getAttackingOrSpell() && !mBrutalChargedHold)))
                     {
                         if (mBrutalFallPreview && !getAttackingOrSpell())
                             cancelBrutalCombo();
@@ -8173,6 +8188,21 @@ namespace MWMechanics
                     }
                     MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
                     prepareBrutalCombo();
+                    if (strikes)
+                    {
+                        // A held landing must keep the same overhead pose, even
+                        // when the jump started in a lateral or forward windup.
+                        mBrutalNeutralAttack = true;
+                        mAttackType = "chop";
+                        mPtr.getClass().getCreatureStats(mPtr).mBrutalSlashRight = false;
+                    }
+                    mBrutalFallQuick = tap;
+                    if (tap)
+                    {
+                        ++mBrutalWallSwing;
+                        mBrutalWallBodyHit = false;
+                        mBrutalStrokeInterrupted = false;
+                    }
                     // Falling_Attack_In_Sword: attacking in the air raises the weapon over the head.
                     mBrutalCombo = BrutalCombo::FallRaise;
                     if (!mBrutalFallPreview)
@@ -8205,6 +8235,11 @@ namespace MWMechanics
             case BrutalCombo::FallHold:
                 mBrutalFallPeakZ = std::max(mBrutalFallPeakZ, z);
                 mBrutalFallReleased = mBrutalFallReleased || !getAttackingOrSpell();
+                // The authored raise can be longer than a standing jump. Preserve
+                // its last frames instead of seeking straight to the overhead pose.
+                if (onGround && mBrutalCombo == BrutalCombo::FallRaise && mAnimation->isPlaying(fall)
+                    && usesBrutalStrikeSet())
+                    return true;
                 if (onGround && !mBrutalFallReleased)
                 {
                     // Landing with Use still held returns to the captured
@@ -8270,6 +8305,13 @@ namespace MWMechanics
         const float* move = mPtr.getClass().getMovementSettings(mPtr).mPosition;
         mBrutalNeutralAttack = false;
         const auto world = MWBase::Environment::get().getWorld();
+        if (mBrutalFallPreview && usesBrutalStrikeSet())
+        {
+            mBrutalNeutralAttack = true;
+            mAttackType = "chop";
+            stats.mBrutalSlashRight = false;
+            return;
+        }
         const bool sprintRushReady = Settings::game().mDarkMessiahComboAttacks && mBrutalSprinting
             && isBrutalOneHanded(mWeaponTypeId) && !mInJump && world->isOnGround(mPtr)
             && !world->isSwimming(mPtr) && !world->isFlying(mPtr) && mAnimation->hasAnimation("brutal_rush");
@@ -8293,7 +8335,7 @@ namespace MWMechanics
             mBrutalNeutralAttack = true;
             // first_basic.qct: the sword's neutral swing is lateral (impactdirY +1, cutheadflag 1),
             // the dagger and staff ones come down and forward.
-            const bool lateral = !isBrutalChainStaff() && !isBrutalDaggerSet();
+            const bool lateral = !usesBrutalStrikeSet() && !isBrutalChainStaff() && !isBrutalDaggerSet();
             mAttackType = lateral ? "slash" : "chop";
             stats.mBrutalSlashRight = lateral;
             return;
@@ -8316,9 +8358,23 @@ namespace MWMechanics
         return brutalActiveKey("fastendb start") && brutalActiveKey("faste start");
     }
 
+    bool CharacterController::usesBrutalStrikeSet() const
+    {
+        return brutalActiveKey("brutal four strikes");
+    }
+
+    float CharacterController::brutalChargeThreshold() const
+    {
+        // mm_player_mintime_to_bigslash after time scaling. A single short
+        // blade gets dagger timing only when the new set is actually mounted.
+        return mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand && (isBrutalDaggerSet() || usesBrutalStrikeSet())
+            ? .18f
+            : .36f;
+    }
+
     bool CharacterController::isBrutalChainStaff() const
     {
-        return brutalActiveKey("fastendb start") && !brutalActiveKey("faste start");
+        return brutalActiveKey("fastendb start") && !brutalActiveKey("faste start") && !usesBrutalStrikeSet();
     }
 
     bool CharacterController::usesBrutalPairedWeapon() const
@@ -8353,7 +8409,13 @@ namespace MWMechanics
         const bool sliding = stats.mBrutalSlidePhase != 0;
         MWRender::Animation::AnimPriority priority(Priority_Weapon);
         priority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
-        const float speed = phase == BrutalFast::Attack && usesBrutalPairedWeapon() ? .86f : 1.f;
+        // A queued continuation starts on the last pose of the preceding
+        // stroke. Do not select an intervening idle as the blend source.
+        const bool strikes = usesBrutalStrikeSet();
+        std::optional<MWRender::Animation::ScopedDeferActiveGroupReset> join;
+        if (strikes)
+            join.emplace(*mAnimation);
+        const float speed = phase == BrutalFast::Attack && !strikes && usesBrutalPairedWeapon() ? .86f : 1.f;
         mAnimation->disable(mCurrentWeapon);
         playBlendedAnimation(mCurrentWeapon, priority,
             sliding ? MWRender::BlendMask_LeftArm | MWRender::BlendMask_RightArm : int(MWRender::BlendMask_All), false,
@@ -8398,7 +8460,8 @@ namespace MWMechanics
             mBrutalLastSpearJab = next;
         mBrutalFastIndex = next;
         resetBrutalFastContinuation();
-        mBrutalFastQueued = false;
+        if (mBrutalFastQueued > 0)
+            --mBrutalFastQueued;
         mReadyToHit = false;
         ++mBrutalWallSwing;
         mBrutalWallBodyHit = false;
@@ -8407,6 +8470,18 @@ namespace MWMechanics
         const char letter = static_cast<char>('a' + next - 1);
         const std::string attack = spearSweep ? side : spearLoop ? "fastloopa" : std::string("fast") + letter;
         startBrutalFastClip(attack, BrutalFast::Attack);
+    }
+
+    void CharacterController::startBrutalWindup()
+    {
+        MWRender::Animation::AnimPriority priority(Priority_Weapon);
+        priority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
+        const std::string attack = getAttackAnimationType();
+        mAnimation->disable(mCurrentWeapon);
+        playBlendedAnimation(mCurrentWeapon, priority, MWRender::BlendMask_All, false, 1.f,
+            attack + " start", attack + " max attack", 0.f, 0);
+        mBrutalFast = BrutalFast::None;
+        mUpperBodyState = UpperBodyState::AttackWindUp;
     }
 
     bool CharacterController::startBrutalChargedHold()
@@ -8426,7 +8501,7 @@ namespace MWMechanics
             loop ? std::numeric_limits<uint32_t>::max() : 0, loop);
         mBrutalFast = BrutalFast::None;
         mBrutalFastIndex = 0;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mReadyToHit = false;
         mBrutalChargedHold = true;
         resetBrutalFastContinuation();
@@ -8451,15 +8526,14 @@ namespace MWMechanics
         const float dt = MWBase::Environment::get().getFrameDuration();
         mBrutalFastHeld = pressed || !button ? 0.f : mBrutalFastHeld + dt;
         const bool dagger = isBrutalDaggerSet();
-        const bool staff = isBrutalChainStaff();
-        // Dark Messiah's mm_player_mintime_to_bigslash 400 (daggers 200) after its time
-        // scale: .36 and .18 s.
-        const bool charged = button && !interrupted && mBrutalFastHeld >= (dagger ? .18f : .36f);
+        const bool strikes = usesBrutalStrikeSet();
+        const bool recoverBeforeCharge = strikes || isBrutalChainStaff();
+        const bool charged = button && !interrupted && mBrutalFastHeld >= brutalChargeThreshold();
         const bool finished = !animPlaying || complete >= 1.f;
         const std::string group = mCurrentWeapon + ": ";
         const char letter = static_cast<char>('a' + std::max(mBrutalFastIndex, 1) - 1);
-        const std::string endKey = std::string("fastend") + (!staff && !dagger ? 'a' : letter);
-        const bool hasEnd = (staff || dagger || mBrutalFastIndex == 1)
+        const std::string endKey = std::string("fastend") + (!recoverBeforeCharge && !dagger ? 'a' : letter);
+        const bool hasEnd = (recoverBeforeCharge || dagger || mBrutalFastIndex == 1)
             && brutalActiveKey(endKey + " start");
         const auto refresh = [&] { animPlaying = mAnimation->getInfo(mCurrentWeapon, &complete); };
         const auto fastPriority = [] {
@@ -8478,12 +8552,16 @@ namespace MWMechanics
         {
             case BrutalFast::Attack:
                 if (pressed)
-                    mBrutalFastQueued = true;
-                // Let a dagger or one-handed spear finish its active stroke before entering a charge.
-                if (charged && (finished || (!dagger && !brutalActiveKey("fastloopa start"))))
                 {
-                    mBrutalFastQueued = false;
-                    if (staff)
+                    // A long hammer stroke can span two clicks at the usual cadence.
+                    // Keep the buffer short and clear it on a guard, hit or equipment change.
+                    mBrutalFastQueued = std::min(mBrutalFastQueued + 1, strikes ? 2u : 1u);
+                }
+                // Never cut an authored stroke short when a queued press turns into a hold.
+                if (charged && (finished || (!strikes && !dagger && !brutalActiveKey("fastloopa start"))))
+                {
+                    mBrutalFastQueued = 0;
+                    if (recoverBeforeCharge)
                     {
                         if (hasEnd)
                         {
@@ -8570,7 +8648,7 @@ namespace MWMechanics
             }
             case BrutalFast::Transition:
             case BrutalFast::TransitionHold:
-                if (staff)
+                if (recoverBeforeCharge)
                 {
                     if (!button)
                     {
@@ -8586,12 +8664,7 @@ namespace MWMechanics
                         // Observed live: the end clip, then a fresh windup still under the button.
                         mBrutalFastIndex = 0;
                         chooseBrutalChargedAttack();
-                        const std::string attack = getAttackAnimationType();
-                        mAnimation->disable(mCurrentWeapon);
-                        playBlendedAnimation(mCurrentWeapon, fastPriority(), MWRender::BlendMask_All, false, 1.f,
-                            attack + " start", attack + " max attack", 0.f, 0);
-                        mBrutalFast = BrutalFast::None;
-                        mUpperBodyState = UpperBodyState::AttackWindUp;
+                        startBrutalWindup();
                         refresh();
                     }
                     return;
@@ -8645,27 +8718,42 @@ namespace MWMechanics
             return;
         static constexpr std::string_view phases[] = { "none", "attack", "end", "transition", "transitionHold" };
         animation->recordWeaponCycleForAudit({ phases[static_cast<unsigned>(mBrutalFast)], mBrutalFastIndex,
-            static_cast<int>(mUpperBodyState), mBrutalFastQueued, mBrutalFastButton, mReadyToHit, mBrutalFastHeld,
+            static_cast<int>(mUpperBodyState), mBrutalFastQueued != 0, mBrutalFastButton, mReadyToHit, mBrutalFastHeld,
             mBrutalChargedHold, mBrutalGuardCharge, mBrutalUseHeld, mBrutalAcceptedStrikes });
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const bool fast = mBrutalFast == BrutalFast::Attack;
+        const bool released = mBrutalFast == BrutalFast::None && mAttackStrength >= 0.f
+            && (mUpperBodyState == UpperBodyState::AttackRelease || mUpperBodyState == UpperBodyState::AttackEnd);
+        // Keep the idle path free of animation key searches, but always disarm
+        // a previous sweep when the attack ends or is interrupted.
+        if ((!fast && !released) || !Settings::game().mBrutalWallBounce || mBrutalWallBodyHit
+            || stats.isDead() || stats.mBrutalClinchActive || stats.mBrutalSlideAttack || stats.mBrutalSlidePhase != 0
+            || !brutalDmFirstPerson() || !isBrutalWallWeapon() || isScriptedAnimPlaying())
+        {
+            animation->configureSwordWallSweep(mBrutalWallSwing, mCurrentWeapon, "");
+            return;
+        }
+
+        const bool strikes = usesBrutalStrikeSet();
         const std::string attack = fast ? mBrutalFastClip : getAttackAnimationType();
         // Every striking sword can meet a wall. The source has only three recoil
         // directions; quick slashes use their corresponding side, overhead/backward
         // strikes use the neutral recoil with the actual contact-plane response.
         const bool fastRight = attack == "faststrafeleft" || (attack != "faststraferight" && mBrutalFastIndex % 2 != 0);
-        const std::string key = fast ? (fastRight ? "bouncer" : "bouncel")
-            : attack == "slash" ? "bouncel" : attack == "slashright" ? "bouncer" : "bounce";
+        const bool tagged = fast && strikes;
+        const bool right = fast ? (tagged ? brutalActiveKey(attack + " slashright hit") : fastRight)
+                                 : attack == "slashright";
+        const bool left = fast ? (tagged ? brutalActiveKey(attack + " slash hit") : !fastRight)
+                                : attack == "slash";
+        const std::string key = right ? "bouncer" : left ? "bouncel" : "bounce";
         const float time = mAnimation->getCurrentTime(mCurrentWeapon);
         const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + (fast ? " start" : " max attack"));
         const float stop = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + (fast ? " stop" : " large follow stop"));
-        const bool armed = Settings::game().mBrutalWallBounce && !key.empty() && brutalDmFirstPerson()
-            && isBrutalWallWeapon() && brutalActiveKey(key + " start") && !stats.isDead() && !stats.mBrutalClinchActive
-            && !stats.mBrutalSlideAttack && stats.mBrutalSlidePhase == 0 && !isScriptedAnimPlaying()
-            && !mBrutalWallBodyHit && (fast || (mBrutalFast == BrutalFast::None && mAttackStrength >= 0.f))
-            && (fast || mUpperBodyState == UpperBodyState::AttackRelease
-                || mUpperBodyState == UpperBodyState::AttackEnd)
-            && start >= 0.f && time >= start && stop > start && time < stop;
+        // Strike-only KFs retain recoil on their underlying equipment set.
+        const bool armed = start >= 0.f && time >= start && stop > start && time < stop
+            && (brutalActiveKey(key + " start")
+                || (strikes && mAnimation->activeSourceHasTextKey(
+                        mCurrentWeapon + ": " + key + " start", mCurrentWeapon + ": " + key + " stop")));
         animation->configureSwordWallSweep(mBrutalWallSwing, mCurrentWeapon, armed ? key : "");
     }
 
@@ -8688,7 +8776,7 @@ namespace MWMechanics
         mAttackStrength = mAttackWindUp = -1.f;
         mBrutalOffhandType = -1;
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mBrutalFastIndex = 0;
         mBrutalFastHeld = 0.f;
         resetBrutalFastContinuation();
@@ -8730,9 +8818,14 @@ namespace MWMechanics
             // Source reads the current movement at charge eligibility, not
             // the direction of a short step made when Use was first pressed.
             chooseBrutalChargedAttack();
-            if (startBrutalChargedHold())
+            // The new holds are single poses inside the take. Enter through
+            // the windup so the hands do not jump directly out of the guard.
+            const bool windup = usesBrutalStrikeSet();
+            if (windup || startBrutalChargedHold())
             {
                 mAnimation->disable("brutal_block");
+                if (windup)
+                    startBrutalWindup();
                 mBrutalBlock = BrutalBlock::None;
                 stats.mBrutalBlockRaised = stats.mBrutalParry = false;
                 stats.mBrutalBlockLoweredAt = brutalSimulationTime();
@@ -8819,6 +8912,7 @@ namespace MWMechanics
         }
         mBrutalCombo = BrutalCombo::None;
         mBrutalFallReleased = false;
+        mBrutalFallQuick = false;
         mBrutalRushPushes = 0;
     }
 
@@ -9375,7 +9469,7 @@ namespace MWMechanics
         mReadyToHit = false;
         mAttackStrength = mAttackWindUp = -1.f;
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mBrutalFastIndex = 0;
         mBrutalFastHeld = 0.f;
         resetBrutalFastContinuation();
@@ -9491,7 +9585,7 @@ namespace MWMechanics
         // Equipment can rebuild the viewmodel with the same right weapon.
         // A former set's queue and continuation history cannot enter the new one.
         mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = false;
+        mBrutalFastQueued = 0;
         mBrutalFastIndex = 0;
         mBrutalFastButton = false;
         mBrutalFastHeld = 0.f;

@@ -344,8 +344,7 @@ local function folder(ground)
     if left and types.Armor.objectIsInstance(left) and types.Armor.record(left).type==types.Armor.TYPE.Shield then
         return 'brutal_fp_shield'
     end
-    -- A single short blade plays the sword arms. Only two equipped short
-    -- blades use the paired dagger head clips and their different timings.
+    -- Only two equipped short blades use the paired dagger head clips.
     if kind==W.ShortBladeOneHand and settings.get('dualWieldEnabled') and weaponKind(left)==W.ShortBladeOneHand then
         return 'brutal_fp_dagger'
     end
@@ -365,6 +364,10 @@ local function groupSample(group,parts,t)
     return nil
 end
 local function actionSample()
+    -- Sample only the winning arm action. A charge underneath a jump, parry or
+    -- kick must not add another turn, and the old sword head curves must stay out.
+    local gaze=animation._getAttackView(self)
+    if gaze then return {gaze.x,gaze.y,gaze.z,0,0,0},'attack' end
     local sets=data.sets or {}
     local backstabTime=animation.getCurrentTime(self,BACKSTAB_OUT)
     if backstabTime then
@@ -421,6 +424,16 @@ local current={0,0,0,0,0,0}
 local applied={0,0,0,0,0,0}
 local actionWeight,lastAction,focusedAction=0,ZERO,false
 local pulseState=nil
+-- A late continuation can cut from a half-returned pose into the next
+-- stroke. Follow that cut at a bounded speed. The uninterrupted view
+-- curves, including the quickest hammer accent, stay below this rate.
+local function joinStroke(previous,action,dt)
+    local x,y,z=action[1]-previous[1],action[2]-previous[2],action[3]-previous[3]
+    local distance=math.sqrt(x*x+y*y+z*z)
+    local step=math.rad(165)*dt
+    if distance<=step then return action end
+    return mix(previous,action,step/distance)
+end
 local function applyPose(out)
     local dp,dy,dr=out[1]-applied[1],out[2]-applied[2],out[3]-applied[3]
     local dx,dyo,dz=out[4]-applied[4],out[5]-applied[5],out[6]-applied[6]
@@ -473,6 +486,9 @@ return {
             dt=math.min(dt,.1)
             local out=settings.get('cameraMotionMovement') and movementSample(dt) or {0,0,0,0,0,0}
             local action,focus=actionSample()
+            if action and actionWeight>0 and (focus=='attack' or focusedAction=='attack') then
+                action=joinStroke(lastAction,action,dt)
+            end
             -- Actions replace the movement clip, with DM's .2 s transitions either way.
             if action then lastAction=action;focusedAction=focus;actionWeight=math.min(1,actionWeight+dt/FADE)
             else actionWeight=math.max(0,actionWeight-dt/FADE) end

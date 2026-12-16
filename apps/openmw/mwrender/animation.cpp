@@ -1110,6 +1110,8 @@ namespace MWRender
         typedef std::map<std::string, osg::ref_ptr<SceneUtil::KeyframeController>> ControllerMap;
 
         ControllerMap mControllerMap[sNumBlendMasks];
+        // Optional view-only controller in a player attack KF. Owned by mKeyframes.
+        const NifOsg::KeyframeController* mAttackView = nullptr;
 
         const SceneUtil::TextKeyMap& getTextKeys() const;
 
@@ -1428,6 +1430,33 @@ namespace MWRender
             loadAdditionalAnimations(kfname, baseModel);
     }
 
+    void Animation::useIdleShieldArm(const std::shared_ptr<AnimSource>& strikes)
+    {
+        if (!strikes)
+            return;
+        // Reuse the equipped shield's grip and strap, including all finger
+        // tracks. Keep a separate clock so a jump or change of gait underneath
+        // the strike cannot whip the shield through the attacking hand.
+        for (auto it = mAnimSources.rbegin(); it != mAnimSources.rend(); ++it)
+        {
+            if (!(*it)->getTextKeys().hasGroupStart("idle1h") || (*it)->mBodySyncOnly)
+                continue;
+            const auto& arm = (*it)->mControllerMap[BoneGroup_LeftArm];
+            if (!arm.contains("shield bone"))
+                continue;
+            const auto idle = std::make_shared<NullAnimationTime>();
+            auto& target = strikes->mControllerMap[BoneGroup_LeftArm];
+            target.clear();
+            for (const auto& [name, track] : arm)
+            {
+                auto& pose = target[name];
+                pose = osg::clone(track.get(), osg::CopyOp::SHALLOW_COPY);
+                pose->setSource(idle);
+            }
+            return;
+        }
+    }
+
     std::shared_ptr<Animation::AnimSource> Animation::addSingleAnimSource(
         VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly)
     {
@@ -1444,6 +1473,7 @@ namespace MWRender
 
         animsrc->mKeyframes = std::move(keyframes);
         animsrc->mBodySyncOnly = bodySyncOnly;
+        const bool strikes = kfname.value().starts_with("animations/brutal_strikes/");
 
         const NodeMap& nodeMap = getNodeMap();
         const auto& controllerMap = animsrc->mKeyframes->mKeyframeControllers;
@@ -1453,6 +1483,13 @@ namespace MWRender
                  it != controllerMap.end(); ++it)
             {
                 std::string bonename = Misc::StringUtils::lowerCase(it->first);
+                if (strikes && bonename == "brutal attack view")
+                {
+                    // The view track is sampled by the camera mixer. It must not turn a bone,
+                    // steer the actor or add the Blender preview camera's translation to movement.
+                    animsrc->mAttackView = dynamic_cast<const NifOsg::KeyframeController*>(it->second.get());
+                    continue;
+                }
                 NodeMap::const_iterator found = nodeMap.find(bonename);
                 if (found == nodeMap.end())
                 {
@@ -1556,12 +1593,14 @@ namespace MWRender
         // source fade rules. Never turn on global smoothing for their camera,
         // root, classic animations or other actors.
         const bool polearm = kfname.value().starts_with("animations/brutal_fp_staff/") || kfname.value().starts_with("animations/brutal_fp_spear/");
-        const bool paired = kfname.value().starts_with("animations/brutal_fp_paired/")
+        const bool paired = (strikes && filename != "shortblade.kf")
+            || kfname.value().starts_with("animations/brutal_fp_paired/")
             || kfname.value().starts_with("animations/brutal_fp_paired_blunt/");
         const bool importedFamily = mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr()
             && (kfname.value().starts_with("animations/brutal_fp/")
                 || kfname.value().starts_with("animations/brutal_fp_shield/")
                 || polearm
+                || strikes
                 || paired
                 || kfname.value().starts_with("animations/brutal_fp_bow/")
                 || kfname.value().starts_with("animations/brutal_fp_thrown/")
@@ -1749,9 +1788,11 @@ namespace MWRender
             {
                 ownerFound = ownerFound || text.starts_with(owner);
                 keyFound = keyFound || text.starts_with(key);
+                if (ownerFound && keyFound)
+                    return true;
             }
             if (ownerFound)
-                return keyFound;
+                return false;
         }
         return false;
     }
@@ -2814,6 +2855,21 @@ namespace MWRender
                 if (state.second.mTime == timePtr)
                     return state.first;
         return "";
+    }
+
+    std::optional<osg::Vec3f> Animation::getAttackView() const
+    {
+        const auto it = mStates.find(getActiveGroup(BoneGroup_RightArm));
+        if (it == mStates.end() || !it->second.mSource->mAttackView)
+            return std::nullopt;
+        const auto sample = it->second.mSource->mAttackView->sampleTransformation(it->second.getTime());
+        if (!sample.mRotation)
+            return std::nullopt;
+        // The camera composes roll, pitch and yaw in that order (OSG row vectors).
+        // Lua exposes the opposite sign on each axis.
+        const osg::Matrixf m = osg::Matrixf::rotate(*sample.mRotation);
+        return osg::Vec3f(-std::asin(std::clamp(m(1, 2), -1.f, 1.f)), std::atan2(m(1, 0), m(1, 1)),
+            std::atan2(m(0, 2), m(2, 2)));
     }
 
     float Animation::getCurrentTime(std::string_view groupname) const
