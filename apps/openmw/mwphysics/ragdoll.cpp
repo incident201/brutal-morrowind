@@ -3759,13 +3759,21 @@ namespace MWPhysics
         std::vector<std::pair<std::string, osg::Matrixf>> poses;
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
-            const auto part = std::distance(mBodies.begin(), std::find(mBodies.begin(), mBodies.end(), bodies[i]));
+            const auto part = static_cast<std::size_t>(
+                std::distance(mBodies.begin(), std::find(mBodies.begin(), mBodies.end(), bodies[i])));
             const auto& pose = transforms[i];
-            if (static_cast<std::size_t>(part) < mLastTransforms.size())
+            if (part < mLastTransforms.size())
                 mLastTransforms[part] = pose;
-            poses.emplace_back(mParts[part]->mBone, mParts[part]->mRenderFromBody
-                * osg::Matrixf::rotate(Misc::Convert::toOsg(pose.GetQuaternion()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(pose.GetTranslation())));
+            const auto bone = mParts[part]->renderedBone(pose);
+            // Held links are kinematic and can move while the rest of the
+            // ragdoll sleeps. Publish the same bone we submit to the renderer
+            // without waking the entire corpse to refresh its pose cache.
+            if (part < mLastPoses.size() && part < mLastRenderedTransforms.size())
+            {
+                mLastRenderedTransforms[part] = pose;
+                mLastPoses[part].second = bone;
+            }
+            poses.emplace_back(mParts[part]->mBone, bone);
         }
         return poses;
     }
