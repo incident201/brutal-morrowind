@@ -22,6 +22,7 @@
 #include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 
 #include <algorithm>
 #include <array>
@@ -71,6 +72,30 @@ namespace MWPhysics
                     return false;
                 return FixedScenery().ShouldCollide(layer) || layer == Layers::ACTOR
                     || Layers::group(layer) == Layers::PROP || layer == Layers::RAGDOLL;
+            }
+        };
+
+        struct PlannedShape
+        {
+            JPH::TransformedShape shape;
+            JPH::AABox bounds;
+            float settle;
+
+            bool overlaps(const PlannedShape& other) const
+            {
+                if (!bounds.Overlaps(other.bounds))
+                    return false;
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                shape.CollideShape(other.shape.mShape, JPH::Vec3::sReplicate(1.f),
+                    other.shape.GetCenterOfMassTransform(), {}, shape.mShapePositionCOM, hits);
+                const float allowed = std::min(settle, other.settle);
+                for (const auto& hit : hits.mHits)
+                {
+                    const float z = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
+                    if (hit.mPenetrationDepth > (std::abs(z) < .85f ? std::min(.85f, allowed) : allowed))
+                        return true;
+                }
+                return false;
             }
         };
     }
@@ -231,6 +256,7 @@ namespace MWPhysics
         // fixed object rests on a crate, moving just the crate would expose it.
         const auto& world = mTaskScheduler->world();
         supports.push_back(ptr);
+        std::vector<PlannedShape> planned;
         for (std::size_t next = 0; next < supports.size(); ++next)
         {
             const auto current = supports[next];
@@ -256,13 +282,15 @@ namespace MWPhysics
             // A thin object already pressed into a one-sided floor can
             // be squeezed through it by the weight of the object above.
             const float thickness = std::min({ size.x(), size.y(), size.z() });
-            const float settle = profile->type == Furnishing::Sack ? 3.f : std::min(2.f, .08f * thickness);
+            // Cloth bulges are often pressed into shelves. Keep the
+            // tolerance proportional to the thickness even on flat sacks.
+            const float settle = profile->type == Furnishing::Sack ? std::min(3.f, .12f * thickness)
+                                                                  : std::min(2.f, .08f * thickness);
             for (const auto& hit : hits.mHits)
             {
                 // A broad flat support can tolerate a little settling. A
                 // side overlap (e.g. chair legs inside a table) turns that
-                // same correction into a large horizontal kick. The full
-                // sack hull also includes the two compressible cloth layers.
+                // same correction into a large horizontal kick.
                 const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
                 const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                 // A corner of a wide, level box can be slightly inside
@@ -273,28 +301,43 @@ namespace MWPhysics
                 const float allowance = terrain ? std::max(settle, std::min(4.f, .08f * thickness))
                     : std::abs(vertical) < .85f ? std::min(.85f, settle)
                                                 : settle;
-                if (hit.mPenetrationDepth > allowance)
-                    return false;
-                if (!other || !FixedScenery().ShouldCollide(other->GetObjectLayer())
-                    || other->GetWorldSpaceBounds().mMin.GetZ() < bounds.mMin.GetZ() + 1.f
-                    || other->GetWorldSpaceBounds().mMin.GetZ() < center.GetZ() + hit.mContactPointOn2.GetZ() - 4.f)
+                // Authored boxes around sacks, baskets and other props
+                // can intersect where the actual contents of the pile fit.
+                // Substitute both shapes together or leave both untouched.
+                const bool deep = hit.mPenetrationDepth > allowance;
+                if (!other || !FixedScenery().ShouldCollide(other->GetObjectLayer()))
+                {
+                    if (deep)
+                        return false;
                     continue;
-                if (vertical < .4f)
+                }
+                const float bottom = other->GetWorldSpaceBounds().mMin.GetZ();
+                if (!deep && (vertical < .4f || bottom < bounds.mMin.GetZ() + 1.f
+                                 || bottom < center.GetZ() + hit.mContactPointOn2.GetZ() - 4.f))
                     continue;
                 const auto* holder = mTaskScheduler->getUserPointer(other);
                 if (!holder)
                     return false;
-                const auto above = holder->getPtr();
-                if (above.getClass().isItem(above) && canHoldObject(above))
-                    continue; // Promoted with the other loose cargo.
-                if (getSceneryMass(above) <= 0.f)
+                const auto neighbor = holder->getPtr();
+                if (neighbor.isEmpty())
                     return false;
-                if (std::find(supports.begin(), supports.end(), above) == supports.end())
+                if (!deep && neighbor.getClass().isItem(neighbor) && canHoldObject(neighbor))
+                    continue; // Promoted with the other loose cargo.
+                if (std::find(supports.begin(), supports.end(), neighbor) == supports.end())
                 {
-                    if (supports.size() >= 64)
+                    if (supports.size() >= 64 || getSceneryMass(neighbor) <= 0.f)
                         return false;
-                    supports.push_back(above);
+                    supports.push_back(neighbor);
                 }
+            }
+            if (supports.size() > 1)
+            {
+                const PlannedShape candidate{ JPH::TransformedShape(center, body->GetRotation(), shape, body->GetID()),
+                    bounds, settle };
+                for (const auto& previous : planned)
+                    if (candidate.overlaps(previous))
+                        return false;
+                planned.push_back(candidate);
             }
         }
         return true;

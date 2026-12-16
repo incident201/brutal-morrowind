@@ -663,16 +663,26 @@ namespace MWPhysics
             || std::max({ size.x(), size.y(), size.z() }) > 304.f || !closedSurfaces(triangles, bounds))
             return {};
         bool hasHandhold = true;
-        auto shape = makeShape(type, triangles, bounds, hasHandhold);
+        auto sections = type == Furnishing::Sack ? splitSack(triangles, bounds) : nullptr;
+        JPH::ShapeRefC shape;
+        if (sections)
+        {
+            // Preflight and carry the same contact patches that are used
+            // after the hinge is enabled, including the flat cloth surfaces.
+            Parts rest;
+            for (const auto* part : { sections->base.GetPtr(), sections->tip.GetPtr() })
+                rest.parts.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), part);
+            shape = rest.finish();
+        }
+        else
+            shape = makeShape(type, triangles, bounds, hasHandhold);
         if (!shape || shape->GetInnerRadius() <= .05f || shape->GetVolume() <= .1f)
             return {};
         const auto [mass, density] = material(type, size, model);
-        auto sections = type == Furnishing::Sack ? splitSack(triangles, bounds) : nullptr;
         // GetVolume walks every child of a compound. Measure it once per
         // model, including the compressed volumes of both sack sections.
         constexpr float units = Constants::UnitsPerMeter;
-        const float volume = sections ? sections->base->GetVolume() + sections->tip->GetVolume() : shape->GetVolume();
-        const float displaced = volume * (1000.f / (units * units * units));
+        const float displaced = shape->GetVolume() * (1000.f / (units * units * units));
         return std::make_shared<SceneryShape>(SceneryShape{ type, shape, bounds, density, std::max(mass, .5f),
             displaced, hasHandhold, std::move(sections) });
     }
