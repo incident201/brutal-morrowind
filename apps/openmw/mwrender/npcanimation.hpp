@@ -277,6 +277,7 @@ namespace MWRender
 
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mClinchSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
+        std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSprintSourcePose;
         std::optional<float> mGroundFinisherPitch;
         float mGroundFinisherLowering = 0.f;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSwordWipeSourcePose;
@@ -403,6 +404,8 @@ namespace MWRender
             bool mBlocking = false;      // holding guard/parry
             float mCameraYaw = 0.f;      // actor rot[2] (radians, CW positive)
             float mCameraPitch = 0.f;    // actor rot[0] (radians, down positive)
+            float mCadence = 1.f;
+            float mStride = 1.f;
             bool mValid = false;
         };
 
@@ -430,6 +433,12 @@ namespace MWRender
         void setFirstPersonLocomotionInput(const FirstPersonLocomotionInput& input) { mDmInput = input; }
         bool getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle) const;
         bool getDmBodyArmMoveState(int& gait, int& sector) const;
+        float getLocomotionCadence() const
+        {
+            if (mDmBody.active)
+                return mDmBody.moving ? mDmBody.cadence : 1.f;
+            return mDmInput.mGrounded && mDmInput.mHasMoveInput ? mDmInput.mCadence : 1.f;
+        }
         DmBodyAudit getDmBodyAudit() const;
 
     private:
@@ -450,6 +459,8 @@ namespace MWRender
             float stopTargetCycle = -1.f;
             float savedCycle = 0.75f; // @idle_leftfoot matches cycle 0.75
             int lastMoveDirY = 0;
+            float cadence = 1.f;
+            float stride = 1.f;
             int lastGait = 1;
             int lastSector = 0;
             float moveYawDeg = 0.f;
@@ -687,6 +698,7 @@ namespace MWRender
         };
         SwordClinchGeometry mSwordClinchGeometry;
         void restoreTransientPose() override;
+        void fitSprintStride();
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);
         void fitAdrenalineFinisherPose(osg::NodeVisitor& visitor);

@@ -1245,7 +1245,7 @@ namespace MWMechanics
         if (mPtr.getClass().isNpc() && mPtr != getPlayer()
             && mAnimation->setNpcCombatWalking(mPtr.getClass().getCreatureStats(mPtr).getAiSequence().isInCombat()))
             force |= mCurrentMovement.starts_with("walk");
-        const bool sprintRequested = mBrutalSprinting && movement == CharState_RunForward;
+        const bool sprintRequested = (mBrutalSprinting || mBrutalSprintTail) && movement == CharState_RunForward;
         if (movement == mMovementState && !force && sprintRequested == mBrutalSprintRequested)
             return;
 
@@ -5476,6 +5476,7 @@ namespace MWMechanics
 
     void CharacterController::update(float duration)
     {
+        mBrutalSprintTail = false;
         if (!mAnimation)
         {
             mBrutalSprinting = false;
@@ -5597,6 +5598,7 @@ namespace MWMechanics
         bool godmode = isPlayer && MWBase::Environment::get().getWorld()->getGodModeState();
         CharacterState brutalPlayerStepMove = CharState_None;
         bool brutalPlayerStepGrounded = false;
+        MWPhysics::PlayerKinetics::GroundMotion groundMotion{};
 
         float scale = mPtr.getCellRef().getScale();
         if (kineticPlayer)
@@ -5709,7 +5711,11 @@ namespace MWMechanics
                     // Jump-cancelling a rush must not carry the Source lunge impulse into
                     // mid-air and launch the player forward faster than a normal sprint jump.
                     if (rushJumpCancel)
-                        stats.mBrutalRushJumpSpeedCap = kineticPlayer ? MWPhysics::PlayerKinetics::SprintSpeed : 0.f;
+                    {
+                        const float attribute = stats.getAttribute(ESM::Attribute::Speed).getModified();
+                        stats.mBrutalRushJumpSpeedCap
+                            = kineticPlayer ? MWPhysics::PlayerKinetics::sprintMotion(attribute).mSpeed : 0.f;
+                    }
                 }
                 else
                     vec.x() = vec.y() = 0.f;
@@ -5776,7 +5782,8 @@ namespace MWMechanics
             }
 
             float effectiveRotation = rot.z();
-            bool canMove = cls.getMaxSpeed(mPtr) > 0;
+            const float maxSpeed = cls.getMaxSpeed(mPtr);
+            const bool canMove = maxSpeed > 0.f;
             // A melee fighter may approach a free flank while still facing its
             // target. Turn the walking legs with that diagonal movement too.
             const bool dmNpcMeleeMovement = usesBrutalNpcMeleeMovement() && !inwater && !flying;
@@ -5868,21 +5875,21 @@ namespace MWMechanics
                         -osg::DegreesToRadians(35.f), osg::DegreesToRadians(35.f)));
             }
 
-            speed = kineticPlayer ? cls.getMaxSpeed(mPtr) * movementSettings.mSpeedFactor
-                                  : cls.getCurrentSpeed(mPtr);
-            if (kineticPlayer && !inwater && !flying && cls.getMaxSpeed(mPtr) > 0.f)
+            speed = kineticPlayer ? maxSpeed * movementSettings.mSpeedFactor : cls.getCurrentSpeed(mPtr);
+            if (kineticPlayer && !inwater && !flying && canMove)
             {
                 // Dark Messiah picks a speed per pressed direction (slow backpedal, no
                 // sideways sprint); vec is already the normalized local input.
                 const int effective = gait != MWPhysics::PlayerKinetics::Gait_Stance
                     ? gait
                     : (isrunning ? MWPhysics::PlayerKinetics::Gait_Run : MWPhysics::PlayerKinetics::Gait_Walk);
-                speed = MWPhysics::PlayerKinetics::directionalSpeed(effective, sneak, vec.x(), vec.y())
-                    * movementSettings.mSpeedFactor;
+                groundMotion = MWPhysics::PlayerKinetics::directionalMotion(effective, sneak, vec.x(), vec.y(),
+                    stats.getAttribute(ESM::Attribute::Speed).getModified(), movementSettings.mSpeedFactor);
+                speed = groundMotion.mSpeed * movementSettings.mSpeedFactor;
             }
             mBrutalSprinting = (kineticPlayer || Settings::game().mBrutalSlide)
                 && gait == MWPhysics::PlayerKinetics::Gait_Sprint && !sneak && !inwater && !flying && speed > 0.f
-                && vec.y() > 0.3f && vec.x() * vec.x() <= 0.09f;
+                && MWPhysics::PlayerKinetics::sprintDirection(vec.x(), vec.y());
             vec.x() *= speed;
             vec.y() *= speed;
             // The physics channel retains the sprint's world momentum throughout a
@@ -5973,6 +5980,11 @@ namespace MWMechanics
                     cls.getCreatureStats(mPtr).setFatigue(fatigue);
                 }
             }
+
+            // getCurrentSpeed multiplies the gait maximum by this fraction.
+            // Report the requested direction, including backpedal and diagonal Shift.
+            if (kineticPlayer && !inwater && !flying && canMove)
+                movementSettings.mSpeedFactor = speed / maxSpeed;
 
             bool wasInJump = mInJump;
             mInJump = false;
@@ -6174,6 +6186,8 @@ namespace MWMechanics
                 {
                     MWRender::NpcAnimation::FirstPersonLocomotionInput dmInput;
                     dmInput.mValid = true;
+                    dmInput.mCadence = groundMotion.mCadence;
+                    dmInput.mStride = groundMotion.mStride;
                     const float rawX = movementSettings.mPosition[0];
                     const float rawY = movementSettings.mPosition[1];
                     dmInput.mMoveX = rawX;
@@ -6213,6 +6227,7 @@ namespace MWMechanics
                         && npc->getDmBodyArmMoveState(dmGait, dmSector))
                     {
                         dmArmTailMove = true;
+                        groundMotion.mCadence = npc->getLocomotionCadence();
                         const int s = dmSector & 7;
                         if (dmGait == 3) // Sneak
                             movestate = (s == 2) ? CharState_SneakLeft
@@ -6231,7 +6246,7 @@ namespace MWMechanics
                                 : (s == 3 || s == 4 || s == 5) ? CharState_RunBack
                                                                : CharState_RunForward;
                             if (dmGait == 2 && s == 0)
-                                mBrutalSprinting = true;
+                                mBrutalSprintTail = true;
                         }
                     }
                 }
@@ -6253,7 +6268,7 @@ namespace MWMechanics
                 // A paired sprint frees the left hand. Keep its displayed pose until
                 // the next gait or idle is ready to blend it back onto the grip.
                 std::optional<MWRender::Animation::ScopedDeferActiveGroupReset> sprintReset;
-                const bool sprinting = mBrutalSprinting && movestate == CharState_RunForward;
+                const bool sprinting = (mBrutalSprinting || mBrutalSprintTail) && movestate == CharState_RunForward;
                 if (sprinting != mBrutalSprintRequested && usesBrutalPairedWeapon())
                     sprintReset.emplace(*mAnimation);
                 refreshCurrentAnims(idlestate, movestate, jumpstate, updateWeaponState());
@@ -6274,12 +6289,15 @@ namespace MWMechanics
             else if (mMovementState != CharState_None && mAdjustMovementAnimSpeed)
             {
                 if (dmArmTailMove)
-                    mAnimation->adjustSpeedMult(mCurrentMovement, 1.f);
+                    mAnimation->adjustSpeedMult(mCurrentMovement, groundMotion.mCadence);
                 else
                 {
                     // Vanilla caps the played animation speed.
                     const float maxSpeedMult = 10.f;
-                    const float speedMult = speed / mMovementAnimSpeed;
+                    // The imported sprint uses a longer stride for magical speed.
+                    // Only retime the movement track, never a competing combat action.
+                    const float stride = isFirstPersonPlayer && brutalDmFirstPerson() ? groundMotion.mStride : 1.f;
+                    const float speedMult = speed / (mMovementAnimSpeed * stride);
                     mAnimation->adjustSpeedMult(mCurrentMovement, std::min(maxSpeedMult, speedMult));
                     // Make sure the actual speed is the "expected" speed even though the animation is slower
                     if (isMovementAnimationControlled())
@@ -6363,7 +6381,7 @@ namespace MWMechanics
         if (!mSkipAnim && duration > 0.f && rushFrom >= 0.f)
             updateBrutalRushMotion(rushFrom, mAnimation->getCurrentTime("brutal_rush"));
         if (isPlayer && !cls.getCreatureStats(mPtr).isDead())
-            updateBrutalPlayerSteps(duration, brutalPlayerStepMove, brutalPlayerStepGrounded);
+            updateBrutalPlayerSteps(duration, brutalPlayerStepMove, brutalPlayerStepGrounded, groundMotion.mCadence);
 
         if (mPtr.getClass().isActor() && !isScriptedAnimPlaying())
         {
@@ -8971,7 +8989,8 @@ namespace MWMechanics
             knockDown);
     }
 
-    void CharacterController::updateBrutalPlayerSteps(float duration, CharacterState movestate, bool grounded)
+    void CharacterController::updateBrutalPlayerSteps(
+        float duration, CharacterState movestate, bool grounded, float cadence)
     {
         // Dark Messiah's player legs (player_animations.mdl) play Walk, run, sprint and Crouch
         // at their own rate, whatever the arms do, with footstep events 2124 (right) and 2123
@@ -9062,7 +9081,7 @@ namespace MWMechanics
             BrutalFootsteps::play(mPtr, isLeft, false, gait);
         };
         float from = mBrutalStepPhase;
-        float to = from + duration / cycle;
+        float to = from + duration * cadence / cycle;
         while (true)
         {
             const float end = std::min(to, 1.f);

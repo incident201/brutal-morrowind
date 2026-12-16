@@ -1130,16 +1130,11 @@ namespace MWClass
                 return MWPhysics::PlayerKinetics::SneakSpeed;
             if (normalizedEncumbrance > 1.0f)
                 return MWPhysics::PlayerKinetics::WalkSpeed;
-            switch (stats.mBrutalGait)
-            {
-                case MWPhysics::PlayerKinetics::Gait_Walk:
-                    return MWPhysics::PlayerKinetics::WalkSpeed;
-                case MWPhysics::PlayerKinetics::Gait_Run:
-                    return MWPhysics::PlayerKinetics::RunSpeed;
-                case MWPhysics::PlayerKinetics::Gait_Sprint:
-                    return MWPhysics::PlayerKinetics::SprintSpeed;
-            }
-            return running ? MWPhysics::PlayerKinetics::RunSpeed : MWPhysics::PlayerKinetics::WalkSpeed;
+            namespace K = MWPhysics::PlayerKinetics;
+            const int stance = running ? K::Gait_Run : K::Gait_Walk;
+            const int gait = stats.mBrutalGait == K::Gait_Stance ? stance : stats.mBrutalGait;
+            const float speed = stats.getAttribute(ESM::Attribute::Speed).getModified();
+            return K::directionalMotion(gait, false, 0.f, 1.f, speed).mSpeed;
         }
 
         float moveSpeed;

@@ -5131,6 +5131,86 @@ namespace MWRender
         return 0.707f;
     }
 
+    void NpcAnimation::fitSprintStride()
+    {
+        if (!mDmBody.active || !mDmBody.moving || mDmBody.stride <= 1.001f)
+            return;
+
+        // Work in model space after the source clips have blended. Extend the
+        // ankle track along the direction of travel without scaling any bone.
+        for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get() })
+        {
+            if (!body)
+                continue;
+            // Keep fading the extra reach when transitioning back to a run.
+            const auto group = body->getActiveGroup(BoneGroup_LowerBody);
+            if (!group.starts_with("brutal_sprint") && !group.starts_with("runforward"))
+                continue;
+            const auto& nodes = body->getNodeMap();
+            for (const char* name : { "Bip01 L Foot", "Bip01 R Foot" })
+            {
+                const auto it = nodes.find(name);
+                if (it == nodes.end())
+                    continue;
+                auto* foot = it->second.get();
+                auto paths = foot->getParentalNodePaths(body->mObjectRoot.get());
+                if (paths.empty() || paths.front().size() < 4)
+                    continue;
+                auto& path = paths.front();
+                path.pop_back();
+                auto* calf = dynamic_cast<osg::MatrixTransform*>(path.back());
+                path.pop_back();
+                auto* thigh = dynamic_cast<osg::MatrixTransform*>(path.back());
+                path.pop_back();
+                if (!thigh || !calf || !Misc::StringUtils::ciEndsWith(thigh->getName(), " thigh")
+                    || !Misc::StringUtils::ciEndsWith(calf->getName(), " calf"))
+                    continue;
+
+                const osg::Matrixf parent = osg::computeLocalToWorld(path);
+                const osg::Matrixf upper = osg::Matrixf(thigh->getMatrix()) * parent;
+                const osg::Matrixf lower = osg::Matrixf(calf->getMatrix()) * upper;
+                const osg::Matrixf ankle = osg::Matrixf(foot->getMatrix()) * lower;
+                const osg::Vec3f a = lower.getTrans() - upper.getTrans();
+                const osg::Vec3f b = ankle.getTrans() - lower.getTrans();
+                osg::Vec3f axis = a + b;
+                osg::Vec3f target = axis;
+                target.y() *= mDmBody.stride;
+                const float length = axis.normalize();
+                const float extra = target.normalize() - length;
+                osg::Vec3f bend = a - axis * (a * axis);
+                if (length < .001f || extra < .0001f || a.length2() < .001f || b.length2() < .001f)
+                    continue;
+                if (bend.normalize() < .001f)
+                    bend = {};
+
+                // Approach full extension smoothly. Keep the animated knee
+                // plane and the original foot orientation through toe-off.
+                const float slack = .75f * std::max(0.f, a.length() + b.length() - length);
+                const float reach = length + extra * slack / (extra + slack);
+                const float along = .5f * (reach + (a.length2() - b.length2()) / reach);
+                const float height = std::sqrt(std::max(0.f, a.length2() - along * along));
+                osg::Quat swing, hipTurn, kneeTurn;
+                swing.makeRotate(axis, target);
+                const osg::Vec3f knee = target * along + (swing * bend) * height;
+                hipTurn.makeRotate(a, knee);
+                kneeTurn.makeRotate(b, target * reach - knee);
+                const osg::Matrixf newUpper = upper * osg::Matrixf::rotate(hipTurn);
+                const osg::Matrixf newLower = lower * osg::Matrixf::rotate(kneeTurn);
+                const auto apply = [&](osg::MatrixTransform* node, const osg::Matrixf& pose, const osg::Matrixf& base) {
+                    mSprintSourcePose.emplace_back(node, node->getMatrix());
+                    osg::Matrixf local = pose * osg::Matrixf::inverse(base);
+                    local.setTrans(node->getMatrix().getTrans());
+                    node->setMatrix(local);
+                };
+                apply(thigh, newUpper, parent);
+                apply(calf, newLower, newUpper);
+                apply(foot, ankle, newLower);
+            }
+            if (body->mSkeleton)
+                body->mSkeleton->markDirty();
+        }
+    }
+
     void NpcAnimation::updateDmBodyMechanics(float duration)
     {
         mDmBody.stepAdvanced = false;
@@ -5253,8 +5333,13 @@ namespace MWRender
             }
         };
 
+        // Ease the change in reach when gaining or losing Fortify Speed mid-step.
+        const float stride = mDmInput.mHasMoveInput ? mDmInput.mStride : 1.f;
+        if (mDmBody.stride != stride)
+            mDmBody.stride += (stride - mDmBody.stride) * (1.f - std::exp(-20.f * dt));
         if (lowerOverride)
         {
+            mDmBody.stride = 1.f;
             mDmBody.moving = false;
             mDmBody.halfStepTail = false;
             mDmBody.halfStepTailAge = 0.f;
@@ -5312,12 +5397,14 @@ namespace MWRender
 
             if (curDirY != 0)
                 mDmBody.lastMoveDirY = curDirY;
+            // Keep the cadence through release grace and the final planted half-step.
+            mDmBody.cadence = mDmInput.mCadence;
             mDmBody.lastGait = mDmInput.mGait;
             mDmBody.lastSector = curSector;
 
             const float prevCycle = mDmBody.cycle;
             const float clipDur = std::max(clipDurationFor(mDmBody.lastGait, mDmBody.lastSector), 0.1f);
-            const float deltaCycle = dt / clipDur;
+            const float deltaCycle = dt * mDmBody.cadence / clipDur;
             const float rawNext = prevCycle + deltaCycle;
             mDmBody.cycle = std::fmod(rawNext, 1.0f);
             if (deltaCycle > 0.f)
@@ -5343,7 +5430,7 @@ namespace MWRender
                 mDmBody.halfStepTailAge = 0.f;
                 const float prevCycle = mDmBody.cycle;
                 const float clipDur = std::max(clipDurationFor(mDmBody.lastGait, mDmBody.lastSector), 0.1f);
-                const float deltaCycle = dt / clipDur;
+                const float deltaCycle = dt * mDmBody.cadence / clipDur;
                 const float rawNext = prevCycle + deltaCycle;
                 mDmBody.cycle = std::fmod(rawNext, 1.0f);
                 if (deltaCycle > 0.f)
@@ -5361,7 +5448,7 @@ namespace MWRender
 
                 const float prevCycle = mDmBody.cycle;
                 const float clipDur = std::max(clipDurationFor(mDmBody.lastGait, mDmBody.lastSector), 0.1f);
-                const float deltaCycle = dt / clipDur;
+                const float deltaCycle = dt * mDmBody.cadence / clipDur;
                 const float rawNext = prevCycle + deltaCycle;
                 const float target = mDmBody.stopTargetCycle;
                 bool finished = (target < 0.f) || (mDmBody.halfStepTailAge >= 0.65f);

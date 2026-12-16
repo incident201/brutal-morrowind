@@ -46,7 +46,7 @@ objectGrabEnabledDescription: "Pick up, carry, drop or throw items. With movable
 animatedPickupEnabled: Animated item pickup
 animatedPickupEnabledDescription: "Reach out and tuck world items into your inventory when activating them (E), including books and scrolls. Does not disable manual grabbing (G)."
 movementEnabled: Walking, running and sprinting
-movementEnabledDescription: "Dark Messiah speeds. Alt walks; sprint uses the assigned button."
+movementEnabledDescription: "Speed improves running up to 100. Forward sprinting also benefits from Speed above 100. Hold Alt to walk and use the assigned button to sprint."
 staminaEnabled: Dark Messiah stamina
 staminaEnabledDescription: "Master switch for Dark Messiah stamina rules below. Turn off to restore Morrowind fatigue (sprinting, kicks, shield bashes and slides still consume stamina)."
 staminaRegen: Dark Messiah regeneration
@@ -54,7 +54,7 @@ staminaRegenDescription: "Percentage-based recovery (~5.6%/s, scaled by Athletic
 staminaCombat: Combat stamina costs
 staminaCombatDescription: "Melee swings spend fatigue by weapon weight, charge and fast-attack chains; guard contacts, kicks and slides spend Dark Messiah stamina with exhaustion at zero."
 staminaSprint: Sprint stamina cost
-staminaSprintDescription: "Sprinting requires a starting stamina reserve and drains fatigue over time (improved by Athletics)."
+staminaSprintDescription: "Higher Speed increases sprint fatigue cost. Athletics reduces it. After exhaustion, recover 15% of your fatigue and press sprint again."
 staminaVanillaMovement: Vanilla run, swim and sneak drain
 staminaVanillaMovementDescription: "Keep Morrowind's fatigue drain while running, swimming and sneaking (sprinting still uses its own cost when enabled)."
 staminaJump: Jump stamina cost

@@ -348,12 +348,21 @@ namespace
                                 speed = simSpeed;
                             }
                         }
-                        const float mult = frameData.mIsPlayer
-                            ? actor->getPtr().getClass().getCreatureStats(actor->getPtr()).mBrutalSlideEntryMultiplier
-                            : MWPhysics::PlayerKinetics::SlideEntrySpeedMultiplier;
-                        const float maxEntrySpeed = Settings::game().mKineticPlayerMovement
-                            ? MWPhysics::PlayerKinetics::SprintSpeed * mult
-                            : std::min(std::max(MWPhysics::PlayerKinetics::SprintSpeed, speed) * mult, 1200.f);
+                        namespace K = MWPhysics::PlayerKinetics;
+                        const auto* playerStats = frameData.mIsPlayer
+                            ? &actor->getPtr().getClass().getCreatureStats(actor->getPtr())
+                            : nullptr;
+                        const float mult
+                            = playerStats ? playerStats->mBrutalSlideEntryMultiplier : K::SlideEntrySpeedMultiplier;
+                        const bool kinetic = Settings::game().mKineticPlayerMovement;
+                        float sprint = K::SprintSpeed;
+                        if (playerStats && kinetic)
+                        {
+                            const float attribute = playerStats->getAttribute(ESM::Attribute::Speed).getModified();
+                            sprint = K::sprintMotion(attribute).mSpeed;
+                        }
+                        const float maxEntrySpeed
+                            = kinetic ? sprint * mult : std::min(std::max(sprint, speed) * mult, 1200.f);
                         const float target = std::min(speed * mult, maxEntrySpeed);
                         if (speed > 0.f && (mult < 1.f || target > speed))
                         {

@@ -91,6 +91,37 @@ Sharpshooter's belt follows the pelvis. Hircine's spear has its own
 animation and drops onto the scenery as a separate Jolt body. It cannot
 support the corpse or turn into an extra inventory item.
 
+## Player running and sprinting
+
+Kinetic movement uses modified Speed, including magic and equipment. At 50 the
+player keeps the original Dark Messiah pace of 332 units/s running and 498
+units/s sprinting. Running forward, sideways or diagonally scales from 88% to
+112% of that running pace and stops gaining at 100. Walking, backing up,
+sneaking, swimming and flying keep their own rules. Overload forces a walk.
+
+Only forward sprinting gains the extra speed above 100. Its maximum approaches
+896 units/s. The first-person movement tracks, camera motion and footstep
+events share a cadence capped at 135%. The visible body and shadow extend the
+stride within the reach of the legs. Attacks, kicks and blocks keep their own
+timing. Finishing the last step after input stops has no sprint cost.
+
+With sprint costs enabled, Speed 50 and Athletics 50 spend a full fatigue bar
+in six seconds. The table keeps Athletics at 50. The 250 and 300 rows include
+the full +200 effect of the Boots of Blinding Speed on a character with 50
+and 100 natural Speed respectively.
+
+| Modified Speed | Run (units/s) | Sprint (units/s) | Fatigue per second | Full bar |
+| --- | ---: | ---: | ---: | ---: |
+| 100 | 371 | 572 | 17.67% | 5.66 s |
+| 250 | 371 | 723 | 20% | 5 s |
+| 300 | 371 | 769 | 25% | 4 s |
+| 1000 | 371 | 886 | 50% | 2 s |
+
+The sprint cost curve levels off at 1000. Athletics multiplies the cost by
+`1.2 - 0.004 * clamp(Athletics, 0, 100)`. At 100 Athletics, sprinting at
+250 Speed takes 16% per second, giving 6.25 seconds on a full bar. After
+exhaustion, recover at least 15% and press sprint again.
+
 ## Jump magic and levitation
 
 With kinetic movement, ordinary jumps keep the existing Acrobatics curve.
@@ -209,7 +240,7 @@ players can mix Dark Messiah stamina rules with vanilla fatigue and balance mods
   swings, fast-attack chains, guard contacts, kicks, slides and the exhaustion
   state.
 - **Sprint stamina cost** (`brutal stamina sprint`, default `on`): Dark Messiah
-  sprint drain and starting reserve.
+  sprint drain scaled by Speed and Athletics, with a 15% recovery threshold after exhaustion.
 - **Vanilla run, swim and sneak drain** (`brutal stamina vanilla movement`,
   default `off`): keeps Morrowind's `fFatigueRun*`, `fFatigueSwim*` and
   `fFatigueSneak*` drain active for the player without double-charging during an

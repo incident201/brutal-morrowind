@@ -160,6 +160,7 @@ namespace MWMechanics
         float mMovementAnimSpeed{ 0.f };
         bool mAdjustMovementAnimSpeed{ false };
         bool mBrutalSprinting{ false }; // kinetic player sprints forward this frame
+        bool mBrutalSprintTail{ false }; // finish a visual half-step without charging for it
         bool mBrutalSprintRequested{ false }; // sprint request at the last movement animation refresh
         bool mBrutalWounded{ false }; // the NPC plays Dark Messiah's wounded clips
         // ACT_GRAB_WEAPON: the world item this NPC takes into its hand at "pickup contact".
@@ -601,7 +602,7 @@ namespace MWMechanics
         void updateBrutalShieldBlock();
         void updateBrutalNpcGuard();
         void updateBrutalNpcGuardTarget(bool enabled, bool shield);
-        void updateBrutalPlayerSteps(float duration, CharacterState movestate, bool grounded);
+        void updateBrutalPlayerSteps(float duration, CharacterState movestate, bool grounded, float cadence);
         ESM::RefNum getWeaponWipeItem(bool manual) const;
         bool updateBrutalWeaponWipe(int requestKind);
         void cancelBrutalWeaponWipe();

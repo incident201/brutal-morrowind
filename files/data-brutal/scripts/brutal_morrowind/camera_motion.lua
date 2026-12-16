@@ -271,7 +271,7 @@ local function movementTarget()
     if math.abs(forward)<.1 and math.abs(side)<.1 then return nil end
     if types.Actor.getCurrentSpeed(self)<1 then return nil end
     local gait=I.BrutalStamina and I.BrutalStamina.status().gait
-    if gait==3 and forward>.3 then
+    if gait==3 and forward>.3 and math.abs(side)<=.3 and not self.controls.sneak then
         local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
         local kind=weapon and types.Weapon.objectIsInstance(weapon) and types.Weapon.record(weapon).type
         if kind==types.Weapon.TYPE.SpearTwoWide or kind==types.Weapon.TYPE.BluntTwoWide then return '@megasprint_staff' end
@@ -288,6 +288,9 @@ local function movementTarget()
 end
 local function movementSample(dt)
     local target=movementTarget()
+    -- The torso, hands and steps follow the animated stride, even when a
+    -- Fortify effect lets a sprint cover more ground in each cycle.
+    local cadence=types.Actor.getKineticCadence(self)
     local total,out=0,{0,0,0,0,0,0}
     for name,clip in pairs(data.clips) do
         if name:find('^@walk_') or name:find('^@run_') or name:find('^@megasprint_') then
@@ -295,7 +298,7 @@ local function movementSample(dt)
             w=name==target and math.min(1,w+dt/FADE) or math.max(0,w-dt/FADE)
             weights[name]=w
             if w>0 then
-                phases[name]=(phases[name] or 0)+dt
+                phases[name]=(phases[name] or 0)+dt*cadence
                 local s=sample(clip,phases[name])
                 for k=1,3 do out[k]=out[k]+s[k]*w end
                 total=total+w

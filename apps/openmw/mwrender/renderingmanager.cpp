@@ -199,6 +199,7 @@ namespace MWRender
             // RigGeometry skins during CULL, so this fit affects the same frame.
             if (update)
             {
+                owner->fitSprintStride();
                 owner->fitSwordClinchPose(*visitor);
                 owner->fitBackstabPose(*visitor);
                 owner->fitAdrenalineFinisherPose(*visitor);

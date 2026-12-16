@@ -41,6 +41,7 @@
 #include "../mwmechanics/aibreathe.hpp"
 #include "../mwmechanics/difficultyscaling.hpp"
 
+#include "../mwphysics/playerkinetics.hpp"
 
 #include "../mwrender/animation.hpp"
 #include "../mwrender/vismask.hpp"
@@ -1069,7 +1070,9 @@ namespace MWMechanics
             : 0.f;
         if (spendingSprintFatigue)
         {
-            const float cost = fatigue.getBase() * (1.f - athleticsBonus) * duration / 6.f;
+            const float speed = stats.getAttribute(ESM::Attribute::Speed).getModified();
+            const float cost = fatigue.getBase() * (1.f - athleticsBonus)
+                * MWPhysics::PlayerKinetics::sprintFatigueMultiplier(speed) * duration / 6.f;
             if (fatigue.getCurrent() > 0.f)
             {
                 fatigue.setCurrent(std::max(0.f, fatigue.getCurrent() - cost));

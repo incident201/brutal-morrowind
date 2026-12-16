@@ -15,7 +15,6 @@ local ok, request, query, trip = pcall(function()
     return types.Actor.requestKineticSlide, types.Actor.getKineticSlide, types.Actor.tripKineticSlideNpc
 end)
 local available = ok and type(request) == 'function' and type(query) == 'function' and type(trip) == 'function'
-local KINETIC_SPRINT_SPEED = 270 * 1.84265547703229
 local previousSneak, previousPhase = false, 0
 local previousPosition, samplePosition, direction, seen, seenProps, contactSpeed
 local previousSimulationTime
@@ -57,7 +56,7 @@ end
 local function canSlideNow(state)
     if not settings.get('slideEnabled') or not available then return false end
     if isActionExhausted() then return false end
-    local baseSpeed = settings.get('movementEnabled') and KINETIC_SPRINT_SPEED or types.Actor.getRunSpeed(self)
+    local baseSpeed = state.sprintSpeed or types.Actor.getRunSpeed(self)
     local movingForward = self.controls.movement > .3
         or currentForwardSpeed >= baseSpeed * C.slideMinSpeedFraction * 0.85
     if I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
@@ -159,7 +158,7 @@ local function updateRunUp(dt)
         if state.phase == 0 and not I.UI.getMode() and not types.Actor.isDead(self) and types.Actor.canMove(self)
             and types.Actor.isOnGround(self) and not types.Actor.isSwimming(self)
             and sprinting() and animation.getCompletion(self,'brutal_rush') == nil then
-            local baseSpeed = settings.get('movementEnabled') and KINETIC_SPRINT_SPEED or types.Actor.getRunSpeed(self)
+            local baseSpeed = state.sprintSpeed or types.Actor.getRunSpeed(self)
             if currentSpeed >= baseSpeed * C.slideMinSpeedFraction
                 and currentForwardSpeed >= baseSpeed * C.slideMinSpeedFraction * 0.85 then
                 runUp = runUp + dt

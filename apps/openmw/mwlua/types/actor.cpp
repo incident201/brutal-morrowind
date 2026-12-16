@@ -1,7 +1,8 @@
-#include <limits>
 #include "../../mwphysics/creaturerig.hpp"
+#include "../../mwphysics/playerkinetics.hpp"
 #include "../../mwphysics/ragdoll.hpp"
 #include "types.hpp"
+#include <limits>
 
 #include <array>
 #include <cmath>
@@ -978,6 +979,11 @@ namespace MWLua
             const auto& ptr = object.ptr();
             return ptr.getClass().isActor() ? ptr.getClass().getCreatureStats(ptr).mBrutalGait : 0;
         };
+        actor["getKineticCadence"] = [](const SelfObject& self) {
+            const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(self.ptr()));
+            return animation ? animation->getLocomotionCadence() : 1.f;
+        };
         actor["requestKineticSlide"] = [context](const SelfObject& self) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("requestKineticSlide requires player SELF");
@@ -1040,6 +1046,11 @@ namespace MWLua
                 throw std::runtime_error("getKineticSlide requires an actor");
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
             sol::table result(context.mLua->unsafeState(), sol::create);
+            if (ptr == MWMechanics::getPlayer() && Settings::game().mKineticPlayerMovement)
+            {
+                const float speed = stats.getAttribute(ESM::Attribute::Speed).getModified();
+                result["sprintSpeed"] = MWPhysics::PlayerKinetics::sprintMotion(speed).mSpeed;
+            }
             result["phase"] = stats.mBrutalSlidePhase;
             result["moving"] = stats.mBrutalSliding;
             result["low"] = stats.mBrutalSlideLow || stats.mBrutalSlideBlocked;

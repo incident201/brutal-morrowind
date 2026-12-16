@@ -157,6 +157,16 @@ namespace MWRender
         };
         restoreNpcGuardPose();
         restoreNpcTwoHandGuardPose();
+        if (!mSprintSourcePose.empty())
+        {
+            for (const auto& [node, source] : mSprintSourcePose)
+                if (node.valid())
+                    node->setMatrix(source);
+            mSprintSourcePose.clear();
+            for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get() })
+                if (body && body->mSkeleton)
+                    body->mSkeleton->markDirty();
+        }
         const bool wipeFitted = !mSwordWipeSourcePose.empty();
         for (const auto& [node, source] : mSwordWipeSourcePose)
             if (node.valid())

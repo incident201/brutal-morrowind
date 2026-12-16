@@ -52,22 +52,83 @@ namespace MWPhysics::PlayerKinetics
 
     enum Gait { Gait_Stance = 0, Gait_Walk = 1, Gait_Run = 2, Gait_Sprint = 3 };
 
-    // DM's directional speeds: x = side input, y = forward input (unit vector).
-    inline float directionalSpeed(int gait, bool sneak, float x, float y)
+    // Keep the imported gaits at Speed 50. Both ends are flat so the run
+    // meets its cap and the sprint enters its magical range without a kink.
+    inline constexpr float speedResponse(float speed)
     {
-        const bool side = x * x > 0.09f, forward = y > 0.3f, back = y < -0.3f;
-        float dm;
+        const double x = std::clamp(speed, 0.f, 100.f) / 100.;
+        return static_cast<float>(2. * x * x * (3. - 2. * x) - 1.);
+    }
+
+    struct GroundMotion
+    {
+        float mSpeed;
+        float mCadence = 1.f;
+        float mStride = 1.f;
+    };
+
+    inline constexpr GroundMotion runMotion(float speed)
+    {
+        const float rate = 1.f + .12f * speedResponse(speed);
+        return { RunSpeed * rate, rate };
+    }
+
+    inline constexpr GroundMotion sprintMotion(float speed)
+    {
+        // Square in double so even extreme finite Fortify effects stay bounded.
+        const double excess = std::max(0.f, speed - 100.f);
+        const float bonus = static_cast<float>(excess * excess / (excess * excess + 160. * 160.));
+        const float natural = 1.f + .15f * speedResponse(speed);
+        const float pace = natural + .65f * bonus;
+        const float cadence = natural + .20f * bonus;
+        return { SprintSpeed * pace, cadence, pace / cadence };
+    }
+
+    // Relative to a six-second bar at Athletics 50. Interpolate the cost
+    // anchors with matching slopes (multiplier per point of Speed).
+    inline constexpr float sprintFatigueMultiplier(float speed)
+    {
+        if (speed <= 100.f)
+            return 1.f + .06f * speedResponse(speed);
+        // Cubic Hermite segments. Round once at the end so the nearly flat
+        // ends of the curve stay monotone for fractional magic effects.
+        const auto segment = [speed](double x0, double x1, double y0, double y1, double slope0, double slope1) {
+            const double t = (speed - x0) / (x1 - x0);
+            const double u = 1. - t;
+            return static_cast<float>(
+                y0 + (y1 - y0) * t * t * (3. - 2. * t) + (x1 - x0) * t * u * (u * slope0 - t * slope1));
+        };
+        // Full-strength Boots of Blinding Speed on a 50 / 100 Speed player
+        // cost 20% / 25% of the bar per second, before the Athletics modifier.
+        if (speed < 250.f)
+            return segment(100, 250, 1.06, 1.2, 0., .0028);
+        if (speed < 300.f)
+            return segment(250, 300, 1.2, 1.5, .0028, .006);
+        if (speed < 1000.f)
+            return segment(300, 1000, 1.5, 3., .006, 0.);
+        return 3.f;
+    }
+
+    inline constexpr bool sprintDirection(float x, float y)
+    {
+        return y > .3f && x * x <= .09f;
+    }
+
+    // DM's directional speeds: x = side input, y = forward input (unit vector).
+    inline constexpr GroundMotion directionalMotion(
+        int gait, bool sneak, float x, float y, float speed, float inputMagnitude = 1.f)
+    {
+        const bool side = x * x > .09f, forward = y > .3f, back = y < -.3f;
         if (sneak)
-            dm = back ? (side ? 60.f : 30.f) : forward ? (side ? 60.f : 50.f) : 45.f;
-        else if (back)
-            dm = side ? 80.f : 60.f; // hl2_walkforwardsidespeed / hl2_sprintbackspeed
-        else if (gait == Gait_Walk)
-            dm = forward && side ? 80.f : 100.f;
-        else if (gait == Gait_Sprint && forward && !side)
-            dm = 270.f;
-        else
-            dm = 180.f;
-        return dm * DmScale;
+            return { DmScale * (back ? (side ? 60.f : 30.f) : forward ? (side ? 60.f : 50.f) : 45.f) };
+        if (back)
+            return { DmScale * (side ? 80.f : 60.f) };
+        if (gait == Gait_Walk)
+            return { DmScale * (forward && side ? 80.f : 100.f) };
+        GroundMotion motion = gait == Gait_Sprint && sprintDirection(x, y) ? sprintMotion(speed) : runMotion(speed);
+        // The arm track also follows the magnitude of the analog stick.
+        motion.mCadence *= inputMagnitude;
+        return motion;
     }
 }
 #endif
