@@ -45,7 +45,7 @@ namespace MWPhysics
         float sign = 1.f;
         const auto visit = [&](const auto& self, unsigned i) -> void {
             const auto& node = nodes[i];
-            if (node.bounds.GetSqDistanceTo(p) >= best)
+            if (node.bounds.GetSqDistanceTo(p) > best + .00001f)
                 return;
             if (node.left)
             {
@@ -60,10 +60,13 @@ namespace MWPhysics
                 const auto nearest
                     = JPH::ClosestPoint::GetClosestPointOnTriangle<false>(t.a - p, t.b - p, t.c - p, set);
                 const auto distance = nearest.LengthSq();
-                if (distance < best)
+                // A convex edge can be reached through either of its
+                // triangles. Prefer the visible face on equal distances.
+                const bool outside = nearest.Dot(t.normal) <= .00001f || !nodes.front().bounds.Contains(p);
+                if (distance < best - .00001f || (distance <= best + .00001f && sign < 0.f && outside))
                 {
                     best = distance;
-                    sign = nearest.Dot(t.normal) > .00001f ? -1.f : 1.f;
+                    sign = outside ? 1.f : -1.f;
                     if (outward)
                         *outward = Misc::Convert::toOsg((-sign * nearest).NormalizedOr(t.normal));
                 }
@@ -89,6 +92,81 @@ namespace MWPhysics
             }
         }
         return best;
+    }
+
+    namespace
+    {
+        // A hoop, a seat or a curved backrest may overhang the central
+        // cross section. Cast from outside, keeping the outermost face.
+        template <unsigned Axis>
+        float extentAlong(const GripSurface& surface, const osg::Vec3f& point, float side)
+        {
+            constexpr unsigned i = (Axis + 1) % 3, j = (Axis + 2) % 3;
+            float extent = -std::numeric_limits<float>::max();
+            for (const auto& face : surface.faces)
+            {
+                if (face.normal[Axis] * side < .001f)
+                    continue;
+                const auto a = face.b - face.a;
+                const auto b = face.c - face.a;
+                const float y = point[i] - face.a[i];
+                const float z = point[j] - face.a[j];
+                const float det = a[i] * b[j] - a[j] * b[i];
+                if (std::abs(det) < .00001f)
+                    continue;
+                const float u = (y * b[j] - z * b[i]) / det;
+                const float v = (z * a[i] - y * a[j]) / det;
+                if (u >= 0.f && v >= 0.f && u + v <= 1.f)
+                    extent = std::max(extent, side * (face.a[Axis] + u * a[Axis] + v * b[Axis] - point[Axis]));
+            }
+            return extent;
+        }
+
+        template <unsigned Axis>
+        float fitPad(const GripSurface& surface, const osg::Vec3f& center, const osg::Vec3f& inward,
+            const osg::Vec3f& forward, const osg::Vec3f& thumb, float side)
+        {
+            // Approximate the fleshy heel, thumb socket and knuckle line
+            // in the hand's frame. Only the clearance along the closing
+            // axis is shared by the digits. Each hand fits independently.
+            const osg::Vec3f samples[] = {
+                { .82f, -6.5f, -1.f }, { .81f, -5.2f, .2f }, { .84f, -5.1f, -1.78f }, { .52f, -5.2f, 1.95f },
+                { 1.18f, -3.3f, 1.54f }, { 1.34f, -2.37f, 2.8f }, { .87f, -2.33f, -1.9f },
+                { 1.35f, -1.14f, 2.55f }, { 1.f, -1.42f, 3.6f }, { 1.22f, 0.f, 2.38f },
+                { 1.16f, -1.6f, 1.4f }, { 1.06f, -1.8f, .4f }, { .94f, -.3f, .85f }, { .8f, -.25f, -.74f },
+                { .93f, -1.3f, -1.33f }, { .95f, -1.3f, -.55f }, { .8f, 0.f, -2.1f }, { .94f, -.3f, 0.f },
+                { .56f, 1.3f, -2.4f }, { .58f, 1.3f, -.8f }, { .58f, 1.3f, .8f }, { .64f, 1.3f, 2.4f }
+            };
+            float width = -std::numeric_limits<float>::max();
+            for (const auto& sample : samples)
+            {
+                const auto point = center + inward * sample.x() + forward * sample.y() + thumb * sample.z();
+                width = std::max(width, extentAlong<Axis>(surface, point, side) + .12f);
+            }
+            return width;
+        }
+
+        void fitSidePad(const GripSurface& surface, GripSurface::Contact& pad)
+        {
+            auto inward = pad.inward;
+            inward.z() = 0.f;
+            inward.normalize();
+            const float side = inward.x() < 0.f ? 1.f : -1.f;
+            const auto forward = osg::Vec3f(side * inward.y(), std::abs(inward.x()), 0.f);
+            pad.standOff = std::max(.35f, fitPad<0>(surface, pad.point, inward, forward, { 0, 0, 1 }, side));
+            // Reject reaches that would thread the fingers through another
+            // post or handle beyond the chosen pair of surfaces.
+            for (float distance : { 2.8f, 5.f, 7.7f })
+                for (float height : { -2.f, -1.f, 0.f, 1.f, 2.f })
+                {
+                    const auto tip = pad.point + forward * distance + osg::Vec3f(0, 0, height);
+                    if (extentAlong<0>(surface, tip, side) > pad.standOff + .6f)
+                    {
+                        pad.standOff = 5.f;
+                        return;
+                    }
+                }
+        }
     }
 
     void measureGripSurface(
@@ -155,7 +233,8 @@ namespace MWPhysics
         {
             float best = std::numeric_limits<float>::max();
             const bool large = grip.half.x() > 23.f;
-            const auto prefer = std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
+            const auto prefer = furnishing == Furnishing::Stool ? 2.1f
+                : std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
             // The outermost point can be a handle, knot or protruding hoop.
             // Test a palm-sized patch as well as the central cross section.
             const auto patchPenalty = [&](const GripSurface::Contact& pad) {
@@ -201,7 +280,20 @@ namespace MWPhysics
                         + 1.7f * (2.f + a.inward.x() - b.inward.x()) + (large && offset > 2.f ? .14f * offset : 0.f);
                     if (fit >= best)
                         continue;
-                    const float score = fit + .55f * (patchPenalty(a) + patchPenalty(b));
+                    float score = fit + .55f * (patchPenalty(a) + patchPenalty(b));
+                    if (score >= best)
+                        continue;
+                    if (offset >= 3.f || std::abs(a.inward.y()) >= .12f)
+                    {
+                        fitSidePad(*surface, a);
+                        fitSidePad(*surface, b);
+                        // Avoid reaching under an overhang into the frame
+                        // of a chair, and avoid gripping a handle by its tip.
+                        const float reach = std::max(a.standOff, b.standOff);
+                        if (reach > 3.8f)
+                            continue;
+                        score += 1.5f * std::max(0.f, reach - 1.95f);
+                    }
                     if (score < best)
                     {
                         best = score;
@@ -252,6 +344,17 @@ namespace MWPhysics
                 best = score;
                 setPads(cradle ? Support::Cradle : base ? Support::Base : Support::Rim, a, b);
                 surface->edges = slice.edges;
+            }
+        }
+        if (surface->broad() && !cradle)
+        {
+            const float side = base ? -1.f : 1.f;
+            for (auto& pad : surface->pads)
+            {
+                const float hand = pad.point.x() > grip.center.x() ? 1.f : -1.f;
+                const float z = fitPad<2>(*surface, pad.point - osg::Vec3f(0, .55f, 0),
+                    { 0, 0, -side }, { 0, 1, 0 }, { -hand * side, 0, 0 }, side);
+                pad.standOff = z < -4.f ? .85f : std::clamp(z, -3.6f, 3.8f);
             }
         }
     }

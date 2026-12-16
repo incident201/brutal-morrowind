@@ -132,7 +132,8 @@ namespace MWRender
 
             // Project a penetrating segment onto the local tangent. The
             // authored curl range alone cannot clear some lids and handles.
-            void fitSegment(osg::Matrixf& pose, const osg::Vec3f& segment, float pad = .73f) const
+            void fitSegment(osg::Matrixf& pose, const osg::Vec3f& segment, float pad,
+                const osg::Vec3f& previous, float limit) const
             {
                 if (!surface)
                     return;
@@ -209,6 +210,19 @@ namespace MWRender
                         }
                     }
                 }
+                // Keep the result inside the joint's range even if two
+                // neighbouring segments project to opposite sides of a lip.
+                if (previous.length2() > .5f)
+                {
+                    const auto parent = inverse * previous;
+                    const float cosine = parent * along;
+                    if (cosine < std::cos(limit))
+                    {
+                        auto tangent = along - parent * cosine;
+                        along = tangent.normalize() > .001f
+                            ? parent * std::cos(limit) + tangent * std::sin(limit) : parent;
+                    }
+                }
                 if ((along - original).length2() > 1e-6f)
                 {
                     const auto rotation = inverse.inverse();
@@ -255,6 +269,7 @@ namespace MWRender
             {
                 const std::string root = std::string(prefix) + std::to_string(finger);
                 osg::Matrixf parent = hand;
+                osg::Vec3f previous;
                 for (unsigned joint = 0; joint < 3; ++joint)
                 {
                     const auto bone = nodes.find(joint ? root + std::to_string(joint) : root);
@@ -293,7 +308,9 @@ namespace MWRender
                     }
                     osg::Matrixf bent = world * osg::Matrixf::rotate(delta, lateral);
                     bent.setTrans(world.getTrans());
-                    clearance.fitSegment(bent, segment);
+                    clearance.fitSegment(bent, segment, .73f, previous, joint == 1 ? 1.32f : 1.08f);
+                    if (clearance.surface)
+                        previous = direction(segment, bent);
                     osg::Matrixf result = bent * osg::Matrixf::inverse(parent);
                     result.setTrans(local.getTrans());
                     apply(bone->second.get(), result);
@@ -326,6 +343,7 @@ namespace MWRender
             osg::Matrixf parent = hand;
             const std::array<std::string, 3> names{ std::string(prefix) + "0", std::string(prefix) + "01",
                 std::string(prefix) + "02" };
+            osg::Vec3f previous;
             std::array<osg::Vec3f, 3> brace{};
             if (clearance.sideBrace)
             {
@@ -383,7 +401,9 @@ namespace MWRender
                 turn.slerp(weight, osg::Quat(), alignment);
                 osg::Matrixf bent = world * osg::Matrixf::rotate(turn);
                 bent.setTrans(world.getTrans());
-                clearance.fitSegment(bent, segment, .85f);
+                clearance.fitSegment(bent, segment, .85f, previous, 1.f);
+                if (clearance.surface)
+                    previous = direction(segment, bent);
                 osg::Matrixf result = bent * osg::Matrixf::inverse(parent);
                 result.setTrans(local.getTrans());
                 apply(bone->second.get(), result);
@@ -573,28 +593,13 @@ namespace MWRender
         const bool wide = sides && grip.span > 22.f;
         const float cornerDepth = sides ? grip.contact.y() - grip.center.y() + grip.half.y() : 0.f;
         const bool corner = sides && cornerDepth < 3.f && std::abs(grip.surface->pads[0].inward.y()) < .12f;
-        // The heel of the palm is wider than the knuckles. On tapered
-        // vessels it can run into an overhanging band even with clear fingers.
-        float padWidth = 1.23f;
-        if (sides && !corner)
-        {
-            for (const auto& pad : grip.surface->pads)
-            {
-                const float sign = pad.point.x() > grip.center.x() ? 1.f : -1.f;
-                for (float height : { -2.4f, -1.2f, 0.f, 1.2f, 2.4f, 3.2f })
-                {
-                    const auto point = pad.point + osg::Vec3f(sign * padWidth, -1.45f, height);
-                    const float gap = grip.surface->clearance(point);
-                    padWidth += std::clamp(1.47f - gap, 0.f, 2.6f - padWidth);
-                }
-            }
-        }
         const auto padOffset = [&](const MWPhysics::GripSurface::Contact& pad) {
             if (sides)
-                return osg::Vec3f((pad.point.x() > grip.center.x() ? padWidth : -padWidth), -2.05f, 0.f);
+                return osg::Vec3f((pad.point.x() > grip.center.x() ? pad.standOff : -pad.standOff), -2.05f, 0.f);
             if (cradle)
                 return osg::Vec3f(0.f, 1.5f, -1.34f);
-            return osg::Vec3f(0.f, -.55f, bottom ? -.85f : .85f);
+            const float rest = .5f * (grip.surface->pads[0].standOff + grip.surface->pads[1].standOff);
+            return osg::Vec3f(0.f, -.55f, bottom ? -rest : rest);
         };
         const bool overheadTilt = grip.dual && !grip.shaft && !grip.shieldStraps && !grip.meleeWeapon;
         constexpr float maxOverheadSpan = 20.f;
@@ -959,7 +964,7 @@ namespace MWRender
             for (unsigned i = 0; i < count; ++i)
                 contact[i] = palms[i].center * goals[i];
             float clamped = 0.f;
-            for (unsigned pass = 0; pass < 2; ++pass)
+            for (unsigned pass = 0; pass < 3; ++pass)
             {
                 for (unsigned i = 0; i < count; ++i)
                 {
@@ -990,6 +995,23 @@ namespace MWRender
                                              : limitGripWrist(desired, forearm, authoredHand, palms[i], grip.shieldStraps));
                     arm.result[2] = hands[i] * osg::Matrixf::inverse(forearm);
                     arm.result[2].setTrans(arm.source[2].getTrans());
+                }
+                if (pass == 1)
+                {
+                    if (!sides || corner || picking || stowing || throwing)
+                        break;
+                    // A long reach can narrow the solved span by more than
+                    // the thickness of a finger. Bring the load closer before
+                    // committing the wrists, preserving both points of contact.
+                    const float requested = (contact[0] - contact[1]).length();
+                    const auto right = palms[0].center * hands[0];
+                    const auto left = palms[1].center * hands[1];
+                    const float missing = requested - (right - left).length();
+                    if (missing <= .02f)
+                        break;
+                    const float pull = std::min(3.5f, 1.35f * missing) * holdWeight;
+                    for (auto& target : contact)
+                        target -= ahead * pull;
                 }
             }
 
@@ -1059,7 +1081,8 @@ namespace MWRender
                     // Brace the thumb against the near face. The four fingers
                     // reach forward from the knuckles along the side wall.
                     const float setback = corner ? cornerDepth + 1.30f : 0.f;
-                    position = midpoint - rotation * (pivot - osg::Vec3f(0, setback, 0));
+                    const float offset = .5f * (grip.surface->pads[0].standOff - grip.surface->pads[1].standOff);
+                    position = midpoint - rotation * (pivot + osg::Vec3f(offset, -setback, 0));
                 }
                 else if (broad)
                 {

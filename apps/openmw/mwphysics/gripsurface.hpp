@@ -33,6 +33,7 @@ namespace MWPhysics
         struct Contact
         {
             osg::Vec3f point, inward;
+            float standOff = 1.23f;
         };
         enum class Support
         {
