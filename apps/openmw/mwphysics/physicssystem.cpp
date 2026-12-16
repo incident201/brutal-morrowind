@@ -76,6 +76,8 @@
 
 #include "actor.hpp"
 #include "creaturerig.hpp"
+#include "dynamics.hpp"
+#include "fallingimpact.hpp"
 #include "ragdoll.hpp"
 #include <components/esm3/loadcrea.hpp>
 #include "../mwrender/animation.hpp"
@@ -1890,6 +1892,104 @@ namespace MWPhysics
         mTaskScheduler->setSuperKickActors(candidates);
     }
 
+    namespace
+    {
+        float fallingMass(const JPH::Body& source, float downSpeed, const Ragdoll* ragdoll)
+        {
+            const float inv = inverseMass(source);
+            if (!(inv > 0.f))
+                return 0.f;
+            float mass = 1.f / inv;
+            if (!ragdoll)
+                return mass;
+
+            // A foot often arrives first. Count the downward momentum still
+            // following it through the joints, never a severed or resting part.
+            const auto& links = ragdoll->getCollisionBodies();
+            const auto hit = std::find(links.begin(), links.end(), &source);
+            if (hit == links.end())
+                return 0.f;
+            const auto fragment = ragdoll->fragmentIndex(hit - links.begin());
+            for (std::size_t i = 0; i < links.size(); ++i)
+            {
+                const auto* link = links[i];
+                if (link == &source || !link->IsActive() || ragdoll->fragmentIndex(i) != fragment)
+                    continue;
+                if (const float invMass = inverseMass(*link); invMass > 0.f)
+                    mass += std::clamp(-link->GetLinearVelocity().GetZ() / downSpeed, 0.f, 1.f) / invMass;
+            }
+            return mass;
+        }
+    }
+
+    void PhysicsSystem::processFallingHits()
+    {
+        const auto hits = mTaskScheduler->takeFallingHits();
+        if (hits.empty() || !Settings::game().mBrutalEnabled)
+            return;
+
+        // Jolt has finished this batch. Moving references or dropping equipment
+        // can remove a body between hits, so resolve the generation each time.
+        const auto& bodies = mTaskScheduler->world().GetBodyLockInterfaceNoLock();
+        for (const auto& hit : hits)
+        {
+            const auto* target = bodies.TryGetBody(hit.actor);
+            const auto* source = bodies.TryGetBody(hit.source);
+            if (!target || target->GetObjectLayer() != Layers::ACTOR || !source)
+                continue;
+            const auto* holder = mTaskScheduler->getUserPointer(target);
+            if (!holder)
+                continue;
+            const auto ptr = holder->getPtr();
+            if (ptr.isEmpty() || ptr.getType() != ESM::REC_NPC_ || ptr == MWMechanics::getPlayer()
+                || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+                continue;
+            const auto* actor = getActor(ptr);
+            const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            if (!actor || !actor->isActive() || actor->isRagdoll() || stats.isDead()
+                || stats.mBrutalFullBodyRecovery || stats.mBrutalClinchActive || MWMechanics::isPairedHitProtected(ptr)
+                || stats.mBrutalBackstabVictim || stats.mBrutalGroundFinisherVictim
+                || stats.mBrutalAdrenalineFinisherVictim)
+                continue;
+
+            const Ragdoll* ragdoll = nullptr;
+            if (source->GetObjectLayer() == Layers::RAGDOLL)
+            {
+                const auto* part = mTaskScheduler->getUserPointer(source);
+                if (!part)
+                    continue;
+                const auto it = mRagdolls.find(part->getPtr().mRef);
+                if (it == mRagdolls.end() || it->first == ptr.mRef)
+                    continue;
+                ragdoll = it->second.get();
+            }
+            else if (Layers::group(source->GetObjectLayer()) != Layers::PROP)
+                continue;
+
+            const float mass = fallingMass(*source, -hit.velocity.z(), ragdoll);
+            const float speed = FallingImpact::transfer(mass, hit.speed);
+            if (speed <= 0.f)
+                continue;
+
+            // A vertical hit buckles the knees. Give it a small horizontal
+            // component away from the contact to start the fall.
+            auto away = ptr.getRefData().getPosition().asVec3() - hit.point;
+            away.z() = 0.f;
+            if (away.normalize() < 1.f)
+            {
+                const float yaw = ptr.getRefData().getPosition().rot[2];
+                away.set(-std::sin(yaw), -std::cos(yaw), 0.f);
+            }
+            osg::Vec3f sideways(hit.velocity.x(), hit.velocity.y(), 0.f);
+            sideways *= speed / std::max(-hit.velocity.z(), sideways.length());
+            sideways += away * 38.f;
+            if (sideways.length2() < 1.f)
+                sideways = away;
+            const osg::Vec3f velocity(sideways.x(), sideways.y(), -speed);
+            applyNpcKickImpl(ptr, velocity, {}, false, true, false, false, {}, &hit.point);
+        }
+    }
+
     void PhysicsSystem::processSuperKickContacts()
     {
         if (mSuperKickSources.empty()) return;
@@ -2497,6 +2597,7 @@ namespace MWPhysics
     {
         if (!Settings::game().mBrutalRagdoll)
         {
+            mTaskScheduler->takeFallingHits();
             std::vector<MWWorld::Ptr> actors;
             for (const auto& [_, body] : mRagdolls) actors.push_back(body->getPtr());
             for (const auto& actor : actors)
@@ -2546,6 +2647,7 @@ namespace MWPhysics
         // worker timing. Include bodies just created by a ledge watch, wait once
         // for the whole group, then select one deterministic residual clock.
         processSuperKickContacts();
+        processFallingHits();
         updateFootContacts();
         struct Update
         {

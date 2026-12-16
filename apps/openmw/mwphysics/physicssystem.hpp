@@ -587,6 +587,7 @@ namespace MWPhysics
             bool ledgeOnly = false, bool playerThrow = false);
         void refreshSuperKickActors();
         void processSuperKickContacts();
+        void processFallingHits();
         osg::Vec3f findSafeRecoveryPosition(Actor* actor, const osg::Vec3f& com, float bottomZ,
             const std::optional<osg::Vec3f>& fallbackOrigin, const std::optional<float>& targetYaw, bool& outOnGround);
 

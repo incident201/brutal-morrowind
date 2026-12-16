@@ -7,6 +7,7 @@
 #include <Jolt/Physics/Collision/SimShapeFilter.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 
+#include "fallingimpact.hpp"
 #include "joltlayers.hpp"
 
 #include <algorithm>
@@ -38,6 +39,7 @@ namespace MWPhysics
             JPH::Vec3 velocityB;
             float closingSpeed;
             float depth;
+            bool fallingImpact;
         };
 
         float mSpeculativeContactDistance = 0.f;
@@ -216,18 +218,38 @@ namespace MWPhysics
             const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;
             if (foot && (!added || (a.GetObjectLayer() != Layers::RAGDOLL && b.GetObjectLayer() != Layers::RAGDOLL)))
                 return;
-            if (!foot && !mHasFlyingObjects && Layers::group(a.GetObjectLayer()) != Layers::PROP
-                && Layers::group(b.GetObjectLayer()) != Layers::PROP)
+            // Capture the incoming speed before the solver bounces a falling
+            // object off the kinematic actor. Do not enqueue ordinary leg or
+            // floor contacts from a pile of resting ragdolls.
+            const bool actorFirst = a.GetObjectLayer() == Layers::ACTOR;
+            const auto& source = actorFirst ? b : a;
+            const auto layer = source.GetObjectLayer();
+            const bool overhead = (actorFirst || b.GetObjectLayer() == Layers::ACTOR) && !settings.mIsSensor
+                && (layer == Layers::RAGDOLL || Layers::group(layer) == Layers::PROP) && !(layer & Layers::HELD)
+                && source.IsDynamic() && source.GetLinearVelocity().GetZ() <= -FallingImpact::MinimumSpeed;
+            const bool ordinary = foot || mHasFlyingObjects || Layers::group(a.GetObjectLayer()) == Layers::PROP
+                || Layers::group(b.GetObjectLayer()) == Layers::PROP;
+            if (!ordinary && !overhead)
                 return;
             const auto point = manifold.GetWorldSpaceContactPointOn1(0);
             const auto normal = manifold.mWorldSpaceNormal;
             const auto speed = (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(normal);
             if (!foot && !mHasFlyingObjects && speed < 20.f)
                 return;
+            bool falling = false;
+            if (overhead)
+            {
+                const auto& bounds = (actorFirst ? a : b).GetWorldSpaceBounds();
+                falling = FallingImpact::fromAbove(actorFirst ? normal.GetZ() : -normal.GetZ(),
+                    float(point.GetZ() - bounds.GetCenter().GetZ()), bounds.GetExtent().GetZ(),
+                    -source.GetLinearVelocity().GetZ(), speed);
+            }
+            if (!ordinary && !falling)
+                return;
             auto& queue = mQueues[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size()];
             std::lock_guard lock(queue.mutex);
             queue.contacts.push_back({ &a, &b, JPH::Vec3(point), normal, a.GetLinearVelocity(),
-                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth });
+                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling });
         }
     };
 }

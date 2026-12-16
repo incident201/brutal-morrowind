@@ -7,6 +7,7 @@ Brutal Morrowind nextgen (unreleased)
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
     Ragdolls use joint motors, self-collision and the visible surfaces of solid stairs and rocks.
     Disarmed NPCs now reach for the physical weapon even when its model origin is below the floor.
+    A heavy object or ragdoll falling onto an NPC can knock them down, even when nobody threw it.
     NPCs can push or walk around fallen bodies. Improved first-person camera clearance during knockdowns and death.
     Fixed a nearby NPC sometimes blocking movement away from them or making the player lose their footing.
     Fixed slides stopping against an NPC already thrown sideways by the strike at low frame rates.

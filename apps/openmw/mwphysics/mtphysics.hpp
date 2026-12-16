@@ -9,6 +9,8 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -244,6 +246,14 @@ namespace MWPhysics
         };
         std::vector<DynamicObjectImpact> takeDynamicImpacts();
 
+        struct FallingHit
+        {
+            JPH::BodyID actor, source;
+            osg::Vec3f point, velocity;
+            float speed;
+        };
+        std::vector<FallingHit> takeFallingHits() { return std::exchange(mFallingHits, {}); }
+
         JPH::PhysicsSystem& world() { return mWorld; }
         JPH::BodyInterface& bodies() { return mWorld.GetBodyInterface(); }
         JPH::Body* createPhysicsBody(const JPH::BodyCreationSettings& settings);
@@ -358,6 +368,7 @@ namespace MWPhysics
         std::unordered_map<const JPH::Body*, float> mImpactSoundCooldowns;
         std::vector<FlyingObjectHit> mFlyingHits;
         std::vector<DynamicObjectImpact> mDynamicImpacts;
+        std::vector<FallingHit> mFallingHits;
         void updateFlyingSpears(float dt);
         void processContacts(float dt);
         void sanitizeRagdollSpawn(

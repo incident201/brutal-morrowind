@@ -388,6 +388,26 @@ reaction does not mark them as charged weapon blows. Weakness still forbids
 a new reaction even for a tagged special contact.
 Reaction state is transient and resets on loading a save.
 
+## Falling objects and bodies
+
+A falling crate, barrel, corpse or living ragdoll can knock a standing NPC
+off their feet. Dropping an object from a ledge works without charging a
+throw. The NPC uses the usual living knockdown, equipment and recovery
+rules. An accidental impact adds no scripted damage or attacker. Deliberate
+throws and super kicks keep their own hit handling.
+
+Jolt supplies the contact normal and incoming velocity before the solver
+stops the fall. The hit must land on the upper 30% of the actor hull with
+an upward normal component of at least 0.4. Both downward and closing speed
+must reach 125 units/s. The effective mass must reach 3 and its product
+with the lower of those speeds must reach 1400. A ragdoll contributes the
+striking part and the downward motion of connected parts in the same
+fragment. A detached part cannot borrow the mass of the rest of the body.
+The downward speed passed to the knockdown is capped at 165 units/s.
+
+The reaction requires Brutal Morrowind and ragdolls. It does not apply to
+the player, creatures, dead NPCs or NPCs already falling or getting up.
+
 ## First-person kick pose
 
 In Dark Messiah mode, kicks without a weapon-specific arm animation reuse the

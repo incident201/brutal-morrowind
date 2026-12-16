@@ -454,6 +454,20 @@ namespace MWPhysics
                 }
                 return;
             }
+            if (contact.fallingImpact)
+            {
+                const bool firstActor = first == Layers::ACTOR;
+                const auto* source = firstActor ? contact.b : contact.a;
+                const auto* actor = firstActor ? contact.a : contact.b;
+                const auto velocity = firstActor ? contact.velocityB : contact.velocityA;
+                // A deliberate throw already has a hit, damage and reaction
+                // path. Keep ownership even after another link has hit.
+                if (std::none_of(mFlyingObjects.begin(), mFlyingObjects.end(), [&](const auto& flight) {
+                        return std::find(flight.parts.begin(), flight.parts.end(), source) != flight.parts.end();
+                    }))
+                    mFallingHits.push_back({ actor->GetID(), source->GetID(), Misc::Convert::toOsg(contact.point),
+                        Misc::Convert::toOsg(velocity), std::min(-velocity.GetZ(), contact.closingSpeed) });
+            }
             impact(contact, false);
             impact(contact, true);
         });
