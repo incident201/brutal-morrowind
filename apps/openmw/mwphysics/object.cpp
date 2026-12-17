@@ -155,8 +155,7 @@ namespace MWPhysics
         // interpolation, on the other hand, are defined at the center of mass.
         const auto rotation = mPhysicsBody->GetRotation();
         JPH::BodyCreationSettings settings(shape, mPhysicsBody->GetPosition(), rotation,
-            JPH::EMotionType::Dynamic, mScenery ? Layers::FURNITURE
-                : release ? Layers::PROP | Layers::RELEASED : Layers::PROP);
+            JPH::EMotionType::Dynamic, mScenery ? Layers::FURNITURE : Layers::PROP);
         settings.mAngularVelocity = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
         settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(frameLinearVelocity)
             + settings.mAngularVelocity.Cross(rotation * shape->GetCenterOfMass());

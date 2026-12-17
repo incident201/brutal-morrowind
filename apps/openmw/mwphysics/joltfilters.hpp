@@ -53,8 +53,7 @@ namespace MWPhysics
                 return false;
             if (!(mMask & Layers::group(layer)))
                 return false;
-            if (mGroup == Layers::ACTOR && ((layer & Layers::RELEASED)
-                    || ((layer & Layers::DYNAMIC_WORLD) && !(mMask & Layers::ACTOR))))
+            if (mGroup == Layers::ACTOR && (layer & Layers::DYNAMIC_WORLD) && !(mMask & Layers::ACTOR))
                 return false;
             return true;
         }

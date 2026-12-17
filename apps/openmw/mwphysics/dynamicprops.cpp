@@ -36,7 +36,7 @@ namespace MWPhysics
             {
                 bool ShouldCollide(JPH::ObjectLayer layer) const override
                 {
-                    return layer == Layers::RAGDOLL || layer == Layers::PROP || layer == (Layers::PROP | Layers::RELEASED);
+                    return layer == Layers::RAGDOLL || layer == Layers::PROP;
                 }
             };
             auto swept = body.GetWorldSpaceBounds();

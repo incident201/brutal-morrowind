@@ -258,10 +258,7 @@ namespace
                     vel.SetZ(targetZ);
                 body.SetLinearVelocity(vel);
                 body.SetAngularVelocity(body.GetAngularVelocity() + JPH::Vec3::sAxisZ().Cross(scatter) * spinRate);
-                const bool wasReleased = (body.GetObjectLayer() & MWPhysics::Layers::RELEASED) != 0;
                 bodyLock.ReleaseLock();
-                if (wasReleased)
-                    bodies.SetObjectLayer(id, MWPhysics::Layers::PROP);
                 bodies.ActivateBody(id);
             }
         }

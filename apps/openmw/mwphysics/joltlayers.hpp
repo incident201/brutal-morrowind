@@ -46,7 +46,6 @@ namespace MWPhysics
         constexpr JPH::ObjectLayer PROP = WORLD | DYNAMIC_WORLD;
         constexpr JPH::ObjectLayer RAGDOLL = DYNAMIC_WORLD;
         constexpr JPH::ObjectLayer HELD = 1 << 9;
-        constexpr JPH::ObjectLayer RELEASED = 1 << 10;
         // Force-limited feet participate only in the solver. They are never
         // obstacles for actor motion, projectiles, ray casts or interaction.
         constexpr JPH::ObjectLayer FOOT = 1 << 11;
@@ -67,7 +66,7 @@ namespace MWPhysics
         {
             if (layer == MOVEMENT_HULL || layer == RIGID_SURFACE)
                 return WORLD;
-            return (layer & FOOT) || layer == LOOSE_MESH ? 0 : layer & ~(HELD | RELEASED | MOVEMENT_HULL);
+            return (layer & FOOT) || layer == LOOSE_MESH ? 0 : layer & ~(HELD | MOVEMENT_HULL);
         }
     }
 
@@ -145,9 +144,9 @@ namespace MWPhysics
                 std::swap(a, b);
             if (!(a & Layers::DYNAMIC_WORLD))
                 return false;
-            if (b == Layers::ACTOR)
-                return !(a & Layers::RELEASED);
-            return (b & (Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD)) != 0;
+            // Loose props, including dropped equipment, collide with living
+            // actors. ActorConvexCallback keeps them out of the walkable hull.
+            return (b & (Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD | Layers::ACTOR)) != 0;
         }
     };
 }

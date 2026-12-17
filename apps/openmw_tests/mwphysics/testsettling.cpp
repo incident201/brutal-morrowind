@@ -690,6 +690,41 @@ namespace
         EXPECT_TRUE(mWorld.WereBodiesInContact(item->GetID(), grip->GetID()));
     }
 
+    TEST_F(JoltWorld, ReleasedWeaponHitsStandingActorWithoutStoppingMovement)
+    {
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("dropped_weapon");
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = item.mId;
+        MWWorld::LiveCellRef<ESM::Miscellaneous> live(ref, &item);
+        auto source = std::make_shared<Resource::PhysicsShape>();
+        source->mCollisionShape = new JPH::BoxShape(Vec3(1, 1, 12));
+        auto object = std::make_shared<Object>(
+            MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
+        std::vector<osg::Vec3f> vertices;
+        for (float x : { -1.f, 1.f })
+            for (float y : { -1.f, 1.f })
+                for (float z : { -12.f, 12.f })
+                    vertices.emplace_back(x, y, z);
+        mScheduler.addReleasedObject(object, vertices, 3.f);
+        mWorld.SetGravity(Vec3::sZero());
+        auto* actor = add(new JPH::BoxShape(Vec3(6, 6, 30)), RVec3(14, 0, 0), Layers::ACTOR);
+
+        // A slide can continue across a loose weapon, while the reverse
+        // motion must stop the weapon at the actor's near side.
+        ActorTracer tracer;
+        tracer.doTrace(actor->GetID(), { 14, 0, 0 }, { -14, 0, 0 }, &mWorld, CollisionMask_Default);
+        EXPECT_EQ(tracer.mHitObject, nullptr);
+        mScheduler.setReleasedObjectMotion(object, { 200, 0, 0 }, {}, {});
+        step(16);
+        const auto* weapon = object->getCollisionObject();
+        EXPECT_NEAR(weapon->GetCenterOfMassPosition().GetX(), 7.f, .3f);
+        EXPECT_LT(weapon->GetLinearVelocity().GetX(), 1.f);
+    }
+
     TEST_F(JoltWorld, ReleasedItemCcdSkipsOnlyItsOwnerAndStopsAtTheNextActor)
     {
         auto* owner = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3::sZero(), Layers::ACTOR);
@@ -802,7 +837,7 @@ namespace
     TEST_F(JoltWorld, AReleasedItemAboveTheEyeDoesNotRaiseTheCameraFloor)
     {
         const auto* floor = add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), Layers::RIGID_SURFACE);
-        const auto* item = add(new JPH::SphereShape(2.f), RVec3(0, 0, 7), Layers::PROP | Layers::RELEASED);
+        const auto* item = add(new JPH::SphereShape(2.f), RVec3(0, 0, 7), Layers::PROP);
         const JPH::RRayCast ray(RVec3(0, 0, 16), Vec3(0, 0, -25));
         JPH::RayCastResult result;
         ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {},
@@ -2140,7 +2175,7 @@ namespace
         add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
         // A loose prop overhead is on the other side of the floor from
         // the submerged limb. Only fixed scenery can block its placement.
-        add(new JPH::BoxShape(Vec3(10, 10, 3)), RVec3(0, 0, 6), Layers::PROP | Layers::RELEASED);
+        add(new JPH::BoxShape(Vec3(10, 10, 3)), RVec3(0, 0, 6), Layers::PROP);
         JPH::BodyCreationSettings settings(new JPH::SphereShape(8), RVec3(0, 0, -30),
             Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
