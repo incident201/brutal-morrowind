@@ -732,6 +732,7 @@ namespace MWRender
         std::optional<NpcGuardMeshTrace> traceNpcGuardMeshForCombat(
             const osg::Vec3f& origin, const osg::Vec3f& end) const;
         bool hasNpcGuardMeshForCombat() const;
+        bool getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right) const;
         // Explicit one-shot capture of the next ready post-update paired solve.
         // No diagnostic maps are allocated during ordinary guard updates.
         void requestNpcGuardRigAudit();

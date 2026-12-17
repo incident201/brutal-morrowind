@@ -163,6 +163,7 @@ namespace MWMechanics
         bool mBrutalSprinting{ false }; // kinetic player sprints forward this frame
         bool mBrutalSprintTail{ false }; // finish a visual half-step without charging for it
         bool mBrutalSprintRequested{ false }; // sprint request at the last movement animation refresh
+        double mWristReactionDeadline = 0;
         bool mBrutalWounded{ false }; // the NPC plays Dark Messiah's wounded clips
         // ACT_GRAB_WEAPON: the world item this NPC takes into its hand at "pickup contact".
         MWWorld::SafePtr mBrutalPickupItem;

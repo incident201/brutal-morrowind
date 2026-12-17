@@ -2,6 +2,7 @@
 
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
@@ -11,8 +12,13 @@
 #include <components/misc/convert.hpp>
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/settings/values.hpp>
 
+#include "../mwbase/environment.hpp"
+#include "../mwbase/world.hpp"
 #include "../mwmechanics/creaturestats.hpp"
+#include "../mwrender/actoranimation.hpp"
+#include "../mwrender/limbsevering.hpp"
 #include "../mwworld/class.hpp"
 
 #include "joltlayers.hpp"
@@ -160,8 +166,94 @@ namespace MWPhysics
         mTaskScheduler->addCollisionObject(mPhysicsBody);
     }
 
+    void Actor::updateSeveredHands()
+    {
+        auto& wound = mPtr.getClass().getCreatureStats(mPtr).mWristWound;
+        if (!wound.active() || !Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll)
+        {
+            for (auto& body : mHands)
+                if (body)
+                    mTaskScheduler->destroyCollisionObject(std::exchange(body, nullptr));
+            return;
+        }
+        auto* animation = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
+        if (!animation || !animation->severWrists())
+            return;
+
+        // Like loose pieces on creature rigs, these have no item identity.
+        // Leave the actual gauntlets in the inventory of the original NPC.
+        MWRender::LimbSeveringGeometry::CollisionVertices vertices;
+        if (!mHands[0] || !mHands[1])
+            vertices = animation->getDetachedLimbGeometry()->getCollisionVertices();
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            const char* name = side ? "Bip01 R Hand" : "Bip01 L Hand";
+            const auto pose = animation->getBoneWorldMatrix(name);
+            if (!pose)
+                continue;
+            const auto scale = osg::Matrixf::scale(pose->getScale());
+            auto& body = mHands[side];
+            float* saved = wound.mHands.data() + side * 7;
+            if (!body)
+            {
+                osg::Vec3f position(saved[0], saved[1], saved[2]);
+                osg::Quat rotation(saved[3], saved[4], saved[5], saved[6]);
+                const bool resume = std::abs(rotation.length2() - 1.) < .001
+                    && (position - pose->getTrans()).length2() < 8192.f * 8192.f;
+                if (!resume)
+                {
+                    position = pose->getTrans();
+                    rotation = pose->getRotate();
+                }
+                rotation /= rotation.length();
+                JPH::Array<JPH::Vec3> points;
+                for (const auto& v : vertices[name])
+                    if (v.length2() < 24.f * 24.f)
+                        points.push_back(Misc::Convert::toJolt<JPH::Vec3>(v * scale));
+                JPH::ShapeRefC shape;
+                if (points.size() >= 4)
+                {
+                    auto hull = JPH::ConvexHullShapeSettings(points, .1f).Create();
+                    if (!hull.HasError() && hull.Get()->GetVolume() > 0.f)
+                        shape = hull.Get();
+                }
+                if (!shape)
+                    shape = new JPH::BoxShape(JPH::Vec3(3.f, 2.f, 2.f));
+                JPH::BodyCreationSettings settings(shape, Misc::Convert::toJolt<JPH::RVec3>(position),
+                    Misc::Convert::toJolt(rotation), JPH::EMotionType::Dynamic, Layers::LOOSE_MESH);
+                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                settings.mMassPropertiesOverride.mMass = .65f;
+                settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+                settings.mFriction = .8f;
+                if (!resume)
+                {
+                    const float sign = side ? 1.f : -1.f;
+                    settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(
+                        mRotation * osg::Vec3f(sign * 56.f, 44.f, 52.f));
+                    settings.mAngularVelocity = JPH::Vec3(5.f, sign * 8.f, 2.f);
+                }
+                body = mTaskScheduler->bodies().CreateBody(settings);
+                if (!body)
+                    continue;
+                mTaskScheduler->addCollisionObject(body, true);
+            }
+            JPH::RVec3 pos;
+            JPH::Quat rot;
+            mTaskScheduler->bodies().GetPositionAndRotation(body->GetID(), pos, rot);
+            for (int i = 0; i < 3; ++i)
+                saved[i] = pos[i];
+            for (int i = 0; i < 4; ++i)
+                saved[i + 3] = rot.GetXYZW()[i];
+            auto transform = scale * osg::Matrixf::rotate(Misc::Convert::toOsg(rot));
+            transform.setTrans(Misc::Convert::toOsg(pos));
+            animation->setSeveredHandPose(side, transform);
+        }
+    }
+
     Actor::~Actor()
     {
+        for (auto* body : mHands)
+            mTaskScheduler->destroyCollisionObject(body);
         const bool wasActiveActor = mPhysicsBody && mPhysicsBody->IsInBroadPhase()
             && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
         const JPH::AABox oldBounds = wasActiveActor ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();

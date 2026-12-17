@@ -4,6 +4,7 @@
 #include "cutlayout.hpp"
 #include "decapitation.hpp"
 #include <memory>
+#include <osg/MatrixTransform>
 
 namespace MWPhysics
 {
@@ -22,9 +23,11 @@ namespace MWRender
         using BoneTargets = std::function<unsigned(std::string_view)>;
         static constexpr unsigned Limbs = CutLayout::Limbs, Head = CutLayout::Head, Waist = CutLayout::Waist;
         // A lower appendage folded above the waist must stay on the pelvis.
-        static constexpr unsigned BelowWaist = 64;
+        static constexpr unsigned BelowWaist = 256;
         // A neck plane must leave the entire arm available for a later cut.
-        static constexpr unsigned ArmSkin = 128;
+        static constexpr unsigned ArmSkin = 512;
+        static constexpr unsigned LeftHand = 64, RightHand = 128, Hands = LeftHand | RightHand;
+        std::array<osg::ref_ptr<osg::MatrixTransform>, 2> hands;
 
         struct Cut
         {

@@ -1054,6 +1054,21 @@ namespace MWLua
                     if (caps.canBisect)
                         waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
                     limbContact = classifyMeleeLimbContact(*animation, caps, hitPos, contactPart);
+                    if (successful && !brutalBlocked && !brutalGroundFinisher && isHealth && damage > 0
+                        && brutalAttackId && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
+                    {
+                        const auto skill = weapon.getClass().getEquipmentSkill(weapon);
+                        if (skill == ESM::Skill::ShortBlade || skill == ESM::Skill::LongBlade || skill == ESM::Skill::Axe)
+                        {
+                            const auto [eye, aim] = MWMechanics::getMeleeAim(attacker);
+                            const float guardReach = contactPart == ESM::PRT_Weapon
+                                ? MWMechanics::getMeleeWeaponReach(attacker, weapon)
+                                    + MWBase::Environment::get().getWorld()->getHalfExtents(attacker).y()
+                                : 0.f;
+                            data["brutalWristContact"]
+                                = MWMechanics::wristContact(victim, eye, aim, attackType, &hitPos, guardReach);
+                        }
+                    }
                 }
             }
             data["brutalContactPart"] = contactPart;

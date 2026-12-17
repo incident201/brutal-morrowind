@@ -57,6 +57,8 @@ namespace MWRender
         void itemAdded(const MWWorld::ConstPtr& item, int count) override;
         void itemRemoved(const MWWorld::ConstPtr& item, int count) override;
         virtual bool isArrowAttached() const { return false; }
+        bool severWrists();
+        void setSeveredHandPose(unsigned side, const osg::Matrixf& transform);
         bool useShieldAnimations() const override;
         bool updateCarriedLeftVisible(ESM::RefId weaptype) const override;
 

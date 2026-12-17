@@ -176,6 +176,8 @@ namespace MWMechanics
 
         const float previousHealth = index == 0 ? mDynamic[0].getCurrent() : 0.f;
         mDynamic[index] = value;
+        if (index == 0 && !mDead && mWristWound.active() && mDynamic[0].getCurrent() > 1.f)
+            mDynamic[0].setCurrent(1.f);
         // Synchronize on the main-thread stat write, including Lua's queued
         // changes and Restore Fatigue. Read-only queries must not change it.
         if (index == 2)
@@ -521,7 +523,7 @@ namespace MWMechanics
 
     void CreatureStats::setDrawState(DrawState state)
     {
-        mDrawState = state;
+        mDrawState = mWristWound.active() ? DrawState::Nothing : state;
     }
 
     void CreatureStats::writeState(ESM::CreatureStats& state) const
@@ -547,6 +549,7 @@ namespace MWMechanics
         state.mAlarmed = mAlarmed;
         state.mAdrenalineArrestCombat = mBrutalAdrenalineArrestCombat;
         state.mAdrenalineEffectActive = mBrutalAdrenalineEffectActive;
+        state.mWristWound = mWristWound;
         state.mBrutalFleeUntil = mBrutalFleeUntil;
         state.mAttacked = mAttacked;
         // TODO: rewrite. does this really need 3 separate bools?
@@ -602,6 +605,7 @@ namespace MWMechanics
         mBrutalKillFromPowered = mBrutalKillFromGroundFinisher = false;
         mBrutalWoundedFall = {};
         mBrutalWoundedFallAttacker = {};
+        mWristWound = {};
         mBrutalFleeUntil = 0.0;
         mBrutalBackstabTarget = {};
         mBrutalBackstabPhase = 0;
@@ -711,6 +715,9 @@ namespace MWMechanics
         mBrutalAdrenalineEffectActive = state.mAdrenalineEffectActive;
         // The simulation clock is restored by LUAM/LUAW. Keep the saved deadline
         // rather than restarting the flight or rebasing against the old scene.
+        mWristWound = state.mWristWound;
+        if (mWristWound.active() && !mDead)
+            mBrutalExternalControlLock = 3;
         mBrutalFleeUntil = state.mBrutalFleeUntil;
         // TODO: rewrite. does this really need 3 separate bools?
         mKnockdown = state.mKnockdown;
@@ -722,7 +729,7 @@ namespace MWMechanics
         mFallHeight = state.mFallHeight;
         mLastHitObject = state.mLastHitObject;
         mLastHitAttemptObject = state.mLastHitAttemptObject;
-        mDrawState = DrawState(state.mDrawState);
+        setDrawState(DrawState(state.mDrawState));
         mLevel = state.mLevel;
         mDeathAnimation = state.mDeathAnimation;
         mTimeOfDeath = MWWorld::TimeStamp(state.mTimeOfDeath);

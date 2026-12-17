@@ -13,6 +13,8 @@
 #include "../mwrender/limbsevering.hpp"
 #include "../mwworld/livecellref.hpp"
 #include "../mwmechanics/actorutil.hpp"
+#include "../mwmechanics/creaturestats.hpp"
+#include "../mwworld/class.hpp"
 #include "ragdollcontrol.hpp"
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
 #include <Jolt/Skeleton/Skeleton.h>
@@ -1171,7 +1173,8 @@ namespace MWPhysics
                 part->mShape = makeHeadShape(def.mRadius);
             else
                 part->mShape = new JPH::CapsuleShape(std::max(.5f * length - def.mRadius, .05f), def.mRadius);
-            if (def.mBone == "Bip01 L Forearm" || def.mBone == "Bip01 R Forearm"
+            if (((def.mBone == "Bip01 L Forearm" || def.mBone == "Bip01 R Forearm")
+                    && !actor.getClass().getCreatureStats(actor).mWristWound.active())
                 || def.mBone == "Bip01 L Calf" || def.mBone == "Bip01 R Calf")
                 if (const auto found = surfaceVertices.find(def.mEnd); found != surfaceVertices.end())
                     part->mEnhancedShape = makeExtremityShape(*static_cast<const JPH::CapsuleShape*>(part->mShape.GetPtr()),

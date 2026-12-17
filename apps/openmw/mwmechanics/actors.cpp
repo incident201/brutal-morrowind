@@ -247,6 +247,14 @@ namespace
 
 namespace MWMechanics
 {
+    // Separate path state: a Lua combat overhaul can remove the combat
+    // package, change its target or hand navigation back on any frame.
+    struct WoundedRetreat
+    {
+        AiCombat mNavigation{ getPlayer() };
+        AiCombatStorage mStorage;
+    };
+
     static constexpr float sUpdateHelloInterval = 0.25f; // How often (in seconds) can the greeting state update
 
     namespace
@@ -2095,8 +2103,12 @@ namespace MWMechanics
                 const Misc::TimerStatus engageCombatTimerStatus = actor.updateEngageCombatTimer(duration);
 
                 // For dead actors we need to update looping spell particles
-                if (actor.getPtr().getClass().getCreatureStats(actor.getPtr()).isDead())
+                auto& actorStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
+                if (actor.mWoundedRetreat && (actorStats.isDead() || !actorStats.mWristWound.active()))
+                    actor.mWoundedRetreat.reset();
+                if (actorStats.isDead())
                 {
+                    actorStats.mBrutalExternalControlLock = 0;
                     // They can be added during the death animation
                     if (!actor.getPtr().getClass().getCreatureStats(actor.getPtr()).isDeathAnimationFinished())
                         adjustMagicEffects(actor.getPtr(), duration);
@@ -2125,14 +2137,53 @@ namespace MWMechanics
                     int externalControlLock = 0;
                     if (!isPlayer)
                     {
-                        CreatureStats& npcStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
+                        auto& npcStats = actorStats;
                         npcStats.mBrutalFullBodyRecovery = ctrl.isFullBodyRecovery();
                         if (npcStats.inPairedAnimation() || !npcStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
                             || npcStats.mBrutalBackstabVictim || npcStats.mBrutalGroundFinisherVictim
                             || npcStats.mBrutalAdrenalineFinisherVictim)
                             externalControlLock = 3;
                     }
-                    if (aiActive && inProcessingRange)
+                    const auto& wound = actorStats.mWristWound;
+                    if (!isPlayer && wound.active() && !actorStats.isDead())
+                    {
+                        auto& victim = actorStats;
+                        externalControlLock = 3;
+                        victim.setAttackingOrSpell(false);
+                        victim.setDrawState(DrawState::Nothing);
+                        victim.setMovementFlag(CreatureStats::Flag_Run, false);
+                        victim.setMovementFlag(CreatureStats::Flag_Sneak, false);
+                        ctrl.setHeadTrackTarget({});
+                        auto& movement = actorPtr.getClass().getMovementSettings(actorPtr);
+                        movement = {};
+                        const double now = world->getTimeManager()->getSimulationTime();
+                        if (now >= wound.mDeadline)
+                        {
+                            auto health = victim.getHealth();
+                            health.setCurrent(0.f);
+                            victim.setHealth(health);
+                            const bool old = std::exchange(victim.mBrutalKillFromPowered, wound.mPowered);
+                            MWBase::Environment::get().getMechanicsManager()->actorKilled(actorPtr, player);
+                            victim.mBrutalKillFromPowered = old;
+                        }
+                        else if (now - wound.mStart >= 1.65 && inProcessingRange && isConscious(actorPtr)
+                            && !victim.getKnockedDown() && !victim.isParalyzed())
+                        {
+                            if (!actor.mWoundedRetreat)
+                                actor.mWoundedRetreat = std::make_shared<WoundedRetreat>();
+                            auto& retreat = *actor.mWoundedRetreat;
+                            auto& storage = retreat.mStorage;
+                            if (storage.mCell != actorPtr.getCell())
+                            {
+                                storage.mCell = actorPtr.getCell();
+                                storage.startFleeing();
+                                storage.mBrutalFleeing = true;
+                            }
+                            retreat.mNavigation.updateFleeing(actorPtr, player, duration,
+                                ctrl.getSupportedMovementDirections(), storage);
+                        }
+                    }
+                    else if (aiActive && inProcessingRange)
                     {
                         if (engageCombatTimerStatus == Misc::TimerStatus::Elapsed)
                         {
@@ -2203,7 +2254,8 @@ namespace MWMechanics
                         // to breathe
                         updateDrowning(actor.getPtr(), duration, ctrl.isKnockedOut(), isPlayer);
                     }
-                    if (mTimerUpdateEquippedLight == 0 && actor.getPtr().getClass().hasInventoryStore(actor.getPtr()))
+                    if (!wound.active() && mTimerUpdateEquippedLight == 0
+                        && actor.getPtr().getClass().hasInventoryStore(actor.getPtr()))
                         updateEquippedLight(actor.getPtr(), updateEquippedLightInterval, showTorches);
 
                     if (luaControls != nullptr && isConscious(actor.getPtr()))

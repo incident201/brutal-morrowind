@@ -3,6 +3,7 @@
 
 #include <array>
 #include <map>
+#include "wristwound.hpp"
 #include <string>
 #include <vector>
 
@@ -76,6 +77,7 @@ namespace ESM
         bool mAlarmed;
         bool mAdrenalineArrestCombat = false;
         bool mAdrenalineEffectActive = false;
+        WristWound mWristWound;
         double mBrutalFleeUntil = 0.0; // Deadline on the saved simulation clock (LUAM/LUAW).
         bool mAttacked;
         bool mKnockdown;

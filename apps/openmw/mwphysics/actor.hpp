@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWPHYSICS_ACTOR_H
 #define OPENMW_MWPHYSICS_ACTOR_H
 
+#include <array>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -36,6 +37,8 @@ namespace MWPhysics
         Actor(const MWWorld::Ptr& ptr, const Resource::PhysicsShape& shape, PhysicsTaskScheduler* scheduler,
             bool canWaterWalk, DetourNavigator::CollisionShapeType collisionShapeType);
         ~Actor() override;
+        void updateSeveredHands();
+        bool hasDetachedHands() const { return mHands[0] || mHands[1]; }
 
         Actor(const Actor&) = delete;
 
@@ -246,6 +249,7 @@ namespace MWPhysics
         bool mActive;
 
         PhysicsTaskScheduler* mTaskScheduler;
+        std::array<JPH::Body*, 2> mHands{};
 
         inline void updateScaleUnsafe();
 

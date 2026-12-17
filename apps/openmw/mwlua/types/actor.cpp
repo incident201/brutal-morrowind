@@ -12,6 +12,7 @@
 #include <components/lua/luastate.hpp>
 #include <components/lua/serialization.hpp>
 #include <components/misc/finitevalues.hpp>
+#include <components/misc/rng.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/settings/values.hpp>
 
@@ -90,6 +91,9 @@ namespace MWLua
 
     static void setEquipment(const MWWorld::Ptr& actor, const Equipment& equipment)
     {
+        const auto& stats = actor.getClass().getCreatureStats(actor);
+        if (stats.mWristWound.active() && !stats.isDead())
+            return;
         bool isPlayer = actor == MWBase::Environment::get().getWorld()->getPlayerPtr();
         MWWorld::InventoryStore& store = actor.getClass().getInventoryStore(actor);
         std::array<bool, MWWorld::InventoryStore::Slots> usedSlots;
@@ -1562,6 +1566,8 @@ namespace MWLua
             result["fleeing"] = stats.getAiSequence().isFleeing();
             result["brutalFleeing"] = stats.getAiSequence().isBrutalFleeing();
             result["externalControlLock"] = stats.mBrutalExternalControlLock;
+            result["wristsSevered"] = stats.mWristWound.active();
+            result["wristDeadline"] = stats.mWristWound.mDeadline;
             result["fullBodyRecovery"] = stats.mBrutalFullBodyRecovery;
             if (const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(ptr))
             {
@@ -1889,6 +1895,7 @@ namespace MWLua
                     worldBlood = physical && !options.get_or("brutalBlocked", false), impact, impactDirection,
                     powered = options.get_or("brutalPowered", false),
                     blocked = options.get_or("brutalBlocked", false),
+                    wristChance = options.get_or("brutalWristChance", 0.f),
                     onStrikeMagic = options.get_or("brutalOnStrikeMagic", false),
                     brutalSlide = options.get_or("brutalSlide", false),
                     brutalSuperKick = options.get_or("brutalSuperKick", false),
@@ -1945,8 +1952,16 @@ namespace MWLua
                     const bool light = target.getClass().isNpc() && target != MWMechanics::getPlayer()
                         && Settings::game().mBrutalEnabled && attackerPtr == MWMechanics::getPlayer()
                         && sourceType == MWMechanics::DamageSourceType::Melee && !charged && !specialMelee;
+                    const auto hpDamage = damages.find("health");
+                    const bool cutWrists = wristChance > 0 && aliveBefore && !foreignPendingKill && successful
+                        && !blocked && !groundFinisher && !weak && !specialMelee && attackerPtr == MWMechanics::getPlayer()
+                        && sourceType == MWMechanics::DamageSourceType::Melee && hpDamage != damages.end()
+                        && hpDamage->second > 0.f && (deferredOnStrikeKill || healthNowBeforeOnHit - hpDamage->second < 1.f)
+                        && (wristChance >= 100 || Misc::Rng::rollProbability(
+                            MWBase::Environment::get().getWorld()->getPrng()) * 100.f < wristChance)
+                        && MWMechanics::startWristWound(target, powered);
                     // This gate authenticates physical ledge pushes, not repeat-stagger poise.
-                    const bool allowReaction = !ignoreStagger && !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
+                    const bool allowReaction = !cutWrists && !ignoreStagger && !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
                         MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()));
                     struct KillAttributionGuard
                     {
@@ -1973,6 +1988,8 @@ namespace MWLua
                         if (foreignPendingKill)
                             stats.mBrutalDeferOnStrikeLethal = true;
                         auto appliedDamage = damages;
+                        if (cutWrists)
+                            appliedDamage["health"] = std::max(0.f, healthNowBeforeOnHit - 1.f);
                         if (ordinaryKick && target.getClass().isNpc() && target != MWMechanics::getPlayer()
                             && Settings::game().mDarkMessiahNpcCombat && Settings::game().mBrutalStamina
                             && Settings::game().mBrutalStaminaCombat)
@@ -1990,7 +2007,7 @@ namespace MWLua
                     }
                     const float physicalHealthDamage
                         = std::max(0.f, healthNowBeforeOnHit - stats.getHealth().getCurrent());
-                    if (aliveBefore && !stats.isDead() && !foreignPendingKill)
+                    if (aliveBefore && !stats.isDead() && !foreignPendingKill && !cutWrists)
                     {
                         if (deferredOnStrikeKill)
                         {

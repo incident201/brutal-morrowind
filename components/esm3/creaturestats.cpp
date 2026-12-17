@@ -201,6 +201,17 @@ namespace ESM
         }
         mBrutalFleeUntil = 0.0;
         esm.getHNOT(mBrutalFleeUntil, "BFLE");
+        mWristWound = {};
+        if (esm.isNextSub("BWST"))
+        {
+            esm.getHT(mWristWound.mStart);
+            esm.getHNT(mWristWound.mDeadline, "BWDL");
+            esm.getHNT(mWristWound.mPowered, "BWPO");
+            esm.getHNT(mWristWound.mHands, "BWHN");
+            const double duration = mWristWound.mDeadline - mWristWound.mStart;
+            if (!(duration > 0 && duration <= 11) || !mWristWound.active())
+                mWristWound = {};
+        }
     }
 
     void CreatureStats::save(ESMWriter& esm) const
@@ -315,10 +326,18 @@ namespace ESM
             esm.writeHNT("NOAC", mMissingACDT);
         if (mBrutalFleeUntil > 0.0)
             esm.writeHNT("BFLE", mBrutalFleeUntil);
+        if (mWristWound.active())
+        {
+            esm.writeHNT("BWST", mWristWound.mStart);
+            esm.writeHNT("BWDL", mWristWound.mDeadline);
+            esm.writeHNT("BWPO", mWristWound.mPowered);
+            esm.writeHNT("BWHN", mWristWound.mHands);
+        }
     }
 
     void CreatureStats::blank()
     {
+        mWristWound = {};
         mTradeTime.mHour = 0;
         mTradeTime.mDay = 0;
         mGoldPool = 0;

@@ -656,8 +656,9 @@ namespace MWRender
     void ActorAnimation::updateDismembermentState(float dt)
     {
         updateCutBloodFlow(dt);
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const bool allowed = Settings::game().mBrutalDismemberment && Settings::game().mBrutalRagdoll
-            && mPtr.getClass().getCreatureStats(mPtr).isDead();
+            && (stats.isDead() || stats.mWristWound.active());
         if (!allowed && cutMask())
             clearCuts();
     }
@@ -1115,18 +1116,21 @@ namespace MWRender
         if (!mLimbSevering)
             return {};
         CutLayout layout;
-        layout.mask = cutMask();
+        // Wrist planes are deterministic and the two free bodies belong to
+        // the actor's wound record. They are not joints in the corpse pose.
+        layout.mask = cutMask() & CutLayout::All;
         for (const auto& cut : mLimbSevering->cuts)
-            layout[cut.bit] = cut.frame;
+            if (cut.bit & layout.mask)
+                layout[cut.bit] = cut.frame;
         return layout.encode();
     }
 
     bool ActorAnimation::restoreCutLayout(unsigned mask, std::string_view data)
     {
         const auto layout = CutLayout::decode(data, mask);
-        if (!layout || cutMask())
+        if (!layout || (cutMask() & CutLayout::All))
             return false;
-        if (!mPtr.getClass().isNpc() || mask != CutLayout::Head)
+        if (!mPtr.getClass().isNpc() || mask != CutLayout::Head || mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
             return rebuildCuts(mask, &*layout);
 
         mStandaloneCut = std::make_unique<CutLayout>(*layout);
@@ -1442,7 +1446,7 @@ namespace MWRender
 
     std::map<std::string, osg::Vec3f> ActorAnimation::getLimbSeveringSurfacesForAudit() const
     {
-        return cutSurfaces(LimbSeveringGeometry::Limbs);
+        return cutSurfaces(LimbSeveringGeometry::Limbs | LimbSeveringGeometry::Hands);
     }
 
     std::map<std::string, osg::Vec3f> ActorAnimation::cutSurfaces(unsigned mask) const
@@ -1456,14 +1460,21 @@ namespace MWRender
                 continue;
             for (unsigned side = 0; side < 2; ++side)
             {
-                const auto world = getBoneWorldMatrix(side ? cut.child : cut.parent);
+                auto world = getBoneWorldMatrix(side ? cut.child : cut.parent);
+                if (side && (cut.bit & LimbSeveringGeometry::Hands))
+                {
+                    const auto& hand = mLimbSevering->hands[cut.bit == LimbSeveringGeometry::LeftHand ? 0 : 1];
+                    if (!hand || hand->getParentalNodePaths().empty())
+                        continue;
+                    world = osg::Matrixf(SceneUtil::computeLocalToWorldUnmasked(hand->getParentalNodePaths().front()));
+                }
                 if (!world)
                     continue;
                 const auto u = osg::Matrixf::transform3x3(cut.surfaceU[side], *world),
                            v = osg::Matrixf::transform3x3(cut.surfaceV[side], *world);
                 auto normal = u ^ v;
                 normal.normalize();
-                const std::string prefix = (cut.bit & LimbSeveringGeometry::Limbs)
+                const std::string prefix = (cut.bit & (LimbSeveringGeometry::Limbs | LimbSeveringGeometry::Hands))
                     ? cut.name + (side ? "Fragment" : "Stump") : (side ? "upper" : "lower");
                 out[prefix + "Center"] = cut.surfaceCenters[side] * *world;
                 out[prefix + "Normal"] = normal;
@@ -1697,16 +1708,36 @@ namespace MWRender
         transferCreatureBloodDecalsToLimbs(geometry, true);
     }
 
+    bool ActorAnimation::severWrists()
+    {
+        constexpr unsigned hands = LimbSeveringGeometry::Hands;
+        return (cutMask() & hands) == hands || rebuildCuts(cutMask() | hands);
+    }
+
+    void ActorAnimation::setSeveredHandPose(unsigned side, const osg::Matrixf& transform)
+    {
+        if (!mLimbSevering || !mLimbSevering->hands.at(side))
+            return;
+        const auto paths = mObjectRoot->getParentalNodePaths();
+        if (!paths.empty())
+            mLimbSevering->hands[side]->setMatrix(osg::Matrixd(transform)
+                * osg::Matrixd::inverse(SceneUtil::computeLocalToWorldUnmasked(paths.front())));
+    }
+
     bool ActorAnimation::rebuildCuts(unsigned mask, const CutLayout* restored)
     {
         const auto started = std::chrono::steady_clock::now();
         mLimbSeveringFailure = 1;
         const auto caps = MWPhysics::classifyDismemberment(mPtr, this, MWPhysics::CutUse::Rebuild);
-        if (!mask || !mObjectRoot || (mask & ~caps.mask()))
+        const bool wrists = mPtr.getClass().isNpc() && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active();
+        if (wrists)
+            mask |= LimbSeveringGeometry::Hands;
+        if (!mask || !mObjectRoot || (mask & ~(caps.mask() | (caps.allowed && mPtr.getClass().isNpc()
+                ? LimbSeveringGeometry::Hands : 0u))))
             return false;
         const bool npc = mPtr.getClass().isNpc();
         const bool werewolf = npc && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
-        const unsigned freshMask = restored ? 0u : (mask & ~cutMask());
+        const unsigned freshMask = mask & ~cutMask() & ~(restored ? restored->mask : 0u);
         // Bind-skeleton cuts (head/waist/arms on NPCs, and all creature cuts) are
         // deterministic for the current equipment. Skip repeated rebuilds after a
         // geometry rejection (e.g. non-manifold third-party armor) until parts change.
@@ -1863,6 +1894,8 @@ namespace MWRender
         for (const auto& [bit, name, parentCanon, fallbackParent, childCanon, nextCanon] : {
                  std::tuple{ 1u, "leftLeg", "Bip01 L Thigh", "", "Bip01 L Calf", "Bip01 L Foot" },
                  std::tuple{ 2u, "rightLeg", "Bip01 R Thigh", "", "Bip01 R Calf", "Bip01 R Foot" },
+                 std::tuple{ Geometry::LeftHand, "leftHand", "Bip01 L Forearm", "", "Bip01 L Hand", "Bip01 L Hand" },
+                 std::tuple{ Geometry::RightHand, "rightHand", "Bip01 R Forearm", "", "Bip01 R Hand", "Bip01 R Hand" },
                  std::tuple{ 4u, "leftArm", "Bip01 L Clavicle", "Bip01 Spine1", "Bip01 L UpperArm", "Bip01 L Forearm" },
                  std::tuple{ 8u, "rightArm", "Bip01 R Clavicle", "Bip01 Spine1", "Bip01 R UpperArm", "Bip01 R Forearm" },
                  std::tuple{ Geometry::Head, "head", "Bip01 Neck", "", "Bip01 Head", "Bip01 Head" },
@@ -1899,9 +1932,12 @@ namespace MWRender
                 nextBones.push_back(std::move(next));
             }
 
+        // Child regions must precede parents. Keep the two shins first
+        // for the shared leg plane, followed by wrists, then shoulders.
         if (restored)
             for (const auto& cut : cuts)
-                reconnect(cut.child, cut.parent, (*restored)[cut.bit].childInParent);
+                if (restored->mask & cut.bit)
+                    reconnect(cut.child, cut.parent, (*restored)[cut.bit].childInParent);
 
         // In some NIFs the limbs are independent animation branches,
         // reparented to the trunk by the physical skeleton (sabre cats,
@@ -2002,7 +2038,9 @@ namespace MWRender
         // werewolf mesh the mane and foreleg share a patch, so split
         // its neck at the joint. Humanoid creatures also need this
         // treatment for digitigrade legs and continuous waist skins.
-        unsigned islandMask = mask;
+        // The wrist plane lies in the forearm, so hand bone weights alone
+        // cannot describe the entire contour across modular sleeves.
+        unsigned islandMask = mask & ~Geometry::Hands;
         if (werewolf)
             islandMask &= ~Geometry::Head;
         else if (creature && !animal)
@@ -2070,7 +2108,9 @@ namespace MWRender
                     }
                 }
             }
-            if (cut.bit == Geometry::Head)
+            if (cut.bit & Geometry::Hands)
+                cut.distance = -.17f * cut.length;
+            else if (cut.bit == Geometry::Head)
             {
                 cut.distance = cut.length * (animal ? .75f : .5f);
                 cut.protectForelegs = animal != nullptr;
@@ -2174,7 +2214,7 @@ namespace MWRender
                 mLimbSeveringFailure = 11;
                 return false;
             }
-            const unsigned fresh = restored ? 0u : (mask & ~cutMask());
+            const unsigned fresh = freshMask;
             std::unique_ptr<Geometry> prepared;
             // Keep every existing surface fixed. On a sparse or non-manifold
             // mesh, first reduce the tilt, then try the joint and adjacent
@@ -2242,6 +2282,28 @@ namespace MWRender
                 cut.caps[1]->setNodeMask(0);
                 if (!nodes.at(cut.parent)->addChild(cut.caps[0]) || !nodes.at(cut.child)->addChild(cut.caps[1]))
                     return false;
+            }
+            for (std::size_t i = 0; i < prepared->cuts.size(); ++i)
+            {
+                const auto& cut = prepared->cuts[i];
+                if (!(cut.bit & Geometry::Hands))
+                    continue;
+                auto& hand = prepared->hands[cut.bit == Geometry::LeftHand ? 0 : 1];
+                hand = new osg::MatrixTransform;
+                hand->setName("Brutal Detached " + cut.name);
+                hand->setCullingActive(false);
+                auto& bone = nodes.at(cut.child);
+                const auto paths = mObjectRoot->getParentalNodePaths();
+                if (paths.empty())
+                    return false;
+                hand->setMatrix(osg::Matrixd(*liveBones(cut.child))
+                    * osg::Matrixd::inverse(SceneUtil::computeLocalToWorldUnmasked(paths.front())));
+                for (auto& node : { prepared->regions[i + 1], cut.caps[1] })
+                {
+                    bone->removeChild(node);
+                    hand->addChild(node);
+                }
+                mObjectRoot->addChild(hand);
             }
             // All surfaces and caps now exist, hidden. Publish the entire
             // partition together, after restoring the true original masks.

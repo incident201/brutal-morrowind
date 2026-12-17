@@ -3427,6 +3427,10 @@ namespace MWMechanics
                     continue;
             }
 
+            if (vStats.mWristWound.active() || (!dualDaggers && (vStats.mBrutalBlockRaised
+                    || wristContact(actor, eyeOrigin, aimDir, mAttackType == "slash" ? ESM::Weapon::AT_Slash
+                        : mAttackType == "chop" ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Thrust))))
+                continue;
             const float zFrac = (samplePoint.z() - feetZ) / height;
             if (dualDaggers)
             {
@@ -5532,7 +5536,20 @@ namespace MWMechanics
             updateBrutalWounded();
             if (mAnimation->isRagdollPose())
                 return;
-            updateBrutalPickup();
+            const auto& wound = cls.getCreatureStats(mPtr).mWristWound;
+            if (wound.active())
+            {
+                mBrutalPickupItem = {};
+                mBrutalPickupGroup.clear();
+                if (wound.mDeadline != mWristReactionDeadline)
+                {
+                    mWristReactionDeadline = wound.mDeadline;
+                    if (brutalSimulationTime() - wound.mStart < .25)
+                        stagger("brutal_npc_disarmed");
+                }
+            }
+            else
+                updateBrutalPickup();
         }
 
         bool isPlayer = mPtr == MWMechanics::getPlayer();

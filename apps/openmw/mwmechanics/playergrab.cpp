@@ -66,7 +66,7 @@ namespace MWMechanics
             return ptr.isInCell() && ptr.getRefData().isEnabled() && ptr.getRefData().getBaseNode()
                 && !ptr.getClass().getNpcStats(ptr).isWerewolf() && !stats.isDead() && !stats.isParalyzed()
                 && !stats.getKnockedDown() && (stats.isHeldByNpc() || !ctrl.isKnockedDown()) && !ctrl.isKnockedOut()
-                && !stats.wasTeleported() && !stats.mBrutalClinchActive && !ctrl.isScriptedAnimPlaying()
+                && !stats.wasTeleported() && !stats.mWristWound.active() && !stats.mBrutalClinchActive && !ctrl.isScriptedAnimPlaying()
                 && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() && !stats.mBrutalBackstabVictim
                 && !stats.mBrutalGroundFinisherVictim && !stats.mBrutalAdrenalineFinisherVictim
                 && !stats.mBrutalBackstabPhase && !stats.mBrutalAdrenalineFinisherKind && !stats.mBrutalSlidePhase;

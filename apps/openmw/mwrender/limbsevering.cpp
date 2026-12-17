@@ -666,6 +666,9 @@ namespace MWRender
         for (const auto& cut : cuts)
             for (const auto& cap : cut.caps)
                 while (cap->getNumParents()) cap->getParent(0)->removeChild(cap);
+        for (auto& hand : hands)
+            if (hand)
+                while (hand->getNumParents()) hand->getParent(0)->removeChild(hand);
         committed = false;
     }
 
@@ -712,13 +715,16 @@ namespace MWRender
                 const auto variation = CutVariation::sample(seed, cut.bit);
                 const auto reference = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), cut.parentWorld);
                 const float slope = cut.narrowWaist ? .055f : cut.bit == Head ? .13f : .23f;
-                cut.normal = variation.tilt(cut.normal, reference, slope * strength);
+                if (!(cut.bit & Hands))
+                    cut.normal = variation.tilt(cut.normal, reference, slope * strength);
                 const float delta = variation.height * strength
                     + (animal && (cut.bit & Limbs) ? offset : std::min(offset, cut.bit == Head ? 2.f : 1.5f));
                 if (cut.bit == Waist)
                     cut.distance += delta * std::min(.075f * cut.length * (cut.narrowWaist ? .25f : 1.f), 3.5f * scale);
                 else if (cut.bit == Head)
                     cut.distance += delta * cut.length * .09f;
+                else if (cut.bit & Hands)
+                    cut.distance += offset * .06f * cut.length;
                 else if (cut.bit & 12u)
                 {
                     cut.distance += delta * std::min(.125f * cut.length, .29f * cut.distance);
@@ -852,7 +858,7 @@ namespace MWRender
     {
         failure = 2;
         const auto pelvis = posedBones(pelvisBone);
-        if (!pelvis || snapshots.empty() || snapshots.size() > 256 || requestedCuts.empty() || requestedCuts.size() > 6)
+        if (!pelvis || snapshots.empty() || snapshots.size() > 256 || requestedCuts.empty() || requestedCuts.size() > 8)
             return false;
         const float safeScale = std::max(1.f, scale);
         const float maxGap = 3.f * safeScale;
@@ -1248,7 +1254,7 @@ namespace MWRender
             // a shared edge will open when the pieces move. A contour
             // vertex must also stay on one of its two pieces. A third
             // owner would pull the skin away from the cap at that joint.
-            std::vector<unsigned char> assigned(positions->size());
+            std::vector<unsigned> assigned(positions->size());
             for (unsigned region = 0; region < regions.size(); ++region)
                 for (const auto& vertex : pieces[region])
                     if (vertex.fixedCut < 0)
@@ -1934,7 +1940,7 @@ namespace MWRender
             if (!surface->side || surface->decal || surface->source->snapshot.alphaDecor)
                 continue;
             const auto& cut = cuts[surface->side - 1];
-            if (!(cut.bit & Limbs))
+            if (!(cut.bit & (Limbs | Hands)))
                 continue;
             auto& proximal = result[cut.child];
             const auto& toChild = inverse[surface->side];

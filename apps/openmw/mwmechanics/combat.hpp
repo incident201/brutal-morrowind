@@ -52,6 +52,9 @@ namespace MWMechanics
     void restoreCombatAttackId(std::uint64_t id);
     bool supportsRangedFinisher(ESM::RefId weaponType);
 
+    bool wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
+        const osg::Vec3f* contact = nullptr, float guardReach = 0.f);
+    bool startWristWound(const MWWorld::Ptr& target, bool powered);
     bool isPairedHitProtected(const MWWorld::Ptr& actor);
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor);
     bool rollExhaustedPlayerGuardBreakerKnockdown(const MWWorld::Ptr& target);

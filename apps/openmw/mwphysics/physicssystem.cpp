@@ -929,10 +929,13 @@ namespace MWPhysics
         const MWBase::World* world = MWBase::Environment::get().getWorld();
         for (const auto& [ref, physicActor] : mActors)
         {
+            auto ptr = physicActor->getPtr();
+            if (physicActor->hasDetachedHands() || (ptr.getClass().isNpc()
+                    && ptr.getClass().getCreatureStats(ptr).mWristWound.active()))
+                physicActor->updateSeveredHands();
             if (!physicActor->isActive() || physicActor->isRagdoll())
                 continue;
 
-            auto ptr = physicActor->getPtr();
             if (!ptr.getClass().isMobile(ptr))
                 continue;
 

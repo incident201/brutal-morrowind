@@ -2220,7 +2220,9 @@ namespace MWWorld
     bool World::releaseNpcEquipment(
         const Ptr& ptr, bool afterKnockdown, const osg::Vec3f* disarmVelocity, int disarmSlot)
     {
-        if (!Settings::game().mBrutalEquipmentPhysics || !ptr.getClass().hasInventoryStore(ptr))
+        const bool wristDrop = disarmVelocity && ptr.getClass().isNpc()
+            && ptr.getClass().getCreatureStats(ptr).mWristWound.active();
+        if ((!Settings::game().mBrutalEquipmentPhysics && !wristDrop) || !ptr.getClass().hasInventoryStore(ptr))
             return false;
         const bool player = ptr == getPlayerPtr();
         const bool dead = ptr.getClass().getCreatureStats(ptr).isDead();
@@ -2301,7 +2303,7 @@ namespace MWWorld
                 ? 1 : item.getCellRef().getCount();
             candidate.sourceObjectId = item.getCellRef().getRefNum();
             candidate.bound = MWBase::Environment::get().getMechanicsManager()->isBoundItem(item);
-            candidate.allowGroundFallback = guaranteed && !player;
+            candidate.allowGroundFallback = (guaranteed || wristDrop) && !player;
             try
             {
                 osg::Matrixf frame;

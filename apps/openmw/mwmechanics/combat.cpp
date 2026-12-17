@@ -83,10 +83,11 @@ namespace MWMechanics
 
     bool isBrutalWoundedNpc(const MWWorld::Ptr& actor)
     {
-        if (!Settings::game().mBrutalWoundedNpcs || actor.isEmpty() || !actor.getClass().isNpc()
-            || actor == getPlayer())
+        if (actor.isEmpty() || !actor.getClass().isNpc() || actor == getPlayer())
             return false;
-        return isBelowWoundedThreshold(actor);
+        const auto& stats = actor.getClass().getCreatureStats(actor);
+        return (stats.mWristWound.active() && !stats.isDead())
+            || (Settings::game().mBrutalWoundedNpcs && isBelowWoundedThreshold(actor));
     }
 
     bool isPairedHitProtected(const MWWorld::Ptr& actor)
@@ -1336,6 +1337,7 @@ namespace MWMechanics
             }
         }
         bool carriesShield = false;
+        bool twoHandGuard = false;
         if (blocker.getClass().hasInventoryStore(blocker))
         {
             const auto& inventory = blocker.getClass().getInventoryStore(blocker);
@@ -1344,6 +1346,7 @@ namespace MWMechanics
             const bool handsOccupied = blockerStats.getDrawState() == DrawState::Weapon && right != inventory.end()
                 && right->getType() == ESM::Weapon::sRecordId
                 && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
+            twoHandGuard = handsOccupied;
             carriesShield = left != inventory.end() && left->getType() == ESM::Armor::sRecordId && !handsOccupied;
         }
         const bool blockAttackBrace = adaptiveNpc && blockerStats.mBrutalBlockAttackBracing && carriesShield;
@@ -1393,7 +1396,11 @@ namespace MWMechanics
             // A wounded NPC's guard gives way: Dark Messiah's WoundedParryBreakChance (0.5) for a
             // sword parry and WoundedBlockBreakChance (0.8) for a shield block.
             const bool wounded = npcGuard && isBrutalWoundedNpc(blocker);
-            const bool belowWounded = isBelowWoundedThreshold(blocker);
+            // The disarm threshold for a two-handed guard is independent of
+            // the configurable wounded animation / retreat threshold.
+            const auto& hp = blockerStats.getHealth();
+            const bool belowWounded = twoHandGuard ? hp.getCurrent() <= .30f * hp.getModified()
+                                                   : isBelowWoundedThreshold(blocker);
             const bool adrenalineNpcBlock = brutalPowered && attacker == getPlayer() && npcGuard;
             const bool woundedGuardBreak = wounded && !isBrutalWeakMeleeStrike(attacker)
                 && Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng())
@@ -2535,6 +2542,106 @@ namespace MWMechanics
     {
         const float heightDiff = actor.getRefData().getPosition().pos[2] - target.getRefData().getPosition().pos[2];
         return std::abs(heightDiff) < reach && getDistanceToBounds(actor, target) < reach;
+    }
+
+    namespace
+    {
+        bool holdsTwoHandedWeapon(const MWWorld::Ptr& target)
+        {
+            if (target.isEmpty() || !target.getClass().isNpc() || target == getPlayer()
+                || target.getClass().getNpcStats(target).isWerewolf())
+                return false;
+            const auto& stats = target.getClass().getCreatureStats(target);
+            if (stats.isDead() || stats.mWristWound.active() || stats.getKnockedDown() || stats.inPairedAnimation()
+                || stats.mBrutalNpcLeapDrop || stats.mBrutalBackstabVictim || stats.mBrutalGroundFinisherVictim
+                || stats.mBrutalAdrenalineFinisherVictim || stats.getDrawState() != DrawState::Weapon)
+                return false;
+            const auto& inv = target.getClass().getInventoryStore(target);
+            const auto held = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (held == inv.end() || held->getType() != ESM::Weapon::sRecordId)
+                return false;
+            const auto* type = getWeaponType(held->get<ESM::Weapon>()->mBase->mData.mType);
+            return type->mWeaponClass == ESM::WeaponType::Melee && (type->mFlags & ESM::WeaponType::TwoHanded);
+        }
+    }
+
+    bool wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
+        const osg::Vec3f* contact, float guardReach)
+    {
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
+            || !Settings::game().mBrutalDismemberment || !holdsTwoHandedWeapon(target)
+            || (type != ESM::Weapon::AT_Slash && type != ESM::Weapon::AT_Chop))
+            return false;
+        const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
+            MWBase::Environment::get().getWorld()->getAnimation(target));
+        osg::Vec3f left, right;
+        if (!animation || !animation->getMeleeWrists(left, right))
+            return false;
+        const osg::Vec3f l = left - origin, r = right - origin;
+        const float scale = std::clamp(target.getCellRef().getScale(), .6f, 1.6f);
+        if (l * aim <= 0 || r * aim <= 0 || (l - r).length() > 25.f * scale)
+            return false;
+        // Test the aimed cutting plane against BOTH articulated wrists. A
+        // wide staff grip or a hit on the far end of a blade cannot qualify.
+        auto across = aim ^ osg::Vec3f(0, 0, 1);
+        if (across.normalize() < .01f)
+            return false;
+        const auto normal = type == ESM::Weapon::AT_Chop ? across : across ^ aim;
+        const auto a = l ^ aim, b = r ^ aim;
+        const float t = std::clamp(-(a * (b - a)) / std::max(.001f, (b - a).length2()), 0.f, 1.f);
+        const float gap = (a + (b - a) * t).length();
+        const float offset = std::max(std::abs(l * normal), std::abs(r * normal));
+        if (contact)
+        {
+            const auto grip = right - left;
+            const float u = std::clamp(((*contact - left) * grip) / std::max(.001f, grip.length2()), 0.f, 1.f);
+            const float distance = (*contact - left - grip * u).length();
+            // The first ray in a swing may strike a raised blade before the
+            // centre of the swing reaches the grip. Allow that short follow-
+            // through only for a precise aim and two wrists inside weapon reach.
+            if (guardReach > 0.f)
+            {
+                if (std::max(l.length2(), r.length2()) > guardReach * guardReach)
+                    return false;
+                if (gap <= 4.f * scale && offset <= 10.f * scale && distance <= 31.f * scale)
+                    return true;
+            }
+            if (distance > 23.f * scale)
+                return false;
+            if (distance < 7.f * scale)
+                return std::abs(grip * normal) <= 16.f * scale;
+        }
+        return gap <= 9.f * scale && offset <= 14.f * scale;
+    }
+
+    bool startWristWound(const MWWorld::Ptr& target, bool powered)
+    {
+        if (!holdsTwoHandedWeapon(target) || !Settings::game().mBrutalEnabled
+            || !Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll)
+            return false;
+        auto& stats = target.getClass().getCreatureStats(target);
+        auto world = MWBase::Environment::get().getWorld();
+        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(target));
+        // Commit both contours before consuming the weapon or sparing a lethal hit.
+        if (!animation || animation->isRagdollPose() || !animation->severWrists())
+            return false;
+        auto& wound = stats.mWristWound;
+        wound.mStart = world->getTimeManager()->getSimulationTime();
+        wound.mDeadline = wound.mStart + 6. + Misc::Rng::rollProbability(world->getPrng()) * 4.;
+        wound.mPowered = powered;
+        stats.mBrutalExternalControlLock = 3;
+        stats.setAttackingOrSpell(false);
+        stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
+        stats.mBrutalNpcGuardRequested = stats.mBrutalGuardBreakRecoil = stats.mBrutalParried = false;
+        stats.mBrutalGuardUntil = 0;
+        stats.mBrutalWoundedFall = {};
+        auto away = target.getRefData().getPosition().asVec3() - getPlayer().getRefData().getPosition().asVec3();
+        away.normalize();
+        if (!world->disarmNpcWeapon(target, away * 88.f + osg::Vec3f(0, 0, 45)))
+            target.getClass().getInventoryStore(target).unequipSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        stats.setDrawState(DrawState::Nothing);
+        animation->startLimbSeveringBloodFlow(.45f);
+        return true;
     }
 
     std::pair<osg::Vec3f, osg::Vec3f> getMeleeAim(const MWWorld::Ptr& actor)

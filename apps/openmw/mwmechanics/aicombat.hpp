@@ -178,6 +178,8 @@ namespace MWMechanics
 
         void init();
         static void clearBrutalPickupClaims();
+        void updateFleeing(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration,
+            MWWorld::MovementDirectionFlags supportedMovementDirections, AiCombatStorage& storage);
 
         bool execute(const MWWorld::Ptr& actor, CharacterController& characterController, AiState& state,
             float duration) override;
@@ -226,8 +228,6 @@ namespace MWMechanics
             bool externalAI = false);
         void cancelBrutalPickup(const MWWorld::Ptr& actor, AiCombatStorage& storage);
 
-        void updateFleeing(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration,
-            MWWorld::MovementDirectionFlags supportedMovementDirections, AiCombatStorage& storage);
 
         /// Transfer desired movement (from AiCombatStorage) to Actor
         void updateActorsMovement(const MWWorld::Ptr& actor, float duration, AiCombatStorage& storage);

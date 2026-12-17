@@ -255,6 +255,12 @@ interface.adjustDamageForDifficulty = function(attack, defendant)
         and not types.Actor.isDead(target) and attack.damage and (ground or ranged or (attack.damage.health or 0)>0) then
         attack.damage.health=math.max(attack.damage.health or 0,types.Actor.stats.dynamic.health(target).current)
     end
+    if attack.brutalWristContact and settings.get('dismemberment') and not ground
+        and not attack.brutalWeak and not attack.brutalShieldRush and not attack.brutalBash
+        and not attack.brutalKick and (powered or not attack.brutalPowered) then
+        local key = attack.brutalCharged and 'normalDismembermentChance' or 'fastAttackDismembermentChance'
+        attack.brutalWristChance = powered and 100 or settings.get(key)
+    end
 end
 
 local function reportDamagingHit(attack, receipt)
@@ -316,7 +322,9 @@ interface.onHit = function(attack)
         end
         if settings.get('finisherEnabled') and settings.get('adrenalineEnabled') and attack.brutalPowered and healthDamage > 0 and not types.Actor.isDead(self) then
             -- This is a physical recoil on the existing actor, not extra damage.
-            types.Actor.addExternalVelocity(self, direction(attack) * 420 + util.vector3(0, 0, 70))
+            if not attack.brutalWristChance then
+                types.Actor.addExternalVelocity(self, direction(attack) * 420 + util.vector3(0, 0, 70))
+            end
         end
     end
     -- The player's shield met the blow inside the parry window.

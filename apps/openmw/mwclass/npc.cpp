@@ -946,7 +946,7 @@ namespace MWClass
                     * gmst.iKnockDownOddsMult->mValue.getInteger() * 0.01f
                 + gmst.iKnockDownOddsBase->mValue.getInteger();
             const float hurtFraction = Settings::game().mNpcHurtHealthFraction;
-            if (!allowReaction || clinchLossDamage || stats.mBrutalBackstabVictim)
+            if (!allowReaction || clinchLossDamage || stats.mBrutalBackstabVictim || stats.mWristWound.active())
                 ; // Weak/protected hits cannot interrupt; paired clips own their own reaction.
             else if (ptr == MWMechanics::getPlayer() && !Settings::game().mPlayerHitRecovery)
                 ; // Blows never freeze the player; knockout from exhausted fatigue stays native.
@@ -987,7 +987,7 @@ namespace MWClass
             // its next update. A kick or shield bash rolls its fall where its push lands (applyNpcKick).
             if (allowReaction && hasHealthDamage && healthDamage > 0.f && !attacker.isEmpty() && !clinchLossDamage && !silentBackstabHit
                 && sourceType == MWMechanics::DamageSourceType::Melee
-                && (interruptedLeap || MWMechanics::isBrutalWoundedNpc(ptr))
+                && !stats.mWristWound.active() && (interruptedLeap || MWMechanics::isBrutalWoundedNpc(ptr))
                 && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             {
                 const float roll = interruptedLeap ? 0.f : Misc::Rng::rollClosedProbability(prng);

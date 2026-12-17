@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include "components/esm3/wristwound.hpp"
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -213,6 +214,7 @@ namespace MWMechanics
         // A wounded NPC knocked down by a blow (WoundedFallChance): the push, applied next update.
         osg::Vec3f mBrutalWoundedFall;
         MWWorld::SafePtr mBrutalWoundedFallAttacker;
+        ESM::WristWound mWristWound;
         double mBrutalFleeUntil = 0.0;
         // The player's lethal blow, consumed by the physical death handoff.
         osg::Vec3f mBrutalPlayerDeathPush;

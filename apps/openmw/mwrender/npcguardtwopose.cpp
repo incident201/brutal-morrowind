@@ -4,6 +4,8 @@
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/weapontype.hpp"
 #include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
+#include "griparms.hpp"
 #include "actorutil.hpp"
 #include "animblendcontroller.hpp"
 #include "npcanimation.hpp"
@@ -606,6 +608,9 @@ namespace MWRender
 
     void NpcAnimation::updateNpcTwoHandGuardPose(float duration)
     {
+        if (!mNpcTwoHandGuardPose && mViewMode == VM_Normal && !mBodyAwareness
+            && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
+            mNpcTwoHandGuardPose = std::make_shared<NpcTwoHandGuardPose>(this);
         if (!mNpcTwoHandGuardPose)
             return;
         auto& pose = *mNpcTwoHandGuardPose;
@@ -666,9 +671,72 @@ namespace MWRender
         pose.snapshot = false;
         const float duration = std::exchange(pose.pendingDuration, 0.f),
                     elapsed = std::exchange(pose.pendingElapsed, 0.f);
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.mWristWound.active())
+        {
+            // The same post-blend callback that owns a two-handed guard now
+            // owns the recoil. No guard release or weapon IK may follow it.
+            pose.enabled = pose.releasing = pose.published = false;
+            if (stats.isDead() || stats.getKnockedDown() || isRagdollPose() || stats.isParalyzed())
+                return;
+            const float age = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()
+                - stats.mWristWound.mStart;
+            const float t = std::clamp((age - .25f) / .95f, 0.f, 1.f);
+            if (t <= 0.f)
+                return;
+            const float close = t * t * (3.f - 2.f * t);
+            const float yaw = mPtr.getRefData().getPosition().rot[2];
+            const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0);
+            const osg::Vec3f right(forward.y(), -forward.x(), 0), up(0, 0, 1);
+            const auto pitch = [&](const char* name, float angle) {
+                const auto bone = getNodeMap().find(name);
+                const auto matrix = getBoneWorldMatrix(name);
+                if (bone == getNodeMap().end() || !matrix)
+                    return;
+                pose.source.emplace_back(bone->second, bone->second->getMatrix());
+                const auto pivot = matrix->getTrans();
+                setBoneWorldMatrix(name, *matrix * osg::Matrixf::translate(-pivot)
+                    * osg::Matrixf::rotate(-angle * close, right) * osg::Matrixf::translate(pivot));
+            };
+            pitch("Bip01 Spine1", .14f + .035f * std::sin(age * 5.f));
+            pitch("Bip01 Head", .33f + .12f * std::sin(age * 2.4f));
+            const auto l = getBoneWorldMatrix("Bip01 L UpperArm"), r = getBoneWorldMatrix("Bip01 R UpperArm");
+            if (!l || !r)
+                return;
+            const osg::Vec3f center = (l->getTrans() + r->getTrans()) * .5f;
+            const float scale = std::clamp(float((l->getTrans() - r->getTrans()).length()) / 23.f, .75f, 1.35f);
+            const float recoil = std::clamp(1.7f - age, 0.f, 1.f);
+            const auto hold = center + (forward * (17.f + recoil * 5.f)
+                - up * (11.f + 1.f * std::sin(5.f * age) - recoil * 4.f)
+                + right * (.9f * std::sin(3.2f * age))) * scale;
+            std::array<osg::Matrixf, 2> goals;
+            GripArmLimits limits;
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                const auto wrist = getBoneWorldMatrix(i ? "Bip01 L Hand" : "Bip01 R Hand");
+                if (!wrist)
+                    return;
+                const float sign = i ? -1.f : 1.f;
+                const auto target = hold + (right * (sign * -.7f) + up * (sign * (1.7f + .24f * std::sin(age * 21.f)))) * scale;
+                goals[i].makeTranslate((target - wrist->getTrans()) * close);
+                limits.elbows[i] = { right * (sign * .7f) - up - forward * .3f, 3.14f * close };
+            }
+            float clamp = 0;
+            std::array<GripArm, 2> arms;
+            if (solveGripArms(getNodeMap(), {}, [](auto* bone) { return bone->getMatrix(); },
+                    arms, clamp, limits, &goals))
+                for (auto& arm : arms)
+                    for (unsigned j = 0; j < 3; ++j)
+                    {
+                        pose.source.emplace_back(arm.bones[j], arm.source[j]);
+                        arm.bones[j]->setMatrix(arm.result[j]);
+                    }
+            if (mSkeleton)
+                mSkeleton->markDirty();
+            return;
+        }
         if (!pose.enabled && !pose.releasing)
             return;
-        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mViewMode != VM_Normal
             || !Settings::game().mDarkMessiahNpcCombat || Settings::game().mBrutalClassicNpcAnimations || stats.isDead()
             || stats.getKnockedDown() || stats.isParalyzed() || isRagdollPose() || stats.inPairedAnimation()
@@ -1742,6 +1810,32 @@ namespace MWRender
     {
         return mNpcTwoHandGuardPose && mNpcTwoHandGuardPose->snapshot && mShowWeapons && mObjectParts[ESM::PRT_Weapon]
             && mObjectParts[ESM::PRT_Weapon]->getNode().get() == mNpcTwoHandGuardPose->item.get();
+    }
+
+    bool NpcAnimation::getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right) const
+    {
+        if (!mShowWeapons || !mObjectParts[ESM::PRT_Weapon] || isRagdollPose())
+            return false;
+        // The animation controller restores its source pose ahead of combat
+        // text keys. Use the same rendered guard snapshot as the blade trace.
+        if (hasNpcTwoHandGuardMeshForCombat() && mNpcGuardGeometry.active && mNpcGuardGeometry.twoHanded)
+        {
+            const auto& pose = *mNpcTwoHandGuardPose;
+            const auto actor = nodeWorld(mPtr.getRefData().getBaseNode());
+            if (actor && pose.snapshotFrame == mNpcGuardGeometry.frame)
+            {
+                const auto delta = osg::Matrixf::inverse(pose.snapshotItemWorld) * pose.snapshotItemActor * *actor;
+                left = mNpcGuardGeometry.leftWrist * delta;
+                right = mNpcGuardGeometry.wrist * delta;
+                return true;
+            }
+        }
+        const auto l = getBoneWorldMatrix("Bip01 L Hand"), r = getBoneWorldMatrix("Bip01 R Hand");
+        if (!l || !r)
+            return false;
+        left = l->getTrans();
+        right = r->getTrans();
+        return true;
     }
 
     std::optional<NpcAnimation::NpcGuardMeshTrace> NpcAnimation::traceNpcTwoHandGuardMeshForAudit(
