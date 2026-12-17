@@ -2,9 +2,14 @@
 
 This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
-clinch, throws, and AI pursuit) introduced since 0.3.4. For the current
-Dark Messiah import recipe version (51 in 0.5.2), see `CHANGELOG.md` and
-`tools/dm-import/dm_import.py`.
+clinch, throws, and AI pursuit) introduced since 0.3.4.
+
+The nextgen engine and launcher expect **Dark Messiah recipe 54**. When
+upgrading from 0.5.2 (recipe 51) or a development build with recipe 52 or 53,
+select **Import and play** once. An existing complete recipe 54 import
+already includes the animations used here. Check the installed package with
+`brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
+and [engine](../components/misc/darkmessiahdata.hpp) must agree.
 
 ## NPC shield contact during attacks
 
@@ -90,6 +95,31 @@ Some creatures have rigid details built into their model. The Dremora
 Sharpshooter's belt follows the pelvis. Hircine's spear has its own
 animation and drops onto the scenery as a separate Jolt body. It cannot
 support the corpse or turn into an extra inventory item.
+
+### Two-handed wrist wounds
+
+With ragdolls and dismemberment enabled, a player can chop or slash across
+both wrists of an NPC holding a two-handed melee weapon. Use a short blade,
+long blade or axe. The two wrists must be close enough for a single cut.
+Thrusts, blunt attacks and shield blocks cannot trigger the effect.
+
+* Against a two-handed guard, an adrenaline strike disarms the defender
+  above 30% health. At 30% or below, a strike through the grip can sever
+  both hands. This threshold is independent of the wounded animation setting.
+* Against an exposed grip, an adrenaline finisher can trigger the cut at
+  any health. An ordinary lethal blow uses the configured quick or charged
+  dismemberment chance.
+
+The NPC drops the weapon and retreats with both forearms held together.
+Health stays at 1 until the next damaging hit or the end of a 6–10 second
+timer. The game retains control of the retreat even with Mercy enabled.
+Saving preserves the original deadline and the poses of both hands.
+Gauntlets remain in the NPC's inventory. The reaction uses existing disarm
+and wounded movement clips with a procedural arm pose.
+
+Dropped equipment collides with living actors from release. Loose items
+can be pushed aside by a walking or sliding character. The movement sweep
+ignores these items so a weapon on the floor cannot stop the slide.
 
 ## Player running and sprinting
 
@@ -282,8 +312,9 @@ Jump damage starts at 1.25 times normal and increases with the drop to a
 maximum of 1.6 times normal. A damaging hit from a high ledge can topple
 the player. A blocked strike or a leap on flat ground cannot trigger that roll.
 
-Select **Import and play** once to generate the three guard animations from
-the local game files with recipe 54. No new save records are required.
+Recipe 54 adds the three guard animations for these attacks. The Mercy
+compatibility bridge lets an NPC commit to a jump, lunge or grab and
+restores external control when the action ends.
 
 ### Stamina settings subsection and jump stamina cost
 

@@ -1,9 +1,15 @@
 Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
-    Updated the engine to OpenMW 0.52 RC2. Select Import and play once to rebuild Dark Messiah assets with recipe 54.
+    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 54.
+    Short blades, claymores, battle axes and warhammers have distinct first-person attacks. The resting shield moves aside when looking down.
+    Speed improves forward running up to 100. Sprinting benefits from higher Speed at a higher fatigue cost, reduced by Athletics.
     Melee NPCs can leap from ledges, vault low obstacles and lunge after retreating opponents.
     A well-timed kick, shield bash, charged blow or heavy thrown object can knock them out of the air.
+    Jump attacks, lunges and grab throws also work with Mercy combat AI.
+    A cutting blow across both wrists can sever an NPC's two-handed grip. Against a two-handed guard, an adrenaline hit disarms above 30% health and can sever both hands at 30% or below. Shield blocks are excluded.
+    The injured NPC drops the weapon and retreats with 1 HP for 6–10 seconds or until taking more damage. Saving and loading preserves the remaining time.
+    Dropped weapons and shields collide with living characters as they fall. Walking and sliding can push them along the ground without stopping the player.
     Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
     Dodge the reach or restore fatigue before contact. Enemies prefer a nearby drop when there is room to turn and throw.
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
@@ -14,6 +20,8 @@ Brutal Morrowind nextgen (unreleased)
     Fixed a nearby NPC sometimes blocking movement away from them or making the player lose their footing.
     Fixed slides stopping against an NPC already thrown sideways by the strike at low frame rates.
     Carried objects and severed parts stay in hand through doors. Parts in other cells share the original inventory.
+    Loose crates, barrels, baskets, sacks and furniture can move. Size, contents and nearby supports affect what can be carried or knocked aside.
+    A lethal or adrenaline throw can pin an opponent to nearby scenery if the blade is long enough to pass through the body.
     Water applies buoyancy and drag to bodies, loose items and physical projectiles.
     Fixed displaced pre-placed corpses, including the missing tax collector in affected older saves.
     Saves from Brutal Morrowind 0.5.2 can be loaded. Keep a separate slot for use with 0.5.2.
