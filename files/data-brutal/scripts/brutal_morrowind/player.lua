@@ -112,15 +112,21 @@ local function sceneryTarget(direction, bash, aimed)
         if not hit.hit or not hit.hitObject or not hit.hitObject:isValid() then return end
         local d = hit.hitPos - self.position
         if d.x*d.x + d.y*d.y > reach*reach or d.z < -15 or d.z > 130 then return end
-        if types.Actor.getSceneryMass(hit.hitObject) > 0 then return hit.hitObject end
+        if types.Actor.getSceneryMass(hit.hitObject) > 0 then
+            -- Keep the actual surface witness through the delayed ragdoll
+            -- query. A point just outside the surface also disambiguates
+            -- the near side of a thin or hollow shape for the Jolt query.
+            return hit.hitObject, hit.hitPos - delta:normalize()
+        end
     end
     if aimed then
         local eye, forward = propAimVectors()
         return probe(eye, forward * (reach + 45))
     end
-    for _, height in ipairs(bash and {72, 49} or {40, 23, 8}) do
-        local item = probe(self.position + util.vector3(0, 0, height), direction * reach)
-        if item then return item end
+    local heights = bash and {72, 49} or activeKick == 'brutal_kick1h_low' and {20, 8, 40} or {80, 40, 23, 8}
+    for _, height in ipairs(heights) do
+        local item, contact = probe(self.position + util.vector3(0, 0, height), direction * reach)
+        if item then return item, contact end
     end
 end
 
@@ -166,9 +172,9 @@ local function choosePropTargets(direction)
     end
     local primary = aimBest or footBest
     if not primary or primary.item ~= kickVisualTarget then
-        local scenery = sceneryTarget(direction, false, true)
-        if not scenery and not primary then scenery = sceneryTarget(direction, false, false) end
-        if scenery then return { { item = scenery, dist = 0 } } end
+        local scenery, contact = sceneryTarget(direction, false, true)
+        if not scenery and not primary then scenery, contact = sceneryTarget(direction, false, false) end
+        if scenery then return { { item = scenery, contact = contact, dist = 0 } } end
     end
     if not primary then return {} end
 
@@ -194,7 +200,7 @@ local function choosePropTargets(direction)
     return result
 end
 
-local function kickPropGroup(props, baseDirection)
+local function applyPropKick(props, baseDirection)
     if not props or #props == 0 then return false end
     local baseDir = util.vector3(baseDirection.x, baseDirection.y, 0)
     if baseDir:length() < 0.01 then return false end
@@ -217,7 +223,7 @@ local function kickPropGroup(props, baseDirection)
                 decay = math.max(0.55, 1.0 - (entry.dist or 0) * 0.008)
             end
             core.sendGlobalEvent('BrutalPropImpulse', {
-                item = item, attacker = self, direction = dir, decay = decay,
+                item = item, attacker = self, direction = dir, decay = decay, contact = entry.contact,
             })
             sent = sent + 1
         end
@@ -229,6 +235,62 @@ local function kickPropGroup(props, baseDirection)
         return true
     end
     return false
+end
+
+-- The kick event leads full extension. Sweep the displayed boot until
+-- it reaches the selected furnishing, without retargeting through a gap
+-- in a chair or changing the timing of hits on actors or ragdolls.
+local bootStrike
+local function kickPropGroup(props, direction)
+    local contact = props[1] and props[1].contact
+    local boot = contact and types.Actor.getKickFootPosition(self)
+    if not boot then return applyPropKick(props, direction) end
+    bootStrike = { props = props, direction = direction, previous = boot, remaining = .11 }
+end
+
+local function updateBootStrike(dt)
+    local strike = bootStrike
+    local primary = strike.props[1]
+    if not activeKick or not primary.item:isValid() or not settings.get('dynamicProps') then
+        bootStrike = nil
+        return
+    end
+    local boot = types.Actor.getKickFootPosition(self)
+    strike.remaining = strike.remaining - dt
+    if boot then
+        local mask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
+        local hit = nearby.castRay(strike.previous, boot, { radius = 6, collisionType = mask })
+        if hit.hitObject == primary.item then
+            primary.contact = hit.hitPos + hit.hitNormal
+        else
+            -- Sample the outgoing stroke one leg length in front of the
+            -- player. At full extension the low kick is already lifting.
+            -- Interpolate across frames so slower rendering keeps the same
+            -- strike height for props beyond the reach of the actual mesh.
+            local step = boot - strike.previous
+            local distance = (boot - self.position):dot(strike.direction)
+            local advance = step:dot(strike.direction)
+            if not strike.extension and distance >= 60 and advance > 0 then
+                strike.extension = boot - step * math.min(1, (distance - 60) / advance)
+            end
+            if strike.remaining > 0 then
+                strike.previous = boot
+                return
+            end
+            if strike.extension then
+                local point = strike.extension
+                local reach = C.reach - (point - self.position):dot(strike.direction)
+                local projected = nearby.castRay(point, point + strike.direction * reach,
+                    { ignore = self, collisionType = mask })
+                if projected.hitObject == primary.item then
+                    primary.contact = projected.hitPos + projected.hitNormal
+                end
+            end
+        end
+    end
+    -- For gaps in the collider keep the original surface hit.
+    bootStrike = nil
+    applyPropKick(strike.props, strike.direction)
 end
 
 local function chooseBashPropTargets(direction)
@@ -261,9 +323,9 @@ local function chooseBashPropTargets(direction)
     end
     table.sort(candidates, function(a, b) return a.score > b.score end)
     if not candidates[1] or candidates[1].item ~= bashVisualTarget then
-        local scenery = sceneryTarget(direction, true, true)
-        if not scenery and not candidates[1] then scenery = sceneryTarget(direction, true, false) end
-        if scenery then return {scenery} end
+        local scenery, contact = sceneryTarget(direction, true, true)
+        if not scenery and not candidates[1] then scenery, contact = sceneryTarget(direction, true, false) end
+        if scenery then return {scenery}, contact end
     end
     local result = {}
     for i = 1, math.min(4, #candidates) do
@@ -506,13 +568,13 @@ local function updateBash(dt, scale)
     bashes = bashes + 1
     if not target then
         if physicsAvailable and settings.get('dynamicProps') then
-            local props = chooseBashPropTargets(direction)
+            local props, contact = chooseBashPropTargets(direction)
             bashVisualTarget = nil
             if #props > 0 then
                 for i, prop in ipairs(props) do
                     core.sendGlobalEvent('BrutalPropImpulse', {
                         item = prop, attacker = self, direction = direction,
-                        kind = 'bash', decay = i == 1 and 1 or math.max(0.65, 1 - 0.12 * (i - 1)),
+                        kind = 'bash', contact = contact, decay = i == 1 and 1 or math.max(0.65, 1 - 0.12 * (i - 1)),
                     })
                 end
                 if settings.get('combatSounds') then
@@ -560,7 +622,7 @@ end
 local function update(dt)
     local werewolf = types.NPC.isWerewolf(self)
     if not settings.get('kickEnabled') or werewolf then
-        windup, kickVisualTarget, pendingKickProps = nil, nil, nil
+        windup, kickVisualTarget, pendingKickProps, bootStrike = nil, nil, nil, nil
         if activeKick then animation.cancel(self,activeKick);activeKick,activeKickSpeed=nil,nil end
     end
     if not settings.get('shieldBashEnabled') or werewolf then
@@ -571,6 +633,7 @@ local function update(dt)
         -- A queued local hit must not leak into the paired action after its
         -- animation was rejected by native ownership.
         windup,bash,bashWindup,activeKick,activeKickSpeed,bashVisualTarget=nil,nil,nil,nil,nil,nil
+        pendingKickProps, bootStrike = nil, nil
     end
     updateBlock()
     local use = not I.UI.getMode() and input.getBooleanActionValue('Use')
@@ -593,6 +656,7 @@ local function update(dt)
         end
     end
     local kickDt = dt / scale
+    if bootStrike then updateBootStrike(kickDt) end
     cooldown = math.max(0, cooldown - kickDt)
     if windup then
         windup = windup - kickDt

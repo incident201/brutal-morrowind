@@ -10,6 +10,11 @@
 --- Common functions for Creature, NPC, and Player.
 -- @type Actor
 
+--- Returns the player's striking boot in world space during an active imported kick.
+-- @function [parent=#Actor] getKickFootPosition
+-- @param openmw.core#GameObject self Player SELF
+-- @return openmw.util#Vector3, #nil
+
 ---
 -- Brutal engine extension. Get a furnishing's simulated mass in kilograms
 -- including a bounded contribution from its contents. This query does not

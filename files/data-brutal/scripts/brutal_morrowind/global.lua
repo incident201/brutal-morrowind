@@ -98,7 +98,7 @@ return {
             local push = math.min(sceneryMass * (bash and 290 or 345), bash and 2700 or 3600)
             local lift = math.min(push * 0.26, 420)
             world.applyObjectImpulse(item, direction:normalize() * push + util.vector3(0, 0, lift),
-                sceneryMass, attacker.position + util.vector3(0, 0, bash and 72 or 40))
+                sceneryMass, data.contact or attacker.position + util.vector3(0, 0, bash and 72 or 40))
             return
         end
         -- Reuse an existing body's mass: released equipment has a lighter proxy

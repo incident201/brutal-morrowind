@@ -734,6 +734,29 @@ namespace MWLua
                 }
             }, "SetBrutalOption");
         };
+        actor["getKickFootPosition"] = [](const SelfObject& self) -> sol::optional<osg::Vec3f> {
+            if (self.ptr() != MWMechanics::getPlayer())
+                return sol::nullopt;
+            const auto* actorAnim = dynamic_cast<const MWRender::NpcAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(self.ptr()));
+            if (!actorAnim)
+                return sol::nullopt;
+            const auto* body = MWBase::Environment::get().getWorld()->isFirstPerson()
+                ? actorAnim->getBodyAwarenessAnimation() : actorAnim;
+            if (!body)
+                return sol::nullopt;
+            const auto group = body->getActiveGroup(MWRender::BoneGroup_LowerBody);
+            if (group != "brutal_kick1h" && group != "brutal_kick1h_low")
+                return sol::nullopt;
+            // Both authored kicks plant the left foot. Sample the boot on
+            // the displayed skeleton, including race and equipment scaling.
+            const auto foot = body->getBoneWorldMatrix("Bip01 R Foot");
+            if (!foot)
+                return sol::nullopt;
+            if (const auto toe = body->getBoneWorldMatrix("Bip01 R Toe0"))
+                return osg::Vec3f((foot->getTrans() + toe->getTrans()) * .5f);
+            return osg::Vec3f(foot->getTrans());
+        };
         actor["getSceneryMass"] = [](const Object& object) {
             const auto ptr = object.ptrOrEmpty();
             return ptr.isEmpty() ? 0.f : MWBase::Environment::get().getWorld()->getSceneryMass(ptr);

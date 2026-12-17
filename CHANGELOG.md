@@ -1,8 +1,9 @@
 Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
-    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 57.
+    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 58.
     Argonian and Khajiit players now take half-steps, move diagonally and turn their torsos independently in first person. Their native gait follows running and sprint speed, including with a weapon drawn.
+    Fixed guards sliding or snapping their legs when pursuing a retreating player, especially with spears.
     NPCs have distinct two-handed combat animations for swords, axes, warhammers, spears and staves. Argonians and Khajiit use their own footwork.
     Golden Saints, Dremora and other armed creatures with a matching humanoid skeleton use NPC melee attacks, blocks and tactics. They keep their own spells and ranged attacks. Goblins keep their original moves.
     NPCs raise each two-handed weapon into a distinct guard. Blocked blows turn one-handed and two-handed weapons aside, or push a raised shield back.
@@ -27,7 +28,9 @@ Brutal Morrowind nextgen (unreleased)
     Fixed a nearby NPC sometimes blocking movement away from them or making the player lose their footing.
     Fixed slides stopping against an NPC already thrown sideways by the strike at low frame rates.
     Carried objects and severed parts stay in hand through doors. Parts in other cells share the original inventory.
-    Loose crates, barrels, baskets, sacks and furniture can move. Size, contents and nearby supports affect what can be carried or knocked aside.
+    Loose crates, barrels, baskets, sacks and furniture can move. Low kicks and strikes near an edge tip them according to the point of contact.
+    Wooden crates and baskets have lighter shells. Urns and baskets set slightly into the terrain can move in Balmora.
+    G targets the item under the crosshair and keeps the grip steady as the pickup finishes. Lifting a locked or trapped container keeps it secured and uses normal crime checks.
     A lethal or adrenaline throw can pin an opponent to nearby scenery if the blade is long enough to pass through the body.
     Water applies buoyancy and drag to bodies, loose items and physical projectiles.
     Fixed displaced pre-placed corpses, including the missing tax collector in affected older saves.

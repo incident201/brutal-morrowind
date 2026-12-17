@@ -4,12 +4,29 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 57**. When
-upgrading from 0.5.2 (recipe 51) or a development build with recipe 52–56,
-select **Import and play** once. An existing complete recipe 57 import
+The nextgen engine and launcher expect **Dark Messiah recipe 58**. When
+upgrading from 0.5.2 (recipe 51) or a development build with recipe 52–57,
+select **Import and play** once. An existing complete recipe 58 import
 already includes the animations used here. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
 and [engine](../components/misc/darkmessiahdata.hpp) must agree.
+
+## Picking up and kicking scenery
+
+G uses the object under the crosshair. An unsuccessful grip leaves nearby
+items alone. The reach and looping hold share a controller so that the
+model-specific hand pose remains applied on the transition frame.
+
+A lock or trap stays on a container when it moves. Lifting a locked or
+trapped container uses the same ownership and witness checks as an attempt
+to pick the lock or disarm the trap. An unsuccessful grip incurs no penalty.
+Opening the container still uses the normal key, lock and trap rules.
+
+A kick sweeps the animated boot against the selected furnishing. For a
+target beyond the mesh but inside gameplay reach, the engine projects the
+outgoing stroke at its measured height. The original ray contact covers
+gaps such as chair slats. Jolt applies the resulting torque to the struck
+body. Low and medium kicks can tip the same box in opposite directions.
 
 ## NPC shield contact during attacks
 
@@ -644,6 +661,13 @@ same effective command has the same requested speed regardless of the preceding
 clip. A zero speed factor counts as a stop even when smooth movement retains a
 nominal forward direction. The short pose hold and stationary attack's root-motion
 correction therefore apply with either movement-smoothing setting.
+
+The importer measures horizontal boot speed during the planted part of
+each retargeted human gait and uses it to set root travel. One-handed and
+two-handed combat share this calibration. Switching between walk and run
+keeps the stride phase on compatible human tracks. A strike can release
+while the legs are still blending out of a step. Beast rigs keep their
+native root travel and contact mapping.
 
 The four imported one-handed combat walks retain their shared foot-cycle phase
 when switching directions. Compatibility uses the actual playing and next selected

@@ -620,7 +620,7 @@ namespace MWPhysics
                 case Furnishing::Cushion:
                     return { volume * .000035f, .28f };
                 case Furnishing::Basket:
-                    return { area * .00024f, .46f };
+                    return { area * .00012f, .46f };
                 case Furnishing::Urn:
                     return { area * .00079f, 1.42f };
                 case Furnishing::Barrel:
@@ -638,7 +638,9 @@ namespace MWPhysics
                 case Furnishing::Chest:
                     return { area * .00129f, .69f };
                 case Furnishing::OpenCrate:
-                    return { area * .00073f, .58f };
+                    return { area * .000365f, .58f };
+                case Furnishing::Crate:
+                    return { area * .00045f, .58f };
                 default:
                     return { area * .0009f, .58f };
             }

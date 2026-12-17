@@ -41,6 +41,10 @@ namespace MWPhysics
 
     namespace
     {
+        // The edge of a pot on a slope can be lower than the ground at
+        // its centre. Only the terrain heightfield has no underside.
+        constexpr float maxTerrainInset = 6.f;
+
         float cargoMass(const MWWorld::Ptr& ptr)
         {
             if (ptr.getType() != ESM::REC_CONT)
@@ -110,8 +114,8 @@ namespace MWPhysics
     Object::SceneryLoad Object::sceneryLoad() const
     {
         const auto ptr = getPtr();
-        if (!mScenery || !isSolid() || ptr.getCellRef().getCount() <= 0 || ptr.getCellRef().isLocked()
-            || !ptr.getCellRef().getTrap().empty() || !(mScale >= .2f && mScale * mScenery->bounds.radius() <= 168.f))
+        if (!mScenery || !isSolid() || ptr.getCellRef().getCount() <= 0
+            || !(mScale >= .2f && mScale * mScenery->bounds.radius() <= 168.f))
             return {};
         const float emptyMass = mScenery->mass * mScale * mScale * mScale;
         constexpr float solverLimit = 500.f;
@@ -243,9 +247,20 @@ namespace MWPhysics
         // Curved feet, tilted pots and convex sacks can start on one point
         // even on a flat floor. Confirm that there is ground under the load.
         auto start = support.mOrigin;
-        start.SetZ(bounds.mMin.GetZ() + 3.f);
+        constexpr float margin = 3.f;
+        start.SetZ(bounds.mMin.GetZ() + margin);
         JPH::RayCastResult floor;
-        return query.CastRay(JPH::RRayCast(start, JPH::Vec3(0, 0, -12.f)), floor, {}, scenery, ignore);
+        if (query.CastRay(JPH::RRayCast(start, JPH::Vec3(0, 0, -12.f)), floor, {}, scenery, ignore))
+            return true;
+        // A slightly buried base can put the start of the ray underground.
+        // Probe only the missing band above it, without extending the reach
+        // below a hanging basket or admitting a nearby wall or shelf.
+        if (!ptr.getCell()->isExterior())
+            return false;
+        constexpr float rise = maxTerrainInset - margin + .5f;
+        start.SetZ(start.GetZ() + rise);
+        return query.CastRay(JPH::RRayCast(start, JPH::Vec3(0, 0, -rise - .5f)), floor, {},
+            MaskedObjectLayerFilter(Layers::HEIGHTMAP), ignore);
     }
 
     bool PhysicsSystem::collectSceneryStack(const MWWorld::Ptr& ptr, std::vector<MWWorld::Ptr>& supports)
@@ -298,7 +313,7 @@ namespace MWPhysics
                 // Heightfields have no underside to fall through. Keep the
                 // tighter limits on thin floors, platforms and other props.
                 const bool terrain = other && other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.92f;
-                const float allowance = terrain ? std::max(settle, std::min(4.f, .08f * thickness))
+                const float allowance = terrain ? std::max(settle, std::min(maxTerrainInset, .12f * thickness))
                     : std::abs(vertical) < .85f ? std::min(.85f, settle)
                                                 : settle;
                 // Authored boxes around sacks, baskets and other props

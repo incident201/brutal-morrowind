@@ -127,40 +127,30 @@ end
 local function findTarget()
     local eyePos, forward = aimVectors()
     local far = eyePos + forward * PICKUP_REACH
-    if types.Actor.findDetachedGrabFragment then
-        local corpse, fragment = types.Actor.findDetachedGrabFragment(self, eyePos, far)
-        if corpse then return corpse, fragment, eyePos, far end
-    end
-    local okRender, renderHit = pcall(nearby.castRenderingRay, eyePos, far, { ignore = self })
-    if okRender and renderHit and renderHit.hit then
-        if canGrab(renderHit.hitObject) then return renderHit.hitObject end
-        far = renderHit.hitPos
-    end
-    local physMask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
-    local physHit = nearby.castRay(eyePos, far, { ignore = self, collisionType = physMask })
-    if physHit and physHit.hit then
-        if canGrab(physHit.hitObject) then return physHit.hitObject end
-    end
-    -- Fallback for slender/thin items near center crosshair whose NIF bounds don't fill center pixel.
-    local best, bestScore = nil, 0.94
-    for _, item in ipairs(nearby.items) do
-        if canGrab(item) then
-            local box = item:getBoundingBox()
-            local toItem = (box and box.center or item.position) - eyePos
-            local dist = toItem:length()
-            if dist > 4 and dist <= PICKUP_REACH then
-                local dir = toItem / dist
-                local dot = dir:dot(forward)
-                if dot >= bestScore then
-                    local los = nearby.castRay(eyePos, eyePos + toItem * 0.96, { ignore = self, collisionType = physMask })
-                    if not los.hit or los.hitObject == item then
-                        best, bestScore = item, dot
-                    end
-                end
-            end
+    -- Honor the object under the crosshair even when it cannot be lifted.
+    -- A failed reach or grip is never permission to pick a nearby item.
+    local focus = camera.getFocusRay()
+    local target = focus.hitObject
+    if not target then
+        -- A render query is available only in the input handler. Scripted
+        -- grabs outside it can still use the same central collision ray.
+        local ok, hit = pcall(nearby.castRenderingRay, eyePos, far, { ignore = self })
+        if not ok then
+            local mask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
+            hit = nearby.castRay(eyePos, far, { ignore = self, collisionType = mask })
         end
+        target = hit and hit.hitObject
     end
-    return best
+    if target and not target:isValid() then return end
+    -- A detached part is rendered separately. The focus ray can report
+    -- the floor under it. Its own Jolt trace still checks occlusion, and
+    -- must never displace a targeted item, container or furnishing.
+    local backdrop = not target or (target.type == types.Static and types.Actor.getSceneryMass(target) == 0)
+    if types.Actor.findDetachedGrabFragment and (backdrop or types.Actor.objectIsInstance(target)) then
+        local corpse, fragment = types.Actor.findDetachedGrabFragment(self, eyePos, far)
+        if corpse and (backdrop or corpse == target) then return corpse, fragment, eyePos, far end
+    end
+    return target
 end
 
 local function canAct(forPickup)
@@ -566,8 +556,6 @@ local function onUpdate(dt)
                 throwAfterPickup = false
                 beginThrowWindup(fromUse)
                 if released then queueThrowRelease() end
-            else
-                playSection(grabGroup(), 'hold start', 'hold stop', 100000, false)
             end
         elseif not heldItem and stateTime > 0.6 then
             -- Hold request timed out / rejected cleanly.
@@ -666,7 +654,9 @@ return {
                 playSection(grabGroup(), 'pickup start', 'hold stop', 0, false, TAKE_SPEED)
             else
                 stats.grabs = stats.grabs + 1
-                playSection(grabGroup(), 'pickup start', 'pickup stop', 0, false)
+                -- Loop only the hold. Cancelling and restarting at pickup
+                -- stop exposes the unfitted hand pose for one rendered frame.
+                playSection(grabGroup(), 'pickup start', 'hold stop', 100000, false)
             end
         end,
         BrutalObjectHoldFailed = function()

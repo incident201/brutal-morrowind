@@ -346,8 +346,8 @@ class Baker:
             if bone in (PELVIS, 'Bip01 Spine') or any(part in bone for part in LOWER):
                 lower[bone] = track
                 track[-1] = track[0]
-        # Match the stride as well as the timing of the contacts. The
-        # human side run covers 330 units while a beast cycle covers 104.
+        # Keep the native beast stride independent of the human boot
+        # measurements, including in the shorter side steps.
         # The engine scales playback from actual XY travel and actor speed.
         lower['Bip01'] = native['Bip01'].copy()
         if group.startswith('turn'):

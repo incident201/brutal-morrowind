@@ -1367,11 +1367,13 @@ namespace MWMechanics
 
         // Compare the actual playing and next selected sources, including
         // their support-foot contacts. Unknown replacement clips start normally.
-        const bool npcWalk = usesBrutalNpcMeleeMovement()
+        const bool meleeMovement = usesBrutalNpcMeleeMovement();
+        const bool npcWalk = meleeMovement
             && ((mAnimation->hasNpcPairedFamily() && movementAnimName.starts_with("walk"))
                 || movementAnimName == "walkforward1h" || movementAnimName == "walkback1h"
                 || movementAnimName == "walkleft1h" || movementAnimName == "walkright1h");
-        const bool pairedGait = mAnimation->hasNpcPairedFamily()
+        const bool oneHandedGait = meleeMovement && movementAnimName.ends_with("1h") && mCurrentMovement.ends_with("1h");
+        const bool combatGait = (mAnimation->hasNpcPairedFamily() || oneHandedGait)
             && (movementAnimName.starts_with("walk") || movementAnimName.starts_with("run"))
             && (mCurrentMovement.starts_with("walk") || mCurrentMovement.starts_with("run"));
         const bool carrySwim = !isWerewolf && mPtr == getPlayer() && brutalDmFirstPerson()
@@ -1380,7 +1382,7 @@ namespace MWMechanics
         float startpoint = 0.f;
         if (!mCurrentMovement.empty() && ((!npcWalk && movementAnimName == mCurrentMovement) || carrySwim))
             mAnimation->getInfo(mCurrentMovement, &startpoint);
-        else if (npcWalk || pairedGait)
+        else if (npcWalk || combatGait)
             startpoint = mAnimation->getNpcStrideStart(mCurrentMovement, movementAnimName);
 
         mMovementAnimationHasMovement = true;
@@ -1391,7 +1393,11 @@ namespace MWMechanics
         // For non-flying creatures, MW uses the Walk animation to calculate the animation velocity
         // even if we are running. This must be replicated, otherwise the observed speed would differ drastically.
         mAdjustMovementAnimSpeed = true;
+        // Imported humanoid combat uses the actual gait's accumulated
+        // travel, including different lengths for the walk and run cycles.
         if (mPtr.getClass().getType() == ESM::Creature::sRecordId
+            && !(mAnimation->usesCreatureMelee() && meleeMovement
+                && (mCurrentMovement.starts_with("walk") || mCurrentMovement.starts_with("run")))
             && !(mPtr.get<ESM::Creature>()->mBase->mFlags & ESM::Creature::Flies))
         {
             CharacterState walkState = runStateToWalkState(mMovementState);

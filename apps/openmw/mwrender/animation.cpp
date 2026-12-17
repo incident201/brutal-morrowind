@@ -1126,6 +1126,7 @@ namespace MWRender
         bool mImportedPairedArms = false;
         bool mImportedBow = false;
         bool mNpcCombatWalk = false;
+        bool mNpcHumanGait = false;
         std::string mNpcPairedFamily;
         // Dark Messiah's wounded NPC set: the same group names, used only while the actor is wounded.
         bool mBrutalWounded = false;
@@ -1133,7 +1134,7 @@ namespace MWRender
         // without overriding controllers on the primary first-person arm skeleton.
         bool mBodySyncOnly = false;
         // Full-loop foot contacts, computed once from this source's own keys.
-        std::map<std::string, std::array<float, 2>, std::less<>> mCombatWalkPhases;
+        std::map<std::string, std::array<float, 2>, std::less<>> mCombatGaitPhases;
         std::map<std::weak_ptr<float>, float, std::owner_less<std::weak_ptr<float>>> mDaggerClockStarts;
     };
 
@@ -1564,16 +1565,18 @@ namespace MWRender
         animsrc->mCreatureMeleeSource = importedNpc && mCreatureMelee;
         const auto filename = kfname.filename().value();
         animsrc->mNpcCombatWalk = importedNpc && filename.starts_with("walk");
+        animsrc->mNpcHumanGait = importedNpc && (filename.starts_with("walk") || filename.starts_with("run"))
+            && (pairedNpc ? kfname.value().find("/human/") != std::string_view::npos : filename.ends_with("1h.kf"));
         animsrc->mNpcPairedReaction = pairedNpc
             && (filename.starts_with("hit") || filename.starts_with("brutal_hit")
                 || filename.starts_with("brutal_push_") || filename.starts_with("brutal_parrybroken"));
         animsrc->mBrutalWounded = kfname.value().starts_with("animations/brutal_npc_wounded/")
             || (pairedNpc && kfname.value().find("/wounded/") != std::string_view::npos);
-        if (animsrc->mNpcCombatWalk)
+        if (animsrc->mNpcCombatWalk || animsrc->mNpcHumanGait)
         {
             for (std::string_view group : animsrc->getTextKeys().getGroups())
             {
-                if (!group.starts_with("walk"))
+                if (!group.starts_with("walk") && !group.starts_with("run"))
                     continue;
                 std::array<float, 4> bounds{ -1.f, -1.f, -1.f, -1.f };
                 std::array<float, 2> contacts{ -1.f, -1.f };
@@ -1601,7 +1604,7 @@ namespace MWRender
                 }
                 if (!duplicate && contacts[0] >= 0.f && contacts[1] >= 0.f
                     && std::abs(contacts[0] - contacts[1]) > .01f)
-                    animsrc->mCombatWalkPhases.emplace(group, contacts);
+                    animsrc->mCombatGaitPhases.emplace(group, contacts);
             }
         }
         // Weapon families opt only their first-person arm tracks into local
@@ -1907,9 +1910,9 @@ namespace MWRender
             return 0.f;
         const auto& oldSource = *playing->second.mSource;
         const float phase = std::clamp(playing->second.getCompletion(), 0.f, 1.f);
-        const auto oldCycle = oldSource.mCombatWalkPhases.find(from);
+        const auto oldCycle = oldSource.mCombatGaitPhases.find(from);
         const bool paired = !oldSource.mNpcPairedFamily.empty() && from != to;
-        if (!paired && oldCycle == oldSource.mCombatWalkPhases.end())
+        if (!paired && oldCycle == oldSource.mCombatGaitPhases.end())
             return 0.f;
         const auto start = [&](const AnimSource& next) {
             // The import matches the hock and toe trajectories of the native
@@ -1937,11 +1940,18 @@ namespace MWRender
                 if (pivot >= 0.f && pivot < end)
                     return std::fmod(1.f + pivot / end + direction * phase, 1.f);
             }
-            const auto nextCycle = next.mCombatWalkPhases.find(to);
-            if (oldCycle != oldSource.mCombatWalkPhases.end() && oldSource.mBrutalWounded == next.mBrutalWounded
-                && nextCycle != next.mCombatWalkPhases.end()
-                && std::abs(oldCycle->second[0] - nextCycle->second[0]) < .001f
-                && std::abs(oldCycle->second[1] - nextCycle->second[1]) < .001f)
+            const auto nextCycle = next.mCombatGaitPhases.find(to);
+            // Human guard walks and runs lead with the same leg. Their
+            // sound cues have different timing, but their passing poses
+            // line up. Restarting at zero on every AI speed change skips
+            // the rest of the planted step. Beast tracks use the map above.
+            const bool changePace = from.starts_with("walk") != to.starts_with("walk")
+                && oldSource.mNpcHumanGait && next.mNpcHumanGait
+                && oldSource.mNpcPairedFamily == next.mNpcPairedFamily;
+            if (oldCycle != oldSource.mCombatGaitPhases.end() && oldSource.mBrutalWounded == next.mBrutalWounded
+                && nextCycle != next.mCombatGaitPhases.end()
+                && (changePace || (std::abs(oldCycle->second[0] - nextCycle->second[0]) < .001f
+                    && std::abs(oldCycle->second[1] - nextCycle->second[1]) < .001f)))
                 return phase;
             return 0.f;
         };
@@ -1977,7 +1987,11 @@ namespace MWRender
         if (evt.starts_with(groupname) && evt.substr(groupname.size()).starts_with(": "))
         {
             size_t off = groupname.size() + 2;
-            if (evt.substr(off) == "loop start")
+            // The grab tracks have a single reach followed by a looping
+            // hold. Keep one controller (and its fitted grip) across the join.
+            if (evt.substr(off) == "loop start"
+                || (evt.substr(off) == "hold start" && groupname.starts_with("brutal_grab_")
+                    && state.mStartKey == "pickup start" && state.mStopKey == "hold stop"))
                 state.mLoopStartTime = key->first;
             else if (evt.substr(off) == "loop stop")
                 state.mLoopStopTime = key->first;
@@ -2725,9 +2739,16 @@ namespace MWRender
             if (active != mStates.end())
             {
                 std::shared_ptr<AnimSource> animsrc = active->second.mSource;
-                const AnimBlendStateData stateData
+                AnimBlendStateData stateData
                     = { .mGroupname = active->second.mGroupname, .mStartKey = active->second.mStartKey,
                           .mStartTime = active->second.mStartTime };
+                // The guard's swing and follow-through are continuous in
+                // the same track. A zero-duration arm release must not cut
+                // short the legs' return from a moving or turning pose.
+                if (blendMask == BoneGroup_LowerBody && animsrc->mImportedNpcBlending
+                    && (stateData.mGroupname.starts_with("weapon") || stateData.mGroupname == "blunttwohand")
+                    && (stateData.mStartKey.ends_with(" max attack") || stateData.mStartKey.ends_with(" follow start")))
+                    stateData.mStartKey = stateData.mStartKey.substr(0, stateData.mStartKey.find(' ')) + " start";
                 const bool player = mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr();
                 const bool playerArm = player
                     && (blendMask == BoneGroup_LeftArm || blendMask == BoneGroup_RightArm);

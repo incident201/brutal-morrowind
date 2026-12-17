@@ -2964,7 +2964,13 @@ namespace MWWorld
             {
                 MWWorld::Ptr victim;
                 auto mechanics = MWBase::Environment::get().getMechanicsManager();
-                if (!mechanics->isAllowedToUse(holder, ptr, victim))
+                // Moving a secured container leaves the lock, trap and
+                // inventory intact. Use the same ownership and witnesses as
+                // a pick/probe attempt, without also charging for theft.
+                if (ptr.getType() == ESM::REC_CONT
+                    && (ptr.getCellRef().isLocked() || !ptr.getCellRef().getTrap().empty()))
+                    mechanics->unlockAttempted(holder, ptr);
+                else if (!mechanics->isAllowedToUse(holder, ptr, victim))
                 {
                     const int count = std::max(1, ptr.getCellRef().getCount());
                     const int value = scenery ? 1 : count * std::max(0, ptr.getClass().getValue(ptr));

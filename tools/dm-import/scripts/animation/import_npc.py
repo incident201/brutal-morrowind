@@ -323,8 +323,32 @@ class GuardImporter(Importer):
         self.group_records[group]={'segments':self.segment_records,'markers':[(float(t),label) for t,label in textkeys]}
         self.segment_records=[]
 
-    def loop_guard(self,out,group,clip,velocity=None):
+    def stride_velocity(self, group, times, poses, direction):
+        # OpenMW sets playback speed from accumulated root travel. Measure
+        # the retargeted feet in the same stationary root frame as write().
+        # Each boot has its own minimum height (the guard leans to one side).
+        axis = np.asarray(direction, dtype=float)
+        feet = []
+        for pose in poses:
+            local = pose.copy()
+            local.pop('Bip01', None)
+            local['_translations'] = {'Bip01 Pelvis': pose['_pelvis_translation']}
+            world = self.target_world(local)
+            feet.append([world[f'Bip01 {side} Foot'][:3, 3] for side in 'LR'])
+        feet = np.asarray(feet)
+        height = feet[:, :, 2]
+        low = height <= height.min(axis=0) + 3.
+        speed = -np.diff(feet @ axis, axis=0) / np.diff(times)[:, None]
+        # Exclude swing, pivot and toe-off. A median over both stance phases
+        # avoids a single compressed key setting the length of the stride.
+        planted = speed[low[1:] & low[:-1] & (speed > 0.)]
+        if len(planted) < 3 or not np.isfinite(planted).all():
+            raise ValueError(f'{group}: no reliable foot support in locomotion cycle')
+        return axis * np.median(planted)
+
+    def loop_guard(self, out, group, clip, direction=None):
         t,p=self.segment(self.clip('guard',clip),loop=True)
+        velocity = self.stride_velocity(group, t, p, direction) if direction is not None else None
         self.write(out,group,[(0,t,p)],[(0,'start'),(0,'loop start'),(t[-1],'loop stop'),(t[-1],'stop')],velocity)
 
     def clinch(self, out):
@@ -575,12 +599,12 @@ def main():
         ),indent=2)+'\n')
         return
     i.loop_guard(out,'idle','@idle_0');i.loop_guard(out,'idle1h','@combatidle')
-    for mode,src,speed in [('walk','Walk',150),('run','Run',330)]:
+    directions = {'forward': (0,1,0), 'back': (0,-1,0), 'left': (-1,0,0), 'right': (1,0,0)}
+    for mode,src in [('walk','Walk'),('run','Run')]:
         for direction,compass in [('forward','N'),('back','S'),('left','W'),('right','E')]:
-            vector={'forward':(0,speed,0),'back':(0,-speed,0),'left':(-speed,0,0),'right':(speed,0,0)}[direction]
             for suffix in ('','1h'):
                 clip='a_'+('Combatwalk' if mode=='walk' and suffix else src)+compass
-                i.loop_guard(out,mode+direction+suffix,clip,vector)
+                i.loop_guard(out,mode+direction+suffix,clip,directions[direction])
     i.weapon_guard(out)
     i.clinch(out)
     t,p=i.segment(i.clip('guard','@Block'))
@@ -715,9 +739,8 @@ def main():
     records,i.group_records=i.group_records,{}
     i.loop_guard(wounded,'idle1h','@Wounded_idle')
     for direction,compass in [('forward','N'),('back','S'),('left','W'),('right','E')]:
-        vector={'forward':(0,150,0),'back':(0,-150,0),'left':(-150,0,0),'right':(150,0,0)}[direction]
         for suffix in ('','1h'):
-            i.loop_guard(wounded,'walk'+direction+suffix,'a_Hurtwalk'+compass,vector)
+            i.loop_guard(wounded,'walk'+direction+suffix,'a_Hurtwalk'+compass,directions[direction])
     i.weapon_guard(wounded,(('chop','@attack_wounded_1'),('slash','@attack_wounded_2'),('thrust','@attack_wounded_1')))
     wounded_records,i.group_records=i.group_records,records
     i.player_grab(out)
