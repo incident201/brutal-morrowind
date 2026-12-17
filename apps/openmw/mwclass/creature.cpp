@@ -278,6 +278,12 @@ namespace MWClass
                 weapon = *weaponslot;
         }
 
+        if (!weapon.isEmpty() && MWMechanics::usesNpcMelee(ptr))
+        {
+            Actor::hit(ptr, attackStrength, attackWindUp, type, victim, hitPosition, success, contactPart, false, nullptr);
+            return;
+        }
+
         MWMechanics::applyFatigueLoss(ptr, weapon, attackStrength);
 
         if (victim.isEmpty() || MWMechanics::isPairedHitProtected(victim))
@@ -351,13 +357,14 @@ namespace MWClass
             MWMechanics::getHandToHandDamage(ptr, victim, damage, healthdmg, attackStrength);
         }
 
+        MWMechanics::WeaponGuardContact guard;
         if (!bodyInReach)
         {
             const bool blocked = MWMechanics::blockMeleeAttack(
-                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart);
-            MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type,
-                attackStrength, attackWindUp, 0.f, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee,
-                0, false, blocked, contactPart);
+                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard);
+            MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
+                attackWindUp, 0.f, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, 0, false,
+                blocked, contactPart, false, nullptr, false, false, false, &guard);
             return;
         }
 
@@ -368,19 +375,21 @@ namespace MWClass
 
         MWMechanics::applyElementalShields(ptr, victim);
 
-        const bool brutalBlocked = MWMechanics::blockMeleeAttack(ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart);
+        const bool brutalBlocked = MWMechanics::blockMeleeAttack(
+            ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard);
         if (brutalBlocked)
             damage = 0;
 
         MWMechanics::diseaseContact(victim, ptr);
 
-        MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength, attackWindUp,
-            damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, 0, false, brutalBlocked, contactPart,
-            false, nullptr, false, appliedOnStrikeMagic);
+        MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
+            attackWindUp, damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, 0, false,
+            brutalBlocked, contactPart, false, nullptr, false, appliedOnStrikeMagic, false, &guard);
     }
 
     void Creature::onHit(const MWWorld::Ptr& ptr, const std::map<std::string, float>& damages, ESM::RefId object,
-        const MWWorld::Ptr& attacker, bool successful, MWMechanics::DamageSourceType sourceType, bool, bool weak, bool, bool ignoreStagger) const
+        const MWWorld::Ptr& attacker, bool successful, MWMechanics::DamageSourceType sourceType, bool charged,
+        bool weak, bool specialMelee, bool ignoreStagger) const
     {
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
         const bool wasDead = stats.isDead();
@@ -469,22 +478,37 @@ namespace MWClass
             }
         }
 
-        if (hasDamage && !weak && !ignoreStagger)
+        if (hasDamage && !attacker.isEmpty() && !weak)
         {
-            if (!attacker.isEmpty())
+            const bool humanoid = MWMechanics::usesNpcMelee(ptr);
+            const auto reaction = hitResponse(stats,
+                humanoid && sourceType == MWMechanics::DamageSourceType::Melee && !specialMelee,
+                charged, weak, ignoreStagger);
+            const bool falling = healthDamage > 0.f && reaction.interruptsLeap(ptr, stats)
+                && queueMeleeFall(ptr, attacker, stats);
+            if (reaction.allowed && !falling)
             {
-                // Check for knockdown
-                float agilityTerm = stats.getAttribute(ESM::Attribute::Agility).getModified()
-                    * getGmst().fKnockDownMult->mValue.getFloat();
-                float knockdownTerm = stats.getAttribute(ESM::Attribute::Agility).getModified()
-                        * getGmst().iKnockDownOddsMult->mValue.getInteger() * 0.01f
-                    + getGmst().iKnockDownOddsBase->mValue.getInteger();
-                auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-                if (hasHealthDamage && agilityTerm <= healthDamage && knockdownTerm <= Misc::Rng::roll0to99(prng))
-                    stats.setKnockedDown(true);
+                const float hurtFraction = Settings::game().mNpcHurtHealthFraction;
+                if (humanoid && hurtFraction > 0.f)
+                {
+                    if (hasHealthDamage && healthDamage >= hurtFraction * stats.getHealth().getModified())
+                        stats.setHitRecovery(true);
+                }
                 else
-                    stats.setHitRecovery(true); // Is this supposed to always occur?
+                {
+                    const float agility = stats.getAttribute(ESM::Attribute::Agility).getModified();
+                    const float agilityTerm = agility * getGmst().fKnockDownMult->mValue.getFloat();
+                    const float knockdownTerm = agility * getGmst().iKnockDownOddsMult->mValue.getInteger() * .01f
+                        + getGmst().iKnockDownOddsBase->mValue.getInteger();
+                    auto& prng = MWBase::Environment::get().getWorld()->getPrng();
+                    if (hasHealthDamage && agilityTerm <= healthDamage && knockdownTerm <= Misc::Rng::roll0to99(prng))
+                        stats.setKnockedDown(true);
+                    else
+                        stats.setHitRecovery(true);
+                }
             }
+            if (humanoid)
+                reaction.record(stats, healthDamage, weak);
         }
 
         if (!wasDead && stats.isDead())

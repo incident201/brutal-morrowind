@@ -19,7 +19,7 @@ source_group(apps/openmw FILES main.cpp androidmain.cpp ${OPENMW_SOURCES} ${OPEN
 
 add_openmw_dir (mwrender
     actors objects sceneryrepair sackskin corpsebatcher renderingmanager animation rotatecontroller sky skyutil npcanimation playerviewcollision clinchpose npcguardpose npcguardtwopose swordwallcontact objectgrip npcblood brutalblood cutsurface limbsevering esm4npcanimation vismask
-    creatureanimation effectmanager util renderinginterface pathgrid rendermode weaponanimation projectilemodel screenshotmanager
+    creatureanimation effectmanager util renderinginterface pathgrid rendermode weaponanimation weaponactoranimation projectilemodel screenshotmanager
     joltdebugdraw globalmap characterpreview camera localmap water terrainstorage ripplesimulation
     renderbin actoranimation landmanager navmesh actorspaths recastmesh fogmanager objectpaging groundcover
     postprocessor pingpongcull luminancecalculator pingpongcanvas transparentpass opaqueblit waterawaretransparentbin precipitationocclusion ripples
@@ -102,7 +102,7 @@ add_openmw_dir (mwmechanics
     drawstate spells activespells npcstats aipackage aisequence aipursue alchemy aiwander aitravel aifollow aiavoiddoor aiyield aibreathe
     aicast aiescort aiface aiactivate aicombat recharge repair enchanting pathfinding pathgrid security spellcasting spellresistance
     disease pickpocket levelledlist combat steering obstacle autocalcspell difficultyscaling aicombataction summoning
-    character actors swordclinch playergrab npcapproach objects aistate weaponpriority spellpriority weapontype spellutil brutalfootsteps
+    character actors swordclinch playergrab npcapproach npcpairedcombat objects aistate weaponpriority spellpriority weapontype spellutil brutalfootsteps
     spelleffects
     )
 

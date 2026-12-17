@@ -12,6 +12,7 @@ namespace MWMechanics::BrutalNpcCombat
     constexpr double PressureWindow = 1.8;
     constexpr float GuardReserve = .12f;
     constexpr float CounterDelay = 1.6f;
+    constexpr float GuardImpactPeak = .075f;
     constexpr double GuardDelay = .55;
     constexpr double GuardBreakReaction = .85;
     constexpr double CounterPoise = .55;
@@ -35,6 +36,7 @@ namespace MWMechanics::BrutalNpcCombat
 
         BrutalNpcAction mLastAction = BrutalNpcAction::None;
         double mLastActionAt = -1e9;
+        double mLastGuardContact = -1e9;
         int mLightPressure = 0;
         double mLastLightAt = -1e9;
         struct Loss { double time; float health; };

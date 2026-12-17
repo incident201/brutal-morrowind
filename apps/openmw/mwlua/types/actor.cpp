@@ -694,7 +694,7 @@ namespace MWLua
                     stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
                 }
                 const auto reload = [world](const MWWorld::Ptr& ptr) {
-                    if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(ptr)))
+                    if (auto* animation = dynamic_cast<MWRender::WeaponActorAnimation*>(world->getAnimation(ptr)))
                         animation->reloadBrutalAnimations();
                 };
                 if (!MWMechanics::brutalDualWield())
@@ -719,9 +719,11 @@ namespace MWLua
                     {
                         if (ptr == player)
                             continue;
-                        if (oldNpc != g.mBrutalClassicNpcAnimations && ptr.getClass().isNpc())
+                        const bool changePack = oldNpc != g.mBrutalClassicNpcAnimations;
+                        if (changePack && (ptr.getClass().isNpc()
+                                || (ptr.getClass().isBipedal(ptr) && ptr.getClass().hasInventoryStore(ptr))))
                             reload(ptr);
-                        else if (oldBlood != g.mNpcBloodDecals)
+                        if (oldBlood != g.mNpcBloodDecals && !(changePack && ptr.getClass().isNpc()))
                         {
                             // A skeleton reload stops an existing ragdoll.
                             // Decals only need the current skin and its cuts.
@@ -1176,10 +1178,11 @@ namespace MWLua
             state["hasRootRotationController"] = animation->hasRootRotationControllerForAudit();
             if (const auto root = animation->getBoneWorldMatrix("Bip01"))
                 state["rootForward"] = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), *root);
-            for (const auto& [field, bone] : std::array<std::pair<const char*, const char*>, 16>{ {
+            for (const auto& [field, bone] : std::array<std::pair<const char*, const char*>, 18>{ {
                 { "head", "Bip01 Head" }, { "neck", "Bip01 Neck" }, { "pelvis", "Bip01 Pelvis" },
                 { "waist", "Bip01 Spine1" },
                 { "leftFoot", "Bip01 L Foot" }, { "rightFoot", "Bip01 R Foot" },
+                { "leftToe", "Bip01 L Toe0" }, { "rightToe", "Bip01 R Toe0" },
                 { "leftKnee", "Bip01 L Calf" }, { "rightKnee", "Bip01 R Calf" },
                 { "leftHip", "Bip01 L Thigh" }, { "rightHip", "Bip01 R Thigh" },
                 { "leftShoulder", "Bip01 L UpperArm" }, { "rightShoulder", "Bip01 R UpperArm" },
@@ -1187,6 +1190,11 @@ namespace MWLua
                 { "leftHand", "Bip01 L Hand" }, { "rightHand", "Bip01 R Hand" } } })
                 if (const auto matrix = animation->getBoneWorldMatrix(bone))
                     state[field] = osg::Vec3f(matrix->getTrans());
+            if (const auto weapon = animation->getBoneWorldMatrix("Weapon Bone"))
+            {
+                state["weaponOrigin"] = osg::Vec3f(weapon->getTrans());
+                state["weaponAxis"] = osg::Matrixf::transform3x3(osg::Y_AXIS, *weapon);
+            }
             if (const auto head = animation->getBoneWorldMatrix("Bip01 Head"))
             {
                 // Read actual rendered bone orientation, not the latest physics target.
@@ -1194,15 +1202,17 @@ namespace MWLua
                 state["headForward"] = osg::Matrixf::transform3x3(osg::Vec3f(0,1,0), *head);
                 state["headUp"] = osg::Matrixf::transform3x3(osg::Vec3f(0,0,1), *head);
             }
-            if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
+            if (const auto* armed = dynamic_cast<const MWRender::WeaponActorAnimation*>(animation))
             {
                 sol::table shield(lua->unsafeState(), sol::create);
-                for (const auto& [name, value] : npc->getShieldGeometryForAudit()) shield[name] = value;
+                for (const auto& [name, value] : armed->getShieldGeometryForAudit())
+                    shield[name] = value;
                 state["shieldGeometry"] = std::move(shield);
+            }
+            if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
                 if (const auto* body = npc->getBodyAwarenessAnimation())
                     if (const auto matrix = body->getBoneWorldMatrix("Bip01 Head"))
                         state["bodyHead"] = osg::Vec3f(matrix->getTrans());
-            }
             return state;
         };
 
@@ -1558,11 +1568,21 @@ namespace MWLua
             result["attackKind"] = stats.mBrutalAttackKind;
             result["wounded"] = MWMechanics::isBrutalWoundedNpc(ptr);
             const MWRender::Animation* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
+            result["creatureMelee"] = animation && animation->usesCreatureMelee();
             result["weaponsShown"] = animation && animation->getWeaponsShown();
             result["carriedLeftShown"] = animation && animation->getCarriedLeftShown();
-            if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
+            if (const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(animation))
                 result["weaponAttached"] = npc->getPartNode(ESM::PRT_Weapon) != nullptr;
             result["woundedClips"] = animation && animation->isBrutalWounded();
+            if (animation)
+            {
+                // Inspect the clips actually driving each layer, not just
+                // the inventory or the list of available group names.
+                result["pairedRight"] = animation->getNpcPairedSource(MWRender::BoneGroup_RightArm);
+                result["pairedLeft"] = animation->getNpcPairedSource(MWRender::BoneGroup_LeftArm);
+                result["pairedTorso"] = animation->getNpcPairedSource(MWRender::BoneGroup_Torso);
+                result["pairedLegs"] = animation->getNpcPairedSource(MWRender::BoneGroup_LowerBody);
+            }
             result["fleeing"] = stats.getAiSequence().isFleeing();
             result["brutalFleeing"] = stats.getAiSequence().isBrutalFleeing();
             result["externalControlLock"] = stats.mBrutalExternalControlLock;
@@ -1578,7 +1598,7 @@ namespace MWLua
         };
         actor["_getNpcGuardGeometryForAudit"] = [lua = context.mLua](const Object& object) {
             sol::table result(lua->unsafeState(), sol::create);
-            const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(
+            const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
             if (!npc)
                 return result;
@@ -1601,6 +1621,7 @@ namespace MWLua
             result["referenceReady"] = a.referenceReady;
             result["sourceTime"] = a.sourceTime;
             result["sourceHoldTime"] = a.sourceHoldTime;
+            result["impactWeight"] = a.impactWeight;
             result["searchCandidates"] = a.searchCandidates;
             result["frame"] = a.frame;
             result["weight"] = a.weight;
@@ -1716,7 +1737,7 @@ namespace MWLua
             return result;
         };
         actor["_requestNpcGuardRigForAudit"] = [](const Object& object) {
-            auto* npc = dynamic_cast<MWRender::NpcAnimation*>(
+            auto* npc = dynamic_cast<MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
             if (!npc)
                 return false;
@@ -1726,7 +1747,7 @@ namespace MWLua
         actor["_getNpcGuardRigForAudit"] = [lua = context.mLua](const Object& object) {
             sol::table result(lua->unsafeState(), sol::create);
             result["valid"] = false;
-            const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(
+            const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
             if (!npc)
                 return result;
@@ -1760,7 +1781,7 @@ namespace MWLua
                                                   const Object& object, Misc::FiniteVec3f origin, Misc::FiniteVec3f end) {
             sol::table result(lua->unsafeState(), sol::create);
             result["valid"] = false;
-            const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(
+            const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
             if (npc)
                 if (const auto trace = npc->traceNpcGuardMeshForAudit(origin, end))
@@ -1949,7 +1970,8 @@ namespace MWLua
                         : healthNowBeforeOnHit;
                     const float fatigueBefore = stats.getFatigue().getCurrent();
                     const float maximumHealth = stats.getHealth().getModified();
-                    const bool light = target.getClass().isNpc() && target != MWMechanics::getPlayer()
+                    const bool npcMelee = target != MWMechanics::getPlayer() && MWMechanics::usesNpcMelee(target);
+                    const bool light = npcMelee
                         && Settings::game().mBrutalEnabled && attackerPtr == MWMechanics::getPlayer()
                         && sourceType == MWMechanics::DamageSourceType::Melee && !charged && !specialMelee;
                     const auto hpDamage = damages.find("health");
@@ -1990,7 +2012,7 @@ namespace MWLua
                         auto appliedDamage = damages;
                         if (cutWrists)
                             appliedDamage["health"] = std::max(0.f, healthNowBeforeOnHit - 1.f);
-                        if (ordinaryKick && target.getClass().isNpc() && target != MWMechanics::getPlayer()
+                        if (ordinaryKick && npcMelee
                             && Settings::game().mDarkMessiahNpcCombat && Settings::game().mBrutalStamina
                             && Settings::game().mBrutalStaminaCombat)
                         {
@@ -2165,6 +2187,7 @@ namespace MWLua
                             sol::table receipt = view.newTable();
                             receipt["attackId"] = attackId;
                             receipt["allowHitReaction"] = allowReaction;
+                            receipt["lightMeleeReaction"] = light;
                             receipt["aliveBefore"] = aliveBefore;
                             receipt["deadAfter"] = stats.isDead();
                             receipt["actualHealthDamage"] = healthDamage;

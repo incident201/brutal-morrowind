@@ -2,6 +2,7 @@
 #define OPENMW_MECHANICS_COMBAT_H
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -47,6 +48,8 @@ namespace MWMechanics
         const MWWorld::Ptr& weapon, int attackType, float magicWindowSeconds = sBrutalLethalMagicWindow);
     void startMagicLethalRagdoll(const MWWorld::Ptr& target, const osg::Vec3f& velocity, const osg::Vec3f& hitPoint);
 
+    // NPC melee tactics and poses also apply to suitably equipped humanoid creatures.
+    bool usesNpcMelee(const MWWorld::Ptr& actor);
     std::uint64_t nextCombatAttackId();
     std::uint64_t getLastCombatAttackId();
     void restoreCombatAttackId(std::uint64_t id);
@@ -74,11 +77,22 @@ namespace MWMechanics
         BrutalParry_Timed = 3, // our timed parry: deflected and the attacker recoils
     };
 
-    bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
-        float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart, bool brutalPowered = false);
+    // A parrying weapon can break or be disarmed before Lua receives the hit.
+    // Preserve its record and the actual guard surface separately from the
+    // body hit used by damage, enchantments and follow-through.
+    struct WeaponGuardContact
+    {
+        ESM::RefId mWeapon;
+        osg::Vec3f mPoint;
+        std::string mTexture;
+    };
 
-    // Dark Messiah melee NPC shield bash (@attack_bash) & kick (@attack_kick) resolution against target.
-    void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, bool isBash,
+    bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
+        float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
+        WeaponGuardContact& guard, bool brutalPowered = false);
+
+    enum class GuardImpact { Shield, Kick, Haft, OpeningKick };
+    void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
         const osg::Vec3f& pushDirection);
 
     /// @return does normal weapon resistance and weakness apply to the weapon?

@@ -79,6 +79,7 @@
 
 #include "../mwmechanics/character.hpp" // FIXME: for MWMechanics::Priority
 #include "../mwmechanics/creaturestats.hpp"
+#include "../mwmechanics/drawstate.hpp"
 #include "../mwmechanics/weapontype.hpp"
 
 #include "actorutil.hpp"
@@ -1117,12 +1118,15 @@ namespace MWRender
 
         std::shared_ptr<const SceneUtil::AnimBlendRules> mAnimBlendRules;
         bool mImportedNpcBlending = false;
+        bool mCreatureMeleeSource = false;
+        bool mNpcPairedReaction = false;
         bool mImportedFamilyArms = false;
         bool mImportedFarArms = false; // Dagger and staff sets: see familyClinchArmBlendRules.
         bool mImportedDaggerArms = false;
         bool mImportedPairedArms = false;
         bool mImportedBow = false;
         bool mNpcCombatWalk = false;
+        std::string mNpcPairedFamily;
         // Dark Messiah's wounded NPC set: the same group names, used only while the actor is wounded.
         bool mBrutalWounded = false;
         // Timing/text-key-only source that drives mirrored body-awareness/shadow clips
@@ -1514,8 +1518,10 @@ namespace MWRender
         mAnimSources.push_back(animsrc);
 
         mSupportedDirections.clear();
-        for (const std::string& group : mAnimSources.back()->getTextKeys().getGroups())
-            mSupportedAnimations.insert(group);
+        const bool pairedNpc = kfname.value().starts_with("animations/brutal_paired/");
+        if (!pairedNpc && !(mCreatureMelee && kfname.value().starts_with("animations/brutal_npc/")))
+            for (const std::string& group : mAnimSources.back()->getTextKeys().getGroups())
+                mSupportedAnimations.insert(group);
 
         if (bodySyncOnly)
             return animsrc;
@@ -1550,16 +1556,25 @@ namespace MWRender
 
         // This private NPC import opts into its own authored transition rules.
         // Do not enable global vanilla/player smoothing or inherit global rules.
-        const bool importedNpc = mPtr.getClass().isNpc()
+        const bool importedNpc = (mPtr.getClass().isNpc() || mCreatureMelee)
             && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr()
-            && (kfname.value().starts_with("animations/brutal_npc/") || kfname.value().starts_with("animations/brutal_npc_wounded/"));
+            && (pairedNpc || kfname.value().starts_with("animations/brutal_npc/")
+                || kfname.value().starts_with("animations/brutal_npc_beast/")
+                || kfname.value().starts_with("animations/brutal_npc_wounded/"));
+        animsrc->mCreatureMeleeSource = importedNpc && mCreatureMelee;
         const auto filename = kfname.filename().value();
         animsrc->mNpcCombatWalk = importedNpc && filename.starts_with("walk");
-        animsrc->mBrutalWounded = kfname.value().starts_with("animations/brutal_npc_wounded/");
+        animsrc->mNpcPairedReaction = pairedNpc
+            && (filename.starts_with("hit") || filename.starts_with("brutal_hit")
+                || filename.starts_with("brutal_push_") || filename.starts_with("brutal_parrybroken"));
+        animsrc->mBrutalWounded = kfname.value().starts_with("animations/brutal_npc_wounded/")
+            || (pairedNpc && kfname.value().find("/wounded/") != std::string_view::npos);
         if (animsrc->mNpcCombatWalk)
         {
-            for (std::string_view group : { "walkforward1h", "walkback1h", "walkleft1h", "walkright1h" })
+            for (std::string_view group : animsrc->getTextKeys().getGroups())
             {
+                if (!group.starts_with("walk"))
+                    continue;
                 std::array<float, 4> bounds{ -1.f, -1.f, -1.f, -1.f };
                 std::array<float, 2> contacts{ -1.f, -1.f };
                 bool duplicate = false;
@@ -1670,14 +1685,67 @@ namespace MWRender
         mSupportedAnimations.clear();
         mSupportedDirections.clear();
         mAnimSources.clear();
+        mNpcPairedFamily.clear();
+        mNpcWeaponTip = mNpcWeaponButt = 0.f;
+        mNpcMeleeGroups.clear();
         mGroupTimeMaps.clear();
 
         mAnimVelocities.clear();
     }
 
+    void Animation::selectNpcMeleeFamily(std::string_view family, const std::string& model)
+    {
+        // One-handed NPC clips normally belong to the base animation set.
+        // On a creature they are an optional layer, just like a paired set.
+        const bool creatureOneHanded = mCreatureMelee && family.empty();
+        if (family == mNpcPairedFamily && (!family.empty() || creatureOneHanded == !mNpcMeleeGroups.empty()))
+            return;
+        mNpcPairedFamily.clear();
+        mNpcWeaponTip = mNpcWeaponButt = 0.f;
+        mNpcMeleeGroups.clear();
+        mAnimVelocities.clear();
+        mSupportedDirections.clear();
+        if (family.empty() && !creatureOneHanded)
+            return;
+
+        // A disarm, pickup or spell switch can bring back the same weapon.
+        // Never bind another copy of a previously loaded set.
+        if (!creatureOneHanded && !std::ranges::any_of(mAnimSources, [family](const auto& source) {
+                return source->mNpcPairedFamily == family;
+            }))
+        {
+            const std::size_t first = mAnimSources.size();
+            loadAdditionalAnimations(VFS::Path::toNormalized("meshes/brutal_paired/" + std::string(family) + ".nif"), model);
+            if (first == mAnimSources.size())
+                return;
+            for (std::size_t i = first; i < mAnimSources.size(); ++i)
+                mAnimSources[i]->mNpcPairedFamily = family;
+        }
+        mNpcPairedFamily = family;
+        for (const auto& source : mAnimSources)
+        {
+            if (source->mNpcPairedFamily != family || (creatureOneHanded && !source->mCreatureMeleeSource))
+                continue;
+            const auto& groups = source->getTextKeys().getGroups();
+            mNpcMeleeGroups.insert(groups.begin(), groups.end());
+        }
+    }
+
     bool Animation::sourceInUse(const AnimSource& source) const
     {
-        return (!source.mNpcCombatWalk || mNpcCombatWalking) && (!source.mBrutalWounded || mBrutalWounded);
+        // A creature can learn its one-handed set after the paired set.
+        // Overlapping hit and attack names must not depend on load order.
+        if (source.mCreatureMeleeSource && (!mCreatureMelee
+                || source.mNpcPairedFamily.empty() != mNpcPairedFamily.empty()
+                || mPtr.getClass().getCreatureStats(mPtr).getDrawState() != MWMechanics::DrawState::Weapon))
+            return false;
+        return (source.mNpcPairedFamily.empty() || source.mNpcPairedFamily == mNpcPairedFamily)
+            // A carried weapon can remain equipped while the actor is
+            // casting or unarmed. Keep those reactions free of its grip.
+            && (!source.mNpcPairedReaction
+                || mPtr.getClass().getCreatureStats(mPtr).getDrawState() == MWMechanics::DrawState::Weapon)
+            && (!source.mNpcCombatWalk || mNpcCombatWalking || !source.mNpcPairedFamily.empty())
+            && (!source.mBrutalWounded || mBrutalWounded);
     }
 
     bool Animation::setNpcCombatWalking(bool inCombat)
@@ -1720,7 +1788,10 @@ namespace MWRender
 
     bool Animation::hasAnimation(std::string_view anim) const
     {
-        return mSupportedAnimations.find(anim) != mSupportedAnimations.end();
+        return mSupportedAnimations.contains(anim)
+            || (mNpcMeleeGroups.contains(anim)
+                && (!mCreatureMelee
+                    || mPtr.getClass().getCreatureStats(mPtr).getDrawState() == MWMechanics::DrawState::Weapon));
     }
 
     bool Animation::isLoopingAnimation(std::string_view group) const
@@ -1829,28 +1900,55 @@ namespace MWRender
         return -1.f;
     }
 
-    bool Animation::canCarryNpcWalkPhase(std::string_view from, std::string_view to) const
+    float Animation::getNpcStrideStart(std::string_view from, std::string_view to) const
     {
-        if (to != "walkforward1h" && to != "walkback1h" && to != "walkleft1h" && to != "walkright1h")
-            return false;
         const auto playing = mStates.find(from);
         if (playing == mStates.end())
-            return false;
+            return 0.f;
         const auto& oldSource = *playing->second.mSource;
+        const float phase = std::clamp(playing->second.getCompletion(), 0.f, 1.f);
         const auto oldCycle = oldSource.mCombatWalkPhases.find(from);
-        if (oldCycle == oldSource.mCombatWalkPhases.end())
-            return false;
-        const auto compatible = [&](const AnimSource& next) {
+        const bool paired = !oldSource.mNpcPairedFamily.empty() && from != to;
+        if (!paired && oldCycle == oldSource.mCombatWalkPhases.end())
+            return 0.f;
+        const auto start = [&](const AnimSource& next) {
+            // The import matches the hock and toe trajectories of the native
+            // beast cycles. A mirrored phase still plays forward. Only the
+            // selected destination clip can supply its transition markers.
+            if (paired && oldSource.mNpcPairedFamily == next.mNpcPairedFamily)
+            {
+                constexpr std::string_view match = ": match ", mirror = ": mirror ";
+                float pivot = -1.f, end = 0.f, direction = 1.f;
+                for (const auto& [time, key] : next.getTextKeys())
+                {
+                    if (!key.starts_with(to))
+                        continue;
+                    const auto action = std::string_view(key).substr(to.size());
+                    if (action == ": loop stop")
+                        end = time;
+                    else if (action.starts_with(match) && action.substr(match.size()) == from)
+                        pivot = time;
+                    else if (action.starts_with(mirror) && action.substr(mirror.size()) == from)
+                    {
+                        pivot = time;
+                        direction = -1.f;
+                    }
+                }
+                if (pivot >= 0.f && pivot < end)
+                    return std::fmod(1.f + pivot / end + direction * phase, 1.f);
+            }
             const auto nextCycle = next.mCombatWalkPhases.find(to);
-            return oldSource.mBrutalWounded == next.mBrutalWounded
+            if (oldCycle != oldSource.mCombatWalkPhases.end() && oldSource.mBrutalWounded == next.mBrutalWounded
                 && nextCycle != next.mCombatWalkPhases.end()
                 && std::abs(oldCycle->second[0] - nextCycle->second[0]) < .001f
-                && std::abs(oldCycle->second[1] - nextCycle->second[1]) < .001f;
+                && std::abs(oldCycle->second[1] - nextCycle->second[1]) < .001f)
+                return phase;
+            return 0.f;
         };
         // The caller removes the outgoing movement before play(). A same-name
         // forced refresh can therefore select a different source/family.
         if (const auto existing = mStates.find(to); from != to && existing != mStates.end())
-            return compatible(*existing->second.mSource);
+            return start(*existing->second.mSource);
         // Use the old playing source, even if its healthy/wounded family has
         // just become unavailable, and select the next exactly as play() does.
         for (auto it = mAnimSources.rbegin(); it != mAnimSources.rend(); ++it)
@@ -1860,9 +1958,9 @@ namespace MWRender
             AnimState candidate;
             if (!reset(candidate, (*it)->getTextKeys(), to, "start", "stop", 0.f, true))
                 continue;
-            return compatible(**it);
+            return start(**it);
         }
-        return false;
+        return 0.f;
     }
 
     void Animation::getTextKeyMaps(std::vector<const SceneUtil::TextKeyMap*>& out) const
@@ -2529,7 +2627,7 @@ namespace MWRender
     {
         if (!mNpcCombatWalking || !Settings::game().mBrutalEnabled || !Settings::game().mDarkMessiahNpcCombat
             || mPtr.isEmpty() || mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr()
-            || !mPtr.getClass().isNpc() || !mPtr.getRefData().getCustomData()
+            || (!mPtr.getClass().isNpc() && !mCreatureMelee) || !mPtr.getRefData().getCustomData()
             || mPtr.getClass().getCreatureStats(mPtr).isDead())
             return false;
         ESM::RefId weaponType;
@@ -2568,7 +2666,7 @@ namespace MWRender
         {
             osg::Node* node = it->first;
             if (!mRagdollPose && !mPtr.isEmpty()
-                && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr() && mPtr.getClass().isNpc()
+                && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr() && (mPtr.getClass().isNpc() || mCreatureMelee)
                 && dynamic_cast<RotateController*>(it->second.get()))
                 if (auto* nif = dynamic_cast<NifOsg::MatrixTransform*>(node))
                     // Do not leave the last procedural rotation behind when
@@ -2656,7 +2754,7 @@ namespace MWRender
                 const bool npcLocomotion = stateData.mGroupname.starts_with("walk")
                     || stateData.mGroupname.starts_with("run") || stateData.mGroupname.starts_with("turn")
                     || stateData.mGroupname.starts_with("idle") || stateData.mGroupname.starts_with("sneak");
-                const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty() && mPtr.getClass().isNpc()
+                const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty() && (mPtr.getClass().isNpc() || mCreatureMelee)
                     && stateData.mStartKey == "brutal guard hold";
                 const auto poseRules = npcFallbackHistory
                     ? npcFallbackPoseRules(npcLocomotion, blendMask == 0 && stateData.mGroupname.starts_with("weapon"))
@@ -2766,7 +2864,7 @@ namespace MWRender
                             callback = handleBlendTransform<NifAnimBlendController>(node, it->second,
                                 mAnimBlendControllers, stateData, rules, active->second);
                         }
-                        else if (playerArm || (!mPtr.isEmpty() && mPtr.getClass().isNpc()))
+                        else if (playerArm || (!mPtr.isEmpty() && (mPtr.getClass().isNpc() || mCreatureMelee)))
                             // A raw callback now owns this node. Its last displayed
                             // pose must not be replaced by stale cached history
                             // when scoped blending becomes active again.
@@ -2856,6 +2954,14 @@ namespace MWRender
                 if (state.second.mTime == timePtr)
                     return state.first;
         return "";
+    }
+
+    std::string_view Animation::getNpcPairedSource(BoneGroup group) const
+    {
+        const auto it = mStates.find(getActiveGroup(group));
+        if (it == mStates.end() || !it->second.mSource)
+            return {};
+        return it->second.mSource->mNpcPairedFamily;
     }
 
     std::optional<osg::Vec3f> Animation::getAttackView() const
@@ -4050,7 +4156,7 @@ namespace MWRender
         mHeadController = addRotateController("bip01 head");
         mSpineController = addRotateController("bip01 spine1");
         mRootController = addRotateController("bip01");
-        if (!mPtr.isEmpty() && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr() && mPtr.getClass().isNpc())
+        if (!mPtr.isEmpty() && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr() && (mPtr.getClass().isNpc() || mCreatureMelee))
             updateRotationControllers();
     }
 

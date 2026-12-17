@@ -1,12 +1,13 @@
 #ifndef GAME_RENDER_NPCANIMATION_H
 #define GAME_RENDER_NPCANIMATION_H
 
+#include <string>
 #include <tuple>
 
 #include "actoranimation.hpp"
 #include "animation.hpp"
 #include "npcblood.hpp"
-#include "weaponanimation.hpp"
+#include "weaponactoranimation.hpp"
 
 #include <components/esm3/refnum.hpp>
 #include <components/vfs/pathutil.hpp>
@@ -54,7 +55,7 @@ namespace MWRender
     struct LimbSeveringGeometry;
     class ClippedRenderPrewarm;
 
-    class NpcAnimation : public ActorAnimation, public WeaponAnimation, public MWWorld::InventoryStoreListener
+    class NpcAnimation : public WeaponActorAnimation, public MWWorld::InventoryStoreListener
     {
     public:
         void equipmentChanged() override;
@@ -89,85 +90,12 @@ namespace MWRender
             osg::Vec3f currentBase, currentTip, currentContactPoint;
         };
 
-        struct NpcGuardMeshTrace
-        {
-            unsigned int frame = 0;
-            bool hit = false;
-            float gap = 0.f;
-            osg::Vec3f point;
-        };
-
-        struct NpcGuardRigAudit
-        {
-            unsigned frame = 0;
-            std::map<std::string, osg::Matrixf> matrices;
-            std::map<std::string, osg::Vec3f> vectors;
-            std::map<std::string, float> scalars;
-        };
-
         struct HeldGripPose
         {
             unsigned frame = 0;
             float time = 0.f;
             bool picking = false;
             osg::Vec3f offset, retreat, rightHand, leftHand, item;
-        };
-
-        struct NpcGuardGeometry
-        {
-            bool enabled = false, active = false, shield = false, fitted = false;
-            bool twoHanded = false, leftNatural = false;
-            bool clamped = false, meshAvailable = false;
-            bool jointLimited = false;
-            bool releasing = false;
-            bool recovering = false;
-            bool cacheUsed = false, cacheNegative = false, fullSearch = false;
-            bool sourceGroupMatches = false, sourceBlendActive = false, sourceHoldReached = false;
-            bool referenceReady = false;
-            bool goalNatural = false, goalWorking = false, goalFromSafe = false, pathAccepted = false;
-            unsigned int frame = 0;
-            unsigned int searchCandidates = 0;
-            float weight = 0.f, contactError = 0.f, reachClamp = 0.f;
-            float shoulderError = 0.f, gripError = 0.f;
-            float sourceUpperLength = 0.f, sourceForeLength = 0.f;
-            float finalUpperLength = 0.f, finalForeLength = 0.f;
-            float wristSwingDegrees = 0.f, wristTwistDegrees = 0.f;
-            float palmFlexDegrees = 0.f, palmSideDegrees = 0.f;
-            float forearmTwistDegrees = 0.f, upperSwingDegrees = 0.f;
-            float upperTwistDegrees = 0.f, signedElbowFlexDegrees = 0.f, elbowHingeErrorDegrees = 0.f;
-            float totalPronationDegrees = 0.f, releaseTimeLeft = 0.f, overlayCorrectionDegrees = 0.f;
-            float goalContactError = 0.f, goalTargetError = 0.f, goalReachClamp = 0.f, pathFraction = 0.f;
-            float goalWristSwingDegrees = 0.f, goalWristTwistDegrees = 0.f;
-            float goalPalmFlexDegrees = 0.f, goalPalmSideDegrees = 0.f;
-            float goalForearmTwistDegrees = 0.f, goalUpperSwingDegrees = 0.f, goalUpperTwistDegrees = 0.f;
-            float goalSignedElbowFlexDegrees = 0.f, goalElbowHingeErrorDegrees = 0.f;
-            float goalBodyClearance = 0.f, goalInwardError = 0.f, goalStanceMargin = 0.f;
-            float sourceTime = 0.f, sourceHoldTime = 0.f;
-            float sourceUpperLengthUnscaled = 0.f, sourceForeLengthUnscaled = 0.f;
-            float finalUpperLengthUnscaled = 0.f, finalForeLengthUnscaled = 0.f;
-            float maxLocalOrthoError = 0.f, maxLocalTranslationError = 0.f;
-            float bodyClearance = 0.f;
-            float elbowFlexDegrees = 0.f;
-            float upperLocalOrthoError = 0.f, foreLocalOrthoError = 0.f, handLocalOrthoError = 0.f;
-            float shieldCenterAbovePelvis = 0.f, shieldForwardDistance = 0.f, shieldTiltDegrees = 0.f;
-            float leftGripError = 0.f, leftShoulderError = 0.f;
-            float leftSourceUpperLengthUnscaled = 0.f, leftSourceForeLengthUnscaled = 0.f;
-            float leftFinalUpperLengthUnscaled = 0.f, leftFinalForeLengthUnscaled = 0.f;
-            float leftMaxLocalOrthoError = 0.f, leftMaxLocalTranslationError = 0.f;
-            float leftWristSwingDegrees = 0.f, leftWristTwistDegrees = 0.f;
-            float leftPalmFlexDegrees = 0.f, leftPalmSideDegrees = 0.f;
-            float leftForearmTwistDegrees = 0.f, leftUpperSwingDegrees = 0.f, leftUpperTwistDegrees = 0.f;
-            float leftSignedElbowFlexDegrees = 0.f, leftElbowHingeErrorDegrees = 0.f, leftBodyClearance = 0.f;
-            osg::Vec3f requestedTarget, interceptPoint, sourceContact, itemContact;
-            osg::Vec3f handTarget, sourceWrist, wrist, shoulder, elbow;
-            osg::Vec3f itemAxis, requestedAxis, materialPoint;
-            osg::Vec3f palmForward, palmLateral, palmNormal;
-            osg::Vec3f skeletonShoulder, skeletonElbow, skeletonWrist;
-            osg::Vec3f shieldCenter;
-            osg::Vec3f goalWrist, goalContact;
-            osg::Vec3f guardPelvis, guardTorso, shieldBottom, shieldTop, shieldBackPoint, shieldFrontPoint;
-            osg::Vec3f renderActorOrigin, renderActorRight, renderActorForward, renderActorUp;
-            osg::Vec3f leftSourceWrist, leftShoulder, leftElbow, leftWrist;
         };
 
         // Read-only controller snapshot for comparing real input and rendered
@@ -248,32 +176,6 @@ namespace MWRender
 
         int mPartslots[ESM::PRT_Count]; // Each part slot is taken by clothing, armor, or is empty
         int mPartPriorities[ESM::PRT_Count];
-
-        // Source matrices are restored before every update and blend capture. The
-        // fit is applied only after the whole scene has evaluated its current pose.
-        struct NpcGuardPose;
-        std::shared_ptr<NpcGuardPose> mNpcGuardPose;
-        NpcGuardGeometry mNpcGuardGeometry;
-        void restoreNpcGuardPose();
-        void fitNpcGuardPose(osg::NodeVisitor& visitor);
-        void updateNpcGuardPose(float duration);
-        void clearNpcGuardPose();
-        struct NpcTwoHandGuardPose;
-        std::shared_ptr<NpcTwoHandGuardPose> mNpcTwoHandGuardPose;
-        bool mNpcGuardRigAuditRequested = false;
-        std::optional<NpcGuardRigAudit> mNpcGuardRigAudit;
-        bool usesNpcTwoHandGuard() const;
-        void setNpcTwoHandGuardTarget(bool enabled, const osg::Vec3f& point, const osg::Vec3f& direction);
-        void restoreNpcTwoHandGuardPose();
-        void updateNpcTwoHandGuardPose(float duration);
-        void fitNpcTwoHandGuardPose(osg::NodeVisitor& visitor);
-        void clearNpcTwoHandGuardPose();
-        std::optional<NpcGuardMeshTrace> traceNpcTwoHandGuardMeshForAudit(
-            const osg::Vec3f& origin, const osg::Vec3f& end, bool combat = false) const;
-        bool hasNpcTwoHandGuardMeshForCombat() const;
-        std::optional<NpcGuardMeshTrace> traceNpcGuardMeshSnapshot(
-            const osg::Vec3f& origin, const osg::Vec3f& end, bool combat) const;
-        std::optional<osg::Matrixf> projectileShieldFrame(osg::Node& shield) const;
 
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mClinchSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
@@ -564,17 +466,6 @@ namespace MWRender
         };
         osg::observer_ptr<osg::Node> mBowstringWeaponNode;
         std::vector<BowstringMorph> mBowstringMorphs;
-        struct WeaponHandleSeat
-        {
-            osg::observer_ptr<const osg::Node> source;
-            osg::Vec3f shift;
-            float turn = 0.f;
-            float extension = 0.f;
-            float pommel = 0.f;
-            float cx = 0.f, cz = 0.f, rx = 0.f, rz = 0.f;
-        };
-        // Bounded per-player cache, invalidated when SceneManager replaces a template.
-        std::map<std::tuple<std::string, ESM::RefId, int, bool>, WeaponHandleSeat> mWeaponHandleSeats;
         osg::Matrixf mBowMountAdjust;
         osg::Vec3f mLastBowArrowNock;
         osg::Vec3f mLastBowArrowForward{ 0.f, 1.f, 0.f };
@@ -608,6 +499,12 @@ namespace MWRender
         bool carriesLeftWeapon() const;
         bool carriesShield() const;
         float mAimingFactor;
+
+        bool isWorldActor() const override { return mViewMode == VM_Normal && !mBodyAwareness; }
+        float shieldViewmodelFov() const override
+        {
+            return mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() ? mFirstPersonFieldOfView : 0.f;
+        }
 
         void updateNpcBase();
         void loadNpcAnimations(bool rebuildSkeleton);
@@ -669,10 +566,7 @@ namespace MWRender
         void enableHeadAnimation(bool enable) override;
         int getPartForNodePath(const osg::NodePath& path) const override;
         /// The scene node of an equipped part (for example ESM::PRT_Shield), if it is shown.
-        osg::Node* getPartNode(ESM::PartReferenceType part) const;
-        std::vector<std::array<osg::Vec3f, 3>> getProjectileShieldTriangles() const;
-        ProjectileAttachment attachStuckProjectileToShield(VFS::Path::NormalizedView model, const osg::Vec3f& hitPosition,
-            const osg::Vec3f& flight, const ESM::RefId& item);
+        osg::Node* getPartNode(ESM::PartReferenceType part) const override;
         bool addBloodDecal(const osg::Vec3f& position, const osg::Vec3f& outward,
             std::string_view kind, bool power, int hitPart = -1) override;
         std::string getBloodDecalData() const override;
@@ -720,24 +614,7 @@ namespace MWRender
         void fitNockedArrow();
         bool canFitSwordClinchPose(NpcAnimation& opponent);
         const SwordClinchGeometry& getSwordClinchGeometryForAudit() const { return mSwordClinchGeometry; }
-        // worldPoint is the threatened body point; incomingDirection points
-        // from the attacker towards this NPC. Mesh contact is fitted in front
-        // of that point after the authored pose has been evaluated.
-        void setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
-            const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection = {});
-        const NpcGuardGeometry& getNpcGuardGeometryForAudit() const { return mNpcGuardGeometry; }
-        std::optional<NpcGuardMeshTrace> traceNpcGuardMeshForAudit(
-            const osg::Vec3f& origin, const osg::Vec3f& end) const;
-        // Combat keeps the last actual item-to-actor pose and reprojects it
-        // through the actor's current transform. The audit uses its exact frame.
-        std::optional<NpcGuardMeshTrace> traceNpcGuardMeshForCombat(
-            const osg::Vec3f& origin, const osg::Vec3f& end) const;
-        bool hasNpcGuardMeshForCombat() const;
         bool getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right) const;
-        // Explicit one-shot capture of the next ready post-update paired solve.
-        // No diagnostic maps are allocated during ordinary guard updates.
-        void requestNpcGuardRigAudit();
-        std::optional<NpcGuardRigAudit> getNpcGuardRigForAudit() const;
 
         void configureSwordWallSweep(std::uint64_t swing, std::string_view group, std::string_view key);
         enum class HeldGripResult { Waiting, Placed, Occluded };
@@ -783,7 +660,6 @@ namespace MWRender
             if (played)
                 ++mSwordWallContact.sounds;
         }
-        std::map<std::string, osg::Vec3f> getShieldGeometryForAudit() const;
         osg::Vec3f getStandUpEyeOffset() const;
         osg::Vec3d clearPlayerView(const osg::Vec3d& eye, float radius,
             const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze);
@@ -807,7 +683,7 @@ namespace MWRender
         bool useStableCrossbowCamera() const;
         std::optional<osg::Vec3d> getStableFirstPersonEyeWorld() const;
         /// Reapply a run-time animation option to this actor.
-        void reloadBrutalAnimations();
+        void reloadBrutalAnimations() override;
         const NpcAnimation* getBodyAwarenessAnimation() const { return mBodyAwarenessAnimation.get(); }
         bool useBodyCrouchTransitions() const override;
         bool usePrimaryCrouchTransitions() const override;

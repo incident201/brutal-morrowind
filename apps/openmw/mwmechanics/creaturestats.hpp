@@ -300,6 +300,8 @@ namespace MWMechanics
         // Transient external-AI control arbitration: 0 none, 1 block attack (missile guard),
         // 2 guard melee lock (block attack + move), 3 full lock (pickup, action, bow kick, paired anim).
         int mBrutalExternalControlLock = 0;
+        float mBrutalExternalMeleeRange = 0.f;
+        bool mBrutalExternalPlantedStrike = false;
         bool mBrutalFullBodyRecovery = false;
 
 

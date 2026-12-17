@@ -4,9 +4,9 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 54**. When
-upgrading from 0.5.2 (recipe 51) or a development build with recipe 52 or 53,
-select **Import and play** once. An existing complete recipe 54 import
+The nextgen engine and launcher expect **Dark Messiah recipe 56**. When
+upgrading from 0.5.2 (recipe 51) or a development build with recipe 52–55,
+select **Import and play** once. An existing complete recipe 56 import
 already includes the animations used here. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
 and [engine](../components/misc/darkmessiahdata.hpp) must agree.
@@ -17,8 +17,7 @@ During the braced part of a shield bash or block attack, the NPC can block
 with the moving shield. The melee test uses the shield triangles from the
 animation update, including the transition out of a held guard. The usual
 four-unit contact margin applies. A frontal hit outside that margin can
-reach the body. Stamina, guard breaks and the timing of the counterattack
-still follow the existing combat rules.
+reach the body. The usual stamina and guard break rules apply.
 
 ## Bloodmoon werewolf form
 
@@ -282,17 +281,108 @@ the death camera. The grab and cooldown are transient across loads.
 
 The [grab controller](../apps/openmw/mwmechanics/playergrab.cpp) reads contact
 and release keys from the [paired animation import](../tools/dm-import/scripts/animation/import_npc.py).
-Import recipe 54 builds both tracks locally from the selected Dark Messiah install.
+The importer builds both tracks locally from the selected Dark Messiah install.
+
+### Two-handed NPC combat
+
+With Dark Messiah NPC animations selected, the weapon record determines
+the stance, footwork, grip, hits and recovery. Each NPC loads a set when
+equipping that family, including when switching between two weapons that
+share a Morrowind animation group. These sets leave the player's attacks
+and one-handed NPC attacks alone.
+
+| Weapon | Distinctive moves |
+| --- | --- |
+| Claymore and dai-katana | Diagonal guard, stepping cut, thrust, return cut and riposte |
+| Two-handed axe and pick | Sliding grip, overhead chop, wide cut, kick followed by a chop |
+| Warhammer | Shoulder windup, heavy follow-through, short shove and overhead counter |
+| Spear and halberd | Thrust, double jab, lunge, retreating thrust, butt strike and hook |
+| Staff | Alternating ends, low-to-high strike, sweep and thrust |
+
+[Recipe 56](../tools/dm-import/scripts/animation/import_npc_paired.py) combines
+locally imported motion with authored weapon paths. It solves the two arms
+offline and writes the result in Morrowind's keyframe format. At runtime the
+engine fits the model to the hands and measures the tip. The supporting hand
+can release for balance during a kick. The two-wrist finisher waits for
+that hand to rejoin the grip.
+
+Each two-handed guard has a raise, a settling motion and a breathing loop.
+Only the upper body plays this sequence, so the legs and tail can follow
+the current gait. Both hands follow the weapon as the NPC turns it to meet
+an incoming strike. The guard leaves room in front of the attacker at close
+range. During a braced melee guard the Mercy bridge pauses its movement
+and attacks. A defender advancing under a missile shield can still move.
+
+A confirmed block turns the NPC's weapon across the attacker's view and
+pushes it back. Both hands follow the same rigid weapon. The point of
+contact determines which way a staff tips. A low guard with little room
+behind it can turn in place. A raised shield tips back on both melee and
+projectile hits. The motion peaks after 75 ms and settles by 320 ms if the
+defender keeps blocking. The arm solver reduces movement near a joint limit.
+A melee counter can start once the impact reaches its peak. A disarm,
+guard break or knockdown can interrupt the motion immediately.
+
+A melee weapon block keeps the point on the parrying mesh and the texture
+of the struck face, even if the defender drops the weapon. A metal clash
+produces a brief spray of sparks there. For example, a blow on the wooden
+shaft of an iron spear produces no sparks. The material check uses texture
+names and weapon records as TES3 has no dedicated material field.
+
+Argonians and Khajiit use their own walking, running and turning cycles.
+The importer compares claw clearance and joint rotations during changes
+of pace and direction. It writes entry points for those transitions into
+the clips so the engine can continue the stride. During attacks and recovery
+the solver places the claws and recalculates the knees and hocks from the
+beast skeleton.
+
+Golden Saints, Dremora and other creatures built on the humanoid rig can
+use these weapon sets. The engine checks both arms and legs, the spine,
+and the attachment points for the shield and weapon in the model's rest
+pose. Scaling a whole creature preserves its proportions. The check runs
+when the model loads. A tail, wings, a different skeleton or a missing
+attachment keeps the original animations. Goblins retain their own attacks.
+
+The equipped melee weapon selects one-handed combat with or without a
+shield, or the matching two-handed set. These creatures can guard, counter,
+dodge and jump into an attack. A well-timed player parry staggers them.
+Kicks and charged hits can interrupt a jump before the landing strike.
+Arrows must reach the visible body or shield. Casting, ranged weapons,
+unarmed combat and death still use the creature's own animations. Switching
+back to classic NPC animations also restores the original creature attacks.
+The change does not give creatures NPC dialogue, executions or paired
+grapple scenes.
+
+Dark Messiah NPC combat tactics control the choice of special moves
+independently of the animation selector. The AI considers the available
+space, weapon damage, target distance, fatigue and recent moves. Wide
+cuts need room to the sides. Halberds with strong chop damage use more
+overhead attacks than thrust-oriented spears. A counter requires an actual
+block. The tip position and the travel of the hands set the preferred
+starting distance within the weapon's normal reach. With melee geometry
+enabled, the engine also checks that distance at the moment of contact.
+Stepping back during a windup can make the attacker miss. A reverse staff
+strike uses the length behind the grip. The weapon record still limits
+reach, and timed defense and attack interruption still apply.
+
+The [Mercy bridge](../files/data-brutal/scripts/brutal_morrowind/mercy_compat.lua)
+applies this distance while Mercy runs its fighting decisions. Mercy keeps
+charge and release for normal strikes. A committed step pauses strafing,
+and a special move takes both movement and attack control until it ends.
+The NPC can still enter Mercy's non-fighting, repositioning or casting
+states. Losing the weapon interrupts the remaining strikes in a combination.
 
 ### NPC jumping attacks and lunges
 
 With Dark Messiah NPC combat enabled, opponents with one-handed weapons,
-claymores, battle axes and warhammers can leap down from a ledge or over
-low cover. The guard releases the support hand during the overhead swing.
-Spears and unarmed attacks keep their existing moves.
+claymores, battle axes, warhammers and staves can leap down from a ledge or
+over low cover. Two-handed NPCs use their own overhead landing stroke.
+Spears and halberds can lunge on the ground and never use the leap.
 
 During a sustained pursuit, a retreating opponent can draw a quick lunge,
-a longer windup or an occasional leap. The attacker commits to a direction.
+a longer windup or an occasional leap. Two-handed fighters can react
+earlier to a fast retreat. Before a ground lunge they compare the expected
+gap at impact with the distance covered by the step and the weapon.
+The attacker commits to a direction.
 A sidestep can leave them swinging at empty space. The approach has a
 6–10 second cooldown per attacker and a short reservation on the target
 so several guards cannot jump into the same landing at once.
@@ -312,9 +402,8 @@ Jump damage starts at 1.25 times normal and increases with the drop to a
 maximum of 1.6 times normal. A damaging hit from a high ledge can topple
 the player. A blocked strike or a leap on flat ground cannot trigger that roll.
 
-Recipe 54 adds the three guard animations for these attacks. The Mercy
-compatibility bridge lets an NPC commit to a jump, lunge or grab and
-restores external control when the action ends.
+The Mercy compatibility bridge also protects jumps, lunges and grab throws.
+It restores external control when the action ends.
 
 ### Stamina settings subsection and jump stamina cost
 

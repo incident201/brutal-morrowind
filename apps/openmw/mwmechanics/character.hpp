@@ -178,6 +178,7 @@ namespace MWMechanics
         MWWorld::SafePtr mBrutalNpcActionTarget;
         ESM::RefNum mBrutalNpcActionWeapon;
         ESM::RefNum mBrutalNpcActionShield;
+        ESM::Weapon::AttackType mBrutalNpcStrikeType{ ESM::Weapon::AT_Slash };
         bool mBrutalNpcActionHit1Done{ false };
         bool mBrutalNpcActionHit2Done{ false };
         bool mBrutalNpcActionBraceEnded{ false };
@@ -422,6 +423,7 @@ namespace MWMechanics
         void finishPlayerKnockdownRecovery();
         void refreshJumpAnims(JumpingState jump, bool force = false);
         void refreshMovementAnims(CharacterState movement, bool force = false);
+        bool usesNpcMeleeRig() const;
         bool usesBrutalNpcMeleeMovement() const;
         void refreshIdleAnims(CharacterState idle, bool force = false);
 
@@ -572,7 +574,9 @@ namespace MWMechanics
         bool startBrutalBowKick(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
-        bool startNpcApproach(const NpcApproach& plan, const MWWorld::Ptr& target);
+        bool hasPairedNpcAction(BrutalNpcAction action) const;
+        float getNpcPairedReach() const;
+        bool startNpcApproach(const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed);
         bool isApproaching() const { return mBrutalApproach.active(); }
         BrutalNpcCombat::Group getBrutalNpcGroup(const MWWorld::Ptr& target) const;
         bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
@@ -599,7 +603,8 @@ namespace MWMechanics
         void hitBrutalBowKick();
         void updateBrutalNpcAction();
         void handleBrutalNpcActionKey(std::string_view action);
-        void hitBrutalNpcGuardBreaker(bool isBash);
+        bool hasBrutalNpcActionWeapon() const;
+        void hitBrutalNpcGuardBreaker();
         void hitBrutalNpcActionStrike(float strength, float extraPush);
         void updateBrutalWounded();
         void updateBrutalPickup();

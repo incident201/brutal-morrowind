@@ -1,6 +1,7 @@
 #include "aicombat.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -40,6 +41,7 @@
 #include "creaturestats.hpp"
 #include "difficultyscaling.hpp"
 #include "movement.hpp"
+#include "npcpairedcombat.hpp"
 #include "npcstats.hpp"
 #include "pathgrid.hpp"
 #include "playergrab.hpp"
@@ -87,7 +89,7 @@ namespace MWMechanics
 
         bool darkMessiahMelee(const MWWorld::Ptr& actor, bool ranged)
         {
-            return !ranged && actor.getClass().isNpc() && actor != getPlayer()
+            return !ranged && usesNpcMelee(actor) && actor != getPlayer()
                 && !isWerewolfNpc(actor) && Settings::game().mDarkMessiahNpcCombat;
         }
 
@@ -219,7 +221,7 @@ namespace MWMechanics
 
         float npcDodgeSkillScale(const MWWorld::Ptr& actor)
         {
-            if (!actor.getClass().isNpc())
+            if (!usesNpcMelee(actor))
                 return 1.f;
             const auto& stats = actor.getClass().getCreatureStats(actor);
             const float agility = stats.getAttribute(ESM::Attribute::Agility).getModified();
@@ -231,11 +233,21 @@ namespace MWMechanics
 
         bool isTargetKicking(const MWWorld::Ptr& target, bool* inWindup = nullptr)
         {
-            if (target != getPlayer() && !target.getClass().isNpc())
+            if (target != getPlayer() && !usesNpcMelee(target))
                 return false;
             const auto* anim = MWBase::Environment::get().getWorld()->getAnimation(target);
             if (!anim)
                 return false;
+            // The axe follow-up is a separate attack. Do not keep
+            // defending against a kick once the support hand regrips.
+            if (anim->isPlaying("brutal_npc_kick_swing")
+                && anim->getCurrentTime("brutal_npc_kick_swing")
+                    < anim->getTextKeyTime("brutal_npc_kick_swing", "grip support"))
+            {
+                if (inWindup)
+                    *inWindup = anim->getCurrentTime("brutal_npc_kick_swing") <= .24f;
+                return true;
+            }
             for (const char* g : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low",
                      "brutal_npc_kick", "brutal_npc_bow_kick" })
             {
@@ -306,7 +318,9 @@ namespace MWMechanics
             const auto* activeWt = getWeaponType(activeType);
             const bool oneHanded = hasMeleeDrawn(actor) && (activeWt->mFlags & ESM::WeaponType::TwoHanded) == 0;
             const float skillScale = npcDodgeSkillScale(actor);
-            const bool allowStrike = oneHanded && intent != BrutalNpcCombat::Intent::Recovery
+            const bool paired = characterController.hasPairedNpcAction(BrutalNpcAction::DodgeStrikeRight)
+                && (activeType == ESM::WeaponType::SpearTwoWide || NpcPairedCombat::hasSwingRoom(actor));
+            const bool allowStrike = (oneHanded || paired) && intent != BrutalNpcCombat::Intent::Recovery
                 && !actor.getClass().getCreatureStats(actor).mBrutalNpcCombat.mRecovering
                 && characterController.readyToStartAttack()
                 && (berserk || skillScale >= 1.05f || (kickThreat
@@ -677,12 +691,105 @@ namespace MWMechanics
             storage.mDmApproachProbe -= duration;
         }
 
+        // Both native and external AI enter through the same range, space,
+        // group and cooldown tests. A declined move leaves the normal attack
+        // request intact, including a Lua controller's windup and release.
+        bool tryPairedAttack(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const ESM::Weapon* weapon,
+            CharacterController& controller, AiCombatStorage& storage, float gap, bool kickReady, float cadence)
+        {
+            using A = BrutalNpcAction;
+            if (!weapon || !controller.hasPairedNpcAction(A::WeaponCheck) || gap > storage.mAttackRange
+                || storage.mDmSpecialCooldown > 0.f || !storage.mLOS || isTargetKicking(target))
+                return false;
+            // The first half-second of a planted swing covers about 20
+            // units. Keep closing if the target is already pulling clear.
+            if (storage.mDmTargetWithdrawing && gap + .5f * storage.mDmTargetAwaySpeed - 20.f > storage.mAttackRange)
+                return false;
+            auto& stats = actor.getClass().getCreatureStats(actor);
+            if (stats.mBrutalNpcCombat.mRecovering || stats.mWristWound.active()
+                || !aimsMeleeAt(actor, target))
+                return false;
+            const auto& type = weapon->mData.mType;
+            const bool spear = type == ESM::WeaponType::SpearTwoWide;
+            const bool heavy = type == ESM::WeaponType::BluntTwoClose;
+            const bool close = gap <= 49.f;
+            const bool breaker = storage.mDmGuardBreakerCooldown <= 0.f && target.getClass().isMobile(target);
+            const bool pressure = storage.mDmTargetGuardTime > .65f || storage.mDmCounter.ready();
+            auto& rng = MWBase::Environment::get().getWorld()->getPrng();
+            const float odds = close && (pressure || spear || heavy) ? .72f
+                : storage.mDmBerserk || pressure ? .58f : .39f;
+            if (Misc::Rng::rollProbability(rng) >= odds)
+                return false;
+
+            const auto attackers = controller.getBrutalNpcGroup(target);
+            struct Move
+            {
+                A action;
+                int id;
+                float weight;
+            };
+            std::array<Move, 5> choices;
+            std::size_t count = 0;
+            float total = 0.f;
+            const auto offer = [&](A action, int id, float weight) {
+                if (!controller.hasPairedNpcAction(action))
+                    return;
+                weight *= attackers.weight(action) * (storage.mDmLastMove == id ? .13f : 1.f);
+                choices[count++] = { action, id, weight };
+                total += weight;
+            };
+            if (breaker && close)
+                offer(A::WeaponCheck, 11, pressure || heavy ? 2.8f : 1.65f);
+            if (breaker && kickReady && gap < 77.f)
+                offer(A::KickSwing, 13, pressure ? 3.2f : 1.4f);
+            if (spear && gap < 65.f && gap + 46.f < storage.mAttackRange
+                && canNpcDodgeInDirection(actor, { 0.f, -1.f, 0.f }, 48.f))
+                offer(A::RetreatThrust, 12, 4.f);
+            const bool wide = NpcPairedCombat::hasSwingRoom(actor);
+            if (wide)
+                offer(A::AttackRight, 4, close ? .58f : 1.25f);
+            if (spear || wide)
+                offer(A::AttackFast, 5, spear && close ? .35f : pressure ? 1.9f : 1.2f);
+            if (!count)
+                return false;
+            float roll = Misc::Rng::rollProbability(rng) * total;
+            const Move* picked = &choices[count - 1];
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                roll -= choices[i].weight;
+                if (roll < 0.f)
+                {
+                    picked = &choices[i];
+                    break;
+                }
+            }
+            const auto move = picked->action;
+            if (!controller.startBrutalNpcAction(move, target, BrutalNpcCombat::Intent::Ordinary, &attackers))
+                return false;
+            storage.mDmLastMove = picked->id;
+            storage.mDmSpecialCooldown = (move == A::AttackFast || move == A::KickSwing ? 3.1f : 2.f) * cadence;
+            if (move == A::KickSwing || move == A::WeaponCheck)
+            {
+                storage.mDmTargetGuardTime = 0.f;
+                storage.mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadence;
+                if (move == A::KickSwing)
+                    storage.mDmMeleeKickCooldown = 3.2f * cadence;
+            }
+            storage.mAttackCooldown = (move == A::WeaponCheck ? .4f : storage.mDmBerserk ? .55f : 1.1f) * cadence;
+            storage.stopAttack();
+            storage.stopCombatMove();
+            stats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            return true;
+        }
+
         bool tryStartApproach(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
             CharacterController& characterController, AiCombatStorage& storage, const ESM::Weapon* meleeWeapon,
             double simNow)
         {
             auto& actorStats = actor.getClass().getCreatureStats(actor);
-            if (!meleeWeapon || meleeWeapon->mData.mType == ESM::WeaponType::SpearTwoWide
+            const bool spear = meleeWeapon && meleeWeapon->mData.mType == ESM::WeaponType::SpearTwoWide;
+            if (!meleeWeapon || (spear && !characterController.hasPairedNpcAction(BrutalNpcAction::AttackLong))
                 || !Settings::game().mBrutalEnabled || simNow < actorStats.mBrutalNextApproach
                 || storage.mDmApproachProbe > 0.f || actorStats.mBrutalNpcGuardRequested
                 || actorStats.mBrutalNpcCombat.mRecovering || storage.mCombatMove || actorStats.getAttackingOrSpell()
@@ -696,10 +803,19 @@ namespace MWMechanics
                 return false;
 
             auto& rng = MWBase::Environment::get().getWorld()->getPrng();
-            const float roll = storage.mDmRetreatPursuit >= 1.25f ? Misc::Rng::rollProbability(rng) : 0.f;
+            // A fast pursuer can cross the entire entry window during a
+            // heavy windup. Let the paired set step into a sustained retreat
+            // earlier, without introducing extra jumps or bypassing the
+            // corridor, landing, stamina or group reservation checks.
+            const bool earlyLunge = storage.mDmTargetWithdrawing && storage.mDmTargetAwaySpeed > 60.f
+                && storage.mDmRetreatPursuit >= .45f && storage.mDmRetreatPursuit < 1.25f
+                && characterController.hasPairedNpcAction(BrutalNpcAction::AttackLong);
+            const bool chase = earlyLunge || (storage.mDmRetreatPursuit >= 1.25f && storage.mDmTargetAwaySpeed > 24.f);
+            const float roll = chase ? Misc::Rng::rollProbability(rng) : 0.f;
             const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
-                storage.mDmRetreatPursuit, storage.mAttackRange, roll);
-            if (!plan.active() || !characterController.startNpcApproach(plan, target))
+                chase, storage.mAttackRange, spear || earlyLunge ? .26f + .74f * roll : roll);
+            if (!plan.active() || (spear && plan.jump())
+                || !characterController.startNpcApproach(plan, target, storage.mDmTargetAwaySpeed))
                 return false;
 
             storage.stopAttack();
@@ -757,6 +873,7 @@ namespace MWMechanics
 
         // Recovery can happen while our own special/recoil owns the frame and skips ordinary AI.
         // That must end the previous exhaustion episode before a later one is considered.
+        storage.mDmSpecialCooldown = std::max(0.f, storage.mDmSpecialCooldown - duration);
         storage.mDmCounter.observeTarget(isBrutalMeleeExhausted(target));
 
         // No actions for totally static creatures
@@ -909,7 +1026,12 @@ namespace MWMechanics
             }
 
             storage.updateCombatMove(duration);
-            if (!blockNativeActions)
+            // Mercy can switch to native navigation for the recovery after
+            // a counter. Its short attack pause must not tear down a guard
+            // that just started. Surrender, casting and retreat still cancel it.
+            const bool keepGuard = actorStats.mBrutalNpcGuardRequested && luaControls
+                && luaControls->mBrutalExternalAiManaged && !luaControls->mBrutalExternalAiSuppress;
+            if (!blockNativeActions || keepGuard)
                 storage.updateDarkMessiah(duration, actor, target, characterController);
             else
                 clearDefence();
@@ -1003,7 +1125,7 @@ namespace MWMechanics
         }
 
         storage.mDmCounter.observeTarget(isBrutalMeleeExhausted(target));
-        storage.mDmExternalSpecialCooldown = std::max(0.f, storage.mDmExternalSpecialCooldown - duration);
+        storage.mDmSpecialCooldown = std::max(0.f, storage.mDmSpecialCooldown - duration);
 
         // Paired animations always own movement, facing and attacks regardless of external AI state.
         if (actorStats.inPairedAnimation() || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
@@ -1084,7 +1206,7 @@ namespace MWMechanics
 
         // Stay dormant when the external AI is in a non-fighting routine (warning, surrender,
         // retreat, hiding, custom spellcast) or when the actor cannot act.
-        if (luaControls.mBrutalExternalAiSuppress || !actor.getClass().isNpc() || actor == getPlayer()
+        if (luaControls.mBrutalExternalAiSuppress || !usesNpcMelee(actor) || actor == getPlayer()
             || actorStats.getMovementFlag(CreatureStats::Flag_Sneak) || characterController.isScriptedAnimPlaying()
             || actorStats.isParalyzed() || actorStats.getKnockedDown()
             || characterController.isKnockedDown() || characterController.isKnockedOut())
@@ -1151,6 +1273,8 @@ namespace MWMechanics
         const ESM::Weapon* weapon = unarmed ? nullptr : weaponPtr.get<ESM::Weapon>()->mBase;
         bool ranged = false;
         storage.mAttackRange = ActionWeapon(weaponPtr).getCombatRange(ranged);
+        if (const float reach = characterController.getNpcPairedReach(); weapon && reach > 0.f)
+            storage.mAttackRange = std::min(storage.mAttackRange, reach);
         if (ranged)
         {
             clearDefence();
@@ -1212,6 +1336,9 @@ namespace MWMechanics
                 const bool canKick = distToBounds <= 82.f && storage.mDmMeleeKickCooldown <= 0.f
                     && !anotherNpcKicking(target, now)
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
+                if (luaControls.mBrutalExternalAiManaged && !luaControls.mBrutalExternalAiBlockNative
+                    && tryPairedAttack(actor, target, weapon, characterController, storage, distToBounds, canKick, cadenceScale))
+                    return 3;
                 const bool canUseGuardBreaker = canBash || canKick;
                 const int recentBlocked = (now - actorStats.mBrutalLastBlockedByTargetAt <= 10.0)
                     ? actorStats.mBrutalBlockedByTarget : 0;
@@ -1287,9 +1414,9 @@ namespace MWMechanics
                     return 3;
                 }
 
-                const bool hasRight = oneHanded && storage.mDmExternalSpecialCooldown <= 0.f
+                const bool hasRight = oneHanded && storage.mDmSpecialCooldown <= 0.f
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackRight);
-                const bool hasFast = oneHanded && storage.mDmExternalSpecialCooldown <= 0.f
+                const bool hasFast = oneHanded && storage.mDmSpecialCooldown <= 0.f
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackFast)
                     && distToBounds <= 95.f
                     && (!(Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
@@ -1332,7 +1459,7 @@ namespace MWMechanics
                         if (characterController.startBrutalNpcAction(act, target))
                         {
                             storage.mDmLastMove = picked;
-                            storage.mDmExternalSpecialCooldown = (act == BrutalNpcAction::AttackFast ? 2.2f : 1.0f)
+                            storage.mDmSpecialCooldown = (act == BrutalNpcAction::AttackFast ? 2.2f : 1.0f)
                                 * cadenceScale;
                             storage.stopAttack();
                             actorStats.setAttackingOrSpell(false);
@@ -1857,7 +1984,11 @@ namespace MWMechanics
             stats.setMovementFlag(CreatureStats::Flag_Run,
                 !darkMessiahMelee(actor, isRangedCombat) || distToTarget > rangeAttack + DmYellowZone);
         else
+        {
+            if (const float reach = characterController.getNpcPairedReach(); weapon && reach > 0.f)
+                rangeAttack = std::min(rangeAttack, reach);
             storage.mDmTimeToHit = characterController.getAIMeleeTimeToHit();
+        }
 
         storage.mReadyToAttack = currentAction->isAttackingOrSpell() && storage.mLOS
             && distToTarget <= (dmMelee ? std::min(rangeAttack, storage.mDmStrikeRange) : rangeAttack);
@@ -2525,7 +2656,10 @@ namespace MWMechanics
             // attack, while the absolute cap still forces a counterattack gap.
             const bool incomingAttack
                 = MWBase::Environment::get().getMechanicsManager()->isAttackingOrSpell(target);
+            // Let the arm absorb the contact before a bash, kick or riposte
+            // replaces the guard. Guard breaks and forced exits still win.
             const bool canGuardCounter = !mDmMissileGuard && guardAvailable
+                && now - policy.mLastGuardContact >= BrutalNpcCombat::GuardImpactPeak
                 && stats.mBrutalBlockRaised && emergency && defensiveReserve && resourceCounter;
             bool startedGuardCounter = false;
             if (canGuardCounter)
@@ -2574,9 +2708,14 @@ namespace MWMechanics
                     }
                     else if (twoHanded)
                     {
-                        // Spears and 2H weapons counter out of weapon-guard primarily by
-                        // dropping into a counter-strike or spacing dodge, mixing in kicks
-                        // only when pressed point-blank and never back-to-back.
+                        ESM::RefId activeType;
+                        getActiveWeapon(actor, &activeType);
+                        // Only an actual blocked blow opens the riposte.
+                        // A pause or a hit that bypassed the guard isn't a parry.
+                        if (freshBlock && mDmBlockAttackCooldown <= 0.f && distToBounds <= mAttackRange
+                            && characterController.hasPairedNpcAction(BrutalNpcAction::WeaponCounter)
+                            && (activeType != ESM::WeaponType::LongBladeTwoHand || NpcPairedCombat::hasSwingRoom(actor)))
+                            opts.push_back({ BrutalNpcAction::WeaponCounter, 14, 4.2f });
                         if (!incomingAttack && distToBounds <= mAttackRange)
                             opts.push_back({ BrutalNpcAction::None, 9, 1.6f });
                         if (mDmDodgeCooldown <= 0.f
@@ -2649,7 +2788,8 @@ namespace MWMechanics
                         }
                         else if (characterController.startBrutalNpcAction(picked.action, target, BrutalNpcCombat::Intent::Counter))
                         {
-                            if (picked.action == BrutalNpcAction::BlockAttack)
+                            if (picked.action == BrutalNpcAction::BlockAttack
+                                || picked.action == BrutalNpcAction::WeaponCounter)
                                 mDmBlockAttackCooldown = 4.5f * cadenceScale;
                             else if (picked.action == BrutalNpcAction::ShieldBash
                                 || picked.action == BrutalNpcAction::MeleeKick)
@@ -3139,6 +3279,9 @@ namespace MWMechanics
                     const bool canKick = distToBounds <= 82.f && mDmMeleeKickCooldown <= 0.f
                         && !anotherNpcKicking(target, now)
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
+                    if (tryPairedAttack(actor, target, weapon, characterController, *this, distToBounds, canKick,
+                            target == getPlayer() ? BrutalDifficulty::aiAttackCadenceScale() : 1.f))
+                        return;
                     canUseGuardBreaker = canBash || canKick;
                     const int recentBlocked = (now - stats.mBrutalLastBlockedByTargetAt <= 10.0)
                         ? stats.mBrutalBlockedByTarget : 0;
@@ -3305,10 +3448,15 @@ namespace MWMechanics
 
                 if (!distantCombat)
                 {
-                    if (darkMessiah && (weapon || unarmed))
+                    if (darkMessiah && weapon && characterController.hasPairedNpcAction(BrutalNpcAction::WeaponCheck))
                     {
-                        // Weighted anti-repeat attack direction so armed 2H/spear NPCs favor
-                        // their strongest strike and unarmed fighters visibly mix punches.
+                        const auto kind = NpcPairedCombat::chooseStroke(actor, *weapon, mDmLastMove - 1);
+                        mDmLastMove = kind == "chop" ? 1 : kind == "slash" ? 2 : 3;
+                        characterController.setAIAttackType(kind);
+                    }
+                    else if (darkMessiah && (weapon || unarmed))
+                    {
+                        // Mix punches and fallback strikes without a paired set.
                         const float chop = weapon ? std::max(1.f, 0.5f * (weapon->mData.mChop[0] + weapon->mData.mChop[1])) : 1.f;
                         const float slash = weapon ? std::max(1.f, 0.5f * (weapon->mData.mSlash[0] + weapon->mData.mSlash[1])) : 1.f;
                         const float thrust = weapon ? std::max(1.f, 0.5f * (weapon->mData.mThrust[0] + weapon->mData.mThrust[1])) : 1.f;
@@ -3361,7 +3509,7 @@ namespace MWMechanics
                 const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
 
                 float baseDelay = store.get<ESM::GameSetting>().find("fCombatDelayCreature")->mValue.getFloat();
-                if (actor.getClass().isNpc())
+                if (darkMessiah || actor.getClass().isNpc())
                 {
                     baseDelay = store.get<ESM::GameSetting>().find("fCombatDelayNPC")->mValue.getFloat();
                 }

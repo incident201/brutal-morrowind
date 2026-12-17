@@ -110,7 +110,35 @@ local function attachMercy()
     return true
 end
 
+-- Mercy caches record reach until the weapon changes. For one behaviour-tree
+-- tick, use the visible reach of this two-hand pose as the preferred gap. Never
+-- leave that value in its cache or overwrite a new decision on a weapon change.
+local savedState, savedReach, appliedReach
+local function setReach(state, reach)
+    state.reach = reach
+end
+
+local function limitRange(limit)
+    local state = mercy.state
+    if not state or type(state.reach) ~= 'number' or state.reach <= limit then
+        return
+    end
+    local old = state.reach
+    -- Other external AI versions may expose a read-only state.
+    if pcall(setReach, state, limit) then
+        savedState, savedReach, appliedReach = state, old, limit
+    end
+end
+
+local function restoreRange()
+    if savedState and savedState.reach == appliedReach then
+        pcall(setReach, savedState, savedReach)
+    end
+    savedState, savedReach, appliedReach = nil, nil, nil
+end
+
 local function releaseAll()
+    restoreRange()
     prevLock = 0
     postActionTimer = 0
     applyPause(false, false)
@@ -122,6 +150,7 @@ end
 -- The script is built in, so its onUpdate runs before Mercy. Read the decision
 -- after Mercy has updated, including the first frame of a fight or spell window.
 local function onExternalAiUpdated()
+    restoreRange()
     if not mercy or mercy.enabled == false then
         releaseAll()
         return
@@ -134,6 +163,19 @@ local function onExternalAiUpdated()
         and not st.repositioning
     local blockNative = st ~= nil
         and (st.blockEngineAttack == true or (st.magicBusy == true and st.vanillaBehavior == true))
+
+    -- On entry to FIGHT or a weapon change Mercy fills its cache *after*
+    -- our pre-update. A burst can already have been queued at the old reach.
+    -- Reject only a new out-of-range button press, never release a windup,
+    -- interrupt a cast or change Mercy's movement/target selection.
+    if inFight and not blockNative and not st.vanillaBehavior and not st.attackGroup
+        and type(st.range) == 'number' and omwself.controls.use ~= omwself.ATTACK_TYPE.NoAttack
+        and omwself.controls.use == st.attack and types.Actor.getStance(omwself) == types.Actor.STANCE.Weapon then
+        local _, _, _, range, planted = omwself:_getBrutalExternalAiState()
+        if range and range > 0 and not planted and st.range > range + 2 then
+            omwself.controls.use = omwself.ATTACK_TYPE.NoAttack
+        end
+    end
 
     setSuppress(not inFight or blockNative)
     -- Native follow-ups must respect the same pause if Mercy hands navigation back.
@@ -155,7 +197,10 @@ local function onUpdate(dt)
     setManaged(true)
     -- Apply the engine lock before Mercy can start another swing or strafe.
     local inFight = lastSuppress == false
-    local lock, fullStagger, hitRecovery = omwself:_getBrutalExternalAiState()
+    local lock, fullStagger, hitRecovery, range, planted = omwself:_getBrutalExternalAiState()
+    if inFight and range and range > 0 then
+        limitRange(range)
+    end
 
     -- After a full-body Brutal action finishes (e.g. AttackFast/AttackRight/Bash/Kick), give a
     -- brief combat-only breather while immediately releasing Locomotion so Mercy's paused
@@ -171,7 +216,9 @@ local function onUpdate(dt)
     prevLock = lock
 
     local pauseCombat = false
-    local pauseLocomotion = false
+    -- Keep normal charge/release under Mercy control. The attack already
+    -- contains the step and weight transfer, so don't strafe out of contact.
+    local pauseLocomotion = inFight and planted == true
     if lock >= 3 then
         -- Full-body engine ownership (weapon/shield pickup, BrutalNpcAction, bow kick,
         -- leap, lunge, grab and throw, sword clinch, backstab, ground finisher).
@@ -204,6 +251,7 @@ return {
             releaseAll()
         end,
         onLoad = function()
+            restoreRange()
             checked = false
             mercy = nil
             lastSuppress = nil

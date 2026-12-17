@@ -1,4 +1,5 @@
-#include "npcanimation.hpp"
+#include "weaponactoranimation.hpp"
+#include "../mwworld/inventorystore.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,18 +36,18 @@ namespace MWRender
 {
     using namespace NpcGuardIk;
 
-    struct NpcAnimation::NpcGuardPose
+    struct WeaponActorAnimation::NpcGuardPose
     {
         struct Callback : osg::NodeCallback
         {
-            osg::observer_ptr<NpcAnimation> owner;
-            explicit Callback(NpcAnimation* animation)
+            osg::observer_ptr<WeaponActorAnimation> owner;
+            explicit Callback(WeaponActorAnimation* animation)
                 : owner(animation)
             {
             }
             void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
             {
-                osg::ref_ptr<NpcAnimation> animation;
+                osg::ref_ptr<WeaponActorAnimation> animation;
                 const bool update
                     = visitor && visitor->getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR && owner.lock(animation);
                 if (update)
@@ -65,6 +66,7 @@ namespace MWRender
         bool referencePrepared = false, releasing = false;
         float pendingDuration = 0.f, pendingElapsed = 0.f, weight = 0.f;
         float filteredOffset = 8.f, filteredSwivel = 0.f;
+        GuardImpact impact;
         osg::Vec3f point, direction, stroke;
         osg::Vec3f localPoint, localDirection, localStroke;
         osg::observer_ptr<osg::Node> root, item;
@@ -74,6 +76,7 @@ namespace MWRender
         osg::ref_ptr<Callback> callback;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> source;
         std::vector<std::array<osg::Vec3f, 3>> triangles;
+        GuardSurfaces surfaces;
         std::vector<osg::Vec3f> witnesses;
         std::vector<osg::Vec3f> clearancePoints;
         osg::Vec3f meshCenter;
@@ -98,49 +101,71 @@ namespace MWRender
         float minimumMaterialCoordinate = -std::numeric_limits<float>::infinity();
         float maximumMaterialCoordinate = std::numeric_limits<float>::infinity();
 
-        explicit NpcGuardPose(NpcAnimation* animation)
+        explicit NpcGuardPose(WeaponActorAnimation* animation)
             : callback(new Callback(animation))
         {
         }
     };
 
-    bool NpcAnimation::hasNpcGuardMeshForCombat() const
+    bool WeaponActorAnimation::hasNpcGuardMeshForCombat() const
     {
         if (mNpcTwoHandGuardPose)
             return hasNpcTwoHandGuardMeshForCombat();
         if (!mNpcGuardPose || !mNpcGuardPose->meshSnapshotValid || !mNpcGuardPose->meshActorValid)
             return false;
         const auto& pose = *mNpcGuardPose;
-        osg::Node* current = pose.shield                    ? mShowCarriedLeft && mObjectParts[ESM::PRT_Shield]
-                ? mObjectParts[ESM::PRT_Shield]->getNode().get()
-                : nullptr
-            : mShowWeapons && mObjectParts[ESM::PRT_Weapon] ? mObjectParts[ESM::PRT_Weapon]->getNode().get()
-                                                            : nullptr;
+        osg::Node* current = pose.shield ? (getCarriedLeftShown() ? getPartNode(ESM::PRT_Shield) : nullptr)
+                                         : (getWeaponsShown() ? getPartNode(ESM::PRT_Weapon) : nullptr);
         return current && current == pose.item.get();
     }
 
-    std::optional<NpcAnimation::NpcGuardMeshTrace> NpcAnimation::traceNpcGuardMeshForAudit(
+    std::optional<WeaponActorAnimation::NpcGuardMeshTrace> WeaponActorAnimation::traceNpcGuardMeshForAudit(
         const osg::Vec3f& origin, const osg::Vec3f& end) const
     {
+        // A dodge or counter can expose the carried shield before its first
+        // guard or after the brace ends. Audit that surface at its live transform.
+        // This path is independent of the snapshot that grants an active block.
+        if (getCarriedLeftShown() && finite(origin) && finite(end))
+        {
+            const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+            if (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised) && !stats.mBrutalBlockAttackBracing)
+            {
+                if (auto* shield = getPartNode(ESM::PRT_Shield))
+                {
+                    const auto current = nodeWorld(shield);
+                    if (!current)
+                        return {};
+                    GuardMeshVisitor mesh(shield);
+                    shield->accept(mesh);
+                    const auto contact = traceGuardTriangles(origin, end, *current, mesh.triangles);
+                    if (!contact)
+                        return {};
+                    return NpcGuardMeshTrace{ mNpcGuardGeometry.frame, contact->hit, contact->gap, contact->point,
+                        mesh.surfaces.texture(contact->face) };
+                }
+            }
+        }
         return traceNpcGuardMeshSnapshot(origin, end, false);
     }
 
-    std::optional<NpcAnimation::NpcGuardMeshTrace> NpcAnimation::traceNpcGuardMeshForCombat(
+    std::optional<WeaponActorAnimation::NpcGuardMeshTrace> WeaponActorAnimation::traceNpcGuardMeshForCombat(
         const osg::Vec3f& origin, const osg::Vec3f& end) const
     {
         return traceNpcGuardMeshSnapshot(origin, end, true);
     }
 
-    std::optional<NpcAnimation::NpcGuardMeshTrace> NpcAnimation::traceNpcGuardMeshSnapshot(
+    std::optional<WeaponActorAnimation::NpcGuardMeshTrace> WeaponActorAnimation::traceNpcGuardMeshSnapshot(
         const osg::Vec3f& origin, const osg::Vec3f& end, bool combat) const
     {
         if (mNpcTwoHandGuardPose)
             return traceNpcTwoHandGuardMeshForAudit(origin, end, combat);
-        if (!mNpcGuardPose || !mNpcGuardPose->meshSnapshotValid || !finite(origin) || !finite(end)
-            || mNpcGuardPose->meshFrame != mNpcGuardGeometry.frame)
+        if (!mNpcGuardPose || !finite(origin) || !finite(end))
             return {};
         const auto& pose = *mNpcGuardPose;
-        auto itemWorld = pose.meshItemWorld;
+        const auto frame = mNpcGuardGeometry.frame;
+        if (!pose.meshSnapshotValid || pose.meshFrame != frame)
+            return {};
+        osg::Matrixf itemWorld;
         if (combat)
         {
             if (!hasNpcGuardMeshForCombat())
@@ -150,48 +175,23 @@ namespace MWRender
                 return {};
             itemWorld = pose.meshItemActor * *actorWorld;
         }
-        SegmentMeshGap nearest;
-        float firstHit = std::numeric_limits<float>::infinity();
-        for (const auto& local : pose.triangles)
-        {
-            std::array<osg::Vec3f, 3> triangle;
-            for (unsigned point = 0; point < 3; ++point)
-                triangle[point] = local[point] * itemWorld;
-            if (!finite(triangle[0]) || !finite(triangle[1]) || !finite(triangle[2])
-                || ((triangle[1] - triangle[0]) ^ (triangle[2] - triangle[0])).length2() < 1e-12f)
-                continue;
-            if (const auto hit = segmentTriangleHit(origin, end, triangle))
-                firstHit = std::min(firstHit, *hit);
-            if (std::isfinite(firstHit))
-                continue;
-            for (const auto& endpoint : { origin, end })
-            {
-                const auto meshPoint = closestPoint(endpoint, triangle);
-                const double squared = (osg::Vec3d(endpoint) - osg::Vec3d(meshPoint)).length2();
-                if (squared < nearest.squared)
-                    nearest = { squared, meshPoint };
-            }
-            for (unsigned edge = 0; edge < 3; ++edge)
-            {
-                const auto gap = segmentEdgeGap(origin, end, triangle[edge], triangle[(edge + 1) % 3]);
-                if (gap.squared < nearest.squared)
-                    nearest = gap;
-            }
-        }
-        if (std::isfinite(firstHit))
-            return NpcGuardMeshTrace{ pose.meshFrame, true, 0.f, origin + (end - origin) * firstHit };
-        if (std::isfinite(nearest.squared))
-            return NpcGuardMeshTrace{ pose.meshFrame, false, float(std::sqrt(nearest.squared)), nearest.point };
-        return {};
+        else
+            itemWorld = pose.meshItemWorld;
+        const auto contact = traceGuardTriangles(origin, end, itemWorld, pose.triangles);
+        if (!contact)
+            return {};
+        return NpcGuardMeshTrace{ frame, contact->hit, contact->gap, contact->point,
+            pose.surfaces.texture(contact->face) };
     }
 
-    std::optional<osg::Matrixf> NpcAnimation::projectileShieldFrame(osg::Node& shield) const
+    std::optional<osg::Matrixf> WeaponActorAnimation::projectileShieldFrame(osg::Node& shield) const
     {
         if (mNpcGuardPose && mNpcGuardPose->shield && hasNpcGuardMeshForCombat())
             if (const auto actorWorld = nodeWorld(mPtr.getRefData().getBaseNode()))
                 return mNpcGuardPose->meshItemActor * *actorWorld;
         auto frame = nodeWorld(&shield);
-        if (!frame || mViewMode != VM_FirstPerson || useFullBodyFirstPerson())
+        const float viewmodelFov = shieldViewmodelFov();
+        if (!frame || viewmodelFov <= 0.f)
             return frame;
 
         // Put the viewmodel's silhouette in the same projection as the world projectile.
@@ -201,16 +201,16 @@ namespace MWRender
         if (camera->getProjectionMatrix().getPerspective(fov, aspect, near, far))
         {
             const float ratio = std::tan(osg::DegreesToRadians(fov * .5f))
-                / std::tan(osg::DegreesToRadians(mFirstPersonFieldOfView * .5f));
+                / std::tan(osg::DegreesToRadians(viewmodelFov * .5f));
             *frame *= view * osg::Matrixf::scale(ratio, ratio, 1.f) * osg::Matrixf::inverse(view);
         }
         return frame;
     }
 
-    std::vector<std::array<osg::Vec3f, 3>> NpcAnimation::getProjectileShieldTriangles() const
+    std::vector<std::array<osg::Vec3f, 3>> WeaponActorAnimation::getProjectileShieldTriangles() const
     {
         osg::Node* shield = getPartNode(ESM::PRT_Shield);
-        if (!mShowCarriedLeft || !shield)
+        if (!getCarriedLeftShown() || !shield)
             return {};
         const auto frame = projectileShieldFrame(*shield);
         if (!frame)
@@ -230,7 +230,7 @@ namespace MWRender
         return triangles;
     }
 
-    ProjectileAttachment NpcAnimation::attachStuckProjectileToShield(VFS::Path::NormalizedView model,
+    ProjectileAttachment WeaponActorAnimation::attachStuckProjectileToShield(VFS::Path::NormalizedView model,
         const osg::Vec3f& hitPosition, const osg::Vec3f& flight, const ESM::RefId& item)
     {
         osg::Node* part = getPartNode(ESM::PRT_Shield);
@@ -260,7 +260,7 @@ namespace MWRender
         return result;
     }
 
-    void NpcAnimation::setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
+    void WeaponActorAnimation::setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
         const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection)
     {
         // A bash or block attack can start without a preceding held guard.
@@ -273,7 +273,7 @@ namespace MWRender
         if (!shield && usesNpcTwoHandGuard())
         {
             clearNpcGuardPose();
-            setNpcTwoHandGuardTarget(enabled, worldPoint, incomingDirection);
+            setNpcTwoHandGuardTarget(enabled, worldPoint, incomingDirection, strokeDirection);
             return;
         }
         clearNpcTwoHandGuardPose();
@@ -295,6 +295,8 @@ namespace MWRender
         if (enabled || (brace && !pose.shield))
         {
             pose.releasing = false;
+            if (!pose.enabled || pose.shield != shield)
+                pose.impact = { mPtr.getClass().getCreatureStats(mPtr).mBrutalGuardBlocks };
             if (!pose.enabled && pose.weight <= 0.f && !pose.published)
             {
                 pose.prepared = pose.orientationPrepared = pose.witnessPrepared = pose.choicePrepared = false;
@@ -320,7 +322,7 @@ namespace MWRender
         updateNpcGuardPose(0.f);
     }
 
-    void NpcAnimation::updateNpcGuardPose(float duration)
+    void WeaponActorAnimation::updateNpcGuardPose(float duration)
     {
         if (!mNpcGuardPose)
             return;
@@ -343,7 +345,7 @@ namespace MWRender
         }
     }
 
-    void NpcAnimation::restoreNpcGuardPose()
+    void WeaponActorAnimation::restoreNpcGuardPose()
     {
         if (!mNpcGuardPose || mNpcGuardPose->source.empty())
             return;
@@ -355,7 +357,7 @@ namespace MWRender
             mSkeleton->markDirty();
     }
 
-    void NpcAnimation::clearNpcGuardPose()
+    void WeaponActorAnimation::clearNpcGuardPose()
     {
         if (!mNpcGuardPose)
             return;
@@ -368,7 +370,7 @@ namespace MWRender
         mNpcGuardRigAuditRequested = false;
     }
 
-    void NpcAnimation::fitNpcGuardPose(osg::NodeVisitor& visitor)
+    void WeaponActorAnimation::fitNpcGuardPose(osg::NodeVisitor& visitor)
     {
         if (!mNpcGuardPose)
             return;
@@ -384,10 +386,12 @@ namespace MWRender
         const float duration = std::exchange(pose.pendingDuration, 0.f);
         const float elapsed = std::exchange(pose.pendingElapsed, 0.f);
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (pose.enabled)
+            audit.impactWeight = pose.impact.advance(stats.mBrutalGuardBlocks, elapsed);
         const bool braceOnly = !pose.enabled && !pose.releasing;
         if (braceOnly && !(pose.shield && stats.mBrutalBlockAttackBracing))
             return;
-        if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mViewMode != VM_Normal
+        if (mPtr == MWMechanics::getPlayer() || !isWorldActor()
             || !Settings::game().mDarkMessiahNpcCombat || Settings::game().mBrutalClassicNpcAnimations || stats.isDead()
             || stats.getKnockedDown() || stats.isParalyzed() || isRagdollPose() || stats.inPairedAnimation()
             || (stats.getHitRecovery() && !stats.mBrutalNpcGuardRequested))
@@ -401,11 +405,8 @@ namespace MWRender
             audit.enabled = false;
             return;
         }
-        osg::Node* item = pose.shield ? mShowCarriedLeft && mObjectParts[ESM::PRT_Shield]
-                ? mObjectParts[ESM::PRT_Shield]->getNode().get()
-                : nullptr
-            : mShowWeapons            ? getWeaponNode()
-                                      : nullptr;
+        osg::Node* item = pose.shield ? (getCarriedLeftShown() ? getPartNode(ESM::PRT_Shield) : nullptr)
+                                      : (getWeaponsShown() ? getWeaponNode() : nullptr);
         const auto itemWorld = nodeWorld(item);
         if (!itemWorld)
         {
@@ -430,6 +431,7 @@ namespace MWRender
             GuardMeshVisitor mesh(item);
             item->accept(mesh);
             pose.triangles = std::move(mesh.triangles);
+            pose.surfaces = std::move(mesh.surfaces);
             if (!mesh.bounds.valid() || pose.triangles.empty())
                 return;
             const osg::Vec3f span = mesh.bounds._max - mesh.bounds._min;
@@ -710,7 +712,8 @@ namespace MWRender
             }
         }
         audit.referenceReady = pose.referencePrepared;
-        const auto canonicalHand = pose.referenceHandActor * osg::Matrixf::inverse(rig.metricToActor);
+        const auto actorToMetric = osg::Matrixf::inverse(rig.metricToActor);
+        const auto canonicalHand = pose.referenceHandActor * actorToMetric;
         const auto sourceItem = rig.itemToHand * canonicalHand;
         const auto canonicalItemWorld = sourceItem * rig.metricToWorld;
         const auto metricToActorRotation = rotationOnly(rig.metricToActor);
@@ -1087,7 +1090,10 @@ namespace MWRender
                 // Cover the preferred authored orientations coarsely first.
                 // Refine only the best branch, with a hard cold-search budget.
                 constexpr unsigned maxCandidates = 768;
-                const unsigned searchLimit = pose.shield ? maxCandidates - 32 : maxCandidates;
+                // Reserve the shield fallback and the post-contact fits.
+                const unsigned recoilBudget
+                    = audit.impactWeight > 0.f ? (pose.shield ? 3u : GuardImpact::sMaxSingleFits) : 0u;
+                const unsigned searchLimit = maxCandidates - (pose.shield ? 32u : 0u) - recoilBudget;
                 bool suitableFound = false;
                 const auto tryCandidate = [&](const osg::Vec3f& axisWorld, int sign, float roll, unsigned i,
                                               float extraOffset, float swivel) {
@@ -1130,9 +1136,9 @@ namespace MWRender
                         if (i != pose.selectedWitness)
                             score += .15f;
                     }
-                    const auto item = rig.itemToHand * solution.world[2] * rig.metricToWorld;
+                    const auto candidateItem = rig.itemToHand * solution.world[2] * rig.metricToWorld;
                     const bool exactCandidate
-                        = solution.metrics.working() && (candidate * item - goalWorld).length() < 1.f;
+                        = solution.metrics.working() && (candidate * candidateItem - goalWorld).length() < 1.f;
                     // Style ranks feasible guards; it must never let a pleasant
                     // but non-contacting or invalid arm displace a real block.
                     const bool better = pose.shield ? score < best
@@ -1152,9 +1158,7 @@ namespace MWRender
                         fullGoalWorking = solution.metrics.working();
                         rawGoal = solution;
                     }
-                    if ((pose.shield || better) && solution.metrics.working()
-                        && (candidate * item - goalWorld).length() < 1.f && score < 20.f
-                        && (pose.shield || style < 1.f))
+                    if ((pose.shield || better) && exactCandidate && score < 20.f && (pose.shield || style < 1.f))
                     {
                         suitableFound = true;
                         return true;
@@ -1352,8 +1356,20 @@ namespace MWRender
             intercept = requested - direction * pose.filteredOffset;
             const auto sourceContact = witness * sourceItem;
             const auto goalMetric = pose.filteredGoal * *actorWorld * worldToMetric;
-            const auto fullTargetHand = canonicalHand * osg::Matrixf::translate(-sourceContact)
+            auto fullTargetHand = canonicalHand * osg::Matrixf::translate(-sourceContact)
                 * turnToMetric(pose.filteredTurn) * osg::Matrixf::translate(goalMetric);
+            // Filtering the contact and the turn separately can lower a tall
+            // shield below the waist as the pelvis rises. Constrain the full
+            // goal in actor space before blending and solving the arm.
+            if (pose.shield && audit.goalWorking)
+            {
+                const auto center = rig.itemCenter * rig.itemToHand * fullTargetHand * rig.metricToActor;
+                if (center.z() < rig.minimumShieldHeight)
+                {
+                    const osg::Vec3f lift(0.f, 0.f, rig.minimumShieldHeight - center.z());
+                    fullTargetHand.postMultTranslate(osg::Matrixf::transform3x3(lift, actorToMetric));
+                }
+            }
             const auto targetHand = [&](float amount) {
                 osg::Quat turn;
                 turn.slerp(weight * amount, rig.arm.world[2].getRotate(), fullTargetHand.getRotate());
@@ -1386,6 +1402,56 @@ namespace MWRender
                 solved.local = rig.arm.source;
                 solved.world = rig.arm.world;
                 solved.metrics = rig.measure(solved.local, solved.world, 0.f);
+            }
+            // Work in the unscaled shoulder frame, leaving the resting
+            // interception cached independently of this brief deflection.
+            if (audit.impactWeight > 0.f && solved.metrics.natural())
+            {
+                const auto heldItem = rig.itemToHand * solved.world[2];
+                const osg::Vec3f contact = witness * heldItem;
+                auto incoming = osg::Matrixf::transform3x3(direction, worldToMetric);
+                incoming.normalize();
+                const auto fit = [&](const osg::Matrixf& delta, float fraction) {
+                    const auto hand = solved.world[2] * delta;
+                    // Reuse the parry's pronation along the blade arc. Picking
+                    // a new split between wrist and forearm twist on each
+                    // frame can spend the entire angular budget rolling the
+                    // forearm just as a low guard turns into a counter.
+                    ++audit.searchCandidates;
+                    const auto candidate = pose.shield
+                        ? solveGuardJoint(rig, hand, pose.filteredSwivel)
+                        : solveGuardJoint(rig, hand, pose.filteredSwivel, solved.metrics.foreTwist);
+                    if (!candidate.metrics.working() || candidate.metrics.reach >= .02f)
+                        return false;
+                    if (fraction > 0.f)
+                    {
+                        solved = candidate;
+                        handTargetWorld = hand.getTrans() * rig.metricToWorld;
+                        intercept += osg::Matrixf::transform3x3(
+                            incoming * ((contact * delta - contact) * incoming), rig.metricToWorld);
+                    }
+                    return true;
+                };
+                if (pose.shield)
+                {
+                    const auto up = osg::Matrixf::transform3x3(osg::Z_AXIS, actorToMetricRotation);
+                    auto hinge = up ^ incoming;
+                    if (hinge.normalize() < .001f)
+                        hinge = osg::Vec3f(1, 0, 0);
+                    for (float scale : { 1.f, .5f, .25f })
+                    {
+                        const float amount = audit.impactWeight * scale * weight;
+                        const auto recoil = osg::Matrixf::translate(-contact)
+                            * osg::Matrixf::rotate(osg::DegreesToRadians(5.f * amount), hinge)
+                            * osg::Matrixf::translate(contact + incoming * (4.5f * amount));
+                        if (fit(recoil, 1.f))
+                            break;
+                    }
+                }
+                else
+                    pose.impact.deflect(audit.impactWeight * weight, contact, solved.world[2].getTrans(),
+                        osg::Matrixf::transform3x3(pose.axis, heldItem), incoming,
+                        osg::Matrixf::transform3x3(pose.stroke, worldToMetric), 15.f, fit);
             }
             // Limit the actual published joints, rather than assuming independent
             // item-turn/material filters imply a continuous arm. Elbow flex and

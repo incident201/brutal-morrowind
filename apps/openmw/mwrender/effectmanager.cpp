@@ -326,6 +326,9 @@ namespace MWRender
         if (tangent.normalize() < 0.001f) tangent.set(1, 0, 0);
         const osg::Vec3f bitangent = tangent ^ normal;
         const float flowIntensity = std::clamp(intensity, 0.f, 1.35f);
+        // High-intensity melee sparks must remain visible as the attacking blade
+        // passes over the contact. Leave wall impacts and ordinary sparks alone.
+        const float sparkBoost = spark && !wallSpark ? std::clamp(intensity - 1.f, 0.f, 1.f) : 0.f;
         const int count = fountain
             ? std::clamp(int(std::lround(10.f * flowIntensity)), 1, 14)
             : flow ? 1
@@ -433,7 +436,8 @@ namespace MWRender
             else if (spark)
             {
                 particle.life = 0.20f + 0.28f * random();
-                particle.size = (1.1f + random() * 1.1f) * (power ? 1.15f : 1.f);
+                particle.size = (1.1f + random() * 1.1f) * (power ? 1.15f : 1.f) * (1.f + 0.32f * sparkBoost);
+                particle.opacity = 1.f + 0.9f * sparkBoost;
                 particle.aspect = 1.6f + random() * 1.2f;
                 particle.alignVelocity = true;
                 particle.gravity = 420.f;
@@ -697,7 +701,7 @@ namespace MWRender
             else
             {
                 const float fade = 1.f - progress;
-                alpha = fade * fade * particle.opacity;
+                alpha = std::min(1.f, fade * fade * particle.opacity);
             }
             osg::Vec3f axis;
             float aspect = particle.aspect;

@@ -849,7 +849,7 @@ namespace MWWorld
             if (!MWMechanics::canInterceptProjectileWithShield(actor))
                 continue;
             const auto* body = mPhysics->getActor(actor);
-            const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(environment.getWorld()->getAnimation(actor));
+            const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(environment.getWorld()->getAnimation(actor));
             if (!body || !animation)
                 continue;
             auto triangles = animation->getProjectileShieldTriangles();
@@ -1125,7 +1125,7 @@ namespace MWWorld
                 }
                 case MWMechanics::ProjectileOutcome::Shield:
                 {
-                    auto* npc = dynamic_cast<MWRender::NpcAnimation*>(animation);
+                    auto* npc = dynamic_cast<MWRender::WeaponActorAnimation*>(animation);
                     if (npc != nullptr && !lowEnergy)
                     {
                         const auto attachment = npc->attachStuckProjectileToShield(

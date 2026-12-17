@@ -7,15 +7,21 @@
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadweap.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/sceneutil/lightcommon.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/visitor.hpp>
 #include <components/settings/values.hpp>
 
+#include "../mwbase/environment.hpp"
+#include "../mwbase/mechanicsmanager.hpp"
 #include "../mwmechanics/weapontype.hpp"
 
 #include "../mwworld/class.hpp"
+
+#include <algorithm>
+#include <cmath>
 
 namespace MWRender
 {
@@ -40,7 +46,7 @@ namespace MWRender
 
     CreatureWeaponAnimation::CreatureWeaponAnimation(
         const MWWorld::Ptr& ptr, const std::string& model, Resource::ResourceSystem* resourceSystem, bool animated)
-        : ActorAnimation(ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), resourceSystem)
+        : WeaponActorAnimation(ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), resourceSystem)
         , mShowWeapons(false)
         , mShowCarriedLeft(false)
     {
@@ -56,12 +62,164 @@ namespace MWRender
             if (animated)
                 addAnimSource(model, model);
 
-            mPtr.getClass().getInventoryStore(mPtr).setInvListener(this);
+            // Establish compatibility once in bind pose. The player can change
+            // the animation setting later, when the joint transforms have moved.
+            if (Settings::game().mUseAdditionalAnimSources && ref->mBase->mData.mHealth > 0
+                && (ref->mBase->mFlags & ESM::Creature::Bipedal)
+                && !(ref->mBase->mFlags & ESM::Creature::Flies) && hasHumanoidRig())
+                mNpcPairedModel = model;
 
-            updateParts();
+            equipmentChanged();
         }
 
         mWeaponAnimationTime = std::make_shared<WeaponAnimationTime>(this);
+    }
+
+    CreatureWeaponAnimation::~CreatureWeaponAnimation()
+    {
+        clearNpcGuardPose();
+        clearNpcTwoHandGuardPose();
+    }
+
+    bool CreatureWeaponAnimation::hasHumanoidRig() const
+    {
+        // The biped flag grants access to xbase_anim. Its names alone do not
+        // guarantee the joint layout or lever lengths used by the paired IK.
+        // Compare local lengths before any controllers run, independent of the
+        // creature record's scale and its initial stance.
+        const auto& nodes = getNodeMap();
+        const auto link = [&](std::string_view joint, std::string_view parent, float length, float tolerance) {
+            const auto it = nodes.find(joint);
+            const auto up = nodes.find(parent);
+            if (it == nodes.end() || up == nodes.end() || it->second->getNumParents() != 1
+                || it->second->getParent(0) != up->second.get())
+                return false;
+            return std::abs(it->second->getMatrix().getTrans().length() - length) <= tolerance;
+        };
+        // Digitigrade and winged creatures need their own idle/footwork.
+        if (hasNode("Bip01 Tail")
+            || std::ranges::any_of(nodes, [](const auto& node) {
+                   return Misc::StringUtils::ciStartsWith(node.first, "Bip01 L Wing")
+                       || Misc::StringUtils::ciStartsWith(node.first, "Bip01 R Wing");
+               })
+            || !link("Bip01 Pelvis", "Bip01", 0.f, 2.f)
+            || !link("Bip01 Spine", "Bip01 Pelvis", 7.6f, .8f)
+            || !link("Bip01 Spine1", "Bip01 Spine", 8.4f, .8f)
+            || !link("Bip01 Spine2", "Bip01 Spine1", 11.5f, 1.f)
+            || !link("Bip01 Neck", "Bip01 Spine2", 10.4f, 1.f)
+            || !link("Bip01 Head", "Bip01 Neck", 5.f, .8f)
+            || !link("Weapon Bone", "Bip01 R Hand", 6.7f, 1.f)
+            || !link("Shield Bone", "Bip01 L Hand", 5.2f, 1.f))
+            return false;
+        for (const std::string side : { "Bip01 L ", "Bip01 R " })
+        {
+            if (!link(side + "Clavicle", "Bip01 Neck", 2.3f, .6f)
+                || !link(side + "UpperArm", side + "Clavicle", 9.6f, .8f)
+                || !link(side + "Forearm", side + "UpperArm", 18.f, .9f)
+                || !link(side + "Hand", side + "Forearm", 16.9f, .9f)
+                || !link(side + "Thigh", "Bip01 Spine", 10.2f, 1.f)
+                || !link(side + "Calf", side + "Thigh", 32.45f, 1.f)
+                || !link(side + "Foot", side + "Calf", 37.36f, 1.f))
+                return false;
+        }
+        return true;
+    }
+
+    bool CreatureWeaponAnimation::skipAdditionalAnimation(const VFS::Path::Normalized& kf) const
+    {
+        const auto path = kf.value();
+        if (path.starts_with("animations/brutal_paired/"))
+            return path.find("/beast/") != std::string_view::npos || path.find("/wounded/") != std::string_view::npos;
+        if (!path.starts_with("animations/brutal_npc/"))
+            return false;
+        // Leave unarmed motion, casting, death and scripted scenes native.
+        const auto clip = kf.filename().value();
+        return !(clip == "weapononehand.kf" || clip == "shield.kf" || clip.ends_with("1h.kf")
+            || clip.starts_with("brutal_npc_attack_") || clip.starts_with("brutal_npc_dodge")
+            || clip == "brutal_npc_bash.kf" || clip == "brutal_npc_block_attack.kf"
+            || clip == "brutal_npc_kick.kf" || clip == "brutal_weapon_guard.kf"
+            || clip.starts_with("hit") || clip.starts_with("brutal_hit")
+            || clip.starts_with("brutal_push_") || clip.starts_with("brutal_parrybroken"));
+    }
+
+    void CreatureWeaponAnimation::equipmentChanged()
+    {
+        updateMeleeSelection();
+        updateParts();
+    }
+
+    void CreatureWeaponAnimation::reloadBrutalAnimations()
+    {
+        // Keep the creature's own clips, skin, cuts and ragdoll. Only the
+        // equipment-specific layers change when switching animation packs.
+        const bool wasMelee = mCreatureMelee;
+        updateMeleeSelection();
+        if (wasMelee == mCreatureMelee || isRagdollPose())
+            return;
+        updateParts();
+        MWBase::Environment::get().getMechanicsManager()->forceStateUpdate(mPtr);
+    }
+
+    void CreatureWeaponAnimation::updateMeleeSelection()
+    {
+        if (mNpcPairedModel.empty())
+            return;
+        clearNpcGuardPose();
+        clearNpcTwoHandGuardPose();
+        const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        const auto* type = right != inv.end() && right->getType() == ESM::Weapon::sRecordId
+            ? MWMechanics::getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)
+            : nullptr;
+        const auto& game = Settings::game();
+        const bool wasMelee = mCreatureMelee;
+        mCreatureMelee = game.mBrutalEnabled && !game.mBrutalClassicNpcAnimations && type
+            && type->mWeaponClass == ESM::WeaponType::Melee;
+        // The paired imports are self-contained. Load only the set this
+        // creature uses and require its guard and attack keys together.
+        if (mCreatureMelee && (type->mFlags & ESM::WeaponType::TwoHanded))
+        {
+            updateNpcPairedFamily();
+            const auto* guard = type->mShortGroup == "2w" ? "brutal_weapon_guard_2w" : "brutal_weapon_guard_2c";
+            mCreatureMelee = hasNpcPairedGroup(type->mLongGroup) && hasNpcPairedGroup(guard)
+                && hasNpcPairedGroup("brutal_npc_weapon_check");
+        }
+        else if (mCreatureMelee)
+        {
+            if (!mOneHandClipsLoaded)
+            {
+                loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_npc.nif"), mNpcPairedModel);
+                mOneHandClipsLoaded = true;
+            }
+            selectNpcMeleeFamily({}, mNpcPairedModel);
+            mCreatureMelee = mNpcMeleeGroups.contains("brutal_npc_attack_fast")
+                && mNpcMeleeGroups.contains("brutal_weapon_guard");
+        }
+        if (!mCreatureMelee)
+            selectNpcMeleeFamily({}, mNpcPairedModel);
+        if (wasMelee != mCreatureMelee)
+        {
+            mAnimVelocities.clear();
+            mSupportedDirections.clear();
+        }
+    }
+
+    osg::Node* CreatureWeaponAnimation::getPartNode(ESM::PartReferenceType part) const
+    {
+        if (part == ESM::PRT_Weapon && mWeapon)
+            return mWeapon->getNode().get();
+        if (part == ESM::PRT_Shield && mShield)
+            return mShield->getNode().get();
+        return nullptr;
+    }
+
+    int CreatureWeaponAnimation::getPartForNodePath(const osg::NodePath& path) const
+    {
+        if (mCreatureMelee)
+            for (auto part : { ESM::PRT_Weapon, ESM::PRT_Shield })
+                if (const auto* item = getPartNode(part); item && std::find(path.begin(), path.end(), item) != path.end())
+                    return part;
+        return -1;
     }
 
     void CreatureWeaponAnimation::showWeapons(bool showWeapon)
@@ -148,11 +306,18 @@ namespace MWRender
             osg::ref_ptr<osg::Node> attached
                 = attach(itemModel, bonename, bonename, item.getType() == ESM::Light::sRecordId);
 
+            if (mCreatureMelee && hasNpcPairedFamily() && bonename == "Weapon Bone")
+                fitMeleeHandle(attached, itemModel, bonename, Grip::PairedNpc);
+
             scene = std::make_unique<PartHolder>(attached, itemModel);
             if (slot == MWWorld::InventoryStore::Slot_CarriedRight)
                 mWeaponModel = itemModel;
             else if (slot == MWWorld::InventoryStore::Slot_CarriedLeft)
+            {
                 mShieldModel = itemModel;
+                if (!mNpcPairedModel.empty() && item.getType() == ESM::Armor::sRecordId)
+                    restoreShieldProjectiles(item, attached->asGroup());
+            }
 
             if (!item.getClass().getEnchantment(item).empty())
                 mGlowUpdater
@@ -275,6 +440,11 @@ namespace MWRender
     osg::Vec3f CreatureWeaponAnimation::runAnimation(float duration)
     {
         osg::Vec3f ret = ActorAnimation::runAnimation(duration);
+        if (mCreatureMelee)
+        {
+            updateNpcGuardPose(duration);
+            updateNpcTwoHandGuardPose(duration);
+        }
 
         WeaponAnimation::configureControllers(mPtr.getRefData().getPosition().rot[0] + getBodyPitchRadians());
 

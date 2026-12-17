@@ -49,6 +49,7 @@
 #include "actorutil.hpp"
 #include "difficultyscaling.hpp"
 #include "movement.hpp"
+#include "npcpairedcombat.hpp"
 #include "npcstats.hpp"
 #include "pathfinding.hpp"
 #include "spellcasting.hpp"
@@ -884,14 +885,14 @@ namespace MWMechanics
 
         bool hasAdaptiveGuardMesh(const MWWorld::Ptr& target)
         {
-            if (target.isEmpty() || target == getPlayer() || !target.getClass().isNpc()
+            if (target.isEmpty() || target == getPlayer() || !usesNpcMelee(target)
                 || !Settings::game().mDarkMessiahNpcCombat)
                 return false;
             const auto& stats = target.getClass().getCreatureStats(target);
             if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
                     && !stats.mBrutalBlockAttackBracing))
                 return false;
-            const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(
+            const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(target));
             return npc && npc->hasNpcGuardMeshForCombat();
         }
@@ -904,19 +905,25 @@ namespace MWMechanics
                     ? ESM::PRT_Weapon : ESM::PRT_Shield);
         }
 
-        void logNpcGuardContact(const MWWorld::Ptr& blocker, const osg::Vec3f& origin, const osg::Vec3f& end,
-            const std::optional<MWRender::NpcAnimation::NpcGuardMeshTrace>& contact)
+        bool guardContactAuditEnabled()
         {
             static const bool enabled = [] {
                 const char* flag = std::getenv("BRUTAL_GUARD_CONTACT_AUDIT");
                 return flag && std::string_view(flag) == "1";
             }();
-            if (!enabled)
+            return enabled;
+        }
+
+        void logNpcGuardContact(const MWWorld::Ptr& blocker, const osg::Vec3f& origin, const osg::Vec3f& end,
+            const std::optional<MWRender::WeaponActorAnimation::NpcGuardMeshTrace>& contact, bool passiveShield = false)
+        {
+            if (!guardContactAuditEnabled())
                 return;
             std::ostringstream data;
             data << std::setprecision(17) << "{\"time\":"
                  << MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()
-                 << ",\"valid\":" << (contact ? "true" : "false");
+                 << ",\"valid\":" << (contact ? "true" : "false")
+                 << ",\"passiveShield\":" << (passiveShield ? "true" : "false");
             const auto vector = [&](const char* name, const osg::Vec3f& value) {
                 data << ",\"" << name << "\":[" << value.x() << ',' << value.y() << ',' << value.z() << ']';
             };
@@ -951,7 +958,7 @@ namespace MWMechanics
         {
             auto& stats = blocker.getClass().getCreatureStats(blocker);
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-            const bool npcBlocker = blocker != getPlayer() && blocker.getClass().isNpc();
+            const bool npcBlocker = blocker != getPlayer() && usesNpcMelee(blocker);
             const double brokenDuration = npcBlocker ? 1.2 : 1.0;
             stats.mBrutalNpcGuardRequested = false;
             stats.mBrutalGuardUntil = 0.0;
@@ -983,7 +990,7 @@ namespace MWMechanics
             const MWWorld::Ptr& blocker, float fraction, bool melee = true, bool heavy = false)
         {
             const auto& game = Settings::game();
-            const bool npcBlocker = blocker != getPlayer() && blocker.getClass().isNpc();
+            const bool npcBlocker = blocker != getPlayer() && usesNpcMelee(blocker);
             const float blockSkill = blocker.getClass().getSkill(blocker, ESM::Skill::Block);
             if (game.mBrutalEnabled && brutalCombatStaminaEnabled() && melee && heavy && npcBlocker)
             {
@@ -1019,10 +1026,13 @@ namespace MWMechanics
         // Count guard contacts with either set of fatigue rules.
         void recordBrutalGuardBlock(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker)
         {
-            ++blocker.getClass().getCreatureStats(blocker).mBrutalGuardBlocks;
-            if (attacker.getClass().isNpc() && attacker != getPlayer())
+            auto& defender = blocker.getClass().getCreatureStats(blocker);
+            ++defender.mBrutalGuardBlocks;
+            const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+            if (defender.mBrutalNpcGuardRequested)
+                defender.mBrutalNpcCombat.mLastGuardContact = now;
+            if (usesNpcMelee(attacker) && attacker != getPlayer())
             {
-                const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
                 auto& stats = attacker.getClass().getCreatureStats(attacker);
                 stats.mBrutalBlockedByTarget = now - stats.mBrutalLastBlockedByTargetAt <= 10.0
                     ? std::min(10, stats.mBrutalBlockedByTarget + 1) : 1;
@@ -1055,7 +1065,7 @@ namespace MWMechanics
             const bool godmode = player && MWBase::Environment::get().getWorld()->getGodModeState();
             // A staff/spear sweep can meet several guards in one stroke. Its
             // attacker pays once, while each contacted guard pays its own cost.
-            const bool npcBlocker = blocker != getPlayer() && blocker.getClass().isNpc();
+            const bool npcBlocker = blocker != getPlayer() && usesNpcMelee(blocker);
             if (!progressive || !stamina.mGuardCostPaid)
             {
                 float fraction = heavy ? 3.f / 9.f : 2.f / 9.f;
@@ -1106,19 +1116,28 @@ namespace MWMechanics
         }
 
         bool hasNpcGuardImpact(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker,
-            const osg::Vec3f& hitPosition, int contactPart)
+            const osg::Vec3f& hitPosition, int contactPart, WeaponGuardContact& guard)
         {
             // A vanilla blood position alone cannot authenticate a guard contact.
             if (!Settings::game().mBrutalMeleeGeometry && !isAdaptiveGuardSurface(blocker, contactPart))
                 return false;
-            const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
+            const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(blocker));
             if (!animation)
                 return false;
             const auto origin = getMeleeAim(attacker).first;
             const auto contact = animation->traceNpcGuardMeshForCombat(origin, hitPosition);
             logNpcGuardContact(blocker, origin, hitPosition, contact);
-            return contact && std::isfinite(contact->gap) && contact->gap <= sNpcGuardContactMargin;
+            if (!contact || !std::isfinite(contact->gap) || contact->gap > sNpcGuardContactMargin)
+                return false;
+            if (blocker.getClass().getCreatureStats(blocker).mBrutalParry)
+            {
+                const auto& inv = blocker.getClass().getInventoryStore(blocker);
+                const auto item = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                if (item != inv.end() && item->getType() == ESM::Weapon::sRecordId)
+                    guard = { item->getCellRef().getRefId(), contact->point, contact->texture };
+            }
+            return true;
         }
 
         bool parryMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, float damage)
@@ -1147,8 +1166,10 @@ namespace MWMechanics
             // a clinch that actually starts, rather than the wider timed-parry window.
             if (!sounds->playSound3D(blocker, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f))
                 sounds->playSound3D(blocker, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
-            if (timed && attacker.getClass().isNpc()
-                && (guardAge > parryWindow * clinchWindowFraction
+            // Creature melee sets include the parry reaction, but a paired
+            // player clinch requires a real NPC and its scene animations.
+            if (timed && usesNpcMelee(attacker)
+                && (!attacker.getClass().isNpc() || guardAge > parryWindow * clinchWindowFraction
                     || !MWBase::Environment::get().getMechanicsManager()->requestSwordClinch(blocker, attacker)))
                 attacker.getClass().getCreatureStats(attacker).mBrutalParried = true;
             stats.mBrutalParryResult = timed ? BrutalParry_Timed : BrutalParry_Parried;
@@ -1312,10 +1333,11 @@ namespace MWMechanics
     }
 
     bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
-        float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart, bool brutalPowered)
+        float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
+        WeaponGuardContact& guard, bool brutalPowered)
     {
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
-        const bool adaptiveNpc = blocker.getClass().isNpc() && blocker != getPlayer()
+        const bool adaptiveNpc = usesNpcMelee(blocker) && blocker != getPlayer()
             && Settings::game().mDarkMessiahNpcCombat;
         if (adaptiveNpc && !attacker.isEmpty() && (!weapon.isEmpty() || attacker.getClass().isNpc()))
         {
@@ -1391,7 +1413,7 @@ namespace MWMechanics
             const bool timedPlayerGuard = playerGuard
                 && now - blockerStats.mBrutalBlockRaisedAt <= Settings::game().mDarkMessiahParryWindow.get();
             if (now < blockerStats.mBrutalGuardBrokenUntil
-                || (npcGuard && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart)))
+                || (npcGuard && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart, guard)))
                 return false;
             // A wounded NPC's guard gives way: Dark Messiah's WoundedParryBreakChance (0.5) for a
             // sword parry and WoundedBlockBreakChance (0.8) for a shield block.
@@ -1563,6 +1585,19 @@ namespace MWMechanics
         if (!activeBlock && brutalPowered && attacker == getPlayer() && blocker != getPlayer()
             && isBelowWoundedThreshold(blocker))
             return false;
+        if (adaptiveNpc && !activeBlock && guardContactAuditEnabled())
+        {
+            // The ordinary melee ray can strike a carried shield even before
+            // the first brace. Capture that live transform before it changes.
+            const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(blocker));
+            if (npc)
+            {
+                const auto origin = getMeleeAim(attacker).first;
+                logNpcGuardContact(
+                    blocker, origin, hitPosition, npc->traceNpcGuardMeshForAudit(origin, hitPosition), true);
+            }
+        }
         const MWWorld::Store<ESM::GameSetting>& gmst
             = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
         {
@@ -1646,9 +1681,14 @@ namespace MWMechanics
         }
     }
 
-    void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, bool isBash,
+    void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
         const osg::Vec3f& pushDirection)
     {
+        const bool isBash = impact == GuardImpact::Shield || impact == GuardImpact::Haft;
+        // A short shove or the first beat of an axe combo must not launch
+        // the target beyond the follow-up. Both can still be timed-blocked.
+        const bool shortPush = impact == GuardImpact::Haft || impact == GuardImpact::OpeningKick;
+        const float damage = shortPush ? 4.f : isBash ? 7.f : 6.f;
         auto& env = MWBase::Environment::get();
         auto world = env.getWorld();
         auto& targetStats = target.getClass().getCreatureStats(target);
@@ -1657,7 +1697,7 @@ namespace MWMechanics
         const bool playerWasExhausted = isPlayer && !godmode && isBrutalMeleeExhausted(target);
         const double now = world->getTimeManager()->getSimulationTime();
 
-        const bool targetGuarding = (isPlayer || (target.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat))
+        const bool targetGuarding = (isPlayer || (usesNpcMelee(target) && Settings::game().mDarkMessiahNpcCombat))
             && (targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing)
             && now >= targetStats.mBrutalGuardBrokenUntil && isInFrontalGuard(attacker, target);
         bool carriesShield = false;
@@ -1682,8 +1722,8 @@ namespace MWMechanics
             targetStats.setFatigue(fatigue);
         };
 
-        const float fullPushSpeed = isBash ? 440.f : 540.f;
-        const float timedPushSpeed = isBash ? 220.f : 260.f;
+        const float fullPushSpeed = shortPush ? 175.f : isBash ? 440.f : 540.f;
+        const float timedPushSpeed = shortPush ? 70.f : isBash ? 220.f : 260.f;
         const float knockdownPushSpeed = isBash ? 340.f : 380.f;
         auto applyPlayerImpactPush = [&]() {
             const bool knockedDown = playerWasExhausted && rollExhaustedPlayerGuardBreakerKnockdown(target);
@@ -1694,7 +1734,7 @@ namespace MWMechanics
                 if (world->applyNpcKick(target, velocity, attacker, true))
                     return;
             }
-            if (!isBash && isPlayer)
+            if (!shortPush && !isBash && isPlayer)
                 world->applyNpcKick(target,
                     pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
             else
@@ -1755,7 +1795,7 @@ namespace MWMechanics
             if (!godmode)
             {
                 applyPlayerImpactPush();
-                env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, isBash ? 7.f : 6.f, true,
+                env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, damage, true,
                     getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
             }
@@ -1779,7 +1819,7 @@ namespace MWMechanics
         applyPlayerImpactPush();
         if (!isPlayer)
             env.getMechanicsManager()->staggerActor(target, isBash ? "brutal_hit" : "brutal_push_front");
-        env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, isBash ? 7.f : 6.f, true,
+        env.getLuaManager()->onHit(attacker, target, {}, {}, -1, 1.f, -1.f, damage, true,
             getMeleeTorsoPosition(target), true, DamageSourceType::Melee, 0, false, false, -1, false,
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
     }
@@ -1853,7 +1893,7 @@ namespace MWMechanics
             if (!blocker.getClass().isActor() || !blocker.getClass().hasInventoryStore(blocker))
                 return false;
             const auto& stats = blocker.getClass().getCreatureStats(blocker);
-            const bool npcGuard = blocker.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat
+            const bool npcGuard = usesNpcMelee(blocker) && Settings::game().mDarkMessiahNpcCombat
                 && stats.mBrutalNpcGuardRequested;
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             return stats.mBrutalBlockRaised && (blocker == getPlayer() || npcGuard) && !stats.isDead()
@@ -1973,6 +2013,19 @@ namespace MWMechanics
     namespace
     {
         std::uint64_t sLastCombatAttackId = 0;
+    }
+
+    bool usesNpcMelee(const MWWorld::Ptr& actor)
+    {
+        if (actor.isEmpty())
+            return false;
+        const auto& cls = actor.getClass();
+        if (cls.isNpc())
+            return true;
+        if (actor.getType() != ESM::REC_CREA || !cls.isBipedal(actor) || !cls.hasInventoryStore(actor))
+            return false;
+        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(actor);
+        return animation && animation->usesCreatureMelee();
     }
 
     std::uint64_t nextCombatAttackId()
@@ -2100,7 +2153,7 @@ namespace MWMechanics
                 return ProjectileOutcome::Missed;
 
             // A humanoid's broad collision shape also covers empty space around the visible body.
-            if (flight && !contact && victim.getClass().isNpc() && victim != getPlayer() && world->getAnimation(victim))
+            if (flight && !contact && victim != getPlayer() && usesNpcMelee(victim) && world->getAnimation(victim))
             {
                 reduceWeaponCondition(damage, false, weapon, attacker);
                 MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0,
@@ -2704,7 +2757,9 @@ namespace MWMechanics
                 actor == getPlayer(), false, false, ignore, true)
             || surface.mHitObject != target || surface.mHitPart != contactPart)
             return false;
-        const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(world->getAnimation(target));
+        const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(world->getAnimation(target));
+        if (!animation)
+            return false;
         const auto contact = animation->traceNpcGuardMeshForCombat(origin, hitPosition);
         return contact && std::isfinite(contact->gap) && contact->gap <= sNpcGuardContactMargin
             && (contact->point - origin).length() <= length + .05f;
@@ -3162,6 +3217,19 @@ namespace MWMechanics
                 return {best,bestPoint};
             }
             return {};
+        }
+
+        // A target can back out of the committed swing during the windup.
+        // Cap only actual paired NPC strikes, after the classic and player
+        // paths. Keep the usual target, reach, cover and guard tests below.
+        if (!swing.empty() && usesNpcMelee(actor))
+        {
+            if (const auto* animation = world->getAnimation(actor))
+            {
+                const float limit = NpcPairedCombat::reach(actor, *animation, swing);
+                if (limit > 0.f)
+                    minDist = limit;
+            }
         }
 
         // These GMSTs are not in degrees. They're tolerance angle sines multiplied by 90.

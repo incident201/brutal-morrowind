@@ -33,8 +33,28 @@ namespace MWClass
                     + 0.01f * getSkill(ptr, ESM::Skill::Athletics) * gmst.fSwimRunAthleticsMult->mValue.getFloat());
         }
 
+        struct HitResponse
+        {
+            double time;
+            bool light;
+            bool charged;
+            bool allowed;
+            bool interruptsLeap(const MWWorld::Ptr& ptr, const MWMechanics::CreatureStats& stats) const;
+            void record(MWMechanics::CreatureStats& stats, float healthDamage, bool weak) const;
+        };
+        static bool queueMeleeFall(
+            const MWWorld::Ptr& ptr, const MWWorld::Ptr& attacker, MWMechanics::CreatureStats& stats);
+        static HitResponse hitResponse(const MWMechanics::CreatureStats& stats, bool melee,
+            bool charged, bool weak, bool ignoreStagger);
+
     public:
         ~Actor() override = default;
+
+        // Creatures with compatible melee equipment join the same hit resolution
+        // as NPCs. Other creature attacks have their own natural attack damage.
+        void hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
+            const osg::Vec3f& hitPosition, bool success, int contactPart, bool groundFinisher,
+            const MWWorld::Ptr* followThroughWeapon) const override;
 
         void adjustPosition(const MWWorld::Ptr& ptr, bool force) const override;
         ///< Adjust position to stand on ground. Must be called post model load

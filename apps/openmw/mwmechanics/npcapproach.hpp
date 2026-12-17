@@ -27,7 +27,7 @@ namespace MWMechanics
         bool active() const { return action != BrutalNpcAction::None; }
         bool jump() const { return action == BrutalNpcAction::AttackJump; }
         static NpcApproach plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
-            float pursuit, float reach, float roll);
+            bool chasing, float reach, float roll);
         bool launch(const MWWorld::Ptr& actor);
         float travel(float time) const;
     };

@@ -83,13 +83,13 @@ namespace MWLua
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiManaged = v; };
         selfAPI["_setBrutalExternalAiBlockNative"]
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiBlockNative = v; };
-        selfAPI["_getBrutalExternalAiState"] = [](SelfObject& self) -> std::tuple<int, bool, bool> {
+        selfAPI["_getBrutalExternalAiState"] = [](SelfObject& self) -> std::tuple<int, bool, bool, float, bool> {
             const MWWorld::Ptr& ptr = self.ptr();
             if (ptr.isEmpty() || !ptr.getClass().isActor())
-                return { 0, false, false };
+                return { 0, false, false, 0.f, false };
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
             return { stats.mBrutalExternalControlLock, stats.getKnockedDown() || stats.mBrutalFullBodyRecovery,
-                stats.getHitRecovery() };
+                stats.getHitRecovery(), stats.mBrutalExternalMeleeRange, stats.mBrutalExternalPlantedStrike };
         };
         selfAPI["saveState"]
             = sol::readonly_property([](const SelfObject& self) { return self.ptr().getRefData().hasChanged(); });

@@ -30,7 +30,7 @@ ANIMATION = ROOT / 'scripts/animation'
 CREATURES = ROOT / 'scripts/creatures'
 EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
-RECIPE_VERSION = 54  # Misc::DarkMessiahData::sRecipe in the engine must match.
+RECIPE_VERSION = 56  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
 TOTAL_STEPS = 50
 KEYFRAMES = ('.kf', '.yaml')
@@ -196,6 +196,9 @@ class Importer:
                  '--skeleton', self.meshes / 'xbase_anim.nif',
                  '--grip-animation', self.meshes / 'xbase_anim.kf',
                  '--native-guard-animation', self.meshes / 'xbase_anim.kf', '--output', self.stage('npc'))
+
+        self.run('Two-handed NPC combat', ANIMATION / 'import_npc_paired.py',
+                 '--meshes', self.meshes, '--data', self.stage('npc'))
 
     def sword_arms(self):
         """Sword and shield sets in their base layout."""

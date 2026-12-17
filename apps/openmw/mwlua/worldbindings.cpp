@@ -535,7 +535,7 @@ namespace MWLua
                 const auto world = MWBase::Environment::get().getWorld();
                 // Only a connected strike in actual flight bypasses the normal
                 // knockdown roll. The regular kick inherits simulation velocity.
-                bool fall = knockDown || (strike && ptr.getClass().isNpc()
+                bool fall = knockDown || (strike && ptr.getClass().isActor()
                     && ptr.getClass().getCreatureStats(ptr).mBrutalNpcLeapDrop && !world->isOnGround(ptr));
                 if (strike && !fall && MWMechanics::isBrutalWoundedNpc(ptr))
                     fall=Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng())<.3f;

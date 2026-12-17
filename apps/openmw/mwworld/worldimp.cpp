@@ -3299,11 +3299,11 @@ namespace MWWorld
             }
 
             // Thrown melee weapon vs NPC shield check before body damage.
-            if (hit.spearWeapon && !hit.victim.isEmpty() && hit.victim.getClass().isNpc()
+            if (hit.spearWeapon && !hit.victim.isEmpty() && MWMechanics::usesNpcMelee(hit.victim)
                 && !hit.victim.getClass().getCreatureStats(hit.victim).isDead()
                 && MWMechanics::canInterceptProjectileWithShield(hit.victim))
             {
-                if (auto* npcAnim = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(hit.victim)))
+                if (auto* npcAnim = dynamic_cast<MWRender::WeaponActorAnimation*>(getAnimation(hit.victim)))
                 {
                     const auto triangles = npcAnim->getProjectileShieldTriangles();
                     const osg::Vec3f segStart = hit.hitPos - flight * 28.f;

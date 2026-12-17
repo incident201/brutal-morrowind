@@ -224,6 +224,9 @@ namespace MWRender
         AnimSourceList mAnimSources;
 
         std::unordered_set<std::string_view> mSupportedAnimations;
+        // Only groups from the selected weapon set. Never advertise cached
+        // melee clips to scripts after a creature switched to a bow or spell.
+        std::unordered_set<std::string_view> mNpcMeleeGroups;
         mutable std::vector<std::pair<std::string, MWWorld::MovementDirectionFlags>> mSupportedDirections;
 
         osg::ref_ptr<osg::Group> mInsert;
@@ -336,6 +339,14 @@ namespace MWRender
         // Sources from animations/brutal_npc_wounded/ take part only while this is set.
         bool mBrutalWounded = false;
         bool mNpcCombatWalking = false;
+        // Only a compatible creature currently equipped for melee may consume
+        // imported NPC groups. Spells, bows and other creatures retain their clips.
+        bool mCreatureMelee = false;
+        // Only bind the family an NPC actually equips. Controllers are local to the skeleton.
+        std::string mNpcPairedFamily;
+        float mNpcWeaponTip = 0.f;
+        float mNpcWeaponButt = 0.f;
+        void selectNpcMeleeFamily(std::string_view family, const std::string& model);
         bool sourceInUse(const AnimSource& source) const;
 
         osg::ref_ptr<SceneUtil::LightListCallback> mLightListCallback;
@@ -477,6 +488,16 @@ namespace MWRender
         // playing states those clips redefine; true when that changes the clips in use.
         bool setBrutalWounded(bool wounded);
         bool setNpcCombatWalking(bool inCombat);
+        bool usesCreatureMelee() const { return mCreatureMelee; }
+        std::string_view getNpcPairedFamily() const { return mNpcPairedFamily; }
+        float getNpcWeaponTip() const { return mNpcWeaponTip; }
+        float getNpcWeaponButt() const { return mNpcWeaponButt; }
+        bool hasNpcPairedFamily() const { return !mNpcPairedFamily.empty(); }
+        bool hasNpcPairedGroup(std::string_view group) const
+        {
+            return hasNpcPairedFamily() && mNpcMeleeGroups.contains(group);
+        }
+        std::string_view getNpcPairedSource(BoneGroup group) const;
         bool isBrutalWounded() const { return mBrutalWounded; }
 
         bool isLoopingAnimation(std::string_view group) const;
@@ -521,8 +542,8 @@ namespace MWRender
         /// Returns true if no important animations are currently playing on the upper body.
         bool upperBodyReady() const;
 
-        /// Compare the playing walk with the source that will own the next one.
-        bool canCarryNpcWalkPhase(std::string_view from, std::string_view to) const;
+        /// Select the entry phase using the playing gait and the source of the next one.
+        float getNpcStrideStart(std::string_view from, std::string_view to) const;
 
         /** Gets info about the given animation group.
          * \param groupname Animation group to check.

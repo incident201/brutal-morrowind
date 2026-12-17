@@ -139,7 +139,7 @@ namespace MWRender
 
         PairedSolution solvePaired(const std::array<GuardJointSource, 2>& rigs, const osg::Matrixf& itemActor,
             const std::array<osg::Matrixf, 2>& handFromItem, const std::array<float, 2>& swivel,
-            const std::optional<std::array<float, 2>>& pronation = {}, bool searchSwivel = false,
+            const std::optional<std::array<float, 2>>& pronation = {}, float swivelStep = 0.f,
             unsigned* evaluations = nullptr)
         {
             unsigned calls = 0;
@@ -150,10 +150,11 @@ namespace MWRender
             {
                 const auto goal = handFromItem[side] * itemActor * osg::Matrixf::inverse(rigs[side].metricToActor);
                 float best = std::numeric_limits<float>::infinity();
-                for (float offset : { 0.f, -30.f, 30.f, -60.f, 60.f, -90.f, 90.f })
+                for (float step : { 0.f, -1.f, 1.f, -2.f, 2.f, -3.f, 3.f })
                 {
-                    if (!searchSwivel && offset != 0.f)
+                    if (swivelStep == 0.f && step != 0.f)
                         break;
+                    const float offset = step * swivelStep;
                     const float angle = swivel[side] + offset;
                     const auto solution = solveGuardJoint(
                         rigs[side], goal, angle, pronation ? std::optional<float>((*pronation)[side]) : std::nullopt);
@@ -180,6 +181,70 @@ namespace MWRender
             if (evaluations)
                 *evaluations += (calls + 1) / 2;
             return result;
+        }
+
+        // Breathe around the actual intercept before applying the impact.
+        // Each candidate moves the rigid weapon and solves both hands.
+        float moveInterception(const std::array<GuardJointSource, 2>& rigs,
+            const std::array<osg::Matrixf, 2>& handFromItem, const osg::Matrixf& reference, const osg::Matrixf& source,
+            const osg::Vec3f& witness, const osg::Vec3f& shaft, const osg::Vec3f& incoming, const osg::Vec3f& stroke,
+            GuardImpact& impact, float strength, std::array<float, 2>* recoilSwivel, PairedSolution& goal,
+            unsigned& evaluations)
+        {
+            const auto follow = (osg::Matrixf::inverse(rotationOnly(reference)) * rotationOnly(source)).getRotate();
+            const float angle = rotationDistanceDegrees(osg::Quat(), follow);
+            // The authored guard keeps breathing under the impact. Fade that
+            // drift out at peak load so it cannot cancel the blade turn or
+            // push the wrists past the limit chosen at first contact.
+            const float idle = 1.f - strength;
+            const float weight = idle * std::min(1.f, 10.f / std::max(angle, .01f));
+            const osg::Vec3f anchor = witness * goal.itemActor;
+            const float travel
+                = std::clamp(osg::Vec3f(source.getTrans() - reference.getTrans()) * incoming, -1.5f, 1.5f);
+            for (float scale : { 1.f, .5f, .25f })
+            {
+                osg::Quat turn;
+                turn.slerp(weight * scale, osg::Quat(), follow);
+                const auto rotation = osg::Matrixf::rotate(turn);
+                const float offset = idle * travel * scale;
+                const auto item = goal.itemActor * osg::Matrixf::translate(-anchor) * rotation
+                    * osg::Matrixf::translate(anchor + incoming * offset);
+                auto pose = solvePaired(rigs, item, handFromItem, goal.swivel, goal.pronation, 0.f, &evaluations);
+                if (pose.natural)
+                {
+                    goal = pose;
+                    break;
+                }
+            }
+            if (strength > 0.f)
+            {
+                const auto grip = (osg::Vec3f(handFromItem[0].getTrans()) + handFromItem[1].getTrans()) * .5f;
+                impact.deflect(
+                    strength, witness * goal.itemActor, grip * goal.itemActor,
+                    osg::Matrixf::transform3x3(shaft, goal.itemActor), incoming, stroke, 12.f,
+                    [&](const osg::Matrixf& delta, float fraction) {
+                        // At low intercepts the two wrists can be at opposite
+                        // limits. Test a small elbow swivel at the peak once.
+                        // Follow that same path back, without changing poles.
+                        auto swivel = goal.swivel;
+                        if (recoilSwivel)
+                            for (unsigned side = 0; side < 2; ++side)
+                                swivel[side] += (*recoilSwivel)[side] * fraction;
+                        const float step = recoilSwivel && fraction == 0.f ? 4.f : 0.f;
+                        auto pose = solvePaired(
+                            rigs, goal.itemActor * delta, handFromItem, swivel, goal.pronation, step, &evaluations);
+                        if (!pose.natural)
+                            return false;
+                        if (fraction > 0.f)
+                            goal = pose;
+                        else if (recoilSwivel)
+                            for (unsigned side = 0; side < 2; ++side)
+                                (*recoilSwivel)[side] = pose.swivel[side] - goal.swivel[side];
+                        return true;
+                    },
+                    10.f);
+            }
+            return (witness * goal.itemActor - anchor) * incoming;
         }
 
         struct WideHeadStyle
@@ -293,7 +358,6 @@ namespace MWRender
             PairedSolution& result)
         {
             result.itemActor = itemActor;
-            bool both = true;
             unsigned calls = 0;
             for (unsigned side = 0; side < 2; ++side)
             {
@@ -308,19 +372,37 @@ namespace MWRender
                     = std::max(45.f, wideHeadPalmAngle(rigs[side], previous.arms[side], style.palmMcp[side]));
                 // Try the previous elbow angle first. A stationary guard often
                 // already has a zero-cost solution for both arms.
+                float shoulderDistance = 0.f;
+                const float speedLimit = 240.f * duration + .05f;
+                float swivelLimit = 12.f;
                 for (int step = 0; step <= 24; ++step)
                 {
                     const int offset = step % 2 == 0 ? step / 2 : -(step + 1) / 2;
+                    if (std::abs(offset) > swivelLimit)
+                        break;
                     const float swivel = previous.swivel[side] + offset;
                     const auto zero = solveGuardJoint(rigs[side], goal, swivel, 0.f);
                     ++calls;
+                    if (step == 0)
+                    {
+                        // At fixed reach the entire upper arm rotates around
+                        // the shoulder-wrist axis by exactly the swivel offset.
+                        // Triangle inequality bounds which offsets can still
+                        // meet the speed limit or improve the current score.
+                        shoulderDistance
+                            = rotationDistanceDegrees(previousRotations[side][0], zero.local[0].getRotate());
+                        swivelLimit = shoulderDistance + speedLimit + .1f;
+                        if (zero.metrics.reach > .03f)
+                            break;
+                    }
                     const float lower = std::max(-39.9f, zero.metrics.wristTwist - 44.9f),
                                 upper = std::min(39.9f, zero.metrics.wristTwist + 44.9f);
                     if (lower > upper)
                         continue;
                     const float pronation = std::clamp(previous.pronation[side], lower, upper);
-                    const auto pose = solveGuardJoint(rigs[side], goal, swivel, pronation);
-                    ++calls;
+                    const auto pose = pronation == 0.f ? zero : solveGuardJoint(rigs[side], goal, swivel, pronation);
+                    if (pronation != 0.f)
+                        ++calls;
                     if (!pose.metrics.natural() || pose.metrics.reach >= .02f
                         || (style.active && (wideHeadElbowHeight(rigs[side], pose) > heightLimit
                             || wideHeadPalmAngle(rigs[side], pose, style.palmMcp[side]) > palmLimit)))
@@ -343,6 +425,7 @@ namespace MWRender
                     if (speedOk && cost < best)
                     {
                         best = cost;
+                        swivelLimit = shoulderDistance + std::min(speedLimit, std::sqrt(best)) + .1f;
                         selected = true;
                         result.arms[side] = pose;
                         result.swivel[side] = swivel;
@@ -351,11 +434,13 @@ namespace MWRender
                             break;
                     }
                 }
-                both = both && selected;
+                if (!selected)
+                {
+                    evaluations += (calls + 1) / 2;
+                    return false;
+                }
             }
             evaluations += (calls + 1) / 2;
-            if (!both)
-                return false;
             const auto actual = rigs[0].itemToHand * result.arms[0].world[2] * rigs[0].metricToActor;
             result.gripError = matrixError(
                 result.arms[1].world[2] * rigs[1].metricToActor * osg::Matrixf::inverse(actual), handFromItem[1]);
@@ -501,18 +586,18 @@ namespace MWRender
         }
     }
 
-    struct NpcAnimation::NpcTwoHandGuardPose
+    struct WeaponActorAnimation::NpcTwoHandGuardPose
     {
         struct Callback : osg::NodeCallback
         {
-            osg::observer_ptr<NpcAnimation> owner;
-            explicit Callback(NpcAnimation* animation)
+            osg::observer_ptr<WeaponActorAnimation> owner;
+            explicit Callback(WeaponActorAnimation* animation)
                 : owner(animation)
             {
             }
             void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
             {
-                osg::ref_ptr<NpcAnimation> animation;
+                osg::ref_ptr<WeaponActorAnimation> animation;
                 const bool update
                     = visitor && visitor->getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR && owner.lock(animation);
                 if (update)
@@ -527,11 +612,12 @@ namespace MWRender
         bool cachedExplicitPronation = false, refining = false, refinementFinished = false;
         bool refinementSweepImproved = false;
         float pendingDuration = 0.f, pendingElapsed = 0.f, weight = 0.f, releaseElapsed = 0.f;
-        osg::Vec3f target, incoming, cachedTarget, cachedDirection, axis;
+        osg::Vec3f target, incoming, stroke, cachedTarget, cachedDirection, axis;
         osg::observer_ptr<osg::Node> root, item;
         osg::ref_ptr<Callback> callback;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> source;
         std::vector<std::array<osg::Vec3f, 3>> triangles;
+        GuardSurfaces surfaces;
         std::vector<osg::Vec3f> witnesses, material;
         std::array<PairedArmReference, 2> reference;
         osg::Matrixf referenceItemActor, leftFromItem, currentItemActor, lastSourceItemActor, releaseDelta;
@@ -542,33 +628,43 @@ namespace MWRender
         std::array<float, 8> refinementParameters{};
         unsigned refinementStep = 0, refinementCoordinate = 0, refinementIteration = 0;
         std::array<osg::Matrixf, 2> cachedMetricToActor;
-        float cachedOffset = 8.f;
+        float cachedOffset = 8.f, maxOffset = 40.f;
+        GuardImpact impact;
+        struct HeldContact
+        {
+            osg::Matrixf item, source;
+            std::array<float, 2> swivel, pronation;
+            unsigned witness;
+            std::array<float, 2> recoilSwivel{};
+        };
+        std::optional<HeldContact> heldContact;
         std::array<float, 2> currentSwivel{ 0.f, 0.f }, currentPronation{ 0.f, 0.f }, cachedSwivel{ 0.f, 0.f };
         std::array<float, 2> cachedPronation{ 0.f, 0.f };
         std::array<std::array<osg::Quat, 3>, 2> publishedRotations;
-        explicit NpcTwoHandGuardPose(NpcAnimation* animation)
+        explicit NpcTwoHandGuardPose(WeaponActorAnimation* animation)
             : callback(new Callback(animation))
         {
         }
     };
 
-    bool NpcAnimation::usesNpcTwoHandGuard() const
+    bool WeaponActorAnimation::usesNpcTwoHandGuard() const
     {
         return !pairedGroup(mPtr).empty();
     }
 
-    void NpcAnimation::requestNpcGuardRigAudit()
+    void WeaponActorAnimation::requestNpcGuardRigAudit()
     {
         mNpcGuardRigAudit.reset();
         mNpcGuardRigAuditRequested = true;
     }
 
-    std::optional<NpcAnimation::NpcGuardRigAudit> NpcAnimation::getNpcGuardRigForAudit() const
+    std::optional<WeaponActorAnimation::NpcGuardRigAudit> WeaponActorAnimation::getNpcGuardRigForAudit() const
     {
         return mNpcGuardRigAudit;
     }
 
-    void NpcAnimation::setNpcTwoHandGuardTarget(bool enabled, const osg::Vec3f& point, const osg::Vec3f& direction)
+    void WeaponActorAnimation::setNpcTwoHandGuardTarget(bool enabled, const osg::Vec3f& point, const osg::Vec3f& direction,
+        const osg::Vec3f& stroke)
     {
         enabled = enabled && finite(point) && finite(direction) && direction.length2() > .01f;
         if (!mNpcTwoHandGuardPose)
@@ -587,6 +683,8 @@ namespace MWRender
         }
         if (enabled)
         {
+            if (!pose.enabled)
+                pose.impact = { mPtr.getClass().getCreatureStats(mPtr).mBrutalGuardBlocks };
             if (!pose.enabled && !pose.published && !pose.releasing)
             {
                 // A completed release belongs to ordinary native animation.
@@ -600,15 +698,18 @@ namespace MWRender
             pose.releasing = false;
             pose.target = point;
             pose.incoming = direction;
-            pose.incoming.normalize();
+            pose.stroke = finite(stroke) ? stroke : osg::Vec3f();
+            // Leave room between the interception and the attacker's head.
+            // Re-evaluate the distance even on a cached guard as they close.
+            pose.maxOffset = std::clamp(pose.incoming.normalize() - 28.f, 8.f, 40.f);
         }
         pose.enabled = enabled;
         updateNpcTwoHandGuardPose(0.f);
     }
 
-    void NpcAnimation::updateNpcTwoHandGuardPose(float duration)
+    void WeaponActorAnimation::updateNpcTwoHandGuardPose(float duration)
     {
-        if (!mNpcTwoHandGuardPose && mViewMode == VM_Normal && !mBodyAwareness
+        if (!mNpcTwoHandGuardPose && isWorldActor()
             && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
             mNpcTwoHandGuardPose = std::make_shared<NpcTwoHandGuardPose>(this);
         if (!mNpcTwoHandGuardPose)
@@ -633,7 +734,7 @@ namespace MWRender
         }
     }
 
-    void NpcAnimation::restoreNpcTwoHandGuardPose()
+    void WeaponActorAnimation::restoreNpcTwoHandGuardPose()
     {
         if (!mNpcTwoHandGuardPose)
             return;
@@ -645,7 +746,7 @@ namespace MWRender
         mNpcTwoHandGuardPose->source.clear();
     }
 
-    void NpcAnimation::clearNpcTwoHandGuardPose()
+    void WeaponActorAnimation::clearNpcTwoHandGuardPose()
     {
         if (!mNpcTwoHandGuardPose)
             return;
@@ -658,7 +759,7 @@ namespace MWRender
         mNpcGuardGeometry = {};
     }
 
-    void NpcAnimation::fitNpcTwoHandGuardPose(osg::NodeVisitor& visitor)
+    void WeaponActorAnimation::fitNpcTwoHandGuardPose(osg::NodeVisitor& visitor)
     {
         if (!mNpcTwoHandGuardPose)
             return;
@@ -737,7 +838,7 @@ namespace MWRender
         }
         if (!pose.enabled && !pose.releasing)
             return;
-        if (mPtr == MWMechanics::getPlayer() || mBodyAwareness || mViewMode != VM_Normal
+        if (mPtr == MWMechanics::getPlayer() || !isWorldActor()
             || !Settings::game().mDarkMessiahNpcCombat || Settings::game().mBrutalClassicNpcAnimations || stats.isDead()
             || stats.getKnockedDown() || stats.isParalyzed() || isRagdollPose() || stats.inPairedAnimation()
             || (stats.getHitRecovery() && !stats.mBrutalNpcGuardRequested))
@@ -749,7 +850,7 @@ namespace MWRender
             mNpcGuardRigAuditRequested = false;
             return;
         }
-        osg::Node* item = mShowWeapons ? getWeaponNode() : nullptr;
+        osg::Node* item = getWeaponsShown() ? getWeaponNode() : nullptr;
         const auto itemWorld = nodeWorld(item), actorWorld = nodeWorld(mPtr.getRefData().getBaseNode());
         if (!itemWorld || !actorWorld)
         {
@@ -768,6 +869,7 @@ namespace MWRender
             GuardMeshVisitor mesh(item);
             item->accept(mesh);
             pose.triangles = std::move(mesh.triangles);
+            pose.surfaces = std::move(mesh.surfaces);
             pose.witnesses.clear();
             pose.material.clear();
             if (!mesh.bounds.valid() || pose.triangles.empty())
@@ -803,6 +905,10 @@ namespace MWRender
                         pose.material.push_back(*point);
                 }
         }
+        if (pose.enabled)
+            audit.impactWeight = pose.impact.advance(stats.mBrutalGuardBlocks, elapsed);
+        if (audit.impactWeight == 0.f || !pose.published)
+            pose.heldContact.reset();
         if (pose.witnesses.empty())
             return;
         pose.snapshot = true;
@@ -820,8 +926,10 @@ namespace MWRender
         audit.sourceHoldTime = getTextKeyTime(std::string(group) + ": brutal guard hold");
         float speed = 1.f;
         getInfo(group, nullptr, &speed);
+        const bool movingGuard = audit.sourceGroupMatches && !getNpcPairedSource(BoneGroup_RightArm).empty();
         audit.sourceHoldReached = audit.sourceHoldTime >= 0.f
-            && std::abs(audit.sourceTime - audit.sourceHoldTime) < .0005f && std::abs(speed) < .0001f;
+            && (movingGuard ? audit.sourceTime >= audit.sourceHoldTime && speed > 0.f
+                            : std::abs(audit.sourceTime - audit.sourceHoldTime) < .0005f && std::abs(speed) < .0001f);
         const auto inspectBlend = [&](osg::Node* node) {
             const osg::ref_ptr<osg::Node> key = node;
             const auto active = [&](osg::Callback* callback) {
@@ -1025,6 +1133,7 @@ namespace MWRender
             pose.wideHeadMode = wideStyle.active;
         }
         osg::Vec3f interceptWorld = pose.target - pose.incoming * 8.f;
+        float interceptMotion = 0.f;
         unsigned witnessIndex = pose.cache ? pose.cachedWitness : 0;
         PairedSolution desired;
         bool found = false;
@@ -1075,8 +1184,36 @@ namespace MWRender
         {
             pose.weight = std::clamp(pose.weight + duration / .09f, 0.f, 1.f);
             audit.weight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
+            // A blow can hit the actual crossguard even when the ideal
+            // intercept is out of reach, especially on a shot at the hands.
+            // React about the last reachable grip. Keeping an unperturbed
+            // baseline avoids feeding each frame's recoil into the next.
+            if (movingGuard && pose.published && audit.impactWeight > 0.f && !pose.heldContact)
+            {
+                const auto gap = [&](const osg::Vec3f& point) {
+                    return ((point * pose.currentItemActor - targetActor) ^ directionActor).length2();
+                };
+                const auto closest = std::min_element(pose.witnesses.begin(), pose.witnesses.end(),
+                    [&](const auto& a, const auto& b) { return gap(a) < gap(b); });
+                pose.heldContact
+                    = NpcTwoHandGuardPose::HeldContact{ pose.currentItemActor, sourceItemActor, pose.currentSwivel,
+                          pose.currentPronation, static_cast<unsigned>(closest - pose.witnesses.begin()) };
+            }
+            if (pose.heldContact)
+            {
+                const auto& held = *pose.heldContact;
+                auto contact = solvePaired(
+                    rigs, held.item, handFromItem, held.swivel, held.pronation, 0.f, &audit.searchCandidates);
+                if (contact.natural)
+                {
+                    desired = contact;
+                    found = true;
+                }
+                else
+                    pose.heldContact.reset();
+            }
             const auto candidateItem = [&](unsigned witness, const osg::Quat& turn, float offset) {
-                const auto anchor = (pose.target - pose.incoming * offset) * actorInverse;
+                const auto anchor = (pose.target - pose.incoming * std::min(offset, pose.maxOffset)) * actorInverse;
                 return pose.referenceItemActor
                     * osg::Matrixf::translate(-(pose.witnesses[witness] * pose.referenceItemActor))
                     * osg::Matrixf::rotate(turn) * osg::Matrixf::translate(anchor);
@@ -1093,12 +1230,12 @@ namespace MWRender
             {
                 pose.cache = pose.refining = pose.refinementFinished = pose.cachedExplicitPronation = false;
             }
-            if (pose.cache)
+            if (!found && pose.cache)
             {
                 desired = solvePaired(rigs, candidateItem(pose.cachedWitness, pose.cachedTurn, pose.cachedOffset),
                     handFromItem, pose.cachedSwivel,
                     pose.cachedExplicitPronation ? std::optional(pose.cachedPronation) : std::nullopt,
-                    !pose.cachedExplicitPronation, wideStyle.active ? &audit.searchCandidates : nullptr);
+                    pose.cachedExplicitPronation ? 0.f : 30.f, wideStyle.active ? &audit.searchCandidates : nullptr);
                 if (!wideStyle.active)
                     ++audit.searchCandidates;
                 if (desired.natural)
@@ -1164,8 +1301,10 @@ namespace MWRender
                             const auto rotation = osg::Matrixf::rotate(alignment)
                                 * osg::Matrixf::rotate(osg::DegreesToRadians(roll), axis);
                             for (unsigned witness = 0; witness < pose.witnesses.size(); ++witness)
-                                for (float offset : { 8.f, 24.f, 40.f })
+                                for (float offset : { 8.f, 16.f, 24.f, 40.f })
                                 {
+                                    if (offset > pose.maxOffset)
+                                        break;
                                     const auto anchor = (pose.target - pose.incoming * offset) * actorInverse;
                                     const auto contact = pose.witnesses[witness] * pose.referenceItemActor;
                                     bool reachable = true;
@@ -1263,18 +1402,20 @@ namespace MWRender
                         // Fall through to the general paired orientation search when the
                         // diagonal wide-head family could not find any natural interception.
                     }
-                    // The native slash-ready blade points away from the body.
-                    // A guard must also admit cross-body, upright and hanging
-                    // blade directions; small yaw/pitch offsets alone cannot
-                    // put that source's material in front of the body.
+                    // Prefer a cross-body intercept near the authored diagonal.
+                    // Presenting the shaft end-on can put the tip through an
+                    // attacker at close range even when the grip is reachable.
                     auto sourceAxis = osg::Matrixf::transform3x3(pose.axis, pose.referenceItemActor);
                     sourceAxis.normalize();
                     osg::Vec3f lateral = directionActor ^ osg::Vec3f(0, 0, 1);
                     if (lateral.normalize() < .001f)
                         lateral = osg::Vec3f(1, 0, 0);
                     const osg::Vec3f up(0, 0, 1);
-                    const std::array<osg::Vec3f, 9> axes{ sourceAxis, up, -up, lateral, -lateral, lateral + up,
-                        lateral - up, -lateral + up, -lateral - up };
+                    auto transverse = sourceAxis - directionActor * (sourceAxis * directionActor);
+                    if (transverse.normalize() < .001f)
+                        transverse = lateral;
+                    const std::array<osg::Vec3f, 10> axes{ transverse, sourceAxis, up, -up, lateral, -lateral,
+                        lateral + up, lateral - up, -lateral + up, -lateral - up };
                     struct Choice
                     {
                         unsigned witness;
@@ -1297,8 +1438,10 @@ namespace MWRender
                                 * osg::Matrixf::rotate(osg::DegreesToRadians(roll), axis))
                                                   .getRotate();
                             for (unsigned witness = 0; witness < pose.witnesses.size(); ++witness)
-                                for (float offset : { 8.f, 24.f, 40.f })
+                                for (float offset : { 8.f, 16.f, 24.f, 40.f })
                                 {
+                                    if (offset > pose.maxOffset)
+                                        break;
                                     const auto itemGoal = candidateItem(witness, turn, offset);
                                     bool reachable = true;
                                     float travel = 0.f;
@@ -1321,7 +1464,9 @@ namespace MWRender
                                     // before spending the bounded joint budget.
                                     if (reachable)
                                         choices.push_back({ witness, turn, offset,
-                                            travel + rotationDistanceDegrees(osg::Quat(), turn) * .05f, orientation });
+                                            travel + rotationDistanceDegrees(osg::Quat(), turn) * .08f
+                                                + 11.f * std::abs(axis * directionActor) + .18f * offset,
+                                            orientation });
                                 }
                             ++orientation;
                         }
@@ -1332,7 +1477,7 @@ namespace MWRender
                         if (audit.searchCandidates >= 260)
                             return;
                         auto solution = solvePaired(rigs, candidateItem(choice.witness, choice.turn, choice.offset),
-                            handFromItem, { 0.f, 0.f }, {}, true);
+                            handFromItem, { 0.f, 0.f }, {}, 30.f);
                         ++audit.searchCandidates;
                         const float score = solution.arms[0].metrics.score() + solution.arms[1].metrics.score()
                             + solution.gripError * 1000.f;
@@ -1385,7 +1530,11 @@ namespace MWRender
             // A coarse endpoint may need a lower elbow or a different route
             // from the current pose. The bounded search resumes next frame.
             const bool exhaustedNegative = pose.refinementFinished && !pose.cachedNatural && same;
-            if (exhaustedNegative)
+            // The struck weapon already has a contact. Do not spend the
+            // interception budget chasing a new aim point during its return.
+            if (pose.heldContact)
+                witnessIndex = pose.heldContact->witness;
+            else if (exhaustedNegative)
             {
                 found = false;
                 audit.cacheNegative = true;
@@ -1434,7 +1583,7 @@ namespace MWRender
                     auto parameters = pose.refinementParameters;
                     parameters[dimension] += sign * steps[pose.refinementStep] * (dimension == 3 ? .25f : 1.f);
                     if (dimension == 3)
-                        parameters[dimension] = std::clamp(parameters[dimension], 8.f, 40.f);
+                        parameters[dimension] = std::clamp(parameters[dimension], 8.f, pose.maxOffset);
                     else if (dimension == 4 || dimension == 5)
                         parameters[dimension] = std::clamp(parameters[dimension], -180.f, 180.f);
                     else if (dimension == 6 || dimension == 7)
@@ -1485,6 +1634,16 @@ namespace MWRender
             }
             else
                 found = false;
+            if (movingGuard && found && desired.natural)
+            {
+                const auto& rest = pose.heldContact ? pose.heldContact->source : pose.referenceItemActor;
+                interceptMotion
+                    = moveInterception(rigs, handFromItem, rest, sourceItemActor, pose.witnesses[witnessIndex],
+                        pose.axis, directionActor, osg::Matrixf::transform3x3(pose.stroke, actorInverse), pose.impact,
+                        audit.impactWeight, pose.heldContact ? &pose.heldContact->recoilSwivel : nullptr, desired,
+                        audit.searchCandidates);
+                interceptMotion *= osg::Matrixf::transform3x3(directionActor, *actorWorld).length();
+            }
             audit.goalNatural = desired.natural;
             audit.goalWorking = found;
             // The pair goal reports the more constrained arm, before any safe
@@ -1508,8 +1667,10 @@ namespace MWRender
             audit.goalWrist = desired.arms[0].world[2].getTrans() * rigs[0].metricToWorld;
             const auto goalItemWorld = rigs[0].itemToHand * desired.arms[0].world[2] * rigs[0].metricToWorld;
             audit.goalContact = pose.witnesses[witnessIndex] * goalItemWorld;
-            const float goalOffset = pose.refining ? pose.refinementParameters[3] : pose.cachedOffset;
-            audit.goalContactError = (audit.goalContact - (pose.target - pose.incoming * goalOffset)).length();
+            const float goalOffset
+                = std::min(pose.refining ? pose.refinementParameters[3] : pose.cachedOffset, pose.maxOffset);
+            audit.goalContactError
+                = (audit.goalContact - (pose.target - pose.incoming * (goalOffset - interceptMotion))).length();
             if (!found && !desired.natural)
             {
                 bool retained = false;
@@ -1522,7 +1683,7 @@ namespace MWRender
                 }
                 if (!retained)
                 {
-                    desired = solvePaired(rigs, pose.referenceItemActor, handFromItem, { 0.f, 0.f }, {}, true,
+                    desired = solvePaired(rigs, pose.referenceItemActor, handFromItem, { 0.f, 0.f }, {}, 30.f,
                         wideStyle.active ? &audit.searchCandidates : nullptr);
                     if (!wideStyle.active)
                         ++audit.searchCandidates;
@@ -1547,9 +1708,14 @@ namespace MWRender
             amount *= audit.weight;
             bool accepted = false;
             const auto full = desired;
+            // The load and return already have a reachable pair of elbow
+            // paths. Re-optimising the elbows here can oppose the fixed arc
+            // and stop a high guard halfway through its recoil. Interpolate
+            // that arc under the same joint, clearance and speed limits.
+            const bool continueElbows = useElbowContinuation && !(pose.heldContact && pose.impact.arc != 0.f);
             PairedSolution previous;
             auto previousRotations = pose.publishedRotations;
-            if (useElbowContinuation)
+            if (continueElbows)
             {
                 previous
                     = solvePaired(rigs, pose.currentItemActor, handFromItem, pose.currentSwivel, pose.currentPronation);
@@ -1560,7 +1726,7 @@ namespace MWRender
                             previousRotations[side][joint] = previous.arms[side].local[joint].getRotate();
             }
             const auto tryStep = [&](float fraction, PairedSolution& candidate) {
-                if (useElbowContinuation)
+                if (continueElbows)
                     return solvePairedStep(rigs, interpolateItem(pose.currentItemActor, targetItem, fraction),
                         handFromItem, wideStyle, previous, previousRotations, duration, audit.searchCandidates,
                         candidate);
@@ -1584,7 +1750,7 @@ namespace MWRender
                                     <= (joint ? 360.f : 240.f) * duration + .05f;
                 return candidate.natural && candidateSpeedOk;
             };
-            if (useElbowContinuation)
+            if (continueElbows)
             {
                 // Six bounded continuation trials cost at most 300 pair
                 // evaluations. They use exactly the existing speed limits.
@@ -1660,7 +1826,8 @@ namespace MWRender
             pose.currentPronation = desired.pronation;
         }
         if (pose.cache)
-            interceptWorld = pose.target - pose.incoming * pose.cachedOffset;
+            interceptWorld
+                = pose.target - pose.incoming * (std::min(pose.cachedOffset, pose.maxOffset) - interceptMotion);
         pose.snapshot = false;
         for (unsigned side = 0; side < 2; ++side)
             for (unsigned joint = 0; joint < 3; ++joint)
@@ -1806,16 +1973,33 @@ namespace MWRender
         audit.fitted = pose.enabled && !audit.jointLimited && audit.contactError < 1.f && audit.leftGripError < .02f;
     }
 
-    bool NpcAnimation::hasNpcTwoHandGuardMeshForCombat() const
+    bool WeaponActorAnimation::hasNpcTwoHandGuardMeshForCombat() const
     {
-        return mNpcTwoHandGuardPose && mNpcTwoHandGuardPose->snapshot && mShowWeapons && mObjectParts[ESM::PRT_Weapon]
-            && mObjectParts[ESM::PRT_Weapon]->getNode().get() == mNpcTwoHandGuardPose->item.get();
+        return mNpcTwoHandGuardPose && mNpcTwoHandGuardPose->snapshot && getWeaponsShown()
+            && mNpcTwoHandGuardPose->item.valid() && getPartNode(ESM::PRT_Weapon) == mNpcTwoHandGuardPose->item.get();
     }
 
     bool NpcAnimation::getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right) const
     {
         if (!mShowWeapons || !mObjectParts[ESM::PRT_Weapon] || isRagdollPose())
             return false;
+        // A balancing hand can pass close to the other wrist while the
+        // shaft is in one hand. It is not a two-wrist target until regrip.
+        const auto group = getActiveGroup(BoneGroup_RightArm);
+        if (hasNpcPairedGroup(group))
+        {
+            const float time = getCurrentTime(group);
+            if (group == "brutal_npc_kick" || group == "brutal_npc_kick_swing")
+            {
+                if (time >= getTextKeyTime(group, "release support") && time < getTextKeyTime(group, "grip support"))
+                    return false;
+            }
+            else if (group == "weapontwohand" || group == "blunttwohand" || group == "weapontwowide")
+            {
+                if (time < getTextKeyTime(group, "unequip stop"))
+                    return false;
+            }
+        }
         // The animation controller restores its source pose ahead of combat
         // text keys. Use the same rendered guard snapshot as the blade trace.
         if (hasNpcTwoHandGuardMeshForCombat() && mNpcGuardGeometry.active && mNpcGuardGeometry.twoHanded)
@@ -1838,7 +2022,7 @@ namespace MWRender
         return true;
     }
 
-    std::optional<NpcAnimation::NpcGuardMeshTrace> NpcAnimation::traceNpcTwoHandGuardMeshForAudit(
+    std::optional<WeaponActorAnimation::NpcGuardMeshTrace> WeaponActorAnimation::traceNpcTwoHandGuardMeshForAudit(
         const osg::Vec3f& origin, const osg::Vec3f& end, bool combat) const
     {
         if (!mNpcTwoHandGuardPose || !mNpcTwoHandGuardPose->snapshot || !finite(origin) || !finite(end))
@@ -1856,37 +2040,10 @@ namespace MWRender
                 return {};
             itemWorld = pose.snapshotItemActor * *actor;
         }
-        float first = std::numeric_limits<float>::infinity();
-        SegmentMeshGap nearest;
-        for (const auto& local : pose.triangles)
-        {
-            std::array<osg::Vec3f, 3> tri;
-            for (unsigned i = 0; i < 3; ++i)
-                tri[i] = local[i] * itemWorld;
-            if (((tri[1] - tri[0]) ^ (tri[2] - tri[0])).length2() < 1e-12f)
-                continue;
-            if (const auto hit = segmentTriangleHit(origin, end, tri))
-                first = std::min(first, *hit);
-            if (std::isfinite(first))
-                continue;
-            for (const auto& p : { origin, end })
-            {
-                const auto q = closestPoint(p, tri);
-                const double d = (osg::Vec3d(p) - osg::Vec3d(q)).length2();
-                if (d < nearest.squared)
-                    nearest = { d, q };
-            }
-            for (unsigned e = 0; e < 3; ++e)
-            {
-                const auto d = segmentEdgeGap(origin, end, tri[e], tri[(e + 1) % 3]);
-                if (d.squared < nearest.squared)
-                    nearest = d;
-            }
-        }
-        if (std::isfinite(first))
-            return NpcGuardMeshTrace{ pose.snapshotFrame, true, 0.f, origin + (end - origin) * first };
-        if (std::isfinite(nearest.squared))
-            return NpcGuardMeshTrace{ pose.snapshotFrame, false, float(std::sqrt(nearest.squared)), nearest.point };
-        return {};
+        const auto contact = traceGuardTriangles(origin, end, itemWorld, pose.triangles);
+        if (!contact)
+            return {};
+        return NpcGuardMeshTrace{ pose.snapshotFrame, contact->hit, contact->gap, contact->point,
+            pose.surfaces.texture(contact->face) };
     }
 }

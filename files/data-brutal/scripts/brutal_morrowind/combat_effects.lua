@@ -109,8 +109,18 @@ local function direction(attack)
     return util.vector3(0, 1, 0)
 end
 
+local metals = {'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish'}
+local function mentions(name, materials)
+    for _, material in ipairs(materials) do
+        if string.find(name, material, 1, true) then return true end
+    end
+    return false
+end
+local function materialName(record)
+    return string.lower((record.id or '') .. ' ' .. (record.model or ''))
+end
 local function metal(item)
-    if not item then return false end
+    if not item or not item:isValid() then return false end
     local record
     if types.Armor.objectIsInstance(item) then record = types.Armor.record(item)
     elseif types.Weapon.objectIsInstance(item) then record = types.Weapon.record(item)
@@ -118,11 +128,25 @@ local function metal(item)
     if not record then return false end
     -- Morrowind has no per-armor physics material. Match known metal families;
     -- do not treat leather, bone and chitin as metal merely by armor skill.
-    local name = string.lower((record.id or '') .. ' ' .. (record.model or ''))
-    for _, material in ipairs({'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish'}) do
-        if string.find(name, material, 1, true) then return true end
-    end
-    return false
+    return mentions(materialName(record), metals)
+end
+
+local nonmetal = {'wood', 'chitin', 'bone', 'glass', 'crystal', 'bamboo', 'leather', 'cloth'}
+local weaponMetals = {'metal', 'bronze', 'brass', 'nordic', 'adamant', 'dwrv'}
+local function weaponClash(attack)
+    local weapon = attack.weapon
+    if not weapon or not weapon:isValid() or not types.Weapon.objectIsInstance(weapon) then return false end
+    if mentions(materialName(types.Weapon.record(weapon)), nonmetal) then return false end
+    local record = types.Weapon.records[attack.brutalGuardWeapon]
+    if not record then return false end
+    local name = materialName(record)
+    -- The wooden staff borrows a steel battle axe texture. Conversely an
+    -- iron spear has an explicitly wooden shaft. Check both the record and
+    -- the diffuse map on the triangle that actually stopped this strike.
+    local texture = string.lower(attack.brutalGuardTexture or '')
+    if mentions(name, nonmetal) or mentions(texture, nonmetal) then return false end
+    return mentions(name, metals) or mentions(texture, metals)
+        or mentions(name, weaponMetals) or mentions(texture, weaponMetals)
 end
 
 local function burst(kind, position, attack)
@@ -130,12 +154,14 @@ local function burst(kind, position, attack)
         or kind=='sparks' and not settings.get('sparkEffects') then return end
     if not available or not position then return end
     local projectileNormal = attack and attack.brutalContactNormal
+    local weaponBlock = kind == 'sparks' and attack and attack.brutalGuardPoint ~= nil
+    local exact = weaponBlock or (attack and attack.brutalContactExact == true)
     local outward = direction(attack)
     if kind == 'sparks' then
         -- Reflect metal fragments toward the incoming blade, clear of the shield
         -- (and clear of the first-person camera when an unblocked blow hits player armor).
         outward = -outward
-        if not (attack and attack.brutalContactExact) then
+        if not exact then
             if types.Player.objectIsInstance(self) and not (attack and attack.brutalBlocked) then
                 position = position + outward * 18 - util.vector3(0, 0, 14)
             else
@@ -151,10 +177,14 @@ local function burst(kind, position, attack)
         actor = self, kind = kind, position = position, direction = outward,
         woundKind = projectileNormal and 'projectile' or (attack and attack.brutalAttackType or ''),
         woundPart = attack and attack.brutalContactPart or nil,
-        attachment = kind == 'sparks' and attack and attack.brutalBlocked and 'shield' or nil,
-        contactExact = attack and attack.brutalContactExact == true or false,
+        attachment = kind == 'sparks' and attack and attack.brutalBlocked
+            and (weaponBlock and 'weapon' or 'shield') or nil,
+        contactExact = exact or false,
         power = not projectileNormal and attack and attack.brutalPowered or false,
-        intensity = (projectileNormal or types.Player.objectIsInstance(self)) and 0.65 or (kind == 'blood' and 2 or 1),
+        -- The player's moving weapon hides the center of the burst for part
+        -- of a parry. Let a few more streaks escape past the two blades.
+        intensity = weaponBlock and 2 or (projectileNormal or types.Player.objectIsInstance(self)) and 0.65
+            or (kind == 'blood' and 2 or 1),
     })
     if kind == 'blood' then bloodRequests = bloodRequests + 1 else sparkRequests = sparkRequests + 1 end
 end
@@ -305,10 +335,12 @@ interface.onHit = function(attack)
         if metal(guard) then burst('sparks', attack.hitPos, attack) end
     end
     if aliveBefore and attack.successful and attack.sourceType == 'melee' and (attack.weapon or attack.brutalBlocked) then
-        if attack.brutalBlocked then
-            hitArmor = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
-        end
-        if (healthDamage > 0 or attack.brutalBlocked) and metal(hitArmor) then
+        if attack.brutalBlocked and attack.brutalGuardWeapon then
+            if weaponClash(attack) then burst('sparks', attack.brutalGuardPoint, attack) end
+        elseif attack.brutalBlocked then
+            local shield = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
+            if metal(shield) then burst('sparks', attack.hitPos, attack) end
+        elseif healthDamage > 0 and metal(hitArmor) then
             burst('sparks', attack.hitPos, attack)
         end
         if healthDamage > 0 and not attack.brutalBlocked and attack.weapon and attack.attacker
@@ -366,13 +398,10 @@ return {
             if data.allowHitReaction ~= false and not (attack and attack.brutalWeak) and settings.get('npcStagger') and hasStagger and stagger and damage > 0 and not data.deadAfter
                 and not types.Player.objectIsInstance(self)
                 and staggerDamage >= HEAVY_HIT_FRACTION * types.Actor.stats.dynamic.health(self).base then
-                local light = types.NPC.objectIsInstance(self) and attack and attack.sourceType == 'melee'
-                    and not attack.brutalCharged and not attack.brutalKick and not attack.brutalBash
-                    and attack.attacker and types.Player.objectIsInstance(attack.attacker)
                 local charged = attack and attack.sourceType == 'melee' and attack.brutalCharged
                     and not attack.brutalKick and not attack.brutalBash
                     and attack.attacker and types.Player.objectIsInstance(attack.attacker)
-                if stagger(self, light == true, charged == true) then heavyStaggers = heavyStaggers + 1 end
+                if stagger(self, data.lightMeleeReaction == true, charged == true) then heavyStaggers = heavyStaggers + 1 end
             end
             if not attack or damage <= 0 then
                 flushPendingLethalBlood()

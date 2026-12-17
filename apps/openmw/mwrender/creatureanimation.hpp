@@ -2,8 +2,7 @@
 #define GAME_RENDER_CREATUREANIMATION_H
 
 #include "../mwworld/inventorystore.hpp"
-#include "actoranimation.hpp"
-#include "weaponanimation.hpp"
+#include "weaponactoranimation.hpp"
 
 namespace MWWorld
 {
@@ -23,16 +22,17 @@ namespace MWRender
     // For creatures with weapons and shields
     // Animation is already virtual anyway, so might as well make a separate class.
     // Most creatures don't need weapons/shields, so this will save some memory.
-    class CreatureWeaponAnimation : public ActorAnimation,
-                                    public WeaponAnimation,
-                                    public MWWorld::InventoryStoreListener
+    class CreatureWeaponAnimation : public WeaponActorAnimation, public MWWorld::InventoryStoreListener
     {
     public:
         CreatureWeaponAnimation(
             const MWWorld::Ptr& ptr, const std::string& model, Resource::ResourceSystem* resourceSystem, bool animated);
-        virtual ~CreatureWeaponAnimation() {}
+        ~CreatureWeaponAnimation() override;
 
-        void equipmentChanged() override { updateParts(); }
+        void equipmentChanged() override;
+        void reloadBrutalAnimations() override;
+        osg::Node* getPartNode(ESM::PartReferenceType part) const override;
+        int getPartForNodePath(const osg::NodePath& path) const override;
 
         bool getWeaponsShown() const override { return mShowWeapons; }
         void showWeapons(bool showWeapon) override;
@@ -75,6 +75,10 @@ namespace MWRender
         std::vector<const osg::Node*> getDismembermentExcludedRoots() const override;
 
     private:
+        bool hasHumanoidRig() const;
+        bool skipAdditionalAnimation(const VFS::Path::Normalized& kf) const override;
+        void updateMeleeSelection();
+        bool mOneHandClipsLoaded = false;
         PartHolderPtr mWeapon;
         PartHolderPtr mShield;
         VFS::Path::Normalized mWeaponModel;

@@ -74,7 +74,7 @@ namespace MWMechanics
     }
 
     NpcApproach NpcApproach::plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
-        float pursuit, float reach, float roll)
+        bool chasing, float reach, float roll)
     {
         const auto start = actor.getRefData().getPosition().asVec3();
         const auto dest = target.getRefData().getPosition().asVec3();
@@ -99,7 +99,6 @@ namespace MWMechanics
         const auto probe = start + up * (Constants::sStepSizeUp + 2.f);
         const auto barrier = path.rays->castRay(probe, probe + p.direction * (distance - 25.f), solid);
         const bool ledge = start.z() - dest.z() > 32.f;
-        const bool chasing = pursuit >= 1.25f && retreat > 24.f;
         if (!ledge && !barrier.mHit && !chasing)
             return {};
 

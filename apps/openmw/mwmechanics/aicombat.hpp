@@ -104,12 +104,13 @@ namespace MWMechanics
         float mDmMeleeKickCooldown = 0.f;
         float mDmKickDodgeCooldown = 0.f;
         float mDmChargeInterruptCooldown = 0.f;
-        float mDmExternalSpecialCooldown = 0.f;
+        float mDmSpecialCooldown = 0.f;
         bool mDmClosingForGuardBreak = false;
         bool mDmImmediateAttack = false;
         float mDmTargetAttackHoldTime = 0.f;
         float mDmChargeReactThreshold = 0.f;
         int mDmLastMove = 0; // 1=chop, 2=slash, 3=thrust, 4=right, 5=fast, 6=bash, 7=kick, 8=block_attack
+        // 9=ordinary counter, 10=dodge, 11=haft, 12=retreat thrust, 13=kick/swing, 14=riposte
         int mDmGuardBlocksAtStart = 0;
         int mDmGuardBlocksChecked = 0;
         bool mDmGuardPauseRolled = false;

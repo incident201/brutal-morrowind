@@ -1053,11 +1053,11 @@ namespace MWRender
             {
                 int part=-1;
                 const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(*hitPtr);
-                if (const auto* npc = dynamic_cast<const NpcAnimation*>(animation))
+                if (const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation))
                 {
                     part=npc->getPartForNodePath(intersection.nodePath);
                     if (melee && part == ESM::PRT_Shield && Settings::game().mDarkMessiahNpcCombat
-                        && *hitPtr != MWMechanics::getPlayer() && hitPtr->getClass().isNpc())
+                        && *hitPtr != MWMechanics::getPlayer() && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()))
                     {
                         const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
                         if (((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
@@ -1065,7 +1065,7 @@ namespace MWRender
                             return; // Combat tests the published shield on the segment to the body hit.
                     }
                 }
-                else if (melee && animation && hitPtr->getType() == ESM::REC_CREA && Settings::game().mBrutalEnabled
+                if (part < 0 && melee && animation && hitPtr->getType() == ESM::REC_CREA && Settings::game().mBrutalEnabled
                     && Settings::game().mBrutalDismemberment && Settings::game().mBrutalRagdoll)
                 {
                     if (const auto* rig = MWPhysics::classifyDismemberment(*hitPtr, animation).animal)
@@ -1388,14 +1388,16 @@ namespace MWRender
                 float closest = result.mHit ? result.mRatio : 1.f;
                 for (const auto& actor : actors)
                 {
-                    if (actor == MWMechanics::getPlayer() || !actor.getClass().isNpc()
+                    if (actor == MWMechanics::getPlayer()
+                        || (!actor.getClass().isNpc() && (!actor.getClass().isBipedal(actor)
+                            || !actor.getClass().hasInventoryStore(actor)))
                         || std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end())
                         continue;
                     const auto& stats = actor.getClass().getCreatureStats(actor);
                     if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
                             && !stats.mBrutalBlockAttackBracing))
                         continue;
-                    const auto* npc = dynamic_cast<const NpcAnimation*>(getAnimation(actor));
+                    const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
                     if (!npc || !npc->hasNpcGuardMeshForCombat())
                         continue;
                     const auto guard = npc->traceNpcGuardMeshForCombat(origin, origin + segment * closest);

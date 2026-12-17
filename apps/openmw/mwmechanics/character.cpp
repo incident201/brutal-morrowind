@@ -75,6 +75,7 @@
 #include "npcstats.hpp"
 #include "security.hpp"
 #include "spellcasting.hpp"
+#include "npcpairedcombat.hpp"
 #include "weapontype.hpp"
 
 namespace
@@ -118,6 +119,10 @@ namespace
             case A::AttackJump: return "brutal_npc_attack_jump";
             case A::AttackForward: return "brutal_npc_attack_forward";
             case A::AttackLong: return "brutal_npc_attack_long";
+            case A::WeaponCheck: return "brutal_npc_weapon_check";
+            case A::WeaponCounter: return "brutal_npc_weapon_counter";
+            case A::RetreatThrust: return "brutal_npc_retreat_thrust";
+            case A::KickSwing: return "brutal_npc_kick_swing";
             case A::None: default: return {};
         }
     }
@@ -195,8 +200,20 @@ namespace
             { 0.f, 0.f, 0.f }, { 0.458f, 0.f, 23.5f }, { 0.917f, 0.f, 45.9f },
             { 1.375f, 0.f, 80.0f }, { 1.833f, 0.f, 96.4f }, { 1.917f, 0.f, 100.7f }
         };
+        static constexpr BrutalNpcWaypoint kRetreatThrust[] = {
+            { 0.f, 0.f, 0.f }, { .15f, 0.f, -11.f }, { .34f, 0.f, -37.f },
+            { .52f, 0.f, -42.f }, { .88f, 0.f, -48.f }
+        };
+        static constexpr BrutalNpcWaypoint kKickSwing[] = {
+            { 0.f, 0.f, 0.f }, { .45f, 0.f, 22.f }, { .86f, 0.f, 22.f },
+            { 1.11f, 0.f, 32.f }, { 1.34f, 0.f, 58.f }, { 1.55f, 0.f, 62.f }
+        };
         switch (action)
         {
+            case A::WeaponCheck: return sample(kShieldBash, std::size(kShieldBash), .45f);
+            case A::WeaponCounter: return sample(kBlockAttack, std::size(kBlockAttack), .50f);
+            case A::RetreatThrust: return sample(kRetreatThrust, std::size(kRetreatThrust), 1.f);
+            case A::KickSwing: return sample(kKickSwing, std::size(kKickSwing), 1.f);
             case A::DodgeLeft: return sample(kDodgeLeft, std::size(kDodgeLeft), 1.0f);
             case A::DodgeRight: return sample(kDodgeRight, std::size(kDodgeRight), 1.0f);
             case A::DodgeBackSmall: return sample(kDodgeBackSmall, std::size(kDodgeBackSmall), 1.0f);
@@ -955,7 +972,7 @@ namespace MWMechanics
             resetCurrentIdleState();
         }
 
-        if (!mPtr.getClass().isNpc() && mUpperBodyState > UpperBodyState::WeaponEquipped)
+        if (!usesNpcMeleeRig() && mUpperBodyState > UpperBodyState::WeaponEquipped)
         {
             recovery = false;
             stats.setHitRecovery(false);
@@ -1234,10 +1251,15 @@ namespace MWMechanics
         return groupName;
     }
 
+    bool CharacterController::usesNpcMeleeRig() const
+    {
+        return mPtr.getClass().isNpc() || (mAnimation && mAnimation->usesCreatureMelee());
+    }
+
     bool CharacterController::usesBrutalNpcMeleeMovement() const
     {
         const auto& cls = mPtr.getClass();
-        return mPtr != getPlayer() && cls.isNpc() && Settings::game().mBrutalEnabled
+        return mPtr != getPlayer() && usesNpcMeleeRig() && Settings::game().mBrutalEnabled
             && Settings::game().mDarkMessiahNpcCombat && cls.getCreatureStats(mPtr).getAiSequence().isInCombat()
             && isWeaponOrToolType(mWeaponTypeId)
             && getWeaponType(mWeaponTypeId)->mWeaponClass == ESM::WeaponType::Melee;
@@ -1245,7 +1267,7 @@ namespace MWMechanics
 
     void CharacterController::refreshMovementAnims(CharacterState movement, bool force)
     {
-        if (mPtr.getClass().isNpc() && mPtr != getPlayer()
+        if (usesNpcMeleeRig() && mPtr != getPlayer()
             && mAnimation->setNpcCombatWalking(mPtr.getClass().getCreatureStats(mPtr).getAiSequence().isInCombat()))
             force |= mCurrentMovement.starts_with("walk");
         const bool sprintRequested = (mBrutalSprinting || mBrutalSprintTail) && movement == CharState_RunForward;
@@ -1346,17 +1368,20 @@ namespace MWMechanics
         // Compare the actual playing and next selected sources, including
         // their support-foot contacts. Unknown replacement clips start normally.
         const bool npcWalk = usesBrutalNpcMeleeMovement()
-            && (movementAnimName == "walkforward1h" || movementAnimName == "walkback1h"
+            && ((mAnimation->hasNpcPairedFamily() && movementAnimName.starts_with("walk"))
+                || movementAnimName == "walkforward1h" || movementAnimName == "walkback1h"
                 || movementAnimName == "walkleft1h" || movementAnimName == "walkright1h");
-        const bool carryStep = npcWalk
-            && mAnimation->canCarryNpcWalkPhase(mCurrentMovement, movementAnimName);
+        const bool pairedGait = mAnimation->hasNpcPairedFamily()
+            && (movementAnimName.starts_with("walk") || movementAnimName.starts_with("run"))
+            && (mCurrentMovement.starts_with("walk") || mCurrentMovement.starts_with("run"));
         const bool carrySwim = !isWerewolf && mPtr == getPlayer() && brutalDmFirstPerson()
             && MWBase::Environment::get().getWorld()->isFirstPerson()
             && mCurrentMovement.starts_with("swim") && movementAnimName.starts_with("swim");
         float startpoint = 0.f;
-        if (!mCurrentMovement.empty()
-            && ((!npcWalk && movementAnimName == mCurrentMovement) || carryStep || carrySwim))
+        if (!mCurrentMovement.empty() && ((!npcWalk && movementAnimName == mCurrentMovement) || carrySwim))
             mAnimation->getInfo(mCurrentMovement, &startpoint);
+        else if (npcWalk || pairedGait)
+            startpoint = mAnimation->getNpcStrideStart(mCurrentMovement, movementAnimName);
 
         mMovementAnimationHasMovement = true;
 
@@ -4743,10 +4768,13 @@ namespace MWMechanics
                     bool useRelativeDuration = weaponClass == ESM::WeaponType::Ranged;
                     mAnimation->setWeaponGroup(weapgroup, useRelativeDuration);
 
+                    // A weapon can be replaced while its draw is still in progress.
+                    // Retire that completed track before overwriting its name, or
+                    // its final frame overrides every following idle and grip.
+                    if (animPlaying)
+                        mAnimation->disable(mCurrentWeapon);
                     if (!isStillWeapon)
                     {
-                        if (animPlaying)
-                            mAnimation->disable(mCurrentWeapon);
                         if (!weaponTypeId.empty())
                         {
                             mAnimation->showWeapons(false);
@@ -5052,9 +5080,16 @@ namespace MWMechanics
                         }
                         else if (aiInactive)
                         {
-                            mAttackType = getDesiredAttackType();
-                            if (mAttackType == "")
-                                mAttackType = getRandomAttackType();
+                            const auto requested = getDesiredAttackType();
+                            if (Settings::game().mDarkMessiahNpcCombat && actorControls->mBrutalExternalAiManaged
+                                && !actorControls->mBrutalExternalAiSuppress && mAnimation->hasNpcPairedFamily() && !mWeapon.isEmpty()
+                                && mWeapon.getType() == ESM::Weapon::sRecordId)
+                                setAIAttackType(NpcPairedCombat::chooseStroke(
+                                    mPtr, *mWeapon.get<ESM::Weapon>()->mBase, stats.mBrutalAttackKind, requested));
+                            else if (mAnimation->hasNpcPairedFamily())
+                                setAIAttackType(requested.empty() ? getRandomAttackType() : requested);
+                            else
+                                mAttackType = requested.empty() ? getRandomAttackType() : requested;
                         }
 
                         // else if (mPtr != getPlayer()) use mAttackType set by AiCombat
@@ -5220,8 +5255,8 @@ namespace MWMechanics
             const bool continuousPlayerSwordRelease = mPtr == getPlayer() && world->isFirstPerson()
                 && MWMechanics::brutalDmFirstPerson() && (mCurrentWeapon == "weapononehand" || usesBrutalPairedWeapon())
                 && mAnimation->getNode("Brutal Camera Pivot") != nullptr;
-            const bool continuousNpcSwordRelease = mPtr != getPlayer() && cls.isNpc()
-                && mCurrentWeapon == "weapononehand"
+            const bool continuousNpcSwordRelease = mPtr != getPlayer() && usesNpcMeleeRig()
+                && (mCurrentWeapon == "weapononehand" || mAnimation->hasNpcPairedFamily())
                 && mAnimation->getTextKeyTime(mCurrentWeapon + ": brutal continuous release") >= 0.f;
             const bool continuousThrowRelease = mPtr == getPlayer() && mCurrentWeapon == "throwweapon"
                 && mAnimation->getTextKeyTime("throwweapon: brutal continuous release") >= 0.f;
@@ -5233,7 +5268,8 @@ namespace MWMechanics
                 // windup speed for four-strike sets. Other continuous attacks
                 // accelerate through the remaining windup before the strike.
                 if (!continuousPlayerSwordRelease || !usesBrutalStrikeSet())
-                    mAnimation->adjustSpeedMult(mCurrentWeapon, weapSpeed * 3.f);
+                    mAnimation->adjustSpeedMult(mCurrentWeapon, weapSpeed * (continuousNpcSwordRelease
+                        && mAnimation->hasNpcPairedFamily() ? 1.35f : 3.f));
             }
             if (minAttackTime <= currentTime && currentTime <= maxAttackTime
                 && (!continuousRelease || currentTime >= maxAttackTime))
@@ -5530,6 +5566,20 @@ namespace MWMechanics
             const bool parried = stats.mBrutalParried;
             stats.mBrutalParried = stats.mBrutalGuardBreakRecoil = false;
             stagger("brutal_parrybroken", parried ? 0.f : BrutalNpcCombat::GuardBreakReaction);
+        }
+        // Both NPCs and armed humanoid creatures can be struck out of a leap.
+        // Consume the hit once, before the next approach or landing key.
+        if (cls.isActor() && cls.getCreatureStats(mPtr).mBrutalWoundedFall.length2() > 0.f)
+        {
+            auto& stats = cls.getCreatureStats(mPtr);
+            const osg::Vec3f push = stats.mBrutalWoundedFall;
+            const MWWorld::Ptr attacker = stats.mBrutalWoundedFallAttacker.ptrOrEmpty();
+            stats.mBrutalWoundedFall = osg::Vec3f();
+            stats.mBrutalWoundedFallAttacker = {};
+            if (!stats.isDead() && !stats.getKnockedDown() && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+                MWBase::Environment::get().getWorld()->applyNpcKick(mPtr, push, attacker, true);
+            if (mAnimation->isRagdollPose())
+                return;
         }
         if (cls.isNpc() && mPtr != MWMechanics::getPlayer())
         {
@@ -6291,7 +6341,14 @@ namespace MWMechanics
                 const bool sprinting = (mBrutalSprinting || mBrutalSprintTail) && movestate == CharState_RunForward;
                 if (sprinting != mBrutalSprintRequested && usesBrutalPairedWeapon())
                     sprintReset.emplace(*mAnimation);
-                refreshCurrentAnims(idlestate, movestate, jumpstate, updateWeaponState());
+                const bool forceWeapon = updateWeaponState();
+                // Tiny aim corrections while standing must not replace the
+                // planted step with a turning loop. Keep actual locomotion.
+                if ((movestate == CharState_TurnLeft || movestate == CharState_TurnRight)
+                    && mAnimation->hasNpcPairedFamily() && mUpperBodyState >= UpperBodyState::AttackWindUp
+                    && mUpperBodyState <= UpperBodyState::AttackEnd)
+                    movestate = CharState_None;
+                refreshCurrentAnims(idlestate, movestate, jumpstate, forceWeapon);
                 sprintReset.reset();
                 updateBrutalNpcAction();
                 updateBrutalShieldBlock();
@@ -7037,7 +7094,7 @@ namespace MWMechanics
 
         std::string group{ preferred };
         if (group.empty() || !mAnimation->hasAnimation(group))
-            group = mPtr.getClass().isNpc() ? "brutal_hit" : "";
+            group = usesNpcMeleeRig() ? "brutal_hit" : "";
         if (!mAnimation->hasAnimation(group))
             group = chooseRandomGroup(hitStateToAnimGroup(CharState_Hit));
         // Some creatures only own a knockdown: that is still their reaction to a blow.
@@ -7091,7 +7148,7 @@ namespace MWMechanics
             mAnimation->disable(mBrutalNpcGuardGroup);
         mBrutalNpcGuardGroup.clear();
         stats.mBrutalNpcGuardRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
-        const bool adaptive = mPtr.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat;
+        const bool adaptive = usesNpcMeleeRig() && Settings::game().mDarkMessiahNpcCombat;
         if (!adaptive)
             stats.mBrutalFastPressure = 0;
         stats.mBrutalGuardBreakingAttack = false;
@@ -7294,6 +7351,18 @@ namespace MWMechanics
         return !group.empty() && mAnimation->hasAnimation(group);
     }
 
+    bool CharacterController::hasPairedNpcAction(BrutalNpcAction action) const
+    {
+        return mAnimation && mAnimation->hasNpcPairedGroup(brutalNpcActionGroupName(action));
+    }
+
+    float CharacterController::getNpcPairedReach() const
+    {
+        if (!mAnimation || !Settings::game().mDarkMessiahNpcCombat)
+            return 0.f;
+        return NpcPairedCombat::reach(mPtr, *mAnimation);
+    }
+
     bool CharacterController::isBrutalNpcDodging() const
     {
         switch (mBrutalNpcAction)
@@ -7331,6 +7400,10 @@ namespace MWMechanics
             case BrutalNpcAction::AttackForward:
             case BrutalNpcAction::AttackLong:
             case BrutalNpcAction::AttackJump:
+            case BrutalNpcAction::WeaponCheck:
+            case BrutalNpcAction::WeaponCounter:
+            case BrutalNpcAction::RetreatThrust:
+            case BrutalNpcAction::KickSwing:
                 return true;
             default:
                 return false;
@@ -7432,7 +7505,7 @@ namespace MWMechanics
             target.getRefData().getPosition().asVec3(), 360.f, nearby);
         for (const auto& other : nearby)
         {
-            if (other == mPtr || other == target || !other.getClass().isNpc())
+            if (other == mPtr || other == target || !usesNpcMelee(other))
                 continue;
             const auto& stats = other.getClass().getCreatureStats(other);
             MWWorld::Ptr opponent;
@@ -7445,8 +7518,23 @@ namespace MWMechanics
         return group;
     }
 
-    bool CharacterController::startNpcApproach(const NpcApproach& plan, const MWWorld::Ptr& target)
+    bool CharacterController::startNpcApproach(
+        const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed)
     {
+        // The corridor can be clear even when the capped lunge will fall
+        // short. Use only travel up to the hit, never the recovery step.
+        // Decline before paying stamina or reserving the target.
+        if (plan.active() && !plan.jump() && hasPairedNpcAction(plan.action))
+        {
+            const float contact = mAnimation->getTextKeyTime(brutalNpcActionGroupName(plan.action), "hit");
+            const float reach = getNpcPairedReach();
+            if (contact > 0.f && reach > 0.f)
+            {
+                const float predicted = getDistanceToBounds(mPtr, target) + std::max(0.f, retreatSpeed) * contact;
+                if (predicted > plan.travel(contact) + std::min(reach, getMeleeWeaponReach(mPtr, mWeapon)))
+                    return false;
+            }
+        }
         if (!plan.active() || !startBrutalNpcAction(plan.action, target))
             return false;
         mBrutalApproach = plan;
@@ -7457,23 +7545,26 @@ namespace MWMechanics
         BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers)
     {
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
-            || !mPtr.getClass().isNpc() || mPtr == getPlayer()
-            || mPtr.getClass().getNpcStats(mPtr).isWerewolf() || !mAnimation
+            || !usesNpcMeleeRig() || mPtr == getPlayer()
+            || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
             || mBrutalNpcAction != BrutalNpcAction::None)
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
         // taking fatigue or replacing its weapon pose so AI can choose a blow.
-        if ((action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick)
-            && (target.isEmpty() || !target.getClass().isMobile(target)))
+        const bool kick = action == BrutalNpcAction::MeleeKick || action == BrutalNpcAction::KickSwing;
+        const bool breaker = kick || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::WeaponCheck;
+        if (breaker && (target.isEmpty() || !target.getClass().isMobile(target)))
             return false;
         const std::string_view group = brutalNpcActionGroupName(action);
         if (group.empty() || !mAnimation->hasAnimation(group))
             return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (action == BrutalNpcAction::MeleeKick && target == getPlayer()
+        if (kick && target == getPlayer()
             && target.getClass().getCreatureStats(target).mBrutalNpcCombat.kickInProgress(brutalSimulationTime()))
             return false;
-        const bool blockCounter = action == BrutalNpcAction::BlockAttack;
+        const bool blockCounter = action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::WeaponCounter;
+        if (action == BrutalNpcAction::WeaponCounter && intent != BrutalNpcCombat::Intent::Counter)
+            return false;
         const bool dodge = action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
             || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium;
         const bool defensiveDodge = dodge && (intent == BrutalNpcCombat::Intent::KickDodge
@@ -7507,14 +7598,18 @@ namespace MWMechanics
         if (wt->mWeaponClass != ESM::WeaponType::Melee || (!unarmed && mWeapon.isEmpty()))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
-        // The guard releases the support hand during these full-body
-        // attacks. Keep thrust-only spears and unarmed attacks on their sets.
+        // A two-handed fighter can only borrow moves that were actually
+        // baked for this grip. In particular there is no 1H combo fallback.
+        const bool paired = !oneHanded && !unarmed && hasPairedNpcAction(action);
         const bool approach = action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::AttackLong
             || action == BrutalNpcAction::AttackForward;
-        if (approach && (unarmed || mWeaponTypeId == ESM::WeaponType::SpearTwoWide))
+        if (approach && (unarmed || (mWeaponTypeId == ESM::WeaponType::SpearTwoWide
+                && (!paired || action == BrutalNpcAction::AttackJump))))
             return false;
-        const bool needsOneHanded = !approach && !dodge && action != BrutalNpcAction::MeleeKick;
-        if (needsOneHanded && !oneHanded)
+        if (!paired && (action == BrutalNpcAction::WeaponCounter || action == BrutalNpcAction::WeaponCheck
+                || action == BrutalNpcAction::RetreatThrust || action == BrutalNpcAction::KickSwing))
+            return false;
+        if (!oneHanded && !paired && !approach && !dodge && action != BrutalNpcAction::MeleeKick)
             return false;
 
         const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
@@ -7544,12 +7639,17 @@ namespace MWMechanics
             || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
             || action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::AttackFast)
             fatigueCost = std::max(1.f, fatigue.getBase() * 0.10f);
-        if (approach && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
+        const bool combatCosts = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat;
+        if (paired && !dodge && action != BrutalNpcAction::MeleeKick)
         {
-            fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
-            if (fatigue.getCurrent() < fatigueCost)
-                return false;
+            const float fraction = action == BrutalNpcAction::KickSwing || action == BrutalNpcAction::AttackJump
+                ? .15f : action == BrutalNpcAction::WeaponCheck ? .06f : .10f;
+            fatigueCost = combatCosts ? std::max(1.f, fatigue.getBase() * fraction) : 0.f;
         }
+        else if (approach && combatCosts)
+            fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
+        if ((approach || (paired && !dodge)) && combatCosts && fatigue.getCurrent() < fatigueCost)
+            return false;
         const bool lowReserveEscape = defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
             && stats.mBrutalKicksTaken >= 2 && brutalSimulationTime() - stats.mBrutalLastKickTakenAt <= 20.;
         if (!lowReserveEscape && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
@@ -7565,7 +7665,7 @@ namespace MWMechanics
             stats.setHitRecovery(false);
         }
         stats.setBlock(false);
-        const bool twoHandedKick = action == BrutalNpcAction::MeleeKick && !oneHanded;
+        const bool twoHandedKick = action == BrutalNpcAction::MeleeKick && !oneHanded && !paired;
         if (!mCurrentWeapon.empty() && !twoHandedKick)
             mAnimation->disable(mCurrentWeapon);
         if (!mBrutalNpcGuardGroup.empty())
@@ -7593,10 +7693,19 @@ namespace MWMechanics
         }
 
         mBrutalNpcAction = action;
-        if (action == BrutalNpcAction::MeleeKick)
+        if (kick)
             ++stats.mBrutalKickAttempt;
-        if (!dodge && action != BrutalNpcAction::MeleeKick && action != BrutalNpcAction::ShieldBash)
-            stats.mBrutalAttackKind = action == BrutalNpcAction::AttackJump ? 0 : 1;
+        if (!dodge && (!breaker || action == BrutalNpcAction::KickSwing))
+        {
+            const bool chop = action == BrutalNpcAction::AttackJump
+                || (paired && mAnimation->getTextKeyTime(group, "brutal strike chop") >= 0.f);
+            const bool thrust = paired && mAnimation->getTextKeyTime(group, "brutal strike thrust") >= 0.f;
+            // Lock the attack to the committed clip for both impacts.
+            // Another AI request can change the public attack hint.
+            mBrutalNpcStrikeType = chop ? ESM::Weapon::AT_Chop
+                : thrust ? ESM::Weapon::AT_Thrust : ESM::Weapon::AT_Slash;
+            stats.mBrutalAttackKind = mBrutalNpcStrikeType;
+        }
         mBrutalNpcActionGroup = std::string(group);
         mBrutalNpcActionTarget = MWWorld::SafePtr(target);
         mBrutalNpcActionWeapon = mWeapon.isEmpty() ? ESM::RefNum() : mWeapon.getCellRef().getRefNum();
@@ -7619,7 +7728,7 @@ namespace MWMechanics
         {
             stats.mBrutalNpcCombat.mLastAction = action;
             stats.mBrutalNpcCombat.mLastActionAt = brutalSimulationTime();
-            if (action == BrutalNpcAction::MeleeKick)
+            if (kick)
                 target.getClass().getCreatureStats(target).mBrutalNpcCombat.mLastIncomingKick
                     = stats.mBrutalNpcCombat.mLastActionAt;
         }
@@ -7628,7 +7737,7 @@ namespace MWMechanics
         stats.mBrutalNpcCombat.mFreeIdle = 0.f;
         if (wounded)
             stats.mBrutalNpcCombat.mWoundedEscapeUsed = true;
-        if (action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick)
+        if (breaker)
         {
             stats.mBrutalNpcCombat.mLightPressure = 0;
             if (fatigue.getCurrent() < fatigue.getBase() * .15f)
@@ -7650,6 +7759,16 @@ namespace MWMechanics
         return true;
     }
 
+    bool CharacterController::hasBrutalNpcActionWeapon() const
+    {
+        if (!mBrutalNpcActionWeapon.isSet())
+            return false;
+        const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        return right != inv.end() && right->getCellRef().getRefNum() == mBrutalNpcActionWeapon
+            && (!right->getClass().hasItemHealth(*right) || right->getClass().getItemHealth(*right) > 0);
+    }
+
     void CharacterController::updateBrutalNpcAction()
     {
         if (mBrutalNpcAction == BrutalNpcAction::None)
@@ -7657,6 +7776,7 @@ namespace MWMechanics
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const auto world = MWBase::Environment::get().getWorld();
         if (!mAnimation || !mAnimation->isPlaying(mBrutalNpcActionGroup)
+            || (mBrutalNpcActionWeapon.isSet() && !hasBrutalNpcActionWeapon()) || stats.mWristWound.active()
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
@@ -7710,13 +7830,28 @@ namespace MWMechanics
             playSwishSound();
             return;
         }
-        if (mBrutalNpcAction == BrutalNpcAction::ShieldBash || mBrutalNpcAction == BrutalNpcAction::MeleeKick)
+        if (mBrutalNpcAction == BrutalNpcAction::KickSwing)
+        {
+            if (action == "kick" && !mBrutalNpcActionHit1Done)
+            {
+                mBrutalNpcActionHit1Done = true;
+                hitBrutalNpcGuardBreaker();
+            }
+            else if (action == "hit" && mBrutalNpcActionHit1Done && !mBrutalNpcActionHit2Done)
+            {
+                mBrutalNpcActionHit2Done = true;
+                hitBrutalNpcActionStrike(.78f, 0.f);
+            }
+            return;
+        }
+        if (mBrutalNpcAction == BrutalNpcAction::ShieldBash || mBrutalNpcAction == BrutalNpcAction::MeleeKick
+            || mBrutalNpcAction == BrutalNpcAction::WeaponCheck)
         {
             if (action == "hit" && !mBrutalNpcActionHit1Done)
             {
                 mBrutalNpcActionHit1Done = true;
                 mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
-                hitBrutalNpcGuardBreaker(mBrutalNpcAction == BrutalNpcAction::ShieldBash);
+                hitBrutalNpcGuardBreaker();
             }
             return;
         }
@@ -7747,6 +7882,12 @@ namespace MWMechanics
                 case BrutalNpcAction::AttackForward:
                     hitBrutalNpcActionStrike(.9f, 0.f);
                     break;
+                case BrutalNpcAction::WeaponCounter:
+                    hitBrutalNpcActionStrike(.85f, 0.f);
+                    break;
+                case BrutalNpcAction::RetreatThrust:
+                    hitBrutalNpcActionStrike(.66f, 0.f);
+                    break;
                 case BrutalNpcAction::BlockAttack:
                     hitBrutalNpcActionStrike(0.90f, 150.f);
                     break;
@@ -7761,15 +7902,20 @@ namespace MWMechanics
         }
     }
 
-    void CharacterController::hitBrutalNpcGuardBreaker(bool isBash)
+    void CharacterController::hitBrutalNpcGuardBreaker()
     {
+        const auto impact = mBrutalNpcAction == BrutalNpcAction::ShieldBash ? GuardImpact::Shield
+            : mBrutalNpcAction == BrutalNpcAction::WeaponCheck ? GuardImpact::Haft
+            : mBrutalNpcAction == BrutalNpcAction::KickSwing ? GuardImpact::OpeningKick : GuardImpact::Kick;
+        if ((impact == GuardImpact::Haft || impact == GuardImpact::OpeningKick) && !hasBrutalNpcActionWeapon())
+            return;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const MWWorld::Ptr target = mBrutalNpcActionTarget.ptrOrEmpty();
         if (target.isEmpty() || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.getDrawState() != DrawState::Weapon)
             return;
-        if (isBash)
+        if (impact == GuardImpact::Shield)
         {
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
@@ -7777,12 +7923,12 @@ namespace MWMechanics
                 || left->getCellRef().getRefNum() != mBrutalNpcActionShield)
                 return;
         }
-        const float reach = 66.f;
+        const float reach = impact == GuardImpact::Haft ? 45.f : 66.f;
         const auto away = bowKickDirection(mPtr, target, reach);
         if (!away)
             return;
         stats.mBrutalBlockedByTarget = 0;
-        applyBrutalNpcGuardBreakerHit(mPtr, target, isBash, *away);
+        applyBrutalNpcGuardBreakerHit(mPtr, target, impact, *away);
     }
 
     void CharacterController::hitBrutalNpcActionStrike(float strength, float extraPush)
@@ -7791,14 +7937,12 @@ namespace MWMechanics
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.mBrutalParried
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.getDrawState() != DrawState::Weapon || mWeapon.isEmpty()
-            || !mBrutalNpcActionWeapon.isSet())
-            return;
-        const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
-        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-        if (right == inv.end() || right->getCellRef().getRefNum() != mBrutalNpcActionWeapon)
+            || stats.mWristWound.active() || !hasBrutalNpcActionWeapon())
             return;
         const bool leap = mBrutalApproach.jump();
-        mAttackType = leap ? "chop" : "slash";
+        const auto strike = mBrutalNpcStrikeType;
+        stats.mBrutalAttackKind = strike;
+        mAttackType = strike == ESM::Weapon::AT_Chop ? "chop" : strike == ESM::Weapon::AT_Thrust ? "thrust" : "slash";
         mAttackStrength = strength;
         mAttackWindUp = -1.f;
         mReadyToHit = false;
@@ -7808,7 +7952,7 @@ namespace MWMechanics
         const float previous = stats.mBrutalComboMultiplier;
         if (leap)
             stats.mBrutalComboMultiplier = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
-        applyMeleeImpact(leap ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Slash);
+        applyMeleeImpact(strike);
         stats.mBrutalComboMultiplier = previous;
         mBrutalWallBodyHit = !mAttackVictim.isEmpty();
         mReadyToHit = false;
@@ -9221,7 +9365,7 @@ namespace MWMechanics
 
     void CharacterController::updateBrutalNpcGuardTarget(bool enabled, bool shield)
     {
-        auto* npc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
+        auto* npc = dynamic_cast<MWRender::WeaponActorAnimation*>(mAnimation);
         if (!npc)
             return;
         const auto disable = [&] { npc->setNpcGuardTarget(false, shield, {}, {}); };
@@ -9278,8 +9422,8 @@ namespace MWMechanics
             disable();
             return;
         }
-        osg::Vec3f incoming = point - origin;
-        if (incoming.normalize() < .001f)
+        const osg::Vec3f incoming = point - origin;
+        if (incoming.length2() < .001f * .001f)
         {
             disable();
             return;
@@ -9322,7 +9466,7 @@ namespace MWMechanics
             : "brutal_weapon_guard";
         const bool hasGuardPose = mAnimation->hasAnimation(group)
             && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
-        const bool able = mPtr.getClass().isNpc() && Settings::game().mDarkMessiahNpcCombat
+        const bool able = usesNpcMeleeRig() && Settings::game().mDarkMessiahNpcCombat
             && stats.mBrutalNpcGuardRequested && now < stats.mBrutalGuardUntil
             && now >= stats.mBrutalGuardBrokenUntil
             && !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown()
@@ -9373,8 +9517,14 @@ namespace MWMechanics
                 if (!mBrutalNpcGuardGroup.empty())
                     mAnimation->disable(mBrutalNpcGuardGroup);
                 mAnimation->disable(group);
-                playBlendedAnimation(group, Priority_Block, MWRender::BlendMask_UpperBody,
-                    false, 0.f, "brutal guard hold", hasShield ? "block stop" : "stop", 0.f, 0);
+                // Paired clips raise once and then cycle above the current gait.
+                // The shield and one-handed sources still have a single hold key.
+                if (twoHandedGuard && !hasShield && mAnimation->hasNpcPairedGroup(group))
+                    playBlendedAnimation(group, Priority_Block, MWRender::BlendMask_UpperBody, false, 1.f,
+                        "start", "stop", 0.f, std::numeric_limits<uint32_t>::max());
+                else
+                    playBlendedAnimation(group, Priority_Block, MWRender::BlendMask_UpperBody,
+                        false, 0.f, "brutal guard hold", hasShield ? "block stop" : "stop", 0.f, 0);
                 mBrutalNpcGuardGroup = group;
             }
             if (!wasRaised)
@@ -9630,15 +9780,6 @@ namespace MWMechanics
     void CharacterController::updateBrutalWounded()
     {
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (stats.mBrutalWoundedFall.length2() > 0.f)
-        {
-            const osg::Vec3f push = stats.mBrutalWoundedFall;
-            const MWWorld::Ptr attacker = stats.mBrutalWoundedFallAttacker.ptrOrEmpty();
-            stats.mBrutalWoundedFall = osg::Vec3f();
-            stats.mBrutalWoundedFallAttacker = {};
-            if (!stats.isDead() && !stats.getKnockedDown() && stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
-                MWBase::Environment::get().getWorld()->applyNpcKick(mPtr, push, attacker, true);
-        }
         if (stats.isDead() || mAnimation->isRagdollPose())
             return;
         const bool wounded = isBrutalWoundedNpc(mPtr);
@@ -10087,7 +10228,7 @@ namespace MWMechanics
 
     bool CharacterController::isUpperBodyRecovery() const
     {
-        return mAnimation && isRecovery() && mPtr != getPlayer() && mPtr.getClass().isNpc()
+        return mAnimation && isRecovery() && mPtr != getPlayer() && usesNpcMeleeRig()
             && mAnimation->getTextKeyTime(mCurrentHit + ": brutal upper body") >= 0.f;
     }
 
@@ -10164,7 +10305,7 @@ namespace MWMechanics
     bool CharacterController::readyToStartBrutalGuard() const
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (!mPtr.getClass().isNpc() || !Settings::game().mDarkMessiahNpcCombat
+        if (!usesNpcMeleeRig() || !Settings::game().mDarkMessiahNpcCombat
             || mBrutalNpcAction != BrutalNpcAction::None
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()

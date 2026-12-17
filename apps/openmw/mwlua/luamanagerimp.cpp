@@ -941,7 +941,8 @@ namespace MWLua
         const MWWorld::Ptr& ammo, int attackType, float attackStrength, float attackWindUp, float damage, bool isHealth,
         const osg::Vec3f& hitPos, bool successful, MWMechanics::DamageSourceType sourceType, uint64_t brutalAttackId,
         bool brutalPowered, bool brutalBlocked, int contactPart, bool brutalGroundFinisher,
-        const osg::Vec3f* contactNormal, bool brutalCharged, bool brutalOnStrikeMagic, bool brutalNativeImpactSound)
+        const osg::Vec3f* contactNormal, bool brutalCharged, bool brutalOnStrikeMagic, bool brutalNativeImpactSound,
+        const MWMechanics::WeaponGuardContact* guard)
     {
         const bool redBloodVictim = !victim.isEmpty()
             && ((victim.getClass().isNpc() && victim.get<ESM::NPC>()->mBase->mBloodType == 0)
@@ -1014,6 +1015,12 @@ namespace MWLua
                 && attacker.getClass().getCreatureStats(attacker).mBrutalSlideAttack;
             data["brutalNativeImpactSound"] = brutalNativeImpactSound;
             data["brutalBlocked"] = brutalBlocked;
+            if (brutalBlocked && guard && !guard->mWeapon.empty())
+            {
+                data["brutalGuardWeapon"] = guard->mWeapon.serializeText();
+                data["brutalGuardPoint"] = guard->mPoint;
+                data["brutalGuardTexture"] = guard->mTexture;
+            }
             data["brutalPerfectBlock"] = brutalBlocked && victim.getClass().isActor()
                 && victim.getClass().getCreatureStats(victim).mBrutalPerfectShieldBlock;
             data["brutalAttackType"] = sourceType != MWMechanics::DamageSourceType::Melee ? ""

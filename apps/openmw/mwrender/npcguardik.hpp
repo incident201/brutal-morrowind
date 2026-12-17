@@ -1,16 +1,19 @@
 #ifndef OPENMW_MWRENDER_NPCGUARDIK_H
 #define OPENMW_MWRENDER_NPCGUARDIK_H
 
+#include "../mwmechanics/brutalnpccombat.hpp"
 #include "griparms.hpp"
 #include "vismask.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <osg/BoundingBox>
 #include <osg/Geometry>
 #include <osg/NodeVisitor>
+#include <osg/Texture>
 #include <osg/TriangleIndexFunctor>
 #include <string>
 #include <utility>
@@ -19,6 +22,129 @@
 // Native NPC guard math. The legacy first-person grip solver is not used.
 namespace MWRender::NpcGuardIk
 {
+    // Melee and projectile blocks increment the same counter after contact
+    // has been confirmed. A new guard must never replay an earlier impact.
+    struct GuardImpact
+    {
+        static constexpr float sPeak = MWMechanics::BrutalNpcCombat::GuardImpactPeak;
+        static constexpr float sEnd = .32f;
+        static constexpr std::array<float, 4> sScales{ 1.f, .75f, .5f, .25f };
+        // Two directions at two depths for the peak, then at most two
+        // depths in the chosen direction for the current frame.
+        static constexpr unsigned sMaxSingleFits = 6 * sScales.size();
+        // Paired grips also try two axial rolls at each peak.
+        static constexpr unsigned sMaxPairedFits = sMaxSingleFits + 8 * sScales.size();
+        int blocks = 0;
+        float age = sEnd;
+        float arc = 0.f;
+        float roll = 0.f;
+        float limit = 1.f;
+        bool giveGround = true;
+
+        float advance(int count, float elapsed)
+        {
+            // Reverse the return at its current displacement if a second
+            // attacker lands a hit. Never snap to rest between impacts.
+            if (count > blocks && age > sPeak)
+                age = sPeak * ((sEnd - age) / (sEnd - sPeak));
+            else
+                age = std::min(sEnd, age + elapsed);
+            if (age >= sEnd)
+            {
+                arc = 0.f;
+                limit = 1.f;
+            }
+            blocks = count;
+            const float t = age < sPeak ? age / sPeak : (sEnd - age) / (sEnd - sPeak);
+            return t * t * (3.f - 2.f * t);
+        }
+
+        // Move the struck part of the blade across the attacker's view.
+        // A rotation into the depth of the blow alone foreshortens the blade
+        // while leaving its projected line (and the contact) almost fixed.
+        template <class Fit>
+        void deflect(float weight, const osg::Vec3f& contact, const osg::Vec3f& grip, osg::Vec3f shaft,
+            const osg::Vec3f& incoming, const osg::Vec3f& stroke, float degrees, Fit&& fit, float maxRoll = 0.f)
+        {
+            if (weight <= 0.f || limit == 0.f || shaft.normalize() < .001f)
+                return;
+            auto across = incoming ^ shaft;
+            if (across.normalize() < .001f)
+                return;
+            // A blow near the hilt turns the weapon about the grip. Limit
+            // lateral travel at distant contacts to about three mesh units.
+            const float lever = std::clamp((contact - grip) * shaft, -12.f, 12.f);
+            const auto move = [&](float amount, bool retreat) {
+                auto pivot = contact - shaft * lever;
+                auto turn = osg::Matrixf::rotate(osg::DegreesToRadians(degrees * amount), incoming);
+                if (roll != 0.f)
+                {
+                    // When a low two-handed guard runs out of wrist flexion,
+                    // roll the haft about the hands. Both grips stay rigid.
+                    pivot = grip;
+                    turn.preMultRotate(osg::Quat(osg::DegreesToRadians(roll * std::abs(amount)), shaft));
+                }
+                const float give = retreat ? std::abs(amount) : 0.f;
+                // Striking either end of a staff drives that end away
+                // from the attacker. At the grip there is no tilting torque.
+                const float tilt = -3.f * give * (lever / 12.f);
+                return osg::Matrixf::translate(-pivot) * turn
+                    * osg::Matrixf::rotate(osg::DegreesToRadians(tilt), across)
+                    * osg::Matrixf::translate(pivot + incoming * (2.5f * give));
+            };
+            // A zero fraction probes the peak. Positive fractions publish
+            // that share of the chosen arc, including any coupled arm motion.
+            // Pick one reachable arc for the entire impact. Switching the
+            // bend or direction at peak displacement makes the elbow pop.
+            if (arc == 0.f)
+            {
+                const float sign = (across * stroke) * lever >= 0.f ? 1.f : -1.f;
+                const auto tryArc = [&](float scale, float twist) {
+                    roll = twist;
+                    // A low guard can be too close to the abdomen to move
+                    // backward. Keep the parry in-plane in that case.
+                    for (bool retreat : { true, false })
+                    {
+                        if (fit(move(sign * scale, retreat), 0.f))
+                            arc = sign * scale;
+                        else if (fit(move(-sign * scale, retreat), 0.f))
+                            arc = -sign * scale;
+                        if (arc != 0.f)
+                        {
+                            giveGround = retreat;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                for (float scale : sScales)
+                    if (tryArc(scale, 0.f) || (maxRoll > 0.f && (tryArc(scale, maxRoll) || tryArc(scale, -maxRoll))))
+                        break;
+            }
+            // A moving shoulder can run out of room partway through the
+            // stroke. Shed depth first and keep any smaller range for the
+            // rest of this hit, so the blade cannot kick out a second time.
+            if (arc != 0.f)
+            {
+                const float demand = std::clamp(arc * weight, -limit, limit);
+                for (float scale : sScales)
+                {
+                    const float amount = demand * scale;
+                    if (!fit(move(amount, giveGround), amount / arc))
+                    {
+                        if (!giveGround || !fit(move(amount, false), amount / arc))
+                            continue;
+                        giveGround = false;
+                    }
+                    if (scale < 1.f)
+                        limit = std::abs(amount);
+                    return;
+                }
+            }
+            limit = 0.f;
+        }
+    };
+
     inline bool finite(const osg::Vec3f& point)
     {
         return std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z());
@@ -40,6 +166,21 @@ namespace MWRender::NpcGuardIk
         void operator()(unsigned int a, unsigned int b, unsigned int c) { values.push_back({ a, b, c }); }
     };
 
+    // A metal head and a wooden haft can belong to the same weapon.
+    // Store one diffuse texture per drawable, never one string per face.
+    struct GuardSurfaces
+    {
+        std::vector<std::pair<std::size_t, std::string>> ranges;
+
+        std::string texture(std::size_t triangle) const
+        {
+            for (const auto& [end, name] : ranges)
+                if (triangle < end)
+                    return name;
+            return {};
+        }
+    };
+
     // Guard contact comes from the actual equipped item's material. Cache it
     // in item space; only its rigid bone attachment changes between frames.
     class GuardMeshVisitor : public osg::NodeVisitor
@@ -49,6 +190,7 @@ namespace MWRender::NpcGuardIk
     public:
         std::vector<std::array<osg::Vec3f, 3>> triangles;
         osg::BoundingBox bounds;
+        GuardSurfaces surfaces;
 
         explicit GuardMeshVisitor(osg::Node* root)
             : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
@@ -62,6 +204,7 @@ namespace MWRender::NpcGuardIk
             const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
             if (!vertices)
                 return;
+            const auto start = triangles.size();
             const osg::Matrixf local = osg::computeLocalToWorld(getNodePath()) * mRootInverse;
             osg::TriangleIndexFunctor<MeshTriangles> faces;
             geometry.accept(faces);
@@ -79,6 +222,28 @@ namespace MWRender::NpcGuardIk
                 for (const auto& point : triangle)
                     bounds.expandBy(point);
             }
+            if (triangles.size() == start)
+                return;
+            std::string name;
+            const auto& path = getNodePath();
+            for (auto node = path.rbegin(); node != path.rend() && name.empty(); ++node)
+            {
+                const auto* state = (*node)->getStateSet();
+                if (!state)
+                    continue;
+                for (unsigned unit = 0; unit < state->getTextureAttributeList().size(); ++unit)
+                {
+                    const auto* texture = dynamic_cast<const osg::Texture*>(
+                        state->getTextureAttribute(unit, osg::StateAttribute::TEXTURE));
+                    if (texture && (unit == 0 || texture->getName() == "diffuseMap")
+                        && texture->getNumImages() && texture->getImage(0))
+                    {
+                        name = texture->getImage(0)->getFileName();
+                        break;
+                    }
+                }
+            }
+            surfaces.ranges.emplace_back(triangles.size(), std::move(name));
         }
     };
 
@@ -193,6 +358,60 @@ namespace MWRender::NpcGuardIk
         }
         const osg::Vec3d meshPoint = osg::Vec3d(first) + edge * t;
         return { (osg::Vec3d(origin) + along * s - meshPoint).length2(), osg::Vec3f(meshPoint) };
+    }
+
+    struct GuardMeshHit
+    {
+        std::size_t face;
+        bool hit;
+        float gap;
+        osg::Vec3f point;
+    };
+
+    inline std::optional<GuardMeshHit> traceGuardTriangles(const osg::Vec3f& origin, const osg::Vec3f& end,
+        const osg::Matrixf& itemWorld, const std::vector<std::array<osg::Vec3f, 3>>& triangles)
+    {
+        SegmentMeshGap nearest;
+        float firstHit = std::numeric_limits<float>::infinity();
+        std::size_t face = 0;
+        for (std::size_t index = 0; index < triangles.size(); ++index)
+        {
+            const auto& local = triangles[index];
+            std::array<osg::Vec3f, 3> triangle;
+            for (unsigned point = 0; point < 3; ++point)
+                triangle[point] = local[point] * itemWorld;
+            if (!finite(triangle[0]) || !finite(triangle[1]) || !finite(triangle[2])
+                || ((triangle[1] - triangle[0]) ^ (triangle[2] - triangle[0])).length2() < 1e-12f)
+                continue;
+            if (const auto hit = segmentTriangleHit(origin, end, triangle); hit && *hit < firstHit)
+            {
+                firstHit = *hit;
+                face = index;
+            }
+            if (std::isfinite(firstHit))
+                continue;
+            const auto before = nearest.squared;
+            for (const auto& endpoint : { origin, end })
+            {
+                const auto meshPoint = closestPoint(endpoint, triangle);
+                const double squared = (osg::Vec3d(endpoint) - osg::Vec3d(meshPoint)).length2();
+                if (squared < nearest.squared)
+                    nearest = { squared, meshPoint };
+            }
+            for (unsigned edge = 0; edge < 3; ++edge)
+            {
+                const auto gap = segmentEdgeGap(origin, end, triangle[edge], triangle[(edge + 1) % 3]);
+                if (gap.squared < nearest.squared)
+                    nearest = gap;
+            }
+            if (nearest.squared < before)
+                face = index;
+        }
+        if (std::isfinite(firstHit))
+            return GuardMeshHit{ face, true, 0.f, origin + (end - origin) * firstHit };
+        if (std::isfinite(nearest.squared))
+            return GuardMeshHit{ face, false, float(std::sqrt(nearest.squared)), nearest.point };
+        return {};
     }
 
     inline float matrixError(const osg::Matrixf& a, const osg::Matrixf& b)

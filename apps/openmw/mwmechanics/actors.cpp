@@ -1017,7 +1017,7 @@ namespace MWMechanics
         const bool brutalStamina = game.mBrutalEnabled && game.mBrutalStamina;
         const bool brutalCombat = brutalStamina && game.mBrutalStaminaCombat;
         const bool brutalRegen = player && brutalStamina && game.mBrutalStaminaRegen;
-        const bool npcBrutalRegen = !player && ptr.getClass().isNpc() && brutalStamina && game.mBrutalStaminaRegen
+        const bool npcBrutalRegen = !player && usesNpcMelee(ptr) && brutalStamina && game.mBrutalStaminaRegen
             && game.mDarkMessiahNpcCombat && fatigue.getCurrent() >= 0.f;
         const bool brutalSprint = player && game.mBrutalEnabled && game.mKineticPlayerMovement
             && (!brutalStamina || game.mBrutalStaminaSprint);
@@ -2242,10 +2242,19 @@ namespace MWMechanics
                         auto& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
                         // Mercy can hand navigation back to the engine during a fight.
                         // Keep ownership across that switch, including the first frame.
-                        if (luaControls && luaControls->mBrutalExternalAiManaged
-                            && (ctrl.isBrutalNpcActionActive() || stats.mBrutalGrab == CreatureStats::GrabPhase::Approach))
-                            externalControlLock = 3;
+                        if (luaControls && luaControls->mBrutalExternalAiManaged)
+                        {
+                            if (ctrl.isBrutalNpcActionActive() || stats.mBrutalGrab == CreatureStats::GrabPhase::Approach)
+                                externalControlLock = 3;
+                            else if (stats.mBrutalNpcGuardRequested && !luaControls->mBrutalExternalAiSuppress)
+                                externalControlLock = std::max(externalControlLock, stats.mBrutalMissileGuard ? 1 : 2);
+                        }
                         stats.mBrutalExternalControlLock = externalControlLock;
+                        stats.mBrutalExternalMeleeRange = luaControls && luaControls->mBrutalExternalAiManaged
+                                && stats.getDrawState() == DrawState::Weapon
+                            ? ctrl.getNpcPairedReach() : 0.f;
+                        stats.mBrutalExternalPlantedStrike = stats.mBrutalExternalMeleeRange > 0.f
+                            && ctrl.isBrutalMeleeAttackActive() && !ctrl.isBrutalNpcActionActive();
                     }
 
                     if (inProcessingRange && actor.getPtr().getClass().isNpc())

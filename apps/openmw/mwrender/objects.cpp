@@ -118,7 +118,13 @@ namespace MWRender
         ActorAnimation* listener = anim.get();
         anim->setCorpseBatcher(mCorpseBatcher.get());
         if (mObjects.emplace(ptr.mRef, std::move(anim)).second)
+        {
+            // Publish listeners only after the model and all imported clips
+            // have loaded and the scene owns the animation.
+            if (auto* armed = dynamic_cast<CreatureWeaponAnimation*>(listener); armed && !animationMesh.empty())
+                ptr.getClass().getInventoryStore(ptr).setInvListener(armed);
             ptr.getClass().getContainerStore(ptr).setContListener(listener);
+        }
     }
 
     void Objects::insertNPC(const MWWorld::Ptr& ptr)

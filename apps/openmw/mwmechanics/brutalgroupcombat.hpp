@@ -22,7 +22,12 @@ namespace MWMechanics
         AttackFast,
         AttackForward,
         AttackLong,
-        AttackJump
+        AttackJump,
+        WeaponCheck,
+        WeaponCounter,
+        KickSwing,
+        RetreatThrust,
+        Count
     };
 }
 
@@ -33,7 +38,7 @@ namespace MWMechanics::BrutalNpcCombat
         unsigned rank = 0;
         unsigned count = 1;
         BrutalNpcAction previous = BrutalNpcAction::None;
-        std::bitset<static_cast<unsigned>(BrutalNpcAction::AttackJump) + 1> recent;
+        std::bitset<static_cast<unsigned>(BrutalNpcAction::Count)> recent;
 
         void observe(BrutalNpcAction action, double age, bool before)
         {
