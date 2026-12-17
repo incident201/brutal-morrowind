@@ -30,9 +30,9 @@ ANIMATION = ROOT / 'scripts/animation'
 CREATURES = ROOT / 'scripts/creatures'
 EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
-RECIPE_VERSION = 56  # Misc::DarkMessiahData::sRecipe in the engine must match.
+RECIPE_VERSION = 57  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
-TOTAL_STEPS = 50
+TOTAL_STEPS = 52
 KEYFRAMES = ('.kf', '.yaml')
 # Steps run side by side, one core each; the matrices involved are 4x4.
 ENVIRONMENT = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
@@ -187,8 +187,7 @@ class Importer:
                  '--vpk-root', self.vpks, '--work-dir', self.cache,
                  '--skeleton', self.meshes / 'xbase_anim.nif', '--output', self.stage('body'))
         self.run('Beast player locomotion', ANIMATION / 'beast_body.py',
-                 '--skeleton', self.meshes / 'xbase_animkna.nif',
-                 '--animation', self.meshes / 'xbase_animkna.kf', '--output', self.stage('body'))
+                 '--meshes', self.meshes, '--output', self.stage('body'))
 
     def npc(self):
         self.run('NPC combat', ANIMATION / 'import_npc.py',

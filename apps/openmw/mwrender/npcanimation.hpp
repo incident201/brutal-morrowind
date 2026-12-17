@@ -333,7 +333,7 @@ namespace MWRender
         };
 
         void setFirstPersonLocomotionInput(const FirstPersonLocomotionInput& input) { mDmInput = input; }
-        bool getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle) const;
+        bool getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle, bool& leftFirst) const;
         bool getDmBodyArmMoveState(int& gait, int& sector) const;
         float getLocomotionCadence() const
         {

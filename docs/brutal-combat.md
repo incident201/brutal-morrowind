@@ -4,9 +4,9 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 56**. When
-upgrading from 0.5.2 (recipe 51) or a development build with recipe 52–55,
-select **Import and play** once. An existing complete recipe 56 import
+The nextgen engine and launcher expect **Dark Messiah recipe 57**. When
+upgrading from 0.5.2 (recipe 51) or a development build with recipe 52–56,
+select **Import and play** once. An existing complete recipe 57 import
 already includes the animations used here. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
 and [engine](../components/misc/darkmessiahdata.hpp) must agree.
@@ -860,8 +860,22 @@ The visible body uses its own compatible `1h` group when an extended one-handed,
 bow or crossbow stance is missing, or `2c` for a missing `2b` stance. The native
 base group is the final fallback when available. This applies to known idle,
 movement, turn and jump groups; an existing custom body group takes priority.
-Beast races keep their native anatomy and gait. Arm animations, physical
-movement and the existing sneak/sprint mappings are unchanged.
+
+In the Dark Messiah first-person view the step controller owns the lower
+body, including while a weapon pack supplies the arm stance. Drawing a
+short blade in sneak and standing up with it drawn must return the pelvis
+to standing height and let both feet move on the next step.
+
+For beast races, [the importer](../tools/dm-import/scripts/animation/beast_body.py)
+takes the poses from Morrowind’s `xbase_animkna` skeleton and keyframes.
+The first-person clips supply the timing. A short tap finishes on the
+leading paw. Reversing direction changes the leading side by half a cycle.
+Diagonal steps turn the pelvis and counter-rotate the upper back. Both legs
+and the tail branch from the first spine joint, so only the two joints
+above it follow the camera while the player stands still. Running and
+sprinting share the cadence rules above. Sprint reach stays within the
+length of the native leg segments. These clips load only on the visible
+first-person body and its shadow.
 
 ## First-person clothing near the eye
 

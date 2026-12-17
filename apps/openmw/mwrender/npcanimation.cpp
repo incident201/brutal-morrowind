@@ -105,10 +105,19 @@ namespace
     // viewmodel's standing eye. Leave room for the chest and its armor.
     constexpr double sBeastBodyRetreat = 14.;
 
-    osg::Matrixd bodyAwarenessMount(bool beast)
+    osg::Vec3d beastBodyOffset(float legsYaw)
     {
-        const double forward = Settings::game().mFirstPersonBodyForward.get() + (beast ? sBeastBodyRetreat : 0.);
-        return osg::Matrixd::translate(0., -forward, 0.);
+        // The extra chest clearance belongs to the lower body. Rotating it
+        // with the camera would drag both planted paws across the floor.
+        return osg::Quat(legsYaw, osg::Vec3d(0., 0., 1.)) * osg::Vec3d(0., -sBeastBodyRetreat, 0.);
+    }
+
+    osg::Matrixd bodyAwarenessMount(bool beast, float legsYaw = 0.f)
+    {
+        osg::Vec3d offset(0., -Settings::game().mFirstPersonBodyForward.get(), 0.);
+        if (beast)
+            offset += beastBodyOffset(legsYaw);
+        return osg::Matrixd::translate(offset);
     }
 
     bool decapitationAuditEnabled()
@@ -1902,9 +1911,8 @@ namespace MWRender
         // Do not bind a second, unused set of controllers on every NPC.
         if (kf.value() == "animations/brutal_npc/brutal_player_held.kf")
             return true;
-        // Dark Messiah's human legs do not fit digitigrade beast anatomy. Beast NPCs
-        // and a beast player's visible body keep their native gait and anatomy.
-        // The player additionally has digitigrade crouch and sprint variants.
+        // Beast NPCs retain their native gait. The visible first-person body loads
+        // the digitigrade versions separately from brutal_beast_body.
         // A wounded beast likewise keeps its stance and walk and fights with the wounded attacks.
         const std::string_view path = kf.value();
         if (path.starts_with("animations/brutal_paired/"))
@@ -2030,7 +2038,8 @@ namespace MWRender
 
     void NpcAnimation::alignBodyAwareness(float duration)
     {
-        const osg::Matrixd mount = bodyAwarenessMount(mBeastRace && MWMechanics::brutalDmFirstPerson());
+        const osg::Matrixd mount
+            = bodyAwarenessMount(mBeastRace && MWMechanics::brutalDmFirstPerson(), mDmBody.legsYawOffset);
         mBodyAwarenessRoot->setMatrix(mount);
         const auto paths = mInsert->getParentalNodePaths();
         if (paths.empty())
@@ -2629,7 +2638,7 @@ namespace MWRender
                     : mBodyAwarenessRoot->getMatrix();
                 if (mSwimBodyEnterBlend <= 0.f && mSwimBodyTrailBlend <= 0.f
                     && mBeastRace && MWMechanics::brutalDmFirstPerson())
-                    mount.preMultTranslate(osg::Vec3d(0., sBeastBodyRetreat, 0.));
+                    mount.preMultTranslate(-beastBodyOffset(mDmBody.legsYawOffset));
                 mPlayerShadowRoot->setMatrix(mount);
             }
             mPlayerShadowAnimation->setPitchFactor(mPitchFactor);
@@ -2703,8 +2712,8 @@ namespace MWRender
         body.setAlpha(mActorFade, mAlpha);
         if (mDmBody.active)
         {
-            // Keep legs at world feetYaw while progressive 3-spine twist (1/6, 2/6, 3/6)
-            // traces the camera; disable Animation::mSpineController by matching upper yaw.
+            // Keep legs at world feetYaw while the spine tracks the camera.
+            // Matching upper yaw disables Animation::mSpineController.
             body.mLegsYawRadians = mDmBody.legsYawOffset;
             body.mUpperBodyYawRadians = mDmBody.legsYawOffset;
         }
@@ -2779,7 +2788,7 @@ namespace MWRender
                 }
             }
         }
-        if (mDmBody.active && !body.mBeastRace && body.mNpcType != Type_Werewolf && !dmLowerOverride)
+        if (mDmBody.active && body.mNpcType != Type_Werewolf && !dmLowerOverride)
         {
             const bool armed = stats.getDrawState() == MWMechanics::DrawState::Weapon;
             if (mDmBody.moving)
@@ -3122,7 +3131,9 @@ namespace MWRender
             body.resetActiveGroups();
         body.runAnimation(0.f); // Updates pose controllers only; no text-key listener or root motion consumer.
         {
-            static constexpr std::array<float, 3> spineWeights = { 1.f / 6.f, 2.f / 6.f, 3.f / 6.f };
+            // KNA thighs and tail branch from Spine. Twist only the two
+            // joints above them so the support foot stays in world space.
+            const std::array<float, 3> spineWeights = { body.mBeastRace ? 0.f : 1.f, 2.f, 3.f };
             const float squeezeYaw = (!dmLowerOverride && stats.getDrawState() == MWMechanics::DrawState::Nothing
                 && !isPlaying("idlestorm"))
                 ? std::clamp(stats.mBrutalSqueezeYaw, -osg::DegreesToRadians(16.f), osg::DegreesToRadians(16.f))
@@ -3137,7 +3148,7 @@ namespace MWRender
             for (size_t i = 0; i < body.mBodyTwistControllers.size(); ++i)
                 if (auto& controller = body.mBodyTwistControllers[i])
                 {
-                    const bool enabled = twistActive && weightSum > 0.f;
+                    const bool enabled = twistActive && spineWeights[i] > 0.f && weightSum > 0.f;
                     controller->setEnabled(enabled);
                     if (enabled)
                         controller->setRotate(
@@ -4528,13 +4539,16 @@ namespace MWRender
         mDmBody = DmBodyState{};
     }
 
-    bool NpcAnimation::getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle) const
+    bool NpcAnimation::getDmBodyStepAdvance(int& gait, float& fromCycle, float& toCycle, bool& leftFirst) const
     {
         if (!mDmBody.active || !mDmBody.stepAdvanced)
             return false;
         gait = mDmBody.lastGait;
         fromCycle = mDmBody.stepPrevCycle;
         toCycle = mDmBody.stepNextCycle;
+        // The native KNA backward gait lands left first. Keep paw prints
+        // and sounds on the supporting side after a phase reversal.
+        leftFirst = mBeastRace && mDmBody.lastSector >= 3 && mDmBody.lastSector <= 5;
         return true;
     }
 
@@ -4731,7 +4745,7 @@ namespace MWRender
         const MWBase::World* world = MWBase::Environment::get().getWorld();
         const bool eligible = !mBodyAwareness && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && !mBeastRace && mNpcType != Type_Werewolf && mDmInput.mValid && !stats.isDead() && !stats.getKnockedDown();
+            && mNpcType != Type_Werewolf && mDmInput.mValid && !stats.isDead() && !stats.getKnockedDown();
         if (!eligible)
         {
             resetDmBodyState();

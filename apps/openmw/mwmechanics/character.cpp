@@ -9267,7 +9267,8 @@ namespace MWMechanics
             int dmGait = 0;
             float from = 0.f;
             float to = 0.f;
-            if (npc->getDmBodyStepAdvance(dmGait, from, to))
+            bool leftFirst = false;
+            if (npc->getDmBodyStepAdvance(dmGait, from, to, leftFirst))
             {
                 if (!grounded || duration <= 0.f)
                 {
@@ -9279,8 +9280,8 @@ namespace MWMechanics
                     : dmGait == 3             ? Gait::Stealth
                                               : Gait::Run;
                 mBrutalStepGait = static_cast<int>(gait);
-                const float right = gait == Gait::Walk ? .292f : .333f;
-                const float left = gait == Gait::Walk ? .792f : .75f;
+                const float first = gait == Gait::Walk ? .292f : .333f;
+                const float second = gait == Gait::Walk ? .792f : .75f;
                 auto* blood = MWRender::BrutalBlood::get();
                 const auto contact = [&](bool isLeft) {
                     if (blood)
@@ -9290,10 +9291,10 @@ namespace MWMechanics
                 while (true)
                 {
                     const float end = std::min(to, 1.f);
-                    if (from < right && right <= end)
-                        contact(false);
-                    if (from < left && left <= end)
-                        contact(true);
+                    if (from < first && first <= end)
+                        contact(leftFirst);
+                    if (from < second && second <= end)
+                        contact(!leftFirst);
                     if (to < 1.f)
                         break;
                     from = 0.f;
