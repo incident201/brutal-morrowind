@@ -2906,7 +2906,8 @@ namespace MWPhysics
                 }
                 if (auto* actor = getActor(ptr); actor && !dynamics.empty())
                     safePos = findSafeRecoveryPosition(
-                        actor, dynamics[0], found->second->bottom(), fallbackOrigin, standUpYaw, recoveredOnGround);
+                        actor, dynamics[0], found->second->bottom(), fallbackOrigin, standUpYaw,
+                        isPlayer && standUp == "brutal_standup_front", recoveredOnGround);
 
                 // Tear down physical ragdoll bodies before moveObject/rotateObject:
                 // PhysicsSystem::updateRotation calls stopNpcRagdoll(), which would otherwise
@@ -2935,6 +2936,10 @@ namespace MWPhysics
                 const float baseBlend = !standUp.empty() ? .25f
                     : (ptr.getType() == ESM::REC_CREA ? .85f : .65f);
                 blendDuration = baseBlend + std::min(.2f, relocateDist / 200.f);
+                // Join the prone roll at the elbow plant. Reaching the flat starting
+                // pose earlier pulls a head resting on a step back into the floor.
+                if (isPlayer && standUp == "brutal_standup_front")
+                    blendDuration = .55f;
                 animation->endRagdollPose(blendDuration);
             }
             stopNpcRagdoll(ptr);
@@ -3053,7 +3058,8 @@ namespace MWPhysics
     }
 
     osg::Vec3f PhysicsSystem::findSafeRecoveryPosition(Actor* actor, const osg::Vec3f& com, float bottomZ,
-        const std::optional<osg::Vec3f>& fallbackOrigin, const std::optional<float>& targetYaw, bool& outOnGround)
+        const std::optional<osg::Vec3f>& fallbackOrigin, const std::optional<float>& targetYaw, bool proneRoll,
+        bool& outOnGround)
     {
         outOnGround = false;
         const int staticMask = Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR;
@@ -3142,10 +3148,12 @@ namespace MWPhysics
         const osg::Vec3f baseCandidate(com.x(), com.y(), baseZ);
         JPH::Vec3 pushDelta(0, 0, 0);
         float baseMinDist = 0.f;
-        if (testClearance(baseCandidate, pushDelta, baseMinDist))
+        const bool baseClear = testClearance(baseCandidate, pushDelta, baseMinDist);
+        if (baseClear)
         {
             outOnGround = baseGrounded;
-            return baseCandidate;
+            if (!proneRoll)
+                return baseCandidate;
         }
 
         // Line-of-sight anchor on the ragdoll's own side of every wall.
@@ -3169,6 +3177,33 @@ namespace MWPhysics
                 && ((chest - losHigh).length2() <= 1.f || !castRay(losHigh, chest, staticMask).mHit)
                 && !castRay(flatHigh, headCand, staticMask).mHit;
         };
+
+        // A standing capsule can fit while the side roll goes into the next
+        // step. Probe the low shoulder sweep of the prone get-up, in units of
+        // the actor's half height. Keep the original facing and floor.
+        const auto withRollSpace = [&](const osg::Vec3f& feet) {
+            if (!proneRoll || !targetYaw || !outOnGround || half.z() <= 0.f)
+                return feet;
+            const osg::Quat facing(-*targetYaw, osg::Z_AXIS);
+            const osg::Vec3f start = feet + osg::Vec3f(0, 0, .35f * half.z());
+            const osg::Vec3f shoulder = facing * osg::Vec3f(.46f, -.75f, 0.f) * half.z();
+            const float radius = .16f * half.z();
+            const auto hit = castSphere(start, start + shoulder, radius, staticMask, Layers::ACTOR);
+            if (!hit.mHit)
+                return feet;
+            const osg::Vec3f contact = hit.mHitPos + hit.mHitNormal * radius;
+            const float blocked = std::clamp(((start + shoulder - contact) * shoulder) / shoulder.length2(), 0.f, .5f);
+            osg::Vec3f candidate = feet - shoulder * blocked;
+            JPH::Vec3 push;
+            float depth;
+            if (findFloor(candidate.x(), candidate.y(), feet.z() + 8.f, feet.z() - 8.f, candidate.z())
+                && std::abs(candidate.z() - feet.z()) < 8.f && unobstructedFromCom(candidate)
+                && testClearance(candidate, push, depth))
+                return candidate;
+            return feet;
+        };
+        if (baseClear)
+            return withRollSpace(baseCandidate);
 
         // 2. Iterative outward push-out along Jolt's contact normals, strictly on the ragdoll's side of walls.
         osg::Vec3f current = baseCandidate;
@@ -3204,7 +3239,7 @@ namespace MWPhysics
             if (clear)
             {
                 outOnGround = nextGrounded;
-                return next;
+                return withRollSpace(next);
             }
             if (nextDist > currentDist + 0.05f)
             {
@@ -3266,7 +3301,7 @@ namespace MWPhysics
                 if (testClearance(candidate, candPush, candDist))
                 {
                     outOnGround = grounded;
-                    return candidate;
+                    return withRollSpace(candidate);
                 }
                 if (candDist > bestFallbackDist + 0.5f)
                 {

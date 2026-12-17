@@ -1301,7 +1301,7 @@ namespace MWRender
         }
     }
 
-    void NpcAnimation::restorePlayerDeathView()
+    void NpcAnimation::restorePlayerDeathView(bool stoodUp)
     {
         mViewCollision.reset();
         if (const auto previous = std::exchange(mPlayerDeathView, std::nullopt))
@@ -1310,6 +1310,8 @@ namespace MWRender
                 updateParts();
             else
                 setViewMode(*previous);
+            if (stoodUp && *previous == VM_FirstPerson && !useFullBodyFirstPerson())
+                mStandUpArmLowering = 1.f;
             // Standing up already blended to the normal eye. Rebase the
             // reconstructed visible body on the first standing pose. Beast
             // races in particular have a different neck in idle and idle1h.
@@ -1785,6 +1787,7 @@ namespace MWRender
         const bool brutalPlayerArms = is1stPerson && !isWerewolf && !mBodyAwareness
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
         mViewmodelSet = brutalPlayerArms ? brutalViewmodelSet() : BrutalViewmodel_Default;
+        mStandUpArmLowering = 0.f;
         mShieldHeight = mShieldAttackBlend = mShieldRestBlend = 0.f;
         constexpr VFS::Path::NormalizedView brutalSkeleton("meshes/brutal_fp/xbase_anim.1st.nif");
         // Crossbows keep vanilla first-person animations; running them on the Dark Messiah
@@ -1919,9 +1922,10 @@ namespace MWRender
             && Settings::game().mUseAdditionalAnimSources && !Settings::game().mBrutalClassicNpcAnimations)
         {
             addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_player_held.kf"), smodel);
-            // Load Dark Messiah stand-up clips for the player's full-body living ragdoll recovery.
-            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_front.kf"), smodel, true);
-            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_back.kf"), smodel, true);
+            // This is the visible full-body rig. Body-sync-only sources would play
+            // the text keys for the entire get-up without driving any bones.
+            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_front.kf"), smodel);
+            addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_npc/brutal_standup_back.kf"), smodel);
         }
 
         mWeaponAnimationTime->updateStartTime();
@@ -5789,7 +5793,12 @@ namespace MWRender
                     if (std::abs(target - mArmPitchFactor) < 1e-3f)
                         mArmPitchFactor = target;
                 }
-                const float deltaPitch = -(1.f - mArmPitchFactor) * pitch;
+                // The full-body get-up ends with the hands low. Bring both arms
+                // back around the same pivot so a two-handed grip stays intact.
+                mStandUpArmLowering = std::max(0.f, mStandUpArmLowering - std::max(timepassed, 0.f) / .24f);
+                const float armDrop = mStandUpArmLowering * mStandUpArmLowering * (3.f - 2.f * mStandUpArmLowering);
+                const float startAngle = hasPairedViewmodel() || hasPolearmViewmodel() ? 64.f : 35.f;
+                const float deltaPitch = osg::DegreesToRadians(startAngle) * armDrop - (1.f - mArmPitchFactor) * pitch;
                 const float armYaw = mDmBody.active ? mDmBody.armYawOffset : 0.f;
                 const bool rotateArms = std::abs(deltaPitch) > 1e-4f || std::abs(armYaw) > 1e-4f;
                 // First undo camera pitch in actor-local X, then lag arms around vertical Z.

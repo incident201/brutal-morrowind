@@ -399,12 +399,14 @@ namespace MWRender
             if (hasFloor)
                 headPos.z() = std::max(headPos.z(), static_cast<double>(floor.mHitPos.z()) + 6.);
 
-            // Begin above the surface if the head bone itself has settled
-            // into the floor. Sweep the final eye placement against walls.
+            const bool standingUp = death.recovering && !death.recoveryStandUpGroup.empty();
             osg::Vec3d anchor = mTrackedPosition;
-            const auto anchorFloor = findFloor(anchor);
-            if (anchorFloor.mHit && anchorFloor.mHitNormal.z() > .5f)
-                anchor.z() = std::max(anchor.z(), static_cast<double>(anchorFloor.mHitPos.z()) + 6.);
+            if (!standingUp)
+            {
+                const auto anchorFloor = findFloor(anchor);
+                if (anchorFloor.mHit && anchorFloor.mHitNormal.z() > .5f)
+                    anchor.z() = std::max(anchor.z(), static_cast<double>(anchorFloor.mHitPos.z()) + 6.);
+            }
             double blendW = 0.;
             const osg::Quat targetOrient(-static_cast<double>(death.recoveryTargetYaw), up);
             if (death.recovering)
@@ -418,6 +420,13 @@ namespace MWRender
                 const osg::Vec3d target = osg::Vec3d(actorPos) + (up * mHeight
                     + targetOrient * osg::Vec3d(mAnimation->getStandUpEyeOffset())) * scale;
                 headPos = headPos * (1. - blendW) + target * blendW;
+                if (standingUp)
+                {
+                    // The roll may put the animated head behind a step or wall. Sweep
+                    // from inside the standing capsule, whose clearance Jolt checked.
+                    anchor = actorPos;
+                    anchor.z() = std::clamp(headPos.z(), anchor.z() + mHeight * scale * .4, target.z());
+                }
             }
             const osg::Vec3d offset = headPos - anchor;
             if (offset.length2() > .001)
@@ -455,7 +464,22 @@ namespace MWRender
                 }
             }
             const auto neck = mAnimation->getBoneWorldMatrix("Bip01 Neck");
-            const double step = osg::DegreesToRadians(180.) * std::exchange(death.nodTimeStep, 0.f);
+            const double dt = std::exchange(death.nodTimeStep, 0.f);
+            const double step = osg::DegreesToRadians(180.) * dt;
+            if (standingUp)
+            {
+                // Keep looking past the knees as the player plants a hand. Leave part
+                // of the head motion visible, but counter the guard's roll and chin tuck.
+                const bool onBack = death.recoveryStandUpGroup == "brutal_standup_back";
+                const double t = std::clamp((recoveryProgress - (onBack ? .05 : .15)) / .22, 0., 1.);
+                const auto focus = osg::Quat(osg::DegreesToRadians(onBack ? -30. : -36.), osg::X_AXIS) * targetOrient;
+                osg::Quat guided;
+                guided.slerp(.60 * t * t * (3. - 2. * t), eyes, focus);
+                // Dampen the turn off the floor before the final standing blend.
+                const double settle = std::clamp((recoveryProgress - .32) / .13, 0., 1.);
+                const auto previous = osg::Quat(death.lastDroop, osg::X_AXIS) * death.orientation;
+                eyes.slerp(1. - (1. - settle) * std::exp(-dt / .085), previous, guided);
+            }
             PlayerViewGaze gaze;
             if (neck)
             {

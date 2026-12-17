@@ -11,6 +11,7 @@ Brutal Morrowind nextgen (unreleased)
     The injured NPC drops the weapon and retreats with 1 HP for 6–10 seconds or until taking more damage. Saving and loading preserves the remaining time.
     Dropped weapons and shields collide with living characters as they fall. Walking and sliding can push them along the ground without stopping the player.
     Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
+    After a knockdown or throw, the player now gets up from the back or stomach. The first-person view follows the rise and the hands return to guard together.
     Dodge the reach or restore fatigue before contact. Enemies prefer a nearby drop when there is room to turn and throw.
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
     Ragdolls use joint motors, self-collision and the visible surfaces of solid stairs and rocks.

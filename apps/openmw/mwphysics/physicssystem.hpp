@@ -593,7 +593,8 @@ namespace MWPhysics
         void processSuperKickContacts();
         void processFallingHits();
         osg::Vec3f findSafeRecoveryPosition(Actor* actor, const osg::Vec3f& com, float bottomZ,
-            const std::optional<osg::Vec3f>& fallbackOrigin, const std::optional<float>& targetYaw, bool& outOnGround);
+            const std::optional<osg::Vec3f>& fallbackOrigin, const std::optional<float>& targetYaw,
+            bool proneRoll, bool& outOnGround);
 
         void prepareSimulation(bool willSimulate, std::vector<Simulation>& simulations);
 

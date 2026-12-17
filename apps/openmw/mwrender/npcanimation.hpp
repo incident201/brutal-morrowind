@@ -634,6 +634,7 @@ namespace MWRender
         osg::ref_ptr<RotateController> mFirstPersonNeckController;
         std::array<osg::ref_ptr<RotateController>, 2> mFirstPersonArmPitchControllers;
         osg::ref_ptr<RotateController> mShieldElbowController;
+        float mStandUpArmLowering = 0.f;
         float mArmPitchFactor = 1.f;
         bool mArmPitchFactorInitialized = false;
         float mShieldHeight = 0.f;
@@ -865,7 +866,7 @@ namespace MWRender
 
         void setViewMode(ViewMode viewMode);
         void preparePlayerDeathPose();
-        void restorePlayerDeathView();
+        void restorePlayerDeathView(bool stoodUp = false);
         bool hasPlayerDeathView() const { return mPlayerDeathView.has_value(); }
 
         void updateParts();

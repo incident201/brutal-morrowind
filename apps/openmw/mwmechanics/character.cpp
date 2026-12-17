@@ -922,7 +922,7 @@ namespace MWMechanics
         world->rotateObject(mPtr, osg::Vec3f(0.f, 0.f, targetYaw));
         if (camera)
             camera->endPlayerKnockdownView();
-        playerAnim->restorePlayerDeathView();
+        playerAnim->restorePlayerDeathView(true);
         if (camera)
             camera->processViewChange();
         auto& movementSettings = mPtr.getClass().getMovementSettings(mPtr);
