@@ -105,7 +105,13 @@ namespace MWMechanics
                 || !meleeHandFree(attacker))
                 return false;
             const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(attacker);
-            return !controls || (!controls->mDisableAI && !controls->mBrutalExternalAiBlockNative);
+            // Mercy can switch between native and scripted combat mid-grab.
+            // Only a cooperating AI in its fighting state may take this path.
+            if (!controls)
+                return true;
+            if (controls->mBrutalExternalAiBlockNative)
+                return false;
+            return controls->mBrutalExternalAiManaged ? !controls->mBrutalExternalAiSuppress : !controls->mDisableAI;
         }
 
         // All tests below use the same Jolt geometry as the living ragdoll.

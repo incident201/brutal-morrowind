@@ -610,6 +610,110 @@ namespace MWMechanics
         return target;
     }
 
+    // Aim for arm's reach instead of stopping at the weapon's normal attack range.
+    void AiCombat::approachPlayerGrab(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
+        CharacterController& characterController, AiCombatStorage& storage, float duration)
+    {
+        auto& actorStats = actor.getClass().getCreatureStats(actor);
+        storage.stopAttack();
+        storage.mReadyToAttack = false;
+        storage.mActionCooldown -= duration;
+        actorStats.setAttackingOrSpell(false);
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto dest = target.getRefData().getPosition().asVec3();
+        const float arm = BrutalGrab::armLength(world->getHalfExtents(actor, true).z());
+        actorStats.setMovementFlag(CreatureStats::Flag_Run,
+            (dest - actor.getRefData().getPosition().asVec3()).length() > 2.f * arm);
+        pathTo(actor, dest, duration, characterController.getSupportedMovementDirections(), arm * 1.15f);
+    }
+
+    namespace
+    {
+        void resetPursuit(AiCombatStorage& storage)
+        {
+            storage.mDmPursuing = storage.mDmTargetWithdrawing = storage.mDmHaveTargetPosition = false;
+            storage.mDmTargetAwaySpeed = storage.mDmTargetSpeed = storage.mDmActorTowardSpeed = 0.f;
+            storage.mDmRetreatPursuit = 0.f;
+        }
+
+        // Both controllers need target velocity for a leap or lunge. Only native AI
+        // should adjust ordinary running, stopping distance and attack readiness.
+        void observePursuit(
+            const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage, float duration)
+        {
+            const osg::Vec3f targetPos = target.getRefData().getPosition().asVec3();
+            const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
+            osg::Vec3f toward = targetPos - actorPos;
+            toward.z() = 0.f;
+            toward.normalize();
+            if (storage.mDmHaveTargetPosition && duration > 0.f)
+            {
+                osg::Vec3f step = targetPos - storage.mDmPreviousTargetPosition;
+                step.z() = 0.f;
+                // A teleport is not a velocity sample. Smooth physics-tick quantization
+                // and use separate enter/leave speeds to avoid run/walk chatter.
+                const bool moved = step.length() < std::max(128.f, 2000.f * duration);
+                const float away = moved ? (step * toward) / duration : 0.f;
+                const float speed = moved ? step.length() / duration : 0.f;
+                osg::Vec3f actorStep = actorPos - storage.mDmPreviousActorPosition;
+                actorStep.z() = 0.f;
+                const float approach
+                    = actorStep.length() < std::max(128.f, 2000.f * duration) ? (actorStep * toward) / duration : 0.f;
+                const float blend = std::min(1.f, duration / .12f);
+                storage.mDmTargetAwaySpeed += blend * (away - storage.mDmTargetAwaySpeed);
+                storage.mDmTargetSpeed += blend * (speed - storage.mDmTargetSpeed);
+                storage.mDmActorTowardSpeed += blend * (approach - storage.mDmActorTowardSpeed);
+            }
+            storage.mDmHaveTargetPosition = true;
+            storage.mDmPreviousTargetPosition = targetPos;
+            storage.mDmPreviousActorPosition = actorPos;
+            // Circling has a small outward component too. Reserve the deeper entry
+            // margin for movement primarily away from the attacker, not a lateral dodge.
+            storage.mDmTargetWithdrawing = storage.mDmTargetAwaySpeed > std::max(storage.mDmTargetWithdrawing ? 10.f : 30.f,
+                                               storage.mDmTargetSpeed * (storage.mDmTargetWithdrawing ? .4f : .6f));
+            storage.mDmRetreatPursuit = storage.mDmTargetWithdrawing
+                ? std::min(4.f, storage.mDmRetreatPursuit + duration)
+                : std::max(0.f, storage.mDmRetreatPursuit - duration * 3.f);
+            storage.mDmApproachProbe -= duration;
+        }
+
+        bool tryStartApproach(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
+            CharacterController& characterController, AiCombatStorage& storage, const ESM::Weapon* meleeWeapon,
+            double simNow)
+        {
+            auto& actorStats = actor.getClass().getCreatureStats(actor);
+            if (!meleeWeapon || meleeWeapon->mData.mType == ESM::WeaponType::SpearTwoWide
+                || !Settings::game().mBrutalEnabled || simNow < actorStats.mBrutalNextApproach
+                || storage.mDmApproachProbe > 0.f || actorStats.mBrutalNpcGuardRequested
+                || actorStats.mBrutalNpcCombat.mRecovering || storage.mCombatMove || actorStats.getAttackingOrSpell()
+                || isBrutalWoundedNpc(actor) || isTargetKicking(target))
+                return false;
+
+            storage.mDmApproachProbe = .16f;
+            auto& receiver = target.getClass().getCreatureStats(target);
+            if (receiver.mBrutalLeapReservedUntil > simNow || receiver.inPairedAnimation()
+                || receiver.getKnockedDown() || receiver.mBrutalFullBodyRecovery)
+                return false;
+
+            auto& rng = MWBase::Environment::get().getWorld()->getPrng();
+            const float roll = storage.mDmRetreatPursuit >= 1.25f ? Misc::Rng::rollProbability(rng) : 0.f;
+            const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
+                storage.mDmRetreatPursuit, storage.mAttackRange, roll);
+            if (!plan.active() || !characterController.startNpcApproach(plan, target))
+                return false;
+
+            storage.stopAttack();
+            stopMovementForBrutalAction(actor);
+            zTurn(actor, getZAngleToDir(plan.direction));
+            storage.mDmRetreatPursuit = 0.f;
+            actorStats.mBrutalNextApproach = simNow + 6.f + 4.f * Misc::Rng::rollProbability(rng);
+            // Cover windup, real flight, contact and a short margin.
+            const float reserve = plan.jump() ? std::max(1.9f, plan.flight + .8f) : 1.f;
+            receiver.mBrutalLeapReservedUntil = simNow + reserve;
+            return true;
+        }
+    }
+
     bool AiCombat::execute(
         const MWWorld::Ptr& actor, CharacterController& characterController, AiState& state, float duration)
     {
@@ -676,22 +780,10 @@ namespace MWMechanics
         const auto* luaControls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
         const bool blockNativeActions = luaControls && luaControls->mBrutalExternalAiBlockNative;
 
-        // The sword's normal stopping distance is beyond arm's reach.
-        // Follow the regular navigation path for a bounded approach, with
-        // no queued strike or backward tactical step competing for control.
         if (actorStats.mBrutalGrab == CreatureStats::GrabPhase::Approach && target == getPlayer())
         {
             clearDefence();
-            storage.stopAttack();
-            storage.mReadyToAttack = false;
-            storage.mActionCooldown -= duration;
-            actorStats.setAttackingOrSpell(false);
-            const auto world = MWBase::Environment::get().getWorld();
-            const auto dest = target.getRefData().getPosition().asVec3();
-            const float arm = BrutalGrab::armLength(world->getHalfExtents(actor, true).z());
-            actorStats.setMovementFlag(CreatureStats::Flag_Run,
-                (dest - actor.getRefData().getPosition().asVec3()).length() > 2.f * arm);
-            pathTo(actor, dest, duration, characterController.getSupportedMovementDirections(), arm * 1.15f);
+            approachPlayerGrab(actor, target, characterController, storage, duration);
             return false;
         }
 
@@ -778,41 +870,18 @@ namespace MWMechanics
                 storage.mDmClosingForGuardBreak = brutalMelee && !isBrutalWoundedNpc(actor) && breakerReady
                     && (storage.mDmTargetGuardTime >= 1.6f || recentBlocked >= 3)
                     && storage.mDmTargetGuardTime < 5.0f;
-                updateBrutalPursuit(actor, target, storage, duration);
-                storage.mDmRetreatPursuit = brutalMelee && storage.mDmTargetWithdrawing
-                    ? std::min(4.f, storage.mDmRetreatPursuit + duration)
-                    : std::max(0.f, storage.mDmRetreatPursuit - duration * 3.f);
-                storage.mDmApproachProbe -= duration;
-                const auto* meleeWeapon = brutalMelee ? storage.mCurrentAction->getWeapon() : nullptr;
-                if (meleeWeapon && meleeWeapon->mData.mType != ESM::WeaponType::SpearTwoWide
-                    && Settings::game().mBrutalEnabled
-                    && simNow >= actorStats.mBrutalNextApproach && storage.mDmApproachProbe <= 0.f
-                    && !actorStats.mBrutalNpcGuardRequested && !actorStats.mBrutalNpcCombat.mRecovering
-                    && !storage.mCombatMove && !actorStats.getAttackingOrSpell()
-                    && !isBrutalWoundedNpc(actor) && !isTargetKicking(target))
+                if (!brutalMelee)
+                    resetPursuit(storage);
+                else
                 {
-                    storage.mDmApproachProbe = .16f;
-                    auto& receiver = target.getClass().getCreatureStats(target);
-                    if (receiver.mBrutalLeapReservedUntil <= simNow && !receiver.inPairedAnimation()
-                        && !receiver.getKnockedDown() && !receiver.mBrutalFullBodyRecovery)
-                    {
-                        auto& rng = MWBase::Environment::get().getWorld()->getPrng();
-                        const float roll = storage.mDmRetreatPursuit >= 1.25f ? Misc::Rng::rollProbability(rng) : 0.f;
-                        const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
-                            storage.mDmRetreatPursuit, storage.mAttackRange, roll);
-                        if (plan.active() && characterController.startNpcApproach(plan, target))
-                        {
-                            storage.stopAttack();
-                            stopMovementForBrutalAction(actor);
-                            zTurn(actor, getZAngleToDir(plan.direction));
-                            storage.mDmRetreatPursuit = 0.f;
-                            actorStats.mBrutalNextApproach = simNow + 6.f + 4.f * Misc::Rng::rollProbability(rng);
-                            // Cover windup, real flight, contact and a short margin.
-                            const float reserve = plan.jump() ? std::max(1.9f, plan.flight + .8f) : 1.f;
-                            receiver.mBrutalLeapReservedUntil = simNow + reserve;
-                            return false;
-                        }
-                    }
+                    observePursuit(actor, target, storage, duration);
+                    updateBrutalPursuit(actor, target, storage);
+                    const bool suppressed = luaControls && luaControls->mBrutalExternalAiManaged
+                        && luaControls->mBrutalExternalAiSuppress;
+                    if (!blockNativeActions && !suppressed
+                        && tryStartApproach(actor, target, characterController, storage,
+                            storage.mCurrentAction->getWeapon(), simNow))
+                        return false;
                 }
                 if (brutalMelee && targetReachedTolerance > 0.f)
                 {
@@ -904,6 +973,7 @@ namespace MWMechanics
         AiCombatStorage& storage = state.get<AiCombatStorage>();
         auto& actorStats = actor.getClass().getCreatureStats(actor);
         const auto clearDefence = [&] {
+            resetPursuit(storage);
             actorStats.mBrutalNpcGuardRequested = false;
             actorStats.mBrutalGuardBreakingAttack = false;
             actorStats.mBrutalFastPressure = 0;
@@ -1033,6 +1103,13 @@ namespace MWMechanics
             storage.mBrutalFleeing = false;
         }
 
+        if (actorStats.mBrutalGrab == CreatureStats::GrabPhase::Approach && target == getPlayer())
+        {
+            clearDefence();
+            approachPlayerGrab(actor, target, characterController, storage, duration);
+            return 3;
+        }
+
         if (characterController.startBrutalBowKick(target))
         {
             clearDefence();
@@ -1081,6 +1158,18 @@ namespace MWMechanics
         }
 
         updateLOS(actor, target, duration, storage);
+        if (luaControls.mBrutalExternalAiManaged)
+        {
+            // A native sidestep timer would otherwise freeze when Lua takes over.
+            storage.updateCombatMove(duration);
+            observePursuit(actor, target, storage, duration);
+            const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+            // The post-action pause prevents another entry, but must not disable
+            // reactive defence while the opponent is counterattacking.
+            if (!luaControls.mBrutalExternalAiBlockNative
+                && tryStartApproach(actor, target, characterController, storage, weapon, now))
+                return 3;
+        }
         storage.updateDarkMessiah(duration, actor, target, characterController, /*externalMelee*/ true);
 
         if (characterController.isBrutalNpcActionActive())
@@ -1268,48 +1357,8 @@ namespace MWMechanics
     }
 
     void AiCombat::updateBrutalPursuit(
-        const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage, float duration)
+        const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage)
     {
-        bool ranged = false;
-        storage.mCurrentAction->getCombatRange(ranged);
-        const bool melee = darkMessiahMelee(actor, ranged)
-            && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged);
-        if (!melee)
-        {
-            storage.mDmPursuing = storage.mDmTargetWithdrawing = storage.mDmHaveTargetPosition = false;
-            storage.mDmTargetAwaySpeed = storage.mDmTargetSpeed = storage.mDmActorTowardSpeed = 0.f;
-            return;
-        }
-        const osg::Vec3f targetPos = target.getRefData().getPosition().asVec3();
-        const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
-        osg::Vec3f toward = targetPos - actorPos;
-        toward.z() = 0.f;
-        toward.normalize();
-        if (storage.mDmHaveTargetPosition && duration > 0.f)
-        {
-            osg::Vec3f step = targetPos - storage.mDmPreviousTargetPosition;
-            step.z() = 0.f;
-            // A teleport is not a velocity sample. Smooth physics-tick quantization
-            // and use separate enter/leave speeds to avoid run/walk chatter.
-            const bool moved = step.length() < std::max(128.f, 2000.f * duration);
-            const float away = moved ? (step * toward) / duration : 0.f;
-            const float speed = moved ? step.length() / duration : 0.f;
-            osg::Vec3f actorStep = actorPos - storage.mDmPreviousActorPosition;
-            actorStep.z() = 0.f;
-            const float approach
-                = actorStep.length() < std::max(128.f, 2000.f * duration) ? (actorStep * toward) / duration : 0.f;
-            const float blend = std::min(1.f, duration / .12f);
-            storage.mDmTargetAwaySpeed += blend * (away - storage.mDmTargetAwaySpeed);
-            storage.mDmTargetSpeed += blend * (speed - storage.mDmTargetSpeed);
-            storage.mDmActorTowardSpeed += blend * (approach - storage.mDmActorTowardSpeed);
-        }
-        storage.mDmHaveTargetPosition = true;
-        storage.mDmPreviousTargetPosition = targetPos;
-        storage.mDmPreviousActorPosition = actorPos;
-        // Circling has a small outward component too. Reserve the deeper entry
-        // margin for movement primarily away from the attacker, not a lateral dodge.
-        storage.mDmTargetWithdrawing = storage.mDmTargetAwaySpeed > std::max(storage.mDmTargetWithdrawing ? 10.f : 30.f,
-                                           storage.mDmTargetSpeed * (storage.mDmTargetWithdrawing ? .4f : .6f));
         // Pursuit continues through the windup. Predict the gap opened by the
         // target relative to our actual approach, rather than a standing attacker.
         const float openingSpeed = std::max(0.f, storage.mDmTargetAwaySpeed - storage.mDmActorTowardSpeed);

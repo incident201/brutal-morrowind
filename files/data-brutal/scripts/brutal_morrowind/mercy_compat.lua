@@ -119,6 +119,27 @@ local function releaseAll()
     setBlockNative(false)
 end
 
+-- The script is built in, so its onUpdate runs before Mercy. Read the decision
+-- after Mercy has updated, including the first frame of a fight or spell window.
+local function onExternalAiUpdated()
+    if not mercy or mercy.enabled == false then
+        releaseAll()
+        return
+    end
+    local st = mercy.state
+    local fightState = (st and st.COMBAT_STATE and st.COMBAT_STATE.FIGHT) or 'FIGHT'
+    local inFight = st ~= nil
+        and st.combatState == fightState
+        and not st.castingCustom
+        and not st.repositioning
+    local blockNative = st ~= nil
+        and (st.blockEngineAttack == true or (st.magicBusy == true and st.vanillaBehavior == true))
+
+    setSuppress(not inFight or blockNative)
+    -- Native follow-ups must respect the same pause if Mercy hands navigation back.
+    setBlockNative(blockNative or (inFight and postActionTimer > 0))
+end
+
 local function onUpdate(dt)
     if dt <= 0 then
         return
@@ -126,32 +147,14 @@ local function onUpdate(dt)
     if not attachMercy() then
         return
     end
-    if types.Actor.isDead(omwself) then
+    if mercy.enabled == false or types.Actor.isDead(omwself) then
         releaseAll()
         return
     end
 
-    local mercyEnabled = mercy.enabled ~= false
-    setManaged(mercyEnabled)
-
-    local st = mercy.state
-    local fightState = (st and st.COMBAT_STATE and st.COMBAT_STATE.FIGHT) or 'FIGHT'
-    local inFight = mercyEnabled
-        and st ~= nil
-        and st.combatState == fightState
-        and not st.castingCustom
-        and not st.repositioning
-
-    local blockNative = mercyEnabled
-        and st ~= nil
-        and (st.blockEngineAttack == true or (st.magicBusy == true and st.vanillaBehavior == true))
-
-    setSuppress(not inFight)
-    setBlockNative(blockNative)
-
-    if not omwself._getBrutalExternalAiState then
-        return
-    end
+    setManaged(true)
+    -- Apply the engine lock before Mercy can start another swing or strafe.
+    local inFight = lastSuppress == false
     local lock, fullStagger, hitRecovery = omwself:_getBrutalExternalAiState()
 
     -- After a full-body Brutal action finishes (e.g. AttackFast/AttackRight/Bash/Kick), give a
@@ -171,7 +174,7 @@ local function onUpdate(dt)
     local pauseLocomotion = false
     if lock >= 3 then
         -- Full-body engine ownership (weapon/shield pickup, BrutalNpcAction, bow kick,
-        -- sword clinch, backstab, ground finisher).
+        -- leap, lunge, grab and throw, sword clinch, backstab, ground finisher).
         pauseCombat = true
         pauseLocomotion = true
     elseif inFight then
@@ -214,5 +217,6 @@ return {
             postActionTimer = 0
         end,
         onUpdate = onUpdate,
+        _onBrutalExternalAiUpdated = onExternalAiUpdated,
     },
 }

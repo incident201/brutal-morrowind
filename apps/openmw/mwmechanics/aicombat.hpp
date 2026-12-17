@@ -213,8 +213,9 @@ namespace MWMechanics
 
         void updateLOS(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration, AiCombatStorage& storage);
 
-        void updateBrutalPursuit(
-            const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage, float duration);
+        void approachPlayerGrab(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
+            CharacterController& characterController, AiCombatStorage& storage, float duration);
+        void updateBrutalPursuit(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage);
 
         /// An NPC without a weapon goes for one lying nearby, then for a shield right beside it.
         /// Returns true while this owns the actor's movement and actions.

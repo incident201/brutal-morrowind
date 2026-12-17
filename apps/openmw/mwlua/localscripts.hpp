@@ -84,6 +84,14 @@ namespace MWLua
 
         void setActive(bool active, bool callHandlers = true);
         bool isActive() const override { return mData.mIsActive; }
+        void updateLocalScripts(float dt)
+        {
+            update(dt);
+            // The built-in bridge runs before mod scripts. Sample their final decision
+            // in the same tick, before the engine consumes these controls.
+            if (dt > 0 && mData.mControls.mBrutalExternalAiManaged)
+                callEngineHandlers(mOnExternalAiUpdated);
+        }
         void onConsume(const LObject& consumable) { callEngineHandlers(mOnConsumeHandlers, consumable); }
         void onActivated(const LObject& actor) { callEngineHandlers(mOnActivatedHandlers, actor); }
         void onTeleported() { callEngineHandlers(mOnTeleportedHandlers); }
@@ -129,6 +137,7 @@ namespace MWLua
         SelfObject mData;
 
     private:
+        EngineHandlerList mOnExternalAiUpdated{ "_onBrutalExternalAiUpdated" };
         EngineHandlerList mOnActiveHandlers{ "onActive" };
         EngineHandlerList mOnInactiveHandlers{ "onInactive" };
         EngineHandlerList mOnConsumeHandlers{ "onConsume" };

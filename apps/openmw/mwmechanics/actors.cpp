@@ -2187,8 +2187,15 @@ namespace MWMechanics
                     }
 
                     if (!isPlayer)
-                        actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalExternalControlLock
-                            = externalControlLock;
+                    {
+                        auto& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
+                        // Mercy can hand navigation back to the engine during a fight.
+                        // Keep ownership across that switch, including the first frame.
+                        if (luaControls && luaControls->mBrutalExternalAiManaged
+                            && (ctrl.isBrutalNpcActionActive() || stats.mBrutalGrab == CreatureStats::GrabPhase::Approach))
+                            externalControlLock = 3;
+                        stats.mBrutalExternalControlLock = externalControlLock;
+                    }
 
                     if (inProcessingRange && actor.getPtr().getClass().isNpc())
                     {

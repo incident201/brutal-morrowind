@@ -137,7 +137,7 @@ So content and graphics mods that are compatible with the original OpenMW should
 A few concrete examples:
 
 * **Body replacers:** There have been compatibility issues in the past with **Better Bodies** and **Robert's Bodies**, and those have been fixed. If you use a different body replacer and something doesn't work right, please open an issue describing the problem.
-* **Mercy: CAO (and similar combat AI overhauls):** Supported via a built-in engine tactical overlay and Mercy compatibility bridge (no Mercy fork or patch required). Mercy keeps driving high-level combat behavior (warnings, surrender, retreat, hiding, strafing, custom spells, attack bursts), while Brutal Morrowind preserves active shield/weapon guard with directional IK, missile blocking, reactive dodges, shield bashes, melee/bow kicks, 1H special attack animations (`AttackRight` / `AttackFast`), and dropped weapon/shield pickup during active fights.
+* **Mercy: CAO (and similar combat AI overhauls):** Supported via a built-in engine tactical overlay and Mercy compatibility bridge (no Mercy fork or patch required). Mercy keeps driving high-level combat behavior (warnings, surrender, retreat, hiding, strafing, custom spells, attack bursts), while Brutal Morrowind preserves active shield/weapon guard with directional IK, missile blocking, reactive dodges, shield bashes, melee/bow kicks, 1H special attack animations (`AttackRight` / `AttackFast`), and dropped weapon/shield pickup during active fights. NPCs can also leap, lunge and grab an exhausted, badly wounded player to throw them. The bridge pauses Mercy’s combat and movement during these moves and returns control afterwards.
 
 For anything else, you'll have to check compatibility yourself.
 
