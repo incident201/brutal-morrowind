@@ -178,7 +178,8 @@ namespace MWPhysics
         void disableDynamicObjects(bool props, bool equipment);
         bool sceneryNavigationRequired(JPH::Body& body, bool moved);
         void addSleepingProp(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass,
-            const std::optional<osg::Vec3f>& roomHint = std::nullopt);
+            const std::optional<osg::Vec3f>& roomHint = std::nullopt, const JPH::Vec3& shift = JPH::Vec3::sZero());
+        void excludeInitialOverlap(const JPH::Body& a, const JPH::Body& b);
         void wakeDynamicProp(const std::shared_ptr<Object>& object);
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveDynamicPropBoxes(float dt) const;
         void holdObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices,

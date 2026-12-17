@@ -340,10 +340,17 @@ namespace MWPhysics
 
         void updateScale(const MWWorld::Ptr& ptr);
 
+        struct SceneryActivation
+        {
+            MWWorld::Ptr ptr;
+            osg::Vec3f shift;
+        };
+
         float getSceneryMass(const MWWorld::ConstPtr& ptr) const;
         bool overlapsScenery(const Object& support, const MWWorld::Ptr& item) const;
-        bool collectSceneryStack(const MWWorld::Ptr& ptr, std::vector<MWWorld::Ptr>& supports);
-        void activateSceneryStack(const std::vector<MWWorld::Ptr>& supports);
+        bool collectSceneryStack(
+            const MWWorld::Ptr& ptr, std::vector<SceneryActivation>& supports, bool lifting = false);
+        void activateSceneryStack(const std::vector<SceneryActivation>& supports);
         std::vector<MWWorld::Ptr> getSceneryImpacts(float duration) const;
         bool canHoldObject(const MWWorld::ConstPtr& ptr) const;
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getDynamicPropPromotionBoxes(float dt) const;

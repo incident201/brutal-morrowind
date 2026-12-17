@@ -243,7 +243,7 @@ namespace MWWorld
         ///< Run physics simulation and modify \a world accordingly.
         void promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes);
         void promoteNearbyUntouchedProps(float duration);
-        bool prepareScenery(const Ptr& ptr);
+        bool prepareScenery(const Ptr& ptr, bool lifting = false);
         bool collectSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds,
             std::vector<Ptr>& cargo, const MWPhysics::Object* proposed) const;
         void wakeCargo(std::span<const Ptr> cargo, bool persistent);

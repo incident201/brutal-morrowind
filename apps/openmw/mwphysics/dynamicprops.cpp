@@ -380,7 +380,8 @@ namespace MWPhysics
     }
 
     void PhysicsTaskScheduler::addSleepingProp(const std::shared_ptr<Object>& object,
-        const std::vector<osg::Vec3f>& vertices, float mass, const std::optional<osg::Vec3f>& roomHint)
+        const std::vector<osg::Vec3f>& vertices, float mass, const std::optional<osg::Vec3f>& roomHint,
+        const JPH::Vec3& shift)
     {
         if (!object || object->isDynamic())
             return;
@@ -388,6 +389,8 @@ namespace MWPhysics
         object->makeGrabbableDynamic(mass, vertices);
         auto* body = object->getCollisionObject();
         bodies().DeactivateBody(body->GetID());
+        if (!object->getPtr().getRefData().getReleasedMotion() && !shift.IsNearZero())
+            bodies().SetPosition(body->GetID(), body->GetPosition() + shift, JPH::EActivation::DontActivate);
         // Keep the original display and picking pose until the item is hit.
         if (const auto* motion = object->getPtr().getRefData().getReleasedMotion())
         {
@@ -410,6 +413,11 @@ namespace MWPhysics
         trackDynamicProp(*object, body);
         if (!object->getScenery() && !object->getPtr().getRefData().getReleasedMotion())
             mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, roomHint);
+    }
+
+    void PhysicsTaskScheduler::excludeInitialOverlap(const JPH::Body& a, const JPH::Body& b)
+    {
+        mContacts->exclude(mWorld, a, b);
     }
 
     void PhysicsTaskScheduler::wakeDynamicProp(const std::shared_ptr<Object>& object)

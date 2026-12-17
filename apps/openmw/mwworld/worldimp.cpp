@@ -2820,25 +2820,40 @@ namespace MWWorld
         return mPhysics ? mPhysics->getSceneryMass(ptr) : 0.f;
     }
 
-    bool World::prepareScenery(const Ptr& ptr)
+    bool World::prepareScenery(const Ptr& ptr, bool lifting)
     {
-        std::vector<Ptr> supports;
-        if (!mPhysics->collectSceneryStack(ptr, supports))
+        std::vector<MWPhysics::PhysicsSystem::SceneryActivation> supports;
+        if (!mPhysics->collectSceneryStack(ptr, supports, lifting))
             return false;
         std::vector<Ptr> cargo;
-        for (const auto& support : supports)
+        std::vector<std::pair<Ptr, osg::Vec3f>> liftedCargo;
+        for (const auto& entry : supports)
         {
+            const auto& support = entry.ptr;
             const auto* object = mPhysics->getObject(support);
             if (!object || (!object->isDynamic() && !safeSceneryPlacement(support, *mPhysics, *mRendering)))
                 return false;
+            const std::size_t before = cargo.size();
             if (!collectSupportedProps(support, mRendering->getCullSafeBoundingBox(support), cargo,
                     object->isDynamic() ? nullptr : object))
                 return false;
+            if (entry.shift.z() > .05f)
+                for (std::size_t i = before; i < cargo.size(); ++i)
+                    liftedCargo.emplace_back(cargo[i], entry.shift);
         }
         mPhysics->activateSceneryStack(supports);
-        for (const auto& support : supports)
-            if (support != ptr)
-                mPhysics->wakeDynamicProp(support);
+        for (const auto& entry : supports)
+            if (entry.ptr != ptr)
+                mPhysics->wakeDynamicProp(entry.ptr);
+        for (const auto& [item, delta] : liftedCargo)
+        {
+            const auto* body = mPhysics->getObject(item);
+            if (!body || !body->isDynamic())
+            {
+                osg::Vec3f pos = item.getRefData().getPosition().asVec3() + delta;
+                moveObject(item, pos, false);
+            }
+        }
         wakeCargo(cargo, true);
         return true;
     }
@@ -2947,7 +2962,7 @@ namespace MWWorld
                 return false;
         }
         const bool scenery = !fragment && (ptr.getType() == ESM::REC_CONT || ptr.getType() == ESM::REC_STAT);
-        if (scenery && (pocketTake || !canHoldObject(ptr) || !prepareScenery(ptr)))
+        if (scenery && (pocketTake || !canHoldObject(ptr) || !prepareScenery(ptr, true)))
             return false;
         resolveHeldThrow(false);
         const bool held = mPhysics->holdObject(ptr, holder, info, fragment, pocketTake);

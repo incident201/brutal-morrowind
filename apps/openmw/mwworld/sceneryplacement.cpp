@@ -199,6 +199,8 @@ namespace MWWorld
                 ray[axis] = sign * (half[axis] + 14.f);
                 unsigned backed = 0;
                 float depth = 0.f;
+                float maxDepth = 0.f;
+                std::array<Ptr, 4> walls;
                 for (float side : { -.84f, .84f })
                     for (float height : { -.7f, .7f })
                     {
@@ -208,15 +210,28 @@ namespace MWWorld
                         const auto hit = probe(center + offset, ray);
                         if (hit.mHit && std::abs(hit.mHitNormal[axis]) > .6f && structural(hit.mHitObject))
                         {
-                            depth += std::abs(hit.mHitPos[axis] - center[axis]);
-                            ++backed;
+                            const float d = std::abs(hit.mHitPos[axis] - center[axis]);
+                            depth += d;
+                            maxDepth = std::max(maxDepth, d);
+                            walls[backed++] = hit.mHitObject;
                         }
                     }
                 if (backed < 3)
                     continue;
-                // A second wall behind the opening is not a backing panel.
-                ray[axis] = sign * (depth / backed + 5.f);
-                if (!rendering.castRay(center, center + ray, true, true, false, ignored).mHit)
+                // A second wall behind an opening is not a backing panel, but many
+                // Morrowind room walls recess the visual plaster 6-10 units behind
+                // the flat collision box of their beams and wainscoting. Accept a
+                // visual hit within the original 5-unit band or on the same wall mesh.
+                const float avgDepth = depth / backed;
+                ray[axis] = sign * (maxDepth + 12.f);
+                const auto render = rendering.castRay(center, center + ray, true, true, false, ignored);
+                if (!render.mHit)
+                    return false;
+                const float visualDepth = std::abs(render.mHitPointWorld[axis] - center[axis]);
+                const bool sameWall = !render.mHitObject.isEmpty()
+                    && std::any_of(walls.begin(), walls.begin() + backed,
+                        [&](const Ptr& wall) { return wall == render.mHitObject; });
+                if (visualDepth > avgDepth + 5.f && !sameWall)
                     return false;
             }
         return true;

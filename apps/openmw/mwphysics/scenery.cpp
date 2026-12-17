@@ -1,6 +1,7 @@
 #include "scenery.hpp"
 #include "scenerymodels.hpp"
 
+#include "dynamics.hpp"
 #include "joltfilters.hpp"
 #include "mtphysics.hpp"
 #include "object.hpp"
@@ -16,10 +17,12 @@
 #include <components/esm3/loadcont.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
+#include <components/physicshelpers/rigidsurface.hpp>
 
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/TransformedShape.h>
@@ -74,7 +77,7 @@ namespace MWPhysics
             {
                 if (layer & Layers::HELD)
                     return false;
-                return FixedScenery().ShouldCollide(layer) || layer == Layers::ACTOR
+                return FixedScenery().ShouldCollide(layer)
                     || Layers::group(layer) == Layers::PROP || layer == Layers::RAGDOLL;
             }
         };
@@ -83,7 +86,9 @@ namespace MWPhysics
         {
             JPH::TransformedShape shape;
             JPH::AABox bounds;
+            JPH::BodyID bodyId;
             float settle;
+            float shiftZ;
 
             bool overlaps(const PlannedShape& other) const
             {
@@ -96,7 +101,7 @@ namespace MWPhysics
                 for (const auto& hit : hits.mHits)
                 {
                     const float z = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
-                    if (hit.mPenetrationDepth > (std::abs(z) < .85f ? std::min(.85f, allowed) : allowed))
+                    if (hit.mPenetrationDepth > (std::abs(z) < .85f ? std::min(1.25f, allowed) : allowed))
                         return true;
                 }
                 return false;
@@ -147,10 +152,12 @@ namespace MWPhysics
         if (!mScenery->hasHandhold || !(mass > 0.f && mass <= 60.f))
             return false;
 
-        // A light bench can still be much too wide to carry. Test the actual
-        // scaled span and height independently of the mass used for impacts.
+        // Heavy furniture stays push/kick-only; genuinely oversized scaled props
+        // still fail even when empty. Normal scaled baskets, sacks, chests,
+        // chairs, urns, barrels, crates, stools and cushions remain liftable.
         const auto size = (mScenery->bounds._max - mScenery->bounds._min) * mScale;
         const float span = std::max(size.x(), size.y());
+        const float narrow = std::min(size.x(), size.y());
         switch (mScenery->type)
         {
             case Furnishing::Desk:
@@ -160,13 +167,26 @@ namespace MWPhysics
             case Furnishing::Bench:
                 return false;
             case Furnishing::Chest:
-                return span <= 52.f && size.z() <= 42.f;
+                return span <= 108.f && narrow <= 58.f && size.z() <= 60.f;
             case Furnishing::Chair:
-                return size.x() <= 50.f && size.y() <= 56.f && size.z() <= 76.f;
+                return span <= 78.f && size.z() <= 102.f;
+            case Furnishing::Stool:
+                return span <= 78.f && size.z() <= 80.f;
             case Furnishing::Sack:
-                return span <= 72.f && size.z() <= 76.f;
+                return span <= 112.f && size.z() <= 116.f;
+            case Furnishing::Basket:
+                return span <= 104.f && size.z() <= 112.f;
+            case Furnishing::Cushion:
+                return span <= 116.f && size.z() <= 45.f;
+            case Furnishing::Urn:
+                return span <= 86.f && size.z() <= 126.f;
+            case Furnishing::Barrel:
+                return span <= 90.f && size.z() <= 106.f;
+            case Furnishing::Crate:
+            case Furnishing::OpenCrate:
+                return span <= 96.f && size.z() <= 96.f;
             default:
-                return span <= 68.f && size.z() <= 76.f;
+                return span <= 96.f && size.z() <= 104.f;
         }
     }
 
@@ -236,45 +256,71 @@ namespace MWPhysics
         const JPH::IgnoreSingleBodyFilter ignore(body->GetID());
         const auto& query = world.GetNarrowPhaseQuery();
         query.CastShape(cast, settings, support.mOrigin, support, {}, scenery, ignore);
-        if (support.mBalanced || !support.mFound)
-            return support.mBalanced;
-        // A ray between two legs can see the tabletop even when only one
-        // leg actually rests on it. Keep such authored arrangements fixed.
-        if (mScenery->type == Furnishing::Desk || mScenery->type == Furnishing::Table
-            || mScenery->type == Furnishing::Stool
-            || mScenery->type == Furnishing::Chair || mScenery->type == Furnishing::Bench)
-            return false;
-        // Curved feet, tilted pots and convex sacks can start on one point
-        // even on a flat floor. Confirm that there is ground under the load.
-        auto start = support.mOrigin;
-        constexpr float margin = 3.f;
-        start.SetZ(bounds.mMin.GetZ() + margin);
-        JPH::RayCastResult floor;
-        if (query.CastRay(JPH::RRayCast(start, JPH::Vec3(0, 0, -12.f)), floor, {}, scenery, ignore))
+        if (support.mBalanced)
             return true;
-        // A slightly buried base can put the start of the ray underground.
-        // Probe only the missing band above it, without extending the reach
-        // below a hanging basket or admitting a nearby wall or shelf.
-        if (!ptr.getCell()->isExterior())
+        const bool legged = mScenery->type == Furnishing::Desk || mScenery->type == Furnishing::Table
+            || mScenery->type == Furnishing::Stool || mScenery->type == Furnishing::Chair
+            || mScenery->type == Furnishing::Bench;
+        const float height = bounds.GetSize().GetZ();
+        // A ray between two legs can see a tabletop when only one leg rests on
+        // a ledge, so keep unburied legged furniture strict. When the base is
+        // sunk into a real floor or ground surface (interior or exterior), probe
+        // down from above the embedded band and require an upward-facing surface.
+        const float maxEmbed = legged ? std::min(8.f, .25f * height)
+            : mScenery->type == Furnishing::Sack ? std::min(24.f, .45f * height)
+                                                 : std::min(11.f, .25f * height);
+        auto start = support.mOrigin;
+        start.SetZ(std::min<double>(support.mOrigin.GetZ(), bounds.mMin.GetZ() + maxEmbed));
+        const float reach
+            = static_cast<float>(start.GetZ() - bounds.mMin.GetZ()) + (support.mFound && !legged ? 9.f : .5f);
+        if (reach <= 0.f)
             return false;
-        constexpr float rise = maxTerrainInset - margin + .5f;
-        start.SetZ(start.GetZ() + rise);
-        return query.CastRay(JPH::RRayCast(start, JPH::Vec3(0, 0, -rise - .5f)), floor, {},
-            MaskedObjectLayerFilter(Layers::HEIGHTMAP), ignore);
+        JPH::RayCastResult floor;
+        const JPH::RRayCast ray(start, JPH::Vec3(0, 0, -reach));
+        if (!query.CastRay(ray, floor, {}, scenery, ignore))
+            return false;
+        const auto* hitBody = world.GetBodyLockInterfaceNoLock().TryGetBody(floor.mBodyID);
+        if (!hitBody)
+            return false;
+        const auto hitPos = ray.GetPointOnRay(floor.mFraction);
+        const auto normal = hitBody->GetWorldSpaceSurfaceNormal(floor.mSubShapeID2, hitPos);
+        if (std::abs(normal.GetZ()) < .55f)
+            return false;
+        if (legged || !support.mFound)
+            return hitPos.GetZ() >= bounds.mMin.GetZ() - .5f;
+        return true;
     }
 
-    bool PhysicsSystem::collectSceneryStack(const MWWorld::Ptr& ptr, std::vector<MWWorld::Ptr>& supports)
+    bool PhysicsSystem::collectSceneryStack(
+        const MWWorld::Ptr& ptr, std::vector<SceneryActivation>& supports, bool lifting)
     {
         if (getSceneryMass(ptr) <= 0.f)
             return false;
         // Preflight the entire pile before changing any collision layer. If a
         // fixed object rests on a crate, moving just the crate would expose it.
         const auto& world = mTaskScheduler->world();
-        supports.push_back(ptr);
+        supports.push_back({ ptr, {} });
         std::vector<PlannedShape> planned;
+        const auto isQueued = [&](const MWWorld::Ptr& candidate) {
+            return std::any_of(supports.begin(), supports.end(),
+                [&](const SceneryActivation& entry) { return entry.ptr == candidate; });
+        };
+        const auto isPlannedBody = [&](JPH::BodyID id) {
+            return std::any_of(
+                planned.begin(), planned.end(), [&](const PlannedShape& item) { return item.bodyId == id; });
+        };
+        const auto isQueuedAboveBody = [&](std::size_t currentIndex, JPH::BodyID id) {
+            for (std::size_t i = currentIndex + 1; i < supports.size(); ++i)
+            {
+                const auto it = mObjects.find(supports[i].ptr.mRef);
+                if (it != mObjects.end() && it->second->getPhysicsBody() == id)
+                    return true;
+            }
+            return false;
+        };
         for (std::size_t next = 0; next < supports.size(); ++next)
         {
-            const auto current = supports[next];
+            const auto current = supports[next].ptr;
             const auto& object = mObjects.at(current.mRef);
             if (object->isDynamic())
                 continue;
@@ -283,91 +329,336 @@ namespace MWPhysics
                 return false;
             const auto* body = object->getCollisionObject();
             const auto shape = object->sceneryShape();
-            const auto transform = body->GetWorldTransform() * JPH::Mat44::sTranslation(shape->GetCenterOfMass());
-            const auto center = transform.GetTranslation();
-            JPH::CollideShapeSettings settings;
-            settings.mMaxSeparationDistance = 2.5f;
-            settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
-            JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
-            world.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1), transform, settings, center, hits,
-                {}, ActivationObstacles(), JPH::IgnoreSingleBodyFilter(body->GetID()));
-            const auto bounds = shape->GetWorldSpaceBounds(transform, JPH::Vec3::sReplicate(1));
+            const auto rotation = body->GetRotation();
+            const auto baseCenter = (body->GetWorldTransform() * JPH::Mat44::sTranslation(shape->GetCenterOfMass()))
+                                        .GetTranslation();
+            const auto baseTransform = JPH::RMat44::sRotationTranslation(rotation, baseCenter);
+            const auto baseBounds = shape->GetWorldSpaceBounds(baseTransform, JPH::Vec3::sReplicate(1));
             const auto* profile = object->getScenery();
             const auto size = (profile->bounds._max - profile->bounds._min) * current.getCellRef().getScale();
-            // A thin object already pressed into a one-sided floor can
-            // be squeezed through it by the weight of the object above.
             const float thickness = std::min({ size.x(), size.y(), size.z() });
-            // Cloth bulges are often pressed into shelves. Keep the
-            // tolerance proportional to the thickness even on flat sacks.
+            const float worldHeight = baseBounds.GetSize().GetZ();
+            const bool legged = profile->type == Furnishing::Desk || profile->type == Furnishing::Table
+                || profile->type == Furnishing::Stool || profile->type == Furnishing::Chair
+                || profile->type == Furnishing::Bench;
             const float settle = profile->type == Furnishing::Sack ? std::min(3.f, .12f * thickness)
-                                                                  : std::min(2.f, .08f * thickness);
-            for (const auto& hit : hits.mHits)
-            {
-                // A broad flat support can tolerate a little settling. A
-                // side overlap (e.g. chair legs inside a table) turns that
-                // same correction into a large horizontal kick.
-                const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
-                const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
-                // A corner of a wide, level box can be slightly inside
-                // sloping terrain while its centre is still above ground.
-                // Heightfields have no underside to fall through. Keep the
-                // tighter limits on thin floors, platforms and other props.
-                const bool terrain = other && other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.92f;
-                const float allowance = terrain ? std::max(settle, std::min(maxTerrainInset, .12f * thickness))
-                    : std::abs(vertical) < .85f ? std::min(.85f, settle)
-                                                : settle;
-                // Authored boxes around sacks, baskets and other props
-                // can intersect where the actual contents of the pile fit.
-                // Substitute both shapes together or leave both untouched.
-                const bool deep = hit.mPenetrationDepth > allowance;
-                if (!other || !FixedScenery().ShouldCollide(other->GetObjectLayer()))
+                                                                   : std::min(2.f, .08f * thickness);
+            const float maxHorizShift = std::min(8.5f, .32f * thickness);
+            const float maxFloorLift = legged ? std::min(8.f, .25f * worldHeight)
+                : profile->type == Furnishing::Sack ? std::min(22.f, .35f * worldHeight)
+                                                    : std::min(10.f, .25f * worldHeight);
+            const auto isMovableOther = [&](const JPH::Body* other) {
+                if (!other)
+                    return false;
+                if (other->IsDynamic())
+                    return true;
+                if (const auto* holder = mTaskScheduler->getUserPointer(other))
                 {
-                    if (deep)
-                        return false;
-                    continue;
+                    const auto np = holder->getPtr();
+                    return !np.isEmpty() && getSceneryMass(np) > 0.f;
                 }
-                const float bottom = other->GetWorldSpaceBounds().mMin.GetZ();
-                if (!deep && (vertical < .4f || bottom < bounds.mMin.GetZ() + 1.f
-                                 || bottom < center.GetZ() + hit.mContactPointOn2.GetZ() - 4.f))
-                    continue;
-                const auto* holder = mTaskScheduler->getUserPointer(other);
-                if (!holder)
-                    return false;
-                const auto neighbor = holder->getPtr();
-                if (neighbor.isEmpty())
-                    return false;
-                if (!deep && neighbor.getClass().isItem(neighbor) && canHoldObject(neighbor))
-                    continue; // Promoted with the other loose cargo.
-                if (std::find(supports.begin(), supports.end(), neighbor) == supports.end())
+                return false;
+            };
+
+            JPH::Vec3 shift = JPH::Vec3::sZero();
+            float inheritedLift = 0.f;
+
+            // Resolve minor authored overlaps with floors, baseboards, walls
+            // and stacked neighbors into a clean starting pose before waking.
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                const auto center = baseCenter + shift;
+                const auto transform = JPH::RMat44::sRotationTranslation(rotation, center);
+                const auto bounds = shape->GetWorldSpaceBounds(transform, JPH::Vec3::sReplicate(1));
+                JPH::CollideShapeSettings settings;
+                settings.mMaxSeparationDistance = pass == 0 ? 2.5f : 0.f;
+                settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                world.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1), transform, settings, center,
+                    hits, {}, ActivationObstacles(), JPH::IgnoreSingleBodyFilter(body->GetID()));
+
+                float needZ = 0.f;
+                JPH::Vec3 stepH = JPH::Vec3::sZero();
+
+                for (const auto& hit : hits.mHits)
                 {
-                    if (supports.size() >= 64 || getSceneryMass(neighbor) <= 0.f)
+                    if (isPlannedBody(hit.mBodyID2) || isQueuedAboveBody(next, hit.mBodyID2))
+                        continue;
+                    const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+                    if (!other)
+                        continue;
+                    const auto axis = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                    const float vertical = axis.GetZ();
+                    const bool fixedLayer = FixedScenery().ShouldCollide(other->GetObjectLayer());
+                    const float bottom = other->GetWorldSpaceBounds().mMin.GetZ();
+                    // Discover static objects resting ON TOP of current on pass 0.
+                    if (pass == 0 && fixedLayer && vertical >= .4f && bottom >= baseBounds.mMin.GetZ() + 1.f
+                        && bottom >= baseCenter.GetZ() + hit.mContactPointOn2.GetZ() - 8.f)
+                    {
+                        const auto* holder = mTaskScheduler->getUserPointer(other);
+                        if (!holder)
+                            return false;
+                        const auto neighbor = holder->getPtr();
+                        if (neighbor.isEmpty())
+                            return false;
+                        if (neighbor.getClass().isItem(neighbor) && canHoldObject(neighbor))
+                            continue;
+                        if (!isQueued(neighbor))
+                        {
+                            if (supports.size() >= 64 || getSceneryMass(neighbor) <= 0.f)
+                                return false;
+                            supports.push_back({ neighbor, {} });
+                        }
+                        continue;
+                    }
+                    if (hit.mPenetrationDepth <= 0.f)
+                        continue;
+                    const bool terrain = other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.75f;
+                    const float allow = terrain ? maxTerrainInset
+                        : std::abs(vertical) < .85f ? std::min(1.25f, settle)
+                                                    : settle;
+                    if (hit.mPenetrationDepth <= allow)
+                        continue;
+
+                    const bool movable = isMovableOther(other);
+                    JPH::Vec3 sepNormal = -axis;
+                    float dist = hit.mPenetrationDepth;
+                    if (fixedLayer && !movable && other->GetObjectLayer() == Layers::RIGID_SURFACE)
+                    {
+                        JPH::SubShapeID remainder;
+                        const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
+                        if (leaf && leaf->GetSubType() == JPH::EShapeSubType::Mesh
+                            && PhysicsSystemHelpers::getSurfaceSide(
+                                   static_cast<const JPH::MeshShape&>(*leaf), remainder)
+                                == PhysicsSystemHelpers::SurfaceSide::Back)
+                            continue;
+                    }
+
+                    if (sepNormal.GetZ() < -.55f)
+                    {
+                        if (!movable)
+                            return false; // Embedded into an overhead ceiling or fixed shelf.
+                        // A tilted or leaning movable neighbor can overhang sideways;
+                        // only nudge horizontally if needed and never reject as a ceiling.
+                        continue;
+                    }
+                    if (sepNormal.GetZ() > .55f)
+                        needZ = std::max(needZ, dist + .05f);
+                    else if (!movable)
+                    {
+                        // Prioritize clearing immovable architecture (walls, pillars, corners).
+                        JPH::Vec3 h(sepNormal.GetX(), sepNormal.GetY(), 0.f);
+                        const float len = h.Length();
+                        if (len > 1e-4f)
+                        {
+                            h /= len;
+                            const float along = h.Dot(stepH);
+                            if (along < dist + .05f)
+                                stepH += h * (dist + .05f - along);
+                        }
+                    }
+                    else if (pass == 0 && dist <= 3.f)
+                    {
+                        // Gently nudge away from touching movable neighbors when room allows.
+                        JPH::Vec3 h(sepNormal.GetX(), sepNormal.GetY(), 0.f);
+                        const float len = h.Length();
+                        if (len > 1e-4f)
+                        {
+                            h /= len;
+                            const float along = h.Dot(stepH);
+                            if (along < dist + .05f)
+                                stepH += h * (dist + .05f - along);
+                        }
+                    }
+                }
+
+                // Also separate from already-planned bodies in the same stack.
+                if (!planned.empty())
+                {
+                    const JPH::TransformedShape curShape(center, rotation, shape, body->GetID());
+                    for (const auto& previous : planned)
+                    {
+                        if (!bounds.Overlaps(previous.bounds))
+                            continue;
+                        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> phits;
+                        curShape.CollideShape(previous.shape.mShape, JPH::Vec3::sReplicate(1.f),
+                            previous.shape.GetCenterOfMassTransform(), {}, center, phits);
+                        const float allowed = std::min(settle, previous.settle);
+                        for (const auto& phit : phits.mHits)
+                        {
+                            const auto paxis = phit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                            const float pallow = std::abs(paxis.GetZ()) < .85f ? std::min(1.25f, allowed) : allowed;
+                            if (phit.mPenetrationDepth <= pallow)
+                                continue;
+                            const auto sep = -paxis;
+                            if (sep.GetZ() > .4f)
+                            {
+                                needZ = std::max(needZ, phit.mPenetrationDepth + .05f);
+                                inheritedLift = std::max(inheritedLift, previous.shiftZ);
+                            }
+                            else if (sep.GetZ() >= -.4f)
+                            {
+                                JPH::Vec3 h(sep.GetX(), sep.GetY(), 0.f);
+                                const float len = h.Length();
+                                if (len > 1e-4f)
+                                {
+                                    h /= len;
+                                    const float along = h.Dot(stepH);
+                                    if (along < phit.mPenetrationDepth + .05f)
+                                        stepH += h * (phit.mPenetrationDepth + .05f - along);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                const JPH::Vec3 step(stepH.GetX(), stepH.GetY(), needZ);
+                if (step.LengthSq() < .01f)
+                    break;
+                shift += step;
+                const float horiz = std::hypot(shift.GetX(), shift.GetY());
+                const float maxUp = inheritedLift + std::max(maxFloorLift, std::min(10.f, .50f * worldHeight));
+                if (horiz > maxHorizShift + .25f || shift.GetZ() > maxUp + .25f || shift.GetZ() < -1.f)
+                    return false;
+            }
+
+            // Final verification: immovable architecture must be completely clear.
+            // Moderate sideways overlaps with adjacent movable props are allowed
+            // and handled via temporary initial-overlap pair exclusion on activation.
+            const auto finalCenter = baseCenter + shift;
+            const auto finalTransform = JPH::RMat44::sRotationTranslation(rotation, finalCenter);
+            const auto finalBounds = shape->GetWorldSpaceBounds(finalTransform, JPH::Vec3::sReplicate(1));
+            {
+                JPH::CollideShapeSettings verify;
+                verify.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                world.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1), finalTransform, verify,
+                    finalCenter, hits, {}, ActivationObstacles(), JPH::IgnoreSingleBodyFilter(body->GetID()));
+                for (const auto& hit : hits.mHits)
+                {
+                    if (isPlannedBody(hit.mBodyID2) || isQueuedAboveBody(next, hit.mBodyID2))
+                        continue;
+                    const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+                    if (!other)
+                        continue;
+                    const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
+                    const bool terrain = other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.75f;
+                    const bool movable = isMovableOther(other);
+                    if (movable && hit.mPenetrationDepth <= std::min(8.5f, .45f * thickness))
+                        continue;
+                    const float allow = terrain ? maxTerrainInset
+                        : std::abs(vertical) < .85f ? std::min(1.25f, settle)
+                                                    : settle;
+                    if (hit.mPenetrationDepth > allow)
                         return false;
-                    supports.push_back(neighbor);
                 }
             }
-            if (supports.size() > 1)
-            {
-                const PlannedShape candidate{ JPH::TransformedShape(center, body->GetRotation(), shape, body->GetID()),
-                    bounds, settle };
-                for (const auto& previous : planned)
-                    if (candidate.overlaps(previous))
-                        return false;
-                planned.push_back(candidate);
-            }
+            const PlannedShape candidate{ JPH::TransformedShape(finalCenter, rotation, shape, body->GetID()),
+                finalBounds, body->GetID(), settle, shift.GetZ() };
+            for (const auto& previous : planned)
+                if (candidate.overlaps(previous))
+                    return false;
+            planned.push_back(candidate);
+            supports[next].shift = (lifting && next == 0) ? osg::Vec3f() : Misc::Convert::toOsg(shift);
         }
         return true;
     }
 
-    void PhysicsSystem::activateSceneryStack(const std::vector<MWWorld::Ptr>& supports)
+    void PhysicsSystem::activateSceneryStack(const std::vector<SceneryActivation>& supports)
     {
-        for (const auto& support : supports)
+        std::vector<Object*> activated;
+        activated.reserve(supports.size());
+        for (const auto& entry : supports)
         {
-            const auto& object = mObjects.at(support.mRef);
+            const auto& object = mObjects.at(entry.ptr.mRef);
             const float mass = object->sceneryLoad().mass;
             if (!object->isDynamic())
-                mTaskScheduler->addSleepingProp(object, {}, mass);
+            {
+                mTaskScheduler->addSleepingProp(
+                    object, {}, mass, std::nullopt, Misc::Convert::toJolt<JPH::Vec3>(entry.shift));
+                activated.push_back(object.get());
+            }
             else if (object->getDynamicMass() != mass && object->getCollisionObject()->IsDynamic())
                 object->restoreDynamicProperties(mass);
+        }
+        // Exclude only residual SIDEWAYS initial overlaps against neighboring
+        // movable props (never fixed architecture and never any body supporting
+        // this object from below). Group all hits per neighbor body first so an
+        // edge/rim contact on a table, shelf or lower crate can never disable
+        // its vertical support surface.
+        const auto& world = mTaskScheduler->world();
+        for (auto* object : activated)
+        {
+            const std::array<const JPH::Body*, 2> parts{ object->getCollisionObject(), object->getSackTip() };
+            for (const auto* part : parts)
+            {
+                if (!part)
+                    continue;
+                const auto partBounds = part->GetWorldSpaceBounds();
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                JPH::CollideShapeSettings settings;
+                settings.mMaxSeparationDistance = 2.f;
+                settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+                world.GetNarrowPhaseQuery().CollideShape(part->GetShape(), JPH::Vec3::sReplicate(1),
+                    part->GetCenterOfMassTransform(), settings, part->GetCenterOfMassPosition(), hits, {},
+                    ActivationObstacles(), JPH::IgnoreSingleBodyFilter(part->GetID()));
+                struct NeighborState
+                {
+                    const JPH::Body* body = nullptr;
+                    bool deepSide = false;
+                    bool supportsBelow = false;
+                };
+                std::vector<NeighborState> neighbors;
+                for (const auto& hit : hits.mHits)
+                {
+                    const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+                    if (!other || other == parts[0] || other == parts[1])
+                        continue;
+                    auto it = std::find_if(neighbors.begin(), neighbors.end(),
+                        [other](const NeighborState& n) { return n.body == other; });
+                    if (it == neighbors.end())
+                    {
+                        neighbors.push_back({ other, false, false });
+                        it = neighbors.end() - 1;
+                    }
+                    const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
+                    if (std::abs(vertical) > .25f)
+                        it->supportsBelow = true;
+                    if (hit.mPenetrationDepth > .85f)
+                        it->deepSide = true;
+                }
+                for (const auto& n : neighbors)
+                {
+                    if (!n.deepSide || n.supportsBelow)
+                        continue;
+                    const auto* other = n.body;
+                    // Never exclude a body stacked above or below this prop
+                    // (e.g. a table, shelf, crate or chest resting on it).
+                    const auto otherBounds = other->GetWorldSpaceBounds();
+                    const auto pc = partBounds.GetCenter();
+                    const auto oc = otherBounds.GetCenter();
+                    const bool partOverOther = pc.GetX() >= otherBounds.mMin.GetX() - 2.f
+                        && pc.GetX() <= otherBounds.mMax.GetX() + 2.f
+                        && pc.GetY() >= otherBounds.mMin.GetY() - 2.f
+                        && pc.GetY() <= otherBounds.mMax.GetY() + 2.f;
+                    const bool otherOverPart = oc.GetX() >= partBounds.mMin.GetX() - 2.f
+                        && oc.GetX() <= partBounds.mMax.GetX() + 2.f
+                        && oc.GetY() >= partBounds.mMin.GetY() - 2.f
+                        && oc.GetY() <= partBounds.mMax.GetY() + 2.f;
+                    if (partOverOther || otherOverPart)
+                        continue;
+                    bool movable = other->IsDynamic();
+                    if (!movable)
+                        if (const auto* holder = mTaskScheduler->getUserPointer(other))
+                        {
+                            const auto np = holder->getPtr();
+                            movable = !np.isEmpty() && getSceneryMass(np) > 0.f;
+                        }
+                    if (!movable)
+                        continue;
+                    mTaskScheduler->excludeInitialOverlap(*part, *other);
+                }
+            }
         }
     }
 
