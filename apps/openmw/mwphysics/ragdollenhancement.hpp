@@ -201,6 +201,20 @@ namespace MWPhysics::RagdollEnhancement
         void configure(JPH::SwingTwistConstraintSettings& settings, const JPH::Mat44& frameA,
             const JPH::Mat44& frameB, JPH::Vec3 spans, JPH::PhysicsSystem* world = nullptr)
         {
+            // Update limits in-place when joint frames are unchanged so Jolt
+            // preserves its warm-start cache instead of rebuilding the constraint.
+            const float normalHalf = std::clamp(spans.GetX(), 0.f, JPH::JPH_PI);
+            const float planeHalf = std::clamp(spans.GetY(), 0.f, JPH::JPH_PI);
+            const float twistMax = std::clamp(spans.GetZ(), 0.f, JPH::JPH_PI);
+            if (mConstraint && mParentFrame.IsClose(frameA, 1e-5f) && mChildFrame.IsClose(frameB, 1e-5f))
+            {
+                mConstraint->SetNormalHalfConeAngle(normalHalf);
+                mConstraint->SetPlaneHalfConeAngle(planeHalf);
+                mConstraint->SetTwistMinAngle(-twistMax);
+                mConstraint->SetTwistMaxAngle(twistMax);
+                mSpans = JPH::Vec3(normalHalf, planeHalf, twistMax);
+                return;
+            }
             settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
             settings.mSwingType = mSwingType;
             settings.mPosition1 = JPH::RVec3(frameA.GetTranslation());
@@ -211,10 +225,10 @@ namespace MWPhysics::RagdollEnhancement
             settings.mPlaneAxis2 = frameB.GetAxisZ().Normalized();
             // The profile stores rotation around Z, Y, X respectively. Jolt's
             // plane axis becomes local Z, its normal becomes local Y.
-            settings.mNormalHalfConeAngle = std::clamp(spans.GetX(), 0.f, JPH::JPH_PI);
-            settings.mPlaneHalfConeAngle = std::clamp(spans.GetY(), 0.f, JPH::JPH_PI);
-            settings.mTwistMaxAngle = std::clamp(spans.GetZ(), 0.f, JPH::JPH_PI);
-            settings.mTwistMinAngle = -settings.mTwistMaxAngle;
+            settings.mNormalHalfConeAngle = normalHalf;
+            settings.mPlaneHalfConeAngle = planeHalf;
+            settings.mTwistMaxAngle = twistMax;
+            settings.mTwistMinAngle = -twistMax;
             settings.mNumVelocityStepsOverride = settings.mConstraintPriority >= 6 ? 32 : 14;
             settings.mNumPositionStepsOverride = 6;
             JPH::Ref<JPH::SwingTwistConstraint> next = new JPH::SwingTwistConstraint(mParent, mChild, settings);

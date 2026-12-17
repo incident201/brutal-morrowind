@@ -9,6 +9,7 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/PhysicsStepListener.h>
 
 #include <algorithm>
 #include <atomic>
@@ -150,7 +151,7 @@ namespace
                 }
             }
 
-            // 2. Slide bowling scatter & locomotion boot push.
+            // 2. Slide bowling scatter (ordinary walking pushes props natively via MoveKinematic).
             osg::Vec3f hVel(frameData.mSimulationVelocity.x(), frameData.mSimulationVelocity.y(), 0.f);
             if (frameData.mBrutalSliding || frameData.mBrutalSlideLow)
             {
@@ -160,7 +161,7 @@ namespace
             }
             const float hSpeed = hVel.length();
             const bool sliding = frameData.mBrutalSliding || (frameData.mBrutalSlideLow && hSpeed > 60.f);
-            if (!sliding && hSpeed <= 40.f)
+            if (!sliding)
                 continue;
 
             osg::Vec3f dir = hSpeed > 1.f ? (hVel / hSpeed)
@@ -169,9 +170,9 @@ namespace
                 continue;
             const osg::Vec3f side(dir.y(), -dir.x(), 0.f);
 
-            const float leadDist = sliding ? 46.f : 14.f;
-            const float padXY = halfXY + (sliding ? 16.f : 4.f);
-            const float maxZ = feetZ + (sliding ? 56.f : 30.f);
+            const float leadDist = 46.f;
+            const float padXY = halfXY + 16.f;
+            const float maxZ = feetZ + 56.f;
             const osg::Vec3f leadPos = pos + dir * leadDist;
             const float minX = std::min({ prevPos.x(), pos.x(), leadPos.x() }) - padXY;
             const float maxX = std::max({ prevPos.x(), pos.x(), leadPos.x() }) + padXY;
@@ -201,51 +202,25 @@ namespace
                     propBounds.mMax.GetX() - propBounds.mMin.GetX(),
                     propBounds.mMax.GetY() - propBounds.mMin.GetY());
 
-                if (sliding)
-                {
-                    if (std::abs(sideProj) > halfXY + propRadius + 14.f
-                        || fwdProj < -halfXY - 10.f || fwdProj > halfXY + leadDist + propRadius)
-                        continue;
-                }
-                else
-                {
-                    if (rel.length() > halfXY + propRadius + 5.f || fwdProj < -6.f)
-                        continue;
-                }
+                if (std::abs(sideProj) > halfXY + propRadius + 14.f
+                    || fwdProj < -halfXY - 10.f || fwdProj > halfXY + leadDist + propRadius)
+                    continue;
 
                 const float invMass = body.GetMotionProperties()->GetInverseMass();
                 const float mass = invMass > 0.f ? 1.f / invMass : 1.f;
                 const float lightScale = std::clamp(1.25f / std::sqrt(std::max(mass, 0.35f)), 0.55f, 1.35f);
 
-                osg::Vec3f scatterOsg;
-                float targetH = 0.f;
-                float targetZ = 0.f;
-                float spinRate = 0.f;
-                if (sliding)
-                {
-                    float latSign = sideProj >= 0.f ? 1.f : -1.f;
-                    if (std::abs(sideProj) < 4.f)
-                        latSign = (id.GetIndex() & 1u) ? 1.f : -1.f;
-                    const float latWeight = std::clamp(0.28f + 0.38f * (std::abs(sideProj) / (halfXY + 16.f)),
-                        0.28f, 0.72f);
-                    scatterOsg = dir + side * (latSign * latWeight);
-                    scatterOsg.normalize();
-                    const float effectiveSlideSpeed = std::max(hSpeed, 260.f);
-                    targetH = std::clamp(effectiveSlideSpeed * 0.95f * lightScale, 220.f, 560.f);
-                    targetZ = std::clamp((75.f + effectiveSlideSpeed * 0.14f) * lightScale, 60.f, 165.f);
-                    spinRate = 8.5f * lightScale;
-                }
-                else
-                {
-                    osg::Vec3f radial = rel;
-                    if (radial.normalize() < 0.01f)
-                        radial = dir;
-                    scatterOsg = dir * 0.65f + radial * 0.35f;
-                    scatterOsg.normalize();
-                    targetH = std::clamp(hSpeed * 0.65f * lightScale, 75.f, 240.f);
-                    targetZ = 24.f * std::min(lightScale, 1.1f);
-                    spinRate = 4.f * lightScale;
-                }
+                float latSign = sideProj >= 0.f ? 1.f : -1.f;
+                if (std::abs(sideProj) < 4.f)
+                    latSign = (id.GetIndex() & 1u) ? 1.f : -1.f;
+                const float latWeight = std::clamp(0.28f + 0.38f * (std::abs(sideProj) / (halfXY + 16.f)),
+                    0.28f, 0.72f);
+                osg::Vec3f scatterOsg = dir + side * (latSign * latWeight);
+                scatterOsg.normalize();
+                const float effectiveSlideSpeed = std::max(hSpeed, 260.f);
+                const float targetH = std::clamp(effectiveSlideSpeed * 0.95f * lightScale, 220.f, 560.f);
+                const float targetZ = std::clamp((75.f + effectiveSlideSpeed * 0.14f) * lightScale, 60.f, 165.f);
+                const float spinRate = 8.5f * lightScale;
 
                 const JPH::Vec3 scatter(scatterOsg.x(), scatterOsg.y(), 0.f);
                 JPH::Vec3 vel = body.GetLinearVelocity();
@@ -491,6 +466,7 @@ namespace
         {
             MWPhysics::BodyPushes& mPushes;
             std::optional<LockedActorSimulation>& mSlidingPlayer;
+            const float mKinematicDt;
             void operator()(const LockedActorSimulation& sim) const
             {
                 auto& frameData = sim.second.get();
@@ -506,16 +482,16 @@ namespace
                     mSlidingPlayer = sim;
                     return;
                 }
-                commit(sim);
+                commit(sim, mKinematicDt);
             }
-            static void commit(const LockedActorSimulation& sim)
+            static void commit(const LockedActorSimulation& sim, float kinematicDt = 0.f)
             {
                 auto& [actor, frameDataRef] = sim;
                 auto& frameData = frameDataRef.get();
                 if (actor->setPosition(frameData.mPosition))
                 {
                     frameData.mPosition = actor->getPosition(); // account for potential position change made by script
-                    actor->updateCollisionObjectPosition();
+                    actor->updateCollisionObjectPosition(kinematicDt);
                 }
             }
             void operator()(const LockedProjectileSimulation& sim) const
@@ -525,6 +501,15 @@ namespace
                 proj->setPosition(frameData.mPosition);
                 proj->updateCollisionObjectPosition();
             }
+        };
+
+        struct SnapKinematic
+        {
+            void operator()(const LockedActorSimulation& sim) const
+            {
+                sim.first->snapKinematicPosition();
+            }
+            void operator()(const LockedProjectileSimulation&) const {}
         };
 
         struct Move
@@ -702,6 +687,56 @@ namespace MWPhysics
         }
     }
 
+    void BodyActivationTracker::onActivated(const JPH::BodyID& id)
+    {
+        const auto idx = static_cast<std::size_t>(id.GetIndex());
+        if (idx >= mBucket.size())
+            return;
+        const auto* body = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(id);
+        std::uint8_t next = 0;
+        if (body && body->IsDynamic())
+        {
+            const auto group = Layers::group(body->GetObjectLayer());
+            if (group == Layers::RAGDOLL)
+                next = 1;
+            else if (group == Layers::PROP)
+                next = 2;
+        }
+        const std::uint8_t prev = mBucket[idx].exchange(next, std::memory_order_relaxed);
+        if (prev != next)
+        {
+            addBucket(prev, -1);
+            addBucket(next, 1);
+        }
+    }
+
+    void BodyActivationTracker::onDeactivated(const JPH::BodyID& id)
+    {
+        const auto idx = static_cast<std::size_t>(id.GetIndex());
+        if (idx >= mBucket.size())
+            return;
+        const std::uint8_t prev = mBucket[idx].exchange(0, std::memory_order_relaxed);
+        if (prev != 0)
+            addBucket(prev, -1);
+    }
+
+    class DynamicsStepListener final : public JPH::PhysicsStepListener
+    {
+    public:
+        explicit DynamicsStepListener(PhysicsTaskScheduler& scheduler)
+            : mScheduler(scheduler)
+        {
+        }
+
+        void OnStep(const JPH::PhysicsStepListenerContext& context) override
+        {
+            mScheduler.applyWaterToDynamicProps(context.mDeltaTime);
+        }
+
+    private:
+        PhysicsTaskScheduler& mScheduler;
+    };
+
     int physicsWorkerCount(int requested, unsigned int logicalProcessors)
     {
         if (requested >= 0)
@@ -732,8 +767,13 @@ namespace MWPhysics
         }
 
         Log(Debug::Info) << PhysicsSystemHelpers::getVersionDescription() << ", " << threads << " worker threads";
-        mWorld.Init(131072, 0, 131072, 65536, mLayers, mTrees, mPairs);
+        constexpr unsigned maxBodies = 131072;
+        mWorld.Init(maxBodies, 0, maxBodies, 65536, mLayers, mTrees, mPairs);
+        mActivationTracker = std::make_unique<BodyActivationTracker>(mWorld, maxBodies);
+        mStepListener = std::make_unique<DynamicsStepListener>(*this);
+        mWorld.SetBodyActivationListener(mActivationTracker.get());
         mWorld.SetContactListener(mContacts.get());
+        mWorld.AddStepListener(mStepListener.get());
         mWorld.SetSimCollideBodyVsBody(collideBodies);
         // Game units (roughly 70 per metre). The smallest pieces of loose
         // equipment are thinner than a metre-based default penetration slop.
@@ -759,6 +799,10 @@ namespace MWPhysics
 
     PhysicsTaskScheduler::~PhysicsTaskScheduler()
     {
+        if (mStepListener)
+            mWorld.RemoveStepListener(mStepListener.get());
+        mWorld.SetBodyActivationListener(nullptr);
+        mWorld.SetContactListener(nullptr);
         assert(mWorld.GetNumBodies() == 0);
     }
 
@@ -772,6 +816,12 @@ namespace MWPhysics
     void PhysicsTaskScheduler::addCollisionObject(JPH::Body* body, bool activate)
     {
         bodies().AddBody(body->GetID(), activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+    }
+
+    void PhysicsTaskScheduler::forgetBodyExclusions(const JPH::Body& body)
+    {
+        if (mContacts)
+            mContacts->forget(mWorld, body);
     }
 
     void PhysicsTaskScheduler::destroyCollisionObject(JPH::Body* body)
@@ -869,12 +919,19 @@ namespace MWPhysics
                 });
                 BodyPushes pushes(mWorld);
                 std::optional<LockedActorSimulation> slidingPlayer;
-                const Visitors::UpdatePosition update{ pushes, slidingPlayer };
+                const float kinematicDt = hasTrackedDynamics() ? dt : 0.f;
+                const Visitors::UpdatePosition update{ pushes, slidingPlayer, kinematicDt };
                 for (auto& sim : simulations)
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
                 if (!mDynamicTransforms.empty())
                     pushDynamicPropsForActors(mWorld, simulations, mFlyingObjects);
                 simulateDynamics(dt);
+                if (kinematicDt > 0.f)
+                {
+                    const Visitors::SnapKinematic snap{};
+                    for (auto& sim : simulations)
+                        std::visit(Visitors::WithLockedPtr{ snap }, sim);
+                }
                 if (slidingPlayer)
                 {
                     MovementSolver::finishSlide(slidingPlayer->second.get(), mWorld);
@@ -916,23 +973,48 @@ namespace MWPhysics
         if (!mUnverifiedEquipment.empty())
             checkReleasedSupport();
 
-        std::size_t activeRagdollBodies = 0;
-        bool fastRagdoll = false;
-        for (const auto& [body, _] : mRagdollTransforms)
+        const std::size_t activeRagdollBodies = mActivationTracker->activeRagdolls();
+        const std::size_t activePropBodies = mActivationTracker->activeProps();
+        if (activeRagdollBodies == 0 && activePropBodies == 0
+            && mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0
+            && mSuperKicks.empty() && mFlyingObjects.empty())
         {
-            if (!body->IsActive() || !body->IsDynamic())
-                continue;
-            ++activeRagdollBodies;
-            if (!fastRagdoll
-                && (body->GetLinearVelocity().LengthSq() > 60.f * 60.f
-                    || body->GetAngularVelocity().LengthSq() > 4.f * 4.f))
-                fastRagdoll = true;
+            for (auto* action : mRagdollActions)
+                action->beforeStep(dt);
+            if (mCrowdSleepCooldown > 0.f)
+                mCrowdSleepCooldown = std::max(0.f, mCrowdSleepCooldown - dt);
+            mCrowdCalmTime = 0.f;
+            processContacts(dt);
+            for (auto& [body, history] : mRagdollTransforms)
+                if (!history.settled())
+                    history.advance(body->GetCenterOfMassTransform());
+            for (auto& [body, prop] : mDynamicTransforms)
+            {
+                if (prop.atPublishedRest(*body))
+                    continue;
+                prop.publishedSleep = false;
+                prop.history.advance(body->GetCenterOfMassTransform());
+                static_cast<Object*>(getUserPointer(body))->advanceSackPose();
+            }
+            return;
         }
-        std::size_t activePropBodies = 0;
-        for (const auto& [body, _] : mDynamicTransforms)
-            if (body->IsActive() && body->IsDynamic())
-                ++activePropBodies;
+
         const bool heavyLoad = activeRagdollBodies + activePropBodies > 120;
+        bool fastRagdoll = false;
+        if (!heavyLoad && activeRagdollBodies > 0)
+        {
+            for (const auto& [body, _] : mRagdollTransforms)
+            {
+                if (!body->IsActive() || !body->IsDynamic())
+                    continue;
+                if (body->GetLinearVelocity().LengthSq() > 60.f * 60.f
+                    || body->GetAngularVelocity().LengthSq() > 4.f * 4.f)
+                {
+                    fastRagdoll = true;
+                    break;
+                }
+            }
+        }
         if (heavyLoad != mHeavySolverSteps)
         {
             auto settings = mWorld.GetPhysicsSettings();
@@ -944,10 +1026,11 @@ namespace MWPhysics
         }
         const float maxStep = (!heavyLoad && fastRagdoll)
             ? std::min(mDefaultPhysicsDt, activeDynamicsStep) : mDefaultPhysicsDt;
-        const int maxOuterSteps = heavyLoad ? 1 : 8;
+        const int maxOuterSteps = (heavyLoad || (activeRagdollBodies == 0 && mSuperKicks.empty())) ? 1 : 8;
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, maxOuterSteps);
         const float subDt = dt / steps;
         const bool parallelActions = activeRagdollBodies > 0 && mRagdollActions.size() >= 8;
+        const int propStepCap = heavyLoad ? 3 : 4;
         for (int step = 0; step < steps; ++step)
         {
             if (parallelActions)
@@ -957,14 +1040,17 @@ namespace MWPhysics
                 for (auto* action : mRagdollActions)
                     action->beforeStep(subDt);
             beforeSuperKickStep();
-            applyWaterToDynamicProps(subDt);
             updateFlyingSpears(subDt);
-            mContacts->mHasFlyingObjects = !mFlyingObjects.empty();
+            mContacts->mFlyingBodyIds.clear();
+            for (const auto& flight : mFlyingObjects)
+                for (const auto* part : flight.parts)
+                    if (part)
+                        mContacts->mFlyingBodyIds.push_back(part->GetID());
             mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
             // Collision steps affect the entire world. Recheck after each
             // update, since a hit may wake or accelerate individual links.
             int collisionSteps = heavyLoad ? std::clamp(static_cast<int>(std::ceil(subDt * 30.f)), 1, 2) : 1;
-            if (!heavyLoad)
+            if (!heavyLoad && activeRagdollBodies > 0)
             {
                 const bool rotatingLink = subDt > rotatingLinkStep
                     && std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
@@ -972,18 +1058,18 @@ namespace MWPhysics
                 collisionSteps = dynamicsCollisionSteps(subDt, maxStep, rotatingLink);
             }
             // Fast dynamic props (physical projectiles, thrown weapons, falling
-            // thin blades) keep full substep protection even during heavy ragdoll
-            // piles; resting or slow props exit propCollisionSteps in O(1).
-            if (!mDynamicTransforms.empty())
+            // thin blades) keep rotational substep protection; resting or slow
+            // props exit propCollisionSteps in O(1).
+            if (activePropBodies > 0)
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
-                    if (collisionSteps == maxCollisionSteps)
+                    if (collisionSteps >= propStepCap)
                         break;
-                    collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps);
+                    collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps, propStepCap);
                     if (body->IsActive() && body->GetObjectLayer() == Layers::FURNITURE)
                         if (const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
-                            collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps);
+                            collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps, propStepCap);
                 }
             }
             const auto error = mWorld.Update(subDt, collisionSteps, mAllocator.get(), mJobs.get());

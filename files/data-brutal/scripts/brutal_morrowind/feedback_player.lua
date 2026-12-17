@@ -41,25 +41,49 @@ local function cue(category, volume, pitch)
         if source~=category then played[source]=(played[source] or 0)+1 end
     end
 end
+local FALLBACK_MW_SOUNDS = {
+    object_hit_sack = 'Item Clothes Down',
+    object_hit_cloth = 'Item Clothes Down',
+    object_hit_paper = 'Scroll',
+}
 local function cue3d(category, target, volume, pitch)
     if not settings.get('combatSounds') then return end
     local file = pickFile(category)
-    if not file then return end
+    local fallbackSound = not file and FALLBACK_MW_SOUNDS[category] or nil
+    if not file and not fallbackSound then return end
     if target and target:isValid() and target ~= self then
         core.sendGlobalEvent('BrutalPlayObjectSound3d', {
-            object = target, file = file, volume = volume or 0.5, pitch = pitch or 1,
+            object = target, file = file, soundId = fallbackSound, volume = volume or 0.5, pitch = pitch or 1,
         })
         played[category]=(played[category] or 0)+1
-    else
+    elseif file then
         cue(category, volume or 0.5, pitch)
     end
 end
 local function classifyObjectMaterial(item)
     if not item or not item:isValid() then return 'object_hit_wood' end
-    if types.Book.objectIsInstance(item) then return 'object_hit_book' end
-    if types.Potion.objectIsInstance(item) then return 'object_hit_glass' end
     local ok, record = pcall(function() return item.type.record(item) end)
     local text = ((ok and record and ((record.name or '') .. ' ' .. (record.model or '')) or '') .. ' ' .. (item.recordId or '')):lower()
+    if types.Book.objectIsInstance(item) then
+        if ok and record and record.isScroll then return 'object_hit_paper' end
+        if text:find('scroll') or text:find('note') or text:find('paper') or text:find('parchment') or text:find('letter') then
+            return 'object_hit_paper'
+        end
+        return 'object_hit_book'
+    end
+    if types.Potion.objectIsInstance(item) then return 'object_hit_glass' end
+    if text:find('sack') or text:find('burlap') or text:find('grain') then
+        return 'object_hit_sack'
+    end
+    if types.Clothing.objectIsInstance(item) or text:find('cloth') or text:find('pillow') or text:find('cushion')
+        or text:find('bedroll') or text:find('blanket') or text:find('fabric') or text:find('folded')
+        or text:find('carpet') or text:find('rug') or text:find('pelt') or text:find('hide')
+        or text:find('fur') or text:find('leather') or text:find('linen') or text:find('wool') then
+        return 'object_hit_cloth'
+    end
+    if text:find('paper') or text:find('parchment') or text:find('scroll') or text:find('note') or text:find('letter') then
+        return 'object_hit_paper'
+    end
     if text:find('glass') or text:find('bottle') or text:find('flask') or text:find('vial') or text:find('beaker')
         or text:find('retort') or text:find('alembic') or text:find('calcinator') or text:find('lantern')
         or text:find('lamp') or text:find('crystal') or text:find('mirror') then
@@ -127,8 +151,16 @@ return {interfaceName='BrutalPlayerFeedback',interface={count=function(category)
         local id = e.item.id
         if impactSoundCooldowns[id] and t < impactSoundCooldowns[id] then return end
         impactSoundCooldowns[id] = t + 0.09
+        local mat = classifyObjectMaterial(e.item)
         local vol = math.max(0.20, math.min(0.68, ((e.speed or 45) - 45) / 420 + 0.20))
-        cue3d(classifyObjectMaterial(e.item), e.item, vol, math.random(90,110)/100)
+        local pitch = math.random(90,110)/100
+        if mat == 'object_hit_paper' then
+            vol = vol * 0.45
+            pitch = math.random(112, 130) / 100
+        elseif mat == 'object_hit_sack' then
+            pitch = math.random(84, 98) / 100
+        end
+        cue3d(mat, e.item, vol, pitch)
     end,
 },engineHandlers={
     onUpdate=function() pruneImpactSounds(core.getRealTime()) end,

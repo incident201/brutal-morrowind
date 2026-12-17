@@ -279,6 +279,9 @@ namespace MWPhysics
         osg::Vec3f mWallPinPos;
         osg::Vec3f mWallPinDir;
         osg::Vec3f mWallPinNormal;
+        JPH::Vec3 mWallPinLocalPos{ 0.f, 0.f, 0.f };
+        JPH::Vec3 mWallPinLocalAxisX{ 0.f, 1.f, 0.f };
+        JPH::Vec3 mWallPinLocalAxisY{ 1.f, 0.f, 0.f };
         bool mWallPinned = false;
     };
 }

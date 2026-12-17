@@ -5,6 +5,7 @@
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
 #include <algorithm>
@@ -96,10 +97,24 @@ namespace MWPhysics
         {
             if (points.size() < 4)
                 return {};
+            // Deduplicate identical vertices and use a Morrowind-scale hull tolerance
+            // (~0.7 mm instead of Jolt's 1e-3 meter default = 0.014 mm).
+            std::vector<Point> unique = points;
+            std::sort(unique.begin(), unique.end(), [](const Point& a, const Point& b) {
+                if (a.x() != b.x()) return a.x() < b.x();
+                if (a.y() != b.y()) return a.y() < b.y();
+                return a.z() < b.z();
+            });
+            unique.erase(std::unique(unique.begin(), unique.end(), [](const Point& a, const Point& b) {
+                return (a - b).length2() < 1e-4f;
+            }), unique.end());
+            if (unique.size() < 4)
+                return {};
             JPH::ConvexHullShapeSettings settings;
             settings.mMaxConvexRadius = .12f;
-            settings.mPoints.reserve(points.size());
-            for (const Point& point : points)
+            settings.mHullTolerance = .05f;
+            settings.mPoints.reserve(unique.size());
+            for (const Point& point : unique)
                 settings.mPoints.push_back(toJolt<JPH::Vec3>(point));
             const auto result = settings.Create();
             if (!result.IsValid() || result.Get()->GetInnerRadius() < .08f || result.Get()->GetVolume() < .1f)
@@ -680,6 +695,15 @@ namespace MWPhysics
             shape = makeShape(type, triangles, bounds, hasHandhold);
         if (!shape || shape->GetInnerRadius() <= .05f || shape->GetVolume() <= .1f)
             return {};
+        // Tall furniture (bookcases, cabinets, desks, urns, chairs) is base-heavy
+        // in practice; lowering COM slightly prevents feather-touch toppling.
+        if (!sections && size.z() > 28.f
+            && (type == Furnishing::Bookcase || type == Furnishing::Cabinet || type == Furnishing::Desk
+                || type == Furnishing::Urn || type == Furnishing::Chair))
+        {
+            const float drop = std::min(10.f, size.z() * .10f);
+            shape = new JPH::OffsetCenterOfMassShape(shape, JPH::Vec3(0.f, 0.f, -drop));
+        }
         const auto [mass, density] = material(type, size, model);
         // GetVolume walks every child of a compound. Measure it once per
         // model, including the compressed volumes of both sack sections.

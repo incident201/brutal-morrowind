@@ -100,7 +100,7 @@ namespace MWRender
                     // conservative local bound avoids culling the far half.
                     auto bounds = source.geometry->getBoundingBox();
                     const auto scale = panel.toLocal.getScale();
-                    const auto margin = reach * .42f * std::max({ scale.x(), scale.y(), scale.z() });
+                    const auto margin = reach * .72f * std::max({ scale.x(), scale.y(), scale.z() });
                     const osg::Vec3f expand(margin, margin, margin);
                     bounds._min -= expand;
                     bounds._max += expand;

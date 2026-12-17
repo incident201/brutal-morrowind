@@ -44,13 +44,21 @@ namespace MWPhysics
         const auto pivot = mPhysicsBody->GetWorldTransform() * hinge;
         auto& bodies = mTaskScheduler->bodies();
         const auto id = getPhysicsBody();
-        const JPH::CollisionGroup group(new JPH::GroupFilterTable(1), id.GetIndexAndSequenceNumber(), 0);
+        static const JPH::Ref<JPH::GroupFilterTable> sharedSackFilter = [] {
+            JPH::Ref<JPH::GroupFilterTable> filter = new JPH::GroupFilterTable(1);
+            return filter;
+        }();
+        const JPH::CollisionGroup group(sharedSackFilter, id.GetIndexAndSequenceNumber(), 0);
 
         // Allocate before changing the main body. An exhausted body pool can
         // still simulate the intact hull and keeps the original reference.
+        const float tipMass = mDynamicMass * (1.f - sections.baseFraction);
         JPH::BodyCreationSettings settings(
             upper, pivot - tipRotation * hinge, tipRotation, JPH::EMotionType::Dynamic, Layers::FURNITURE);
-        configureFurnishing(settings, mDynamicMass * (1.f - sections.baseFraction));
+        configureFurnishing(settings, tipMass);
+        settings.mFriction = .82f;
+        settings.mRestitution = 0.f;
+        settings.mAngularDamping = .42f;
         settings.mUserData = mPhysicsBody->GetUserData();
         settings.mCollisionGroup = group;
         auto link = std::make_unique<SackJoint>();
@@ -62,7 +70,15 @@ namespace MWPhysics
         const auto active = mPhysicsBody->IsActive();
         bodies.SetShape(id, lower, false, JPH::EActivation::DontActivate);
         bodies.SetCollisionGroup(id, group);
+        mPhysicsBody->SetFriction(.82f);
+        mPhysicsBody->SetRestitution(0.f);
         mTaskScheduler->addCollisionObject(tip, active);
+
+        // Soft, grain-filled burlap joint: allow a visible 38-degree fold with internal
+        // cloth friction so sacks slump over edges/crates instead of snapping back like bricks.
+        const float gravity = mTaskScheduler->world().GetGravity().Length();
+        const float lever = std::max(4.f, sections.halfBand * mScale);
+        const float torqueScale = std::max(1.f, tipMass * gravity * lever);
 
         JPH::SwingTwistConstraintSettings joint;
         joint.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
@@ -70,13 +86,16 @@ namespace MWPhysics
         joint.mPosition2 = JPH::RVec3(hinge - upper->GetCenterOfMass());
         joint.mTwistAxis1 = joint.mTwistAxis2 = axis;
         joint.mPlaneAxis1 = joint.mPlaneAxis2 = axis.GetNormalizedPerpendicular();
-        joint.mNormalHalfConeAngle = joint.mPlaneHalfConeAngle = JPH::DegreesToRadians(16.f);
-        joint.mTwistMaxAngle = JPH::DegreesToRadians(8.f);
+        joint.mNormalHalfConeAngle = joint.mPlaneHalfConeAngle = JPH::DegreesToRadians(38.f);
+        joint.mTwistMaxAngle = JPH::DegreesToRadians(18.f);
         joint.mTwistMinAngle = -joint.mTwistMaxAngle;
+        joint.mMaxFrictionTorque = .45f * torqueScale;
         joint.mNumVelocityStepsOverride = 14;
         joint.mNumPositionStepsOverride = 6;
-        joint.mSwingMotorSettings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping, 3.2f, .85f };
-        joint.mTwistMotorSettings.mSpringSettings = joint.mSwingMotorSettings.mSpringSettings;
+        joint.mSwingMotorSettings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping, .65f, .95f };
+        joint.mSwingMotorSettings.SetTorqueLimit(.28f * torqueScale);
+        joint.mTwistMotorSettings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping, .85f, .95f };
+        joint.mTwistMotorSettings.SetTorqueLimit(.22f * torqueScale);
         link->constraint = new JPH::SwingTwistConstraint(*mPhysicsBody, *tip, joint);
         link->constraint->SetTargetOrientationBS(JPH::Quat::sIdentity());
         link->constraint->SetSwingMotorState(JPH::EMotorState::Position);

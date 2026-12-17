@@ -81,6 +81,9 @@ namespace MWPhysics
         void applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         bool isDynamic() const { return mDynamicShape != nullptr && mDynamicMass > 0.f; }
+        bool isSheet() const { return mSheet; }
+        JPH::Vec3 getSheetNormal() const { return mSheetNormal; }
+        static bool isPaperProp(const MWWorld::Ptr& ptr);
         float getDynamicMass() const { return mDynamicMass; }
         osg::Vec3f getDynamicHalfExtents() const;
         JPH::Vec3 getDynamicCenterWorldOffset(const osg::Quat& rotation) const;
@@ -122,6 +125,8 @@ namespace MWPhysics
         float mDynamicMass = 0.f;
         JPH::RMat44 mDynamicTransform{JPH::RMat44::sIdentity()};
         bool mDynamicTransformReady = false;
+        bool mSheet = false;
+        JPH::Vec3 mSheetNormal = JPH::Vec3::sAxisZ();
     };
 }
 

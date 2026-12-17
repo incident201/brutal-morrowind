@@ -78,7 +78,8 @@ namespace MWPhysics
          */
         bool setSimulationPosition(const osg::Vec3f& position);
 
-        void updateCollisionObjectPosition();
+        void updateCollisionObjectPosition(float kinematicDt = 0.f);
+        void snapKinematicPosition();
 
         /**
          * Returns the half extents of the collision body (scaled according to collision scale)
@@ -253,7 +254,7 @@ namespace MWPhysics
 
         inline void updateScaleUnsafe();
 
-        inline void updateCollisionObjectPositionUnsafe();
+        inline void updateCollisionObjectPositionUnsafe(float kinematicDt = 0.f);
     };
 
 }

@@ -63,25 +63,17 @@ namespace MWPhysics
 
     ProjectileWaterProfile getProjectileWaterProfile(bool thrown);
 
-    // The flight solver and AI use the same submerged shape. These samples
-    // are not broad-phase bodies. Projectile hits use the normal swept query.
+    // The flight solver and AI share the same lock-free underwater buoyancy and
+    // quadratic drag model, matching Jolt's ApplyBuoyancyImpulse for a slender
+    // velocity-aligned projectile without off-world Jolt bodies or mutexes.
     class ProjectileMedium
     {
     public:
-        explicit ProjectileMedium(const JPH::BodyInterface& bodies);
+        explicit ProjectileMedium(const JPH::BodyInterface&) {}
         ProjectileMediumStep step(const osg::Vec3f& position, const osg::Vec3f& velocity,
             float duration, float gravity, std::optional<float> waterHeight, bool thrown) const;
         UnderwaterAim predict(const osg::Vec3f& start, const osg::Vec3f& aim, float speed,
             float gravity, float waterHeight, bool thrown) const;
-
-    private:
-        struct Deleter
-        {
-            const JPH::BodyInterface* bodies;
-            void operator()(JPH::Body* body) const;
-        };
-        std::array<std::unique_ptr<JPH::Body, Deleter>, 2> mSamples;
-        mutable std::mutex mMutex;
     };
 
     float projectileKineticEnergyScale(float currentSpeed, float airLaunchSpeed, bool touchedWater);

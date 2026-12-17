@@ -60,6 +60,9 @@ SOUNDS = {
     'object_hit_glass': ('collisions', 'GlassSmall_on_Stone'),
     'object_hit_pottery': ('collisions', 'PotterySmall_on_Stone'),
     'object_hit_book': ('collisions', 'Book_on_Stone'),
+    'object_hit_sack': ('collisions', 'Big_on_Clothes'),
+    'object_hit_cloth': ('collisions', 'ClothArmor_on_All'),
+    'object_hit_paper': ('collisions', 'Book_on_Dirt'),
     # The hero is male in Dark Messiah. A female player character uses selected
     # combat grunts of its female NPCs: (script, event, chosen rndwave indices).
     'critical_voice_female': ('npc_sounds_leanna', 'Leanna_striking', (0, 3)),

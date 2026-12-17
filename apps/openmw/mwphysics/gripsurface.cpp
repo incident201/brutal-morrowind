@@ -103,22 +103,46 @@ namespace MWPhysics
         {
             constexpr unsigned i = (Axis + 1) % 3, j = (Axis + 2) % 3;
             float extent = -std::numeric_limits<float>::max();
-            for (const auto& face : surface.faces)
-            {
+            const auto testFace = [&](const GripSurface::Face& face) {
                 if (face.normal[Axis] * side < .001f)
-                    continue;
+                    return;
                 const auto a = face.b - face.a;
                 const auto b = face.c - face.a;
                 const float y = point[i] - face.a[i];
                 const float z = point[j] - face.a[j];
                 const float det = a[i] * b[j] - a[j] * b[i];
                 if (std::abs(det) < .00001f)
-                    continue;
+                    return;
                 const float u = (y * b[j] - z * b[i]) / det;
                 const float v = (z * a[i] - y * a[j]) / det;
                 if (u >= 0.f && v >= 0.f && u + v <= 1.f)
                     extent = std::max(extent, side * (face.a[Axis] + u * a[Axis] + v * b[Axis] - point[Axis]));
+            };
+            if (surface.nodes.empty())
+            {
+                for (const auto& face : surface.faces)
+                    testFace(face);
+                return extent;
             }
+            const auto visit = [&](const auto& self, unsigned idx) -> void {
+                const auto& node = surface.nodes[idx];
+                if (point[i] < node.bounds.mMin[i] - 1e-4f || point[i] > node.bounds.mMax[i] + 1e-4f
+                    || point[j] < node.bounds.mMin[j] - 1e-4f || point[j] > node.bounds.mMax[j] + 1e-4f)
+                    return;
+                const float maxBound = side > 0.f ? (node.bounds.mMax[Axis] - point[Axis])
+                                                  : (point[Axis] - node.bounds.mMin[Axis]);
+                if (maxBound <= extent)
+                    return;
+                if (node.left)
+                {
+                    self(self, node.left);
+                    self(self, node.right);
+                    return;
+                }
+                for (unsigned f = node.begin; f < node.end; ++f)
+                    testFace(surface.faces[f]);
+            };
+            visit(visit, 0);
             return extent;
         }
 

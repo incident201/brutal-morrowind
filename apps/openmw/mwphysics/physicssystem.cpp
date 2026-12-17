@@ -292,7 +292,10 @@ namespace MWPhysics
 
         struct SurfaceHit
         {
+            bool hit = false;
             const JPH::Body* body = nullptr;
+            JPH::ObjectLayer collisionGroup = 0;
+            MWWorld::Ptr hitObject;
             float fraction = 1.f;
             osg::Vec3f position;
             osg::Vec3f normal;
@@ -308,7 +311,8 @@ namespace MWPhysics
             settings.mTreatConvexAsSolid = false;
             settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
             JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
-            world.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, MaskedObjectLayerFilter(mask, group), filter);
+            world.GetNarrowPhaseQuery().CastRay(ray, settings, collector, MaskedBroadPhaseLayerFilter(mask, group),
+                MaskedObjectLayerFilter(mask, group), filter);
             if (!collector.HadHit())
                 return {};
             const auto& hit = collector.mHit;
@@ -320,20 +324,23 @@ namespace MWPhysics
             auto normal = body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, position);
             if (normal.Dot(ray.mDirection) > 0.f)
                 normal = -normal;
-            return { &body, hit.mFraction, Misc::Convert::toOsg(position), Misc::Convert::toOsg(normal) };
+            MWWorld::Ptr hitObject;
+            if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body.GetUserData()))
+                hitObject = holder->getPtr();
+            return { true, &body, Layers::group(body.GetObjectLayer()), hitObject, hit.mFraction,
+                Misc::Convert::toOsg(position), Misc::Convert::toOsg(normal) };
         }
 
         RayCastingResult makeRayResult(const SurfaceHit& hit)
         {
             RayCastingResult result;
-            if (hit.body)
+            if (hit.hit)
             {
                 result.mHit = true;
                 result.mHitPos = hit.position;
                 result.mHitNormal = hit.normal;
-                result.mCollisionGroup = Layers::group(hit.body->GetObjectLayer());
-                if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(hit.body->GetUserData()))
-                    result.mHitObject = holder->getPtr();
+                result.mCollisionGroup = hit.collisionGroup;
+                result.mHitObject = hit.hitObject;
             }
             return result;
         }
@@ -445,17 +452,23 @@ namespace MWPhysics
         settings.mReturnDeepestPoint = true;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
         const auto layers = MaskedObjectLayerFilter(mask, group);
+        const auto bpLayers = MaskedBroadPhaseLayerFilter(mask, group);
         if (ignore.empty())
-            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {}, layers);
+            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, bpLayers, layers);
         else
-            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {}, layers, RayFilter(ignore, {}, group));
+            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, bpLayers, layers, RayFilter(ignore, {}, group));
         if (!collector.HadHit())
             return {};
         const auto& hit = collector.mHit;
         JPH::BodyLockRead lock(world.GetBodyLockInterface(), hit.mBodyID2);
         if (!lock.Succeeded())
             return {};
-        return makeRayResult({ &lock.GetBody(), hit.mFraction, from + Misc::Convert::toOsg(hit.mContactPointOn2),
+        const auto& body = lock.GetBody();
+        MWWorld::Ptr hitObject;
+        if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body.GetUserData()))
+            hitObject = holder->getPtr();
+        return makeRayResult({ true, &body, Layers::group(body.GetObjectLayer()), hitObject, hit.mFraction,
+            from + Misc::Convert::toOsg(hit.mContactPointOn2),
             Misc::Convert::toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero())) });
     }
 
@@ -1025,10 +1038,9 @@ namespace MWPhysics
             mTaskScheduler->resetSimulation(mActors);
         else
         {
-            std::vector<Simulation>& simulations = mSimulations[mSimulationsCounter++ % mSimulations.size()];
-            prepareSimulation(mTimeAccum >= mPhysicsDt, simulations);
+            prepareSimulation(mTimeAccum >= mPhysicsDt, mSimulations);
             // modifies mTimeAccum
-            mTaskScheduler->applyQueuedMovements(mTimeAccum, simulations, statsEpoch, frameNumber, stats);
+            mTaskScheduler->applyQueuedMovements(mTimeAccum, mSimulations, statsEpoch, frameNumber, stats);
         }
     }
 
@@ -2322,17 +2334,17 @@ namespace MWPhysics
             if (ray.fraction >= bestFraction)
                 continue;
             const auto* hitObj = ray.body;
-            if (!hitObj)
+            if (!ray.hit || !hitObj || ray.hitObject.isEmpty())
                 continue;
-            for (const auto& [ragRef, ragdoll] : mRagdolls)
-            {
-                if (!ragdoll || mPushRagdolls.contains(ragRef))
-                    continue;
-                const auto& bodies = ragdoll->getCollisionBodies();
-                const auto foundBody = std::find(bodies.begin(), bodies.end(), hitObj);
-                if (foundBody == bodies.end())
-                    continue;
-                const auto ragPtr = ragdoll->getPtr();
+            const auto ragIt = mRagdolls.find(ray.hitObject.mRef);
+            if (ragIt == mRagdolls.end() || !ragIt->second || mPushRagdolls.contains(ragIt->first))
+                continue;
+            const auto& ragdoll = ragIt->second;
+            const auto& bodies = ragdoll->getCollisionBodies();
+            const auto foundBody = std::find(bodies.begin(), bodies.end(), hitObj);
+            if (foundBody == bodies.end())
+                continue;
+            const auto ragPtr = ragdoll->getPtr();
                 if (!ragPtr.isInCell() || !ragPtr.getRefData().isEnabled()
                     || ragPtr.getCell()->getCell()->getWorldSpace() != attackerSpace)
                     continue;
@@ -2348,8 +2360,6 @@ namespace MWPhysics
                 bestPoint = ray.position;
                 bestNormal = ray.normal;
                 bestFraction = float(ray.fraction);
-                break;
-            }
             // The fan fills in missed swings. A shoulder closer to a peripheral
             // ray must not steal a direct hit on the head under the crosshair.
             if (i == 0 && bestRagdoll)
@@ -3691,9 +3701,16 @@ namespace MWPhysics
             if (!node || vertices.size() < 4 || vertices.size() > 262144)
                 return true;
             JPH::AABox bounds;
-            const auto hull = Object::itemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            JPH::ShapeRefC hull = Object::itemHull(vertices, item.getCellRef().getScale(), false, bounds);
             if (!hull)
-                return true;
+            {
+                if (!bounds.IsValid())
+                    return false;
+                const auto extent = JPH::Vec3::sClamp(bounds.GetExtent(), JPH::Vec3::sReplicate(0.5f),
+                    JPH::Vec3::sReplicate(256.f));
+                hull = new JPH::RotatedTranslatedShape(bounds.GetCenter(), JPH::Quat::sIdentity(),
+                    new JPH::BoxShape(extent, 0.05f));
+            }
             const auto origin = Misc::Convert::toJolt<JPH::RVec3>(item.getRefData().getPosition().asVec3());
             const auto rotation = Misc::Convert::toJolt(node->getAttitude()).Normalized();
             cargo = JPH::TransformedShape(origin + rotation * hull->GetCenterOfMass(), rotation, hull, {});
@@ -3805,7 +3822,8 @@ namespace MWPhysics
             mObjects.emplace(ptr.mRef, object);
         }
         const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = std::clamp(weight * .5f, .25f, 50.f);
+        const float mass = Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
+                                                    : std::clamp(weight * .5f, .25f, 50.f);
         std::optional<osg::Vec3f> roomHint;
         const MWWorld::Ptr player = MWMechanics::getPlayer();
         if (!player.isEmpty() && player.isInCell() && ptr.isInCell()
@@ -3849,17 +3867,19 @@ namespace MWPhysics
                 JPH::IgnoreSingleBodyFilter(actor ? actor->getPhysicsBody() : JPH::BodyID()));
         };
         const auto fragmentAt = [&](const SurfaceHit& ray) -> std::pair<MWWorld::Ptr, unsigned> {
-            if (!ray.body)
+            if (!ray.hit || !ray.body || ray.hitObject.isEmpty())
                 return {};
-            for (const auto& [ref, ragdoll] : mRagdolls)
-                if (const unsigned fragment = ragdoll->detachedFragment(ray.body))
-                {
-                    if (!ragdoll->canGrabDetachedFragment(fragment))
-                        return {};
-                    const auto ptr = ragdoll->getPtr();
-                    if (ptr.isInCell() && ptr.getRefData().isEnabled())
-                        return { ptr, fragment };
-                }
+            const auto found = mRagdolls.find(ray.hitObject.mRef);
+            if (found == mRagdolls.end() || !found->second)
+                return {};
+            if (const unsigned fragment = found->second->detachedFragment(ray.body))
+            {
+                if (!found->second->canGrabDetachedFragment(fragment))
+                    return {};
+                const auto ptr = found->second->getPtr();
+                if (ptr.isInCell() && ptr.getRefData().isEnabled())
+                    return { ptr, fragment };
+            }
             return {};
         };
         const auto central = cast(to);
@@ -3999,7 +4019,9 @@ namespace MWPhysics
         if (scenery && (pocketTake || !object->isDynamic()))
             return false;
         const float weight = scenery ? object->getDynamicMass() : std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = scenery ? weight : std::clamp(weight * .5f, .25f, 50.f);
+        const float mass = scenery ? weight
+            : (Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
+                                        : std::clamp(weight * .5f, .25f, 50.f));
         mHeldPickupTransform.makeRotate(baseNode->getAttitude());
         mHeldPickupTransform.setTrans(baseNode->getPosition());
         mTaskScheduler->holdObject(object, vertices, mass, owner);
@@ -4506,6 +4528,11 @@ namespace MWPhysics
         }
         const Actor* holderActor = holder.isEmpty() ? nullptr : getActor(holder);
         const JPH::Body* owner = holderActor ? holderActor->getCollisionObject() : nullptr;
+        osg::Vec3f carrierVel = holderActor ? holderActor->getSimulationVelocity() : osg::Vec3f();
+        if (const float carrierSpeed = carrierVel.length(); !std::isfinite(carrierSpeed))
+            carrierVel = {};
+        else if (carrierSpeed > 1200.f)
+            carrierVel *= 1200.f / carrierSpeed;
 
         osg::Vec3f aim = throwDir;
         if (aim.normalize() < 1e-4f)
@@ -4515,7 +4542,7 @@ namespace MWPhysics
         PhysicsTaskScheduler::SpearFlightParams spear{};
         if (throwSpeed <= 0.f)
         {
-            vel = aim * 30.f + osg::Vec3f(0, 0, -15.f);
+            vel = carrierVel + aim * 30.f + osg::Vec3f(0, 0, -15.f);
             ang = osg::Vec3f(.8f, -.6f, .3f);
         }
         else if (grip.meleeWeapon)
@@ -4533,10 +4560,13 @@ namespace MWPhysics
             float speed = std::clamp(1620.f / std::pow(1.f + w / 14.f, .50f), 540.f, 1580.f);
             if (adrenaline)
                 speed = std::clamp(speed * 1.32f, 950.f, 1850.f);
-            vel = launchDir * speed + osg::Vec3f(0, 0, adrenaline ? 14.f : 36.f);
-            const float along = mHeldVelocity * launchDir;
-            vel += launchDir * std::clamp(along * .25f, -80.f, 120.f)
-                + (mHeldVelocity - launchDir * along) * .06f;
+            vel = launchDir * speed + osg::Vec3f(0, 0, adrenaline ? 14.f : 36.f) + carrierVel;
+            // Preserve fine release-frame wrist motion relative to the carrier without
+            // letting carrier speed be double-counted or windup kill forward throws.
+            const osg::Vec3f handRel = mHeldVelocity - carrierVel;
+            const float relAlong = handRel * launchDir;
+            vel += launchDir * std::clamp(relAlong * .25f, -80.f, 120.f)
+                + (handRel - launchDir * relAlong) * .06f;
             // Zero tumble spin on release; aerodynamic alignment keeps tip (+Y) on velocity.
             ang = {};
             thrown = true;
@@ -4572,13 +4602,9 @@ namespace MWPhysics
                 const float speed = std::clamp(throwSpeed * massFactor, 650.f, 1300.f);
                 vel = launchDir * speed + osg::Vec3f(0, 0, 55.f);
             }
-            // Keep the aimed flight predictable while transferring the actual hand motion.
-            const float along = mHeldVelocity * launchDir;
-            if (grip.scenery)
-                vel += launchDir * std::clamp(along * .12f, -35.f, 48.f);
-            else
-                vel += launchDir * std::clamp(along * .35f, -110.f, 150.f)
-                    + (mHeldVelocity - launchDir * along) * .10f;
+            // Galilean velocity composition: add the holder's real world velocity
+            // rather than the windup-contaminated hand offset delta.
+            vel += carrierVel;
             osg::Vec3f right = launchDir ^ osg::Vec3f(0, 0, 1);
             if (right.normalize() < 1e-4f)
                 right = osg::Vec3f(1, 0, 0);
@@ -4587,6 +4613,8 @@ namespace MWPhysics
                 ang *= std::clamp(8.f / std::max(1.f, grip.half.length()), .12f, .55f);
             thrown = true;
         }
+        if (const float totalSpeed = vel.length(); totalSpeed > 1900.f)
+            vel *= 1900.f / totalSpeed;
         const bool released = mTaskScheduler->releaseHeldObject(owner, vel, ang, thrown, adrenaline, mass, spear);
         if (mHeldFragment != 0)
             if (const auto found = mRagdolls.find(mHeldObject.mRef); found != mRagdolls.end())
@@ -4682,11 +4710,14 @@ namespace MWPhysics
     {
         if (id.IsInvalid())
             return MWWorld::Ptr();
-        for (const auto& [ref, obj] : mObjects)
+        JPH::BodyLockRead lock(mTaskScheduler->world().GetBodyLockInterface(), id);
+        if (!lock.Succeeded())
+            return MWWorld::Ptr();
+        if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(lock.GetBody().GetUserData()))
         {
-            const auto* body = obj->getCollisionObject();
-            if (body && body->GetID() == id)
-                return obj->getPtr();
+            const auto ptr = holder->getPtr();
+            if (!ptr.isEmpty() && mObjects.contains(ptr.mRef))
+                return ptr;
         }
         return MWWorld::Ptr();
     }
@@ -4944,30 +4975,39 @@ namespace MWPhysics
         for (const auto& entry : raw)
         {
             ThrownObjectHit hit;
-            for (const auto& [ref, obj] : mObjects)
-                if (obj->getCollisionObject() == entry.item)
-                { hit.item = obj->getPtr(); break; }
-            if (hit.item.isEmpty())
-                for (const auto& [ref, ragdoll] : mRagdolls)
-                    if (ragdoll->detachedFragment(entry.item))
-                    { hit.item = ragdoll->getPtr(); break; }
-            for (const auto& [ref, actor] : mActors)
+            const auto resolveBody = [](const JPH::Body* body) -> MWWorld::Ptr {
+                if (!body)
+                    return MWWorld::Ptr();
+                if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body->GetUserData()))
+                    return holder->getPtr();
+                return MWWorld::Ptr();
+            };
+            if (const auto itemPtr = resolveBody(entry.item); !itemPtr.isEmpty())
             {
-                if (actor->getCollisionObject() == entry.actor)
-                    hit.victim = actor->getPtr();
-                if (actor->getCollisionObject() == entry.owner)
-                    hit.attacker = actor->getPtr();
+                if (const auto found = mObjects.find(itemPtr.mRef);
+                    found != mObjects.end() && found->second->getCollisionObject() == entry.item)
+                    hit.item = found->second->getPtr();
+                else if (const auto foundRag = mRagdolls.find(itemPtr.mRef);
+                    foundRag != mRagdolls.end() && foundRag->second->detachedFragment(entry.item))
+                    hit.item = foundRag->second->getPtr();
             }
-            if (hit.victim.isEmpty())
+            if (const auto ownerPtr = resolveBody(entry.owner); !ownerPtr.isEmpty())
+                if (const auto found = mActors.find(ownerPtr.mRef);
+                    found != mActors.end() && found->second->getCollisionObject() == entry.owner)
+                    hit.attacker = found->second->getPtr();
+            if (const auto victimPtr = resolveBody(entry.actor); !victimPtr.isEmpty())
             {
-                for (const auto& [ref, ragdoll] : mRagdolls)
+                if (const auto found = mActors.find(victimPtr.mRef);
+                    found != mActors.end() && found->second->getCollisionObject() == entry.actor)
+                    hit.victim = found->second->getPtr();
+                else if (const auto foundRag = mRagdolls.find(victimPtr.mRef); foundRag != mRagdolls.end())
                 {
-                    const auto& bodies = ragdoll->getCollisionBodies();
-                    if (const auto found = std::find(bodies.begin(), bodies.end(), entry.actor); found != bodies.end())
+                    const auto& bodies = foundRag->second->getCollisionBodies();
+                    if (const auto foundBody = std::find(bodies.begin(), bodies.end(), entry.actor);
+                        foundBody != bodies.end())
                     {
-                        hit.victim = ragdoll->getPtr();
-                        hit.ragdollPart = static_cast<int>(std::distance(bodies.begin(), found));
-                        break;
+                        hit.victim = foundRag->second->getPtr();
+                        hit.ragdollPart = static_cast<int>(std::distance(bodies.begin(), foundBody));
                     }
                 }
             }
@@ -5000,12 +5040,16 @@ namespace MWPhysics
         out.reserve(raw.size());
         for (const auto& entry : raw)
         {
-            MWWorld::Ptr itemPtr;
-            for (const auto& [ref, obj] : mObjects)
-                if (obj->getCollisionObject() == entry.item)
-                { itemPtr = obj->getPtr(); break; }
-            if (!itemPtr.isEmpty())
-                out.push_back(DynamicObjectImpact{ itemPtr, entry.position, entry.normal, entry.speed });
+            if (!entry.item)
+                continue;
+            if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(entry.item->GetUserData()))
+            {
+                const auto ptr = holder->getPtr();
+                if (const auto found = mObjects.find(ptr.mRef);
+                    found != mObjects.end() && (found->second->getCollisionObject() == entry.item
+                        || found->second->getSackTip() == entry.item))
+                    out.push_back(DynamicObjectImpact{ found->second->getPtr(), entry.position, entry.normal, entry.speed });
+            }
         }
         return out;
     }

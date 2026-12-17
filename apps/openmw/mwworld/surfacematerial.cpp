@@ -23,7 +23,8 @@ namespace MWWorld
         constexpr std::string_view wood[] = { "wood", "wd_", "bark", "tree", "log", "plank", "board", "timber",
             "branch", "root", "crate", "barrel", "basket", "wicker", "mushroom", "shroom", "fung" };
         constexpr std::string_view cloth[] = { "straw", "thatch", "hay", "fabric", "cloth", "banner", "rug",
-            "carpet", "tapestry", "rope", "leather", "hide", "fur" };
+            "carpet", "tapestry", "rope", "leather", "hide", "fur", "sack", "burlap", "canvas", "grain", "pillow",
+            "cushion", "bedroll", "blanket", "linen", "wool", "silk" };
         constexpr std::string_view earth[] = { "flora", "moss", "dirt", "mud", "sand", "grass", "soil", "ground",
             "kelp" };
         constexpr Keywords keywords[] = { { SurfaceMaterial::Metal, metal }, { SurfaceMaterial::Ceramic, ceramic },
@@ -77,18 +78,26 @@ namespace MWWorld
         const auto record = byName(recordId);
         if (mesh == SurfaceMaterial::Metal || record == SurfaceMaterial::Metal)
             return 7.8f;
-        // The impact classifier also calls mushrooms, roots and bark wood.
-        // Require an explicit construction material or a familiar wooden prop.
-        const auto wooden = [](std::string_view name) {
+        const auto hasAny = [](std::string_view name, std::span<const std::string_view> words) {
             const auto file = Misc::StringUtils::lowerCase(name.substr(name.find_last_of("/\\") + 1));
-            for (const auto word : { "wood", "wd_", "plank", "timber", "crate", "barrel", "basket", "wicker" })
+            for (const auto word : words)
                 if (file.find(word) != std::string::npos)
                     return true;
             return false;
         };
+        static constexpr std::string_view paperWords[]
+            = { "scroll", "paper", "parchment", "note", "letter", "book", "tome", "journal", "pamphlet" };
+        if (hasAny(model, paperWords) || hasAny(recordId, paperWords))
+            return 0.55f;
+        if (mesh == SurfaceMaterial::Cloth || record == SurfaceMaterial::Cloth)
+            return 0.48f;
+        // The impact classifier also calls mushrooms, roots and bark wood.
+        // Require an explicit construction material or a familiar wooden prop.
+        static constexpr std::string_view woodenWords[]
+            = { "wood", "wd_", "plank", "timber", "crate", "barrel", "basket", "wicker", "bowl_wood", "cork" };
         if ((mesh == SurfaceMaterial::Wood || mesh == SurfaceMaterial::Unknown)
             && (record == SurfaceMaterial::Wood || record == SurfaceMaterial::Unknown)
-            && (wooden(model) || wooden(recordId)))
+            && (hasAny(model, woodenWords) || hasAny(recordId, woodenWords)))
             return 0.65f;
         return 1.45f;
     }

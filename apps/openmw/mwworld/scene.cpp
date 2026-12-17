@@ -684,6 +684,9 @@ namespace MWWorld
             }
         }
 
+        if (!cellsPositionsToLoad.empty())
+            mPhysics->optimize();
+
         mNavigator.update(pos, navigatorUpdateGuard.get());
 
         navigatorUpdateGuard.reset();

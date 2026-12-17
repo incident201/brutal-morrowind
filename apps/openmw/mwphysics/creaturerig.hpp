@@ -4,11 +4,15 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+#include <Jolt/Jolt.h>
+#include <Jolt/Core/Reference.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <osg/Matrixf>
 #include <osg/Vec3f>
 namespace MWWorld
@@ -156,6 +160,14 @@ namespace MWPhysics
         // A heavy body answers a kick more slowly than a light one.
         // The actor's own scale makes it heavier too.
         float kickScale(float actorScale = 1.f) const;
+        // Cached bind-pose parent/child collision exclusion table shared across
+        // all instances of this model, avoiding O(N^2) CollideShape per death.
+        struct AnatomyCache
+        {
+            std::mutex mMutex;
+            JPH::Ref<JPH::GroupFilterTable> mFilter;
+        };
+        std::shared_ptr<AnatomyCache> mAnatomyCache = std::make_shared<AnatomyCache>();
     };
 
     struct DismemberCapabilities

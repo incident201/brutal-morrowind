@@ -475,14 +475,15 @@ namespace MWPhysics
                 // Also separate from already-planned bodies in the same stack.
                 if (!planned.empty())
                 {
-                    const JPH::TransformedShape curShape(center, rotation, shape, body->GetID());
                     for (const auto& previous : planned)
                     {
                         if (!bounds.Overlaps(previous.bounds))
                             continue;
                         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> phits;
-                        curShape.CollideShape(previous.shape.mShape, JPH::Vec3::sReplicate(1.f),
-                            previous.shape.GetCenterOfMassTransform(), {}, center, phits);
+                        // Pass cur as Shape 1 against previous as Shape 2 so
+                        // mPenetrationAxis points from cur to previous (matching the world query above).
+                        previous.shape.CollideShape(shape, JPH::Vec3::sReplicate(1.f),
+                            transform, {}, center, phits);
                         const float allowed = std::min(settle, previous.settle);
                         for (const auto& phit : phits.mHits)
                         {
@@ -546,6 +547,16 @@ namespace MWPhysics
                     const bool movable = isMovableOther(other);
                     if (movable && hit.mPenetrationDepth <= std::min(8.5f, .45f * thickness))
                         continue;
+                    if (!movable && other->GetObjectLayer() == Layers::RIGID_SURFACE)
+                    {
+                        JPH::SubShapeID remainder;
+                        const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
+                        if (leaf && leaf->GetSubType() == JPH::EShapeSubType::Mesh
+                            && PhysicsSystemHelpers::getSurfaceSide(
+                                   static_cast<const JPH::MeshShape&>(*leaf), remainder)
+                                == PhysicsSystemHelpers::SurfaceSide::Back)
+                            continue;
+                    }
                     const float allow = terrain ? maxTerrainInset
                         : std::abs(vertical) < .85f ? std::min(1.25f, settle)
                                                     : settle;

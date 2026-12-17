@@ -1806,21 +1806,38 @@ namespace MWPhysics
                 settings.mSkeleton->AddJoint(part->mBone.c_str(), part->mParent);
                 static_cast<JPH::BodyCreationSettings&>(settings.mParts[i]) = part->mBody->GetBodyCreationSettings();
             }
-            // Fit the anatomical exclusion table in bind space. Posed limbs
-            // may already cross, particularly when loading a saved pose.
-            std::vector<JPH::Mat44> bind;
-            bind.reserve(mParts.size());
-            for (std::size_t i = 0; i < mParts.size(); ++i)
+            // Reuse the cached bind-pose exclusion table for this creature model
+            // instead of re-running O(N^2) CollideShape queries on every death.
+            JPH::Ref<JPH::GroupFilterTable> cachedAnatomy;
+            const bool canCacheAnatomy = rig.mWeldedBones.empty() && rig.mParts.size() == mParts.size() && rig.mAnatomyCache;
+            if (canCacheAnatomy)
             {
-                const auto transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * rig.mParts[i].mBindWorld;
-                const auto axis = [&](unsigned j) {
-                    return JPH::Vec4(transform(j, 0), transform(j, 1), transform(j, 2), transform(j, 3));
-                };
-                bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
+                std::lock_guard lock(rig.mAnatomyCache->mMutex);
+                cachedAnatomy = rig.mAnatomyCache->mFilter;
             }
-            settings.DisableParentChildCollisions(bind.data());
-            creatureControl->mAnatomy = static_cast<const JPH::GroupFilterTable*>(
-                settings.mParts.front().mCollisionGroup.GetGroupFilter());
+            if (!cachedAnatomy)
+            {
+                std::vector<JPH::Mat44> bind;
+                bind.reserve(mParts.size());
+                for (std::size_t i = 0; i < mParts.size(); ++i)
+                {
+                    const auto transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * rig.mParts[i].mBindWorld;
+                    const auto axis = [&](unsigned j) {
+                        return JPH::Vec4(transform(j, 0), transform(j, 1), transform(j, 2), transform(j, 3));
+                    };
+                    bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
+                }
+                settings.DisableParentChildCollisions(bind.data());
+                cachedAnatomy = const_cast<JPH::GroupFilterTable*>(
+                    static_cast<const JPH::GroupFilterTable*>(settings.mParts.front().mCollisionGroup.GetGroupFilter()));
+                if (canCacheAnatomy && cachedAnatomy)
+                {
+                    std::lock_guard lock(rig.mAnatomyCache->mMutex);
+                    if (!rig.mAnatomyCache->mFilter)
+                        rig.mAnatomyCache->mFilter = cachedAnatomy;
+                }
+            }
+            creatureControl->mAnatomy = cachedAnatomy.GetPtr();
 
             // Opposite boots may touch in the bind pose. Permanently
             // excluding the lower legs lets them pass through each other
@@ -2587,6 +2604,11 @@ namespace MWPhysics
                 auto& local = mParts[i]->mRenderFromBody;
                 local.setTrans(local.getTrans() - Misc::Convert::toOsg(delta));
                 static_cast<RagdollController*>(mController.get())->notifyShapeChanged(i, delta);
+                if (mWallPinConstraint && mWallPinPart == i)
+                {
+                    mWallPinLocalPos -= delta;
+                    mWallPinConstraint->NotifyShapeChanged(mBodies[i]->GetID(), delta);
+                }
                 mTaskScheduler->restoreRagdollPart(*mBodies[i], next, velocity, body.GetAngularVelocity());
                 if (i < mLastTransforms.size())
                     mLastTransforms[i] = next;
@@ -3727,10 +3749,15 @@ namespace MWPhysics
             for (auto* joint : mConstraints)
                 if (&joint->parent() == body || &joint->child() == body)
                     joint->constraint()->SetEnabled(resident);
+            if (mWallPinConstraint && mWallPinPart < mBodies.size() && mBodies[mWallPinPart] == body)
+                mWallPinConstraint->SetEnabled(resident);
             if (resident)
                 interface.AddBody(body->GetID(), JPH::EActivation::DontActivate);
             else
+            {
+                mTaskScheduler->forgetBodyExclusions(*body);
                 interface.RemoveBody(body->GetID());
+            }
         }
     }
 
@@ -4077,7 +4104,7 @@ namespace MWPhysics
             }
             const bool applied = mTaskScheduler->applyRagdollImpact(mController.get(),
                 { id, part, Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(effectiveImpulse), alreadyApplied });
-            if (applied && !alreadyApplied && getEnhancementState().at("simulatedAge") == 0)
+            if (applied && !alreadyApplied && mController && mController->simulatedAge() == 0.f)
             {
                 mLastTransforms = mTaskScheduler->readRigidBodyTransforms(mBodies, &mLinearVelocities, &mAngularVelocities);
                 mInitialCOMVelocity = getDynamics()[1];
@@ -4088,7 +4115,7 @@ namespace MWPhysics
         }
         const bool applied = mTaskScheduler->applyRagdollImpact(mController.get(),
             { id, part, Misc::Convert::toJolt<JPH::Vec3>(point), Misc::Convert::toJolt<JPH::Vec3>(impulse), alreadyApplied });
-        if (applied && !alreadyApplied && getEnhancementState().at("simulatedAge") == 0)
+        if (applied && !alreadyApplied && mController && mController->simulatedAge() == 0.f)
         {
             // Native lethal hits create the pose with zero kick, then deliver J.
             // Record the resulting initial state before the first physical step;
@@ -4241,23 +4268,35 @@ namespace MWPhysics
             return std::clamp(radius + 1.5f, 7.f, 16.f);
         }
 
-        JPH::SixDOFConstraint* createWallPinConstraint(
-            JPH::Body& body, const osg::Vec3f& pinWorldPos, const osg::Vec3f& pinDir, float gravity)
+        void buildWallPinAxes(const osg::Vec3f& pinDir, JPH::Vec3& axisX, JPH::Vec3& axisY)
         {
-            JPH::SixDOFConstraintSettings settings;
-            settings.mSpace = JPH::EConstraintSpace::WorldSpace;
-            settings.mPosition1 = Misc::Convert::toJolt<JPH::RVec3>(pinWorldPos);
-            settings.mPosition2 = Misc::Convert::toJolt<JPH::RVec3>(pinWorldPos);
-            JPH::Vec3 axisX = Misc::Convert::toJolt<JPH::Vec3>(pinDir);
+            axisX = Misc::Convert::toJolt<JPH::Vec3>(pinDir);
             if (axisX.LengthSq() < 1e-6f)
                 axisX = JPH::Vec3(0.f, 1.f, 0.f);
             axisX = axisX.Normalized();
-            JPH::Vec3 axisY = axisX.Cross(JPH::Vec3::sAxisZ());
+            axisY = axisX.Cross(JPH::Vec3::sAxisZ());
             if (axisY.LengthSq() < 1e-4f)
                 axisY = axisX.Cross(JPH::Vec3::sAxisX());
             axisY = axisY.Normalized();
-            settings.mAxisX1 = settings.mAxisX2 = axisX;
-            settings.mAxisY1 = settings.mAxisY2 = axisY;
+        }
+
+        JPH::SixDOFConstraint* createWallPinConstraint(JPH::Body& body, const osg::Vec3f& pinWorldPos,
+            const osg::Vec3f& pinDir, const JPH::Vec3& bodyLocalPos, const JPH::Vec3& bodyLocalAxisX,
+            const JPH::Vec3& bodyLocalAxisY, float gravity)
+        {
+            JPH::SixDOFConstraintSettings settings;
+            // Body 1 is sFixedToWorld (COM at world origin, identity rotation), so LocalToBodyCOM
+            // puts mPosition1/mAxis*1 in world space while preserving Body 2's fixed local attachment
+            // when a moving door updates the world pin target.
+            settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+            settings.mPosition1 = Misc::Convert::toJolt<JPH::RVec3>(pinWorldPos);
+            settings.mPosition2 = JPH::RVec3(bodyLocalPos);
+            JPH::Vec3 axisX, axisY;
+            buildWallPinAxes(pinDir, axisX, axisY);
+            settings.mAxisX1 = axisX;
+            settings.mAxisY1 = axisY;
+            settings.mAxisX2 = bodyLocalAxisX;
+            settings.mAxisY2 = bodyLocalAxisY;
             settings.MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationX);
             settings.MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationY);
             settings.MakeFixedAxis(JPH::SixDOFConstraintSettings::EAxis::TranslationZ);
@@ -4441,7 +4480,15 @@ namespace MWPhysics
         }
 
         const float gravity = mTaskScheduler->world().GetGravity().Length();
-        mWallPinConstraint = createWallPinConstraint(*body, anchorWorldPos, pinDir, gravity);
+        JPH::Vec3 worldAxisX, worldAxisY;
+        buildWallPinAxes(pinDir, worldAxisX, worldAxisY);
+        const JPH::RMat44 invCom = body->GetInverseCenterOfMassTransform();
+        const JPH::Quat invRot = body->GetRotation().Conjugated();
+        mWallPinLocalPos = JPH::Vec3(invCom * Misc::Convert::toJolt<JPH::RVec3>(anchorWorldPos));
+        mWallPinLocalAxisX = (invRot * worldAxisX).Normalized();
+        mWallPinLocalAxisY = (invRot * worldAxisY).Normalized();
+        mWallPinConstraint = createWallPinConstraint(
+            *body, anchorWorldPos, pinDir, mWallPinLocalPos, mWallPinLocalAxisX, mWallPinLocalAxisY, gravity);
         mTaskScheduler->world().AddConstraint(mWallPinConstraint);
         mWallPinPart = part;
         mWallPinPos = anchorWorldPos;
@@ -4472,7 +4519,8 @@ namespace MWPhysics
             mWallPinConstraint = nullptr;
         }
         const float gravity = mTaskScheduler->world().GetGravity().Length();
-        mWallPinConstraint = createWallPinConstraint(*body, newPinWorldPos, newPinDir, gravity);
+        mWallPinConstraint = createWallPinConstraint(
+            *body, newPinWorldPos, newPinDir, mWallPinLocalPos, mWallPinLocalAxisX, mWallPinLocalAxisY, gravity);
         mTaskScheduler->world().AddConstraint(mWallPinConstraint);
         mWallPinPos = newPinWorldPos;
         mWallPinDir = newPinDir;

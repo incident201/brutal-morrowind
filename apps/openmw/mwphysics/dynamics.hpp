@@ -40,7 +40,8 @@ namespace MWPhysics
     constexpr float rotatingLinkStep = 1.f / 240.f;
     constexpr int maxCollisionSteps = 8;
 
-    int propCollisionSteps(const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps);
+    int propCollisionSteps(const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps,
+        int stepCap = maxCollisionSteps);
 
     // The outer update caps the number of motor and fluid updates. On a
     // long frame the remaining interval can still exceed the contact step,
@@ -72,9 +73,18 @@ namespace MWPhysics
         return body.GetAngularVelocity().LengthSq() * dt * dt * reachSq > radius * radius;
     }
 
-    inline void configureProp(JPH::BodyCreationSettings& settings, float mass, bool release)
+    inline void configureProp(JPH::BodyCreationSettings& settings, float mass, bool release, bool sheet = false)
     {
         configureDynamicBody(settings, mass);
+        if (sheet)
+        {
+            settings.mMaxAngularVelocity = 45.f;
+            settings.mFriction = 0.85f;
+            settings.mRestitution = 0.f;
+            settings.mLinearDamping = .35f;
+            settings.mAngularDamping = .55f;
+            return;
+        }
         settings.mMaxAngularVelocity = 200.f;
         settings.mFriction = 0.75f;
         settings.mRestitution = release ? 0.f : .08f;
@@ -170,6 +180,50 @@ namespace MWPhysics
         b.GetTransformedShape().CollideShape(a.GetShape(), JPH::Vec3::sReplicate(1),
             a.GetCenterOfMassTransform(), settings, b.GetCenterOfMassPosition(), hits);
         return hits.HadHit();
+    }
+
+    inline void applySheetAirForces(JPH::Body& body, JPH::Vec3Arg localNormal, float dt)
+    {
+        if (!body.IsActive() || !body.IsDynamic() || dt <= 0.f)
+            return;
+        auto* motion = body.GetMotionProperties();
+        const JPH::Vec3 linear = motion->GetLinearVelocity();
+        const float speedSq = linear.LengthSq();
+        if (speedSq < 16.f)
+            return;
+        const JPH::Vec3 normal = (body.GetRotation() * localNormal).NormalizedOr(JPH::Vec3::sAxisZ());
+        const float vn = linear.Dot(normal);
+        // Strong quadratic + linear aerodynamic drag perpendicular to the flat sheet
+        // yields a realistic ~80-95 u/s flat terminal descent while allowing edge-on glide.
+        const float normalDrag = std::min(.92f, (3.2f + .048f * std::abs(vn)) * dt);
+        const float tangentDrag = std::min(.35f, .65f * dt);
+        const JPH::Vec3 vt = linear - normal * vn;
+        JPH::Vec3 nextLinear = vt * (1.f - tangentDrag) + normal * (vn * (1.f - normalDrag));
+
+        // Gentle aerodynamic pitching/flutter when falling obliquely through air.
+        const float speed = std::sqrt(speedSq);
+        if (speed > 18.f && std::abs(vn) > 10.f)
+        {
+            const JPH::Vec3 vDir = linear / speed;
+            const JPH::Vec3 face = vn >= 0.f ? normal : -normal;
+            const JPH::Vec3 pitch = face.Cross(vDir);
+            const float sinTilt = pitch.Length();
+            if (sinTilt > .05f)
+            {
+                const float flutter = std::min(1.f, (speed - 18.f) / 140.f);
+                JPH::Vec3 angular = motion->GetAngularVelocity();
+                // Center of pressure lies slightly toward the leading edge: pitch up gently.
+                angular += pitch * (6.5f * flutter * dt);
+                // Soft lateral lift along the sheet's downward-tilted plane creates natural gliding sway.
+                const JPH::Vec3 glide = (vDir - face * face.Dot(vDir)).NormalizedOr(JPH::Vec3::sZero());
+                nextLinear += glide * (std::abs(vn) * sinTilt * 1.15f * dt);
+                const float angLenSq = angular.LengthSq();
+                if (angLenSq > 64.f)
+                    angular *= 8.f / std::sqrt(angLenSq);
+                motion->SetAngularVelocityClamped(angular);
+            }
+        }
+        motion->SetLinearVelocityClamped(nextLinear);
     }
 
     inline void applyWaterForces(JPH::Body& body, float height, float density, JPH::Vec3Arg gravity, float dt,

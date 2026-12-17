@@ -98,7 +98,8 @@ namespace MWPhysics
                 actor, physicsSystem, castStart, castStart, 0.0, Misc::Convert::toJolt<JPH::Vec3>(correctMotion));
             lock.ReleaseLock();
             physicsSystem->GetNarrowPhaseQuery().CastShape(shapeCast, settings,
-                shapeCast.mCenterOfMassStart.GetTranslation(), collector, {}, objectLayerFilter,
+                shapeCast.mCenterOfMassStart.GetTranslation(), collector,
+                MaskedBroadPhaseLayerFilter(actualMask, Layers::ACTOR), objectLayerFilter,
                 bodyFilter);
 
             return collector;
@@ -111,7 +112,7 @@ namespace MWPhysics
     }
 
     void ActorTracer::doTrace(const JPH::BodyID actor, const osg::Vec3f& start, const osg::Vec3f& end,
-        const JPH::PhysicsSystem* physicsSystem, const int collisionMask)
+        const JPH::PhysicsSystem* physicsSystem, const int collisionMask, bool notifyProjectiles)
     {
         const JPH::RVec3 jphStart = Misc::Convert::toJolt<JPH::RVec3>(start);
         JPH::RVec3 jphEnd = Misc::Convert::toJolt<JPH::RVec3>(end);
@@ -139,6 +140,8 @@ namespace MWPhysics
             mHitObject = nullptr;
             mHitObjectLayer = 0;
         }
+        if (notifyProjectiles)
+            traceCallback.dispatchProjectileHits(mFraction);
     }
 
     bool ActorTracer::clearsSlidePath(const osg::Vec3f& horizontalNormal, float approachSpeed) const

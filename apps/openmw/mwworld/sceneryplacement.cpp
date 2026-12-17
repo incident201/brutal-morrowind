@@ -44,17 +44,23 @@ namespace MWWorld
                 if (physics.canHoldObject(ptr))
                     return true;
                 const auto bounds = rendering.getCullSafeBoundingBox(ptr);
-                if (ptr.getType() == ESM::REC_LIGH && p.x() > box.xMin() && p.x() < box.xMax() && p.y() > box.yMin()
-                    && p.y() < box.yMax() && p.z() >= box.zMax() - 3.f && p.z() < box.zMax() + 42.f)
+                if (ptr.getType() == ESM::REC_LIGH)
                 {
-                    // Flame particles and light volumes can dwarf the mesh.
-                    // Check the light origin against its supporting surface.
-                    const auto hit = physics.castRay(
-                        p + Point(0, 0, 4), p - Point(0, 0, 45), { ptr }, {}, MWPhysics::Layers::SCENERY);
-                    if (hit.mHit && hit.mHitObject == object)
+                    // Skip invisible ambient/point lights that carry no rendered mesh.
+                    if (ptr.getClass().getModel(ptr).empty() || !bounds.valid())
+                        return true;
+                    if (p.x() > box.xMin() && p.x() < box.xMax() && p.y() > box.yMin()
+                        && p.y() < box.yMax() && p.z() >= box.zMax() - 3.f && p.z() < box.zMax() + 42.f)
                     {
-                        fixed = true;
-                        return false;
+                        // Flame particles and light volumes can dwarf the mesh.
+                        // Check the light origin against its supporting surface.
+                        const auto hit = physics.castRay(
+                            p + Point(0, 0, 4), p - Point(0, 0, 45), { ptr }, {}, MWPhysics::Layers::SCENERY);
+                        if (hit.mHit && hit.mHitObject == object)
+                        {
+                            fixed = true;
+                            return false;
+                        }
                     }
                 }
                 if (!bounds.valid() || bounds.zMin() < box.zMin() + 1.f || bounds.zMin() > box.zMax() + 4.f)
@@ -156,6 +162,7 @@ namespace MWWorld
         {
             const Point down(0.f, 0.f, -2048.f);
             unsigned nearFootprint = 0;
+            unsigned hitCount = 0;
             bool lowerStorey = false;
             for (int x = -1; x <= 1; ++x)
                 for (int y = -1; y <= 1; ++y)
@@ -168,7 +175,12 @@ namespace MWWorld
                         floor = probe(start, down);
                     }
                     if (!floor.mHit)
-                        return false;
+                    {
+                        if (x == 0 && y == 0)
+                            return false;
+                        continue;
+                    }
+                    ++hitCount;
                     if (x != 0 || y != 0)
                         nearFootprint += std::abs(floor.mHitPos.z() - bounds.zMin()) < 6.f
                             && structural(floor.mHitObject);
@@ -183,6 +195,8 @@ namespace MWWorld
                             return false;
                     }
                 }
+            if (hitCount < 5)
+                return false;
             // If the rest of the footprint is framed by a level floor,
             // hitting another floor well below the centre is still a hole.
             if (nearFootprint >= 6 && lowerStorey)

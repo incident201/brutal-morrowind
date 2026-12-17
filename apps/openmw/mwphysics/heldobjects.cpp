@@ -39,9 +39,12 @@ namespace MWPhysics
         const bool inserted = mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime }).second;
         if (inserted)
         {
+            mExcludedMask |= bloomBit(a.GetID()) | bloomBit(b.GetID());
             if (mExcluded.size() == 1)
                 world.SetSimShapeFilter(this);
-            world.GetBodyInterface().InvalidateContactCache(a.GetID());
+            auto& iface = world.GetBodyInterface();
+            iface.InvalidateContactCache(a.GetID());
+            iface.InvalidateContactCache(b.GetID());
         }
     }
 
@@ -49,11 +52,15 @@ namespace MWPhysics
     {
         if (mExcluded.empty())
             return;
-        std::erase_if(mExcluded, [&body](const auto& entry) {
+        const auto erased = std::erase_if(mExcluded, [&body](const auto& entry) {
             return entry.second.a == &body || entry.second.b == &body;
         });
-        if (mExcluded.empty())
-            world.SetSimShapeFilter(nullptr);
+        if (erased)
+        {
+            rebuildExcludedMask();
+            if (mExcluded.empty())
+                world.SetSimShapeFilter(nullptr);
+        }
     }
 
     void ContactEvents::expireExclusions(JPH::PhysicsSystem& world, float dt)
@@ -62,16 +69,27 @@ namespace MWPhysics
             return;
         for (auto& [key, pair] : mExcluded)
             pair.minimumTime -= dt;
-        std::erase_if(mExcluded, [&world](const auto& entry) {
+        const auto erased = std::erase_if(mExcluded, [&world](const auto& entry) {
             const auto& pair = entry.second;
-            if (pair.minimumTime > 0.f || bodiesOverlap(*pair.a, *pair.b, .05f))
+            if (pair.minimumTime > 0.f)
                 return false;
-            // A filtered pair may have a cached empty manifold.
-            world.GetBodyInterface().InvalidateContactCache(pair.a->GetID());
+            // Skip expensive narrowphase overlap tests when both bodies are asleep.
+            if (!pair.a->IsActive() && !pair.b->IsActive())
+                return false;
+            if (bodiesOverlap(*pair.a, *pair.b, .05f))
+                return false;
+            // A filtered pair may have a cached empty manifold on either body.
+            auto& iface = world.GetBodyInterface();
+            iface.InvalidateContactCache(pair.a->GetID());
+            iface.InvalidateContactCache(pair.b->GetID());
             return true;
         });
-        if (mExcluded.empty())
-            world.SetSimShapeFilter(nullptr);
+        if (erased)
+        {
+            rebuildExcludedMask();
+            if (mExcluded.empty())
+                world.SetSimShapeFilter(nullptr);
+        }
     }
 
     int ContactEvents::countExclusions(const JPH::Body& body) const
@@ -145,14 +163,15 @@ namespace MWPhysics
         return mass;
     }
 
-    void PhysicsTaskScheduler::setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object)
+    void PhysicsTaskScheduler::setHeldPose(
+        const osg::Vec3f& center, const osg::Quat& rotation, const Object* object)
     {
         if (!mHeldState.body)
             return;
         const auto pose = gripTransform(center, rotation);
         const auto place = [&](JPH::Body* part, const JPH::RMat44& target) {
-            const auto origin = target * -part->GetShape()->GetCenterOfMass();
-            bodies().SetPositionAndRotation(part->GetID(), origin, target.GetQuaternion(), JPH::EActivation::DontActivate);
+            bodies().SetPositionAndRotation(part->GetID(), target * -part->GetShape()->GetCenterOfMass(),
+                target.GetQuaternion(), JPH::EActivation::DontActivate);
         };
         if (object)
         {
@@ -177,9 +196,10 @@ namespace MWPhysics
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        const MaskedBroadPhaseLayerFilter bpObstacles(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD);
         const auto sweep = [&](const JPH::Body* body, const JPH::RMat44& transform) {
             JPH::RShapeCast cast(body->GetShape(), JPH::Vec3::sReplicate(1), transform, direction);
-            mWorld.GetNarrowPhaseQuery().CastShape(cast, settings, pose.GetTranslation(), hits, {}, GripObstacles{});
+            mWorld.GetNarrowPhaseQuery().CastShape(cast, settings, pose.GetTranslation(), hits, bpObstacles, GripObstacles{});
         };
         if (mHeldState.fragment.empty())
             sweep(mHeldState.body, pose);
@@ -198,13 +218,14 @@ namespace MWPhysics
         const JPH::TransformedShape camera(Misc::Convert::toJolt<JPH::RVec3>(eye), JPH::Quat::sIdentity(),
             &cameraShape, JPH::BodyID());
         const auto pose = gripTransform(center, rotation);
+        const MaskedBroadPhaseLayerFilter bpObstacles(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD);
         const auto clear = [&](const JPH::Body* body, const JPH::RMat44& transform) {
             JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
             JPH::CollideShapeSettings settings;
             settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
             const auto scale = JPH::Vec3::sReplicate(1);
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), scale, transform, settings,
-                pose.GetTranslation(), hits, {}, GripObstacles{});
+                pose.GetTranslation(), hits, bpObstacles, GripObstacles{});
             camera.CollideShape(body->GetShape(), scale, transform, settings, pose.GetTranslation(), hits);
             return !hits.HadHit() || hits.mHit.mPenetrationDepth <= .1f;
         };

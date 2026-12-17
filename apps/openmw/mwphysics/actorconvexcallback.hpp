@@ -2,6 +2,7 @@
 #define OPENMW_MWPHYSICS_ACTORCONVEXCALLBACK_H
 
 #include <limits>
+#include <vector>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -30,8 +31,8 @@ namespace MWPhysics
             , mHitNormalWorld(JPH::Vec3(0.0, 0.0, 0.0))
             , mMotion(JPH::Vec3(0.0, 0.0, 0.0))
             , mPhysicsSystem(nullptr)
-            , mSelfCenterWorld(0.0f, 0.0f, 0.0f)
-            , mOrigin(0.0f, 0.0f, 0.0f)
+            , mSelfCenterWorld(JPH::RVec3::sZero())
+            , mOrigin(JPH::RVec3::sZero())
         {
         }
 
@@ -44,8 +45,8 @@ namespace MWPhysics
             , mHitNormalWorld(JPH::Vec3(0.0f, 0.0f, 0.0f))
             , mMotion(motion)
             , mPhysicsSystem(inPhysicsSystem)
-            , mSelfCenterWorld(Misc::Convert::toOsg(selfCenterWorld))
-            , mOrigin(Misc::Convert::toOsg(origin))
+            , mSelfCenterWorld(selfCenterWorld)
+            , mOrigin(origin)
         {
         }
 
@@ -101,7 +102,7 @@ namespace MWPhysics
                 if (actorA && actorB && actorA->getPeacefulPassRadius() > 0.f && actorB->getPeacefulPassRadius() > 0.f)
                 {
                     const osg::Vec3f originB = Misc::Convert::toOsg(body->GetCenterOfMassTransform().GetTranslation());
-                    const PeacefulCylinderHit cylHit = sweepPeacefulCylinders(mSelfCenterWorld,
+                    const PeacefulCylinderHit cylHit = sweepPeacefulCylinders(Misc::Convert::toOsg(mSelfCenterWorld),
                         actorA->getPeacefulPassRadius(), actorA->getHalfExtents().z(), originB,
                         actorB->getPeacefulPassRadius(), actorB->getHalfExtents().z(), Misc::Convert::toOsg(mMotion));
                     if (!cylHit.mHit)
@@ -133,10 +134,9 @@ namespace MWPhysics
                 bool isOverlapping = inResult.mPenetrationDepth != 0.0f;
                 if (isOverlapping)
                 {
-                    auto originA = mSelfCenterWorld;
-                    auto originB = Misc::Convert::toOsg(body->GetCenterOfMassTransform().GetTranslation());
+                    const JPH::RVec3 originB = body->GetCenterOfMassTransform().GetTranslation();
                     osg::Vec3f motion = Misc::Convert::toOsg(mMotion);
-                    osg::Vec3f normal = (originA - originB);
+                    osg::Vec3f normal = Misc::Convert::toOsg(JPH::Vec3(mSelfCenterWorld - originB));
                     normal.z() = 0;
                     motion.z() = 0;
 
@@ -151,7 +151,7 @@ namespace MWPhysics
                             // Get the contact properties
                             mHitCollisionObject = body;
                             mHitCollisionLayer = collisionGroup;
-                            mHitPointWorld = mOrigin + Misc::Convert::toOsg(inResult.mContactPointOn2);
+                            mHitPointWorld = Misc::Convert::toOsg(mOrigin + inResult.mContactPointOn2);
                             mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(normal);
                             mClosestHitFraction = 0.0f;
                             ForceEarlyOut();
@@ -163,11 +163,15 @@ namespace MWPhysics
 
             if (collisionGroup == Layers::PROJECTILE)
             {
-                auto* shot = static_cast<Projectile*>(Misc::Convert::toPointerFromUserData<PtrHolder>(body->GetUserData()));
-                JPH::BodyLockRead self(mPhysicsSystem->GetBodyLockInterfaceNoLock(), mMe);
-                if (self.Succeeded() && shot->isActive() && shot->isValidTarget(&self.GetBody()))
-                    shot->hit(&self.GetBody(), mOrigin + Misc::Convert::toOsg(inResult.mContactPointOn2),
-                        -Misc::Convert::toOsg(hitNormalWorld), ProjectileHitType::World);
+                if (inResult.mFraction <= mClosestHitFraction)
+                {
+                    auto* shot = static_cast<Projectile*>(
+                        Misc::Convert::toPointerFromUserData<PtrHolder>(body->GetUserData()));
+                    if (shot && shot->isActive())
+                        mProjectileHits.push_back({ shot, inResult.mFraction,
+                            Misc::Convert::toOsg(mOrigin + inResult.mContactPointOn2),
+                            -Misc::Convert::toOsg(hitNormalWorld) });
+                }
                 return;
             }
 
@@ -189,7 +193,7 @@ namespace MWPhysics
                 // Get the contact properties
                 mHitCollisionObject = body;
                 mHitCollisionLayer = collisionGroup;
-                mHitPointWorld = mOrigin + Misc::Convert::toOsg(inResult.mContactPointOn2);
+                mHitPointWorld = Misc::Convert::toOsg(mOrigin + inResult.mContactPointOn2);
                 mHitNormalWorld = hitNormalWorld;
                 mClosestHitFraction = inResult.mFraction;
             }
@@ -197,6 +201,30 @@ namespace MWPhysics
 
         bool hasHit() const { return mHitCollisionObject != nullptr; }
 
+        struct ProjectileHit
+        {
+            Projectile* mShot;
+            float mFraction;
+            osg::Vec3f mPoint;
+            osg::Vec3f mNormal;
+        };
+
+        void dispatchProjectileHits(float maxFraction) const
+        {
+            if (mProjectileHits.empty() || !mPhysicsSystem)
+                return;
+            JPH::BodyLockRead self(mPhysicsSystem->GetBodyLockInterfaceNoLock(), mMe);
+            if (!self.Succeeded())
+                return;
+            const JPH::Body& selfBody = self.GetBody();
+            for (const auto& hit : mProjectileHits)
+            {
+                if (hit.mFraction <= maxFraction && hit.mShot->isActive() && hit.mShot->isValidTarget(&selfBody))
+                    hit.mShot->hit(&selfBody, hit.mPoint, hit.mNormal, ProjectileHitType::World);
+            }
+        }
+
+        std::vector<ProjectileHit> mProjectileHits;
         float mClosestHitFraction = 1.f;
         const float mMinCollisionDot;
         const JPH::BodyID mMe;
@@ -209,8 +237,8 @@ namespace MWPhysics
 
     private:
         const JPH::PhysicsSystem* mPhysicsSystem;
-        osg::Vec3f mSelfCenterWorld;
-        osg::Vec3f mOrigin;
+        JPH::RVec3 mSelfCenterWorld;
+        JPH::RVec3 mOrigin;
     };
 }
 

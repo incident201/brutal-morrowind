@@ -3,6 +3,7 @@
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/SimShapeFilter.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -33,7 +35,7 @@ namespace MWPhysics
         {
             const JPH::Body* a;
             const JPH::Body* b;
-            JPH::Vec3 point;
+            JPH::RVec3 point;
             JPH::Vec3 normal;
             JPH::Vec3 velocityA;
             JPH::Vec3 velocityB;
@@ -43,9 +45,24 @@ namespace MWPhysics
         };
 
         float mSpeculativeContactDistance = 0.f;
-        bool mHasFlyingObjects = false;
+        std::vector<JPH::BodyID> mFlyingBodyIds;
+        struct SuperKickFilterEntry
+        {
+            JPH::CollisionGroup::GroupID ragdollGroup;
+            JPH::BodyID attackerId;
+        };
+        std::vector<SuperKickFilterEntry> mSuperKickGroups;
         bool mCrowdIsolation = false;
-        bool excluded(const JPH::Body& a, const JPH::Body& b) const { return mExcluded.contains(key(a, b)); }
+        bool excluded(const JPH::Body& a, const JPH::Body& b) const
+        {
+            const std::uint64_t maskA = bloomBit(a.GetID());
+            if ((mExcludedMask & maskA) == 0)
+                return false;
+            const std::uint64_t maskB = bloomBit(b.GetID());
+            if ((mExcludedMask & maskB) == 0)
+                return false;
+            return mExcluded.contains(key(a, b));
+        }
         void exclude(JPH::PhysicsSystem& world, const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.f);
         void forget(JPH::PhysicsSystem& world, const JPH::Body& body);
         void expireExclusions(JPH::PhysicsSystem& world, float dt);
@@ -138,6 +155,37 @@ namespace MWPhysics
         // Read-only during Update. The simulation filter is installed only
         // while a released object or a separated fragment needs it.
         std::unordered_map<std::uint64_t, Exclusion> mExcluded;
+        std::uint64_t mExcludedMask = 0;
+
+        static std::uint64_t bloomBit(JPH::BodyID id)
+        {
+            return std::uint64_t(1) << (id.GetIndex() & 63u);
+        }
+
+        void rebuildExcludedMask()
+        {
+            std::uint64_t mask = 0;
+            for (const auto& [_, pair] : mExcluded)
+                mask |= bloomBit(pair.a->GetID()) | bloomBit(pair.b->GetID());
+            mExcludedMask = mask;
+        }
+
+        bool isFlyingBody(JPH::BodyID id) const
+        {
+            return std::find(mFlyingBodyIds.begin(), mFlyingBodyIds.end(), id) != mFlyingBodyIds.end();
+        }
+
+        bool isSuperKickActorHit(const JPH::Body& link, const JPH::Body& actor) const
+        {
+            if (mSuperKickGroups.empty())
+                return false;
+            const auto group = link.GetCollisionGroup().GetGroupID();
+            const auto actorId = actor.GetID();
+            for (const auto& entry : mSuperKickGroups)
+                if (entry.ragdollGroup == group && entry.attackerId != actorId)
+                    return true;
+            return false;
+        }
 
         // Partition by body pair so unrelated islands do not serialize on a
         // single queue. Most contacts need no event (e.g. a resting pile).
@@ -198,7 +246,12 @@ namespace MWPhysics
                 const auto& link = &actor == &a ? b : a;
                 const bool underfoot = towardsActor.GetZ() > .5f && point.GetZ() < actor.GetCenterOfMassPosition().GetZ();
                 const bool deep = manifold.mPenetrationDepth > mSpeculativeContactDistance;
-                if (underfoot || deep)
+                // Let a SuperKick projectile ragdoll pass through live victim capsules as a sensor
+                // during this step so Jolt does not bounce it backward off an infinite-mass kinematic
+                // NPC before afterSuperKickStep transfers momentum and knocks the victim down.
+                if (isSuperKickActorHit(link, actor))
+                    settings.mIsSensor = true;
+                else if (underfoot || deep)
                     settings.mIsSensor |= (underfoot && deep)
                         || link.GetPointVelocity(point).Dot(towardsActor) <= 0.f;
             }
@@ -227,14 +280,15 @@ namespace MWPhysics
             const bool overhead = (actorFirst || b.GetObjectLayer() == Layers::ACTOR) && !settings.mIsSensor
                 && (layer == Layers::RAGDOLL || Layers::group(layer) == Layers::PROP) && !(layer & Layers::HELD)
                 && source.IsDynamic() && source.GetLinearVelocity().GetZ() <= -FallingImpact::MinimumSpeed;
-            const bool ordinary = foot || mHasFlyingObjects || Layers::group(a.GetObjectLayer()) == Layers::PROP
+            const bool isFlying = !mFlyingBodyIds.empty() && (isFlyingBody(a.GetID()) || isFlyingBody(b.GetID()));
+            const bool ordinary = foot || isFlying || Layers::group(a.GetObjectLayer()) == Layers::PROP
                 || Layers::group(b.GetObjectLayer()) == Layers::PROP;
             if (!ordinary && !overhead)
                 return;
             const auto point = manifold.GetWorldSpaceContactPointOn1(0);
             const auto normal = manifold.mWorldSpaceNormal;
             const auto speed = (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(normal);
-            if (!foot && !mHasFlyingObjects && speed < 20.f)
+            if (!foot && !isFlying && speed < 20.f)
                 return;
             bool falling = false;
             if (overhead)
@@ -248,9 +302,53 @@ namespace MWPhysics
                 return;
             auto& queue = mQueues[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size()];
             std::lock_guard lock(queue.mutex);
-            queue.contacts.push_back({ &a, &b, JPH::Vec3(point), normal, a.GetLinearVelocity(),
+            queue.contacts.push_back({ &a, &b, point, normal, a.GetLinearVelocity(),
                 b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling });
         }
+    };
+
+    // O(1) active-body tracking via Jolt's native BodyActivationListener.
+    class BodyActivationTracker final : public JPH::BodyActivationListener
+    {
+    public:
+        BodyActivationTracker(const JPH::PhysicsSystem& world, std::size_t maxBodies)
+            : mWorld(world)
+            , mBucket(maxBodies)
+        {
+            for (auto& slot : mBucket)
+                slot.store(0, std::memory_order_relaxed);
+        }
+
+        void OnBodyActivated(const JPH::BodyID& id, JPH::uint64) override { onActivated(id); }
+        void OnBodyDeactivated(const JPH::BodyID& id, JPH::uint64) override { onDeactivated(id); }
+
+        std::size_t activeRagdolls() const
+        {
+            const int v = mActiveRagdolls.load(std::memory_order_relaxed);
+            return v > 0 ? static_cast<std::size_t>(v) : 0;
+        }
+
+        std::size_t activeProps() const
+        {
+            const int v = mActiveProps.load(std::memory_order_relaxed);
+            return v > 0 ? static_cast<std::size_t>(v) : 0;
+        }
+
+    private:
+        void onActivated(const JPH::BodyID& id);
+        void onDeactivated(const JPH::BodyID& id);
+        void addBucket(std::uint8_t bucket, int delta)
+        {
+            if (bucket == 1)
+                mActiveRagdolls.fetch_add(delta, std::memory_order_relaxed);
+            else if (bucket == 2)
+                mActiveProps.fetch_add(delta, std::memory_order_relaxed);
+        }
+
+        const JPH::PhysicsSystem& mWorld;
+        std::vector<std::atomic<std::uint8_t>> mBucket;
+        std::atomic<int> mActiveRagdolls{ 0 };
+        std::atomic<int> mActiveProps{ 0 };
     };
 }
 

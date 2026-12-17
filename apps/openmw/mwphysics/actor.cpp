@@ -1,4 +1,5 @@
 #include "actor.hpp"
+#include "dynamics.hpp"
 
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -83,7 +84,7 @@ namespace MWPhysics
 
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                if (Layers::group(layer) == Layers::PROP)
+                if (Layers::group(layer) == Layers::PROP && layer != Layers::FURNITURE)
                     return false;
                 return mBase.ShouldCollide(layer);
             }
@@ -221,15 +222,15 @@ namespace MWPhysics
                     shape = new JPH::BoxShape(JPH::Vec3(3.f, 2.f, 2.f));
                 JPH::BodyCreationSettings settings(shape, Misc::Convert::toJolt<JPH::RVec3>(position),
                     Misc::Convert::toJolt(rotation), JPH::EMotionType::Dynamic, Layers::LOOSE_MESH);
-                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-                settings.mMassPropertiesOverride.mMass = .65f;
-                settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+                configureDynamicBody(settings, .65f);
                 settings.mFriction = .8f;
                 if (!resume)
                 {
                     const float sign = side ? 1.f : -1.f;
+                    const auto* baseNode = mPtr.getRefData().getBaseNode();
+                    const osg::Quat facing = baseNode ? baseNode->getAttitude() : mRotation;
                     settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(
-                        mRotation * osg::Vec3f(sign * 56.f, 44.f, 52.f));
+                        facing * osg::Vec3f(sign * 56.f, 44.f, 52.f));
                     settings.mAngularVelocity = JPH::Vec3(5.f, sign * 8.f, 2.f);
                 }
                 body = mTaskScheduler->bodies().CreateBody(settings);
@@ -351,9 +352,11 @@ namespace MWPhysics
             const auto center = Misc::Convert::toJolt<JPH::RVec3>(
                 mPosition + mRotation * osg::componentMultiply(mMeshTranslation, mScale));
             StandingClearanceCallback callback;
+            const int clearanceMask = getCollisionMask() & ~Layers::PROJECTILE;
             world->GetNarrowPhaseQuery().CollideShape(mStandingShape, JPH::Vec3::sReplicate(1.f),
                 JPH::RMat44::sRotationTranslation(Misc::Convert::toJolt(mRotation), center), {}, center,
-                callback, {}, StandingClearanceLayerFilter(getCollisionMask() & ~Layers::PROJECTILE),
+                callback, MaskedBroadPhaseLayerFilter(clearanceMask | Layers::DYNAMIC_WORLD, Layers::ACTOR),
+                StandingClearanceLayerFilter(clearanceMask),
                 JPH::IgnoreSingleBodyFilter(getPhysicsBody()));
             blocked = callback.ShouldEarlyOut();
             if (blocked && !low)
@@ -373,13 +376,26 @@ namespace MWPhysics
         return blocked;
     }
 
-    void Actor::updateCollisionObjectPosition()
+    void Actor::updateCollisionObjectPosition(float kinematicDt)
     {
         std::scoped_lock lock(mPositionMutex);
-        updateCollisionObjectPositionUnsafe();
+        updateCollisionObjectPositionUnsafe(kinematicDt);
     }
 
-    void Actor::updateCollisionObjectPositionUnsafe()
+    void Actor::snapKinematicPosition()
+    {
+        std::scoped_lock lock(mPositionMutex);
+        if (!mPhysicsBody || !mPhysicsBody->IsInBroadPhase() || !mPhysicsBody->IsActive())
+            return;
+        auto& bodies = mTaskScheduler->bodies();
+        const JPH::RVec3 targetPos = Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition);
+        bodies.SetPositionAndRotationWhenChanged(
+            getPhysicsBody(), targetPos, Misc::Convert::toJolt(mRotation), JPH::EActivation::DontActivate);
+        bodies.SetLinearAndAngularVelocity(getPhysicsBody(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        bodies.DeactivateBody(getPhysicsBody());
+    }
+
+    void Actor::updateCollisionObjectPositionUnsafe(float kinematicDt)
     {
         const JPH::Shape* shape = mSlideCollisionLow ? mSlideShape : mStandingShape;
         auto& bodies = mTaskScheduler->bodies();
@@ -391,9 +407,20 @@ namespace MWPhysics
         if (shapeChanged)
             bodies.SetShape(getPhysicsBody(), shape, false, JPH::EActivation::DontActivate);
         const JPH::RVec3 newPos = Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition);
-        bodies.SetPositionAndRotationWhenChanged(
-            getPhysicsBody(), newPos, Misc::Convert::toJolt(mRotation), JPH::EActivation::DontActivate);
-        if (wasActiveActor && (shapeChanged || (newPos - oldPos).LengthSq() > .25f))
+        const JPH::Quat newRot = Misc::Convert::toJolt(mRotation);
+        const double distSq = (newPos - oldPos).LengthSq();
+        if (kinematicDt > 0.f && wasActiveActor && !shapeChanged && distSq > 1e-4 && distSq < 256.0 * 256.0)
+        {
+            // Give Jolt's solver real kinematic velocity during the upcoming dynamics step
+            // so moving actors naturally push dynamic props and wake resting contacts.
+            bodies.MoveKinematic(getPhysicsBody(), newPos, newRot, kinematicDt);
+        }
+        else
+        {
+            bodies.SetPositionAndRotationWhenChanged(
+                getPhysicsBody(), newPos, newRot, JPH::EActivation::DontActivate);
+        }
+        if (wasActiveActor && (shapeChanged || distSq > .25))
             wakeActorOverheadSupport(bodies, oldBounds);
     }
 

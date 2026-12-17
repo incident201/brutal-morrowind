@@ -108,10 +108,23 @@ namespace MWPhysics
             };
             swingDrive = setup(motor.GetSwingMotorSettings(), (clamped & ~twistMask) != 0);
             twistDrive = setup(motor.GetTwistMotorSettings(), (clamped & twistMask) != 0);
-            motor.SetSwingMotorState(swingDrive == Drive::Off ? JPH::EMotorState::Off : JPH::EMotorState::PositionAndVelocity);
-            motor.SetTwistMotorState(twistDrive == Drive::Off ? JPH::EMotorState::Off : JPH::EMotorState::PositionAndVelocity);
-            if (swingDrive != Drive::Off || twistDrive != Drive::Off)
+            const auto motorMode = [&](Drive d, const JPH::MotorSettings& s) {
+                if (d == Drive::Off)
+                    return JPH::EMotorState::Off;
+                // Pure damping drives (zero stiffness) use Jolt's Velocity motor mode cleanly.
+                if (d == Drive::Tone && s.mSpringSettings.mMode == JPH::ESpringMode::StiffnessAndDamping
+                    && s.mSpringSettings.mStiffness == 0.f)
+                    return JPH::EMotorState::Velocity;
+                return JPH::EMotorState::PositionAndVelocity;
+            };
+            const auto swingMode = motorMode(swingDrive, motor.GetSwingMotorSettings());
+            const auto twistMode = motorMode(twistDrive, motor.GetTwistMotorSettings());
+            motor.SetSwingMotorState(swingMode);
+            motor.SetTwistMotorState(twistMode);
+            if (swingMode == JPH::EMotorState::PositionAndVelocity || twistMode == JPH::EMotorState::PositionAndVelocity)
                 motor.SetTargetOrientationCS(clamped ? swing * twist : neutral);
+            if (swingMode == JPH::EMotorState::Velocity || twistMode == JPH::EMotorState::Velocity)
+                motor.SetTargetAngularVelocityCS(JPH::Vec3::sZero());
         }
     };
 
@@ -244,6 +257,8 @@ namespace MWPhysics
         // head off it, even when neither shape has changed since saving.
         unsigned overlappingIslands() const
         {
+            if (!mFilter || !mWorld)
+                return 0;
             unsigned mask = 0;
             const float distance = mWorld->GetPhysicsSettings().mSpeculativeContactDistance;
             for (std::size_t a = 0; a < mBodies.size(); ++a)
@@ -260,12 +275,14 @@ namespace MWPhysics
                 mWorld->GetBodyInterface().ActivateBody(body->GetID());
         }
 
-        void allowCollision(const JPH::Body* a, const JPH::Body* b, bool enabled)
+        bool allowCollision(const JPH::Body* a, const JPH::Body* b, bool enabled)
         {
+            if (!mFilter || !a || !b)
+                return false;
             const auto i = a->GetCollisionGroup().GetSubGroupID();
             const auto j = b->GetCollisionGroup().GetSubGroupID();
             if (mFilter->IsCollisionEnabled(i, j) == enabled)
-                return;
+                return false;
             if (enabled)
                 mFilter->EnableCollision(i, j);
             else
@@ -273,6 +290,7 @@ namespace MWPhysics
             if (mDirtyContacts.empty())
                 mDirtyContacts.resize(mBodies.size());
             mDirtyContacts[i] = mDirtyContacts[j] = 1;
+            return true;
         }
 
         void flushCollisionFilters(JPH::PhysicsSystem* world)
@@ -1200,6 +1218,15 @@ namespace MWPhysics
             // Once the joint is gone, Jolt must be able to separate even
             // touching pieces. Waiting for an air gap lets them fall asleep
             // inside one another, especially when reloading a split torso.
+            if (!mFilter && !mBodies.empty())
+            {
+                mFilter = new JPH::GroupFilterTable(static_cast<unsigned>(mBodies.size()));
+                const auto group = mBodies.front()->GetID().GetIndexAndSequenceNumber();
+                for (std::size_t i = 0; i < mBodies.size(); ++i)
+                    mBodies[i]->SetCollisionGroup(JPH::CollisionGroup(mFilter, group, i));
+            }
+            mFragmentCollisionPairsEnabled = 0;
+            mHeadCollisionPairsEnabled = 0;
             for (std::size_t a = 0; a < mBodies.size(); ++a)
                 for (std::size_t b = a + 1; b < mBodies.size(); ++b)
                     if (!sameFragment(a, b))
@@ -1463,6 +1490,8 @@ namespace MWPhysics
             result["maxAngularViolation"] = maxViolation;
             return result;
         }
+
+        float simulatedAge() const override { return mSimulatedAge; }
 
         bool collisionCandidate(std::size_t a, std::size_t b) const
         {

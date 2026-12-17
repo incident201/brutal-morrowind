@@ -3,9 +3,12 @@
 #include "sackjoint.hpp"
 #include "dynamics.hpp"
 #include "mtphysics.hpp"
+#include "../mwworld/class.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadbook.hpp>
 #include <components/misc/convert.hpp>
+#include <components/misc/strings/lower.hpp>
 #include <components/nifosg/nifloader.hpp>
 #include <components/nifosg/particle.hpp>
 #include "objectkick.hpp"
@@ -46,14 +49,52 @@ namespace MWPhysics
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
     }
 
+    bool Object::isPaperProp(const MWWorld::Ptr& ptr)
+    {
+        if (ptr.isEmpty())
+            return false;
+        if (ptr.getType() == ESM::REC_BOOK)
+        {
+            if (const auto* book = ptr.get<ESM::Book>()->mBase; book && book->mData.mIsScroll)
+                return true;
+        }
+        const std::string model = Misc::StringUtils::lowerCase(ptr.getClass().getModel(ptr).value());
+        const std::string id = Misc::StringUtils::lowerCase(ptr.getCellRef().getRefId().toString());
+        const auto hasWord = [](std::string_view text) {
+            for (const std::string_view word : { "scroll", "paper", "parchment", "note", "letter", "sheet", "pamphlet" })
+                if (text.find(word) != std::string_view::npos)
+                    return true;
+            return false;
+        };
+        return hasWord(model) || hasWord(id);
+    }
+
     JPH::ShapeRefC Object::scaledShape(bool movement) const
     {
-        const auto scale = isDynamic() ? mScale / mDynamicInitialScale : mScale;
+        const float scale = isDynamic() ? mScale / mDynamicInitialScale : mScale;
         const JPH::Shape* shape = isDynamic() ? mDynamicShape.GetPtr()
             : (!movement && mMovementHull ? mShapeInstance->mRigidSurface : mShapeInstance->mCollisionShape).GetPtr();
-        if (scale == 1.f)
+        if (!shape)
+            return nullptr;
+        float combinedScale = scale;
+        if (shape->GetSubType() == JPH::EShapeSubType::Scaled)
+        {
+            const auto* existing = static_cast<const JPH::ScaledShape*>(shape);
+            const JPH::Vec3 prev = existing->GetScale();
+            if (std::abs(prev.GetX() - prev.GetY()) < 1e-4f && std::abs(prev.GetX() - prev.GetZ()) < 1e-4f)
+            {
+                combinedScale *= prev.GetX();
+                shape = existing->GetInnerShape();
+            }
+        }
+        if (!std::isfinite(combinedScale) || combinedScale <= 1e-4f)
+            combinedScale = 1.f;
+        if (std::abs(combinedScale - 1.f) < 1e-5f)
             return shape;
-        return new JPH::ScaledShape(shape, JPH::Vec3::sReplicate(scale));
+        const JPH::Vec3 s = JPH::Vec3::sReplicate(combinedScale);
+        if (!shape->IsValidScale(s))
+            return shape;
+        return new JPH::ScaledShape(shape, s);
     }
 
     void Object::createStatic()
@@ -163,10 +204,31 @@ namespace MWPhysics
             || settings.mLinearVelocity.LengthSq() > 2000.f * 2000.f
             || settings.mAngularVelocity.LengthSq() > 200.f * 200.f)
             throw std::runtime_error("Invalid dynamic item motion");
+        const bool paper = !mScenery && !release && isPaperProp(getPtr());
+        JPH::Vec3 sheetNormal = JPH::Vec3::sAxisZ();
+        bool isSheet = false;
+        if (paper)
+        {
+            const JPH::Vec3 ext = shape->GetLocalBounds().GetExtent();
+            const float ax[3] = { ext.GetX(), ext.GetY(), ext.GetZ() };
+            int minAxis = 0;
+            if (ax[1] < ax[minAxis])
+                minAxis = 1;
+            if (ax[2] < ax[minAxis])
+                minAxis = 2;
+            const float maxAxis = std::max({ ax[0], ax[1], ax[2] });
+            // Flat sheets / unrolled notes / open parchment: thin along one axis.
+            if (ax[minAxis] <= 2.5f && maxAxis >= ax[minAxis] * 2.5f)
+            {
+                isSheet = true;
+                sheetNormal = minAxis == 0 ? JPH::Vec3::sAxisX()
+                    : (minAxis == 1 ? JPH::Vec3::sAxisY() : JPH::Vec3::sAxisZ());
+            }
+        }
         if (mScenery)
             configureFurnishing(settings, mass);
         else
-            configureProp(settings, mass, release);
+            configureProp(settings, mass, release, isSheet);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
 
         JPH::Body* body = mTaskScheduler->createPhysicsBody(settings);
@@ -177,6 +239,8 @@ namespace MWPhysics
         mDynamicMass = mass;
         mDynamicInitialScale = mScale;
         mDynamicShape = shape;
+        mSheet = isSheet;
+        mSheetNormal = sheetNormal;
         mDynamicTransform = body->GetWorldTransform();
         mDynamicTransformReady = false;
         mTaskScheduler->addCollisionObject(body, true);
@@ -198,7 +262,7 @@ namespace MWPhysics
 
     void Object::makeGrabbableDynamic(float mass, const std::vector<osg::Vec3f>& vertices)
     {
-        mass = std::clamp(mass, .1f, 500.f);
+        mass = std::clamp(mass, .03f, 500.f);
         if (!isDynamic())
             createDynamic(mass, vertices, {}, {}, false);
         else
@@ -213,7 +277,7 @@ namespace MWPhysics
     {
         if (!isDynamic())
             return;
-        mass = std::clamp(mass, .05f, 500.f);
+        mass = std::clamp(mass, .03f, 500.f);
         const auto configure = [this](JPH::Body& part, float weight) {
             auto properties = part.GetShape()->GetMassProperties();
             properties.ScaleToMass(weight);

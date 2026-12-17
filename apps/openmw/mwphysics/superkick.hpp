@@ -18,7 +18,7 @@ namespace MWPhysics::SuperKick
     constexpr float Lifetime = 10;
     constexpr float MinimumContactSpeed = 80;
     constexpr float MomentumShare = float(.22);
-    constexpr float MaximumTransferSpeed = 250;
+    constexpr float MaximumTransferSpeed = 460;
     constexpr int WorldMask = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP;
 
     inline bool finite(const JPH::Vec3& v)
@@ -26,10 +26,16 @@ namespace MWPhysics::SuperKick
         return std::isfinite(v.GetX()) && std::isfinite(v.GetY()) && std::isfinite(v.GetZ());
     }
 
+    inline bool finite(JPH::RVec3Arg v)
+    {
+        return std::isfinite(v.GetX()) && std::isfinite(v.GetY()) && std::isfinite(v.GetZ());
+    }
+
     struct Witness
     {
         const JPH::Body* actor = nullptr;
-        JPH::Vec3 point{ 0, 0, 0 }, normal{ 0, 0, 0 };
+        JPH::RVec3 point{ 0, 0, 0 };
+        JPH::Vec3 normal{ 0, 0, 0 };
         float fraction = 1;
         unsigned part = 0;
         bool overlap = false;
@@ -70,7 +76,7 @@ namespace MWPhysics::SuperKick
             }
             if (!actors.contains(other) || normal.IsNearZero() || (overlap && hit.mPenetrationDepth < 0.f))
                 return;
-            const JPH::Vec3 point(base + hit.mContactPointOn2);
+            const JPH::RVec3 point = base + hit.mContactPointOn2;
             if (!finite(point) || !finite(normal))
                 return;
             const Witness witness{ other, point, normal, fraction, 0, overlap };
@@ -82,20 +88,22 @@ namespace MWPhysics::SuperKick
                 *found = witness;
         };
 
+        const MaskedBroadPhaseLayerFilter bpTargets(WorldMask | Layers::ACTOR);
+        const MaskedBroadPhaseLayerFilter bpWorld(WorldMask);
         if (!actors.empty() && !displacement.IsNearZero())
         {
             JPH::AllHitCollisionCollector<JPH::CastShapeCollector> swept;
             JPH::ShapeCastSettings settings;
             settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
             query.CastShape(JPH::RShapeCast(limb.GetShape(), scale, from, displacement), settings,
-                base, swept, {}, targets);
+                base, swept, bpTargets, targets);
             for (const auto& hit : swept.mHits)
                 collect(hit, hit.mFraction, false);
         }
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> end;
         JPH::CollideShapeSettings settings;
         settings.mMaxSeparationDistance = .04f;
-        query.CollideShape(limb.GetShape(), scale, to, settings, base, end, {}, targets);
+        query.CollideShape(limb.GetShape(), scale, to, settings, base, end, bpTargets, targets);
         for (const auto& hit : end.mHits)
             collect(hit, 1.f, true);
 
@@ -103,7 +111,7 @@ namespace MWPhysics::SuperKick
             if (hit.fraction > worldFraction + 1.e-4f)
                 return true;
             JPH::RayCastResult obstruction;
-            return query.CastRay(JPH::RRayCast(base, hit.point - JPH::Vec3(base)), obstruction, {},
+            return query.CastRay(JPH::RRayCast(base, JPH::Vec3(hit.point - base)), obstruction, bpWorld,
                 MaskedObjectLayerFilter(WorldMask)) && obstruction.mFraction < .999f;
         }));
         return result;

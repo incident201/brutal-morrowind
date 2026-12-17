@@ -20,6 +20,34 @@ namespace MWPhysics
         }
     };
 
+    class MaskedBroadPhaseLayerFilter final : public JPH::BroadPhaseLayerFilter
+    {
+    public:
+        explicit MaskedBroadPhaseLayerFilter(int mask, int group = 0)
+            : mWorld((mask & (Layers::WORLD | Layers::HEIGHTMAP | Layers::CAMERA_ONLY | Layers::MOVEMENT_HULL
+                         | Layers::RIGID_SURFACE))
+                  != 0)
+            , mMoving((mask & (Layers::DYNAMIC_WORLD | Layers::ACTOR | Layers::DOOR | Layers::FOOT)) != 0
+                  || (group == Layers::ACTOR && (mask & Layers::ACTOR) != 0))
+            , mQueryOnly((mask & (Layers::PROJECTILE | Layers::WATER | Layers::VISUAL_ONLY)) != 0)
+        {
+        }
+
+        bool ShouldCollide(JPH::BroadPhaseLayer layer) const override
+        {
+            if (layer == BroadPhaseLayers::WORLD)
+                return mWorld;
+            if (layer == BroadPhaseLayers::MOVING)
+                return mMoving;
+            return mQueryOnly;
+        }
+
+    private:
+        bool mWorld;
+        bool mMoving;
+        bool mQueryOnly;
+    };
+
     class MaskedObjectLayerFilter final : public JPH::ObjectLayerFilter
     {
     public:
@@ -47,10 +75,10 @@ namespace MWPhysics
                 return false;
             // The camera's floor and head anchor follow fixed scenery.
             // A dropped item is only an obstacle at the actual eye.
-            if (layer == Layers::FURNITURE)
-                return (mMask & Layers::PROP) != 0;
             if (mGroup == Layers::CAMERA_ONLY && (layer & Layers::DYNAMIC_WORLD))
                 return false;
+            if (layer == Layers::FURNITURE)
+                return (mMask & Layers::PROP) != 0;
             if (!(mMask & Layers::group(layer)))
                 return false;
             if (mGroup == Layers::ACTOR && (layer & Layers::DYNAMIC_WORLD) && !(mMask & Layers::ACTOR))

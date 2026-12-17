@@ -176,13 +176,17 @@ return {
             or not types.Item.objectIsInstance(item) then return end
         world.wakeDynamicProp(item)
     end, BrutalPlayObjectSound3d = function(data)
-        if not S.get('combatSounds') or type(data) ~= 'table' or type(data.file) ~= 'string' then return end
-        if data.file:sub(1, #soundPrefix) ~= soundPrefix or not vfs.fileExists(data.file) then return end
+        if not S.get('combatSounds') or type(data) ~= 'table' then return end
         local target = data.object
         if not target or not target:isValid() or not target.enabled or not target.cell then return end
-        core.sound.playSoundFile3d(data.file, target, {
+        local opts = {
             volume = math.max(0.05, math.min(1, tonumber(data.volume) or 0.5)),
             pitch = math.max(0.5, math.min(2, tonumber(data.pitch) or 1)),
-        })
+        }
+        if type(data.file) == 'string' and data.file:sub(1, #soundPrefix) == soundPrefix and vfs.fileExists(data.file) then
+            core.sound.playSoundFile3d(data.file, target, opts)
+        elseif type(data.soundId) == 'string' and data.soundId ~= '' then
+            core.sound.playSound3d(data.soundId, target, opts)
+        end
     end},
 }

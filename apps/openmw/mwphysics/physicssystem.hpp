@@ -670,8 +670,7 @@ namespace MWPhysics
         std::unique_ptr<MWWater> mWater;
         std::unique_ptr<MWRender::JoltDebugDrawer> mDebugDrawer;
 
-        std::size_t mSimulationsCounter = 0;
-        std::array<std::vector<Simulation>, 2> mSimulations;
+        std::vector<Simulation> mSimulations;
         std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> mActorsPositions;
         MWWorld::Ptr mHeldObject;
         unsigned mHeldFragment = 0;

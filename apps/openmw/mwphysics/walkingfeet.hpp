@@ -36,6 +36,8 @@ namespace MWPhysics
                 const float scale = radius / 8.f;
                 const float mass = (sliding ? 4.f : 1.25f) * scale * scale;
                 configureDynamicBody(bodySettings, mass);
+                bodySettings.mAllowedDOFs = JPH::EAllowedDOFs::TranslationX
+                    | JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ;
                 bodySettings.mGravityFactor = 0.f;
                 bodySettings.mLinearVelocity = velocity;
                 bodySettings.mFriction = .4f;
@@ -72,20 +74,36 @@ namespace MWPhysics
             // animal. Lift it at the end of the stride and plant it again
             // only in free space. Never insert a new body inside the animal.
             if (boot && (boot->radius != radius || boot->sliding != sliding
-                    || (position - boot->body->GetPosition()).LengthSq() > 16.f * radius * radius))
+                    || (position - boot->body->GetPosition()).LengthSq() > 16.f * radius * radius
+                    || (position - boot->anchor).LengthSq() > 512.f * 512.f))
                 boot.reset();
             if (!boot)
             {
                 JPH::SphereShape shape(radius);
                 shape.SetEmbedded();
+                JPH::RVec3 spawnPos = position;
+                {
+                    // Avoid spawning the boot sphere embedded inside the floor/terrain beneath the foot.
+                    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> floorHits;
+                    tasks.world().GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1),
+                        JPH::RMat44::sTranslation(spawnPos), {}, spawnPos, floorHits,
+                        JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD),
+                        MaskedObjectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP));
+                    if (floorHits.HadHit() && floorHits.mHit.mPenetrationDepth > 0.25f)
+                    {
+                        const JPH::Vec3 up = -floorHits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                        if (up.GetZ() > 0.5f)
+                            spawnPos += JPH::RVec3(up * std::min(floorHits.mHit.mPenetrationDepth, radius));
+                    }
+                }
                 JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
                 tasks.world().GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1),
-                    JPH::RMat44::sTranslation(position), {}, position, hits,
+                    JPH::RMat44::sTranslation(spawnPos), {}, spawnPos, hits,
                     JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
                     JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL));
                 if (hits.HadHit())
                     return;
-                boot = std::make_unique<Boot>(tasks, position, velocity, radius, sliding);
+                boot = std::make_unique<Boot>(tasks, spawnPos, velocity, radius, sliding);
             }
 
             boot->motor->SetTargetPositionCS(JPH::Vec3(position - boot->anchor));

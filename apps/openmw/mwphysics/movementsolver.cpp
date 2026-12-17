@@ -7,6 +7,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/InternalEdgeRemovingCollector.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/ShapeFilter.h>
 
@@ -65,7 +66,7 @@ namespace MWPhysics
                 // ignore overlap if we're moving in the same direction as it would push us out (don't change this to
                 // >=, that would break detection when not moving)
                 JPH::Vec3 worldSpaceNormal = -inResult.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-                if (worldSpaceNormal.Dot(mVelocity) > 0.0)
+                if (worldSpaceNormal.Dot(mVelocity) > 0.0f)
                     return;
 
                 auto delta = worldSpaceNormal * inResult.mPenetrationDepth;
@@ -326,7 +327,8 @@ namespace MWPhysics
             if ((newPosition - nextpos).length2() > 0.0001)
             {
                 // trace to where character would go if there were no obstructions
-                tracer.doTrace(actor.mCollisionObject->GetID(), newPosition, nextpos, collisionWorld, actor.mCollisionMask);
+                tracer.doTrace(actor.mCollisionObject->GetID(), newPosition, nextpos, collisionWorld,
+                    actor.mCollisionMask, true);
 
                 // check for obstructions
                 if (tracer.mFraction >= 1.0f)
@@ -897,8 +899,16 @@ namespace MWPhysics
             // Probe the candidate transform without moving the live actor. Other
             // workers may be querying its current pose at the same time.
             int mask = actor.mCollisionMask & ~(Layers::ACTOR | Layers::PROJECTILE);
+            JPH::CollideShapeSettings settings;
+            settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideWithAll;
+            settings.mCollectFacesMode = JPH::ECollectFacesMode::CollectFaces;
+            JPH::InternalEdgeRemovingCollector edgeCollector(callback,
+                collisionWorld->GetPhysicsSettings().mInternalEdgeRemovalVertexToleranceSq);
             collisionWorld->GetNarrowPhaseQuery().CollideShape(actor.mCollisionObject->GetShape(),
-                JPH::Vec3::sReplicate(1), transform, {}, center, callback, {}, MaskedObjectLayerFilter(mask, Layers::ACTOR));
+                JPH::Vec3::sReplicate(1), transform, settings, center, edgeCollector,
+                MaskedBroadPhaseLayerFilter(mask, Layers::ACTOR),
+                MaskedObjectLayerFilter(mask, Layers::ACTOR));
+            edgeCollector.Flush();
             return callback;
         };
 

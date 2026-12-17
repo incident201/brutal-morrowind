@@ -33,6 +33,8 @@ namespace MWPhysics
     }
 
     class ContactEvents;
+    class BodyActivationTracker;
+    class DynamicsStepListener;
 
     int physicsWorkerCount(int requested, unsigned int logicalProcessors);
 
@@ -260,12 +262,14 @@ namespace MWPhysics
         JPH::Body* createPhysicsBody(const JPH::BodyCreationSettings& settings);
         void addCollisionObject(JPH::Body* body, bool activate = false);
         void destroyCollisionObject(JPH::Body* body);
+        void forgetBodyExclusions(const JPH::Body& body);
         void resetDynamicObjectHistory(const Object& object);
         void updateSingleAabb(const std::shared_ptr<PtrHolder>& ptr);
         bool getLineOfSight(const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2);
         PtrHolder* getUserPointer(const JPH::Body* object) const;
 
     private:
+        friend class DynamicsStepListener;
         bool hasLineOfSight(const Actor* actor1, const Actor* actor2) const;
         void refreshLOSCache();
         std::tuple<unsigned, float> calculateStepConfig(float timeAccum) const;
@@ -274,6 +278,8 @@ namespace MWPhysics
         JoltObjectVsBroadPhaseLayerFilter mTrees;
         JoltObjectLayerPairFilter mPairs;
         std::unique_ptr<ContactEvents> mContacts;
+        std::unique_ptr<BodyActivationTracker> mActivationTracker;
+        std::unique_ptr<DynamicsStepListener> mStepListener;
         std::unique_ptr<JPH::TempAllocator> mAllocator;
         std::unique_ptr<JPH::JobSystem> mJobs;
         JPH::PhysicsSystem mWorld;
@@ -316,6 +322,8 @@ namespace MWPhysics
         {
             DynamicTransformHistory history;
             float waterDensity;
+            bool isSheet = false;
+            JPH::Vec3 sheetNormal = JPH::Vec3::sAxisZ();
             JPH::Vec3 wallOffset = JPH::Vec3::sZero();
             bool publishedSleep = false;
             bool refreshLoad = false;

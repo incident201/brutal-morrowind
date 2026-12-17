@@ -20,9 +20,10 @@
 
 namespace MWPhysics
 {
-    int propCollisionSteps(const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps)
+    int propCollisionSteps(
+        const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps, int stepCap)
     {
-        if (!body.IsActive() || !body.IsDynamic())
+        if (!body.IsActive() || !body.IsDynamic() || currentSteps >= stepCap)
             return currentSteps;
 
         // A crate's own inner radius says nothing about a small item or
@@ -48,21 +49,19 @@ namespace MWPhysics
             world.GetBroadPhaseQuery().CollideAABox(
                 swept, targets, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), Supports());
             if (targets.HadHit())
-                currentSteps = std::min(maxCollisionSteps, static_cast<int>(std::ceil(-displacement.GetZ() / supportTravel)));
+                currentSteps = std::min(stepCap, static_cast<int>(std::ceil(-displacement.GetZ() / supportTravel)));
         }
 
-        // Jolt rotates before LinearCast. A contact at one end of a shaft
-        // can spin it across a thin surface even if it entered the step
-        // without any angular velocity. Resolve both the incoming motion
-        // and the arc of a tip to within a diameter per collision step.
+        // Jolt rotates before LinearCast, whereas linear translation is already
+        // protected by LinearCast CCD. Only escalate world substeps when rotational
+        // tip arc exceeds an inner diameter near contact.
         const auto* shape = body.GetShape();
         const float diameter = 2.f * shape->GetInnerRadius();
         const float covered = diameter * currentSteps;
-        const float travelSq = displacement.LengthSq();
         const auto turn = body.GetAngularVelocity() * dt;
         const auto bounds = shape->GetLocalBounds();
         const auto corner = JPH::Vec3::sMax(bounds.mMin.Abs(), bounds.mMax.Abs());
-        if (std::max(travelSq, turn.LengthSq() * corner.LengthSq()) <= covered * covered)
+        if (turn.LengthSq() * corner.LengthSq() <= covered * covered)
             return currentSteps;
 
         // Spinning about a shaft's own axis moves its tips very little.
@@ -71,12 +70,10 @@ namespace MWPhysics
         const auto arc = [&](JPH::Vec3Arg r) { return local.Cross(r).LengthSq(); };
         const float arcSq = std::max({ arc(corner), arc(corner * JPH::Vec3(-1, 1, 1)),
             arc(corner * JPH::Vec3(1, -1, 1)), arc(corner * JPH::Vec3(1, 1, -1)) });
-        const float distanceSq = std::max(travelSq, arcSq);
-        if (distanceSq <= covered * covered)
+        if (arcSq <= covered * covered)
             return currentSteps;
 
-        // LinearCast already covers translation through open space. Pay for
-        // extra world steps only near contact or within rotational reach.
+        // Pay for extra world steps only near contact or within rotational reach.
         const auto& physics = world.GetPhysicsSettings();
         JPH::CollideShapeSettings settings;
         settings.mMaxSeparationDistance = physics.mSpeculativeContactDistance + physics.mPenetrationSlop + std::sqrt(arcSq);
@@ -88,9 +85,9 @@ namespace MWPhysics
             world.GetDefaultLayerFilter(layer), JPH::IgnoreSingleBodyFilter(body.GetID()));
         if (!hits.HadHit())
             return currentSteps;
-        if (distanceSq >= JPH::Square(diameter * maxCollisionSteps))
-            return maxCollisionSteps;
-        return static_cast<int>(std::ceil(std::sqrt(distanceSq) / diameter));
+        if (arcSq >= JPH::Square(diameter * stepCap))
+            return stepCap;
+        return std::min(stepCap, static_cast<int>(std::ceil(std::sqrt(arcSq) / diameter)));
     }
 
     void PhysicsTaskScheduler::setWater(bool enabled, float height)
@@ -101,8 +98,10 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::applyWaterToDynamicProps(float dt)
     {
-        if (mWaterEnabled)
-            for (const auto& [body, prop] : mDynamicTransforms)
+        for (const auto& [body, prop] : mDynamicTransforms)
+        {
+            const bool inWater = mWaterEnabled && body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight;
+            if (inWater)
             {
                 if (body->GetObjectLayer() == Layers::FURNITURE)
                 {
@@ -113,6 +112,11 @@ namespace MWPhysics
                 else
                     applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
             }
+            else if (prop.isSheet)
+            {
+                applySheetAirForces(*body, prop.sheetNormal, dt);
+            }
+        }
     }
 
     namespace
@@ -135,7 +139,8 @@ namespace MWPhysics
         const float density = object.getScenery() ? loadedDensity(object) : MWWorld::propWaterDensity(
             ptr.getClass().getModel(ptr).value(), ptr.getCellRef().getRefId().toString());
         mDynamicTransforms.insert_or_assign(
-            body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density });
+            body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density,
+                      object.isSheet(), object.getSheetNormal() });
     }
 
     void PhysicsTaskScheduler::resetDynamicObjectHistory(const Object& object)

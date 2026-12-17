@@ -173,6 +173,7 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::beforeSuperKickStep()
     {
+        mContacts->mSuperKickGroups.clear();
         for (auto& [token, projectile] : mSuperKicks)
         {
             if (projectile.stopped) continue;
@@ -184,6 +185,10 @@ namespace MWPhysics
                 projectile.angular.push_back(body->GetAngularVelocity());
             }
             projectile.velocity = superKickCenter(projectile.bodies).second;
+            if (!projectile.bodies.empty())
+                mContacts->mSuperKickGroups.push_back({
+                    projectile.bodies.front()->GetCollisionGroup().GetGroupID(),
+                    projectile.attacker ? projectile.attacker->GetID() : JPH::BodyID() });
         }
     }
 
@@ -224,22 +229,22 @@ namespace MWPhysics
                 if (a.fraction != b.fraction) return a.fraction < b.fraction;
                 return a.part < b.part;
             });
+            JPH::Vec3 preStepSourceVelocity = p.velocity;
             for (const auto& hit : witnesses)
             {
                 const auto refNum = mSuperKickActorRefs.at(hit.actor);
                 if (p.hitActors.contains(hit.actor) || (refNum.isSet() && p.hitRefs.contains(refNum))) continue;
                 const JPH::Vec3 targetVelocity = mSuperKickActorVelocities.at(hit.actor);
                 const auto contactVelocity = p.linear[hit.part]
-                    + p.angular[hit.part].Cross(hit.point - JPH::Vec3(p.before[hit.part].GetTranslation())) - targetVelocity;
+                    + p.angular[hit.part].Cross(JPH::Vec3(hit.point - p.before[hit.part].GetTranslation()))
+                    - targetVelocity;
                 const float approach = -contactVelocity.Dot(hit.normal);
                 if (approach < SuperKick::MinimumContactSpeed) { ++p.rejectedSpeed; continue; }
-                // Every standard NPC ragdoll uses the same anatomical masses.
-                // Transfer only a fraction of relative COM momentum and remove
-                // it from the source. Ten victims cannot each inherit a fresh
-                // 900 u/s launch. A victim never becomes another projectile.
-                const auto sourceVelocity = superKickCenter(p.bodies).second;
-                const auto relative = sourceVelocity - targetVelocity;
+                // Use the pre-step COM velocity so solid solver bounces cannot wipe out
+                // the bowling momentum transfer before we knock down the struck NPC.
+                const auto relative = preStepSourceVelocity - targetVelocity;
                 const auto delta = SuperKick::transfer(relative);
+                preStepSourceVelocity -= delta;
                 for (auto* body : p.bodies)
                     body->SetLinearVelocityClamped(body->GetLinearVelocity() - delta);
                 p.hitActors.insert(hit.actor);
@@ -248,7 +253,7 @@ namespace MWPhysics
                 // unrelated NPC reusing an allocation remains eligible.
                 if (refNum.isSet()) p.hitRefs.insert(refNum);
                 ++p.contacts;
-                p.lastPart = hit.part; p.lastPoint = hit.point; p.lastNormal = hit.normal;
+                p.lastPart = hit.part; p.lastPoint = JPH::Vec3(hit.point); p.lastNormal = hit.normal;
                 p.lastFraction = hit.fraction; p.lastContactSpeed = approach; p.lastOverlap = hit.overlap;
                 p.lastTransfer = delta;
                 mSuperKickContacts.push_back({ token, hit.actor, Misc::Convert::toOsg(delta) });

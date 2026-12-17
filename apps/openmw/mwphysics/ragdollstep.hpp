@@ -96,6 +96,7 @@ namespace MWPhysics
         virtual void inherit(const RagdollStepAction& previous, RagdollEnhancement::ConeTwist* removed,
             JPH::PhysicsSystem* world = nullptr) = 0;
         virtual std::map<std::string, double> snapshot() const = 0;
+        virtual float simulatedAge() const = 0;
         virtual bool isCreature() const { return false; }
     };
 }

@@ -39,23 +39,6 @@ namespace MWPhysics
         return thrown ? ProjectileWaterProfile{ .60f, 12.f, .4f, 320.f } : ProjectileWaterProfile{};
     }
 
-    ProjectileMedium::ProjectileMedium(const JPH::BodyInterface& bodies)
-    {
-        for (const bool thrown : { false, true })
-        {
-            const float length = getProjectileWaterProfile(thrown).mLength;
-            JPH::BodyCreationSettings settings(new JPH::BoxShape(JPH::Vec3(.5f, length * .5f, .5f), 0.f),
-                JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::PROJECTILE);
-            settings.mMaxLinearVelocity = 100000.f;
-            mSamples[thrown] = { bodies.CreateBodyWithoutID(settings), Deleter{ &bodies } };
-        }
-    }
-
-    void ProjectileMedium::Deleter::operator()(JPH::Body* body) const
-    {
-        bodies->DestroyBodyWithoutID(body);
-    }
-
     UnderwaterAim ProjectileMedium::predict(const osg::Vec3f& start, const osg::Vec3f& aim, float speed,
         float gravity, float waterHeight, bool thrown) const
     {
@@ -123,22 +106,19 @@ namespace MWPhysics
             remaining -= dryTime;
         }
 
-        // Fast, slender projectiles stay aligned with their flight direction.
-        // Evaluate drag and buoyancy in that frame. The sample is fully wet
-        // for the submerged portion of the path, with no second world step.
-        const std::lock_guard lock(mMutex);
-        auto& body = *mSamples[thrown];
-        const float volume = body.GetShape()->GetVolume();
+        // Exact closed-form equivalent of Jolt's Body::ApplyBuoyancyImpulse for a
+        // fully submerged velocity-aligned 1xLx1 box with linearDrag=0.5, angularDrag=0:
+        //   fluidDensity * invMass = buoyancy / length, facingArea = 1.0
+        //   dragDeltaV = -clamp(0.25 * (buoyancy / length) * |v| * dt, 0, 1) * v
+        //   netGravityDeltaV = (0, 0, (buoyancy - 1) * gravity * dt)
+        const float dragCoeff = 0.25f * (profile.mBuoyancy / std::max(1e-4f, profile.mLength));
+        const float netAccelZ = (profile.mBuoyancy - 1.f) * gravity;
         const auto impulse = [&](const osg::Vec3f& v, float dt) {
-            const auto motion = Misc::Convert::toJolt<JPH::Vec3>(v);
-            const auto orientation = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),
-                motion.NormalizedOr(JPH::Vec3::sAxisY()));
-            const auto localGravity = orientation.InverseRotate(JPH::Vec3(0, 0, -gravity));
-            const JPH::Vec3 input(0, motion.Length(), 0);
-            body.SetLinearVelocity(input);
-            body.ApplyBuoyancyImpulse(volume, volume, JPH::Vec3::sZero(), profile.mBuoyancy, .5f, 0.f,
-                JPH::Vec3::sZero(), localGravity, dt);
-            return Misc::Convert::toOsg(orientation * (body.GetLinearVelocity() - input + localGravity * dt));
+            const float speedSq = v.length2();
+            osg::Vec3f delta(0.f, 0.f, netAccelZ * dt);
+            if (speedSq > 1e-12f)
+                delta -= v * std::min(1.f, dragCoeff * std::sqrt(speedSq) * dt);
+            return delta;
         };
         const auto advance = [&](const osg::Vec3f& v, float dt) {
             // Evaluate the fluid impulse at the midpoint. The AI and the
