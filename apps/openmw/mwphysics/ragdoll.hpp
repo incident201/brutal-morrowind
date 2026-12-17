@@ -88,6 +88,9 @@ namespace MWPhysics
         void moveBy(const osg::Vec3f& offset);
         std::optional<osg::Vec3f> getActorPosition();
         // The scene graph needs parent-first order. Hits and Lua use physical part indices.
+        const std::vector<std::pair<std::string, osg::Matrixf>>& getBonePosesRef(
+            std::optional<float> interpolation = std::nullopt, bool onlyChanged = false) const;
+        const std::vector<std::pair<std::string, osg::Matrixf>>& getLastBonePosesRef() const;
         std::vector<std::pair<std::string, osg::Matrixf>> getLastBonePoses() const;
         const std::vector<std::pair<std::string, osg::Matrixf>>& getLastPartPoses() const { return mLastPoses; }
         void updatePtr(const MWWorld::Ptr& updated);
@@ -227,11 +230,14 @@ namespace MWPhysics
         std::vector<RagdollEnhancement::ConeTwist*> mConstraints;
         std::array<JPH::Quat, 11> mBoneInBody;
         mutable std::vector<JPH::RMat44> mLastTransforms;
+        mutable std::vector<JPH::RMat44> mScratchRendered;
         mutable std::vector<JPH::RMat44> mLastRenderedTransforms;
         mutable std::vector<JPH::RMat44> mLastPublishedTransforms;
         mutable bool mPublishedSleep = false;
         std::optional<RagdollControlConfig> mAppliedConfig;
         mutable std::vector<std::pair<std::string, osg::Matrixf>> mLastPoses;
+        mutable std::vector<std::pair<std::string, osg::Matrixf>> mOutputPoses;
+        mutable bool mOutputPosesDirty = true;
         osg::Vec3f mActorOffset;
         osg::Vec3f mInitialRootVelocity, mInheritedVelocity, mImpulse, mContact, mCOM, mCOMVelocity, mInitialCOMVelocity;
         mutable std::vector<JPH::Vec3> mLinearVelocities, mAngularVelocities;

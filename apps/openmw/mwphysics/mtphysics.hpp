@@ -24,6 +24,7 @@
 #include "ptrholder.hpp"
 #include "dynamictransform.hpp"
 #include "ragdollstep.hpp"
+#include "telemetry.hpp"
 
 namespace MWPhysics
 {
@@ -165,9 +166,17 @@ namespace MWPhysics
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
             const JPH::Vec3& linear, const JPH::Vec3& angular);
         JPH::RMat44 renderedRagdollTransform(const JPH::Body& body, std::optional<float> interpolation) const;
+        void readRigidBodyTransformsInto(const std::vector<JPH::Body*>& bodies,
+            std::vector<JPH::RMat44>& transforms, std::vector<JPH::Vec3>* linear = nullptr,
+            std::vector<JPH::Vec3>* angular = nullptr, std::vector<JPH::RMat44>* rendered = nullptr,
+            std::optional<float> interpolation = std::nullopt) const;
         std::vector<JPH::RMat44> readRigidBodyTransforms(const std::vector<JPH::Body*>& bodies,
             std::vector<JPH::Vec3>* linear = nullptr, std::vector<JPH::Vec3>* angular = nullptr,
             std::vector<JPH::RMat44>* rendered = nullptr, std::optional<float> interpolation = std::nullopt) const;
+        bool hasDynamicBodyInBox(const JPH::AABox& box) const;
+        void trackCollidedObject(Object* object);
+        void untrackCollidedObject(Object* object);
+        void resetCollidedObjects();
         struct DynamicObjectTransform
         {
             MWWorld::Ptr ptr;
@@ -175,6 +184,7 @@ namespace MWPhysics
             bool authoritativeChanged;
             bool missile;
             bool settled;
+            bool sleeping;
         };
         std::vector<DynamicObjectTransform> readDynamicObjectTransforms();
         void disableDynamicObjects(bool props, bool equipment);
@@ -268,6 +278,11 @@ namespace MWPhysics
         bool getLineOfSight(const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2);
         PtrHolder* getUserPointer(const JPH::Body* object) const;
 
+        PhysicsTelemetry collectTelemetry() const;
+        std::vector<ActiveBodyDiagnostic> diagnoseActiveBodies(std::size_t maxCount = 256) const;
+        PhysicsTelemetry& frameTelemetry() { return mFrameTelemetry; }
+        const PhysicsTelemetry& frameTelemetry() const { return mFrameTelemetry; }
+
     private:
         friend class DynamicsStepListener;
         bool hasLineOfSight(const Actor* actor1, const Actor* actor2) const;
@@ -340,6 +355,10 @@ namespace MWPhysics
         };
         void placeWakingProp(JPH::Body& body, DynamicProp& prop);
         std::unordered_map<JPH::Body*, DynamicProp> mDynamicTransforms;
+        std::vector<std::pair<JPH::Body*, JPH::Vec3>> mSheetBodies;
+        std::mutex mCollidedObjectsMutex;
+        std::vector<Object*> mCollidedObjects;
+        bool mHasUnsettledHistory = true;
         void trackDynamicProp(const Object& object, JPH::Body* body);
         std::vector<JPH::BodyID> mUnverifiedEquipment;
         void checkReleasedSupport();
@@ -387,9 +406,7 @@ namespace MWPhysics
         int mLOSCacheExpiry;
         Misc::BudgetMeasurement mBudget;
         unsigned int mBudgetCursor = 0;
-        bool mHeavySolverSteps = false;
-        float mCrowdCalmTime = 0.f;
-        float mCrowdSleepCooldown = 0.f;
+        PhysicsTelemetry mFrameTelemetry;
     };
 
 }

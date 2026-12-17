@@ -44,6 +44,8 @@ namespace MWPhysics
 
     Object::~Object()
     {
+        if (mCollidedWith != ScriptedCollisionType_None)
+            mTaskScheduler->untrackCollidedObject(this);
         removeSackJoint(false);
         mTaskScheduler->destroyCollisionObject(mMovementHull);
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
@@ -152,6 +154,29 @@ namespace MWPhysics
                 throw std::runtime_error("Invalid dynamic item vertex");
             hull.mPoints.push_back(point * scale);
             bounds.Encapsulate(hull.mPoints.back());
+        }
+        // Razor-thin blades, plates and parchment sheets can have a collision
+        // half-thickness < 0.3u, allowing heavy contacts to push their COM across
+        // a one-sided static floor triangle in a single solver step. Guarantee a
+        // safe minimum collision half-thickness (~0.6u = ~8mm) along any thin axis.
+        constexpr float minHalfThickness = 0.65f;
+        const JPH::Vec3 ext = bounds.GetExtent();
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            if (ext[axis] >= minHalfThickness)
+                continue;
+            const float delta = minHalfThickness - ext[axis];
+            JPH::Vec3 offset = JPH::Vec3::sZero();
+            offset.SetComponent(axis, delta);
+            const std::size_t baseCount = hull.mPoints.size();
+            hull.mPoints.reserve(baseCount * 2);
+            for (std::size_t i = 0; i < baseCount; ++i)
+            {
+                const JPH::Vec3 p = hull.mPoints[i];
+                hull.mPoints[i] = p + offset;
+                hull.mPoints.push_back(p - offset);
+            }
+            bounds.ExpandBy(offset);
         }
         const auto result = hull.Create();
         if (result.IsValid() && result.Get()->GetVolume() > 0.0001f && result.Get()->GetInnerRadius() > 0.001f)
@@ -513,8 +538,14 @@ namespace MWPhysics
 
     void Object::addCollision(ScriptedCollisionType type)
     {
-        std::unique_lock<std::mutex> lock(mPositionMutex);
-        mCollidedWith |= type;
+        bool first = false;
+        {
+            std::unique_lock<std::mutex> lock(mPositionMutex);
+            first = (mCollidedWith == ScriptedCollisionType_None) && (type != ScriptedCollisionType_None);
+            mCollidedWith |= type;
+        }
+        if (first)
+            mTaskScheduler->trackCollidedObject(this);
     }
 
     void Object::resetCollisions()

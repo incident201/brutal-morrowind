@@ -1015,6 +1015,9 @@ namespace MWPhysics
     void PhysicsSystem::stepSimulation(float dt, bool skipSimulation, Misc::FrameClock::time_point statsEpoch,
         unsigned int frameNumber, Misc::FrameStats& stats)
     {
+        const auto tStep0 = Misc::FrameClock::now();
+        auto& tel = mTaskScheduler->frameTelemetry();
+        tel.stepPrepMs = 0.0;
         for (auto& [animatedObject, changed] : mAnimatedObjects)
         {
             if (animatedObject->animateCollisionShapes())
@@ -1029,8 +1032,7 @@ namespace MWPhysics
                 changed = false;
             }
         }
-        for (auto& [_, object] : mObjects)
-            object->resetCollisions();
+        mTaskScheduler->resetCollidedObjects();
 
         mTimeAccum += dt;
 
@@ -1039,9 +1041,11 @@ namespace MWPhysics
         else
         {
             prepareSimulation(mTimeAccum >= mPhysicsDt, mSimulations);
+            tel.stepPrepMs += Misc::secondsBetween(tStep0, Misc::FrameClock::now()) * 1000.0;
             // modifies mTimeAccum
             mTaskScheduler->applyQueuedMovements(mTimeAccum, mSimulations, statsEpoch, frameNumber, stats);
         }
+        tel.stepSimulationMs = Misc::secondsBetween(tStep0, Misc::FrameClock::now()) * 1000.0;
     }
 
     namespace
@@ -1161,6 +1165,9 @@ namespace MWPhysics
     // (https://github.com/sunspotdark/morrowind-modern-physics, commit eb50a40), GPLv3.
     void PhysicsSystem::moveDynamicObjects()
     {
+        auto& tel = mTaskScheduler->frameTelemetry();
+        tel.dynamicTransformSyncs = 0;
+        tel.dynamicAuthoritativeSyncs = 0;
         // Raw bodies, render histories and their residual clock are read under
         // one scheduler lock; cell moves below may replace/remove references.
         const auto updates = mTaskScheduler->readDynamicObjectTransforms();
@@ -1179,6 +1186,11 @@ namespace MWPhysics
             world->syncDynamicObject(update.ptr, Misc::Convert::toOsg(update.authoritative.GetTranslation()),
                 Misc::Convert::toOsg(update.authoritative.GetQuaternion()), Misc::Convert::toOsg(rendered.GetTranslation()),
                 Misc::Convert::toOsg(rendered.GetQuaternion()), update.authoritativeChanged);
+            if (update.sleeping && !retire)
+                world->setDynamicObjectSleeping(update.ptr, true);
+            ++tel.dynamicTransformSyncs;
+            if (update.authoritativeChanged)
+                ++tel.dynamicAuthoritativeSyncs;
         }
         mTaskScheduler->disableDynamicObjects(propsDisabled, !Settings::game().mBrutalEquipmentPhysics);
     }
@@ -2694,6 +2706,10 @@ namespace MWPhysics
         std::vector<Update> updates;
         std::vector<MWWorld::Ptr> cancel;
         std::vector<MWWorld::Ptr> recover;
+        auto& tel = mTaskScheduler->frameTelemetry();
+        tel.ragdollPoseSyncs = 0;
+        tel.ragdollBoneWrites = 0;
+        tel.ragdollMoveObjectCalls = 0;
         for (const auto& [_, ragdoll] : mRagdolls)
         {
             ragdoll->setWater(mWaterEnabled, mWaterHeight);
@@ -2714,7 +2730,7 @@ namespace MWPhysics
                         ragdoll->updateDetachedHeadShape(actor->getDetachedHeadNode());
                     ragdoll->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
                 }
-            auto poses = ragdoll->getBonePoses(std::nullopt, true);
+            const auto& poses = ragdoll->getBonePosesRef(std::nullopt, true);
             const bool isPushed = mPushRagdolls.contains(ptr.mRef);
             // The sleeping pose was already published. Avoid computing every
             // hull's support point and moving an unchanged reference each frame.
@@ -2818,24 +2834,41 @@ namespace MWPhysics
                                            : 1.e-4f;
             if (position && (*position - ptr.getRefData().getPosition().asVec3()).length2() <= tolerance * tolerance)
                 position.reset();
+            // Fast path: when the cell reference does not move, apply bone poses
+            // directly without copying the vector<pair<string, Matrixf>> per frame.
+            if (!position && !diedWhileDown)
+            {
+                if (!poses.empty())
+                {
+                    ++tel.ragdollPoseSyncs;
+                    animation->setRagdollBoneWorldMatrices(poses);
+                    tel.ragdollBoneWrites += static_cast<std::uint32_t>(poses.size());
+                }
+                continue;
+            }
             // Reanchoring the scene root still needs the cached world-space
             // skeleton even when the physical parts themselves did not move.
-            if (position && poses.empty())
-                poses = ragdoll->getLastBonePoses();
-            if (position || !poses.empty() || diedWhileDown)
-                updates.push_back({ptr, position, std::move(poses), diedWhileDown});
+            updates.push_back({ ptr, position, poses.empty() ? ragdoll->getLastBonePoses() : poses, diedWhileDown });
         }
         for (const auto& ptr : cancel)
             stopNpcRagdoll(ptr);
         for (const auto& update : updates)
         {
             // Cell moves can replace references or unload a corpse; never keep map iterators across World calls.
+            if (update.position)
+                ++tel.ragdollMoveObjectCalls;
             const auto ptr = update.position ? world->moveObject(update.ptr, *update.position, false, false) : update.ptr;
             if (!mRagdolls.contains(ptr.mRef))
                 continue;
             if (auto* animation = world->getAnimation(ptr); animation && animation->isRagdollPose())
-                for (const auto& [bone, matrix] : update.poses)
-                    animation->setBoneWorldMatrix(bone, matrix);
+            {
+                if (!update.poses.empty())
+                {
+                    ++tel.ragdollPoseSyncs;
+                    animation->setRagdollBoneWorldMatrices(update.poses);
+                    tel.ragdollBoneWrites += static_cast<std::uint32_t>(update.poses.size());
+                }
+            }
             if (update.diedWhileDown)
                 world->releaseNpcRagdollEquipment(ptr, true);
         }
@@ -3502,6 +3535,21 @@ namespace MWPhysics
         stats.setAttribute(frameNumber, "Physics Objects", static_cast<double>(mObjects.size()));
         stats.setAttribute(frameNumber, "Physics Projectiles", static_cast<double>(mProjectiles.size()));
         stats.setAttribute(frameNumber, "Physics HeightFields", static_cast<double>(mHeightFields.size()));
+    }
+
+    PhysicsTelemetry PhysicsSystem::getPhysicsTelemetry() const
+    {
+        return mTaskScheduler->collectTelemetry();
+    }
+
+    std::vector<ActiveBodyDiagnostic> PhysicsSystem::getActivePhysicsBodies(std::size_t maxCount) const
+    {
+        return mTaskScheduler->diagnoseActiveBodies(maxCount);
+    }
+
+    PhysicsTelemetry& PhysicsSystem::frameTelemetry()
+    {
+        return mTaskScheduler->frameTelemetry();
     }
 
     namespace

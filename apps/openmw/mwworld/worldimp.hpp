@@ -520,6 +520,8 @@ namespace MWWorld
         void getLooseEquipmentInRange(const osg::Vec3f& center, float radius, std::vector<Ptr>& out) override;
         std::vector<RagdollDroppedItem> getNpcRagdollDroppedItems(const Ptr& ptr) const override;
         std::vector<osg::Vec3f> getReleasedEquipmentState(const Ptr& ptr) const override;
+        MWPhysics::PhysicsTelemetry getPhysicsTelemetry() const override;
+        std::vector<MWPhysics::ActiveBodyDiagnostic> getActivePhysicsBodies(std::size_t maxCount = 256) const override;
         bool applyNpcRagdollImpact(const Ptr& ptr, std::size_t part, const osg::Vec3f& point,
             const osg::Vec3f& impulse, std::uint64_t id) override;
         bool applyNpcRagdollGroundFinisherImpulse(const Ptr& ptr, const osg::Vec3f& point,
@@ -549,6 +551,7 @@ namespace MWWorld
         Ptr getHeldObject() const override;
         void syncDynamicObject(const Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation,
             const osg::Vec3f& renderedPosition, const osg::Quat& renderedRotation, bool authoritativeChanged) override;
+        void setDynamicObjectSleeping(const Ptr& ptr, bool sleeping) override;
         void queueMovement(const Ptr& ptr, const osg::Vec3f& velocity) override;
         void addActorExternalVelocity(const Ptr& ptr, const osg::Vec3f& delta) override;
         void clearActorExternalVelocity(const Ptr& ptr) override;

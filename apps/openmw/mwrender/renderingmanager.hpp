@@ -83,6 +83,11 @@ namespace DetourNavigator
     struct AgentBounds;
 }
 
+namespace MWPhysics
+{
+    struct PhysicsTelemetry;
+}
+
 namespace MWWorld
 {
     class GroundcoverStore;
@@ -175,7 +180,10 @@ namespace MWRender
 
         void rotateObject(const MWWorld::Ptr& ptr, const osg::Quat& rot);
         void moveObject(const MWWorld::Ptr& ptr, const osg::Vec3f& pos);
+        void moveAndRotateObject(const MWWorld::Ptr& ptr, const osg::Vec3f& pos, const osg::Quat& rot);
         void scaleObject(const MWWorld::Ptr& ptr, const osg::Vec3f& scale);
+        void setDynamicObjectSleeping(const MWWorld::Ptr& ptr, bool sleeping);
+        void unbakeObject(const MWWorld::Ptr& ptr);
 
         void removeObject(const MWWorld::Ptr& ptr);
 
@@ -333,6 +341,8 @@ namespace MWRender
             mUpdateProjectionMatrix = true;
         }
         osg::Vec2f getProjectionOffset() const { return mProjectionOffset; }
+
+        void fillRenderTelemetry(MWPhysics::PhysicsTelemetry& out) const;
 
     private:
         void updateTextureFiltering();

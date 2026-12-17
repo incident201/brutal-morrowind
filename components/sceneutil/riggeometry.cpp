@@ -2,7 +2,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include <osg/MatrixTransform>
 #include <osg/TriangleIndexFunctor>
@@ -12,11 +21,305 @@
 #include <components/debug/debuglog.hpp>
 #include <components/misc/strings/algorithm.hpp>
 
+#include "renderprofiler.hpp"
 #include "skeleton.hpp"
 #include "util.hpp"
 
 namespace SceneUtil
 {
+    namespace
+    {
+        struct ParallelSkinPool
+        {
+            std::vector<RigGeometry*> pending;
+            std::vector<std::thread> workers;
+            std::mutex mtx;
+            std::condition_variable cvStart;
+            std::condition_variable cvDone;
+            std::atomic<std::size_t> nextIndex{ 0 };
+            std::size_t taskCount = 0;
+            unsigned int frameNumber = 0;
+            std::uint64_t generation = 0;
+            std::size_t activeWorkers = 0;
+            bool stopping = false;
+
+            struct WorkerAccum
+            {
+                double skinMs = 0.0;
+                std::uint32_t verts = 0;
+                std::uint32_t executed = 0;
+                std::uint32_t skippedPose = 0;
+            };
+            using ItemRunner = void (*)(RigGeometry*, unsigned int, bool, WorkerAccum&);
+            ItemRunner runner = nullptr;
+            std::vector<WorkerAccum> accums;
+
+            ParallelSkinPool() = default;
+
+            ~ParallelSkinPool()
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    stopping = true;
+                    ++generation;
+                }
+                cvStart.notify_all();
+                for (auto& t : workers)
+                    if (t.joinable())
+                        t.join();
+            }
+
+            void ensureWorkers()
+            {
+                if (!workers.empty())
+                    return;
+                const unsigned int hw = std::thread::hardware_concurrency();
+                const unsigned int workerCount = hw > 2 ? std::min(hw - 1, 7u) : (hw > 1 ? 1u : 0u);
+                accums.resize(workerCount + 1);
+                workers.reserve(workerCount);
+                for (unsigned int wi = 0; wi < workerCount; ++wi)
+                {
+                    workers.emplace_back([this, wi]() { workerLoop(wi); });
+                }
+            }
+
+            void runWorkerRange(std::size_t slot);
+
+            void workerLoop(std::size_t slot)
+            {
+                std::uint64_t seenGen = 0;
+                for (;;)
+                {
+                    {
+                        std::unique_lock<std::mutex> lock(mtx);
+                        cvStart.wait(lock, [&]() { return stopping || generation != seenGen; });
+                        if (stopping)
+                            return;
+                        seenGen = generation;
+                    }
+                    runWorkerRange(slot);
+                    {
+                        std::lock_guard<std::mutex> lock(mtx);
+                        if (--activeWorkers == 0)
+                            cvDone.notify_one();
+                    }
+                }
+            }
+        };
+
+        ParallelSkinPool& skinPool()
+        {
+            static ParallelSkinPool sPool;
+            return sPool;
+        }
+
+        inline bool isAffineMatrix(const osg::Matrixf& m) noexcept
+        {
+            const float* p = m.ptr();
+            return std::abs(p[3]) < 1e-6f && std::abs(p[7]) < 1e-6f && std::abs(p[11]) < 1e-6f
+                && std::abs(p[15] - 1.f) < 1e-6f;
+        }
+
+        inline void blendMatrix4x3(osg::Matrixf& dst, const osg::Matrixf& src, float weight) noexcept
+        {
+            float* d = dst.ptr();
+            const float* s = src.ptr();
+#if defined(__SSE2__)
+            const __m128 w = _mm_set1_ps(weight);
+            _mm_storeu_ps(d + 0, _mm_add_ps(_mm_loadu_ps(d + 0), _mm_mul_ps(_mm_loadu_ps(s + 0), w)));
+            _mm_storeu_ps(d + 4, _mm_add_ps(_mm_loadu_ps(d + 4), _mm_mul_ps(_mm_loadu_ps(s + 4), w)));
+            _mm_storeu_ps(d + 8, _mm_add_ps(_mm_loadu_ps(d + 8), _mm_mul_ps(_mm_loadu_ps(s + 8), w)));
+            _mm_storeu_ps(d + 12, _mm_add_ps(_mm_loadu_ps(d + 12), _mm_mul_ps(_mm_loadu_ps(s + 12), w)));
+#else
+            for (int r = 0; r < 16; r += 4)
+            {
+                d[r + 0] += s[r + 0] * weight;
+                d[r + 1] += s[r + 1] * weight;
+                d[r + 2] += s[r + 2] * weight;
+            }
+#endif
+        }
+
+        inline void initScaledMatrix4x3(osg::Matrixf& dst, const osg::Matrixf& src, float weight) noexcept
+        {
+            float* d = dst.ptr();
+            const float* s = src.ptr();
+#if defined(__SSE2__)
+            const __m128 w = _mm_set1_ps(weight);
+            _mm_storeu_ps(d + 0, _mm_mul_ps(_mm_loadu_ps(s + 0), w));
+            _mm_storeu_ps(d + 4, _mm_mul_ps(_mm_loadu_ps(s + 4), w));
+            _mm_storeu_ps(d + 8, _mm_mul_ps(_mm_loadu_ps(s + 8), w));
+            _mm_storeu_ps(d + 12, _mm_mul_ps(_mm_loadu_ps(s + 12), w));
+#else
+            for (int r = 0; r < 16; r += 4)
+            {
+                d[r + 0] = s[r + 0] * weight;
+                d[r + 1] = s[r + 1] * weight;
+                d[r + 2] = s[r + 2] * weight;
+            }
+#endif
+            d[3] = 0.f;
+            d[7] = 0.f;
+            d[11] = 0.f;
+            d[15] = 1.f;
+        }
+
+        inline void skinVerticesAffine(const osg::Matrixf& m, const std::uint16_t* verts, std::size_t count,
+            const osg::Vec3f* posSrc, osg::Vec3f* posDst, const osg::Vec3f* normSrc, osg::Vec3f* normDst,
+            const osg::Vec4f* tangSrc, osg::Vec4f* tangDst) noexcept
+        {
+#if defined(__SSE2__)
+            const float* mp = m.ptr();
+            const __m128 r0 = _mm_loadu_ps(mp + 0);
+            const __m128 r1 = _mm_loadu_ps(mp + 4);
+            const __m128 r2 = _mm_loadu_ps(mp + 8);
+            const __m128 r3 = _mm_loadu_ps(mp + 12);
+            alignas(16) float tmp[4];
+
+            if (normDst && tangDst)
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const std::uint16_t v = verts[i];
+                    const osg::Vec3f& p = posSrc[v];
+                    const __m128 rp = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p.x()), r0), _mm_mul_ps(_mm_set1_ps(p.y()), r1)),
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p.z()), r2), r3));
+                    _mm_store_ps(tmp, rp);
+                    posDst[v].set(tmp[0], tmp[1], tmp[2]);
+
+                    const osg::Vec3f& n = normSrc[v];
+                    const __m128 rn = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(n.x()), r0), _mm_mul_ps(_mm_set1_ps(n.y()), r1)),
+                        _mm_mul_ps(_mm_set1_ps(n.z()), r2));
+                    _mm_store_ps(tmp, rn);
+                    normDst[v].set(tmp[0], tmp[1], tmp[2]);
+
+                    const osg::Vec4f& t = tangSrc[v];
+                    const __m128 rt = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(t.x()), r0), _mm_mul_ps(_mm_set1_ps(t.y()), r1)),
+                        _mm_mul_ps(_mm_set1_ps(t.z()), r2));
+                    _mm_store_ps(tmp, rt);
+                    tangDst[v].set(tmp[0], tmp[1], tmp[2], t.w());
+                }
+            }
+            else if (normDst)
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const std::uint16_t v = verts[i];
+                    const osg::Vec3f& p = posSrc[v];
+                    const __m128 rp = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p.x()), r0), _mm_mul_ps(_mm_set1_ps(p.y()), r1)),
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p.z()), r2), r3));
+                    _mm_store_ps(tmp, rp);
+                    posDst[v].set(tmp[0], tmp[1], tmp[2]);
+
+                    const osg::Vec3f& n = normSrc[v];
+                    const __m128 rn = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(n.x()), r0), _mm_mul_ps(_mm_set1_ps(n.y()), r1)),
+                        _mm_mul_ps(_mm_set1_ps(n.z()), r2));
+                    _mm_store_ps(tmp, rn);
+                    normDst[v].set(tmp[0], tmp[1], tmp[2]);
+                }
+            }
+            else
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const std::uint16_t v = verts[i];
+                    const osg::Vec3f& p = posSrc[v];
+                    const __m128 rp = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p.x()), r0), _mm_mul_ps(_mm_set1_ps(p.y()), r1)),
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p.z()), r2), r3));
+                    _mm_store_ps(tmp, rp);
+                    posDst[v].set(tmp[0], tmp[1], tmp[2]);
+                    if (tangDst)
+                    {
+                        const osg::Vec4f& t = tangSrc[v];
+                        const __m128 rt = _mm_add_ps(
+                            _mm_add_ps(_mm_mul_ps(_mm_set1_ps(t.x()), r0), _mm_mul_ps(_mm_set1_ps(t.y()), r1)),
+                            _mm_mul_ps(_mm_set1_ps(t.z()), r2));
+                        _mm_store_ps(tmp, rt);
+                        tangDst[v].set(tmp[0], tmp[1], tmp[2], t.w());
+                    }
+                }
+            }
+#else
+            const float m00 = m(0, 0), m01 = m(0, 1), m02 = m(0, 2);
+            const float m10 = m(1, 0), m11 = m(1, 1), m12 = m(1, 2);
+            const float m20 = m(2, 0), m21 = m(2, 1), m22 = m(2, 2);
+            const float m30 = m(3, 0), m31 = m(3, 1), m32 = m(3, 2);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const std::uint16_t v = verts[i];
+                const osg::Vec3f& p = posSrc[v];
+                posDst[v].set(
+                    m00 * p.x() + m10 * p.y() + m20 * p.z() + m30,
+                    m01 * p.x() + m11 * p.y() + m21 * p.z() + m31,
+                    m02 * p.x() + m12 * p.y() + m22 * p.z() + m32);
+                if (normDst)
+                {
+                    const osg::Vec3f& n = normSrc[v];
+                    normDst[v].set(
+                        m00 * n.x() + m10 * n.y() + m20 * n.z(),
+                        m01 * n.x() + m11 * n.y() + m21 * n.z(),
+                        m02 * n.x() + m12 * n.y() + m22 * n.z());
+                }
+                if (tangDst)
+                {
+                    const osg::Vec4f& t = tangSrc[v];
+                    tangDst[v].set(
+                        m00 * t.x() + m10 * t.y() + m20 * t.z(),
+                        m01 * t.x() + m11 * t.y() + m21 * t.z(),
+                        m02 * t.x() + m12 * t.y() + m22 * t.z(),
+                        t.w());
+                }
+            }
+#endif
+        }
+    }
+
+    void RigGeometry::InfluenceData::rebuildFlatInfluences()
+    {
+        mFlatGroups.clear();
+        mFlatVertices.clear();
+        mOverflowGroupIndices.clear();
+
+        std::size_t totalVerts = 0;
+        for (const auto& [influences, verts] : mInfluences)
+            if (!influences.empty() && influences.size() <= 4)
+                totalVerts += verts.size();
+
+        mFlatGroups.reserve(mInfluences.size());
+        mFlatVertices.reserve(totalVerts);
+
+        for (std::size_t gi = 0; gi < mInfluences.size(); ++gi)
+        {
+            const auto& [influences, verts] = mInfluences[gi];
+            if (influences.empty() || verts.empty())
+                continue;
+            if (influences.size() <= 4)
+            {
+                FlatInfluenceGroup fg;
+                fg.count = static_cast<std::uint8_t>(influences.size());
+                for (std::size_t k = 0; k < influences.size(); ++k)
+                {
+                    fg.bones[k] = static_cast<std::uint16_t>(influences[k].first);
+                    fg.weights[k] = influences[k].second;
+                }
+                fg.vertOffset = static_cast<std::uint32_t>(mFlatVertices.size());
+                fg.vertCount = static_cast<std::uint32_t>(verts.size());
+                mFlatVertices.insert(mFlatVertices.end(), verts.begin(), verts.end());
+                mFlatGroups.push_back(fg);
+            }
+            else
+            {
+                mOverflowGroupIndices.push_back(gi);
+            }
+        }
+    }
+
     osg::Matrix computeLocalToWorldUnmasked(const osg::NodePath& path, bool ignoreCameras)
     {
         osg::Matrix matrix;
@@ -231,7 +534,9 @@ namespace SceneUtil
     void RigGeometry::setBonePoseOverrides(BonePoseOverrides overrides)
     {
         mBonePoseOverrides=std::move(overrides);
-        mSkeleton=nullptr;mNodes.clear();mBoundsFirstFrame=true;mLastFrameNumber=~0u;
+        mHasBonePoseOverrides=!mBonePoseOverrides.empty();
+        mBoneOverrideLookup.clear();
+        mSkeleton=nullptr;mNodes.clear();mCachedSkinValid=false;mBoundsFirstFrame=true;mLastFrameNumber=~0u;
         mLastSkinnedPoseVersion=0;mLastBoundsPoseVersion=0;
     }
 
@@ -239,7 +544,9 @@ namespace SceneUtil
     {
         if(mBonePoseOverrides.empty())return;
         mBonePoseOverrides.clear();
-        mSkeleton=nullptr;mNodes.clear();mBoundsFirstFrame=true;mLastFrameNumber=~0u;
+        mHasBonePoseOverrides=false;
+        mBoneOverrideLookup.clear();
+        mSkeleton=nullptr;mNodes.clear();mCachedSkinValid=false;mBoundsFirstFrame=true;mLastFrameNumber=~0u;
         mLastSkinnedPoseVersion=0;mLastBoundsPoseVersion=0;
     }
 
@@ -622,15 +929,26 @@ namespace SceneUtil
         geometry->removePrimitiveSet(0, geometry->getNumPrimitiveSets());
         if (!indices->empty())
             geometry->addPrimitiveSet(indices);
+        data->rebuildFlatInfluences();
         mData = std::move(data); // Detach shared skin weights for this arm instance only.
         setSourceGeometry(geometry);
     }
 
     osg::Matrixf RigGeometry::getBoneMatrix(std::size_t index) const
     {
-        auto found=mBonePoseOverrides.find(mData->mBones[index].mName);
-        if(found!=mBonePoseOverrides.end() && found->second.anchorNode)
-            return found->second.relative * found->second.anchorNode->mMatrixInSkeletonSpace;
+        if (mHasBonePoseOverrides)
+        {
+            if (index < mBoneOverrideLookup.size())
+            {
+                if (const BonePoseOverride* ov = mBoneOverrideLookup[index]; ov && ov->anchorNode)
+                    return ov->relative * ov->anchorNode->mMatrixInSkeletonSpace;
+            }
+            else if (auto found = mBonePoseOverrides.find(mData->mBones[index].mName);
+                found != mBonePoseOverrides.end() && found->second.anchorNode)
+            {
+                return found->second.relative * found->second.anchorNode->mMatrixInSkeletonSpace;
+            }
+        }
         return mNodes[index]->mMatrixInSkeletonSpace;
     }
 
@@ -662,6 +980,7 @@ namespace SceneUtil
         }
 
         mNodes.clear();
+        mNodes.reserve(mData->mBones.size());
         for (const BoneInfo& info : mData->mBones)
         {
             mNodes.push_back(mSkeleton->getBone(info.mName));
@@ -669,8 +988,22 @@ namespace SceneUtil
                 Log(Debug::Error) << "Error: RigGeometry did not find bone " << info.mName;
         }
 
-        for(auto& [name,pose]:mBonePoseOverrides)
-            pose.anchorNode=mSkeleton->getBone(pose.anchor);
+        mHasBonePoseOverrides = !mBonePoseOverrides.empty();
+        mBoneOverrideLookup.clear();
+        if (mHasBonePoseOverrides)
+        {
+            for (auto& [name, pose] : mBonePoseOverrides)
+                pose.anchorNode = mSkeleton->getBone(pose.anchor);
+            mBoneOverrideLookup.resize(mData->mBones.size(), nullptr);
+            for (std::size_t i = 0; i < mData->mBones.size(); ++i)
+            {
+                if (auto found = mBonePoseOverrides.find(mData->mBones[i].mName);
+                    found != mBonePoseOverrides.end() && found->second.anchorNode)
+                    mBoneOverrideLookup[i] = &found->second;
+            }
+        }
+
+        buildSkinTransformCache(path);
         return true;
     }
 
@@ -678,11 +1011,316 @@ namespace SceneUtil
     {
         // Exact comparison keeps slow animation and morphing responsive, while
         // sleeping physical poses and paused animations need no vertex uploads.
-        return sourceVersions == previous.sourceVersions && transform == previous.transform && bones == previous.bones;
+        return previous.valid && sourceVersions == previous.sourceVersions && transform == previous.transform
+            && bones.size() == previous.bones.size()
+            && (bones.empty()
+                || std::memcmp(bones.data(), previous.bones.data(), bones.size() * sizeof(osg::Matrixf)) == 0);
+    }
+
+    void RigGeometry::skinForFrame(unsigned int traversalNumber, double* outSkinMs, std::uint32_t* outVertsSkinned,
+        bool* outExecuted, bool* outSkippedPose)
+    {
+        mLastFrameNumber = traversalNumber;
+        mLastSkinnedPoseVersion = mSkeleton->getPoseVersion();
+        osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+
+        const osg::Vec3Array* positionSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        const osg::Vec3Array* normalSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const osg::Vec4Array* tangentSrc = mSourceTangents;
+
+        osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
+        osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
+        osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
+
+        const std::size_t boneCount = mNodes.size();
+        mBoneMatScratch.resize(boneCount);
+        const BoneInfo* boneInfos = mData->mBones.data();
+        const Bone* const* nodes = mNodes.data();
+        for (std::size_t bi = 0; bi < boneCount; ++bi)
+        {
+            if (nodes[bi] != nullptr)
+                mBoneMatScratch[bi] = boneInfos[bi].mInvBindMatrix * getBoneMatrix(bi);
+            else
+                mBoneMatScratch[bi].makeIdentity();
+        }
+
+        const std::array<unsigned int, 3> srcVersions{ positionSrc->getModifiedCount(),
+            normalSrc ? normalSrc->getModifiedCount() : 0u, tangentSrc ? tangentSrc->getModifiedCount() : 0u };
+
+        if (!mSkinPoses)
+            mSkinPoses = std::make_unique<std::array<SkinPose, 2>>();
+        SkinPose& prev = (*mSkinPoses)[traversalNumber % 2];
+        if (prev.valid && prev.sourceVersions == srcVersions && prev.transform == mSkinTransform
+            && prev.bones.size() == boneCount
+            && (boneCount == 0
+                || std::memcmp(prev.bones.data(), mBoneMatScratch.data(), boneCount * sizeof(osg::Matrixf)) == 0))
+        {
+            if (outSkippedPose)
+                *outSkippedPose = true;
+            return;
+        }
+
+        const bool prof = outSkinMs != nullptr;
+        const auto skinStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+        std::uint32_t vertsSkinned = 0;
+
+        const osg::Vec3f* posSrcPtr = positionSrc->empty() ? nullptr : &(*positionSrc)[0];
+        osg::Vec3f* posDstPtr = positionDst->empty() ? nullptr : &(*positionDst)[0];
+        const osg::Vec3f* normSrcPtr = (normalSrc && !normalSrc->empty()) ? &(*normalSrc)[0] : nullptr;
+        osg::Vec3f* normDstPtr = (normalDst && !normalDst->empty()) ? &(*normalDst)[0] : nullptr;
+        const osg::Vec4f* tangSrcPtr = (tangentSrc && !tangentSrc->empty()) ? &(*tangentSrc)[0] : nullptr;
+        osg::Vec4f* tangDstPtr = (tangentDst && !tangentDst->empty()) ? &(*tangentDst)[0] : nullptr;
+
+        const bool affine = isAffineMatrix(mSkinTransform);
+        const osg::Matrixf* boneMats = mBoneMatScratch.data();
+
+        // Fast contiguous SIMD path for all groups with <= 4 bone weights.
+        if (affine && posSrcPtr && posDstPtr && !mData->mFlatGroups.empty())
+        {
+            const std::uint16_t* flatVerts = mData->mFlatVertices.data();
+            for (const FlatInfluenceGroup& fg : mData->mFlatGroups)
+            {
+                osg::Matrixf resultMat;
+                bool initialized = false;
+                for (std::uint8_t k = 0; k < fg.count; ++k)
+                {
+                    const std::uint16_t idx = fg.bones[k];
+                    if (nodes[idx] == nullptr)
+                        continue;
+                    if (!initialized)
+                    {
+                        initScaledMatrix4x3(resultMat, boneMats[idx], fg.weights[k]);
+                        initialized = true;
+                    }
+                    else
+                    {
+                        blendMatrix4x3(resultMat, boneMats[idx], fg.weights[k]);
+                    }
+                }
+                if (!initialized)
+                    resultMat.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                else
+                {
+                    float* d = resultMat.ptr();
+                    d[3] = 0.f;
+                    d[7] = 0.f;
+                    d[11] = 0.f;
+                    d[15] = 1.f;
+                }
+
+                resultMat *= mSkinTransform;
+                vertsSkinned += fg.vertCount;
+                skinVerticesAffine(resultMat, flatVerts + fg.vertOffset, fg.vertCount, posSrcPtr, posDstPtr,
+                    normSrcPtr, normDstPtr, tangSrcPtr, tangDstPtr);
+            }
+
+            for (std::size_t gi : mData->mOverflowGroupIndices)
+            {
+                const auto& [influences, vertices] = mData->mInfluences[gi];
+                osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                for (const auto& [index, weight] : influences)
+                {
+                    if (nodes[index] == nullptr)
+                        continue;
+                    blendMatrix4x3(resultMat, boneMats[index], weight);
+                }
+                float* d = resultMat.ptr();
+                d[3] = 0.f;
+                d[7] = 0.f;
+                d[11] = 0.f;
+                d[15] = 1.f;
+                resultMat *= mSkinTransform;
+                vertsSkinned += static_cast<std::uint32_t>(vertices.size());
+                skinVerticesAffine(resultMat, vertices.data(), vertices.size(), posSrcPtr, posDstPtr, normSrcPtr,
+                    normDstPtr, tangSrcPtr, tangDstPtr);
+            }
+        }
+        else
+        {
+            for (const auto& [influences, vertices] : mData->mInfluences)
+            {
+                osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                for (const auto& [index, weight] : influences)
+                {
+                    if (nodes[index] == nullptr)
+                        continue;
+                    blendMatrix4x3(resultMat, boneMats[index], weight);
+                }
+                float* d = resultMat.ptr();
+                d[3] = 0.f;
+                d[7] = 0.f;
+                d[11] = 0.f;
+                d[15] = 1.f;
+                resultMat *= mSkinTransform;
+                vertsSkinned += static_cast<std::uint32_t>(vertices.size());
+
+                for (unsigned short vertex : vertices)
+                {
+                    (*positionDst)[vertex] = resultMat.preMult((*positionSrc)[vertex]);
+                    if (normalDst)
+                        (*normalDst)[vertex] = osg::Matrixf::transform3x3((*normalSrc)[vertex], resultMat);
+                    if (tangentDst)
+                    {
+                        const osg::Vec4f& srcTangent = (*tangentSrc)[vertex];
+                        osg::Vec3f transformedTangent = osg::Matrixf::transform3x3(
+                            osg::Vec3f(srcTangent.x(), srcTangent.y(), srcTangent.z()), resultMat);
+                        (*tangentDst)[vertex] = osg::Vec4f(transformedTangent, srcTangent.w());
+                    }
+                }
+            }
+        }
+
+        positionDst->dirty();
+        if (normalDst)
+            normalDst->dirty();
+        if (tangentDst)
+            tangentDst->dirty();
+
+        geom.osg::Drawable::dirtyGLObjects();
+
+        prev.bones.assign(mBoneMatScratch.begin(), mBoneMatScratch.end());
+        prev.transform = mSkinTransform;
+        prev.sourceVersions = srcVersions;
+        prev.valid = true;
+
+        if (outExecuted)
+            *outExecuted = true;
+        if (outVertsSkinned)
+            *outVertsSkinned = vertsSkinned;
+        if (prof)
+            *outSkinMs = RenderProfiler::elapsedMs(skinStart);
+    }
+
+    void ParallelSkinPool::runWorkerRange(std::size_t slot)
+    {
+        auto& acc = accums[slot];
+        acc = WorkerAccum{};
+        const bool prof = RenderProfiler::enabled();
+        for (;;)
+        {
+            const std::size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+            if (idx >= taskCount)
+                break;
+            runner(pending[idx], frameNumber, prof, acc);
+        }
+    }
+
+    void RigGeometry::clearPendingSkinning()
+    {
+        skinPool().pending.clear();
+    }
+
+    void RigGeometry::flushParallelSkinning(unsigned int frameNumber)
+    {
+        auto& pool = skinPool();
+        if (pool.pending.empty())
+            return;
+
+        pool.runner = [](RigGeometry* rig, unsigned int fn, bool prof, ParallelSkinPool::WorkerAccum& acc) {
+            double skinMs = 0.0;
+            std::uint32_t verts = 0;
+            bool executed = false;
+            bool skippedPose = false;
+            rig->skinForFrame(fn, prof ? &skinMs : nullptr, &verts, &executed, &skippedPose);
+            if (prof)
+            {
+                acc.skinMs += skinMs;
+                acc.verts += verts;
+                if (executed)
+                    ++acc.executed;
+                if (skippedPose)
+                    ++acc.skippedPose;
+            }
+        };
+
+        const bool prof = RenderProfiler::enabled();
+        const auto wallStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+
+        // Finalize bone matrices for all queued skeletons on main thread first
+        // (force-updating each unique skeleton once so post-traverse UpdateCallbacks
+        // like SwordClinchPoseCallback / PlayerGrabPose are reflected) so workers
+        // only read immutable bone matrices.
+        std::vector<Skeleton*> uniqueSkeletons;
+        uniqueSkeletons.reserve(32);
+        for (RigGeometry* rig : pool.pending)
+        {
+            if (rig->mSkeleton
+                && std::find(uniqueSkeletons.begin(), uniqueSkeletons.end(), rig->mSkeleton) == uniqueSkeletons.end())
+            {
+                uniqueSkeletons.push_back(rig->mSkeleton);
+                rig->mSkeleton->forceUpdateBoneMatrices();
+            }
+        }
+
+        const std::size_t count = pool.pending.size();
+        if (count >= 6)
+        {
+            pool.ensureWorkers();
+            if (!pool.workers.empty())
+            {
+                {
+                    std::lock_guard<std::mutex> lock(pool.mtx);
+                    pool.taskCount = count;
+                    pool.frameNumber = frameNumber;
+                    pool.nextIndex.store(0, std::memory_order_relaxed);
+                    pool.activeWorkers = pool.workers.size();
+                    ++pool.generation;
+                }
+                pool.cvStart.notify_all();
+
+                // Main thread also participates in draining the work queue.
+                pool.runWorkerRange(pool.workers.size());
+
+                {
+                    std::unique_lock<std::mutex> lock(pool.mtx);
+                    pool.cvDone.wait(lock, [&]() { return pool.activeWorkers == 0; });
+                }
+
+                if (prof)
+                {
+                    auto& cur = RenderProfiler::current();
+                    cur.rigSkinMs += RenderProfiler::elapsedMs(wallStart);
+                    for (const auto& acc : pool.accums)
+                    {
+                        cur.rigSkinExecuted += acc.executed;
+                        cur.rigSkinSkippedPose += acc.skippedPose;
+                        cur.rigVerticesSkinned += acc.verts;
+                    }
+                }
+                pool.pending.clear();
+                return;
+            }
+        }
+
+        // Small batch fallback on main thread.
+        for (RigGeometry* rig : pool.pending)
+        {
+            double skinMs = 0.0;
+            std::uint32_t verts = 0;
+            bool executed = false;
+            bool skippedPose = false;
+            rig->skinForFrame(frameNumber, prof ? &skinMs : nullptr, &verts, &executed, &skippedPose);
+            if (prof)
+            {
+                auto& cur = RenderProfiler::current();
+                cur.rigSkinMs += skinMs;
+                cur.rigVerticesSkinned += verts;
+                if (executed)
+                    ++cur.rigSkinExecuted;
+                if (skippedPose)
+                    ++cur.rigSkinSkippedPose;
+            }
+        }
+        pool.pending.clear();
     }
 
     void RigGeometry::cull(osg::NodeVisitor* nv)
     {
+        const bool prof = RenderProfiler::enabled();
+        const auto cullStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+        if (prof)
+            ++RenderProfiler::current().rigCullCalls;
+
         if (!mSkeleton)
         {
             Log(Debug::Error)
@@ -700,96 +1338,46 @@ namespace SceneUtil
                 mSurfaceDecals->cull(geom, *static_cast<osgUtil::CullVisitor*>(nv));
         };
         unsigned int traversalNumber = nv->getTraversalNumber();
+        mLastCullTraversal = traversalNumber;
         const unsigned int poseVersion = mSkeleton->getPoseVersion();
         if (mLastFrameNumber == traversalNumber
             || (mLastFrameNumber != 0 && !mSkeleton->getActive() && mLastSkinnedPoseVersion == poseVersion))
         {
+            if (prof)
+            {
+                if (mLastFrameNumber == traversalNumber)
+                    ++RenderProfiler::current().rigSkinSkippedFrame;
+                else
+                    ++RenderProfiler::current().rigSkinSkippedPose;
+            }
             draw(*getGeometry(mLastFrameNumber));
+            if (prof)
+                RenderProfiler::current().rigCullOtherMs += RenderProfiler::elapsedMs(cullStart);
             return;
         }
-        mLastFrameNumber = traversalNumber;
-        mLastSkinnedPoseVersion = poseVersion;
-        osg::Geometry& geom = *getGeometry(mLastFrameNumber);
 
         mSkeleton->updateBoneMatrices(traversalNumber);
 
-        // skinning
-        const osg::Vec3Array* positionSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getVertexArray());
-        const osg::Vec3Array* normalSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getNormalArray());
-        const osg::Vec4Array* tangentSrc = mSourceTangents;
+        double skinElapsed = 0.0;
+        std::uint32_t vertsSkinned = 0;
+        bool executed = false;
+        bool skippedPose = false;
+        skinForFrame(traversalNumber, prof ? &skinElapsed : nullptr, &vertsSkinned, &executed, &skippedPose);
 
-        osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
-        osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
-        osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
-
-        SkinPose pose{ std::vector<osg::Matrixf>(mNodes.size()), mSkinTransform,
-            { positionSrc->getModifiedCount(), normalSrc ? normalSrc->getModifiedCount() : 0u,
-                tangentSrc ? tangentSrc->getModifiedCount() : 0u } };
-        std::vector<Bone*>::const_iterator bone = mNodes.begin();
-        std::vector<BoneInfo>::const_iterator boneInfo = mData->mBones.begin();
-        for (osg::Matrixf& boneMat : pose.bones)
+        if (prof)
         {
-            if (*bone != nullptr)
-                boneMat = boneInfo->mInvBindMatrix * getBoneMatrix(std::distance(mNodes.cbegin(),bone));
-            ++bone;
-            ++boneInfo;
+            auto& cur = RenderProfiler::current();
+            cur.rigSkinMs += skinElapsed;
+            cur.rigVerticesSkinned += vertsSkinned;
+            if (executed)
+                ++cur.rigSkinExecuted;
+            if (skippedPose)
+                ++cur.rigSkinSkippedPose;
         }
 
-        // Both render buffers keep their last skin pose. A resting corpse can
-        // stay active so it can be moved again, with no need to skin or upload
-        // its unchanged mesh and blood patches on every traversal.
-        if (!mSkinPoses)
-            mSkinPoses = std::make_unique<std::array<std::optional<SkinPose>, 2>>();
-        const auto& previous = (*mSkinPoses)[traversalNumber % 2];
-        if (previous && pose.matches(*previous))
-        {
-            draw(geom);
-            return;
-        }
-
-        for (const auto& [influences, vertices] : mData->mInfluences)
-        {
-            osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-
-            for (const auto& [index, weight] : influences)
-            {
-                if (mNodes[index] == nullptr)
-                    continue;
-                const float* boneMatPtr = pose.bones[index].ptr();
-                float* resultMatPtr = resultMat.ptr();
-                for (int i = 0; i < 16; ++i, ++resultMatPtr, ++boneMatPtr)
-                    if (i % 4 != 3)
-                        *resultMatPtr += *boneMatPtr * weight;
-            }
-
-            resultMat *= pose.transform;
-
-            for (unsigned short vertex : vertices)
-            {
-                (*positionDst)[vertex] = resultMat.preMult((*positionSrc)[vertex]);
-                if (normalDst)
-                    (*normalDst)[vertex] = osg::Matrixf::transform3x3((*normalSrc)[vertex], resultMat);
-
-                if (tangentDst)
-                {
-                    const osg::Vec4f& srcTangent = (*tangentSrc)[vertex];
-                    osg::Vec3f transformedTangent = osg::Matrixf::transform3x3(
-                        osg::Vec3f(srcTangent.x(), srcTangent.y(), srcTangent.z()), resultMat);
-                    (*tangentDst)[vertex] = osg::Vec4f(transformedTangent, srcTangent.w());
-                }
-            }
-        }
-
-        positionDst->dirty();
-        if (normalDst)
-            normalDst->dirty();
-        if (tangentDst)
-            tangentDst->dirty();
-
-        geom.osg::Drawable::dirtyGLObjects();
-
-        (*mSkinPoses)[traversalNumber % 2] = std::move(pose);
-        draw(geom);
+        draw(*getGeometry(mLastFrameNumber));
+        if (prof)
+            RenderProfiler::current().rigCullOtherMs += std::max(0.0, RenderProfiler::elapsedMs(cullStart) - skinElapsed);
     }
 
     std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateCurrentSkin(osg::NodeVisitor* nv)
@@ -861,40 +1449,119 @@ namespace SceneUtil
         return out;
     }
 
+    void RigGeometry::buildSkinTransformCache(const osg::NodePath& path)
+    {
+        mCachedSkinChain.clear();
+        mCachedSkinNested = false;
+        mCachedSkinPathSize = path.size();
+        mCachedSkinParent = path.size() >= 2 ? path[path.size() - 2] : nullptr;
+        mCachedSkinValid = true;
+
+        auto skeleton = std::find(path.begin(), path.end(), static_cast<const osg::Node*>(mSkeleton));
+        if (skeleton == path.end() || skeleton + 1 == path.end())
+            return;
+
+        const auto begin = skeleton + 1;
+        auto root = path.end();
+        if (!mData->mRootBone.empty())
+            root = std::find_if(begin, path.end(), [&](const osg::Node* node) {
+                return Misc::StringUtils::ciEqual(node->getName(), mData->mRootBone);
+            });
+
+        auto end = path.end() - 1;
+        if (end != begin && (*(end - 1))->getName() == getName())
+            --end;
+        bool nested = false;
+        if (root != path.end())
+        {
+            for (auto it = root + 1; it < end; ++it)
+            {
+                if ((*it)->asTransform() && std::any_of(mData->mBones.begin(), mData->mBones.end(),
+                        [node = *it](const BoneInfo& bone) {
+                            return Misc::StringUtils::ciEqual(node->getName(), bone.mName);
+                        }))
+                {
+                    nested = true;
+                    break;
+                }
+            }
+            end = nested ? path.end() : root + 1;
+        }
+        mCachedSkinNested = nested;
+        for (auto it = begin; it != end; ++it)
+            if (const auto* transform = (*it)->asTransform())
+                mCachedSkinChain.push_back(transform);
+    }
+
+    osg::Matrixf RigGeometry::evaluateCachedSkinTransform() const
+    {
+        if (mCachedSkinChain.empty())
+            return mCachedSkinNested ? osg::Matrixf::identity() : mData->mTransform;
+        osg::Matrix inverse;
+        for (const osg::Transform* transform : mCachedSkinChain)
+        {
+            const auto* matrix = transform->asMatrixTransform();
+            if (!matrix || !matrix->getMatrix().isIdentity())
+                transform->computeWorldToLocalMatrix(inverse, nullptr);
+        }
+        return mCachedSkinNested ? osg::Matrixf(inverse) : osg::Matrixf(inverse) * mData->mTransform;
+    }
+
     void RigGeometry::updateBounds(osg::NodeVisitor* nv)
     {
+        const bool prof = RenderProfiler::enabled();
+        const auto start = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+        if (prof)
+            ++RenderProfiler::current().rigBoundsCalls;
+
         if (!mSkeleton)
         {
             if (!initFromParentSkeleton(nv))
                 return;
         }
 
+        const unsigned int traversalNumber = nv->getTraversalNumber();
         const unsigned int poseVersion = mSkeleton->getPoseVersion();
-        if (!mSkeleton->getActive() && !mBoundsFirstFrame && mLastBoundsPoseVersion == poseVersion)
+        const bool active = mSkeleton->getActive();
+        if (!active && !mBoundsFirstFrame && mLastBoundsPoseVersion == poseVersion)
+        {
+            if (prof)
+                RenderProfiler::current().rigUpdateBoundsMs += RenderProfiler::elapsedMs(start);
             return;
+        }
         mBoundsFirstFrame = false;
         mLastBoundsPoseVersion = poseVersion;
 
-        mSkeleton->updateBoneMatrices(nv->getTraversalNumber());
+        mSkeleton->updateBoneMatrices(traversalNumber);
 
         const auto& path = nv->getNodePath();
-        mSkinTransform = skinTransform(path, std::find(path.begin(), path.end(), mSkeleton));
+        const osg::Node* parent = path.size() >= 2 ? path[path.size() - 2] : nullptr;
+        if (!mCachedSkinValid || mCachedSkinPathSize != path.size() || mCachedSkinParent != parent)
+            buildSkinTransformCache(path);
+        mSkinTransform = evaluateCachedSkinTransform();
 
         osg::BoundingBox box;
-        size_t index = 0;
-        for (const BoneInfo& info : mData->mBones)
+        const std::size_t boneCount = mData->mBones.size();
+        const BoneInfo* boneInfos = mData->mBones.data();
+        const Bone* const* nodes = mNodes.data();
+        const bool skinIsIdentity = mSkinTransform.isIdentity();
+        for (std::size_t index = 0; index < boneCount; ++index)
         {
-            const Bone* bone = mNodes[index++];
-            if (bone == nullptr)
+            if (nodes[index] == nullptr)
                 continue;
 
-            osg::BoundingSpheref bs = info.mBoundSphere;
-            transformBoundingSphere(getBoneMatrix(index-1) * mSkinTransform, bs);
+            osg::BoundingSpheref bs = boneInfos[index].mBoundSphere;
+            if (skinIsIdentity)
+                transformBoundingSphere(getBoneMatrix(index), bs);
+            else
+                transformBoundingSphere(getBoneMatrix(index) * mSkinTransform, bs);
             box.expandBy(bs);
         }
 
         if (box != _boundingBox)
         {
+            if (prof)
+                ++RenderProfiler::current().rigBoundsUpdated;
             _boundingBox = box;
             _boundingSphere = osg::BoundingSphere(_boundingBox);
             _boundingSphereComputed = true;
@@ -910,6 +1577,19 @@ namespace SceneUtil
                 geom.dirtyBound();
             }
         }
+
+        // Queue recently-visible active rigs for parallel SIMD pre-skinning right
+        // before renderingTraversals() so CullVisitor only submits ready VBOs.
+        if (mSourceGeometry && mQueuedSkinFrame != traversalNumber
+            && (active || mLastSkinnedPoseVersion != poseVersion)
+            && mLastCullTraversal + 2 >= traversalNumber)
+        {
+            mQueuedSkinFrame = traversalNumber;
+            skinPool().pending.push_back(this);
+        }
+
+        if (prof)
+            RenderProfiler::current().rigUpdateBoundsMs += RenderProfiler::elapsedMs(start);
     }
 
     osg::Matrixf RigGeometry::skinTransform(
@@ -987,6 +1667,7 @@ namespace SceneUtil
 
         mData->mInfluences.reserve(influencesToVertices.size());
         mData->mInfluences.assign(influencesToVertices.begin(), influencesToVertices.end());
+        mData->rebuildFlatInfluences();
     }
 
     void RigGeometry::setTransform(osg::Matrixf&& transform)

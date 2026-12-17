@@ -48,6 +48,7 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/renderprofiler.hpp>
 #include <components/sceneutil/rtt.hpp>
 #include <components/sceneutil/shadow.hpp>
 #include <components/sceneutil/stateupdater.hpp>
@@ -94,6 +95,7 @@
 #include "camera.hpp"
 #include "characterpreview.hpp"
 #include "corpsebatcher.hpp"
+#include "../mwphysics/telemetry.hpp"
 #include "effectmanager.hpp"
 #include "fogmanager.hpp"
 #include "groundcover.hpp"
@@ -917,6 +919,9 @@ namespace MWRender
 
     void RenderingManager::rotateObject(const MWWorld::Ptr& ptr, const osg::Quat& rot)
     {
+        if (mObjects)
+            if (auto* batcher = mObjects->getCorpseBatcher())
+                batcher->unbake(ptr.mRef);
         if (ptr == mCamera->getTrackingPtr() && !mCamera->isVanityOrPreviewModeEnabled())
         {
             mCamera->rotateCameraToTrackingPtr();
@@ -927,15 +932,59 @@ namespace MWRender
 
     void RenderingManager::moveObject(const MWWorld::Ptr& ptr, const osg::Vec3f& pos)
     {
+        if (mObjects)
+            if (auto* batcher = mObjects->getCorpseBatcher())
+                batcher->unbake(ptr.mRef);
         ptr.getRefData().getBaseNode()->setPosition(pos);
+    }
+
+    void RenderingManager::moveAndRotateObject(const MWWorld::Ptr& ptr, const osg::Vec3f& pos, const osg::Quat& rot)
+    {
+        if (mObjects)
+            if (auto* batcher = mObjects->getCorpseBatcher())
+                batcher->unbake(ptr.mRef);
+        if (ptr == mCamera->getTrackingPtr() && !mCamera->isVanityOrPreviewModeEnabled())
+            mCamera->rotateCameraToTrackingPtr();
+        auto* node = ptr.getRefData().getBaseNode();
+        const bool posChanged = (node->getPosition() - pos).length2() > 1e-10f;
+        const auto curRot = node->getAttitude();
+        const float dot = curRot.x() * rot.x() + curRot.y() * rot.y() + curRot.z() * rot.z() + curRot.w() * rot.w();
+        const bool rotChanged = std::abs(dot) < 1.f - 1e-7f;
+        if (posChanged)
+            node->setPosition(pos);
+        if (rotChanged)
+            node->setAttitude(rot);
     }
 
     void RenderingManager::scaleObject(const MWWorld::Ptr& ptr, const osg::Vec3f& scale)
     {
+        if (mObjects)
+            if (auto* batcher = mObjects->getCorpseBatcher())
+                batcher->unbake(ptr.mRef);
         ptr.getRefData().getBaseNode()->setScale(scale);
 
         if (ptr == mCamera->getTrackingPtr()) // update height of camera
             mCamera->processViewChange();
+    }
+
+    void RenderingManager::setDynamicObjectSleeping(const MWWorld::Ptr& ptr, bool sleeping)
+    {
+        if (!mObjects)
+            return;
+        auto* batcher = mObjects->getCorpseBatcher();
+        if (!batcher)
+            return;
+        if (sleeping)
+            batcher->registerSleepingProp(ptr);
+        else
+            batcher->unbake(ptr.mRef);
+    }
+
+    void RenderingManager::unbakeObject(const MWWorld::Ptr& ptr)
+    {
+        if (mObjects)
+            if (auto* batcher = mObjects->getCorpseBatcher())
+                batcher->unbake(ptr.mRef);
     }
 
     void RenderingManager::removeObject(const MWWorld::Ptr& ptr)
@@ -1812,6 +1861,94 @@ namespace MWRender
                     stats->setAttribute(
                         frameNumber, "CorpseBatch Drawables", static_cast<double>(batcher->batchDrawableCount()));
                 }
+        }
+    }
+
+    void RenderingManager::fillRenderTelemetry(MWPhysics::PhysicsTelemetry& out) const
+    {
+        const auto& rp = SceneUtil::RenderProfiler::lastCompleted();
+        out.osgUpdateWallMs = rp.osgUpdateWallMs;
+        out.osgRenderingTraversalsWallMs = rp.osgRenderingTraversalsWallMs;
+        out.postUpdateSamplesMs = rp.postUpdateSamplesMs;
+        out.luaFinishWaitMs = rp.luaFinishWaitMs;
+        out.rigSkinMs = rp.rigSkinMs;
+        out.rigCullOtherMs = rp.rigCullOtherMs;
+        out.rigUpdateBoundsMs = rp.rigUpdateBoundsMs;
+        out.lightListMs = rp.lightListMs;
+        out.corpseBatchUpdateMs = rp.corpseBatchUpdateMs;
+        out.rigCullCalls = rp.rigCullCalls;
+        out.rigSkinExecuted = rp.rigSkinExecuted;
+        out.rigSkinSkippedFrame = rp.rigSkinSkippedFrame;
+        out.rigSkinSkippedPose = rp.rigSkinSkippedPose;
+        out.rigVerticesSkinned = rp.rigVerticesSkinned;
+        out.rigBoundsCalls = rp.rigBoundsCalls;
+        out.rigBoundsUpdated = rp.rigBoundsUpdated;
+        out.lightListCalls = rp.lightListCalls;
+        out.lightListRecomputed = rp.lightListRecomputed;
+        out.corpseBatchRebuilds = rp.corpseBatchRebuilds;
+        out.corpseBatchUnbakes = rp.corpseBatchUnbakes;
+
+        if (mObjects)
+        {
+            if (const auto* batcher = mObjects->getCorpseBatcher())
+            {
+                out.corpseBatchBaked = static_cast<std::uint32_t>(batcher->bakedCount());
+                out.corpseBatchBuckets = static_cast<std::uint32_t>(batcher->bucketCount());
+                out.corpseBatchDrawables = static_cast<std::uint32_t>(batcher->batchDrawableCount());
+            }
+        }
+
+        if (!mViewer || !mViewer->getFrameStamp())
+            return;
+
+        const unsigned int curFrame = mViewer->getFrameStamp()->getFrameNumber();
+        const unsigned int prevFrame = curFrame >= 1 ? curFrame - 1 : 0;
+        const unsigned int drawFrame = curFrame >= 2 ? curFrame - 2 : prevFrame;
+
+        auto readMs = [](osg::Stats* st, unsigned int fn, const std::string& key) -> double {
+            double val = 0.0;
+            if (st && st->getAttribute(fn, key, val))
+                return val * 1000.0;
+            return 0.0;
+        };
+
+        if (osg::Stats* vs = mViewer->getViewerStats())
+        {
+            out.osgEventMs = readMs(vs, prevFrame, "Event traversal time taken");
+            out.osgUpdateMs = readMs(vs, prevFrame, "Update traversal time taken");
+            out.engineMechanicsMs = readMs(vs, prevFrame, "mechanics_time_taken");
+            out.engineWorldMs = readMs(vs, prevFrame, "world_time_taken");
+            out.engineGuiMs = readMs(vs, prevFrame, "gui_time_taken");
+            out.engineFocusMs = readMs(vs, prevFrame, "focusobject_time_taken");
+            out.engineScriptMs = readMs(vs, prevFrame, "script_time_taken");
+            out.engineLuaSyncMs = readMs(vs, prevFrame, "luasyncupdate_time_taken");
+            out.engineLuaMs = readMs(vs, prevFrame, "lua_time_taken");
+        }
+
+        osgViewer::Viewer::Cameras cameras;
+        mViewer->getCameras(cameras);
+        for (osg::Camera* cam : cameras)
+        {
+            osg::Stats* cs = cam ? cam->getStats() : nullptr;
+            if (!cs)
+                continue;
+            double v = 0.0;
+            if (cs->getAttribute(drawFrame, "Cull traversal time taken", v))
+                out.osgCullMs += v * 1000.0;
+            if (cs->getAttribute(drawFrame, "Draw traversal time taken", v))
+                out.osgDrawMs += v * 1000.0;
+            if (cs->getAttribute(drawFrame, "GPU draw time taken", v))
+                out.osgGpuMs += v * 1000.0;
+            if (cs->getAttribute(drawFrame, "Visible number of drawables", v))
+                out.osgVisibleDrawables += static_cast<std::uint32_t>(v);
+            if (cs->getAttribute(drawFrame, "Number of StateGraphs", v))
+                out.osgStateGraphs += static_cast<std::uint32_t>(v);
+            if (cs->getAttribute(drawFrame, "Number of ordered leaves", v))
+                out.osgOrderedLeaves += static_cast<std::uint32_t>(v);
+            if (cs->getAttribute(drawFrame, "Visible vertex count", v))
+                out.osgVisibleVertices += static_cast<std::uint32_t>(v);
+            if (cs->getAttribute(drawFrame, "Visible number of PrimitiveSets", v))
+                out.osgVisiblePrimitives += static_cast<std::uint32_t>(v);
         }
     }
 

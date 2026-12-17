@@ -2562,6 +2562,19 @@ namespace MWWorld
         return mPhysics->getReleasedEquipmentState(ptr);
     }
 
+    MWPhysics::PhysicsTelemetry World::getPhysicsTelemetry() const
+    {
+        auto t = mPhysics->getPhysicsTelemetry();
+        if (mRendering)
+            mRendering->fillRenderTelemetry(t);
+        return t;
+    }
+
+    std::vector<MWPhysics::ActiveBodyDiagnostic> World::getActivePhysicsBodies(std::size_t maxCount) const
+    {
+        return mPhysics->getActivePhysicsBodies(maxCount);
+    }
+
     bool World::applyNpcRagdollImpact(const Ptr& ptr, std::size_t part, const osg::Vec3f& point,
         const osg::Vec3f& impulse, std::uint64_t id)
     { return mPhysics->applyNpcRagdollImpact(ptr, part, point, impulse, id); }
@@ -3188,6 +3201,8 @@ namespace MWWorld
 
     bool World::wakeDynamicProp(const Ptr& ptr)
     {
+        if (mRendering)
+            mRendering->unbakeObject(ptr);
         if (!mPhysics)
             return false;
         if ((ptr.getType() == ESM::REC_STAT || ptr.getType() == ESM::REC_CONT) && !prepareScenery(ptr))
@@ -4021,8 +4036,7 @@ namespace MWWorld
             return;
         // Interpolate only the visible root, including frames with no new
         // physics step. Never feed this transform into RefData or Jolt.
-        mRendering->moveObject(updated, renderedPosition);
-        mRendering->rotateObject(updated, renderedRotation);
+        mRendering->moveAndRotateObject(updated, renderedPosition, renderedRotation);
         auto& links = updated.getRefData().getAnimationState().mShieldProjectiles;
         if (!links.empty())
         {
@@ -4061,6 +4075,12 @@ namespace MWWorld
         }
     }
 
+    void World::setDynamicObjectSleeping(const Ptr& ptr, bool sleeping)
+    {
+        if (mRendering)
+            mRendering->setDynamicObjectSleeping(ptr, sleeping);
+    }
+
     void World::queueMovement(const Ptr& ptr, const osg::Vec3f& velocity)
     {
         mPhysics->queueObjectMovement(ptr, velocity);
@@ -4088,20 +4108,46 @@ namespace MWWorld
         if (boxes.empty() || !mPhysics || !(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab))
             return;
 
-        osg::Vec3f allMin = boxes.front().first;
-        osg::Vec3f allMax = boxes.front().second;
-        for (std::size_t i = 1; i < boxes.size(); ++i)
+        // Coalesce overlapping promotion boxes to avoid O(N_items * N_boxes) inner
+        // checks when dozens of dynamic props move together in a pile.
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> merged;
+        merged.reserve(boxes.size());
+        for (const auto& box : boxes)
+        {
+            bool combined = false;
+            for (auto& m : merged)
+            {
+                if (box.first.x() <= m.second.x() && box.second.x() >= m.first.x()
+                    && box.first.y() <= m.second.y() && box.second.y() >= m.first.y()
+                    && box.first.z() <= m.second.z() && box.second.z() >= m.first.z())
+                {
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        m.first[axis] = std::min(m.first[axis], box.first[axis]);
+                        m.second[axis] = std::max(m.second[axis], box.second[axis]);
+                    }
+                    combined = true;
+                    break;
+                }
+            }
+            if (!combined)
+                merged.push_back(box);
+        }
+
+        osg::Vec3f allMin = merged.front().first;
+        osg::Vec3f allMax = merged.front().second;
+        for (std::size_t i = 1; i < merged.size(); ++i)
         {
             for (int axis = 0; axis < 3; ++axis)
             {
-                allMin[axis] = std::min(allMin[axis], boxes[i].first[axis]);
-                allMax[axis] = std::max(allMax[axis], boxes[i].second[axis]);
+                allMin[axis] = std::min(allMin[axis], merged[i].first[axis]);
+                allMax[axis] = std::max(allMax[axis], merged[i].second[axis]);
             }
         }
-        constexpr float coarseMargin = 220.f;
+        constexpr float coarseMargin = 120.f;
         const auto intersectsAnyBox = [&](const osg::Vec3f& center, float radius) {
             const float r2 = radius * radius;
-            for (const auto& [bMin, bMax] : boxes)
+            for (const auto& [bMin, bMax] : merged)
             {
                 const float dx = std::clamp(center.x(), bMin.x(), bMax.x()) - center.x();
                 const float dy = std::clamp(center.y(), bMin.y(), bMax.y()) - center.y();
@@ -4133,7 +4179,8 @@ namespace MWWorld
             // loose cargo. Deliberate pickup still releases it normally.
             if (!intersectsAnyBox(center, radius) || isPinAttachment(item))
                 return true;
-            mPhysics->promoteSleepingProp(item);
+            if (mPhysics->promoteSleepingProp(item))
+                ++mPhysics->frameTelemetry().promotedPropsCount;
             return true;
         };
 
@@ -4313,18 +4360,41 @@ namespace MWWorld
     void World::doPhysics(
         float duration, Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats)
     {
+        const auto tStart = Misc::FrameClock::now();
+        auto& tel = mPhysics->frameTelemetry();
+        tel.frameDtMs = static_cast<double>(duration) * 1000.0;
+        tel.promotedPropsCount = 0;
+
         processDoors(duration);
         mProjectileManager->update(duration);
-        promoteNearbyUntouchedProps(duration);
+        const auto tPromote0 = Misc::FrameClock::now();
+        if (mPhysics->willStepSimulation(duration) || mPhysics->hasHeldObject())
+            promoteNearbyUntouchedProps(duration);
+        const auto tStep0 = Misc::FrameClock::now();
         mPhysics->stepSimulation(duration, mDiscardMovements, statsEpoch, frameNumber, stats);
         mProjectileManager->processHits();
         mDiscardMovements = false;
+        const auto tActors0 = Misc::FrameClock::now();
         mPhysics->moveActors();
+        const auto tDyn0 = Misc::FrameClock::now();
         mPhysics->moveDynamicObjects();
+        const auto tDyn1 = Misc::FrameClock::now();
         processThrownObjects();
+        const auto tRag0 = Misc::FrameClock::now();
         mPhysics->moveNpcRagdolls(duration);
+        const auto tRag1 = Misc::FrameClock::now();
         updateWallPins();
         updateExteriorFragments();
+        const auto tEnd = Misc::FrameClock::now();
+
+        tel.promotePropsMs = Misc::secondsBetween(tPromote0, tStep0) * 1000.0;
+        tel.moveActorsMs = Misc::secondsBetween(tActors0, tDyn0) * 1000.0;
+        tel.moveDynamicObjectsMs = Misc::secondsBetween(tDyn0, tDyn1) * 1000.0;
+        tel.moveNpcRagdollsMs = Misc::secondsBetween(tRag0, tRag1) * 1000.0;
+        tel.worldDoPhysicsMs = Misc::secondsBetween(tStart, tEnd) * 1000.0;
+        tel.worldMiscMs = std::max(0.0,
+            tel.worldDoPhysicsMs - tel.promotePropsMs - tel.stepSimulationMs
+                - tel.moveActorsMs - tel.moveDynamicObjectsMs - tel.moveNpcRagdollsMs);
     }
 
     void World::updateNavigator()

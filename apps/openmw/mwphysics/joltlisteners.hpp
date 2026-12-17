@@ -52,7 +52,6 @@ namespace MWPhysics
             JPH::BodyID attackerId;
         };
         std::vector<SuperKickFilterEntry> mSuperKickGroups;
-        bool mCrowdIsolation = false;
         bool excluded(const JPH::Body& a, const JPH::Body& b) const
         {
             const std::uint64_t maskA = bloomBit(a.GetID());
@@ -77,9 +76,52 @@ namespace MWPhysics
             return !excluded(a, b);
         }
 
+        struct alignas(64) ContactStatsShard
+        {
+            std::atomic<std::uint64_t> validated{ 0 };
+            std::atomic<std::uint64_t> rejected{ 0 };
+            std::atomic<std::uint64_t> added{ 0 };
+            std::atomic<std::uint64_t> persisted{ 0 };
+            std::atomic<std::uint64_t> removed{ 0 };
+            std::atomic<std::uint64_t> queued{ 0 };
+            std::atomic<float> maxPenetration{ 0.f };
+        };
+        std::array<ContactStatsShard, 16> mStatsShards;
+
+        struct ContactStatsSnapshot
+        {
+            std::uint64_t validated = 0;
+            std::uint64_t rejected = 0;
+            std::uint64_t added = 0;
+            std::uint64_t persisted = 0;
+            std::uint64_t removed = 0;
+            std::uint64_t queued = 0;
+            float maxPenetration = 0.f;
+        };
+
+        ContactStatsSnapshot takeStats()
+        {
+            ContactStatsSnapshot out;
+            for (auto& shard : mStatsShards)
+            {
+                out.validated += shard.validated.exchange(0, std::memory_order_relaxed);
+                out.rejected += shard.rejected.exchange(0, std::memory_order_relaxed);
+                out.added += shard.added.exchange(0, std::memory_order_relaxed);
+                out.persisted += shard.persisted.exchange(0, std::memory_order_relaxed);
+                out.removed += shard.removed.exchange(0, std::memory_order_relaxed);
+                out.queued += shard.queued.exchange(0, std::memory_order_relaxed);
+                const float p = shard.maxPenetration.exchange(0.f, std::memory_order_relaxed);
+                if (p > out.maxPenetration)
+                    out.maxPenetration = p;
+            }
+            return out;
+        }
+
         JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b,
             JPH::RVec3Arg, const JPH::CollideShapeResult& hit) override
         {
+            auto& shard = mStatsShards[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) & 15u];
+            shard.validated.fetch_add(1, std::memory_order_relaxed);
             // On large one-sided triangles a speculative contact near the
             // GJK tolerance can report an inverted axis. Building a manifold
             // on the opposite face would pull the entire convex part through
@@ -96,27 +138,13 @@ namespace MWPhysics
                         JPH::SubShapeID remainder;
                         const auto* leaf = b.GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
                         if (leaf && leaf->GetSubType() == JPH::EShapeSubType::Mesh)
+                        {
+                            shard.rejected.fetch_add(1, std::memory_order_relaxed);
                             return JPH::ValidateResult::RejectContact;
+                        }
                     }
                 }
                 return JPH::ValidateResult::AcceptContact;
-            }
-            // In large corpse piles, prevent a gentle foot nudge on one corpse
-            // from cascading across hundreds of sleeping lateral neighbours.
-            // Keep vertical support contacts and real impacts intact.
-            if (mCrowdIsolation && a.IsDynamic() && a.IsActive() != b.IsActive()
-                && Layers::group(a.GetObjectLayer()) == Layers::RAGDOLL
-                && Layers::group(b.GetObjectLayer()) == Layers::RAGDOLL
-                && a.GetCollisionGroup().GetGroupID() != b.GetCollisionGroup().GetGroupID())
-            {
-                const JPH::Body& active = a.IsActive() ? a : b;
-                const JPH::Vec3 axis = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-                const JPH::Vec3 dirActiveToSleep = a.IsActive() ? axis : -axis;
-                const JPH::Vec3 vel = active.GetLinearVelocity();
-                const float closing = vel.Dot(dirActiveToSleep);
-                if (dirActiveToSleep.GetZ() >= -.5f && hit.mPenetrationDepth < 1.5f
-                    && closing < 30.f && vel.LengthSq() < 45.f * 45.f)
-                    return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
             }
             return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
         }
@@ -124,13 +152,25 @@ namespace MWPhysics
         void OnContactAdded(const JPH::Body& a, const JPH::Body& b,
             const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
         {
+            auto& shard = mStatsShards[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) & 15u];
+            shard.added.fetch_add(1, std::memory_order_relaxed);
+            updateMaxPenetration(shard, manifold.mPenetrationDepth);
             collect(a, b, manifold, settings, true);
         }
 
         void OnContactPersisted(const JPH::Body& a, const JPH::Body& b,
             const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
         {
+            auto& shard = mStatsShards[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) & 15u];
+            shard.persisted.fetch_add(1, std::memory_order_relaxed);
+            updateMaxPenetration(shard, manifold.mPenetrationDepth);
             collect(a, b, manifold, settings, false);
+        }
+
+        void OnContactRemoved(const JPH::SubShapeIDPair& pair) override
+        {
+            auto& shard = mStatsShards[(pair.GetBody1ID().GetIndex() ^ pair.GetBody2ID().GetIndex()) & 15u];
+            shard.removed.fetch_add(1, std::memory_order_relaxed);
         }
 
         template <class F>
@@ -187,9 +227,18 @@ namespace MWPhysics
             return false;
         }
 
+        static void updateMaxPenetration(ContactStatsShard& shard, float depth)
+        {
+            float prev = shard.maxPenetration.load(std::memory_order_relaxed);
+            while (depth > prev && !shard.maxPenetration.compare_exchange_weak(prev, depth, std::memory_order_relaxed))
+            {
+            }
+        }
+
         // Partition by body pair so unrelated islands do not serialize on a
-        // single queue. Most contacts need no event (e.g. a resting pile).
-        struct Queue
+        // single queue, and pad each shard to a cache line to prevent false
+        // sharing across Jolt worker threads.
+        struct alignas(64) Queue
         {
             std::mutex mutex;
             std::vector<Contact> contacts;
@@ -206,20 +255,26 @@ namespace MWPhysics
         static void conditionSupport(const JPH::Body& a, const JPH::Body& b, float normalZ,
             JPH::ContactSettings& settings)
         {
-            // A loaded container can be hundreds of times heavier than a
-            // cup or a limb trapped against a one-sided floor. Condition this
-            // support constraint in Jolt, including its angular response.
-            // Leave the bodies' actual masses and lateral impacts intact.
+            // A heavy crate, creature limb or dense prop can be 10x-100x heavier
+            // than a thin blade, plate or limb trapped against a one-sided floor.
+            // Condition any high-mass-ratio vertical support contact in Jolt's
+            // ContactSettings (leaving real masses and lateral impacts intact) so
+            // position solving cannot crush thin bodies through static meshes.
+            if (!a.IsDynamic() || !b.IsDynamic() || std::abs(normalZ) <= .5f)
+                return;
             const bool firstBelow = normalZ > 0.f;
             const auto& upper = firstBelow ? b : a;
             const auto& lower = firstBelow ? a : b;
-            if (upper.GetObjectLayer() != Layers::FURNITURE || !upper.IsDynamic() || !lower.IsDynamic()
-                || std::abs(normalZ) <= .5f)
+            const auto upperGroup = Layers::group(upper.GetObjectLayer());
+            const auto lowerGroup = Layers::group(lower.GetObjectLayer());
+            if ((upperGroup != Layers::PROP && upperGroup != Layers::RAGDOLL)
+                || (lowerGroup != Layers::PROP && lowerGroup != Layers::RAGDOLL))
                 return;
-            const auto group = Layers::group(lower.GetObjectLayer());
-            if (group != Layers::PROP && group != Layers::RAGDOLL)
+            // Do not distort internal self-contacts of the same ragdoll.
+            if (upperGroup == Layers::RAGDOLL && lowerGroup == Layers::RAGDOLL
+                && upper.GetCollisionGroup().GetGroupID() == lower.GetCollisionGroup().GetGroupID())
                 return;
-            constexpr float maxRatio = 6.f;
+            constexpr float maxRatio = 3.f;
             const float support = lower.GetMotionProperties()->GetInverseMass();
             const float limit = maxRatio * upper.GetMotionProperties()->GetInverseMass();
             if (support <= limit)
@@ -300,7 +355,9 @@ namespace MWPhysics
             }
             if (!ordinary && !falling)
                 return;
-            auto& queue = mQueues[(a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size()];
+            const std::size_t shardIndex = (a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size();
+            mStatsShards[shardIndex].queued.fetch_add(1, std::memory_order_relaxed);
+            auto& queue = mQueues[shardIndex];
             std::lock_guard lock(queue.mutex);
             queue.contacts.push_back({ &a, &b, point, normal, a.GetLinearVelocity(),
                 b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling });
@@ -319,8 +376,22 @@ namespace MWPhysics
                 slot.store(0, std::memory_order_relaxed);
         }
 
-        void OnBodyActivated(const JPH::BodyID& id, JPH::uint64) override { onActivated(id); }
-        void OnBodyDeactivated(const JPH::BodyID& id, JPH::uint64) override { onDeactivated(id); }
+        void OnBodyActivated(const JPH::BodyID& id, JPH::uint64) override
+        {
+            mActivations.fetch_add(1, std::memory_order_relaxed);
+            onActivated(id);
+        }
+        void OnBodyDeactivated(const JPH::BodyID& id, JPH::uint64) override
+        {
+            mDeactivations.fetch_add(1, std::memory_order_relaxed);
+            onDeactivated(id);
+        }
+
+        std::pair<std::uint64_t, std::uint64_t> takeActivationCounts()
+        {
+            return { mActivations.exchange(0, std::memory_order_relaxed),
+                mDeactivations.exchange(0, std::memory_order_relaxed) };
+        }
 
         std::size_t activeRagdolls() const
         {
@@ -349,6 +420,8 @@ namespace MWPhysics
         std::vector<std::atomic<std::uint8_t>> mBucket;
         std::atomic<int> mActiveRagdolls{ 0 };
         std::atomic<int> mActiveProps{ 0 };
+        std::atomic<std::uint64_t> mActivations{ 0 };
+        std::atomic<std::uint64_t> mDeactivations{ 0 };
     };
 }
 

@@ -9,11 +9,13 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsStepListener.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <ctime>
 #include <thread>
 
 #include "components/debug/debuglog.hpp"
@@ -43,6 +45,21 @@
 
 namespace
 {
+    double processCpuSeconds()
+    {
+#if defined(CLOCK_PROCESS_CPUTIME_ID)
+        timespec ts{};
+        if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0)
+            return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+#endif
+        return 0.0;
+    }
+
+    double msSince(Misc::FrameClock::time_point begin, Misc::FrameClock::time_point end)
+    {
+        return Misc::secondsBetween(begin, end) * 1000.0;
+    }
+
     bool isUnderWater(const MWPhysics::ActorFrameData& actorData)
     {
         return actorData.mPosition.z() < actorData.mSwimLevel;
@@ -775,17 +792,18 @@ namespace MWPhysics
         mWorld.SetContactListener(mContacts.get());
         mWorld.AddStepListener(mStepListener.get());
         mWorld.SetSimCollideBodyVsBody(collideBodies);
-        // Game units (roughly 70 per metre). The smallest pieces of loose
-        // equipment are thinner than a metre-based default penetration slop.
+        // Game units (roughly 70 per metre). Calibrate Jolt tolerances cleanly
+        // to game units rather than overriding solver iterations or toggling
+        // settings mid-simulation on arbitrary body-count thresholds.
         mWorld.SetGravity(JPH::Vec3(0, 0, -627.2f));
         auto settings = mWorld.GetPhysicsSettings();
         settings.mSpeculativeContactDistance = .7f;
-        settings.mPenetrationSlop = .09f;
+        settings.mPenetrationSlop = .25f;
         settings.mMaxPenetrationDistance = 12.f;
-        settings.mLinearCastThreshold = .5f;
-        settings.mLinearCastMaxPenetration = .12f;
+        settings.mLinearCastThreshold = .75f;
+        settings.mLinearCastMaxPenetration = .15f;
         settings.mMinVelocityForRestitution = 64.f;
-        settings.mPointVelocitySleepThreshold = 3.f;
+        settings.mPointVelocitySleepThreshold = 6.5f;
         settings.mTimeBeforeSleep = .5f;
         settings.mBodyPairCacheMaxDeltaPositionSq = .07f * .07f;
         settings.mContactPointPreserveLambdaMaxDistSq = .7f * .7f;
@@ -901,10 +919,28 @@ namespace MWPhysics
         Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats)
     {
         const auto start = Misc::FrameClock::now();
+        auto& tel = mFrameTelemetry;
+        tel.actorMoveMs = 0.0;
+        tel.dynamicsTotalMs = 0.0;
+        tel.joltUpdateMs = 0.0;
+        tel.joltUpdateCpuMs = 0.0;
+        tel.ragdollHooksMs = 0.0;
+        tel.substepDecisionMs = 0.0;
+        tel.contactProcessMs = 0.0;
+        tel.transformHistoryMs = 0.0;
+        tel.syncAndLosMs = 0.0;
+        tel.outerSteps = 0;
+        tel.dynamicsSteps = 0;
+        tel.joltUpdateCalls = 0;
+        tel.joltCollisionSteps = 0;
+
         auto [numSteps, dt] = calculateStepConfig(timeAccum);
+        tel.outerSteps = numSteps;
         timeAccum -= numSteps * dt;
+        const auto tInit0 = Misc::FrameClock::now();
         for (auto& sim : simulations)
             std::visit(Visitors::InitPosition{ &mWorld, numSteps != 0 }, sim);
+        tel.stepPrepMs += msSince(tInit0, Misc::FrameClock::now());
 
         if (numSteps)
         {
@@ -913,6 +949,7 @@ namespace MWPhysics
             const Visitors::Move move{ dt, &mWorld, worldData };
             for (unsigned step = 0; step < numSteps; ++step)
             {
+                const auto tActor0 = Misc::FrameClock::now();
                 parallelFor(*mJobs, simulations.size(), [&](std::size_t i) {
                     std::visit(Visitors::WithLockedPtr{ prepare }, simulations[i]);
                     std::visit(Visitors::WithLockedPtr{ move }, simulations[i]);
@@ -925,7 +962,11 @@ namespace MWPhysics
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
                 if (!mDynamicTransforms.empty())
                     pushDynamicPropsForActors(mWorld, simulations, mFlyingObjects);
+                const auto tDyn0 = Misc::FrameClock::now();
+                tel.actorMoveMs += msSince(tActor0, tDyn0);
                 simulateDynamics(dt);
+                const auto tDyn1 = Misc::FrameClock::now();
+                tel.dynamicsTotalMs += msSince(tDyn0, tDyn1);
                 if (kinematicDt > 0.f)
                 {
                     const Visitors::SnapKinematic snap{};
@@ -942,19 +983,40 @@ namespace MWPhysics
                     if (motor->GetTotalLambdaMotorTranslation().GetX() > 0.f)
                         ++mRagdollTransforms.at(motor->GetBody2()).pushes;
                 }
+                tel.actorMoveMs += msSince(tDyn1, Misc::FrameClock::now());
             }
+            const auto tHist0 = Misc::FrameClock::now();
             for (const auto& [body, prop] : mDynamicTransforms)
                 if (!prop.publishedSleep)
                     static_cast<Object*>(getUserPointer(body))->captureDynamicTransform();
+            tel.transformHistoryMs += msSince(tHist0, Misc::FrameClock::now());
         }
 
+        const auto tSync0 = Misc::FrameClock::now();
         mRagdollInterpolation = std::clamp(timeAccum / dt, 0.f, 1.f);
         for (auto& sim : simulations)
             std::visit(Visitors::Sync{ numSteps != 0, timeAccum, dt, this }, sim);
         simulations.clear();
         refreshLOSCache();
-
         const auto end = Misc::FrameClock::now();
+        tel.syncAndLosMs = msSince(tSync0, end);
+
+        const auto contactStats = mContacts->takeStats();
+        tel.contactsValidated = contactStats.validated;
+        tel.contactsRejected = contactStats.rejected;
+        tel.contactsAdded = contactStats.added;
+        tel.contactsPersisted = contactStats.persisted;
+        tel.contactsRemoved = contactStats.removed;
+        tel.queuedContactEvents = contactStats.queued;
+        tel.maxPenetration = contactStats.maxPenetration;
+        const auto [acts, deacts] = mActivationTracker->takeActivationCounts();
+        tel.activations = acts;
+        tel.deactivations = deacts;
+        tel.heavyLoad = false;
+        tel.crowdIsolation = false;
+        tel.workerThreads = static_cast<std::uint32_t>(mJobs->GetMaxConcurrency());
+        tel.joltParallelism = tel.joltUpdateMs > 0.001 ? (tel.joltUpdateCpuMs / tel.joltUpdateMs) : 0.0;
+
         if (numSteps)
             mBudget.update(Misc::secondsBetween(start, end), numSteps, mBudgetCursor++);
         if (stats.collectStats("engine"))
@@ -970,6 +1032,7 @@ namespace MWPhysics
         if (!hasTrackedDynamics())
             return;
 
+        auto& tel = mFrameTelemetry;
         if (!mUnverifiedEquipment.empty())
             checkReleasedSupport();
 
@@ -979,66 +1042,62 @@ namespace MWPhysics
             && mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0
             && mSuperKicks.empty() && mFlyingObjects.empty())
         {
+            const auto t0 = Misc::FrameClock::now();
             for (auto* action : mRagdollActions)
                 action->beforeStep(dt);
-            if (mCrowdSleepCooldown > 0.f)
-                mCrowdSleepCooldown = std::max(0.f, mCrowdSleepCooldown - dt);
-            mCrowdCalmTime = 0.f;
+            const auto t1 = Misc::FrameClock::now();
+            tel.ragdollHooksMs += msSince(t0, t1);
             processContacts(dt);
-            for (auto& [body, history] : mRagdollTransforms)
-                if (!history.settled())
-                    history.advance(body->GetCenterOfMassTransform());
-            for (auto& [body, prop] : mDynamicTransforms)
+            const auto t2 = Misc::FrameClock::now();
+            tel.contactProcessMs += msSince(t1, t2);
+            if (mHasUnsettledHistory)
             {
-                if (prop.atPublishedRest(*body))
-                    continue;
-                prop.publishedSleep = false;
-                prop.history.advance(body->GetCenterOfMassTransform());
-                static_cast<Object*>(getUserPointer(body))->advanceSackPose();
+                bool anyUnsettled = false;
+                for (auto& [body, history] : mRagdollTransforms)
+                    if (!history.settled())
+                    {
+                        history.advance(body->GetCenterOfMassTransform());
+                        anyUnsettled |= !history.settled();
+                    }
+                for (auto& [body, prop] : mDynamicTransforms)
+                {
+                    if (prop.atPublishedRest(*body))
+                        continue;
+                    prop.publishedSleep = false;
+                    prop.history.advance(body->GetCenterOfMassTransform());
+                    static_cast<Object*>(getUserPointer(body))->advanceSackPose();
+                    anyUnsettled = true;
+                }
+                mHasUnsettledHistory = anyUnsettled;
             }
+            tel.transformHistoryMs += msSince(t2, Misc::FrameClock::now());
             return;
         }
+        mHasUnsettledHistory = true;
 
-        const bool heavyLoad = activeRagdollBodies + activePropBodies > 120;
-        bool fastRagdoll = false;
-        if (!heavyLoad && activeRagdollBodies > 0)
-        {
-            for (const auto& [body, _] : mRagdollTransforms)
-            {
-                if (!body->IsActive() || !body->IsDynamic())
-                    continue;
-                if (body->GetLinearVelocity().LengthSq() > 60.f * 60.f
-                    || body->GetAngularVelocity().LengthSq() > 4.f * 4.f)
-                {
-                    fastRagdoll = true;
-                    break;
-                }
-            }
-        }
-        if (heavyLoad != mHeavySolverSteps)
-        {
-            auto settings = mWorld.GetPhysicsSettings();
-            settings.mNumVelocitySteps = heavyLoad ? 8 : 10;
-            settings.mNumPositionSteps = heavyLoad ? 3 : 4;
-            settings.mPointVelocitySleepThreshold = heavyLoad ? 10.f : 3.f;
-            mWorld.SetPhysicsSettings(settings);
-            mHeavySolverSteps = heavyLoad;
-        }
-        const float maxStep = (!heavyLoad && fastRagdoll)
-            ? std::min(mDefaultPhysicsDt, activeDynamicsStep) : mDefaultPhysicsDt;
-        const int maxOuterSteps = (heavyLoad || (activeRagdollBodies == 0 && mSuperKicks.empty())) ? 1 : 8;
-        const int steps = std::clamp(static_cast<int>(std::ceil(dt / maxStep)), 1, maxOuterSteps);
+        const auto tSub0 = Misc::FrameClock::now();
+        // Use Jolt's native collisionSteps inside a single Update() for normal fixed steps.
+        // Only split outer motor steps when dt significantly exceeds the physics step or
+        // high-velocity ragdolls/superkicks need finer motor updates.
+        const int maxOuterSteps = (activeRagdollBodies == 0 && mSuperKicks.empty()) ? 1
+            : (dt > mDefaultPhysicsDt * 1.5f ? 4 : 1);
+        const int steps = std::clamp(static_cast<int>(std::ceil(dt / mDefaultPhysicsDt)), 1, maxOuterSteps);
         const float subDt = dt / steps;
         const bool parallelActions = activeRagdollBodies > 0 && mRagdollActions.size() >= 8;
-        const int propStepCap = heavyLoad ? 3 : 4;
+        const int propStepCap = 4;
+        tel.substepDecisionMs += msSince(tSub0, Misc::FrameClock::now());
+        tel.dynamicsSteps += static_cast<std::uint32_t>(steps);
         for (int step = 0; step < steps; ++step)
         {
+            const auto tHook0 = Misc::FrameClock::now();
             if (parallelActions)
                 parallelFor(*mJobs, mRagdollActions.size(),
                     [&](std::size_t i) { mRagdollActions[i]->beforeStep(subDt); });
             else
                 for (auto* action : mRagdollActions)
                     action->beforeStep(subDt);
+            const auto tPre0 = Misc::FrameClock::now();
+            tel.ragdollHooksMs += msSince(tHook0, tPre0);
             beforeSuperKickStep();
             updateFlyingSpears(subDt);
             mContacts->mFlyingBodyIds.clear();
@@ -1046,21 +1105,19 @@ namespace MWPhysics
                 for (const auto* part : flight.parts)
                     if (part)
                         mContacts->mFlyingBodyIds.push_back(part->GetID());
-            mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
-            // Collision steps affect the entire world. Recheck after each
-            // update, since a hit may wake or accelerate individual links.
-            int collisionSteps = heavyLoad ? std::clamp(static_cast<int>(std::ceil(subDt * 30.f)), 1, 2) : 1;
-            if (!heavyLoad && activeRagdollBodies > 0)
+            const auto tDec0 = Misc::FrameClock::now();
+            tel.contactProcessMs += msSince(tPre0, tDec0);
+            // Let Jolt run 1 collision step per 60Hz tick by default; escalate only
+            // for long delta steps, fast rotating compound limbs, or fast props.
+            int collisionSteps = std::clamp(static_cast<int>(std::ceil(subDt / mDefaultPhysicsDt)), 1, 2);
+            if (activeRagdollBodies > 0 && subDt > rotatingLinkStep && collisionSteps < 2)
             {
-                const bool rotatingLink = subDt > rotatingLinkStep
-                    && std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
-                        [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
-                collisionSteps = dynamicsCollisionSteps(subDt, maxStep, rotatingLink);
+                const bool rotatingLink = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
+                    [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
+                if (rotatingLink)
+                    collisionSteps = 2;
             }
-            // Fast dynamic props (physical projectiles, thrown weapons, falling
-            // thin blades) keep rotational substep protection; resting or slow
-            // props exit propCollisionSteps in O(1).
-            if (activePropBodies > 0)
+            if (activePropBodies > 0 && collisionSteps < propStepCap)
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
@@ -1072,7 +1129,16 @@ namespace MWPhysics
                             collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps, propStepCap);
                 }
             }
+            const auto tJolt0 = Misc::FrameClock::now();
+            tel.substepDecisionMs += msSince(tDec0, tJolt0);
+            const double cpu0 = processCpuSeconds();
             const auto error = mWorld.Update(subDt, collisionSteps, mAllocator.get(), mJobs.get());
+            const double cpu1 = processCpuSeconds();
+            const auto tJolt1 = Misc::FrameClock::now();
+            tel.joltUpdateMs += msSince(tJolt0, tJolt1);
+            tel.joltUpdateCpuMs += std::max(0.0, (cpu1 - cpu0) * 1000.0);
+            ++tel.joltUpdateCalls;
+            tel.joltCollisionSteps += static_cast<std::uint32_t>(collisionSteps);
             if (error != JPH::EPhysicsUpdateError::None)
                 Log(Debug::Error) << "Jolt physics update failed with flags " << static_cast<unsigned>(error);
             if (parallelActions)
@@ -1081,65 +1147,18 @@ namespace MWPhysics
             else
                 for (auto* action : mRagdollActions)
                     action->afterStep(&mWorld, subDt);
-            if (mCrowdSleepCooldown > 0.f)
-                mCrowdSleepCooldown = std::max(0.f, mCrowdSleepCooldown - subDt);
-            if (mContacts->mCrowdIsolation && activeRagdollBodies > 160)
-            {
-                std::size_t activeNow = 0;
-                std::size_t calmNow = 0;
-                float maxLinSq = 0.f;
-                float minVelZ = 0.f;
-                for (const auto& [body, _] : mRagdollTransforms)
-                {
-                    if (!body->IsActive() || !body->IsDynamic())
-                        continue;
-                    ++activeNow;
-                    const auto v = body->GetLinearVelocity();
-                    const float lsq = v.LengthSq();
-                    maxLinSq = std::max(maxLinSq, lsq);
-                    minVelZ = std::min(minVelZ, v.GetZ());
-                    if (lsq < 10.f * 10.f)
-                        ++calmNow;
-                }
-                if (activeNow > 160 && maxLinSq < 28.f * 28.f && minVelZ > -18.f
-                    && calmNow * 10 >= activeNow * 9)
-                {
-                    mCrowdCalmTime += subDt;
-                    if (mCrowdCalmTime >= 0.75f && mCrowdSleepCooldown <= 0.f)
-                    {
-                        std::vector<JPH::BodyID> toSleep;
-                        toSleep.reserve(activeNow);
-                        auto& iface = mWorld.GetBodyInterface();
-                        for (const auto& [body, _] : mRagdollTransforms)
-                        {
-                            if (!body->IsActive() || !body->IsDynamic())
-                                continue;
-                            iface.SetLinearAndAngularVelocity(body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
-                            toSleep.push_back(body->GetID());
-                        }
-                        if (!toSleep.empty())
-                            iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
-                        mCrowdCalmTime = 0.f;
-                        mCrowdSleepCooldown = 2.0f;
-                    }
-                }
-                else
-                {
-                    mCrowdCalmTime = 0.f;
-                }
-            }
-            else
-            {
-                mCrowdCalmTime = 0.f;
-            }
+            const auto tPost0 = Misc::FrameClock::now();
+            tel.ragdollHooksMs += msSince(tJolt1, tPost0);
             // Also handle items first woken by another body during this substep.
             for (auto& [body, prop] : mDynamicTransforms)
                 if (body->IsActive() && !prop.wallOffset.IsNearZero())
                     placeWakingProp(*body, prop);
             afterSuperKickStep(subDt);
             processContacts(subDt);
+            tel.contactProcessMs += msSince(tPost0, Misc::FrameClock::now());
         }
 
+        const auto tHist0 = Misc::FrameClock::now();
         for (auto& [body, history] : mRagdollTransforms)
             if (body->IsActive() || !history.settled())
                 history.advance(body->GetCenterOfMassTransform());
@@ -1151,6 +1170,7 @@ namespace MWPhysics
             prop.history.advance(body->GetCenterOfMassTransform());
             static_cast<Object*>(getUserPointer(body))->advanceSackPose();
         }
+        tel.transformHistoryMs += msSince(tHist0, Misc::FrameClock::now());
     }
 
     void PhysicsTaskScheduler::resetSimulation(const ActorMap& actors)
@@ -1214,5 +1234,208 @@ namespace MWPhysics
         JPH::RRayCast ray(Misc::Convert::toJolt<JPH::RVec3>(from), Misc::Convert::toJolt<JPH::Vec3>(delta));
         JPH::RayCastResult result;
         return !mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {}, MaskedObjectLayerFilter(Layers::SCENERY));
+    }
+
+    bool PhysicsTaskScheduler::hasDynamicBodyInBox(const JPH::AABox& box) const
+    {
+        if (!hasTrackedDynamics())
+            return false;
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> collector;
+        mWorld.GetBroadPhaseQuery().CollideAABox(box, collector,
+            JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
+            MaskedObjectLayerFilter(Layers::DYNAMIC_WORLD));
+        return collector.HadHit();
+    }
+
+    void PhysicsTaskScheduler::trackCollidedObject(Object* object)
+    {
+        std::lock_guard lock(mCollidedObjectsMutex);
+        mCollidedObjects.push_back(object);
+    }
+
+    void PhysicsTaskScheduler::untrackCollidedObject(Object* object)
+    {
+        std::lock_guard lock(mCollidedObjectsMutex);
+        std::erase(mCollidedObjects, object);
+    }
+
+    void PhysicsTaskScheduler::resetCollidedObjects()
+    {
+        std::lock_guard lock(mCollidedObjectsMutex);
+        for (Object* object : mCollidedObjects)
+            object->resetCollisions();
+        mCollidedObjects.clear();
+    }
+
+    PhysicsTelemetry PhysicsTaskScheduler::collectTelemetry() const
+    {
+        PhysicsTelemetry tel = mFrameTelemetry;
+        const auto& settings = mWorld.GetPhysicsSettings();
+        tel.totalBodies = mWorld.GetNumBodies();
+        tel.activeBodies = mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+        tel.trackedRagdollBodies = static_cast<std::uint32_t>(mRagdollTransforms.size());
+        tel.activeRagdollBodies = static_cast<std::uint32_t>(mActivationTracker->activeRagdolls());
+        tel.trackedPropBodies = static_cast<std::uint32_t>(mDynamicTransforms.size());
+        tel.activePropBodies = static_cast<std::uint32_t>(mActivationTracker->activeProps());
+        tel.ragdollCount = static_cast<std::uint32_t>(mRagdollActions.size());
+        tel.workerThreads = static_cast<std::uint32_t>(mJobs->GetMaxConcurrency());
+
+        std::uint32_t maxVelSteps = settings.mNumVelocitySteps;
+        std::uint32_t maxPosSteps = settings.mNumPositionSteps;
+        std::unordered_map<std::uint32_t, std::uint32_t> islandSizes;
+        const auto& noLock = mWorld.GetBodyLockInterfaceNoLock();
+        const JPH::BodyID* activeIds = mWorld.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+        const std::uint32_t numActive = mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+        std::uint32_t activeDynamicCount = 0;
+        std::uint32_t linearCastCount = 0;
+        double totalKe = 0.0;
+        double maxLin = 0.0;
+        double maxAng = 0.0;
+
+        for (std::uint32_t i = 0; i < numActive; ++i)
+        {
+            const JPH::Body* body = noLock.TryGetBody(activeIds[i]);
+            if (!body || !body->IsDynamic())
+                continue;
+            ++activeDynamicCount;
+            const auto* mp = body->GetMotionProperties();
+            if (mp->GetMotionQuality() == JPH::EMotionQuality::LinearCast)
+                ++linearCastCount;
+            if (mp->GetNumVelocityStepsOverride() > maxVelSteps)
+                maxVelSteps = mp->GetNumVelocityStepsOverride();
+            if (mp->GetNumPositionStepsOverride() > maxPosSteps)
+                maxPosSteps = mp->GetNumPositionStepsOverride();
+            const std::uint32_t island = mp->GetIslandIndexInternal();
+            if (island != JPH::MotionProperties::cInactiveIndex)
+                ++islandSizes[island];
+            const JPH::Vec3 lv = mp->GetLinearVelocity();
+            const JPH::Vec3 av = mp->GetAngularVelocity();
+            const double linSpeed = lv.Length();
+            const double angSpeed = av.Length();
+            if (linSpeed > maxLin)
+                maxLin = linSpeed;
+            if (angSpeed > maxAng)
+                maxAng = angSpeed;
+            const float invM = mp->GetInverseMass();
+            if (invM > 0.f)
+            {
+                const double mass = 1.0 / invM;
+                totalKe += 0.5 * mass * static_cast<double>(lv.LengthSq());
+                const JPH::Quat axes = body->GetRotation() * mp->GetInertiaRotation();
+                const JPH::Vec3 omega = axes.Conjugated() * av;
+                const JPH::Vec3 invI = mp->GetInverseInertiaDiagonal();
+                double rotE = 0.0;
+                for (int axis = 0; axis < 3; ++axis)
+                    if (invI[axis] > 0.f)
+                        rotE += static_cast<double>(omega[axis]) * omega[axis] / invI[axis];
+                totalKe += 0.5 * rotE;
+            }
+        }
+
+        std::uint32_t totalDyn = static_cast<std::uint32_t>(mRagdollTransforms.size() + mDynamicTransforms.size());
+        for (const auto& [body, _] : mDynamicTransforms)
+        {
+            if (const auto* obj = static_cast<const Object*>(getUserPointer(body)))
+                if (obj->getSackTip())
+                    ++totalDyn;
+        }
+        tel.dynamicBodiesTotal = std::max(totalDyn, activeDynamicCount);
+        tel.sleepingDynamicBodies = tel.dynamicBodiesTotal > activeDynamicCount
+            ? (tel.dynamicBodiesTotal - activeDynamicCount) : 0;
+        tel.linearCastActiveBodies = linearCastCount;
+        tel.activeIslands = static_cast<std::uint32_t>(islandSizes.size());
+        std::uint32_t largestIsland = 0;
+        for (const auto& [_, sz] : islandSizes)
+            if (sz > largestIsland)
+                largestIsland = sz;
+        tel.largestIslandBodies = largestIsland;
+        tel.totalKineticEnergy = totalKe;
+        tel.maxLinearSpeed = maxLin;
+        tel.maxAngularSpeed = maxAng;
+
+        const auto constraints = mWorld.GetConstraints();
+        tel.totalConstraints = static_cast<std::uint32_t>(constraints.size());
+        std::uint32_t activeConstraints = 0;
+        double maxJointErr = 0.0;
+        for (const auto& c : constraints)
+        {
+            if (!c || !c->GetEnabled() || !c->IsActive())
+                continue;
+            ++activeConstraints;
+            if (c->GetNumVelocityStepsOverride() > maxVelSteps)
+                maxVelSteps = c->GetNumVelocityStepsOverride();
+            if (c->GetNumPositionStepsOverride() > maxPosSteps)
+                maxPosSteps = c->GetNumPositionStepsOverride();
+            if (c->GetSubType() == JPH::EConstraintSubType::SwingTwist)
+            {
+                const auto* st = static_cast<const JPH::SwingTwistConstraint*>(c.GetPtr());
+                const JPH::Body* b1 = st->GetBody1();
+                const JPH::Body* b2 = st->GetBody2();
+                if (b1 && b2)
+                {
+                    const JPH::RVec3 p1 = b1->GetCenterOfMassTransform() * st->GetLocalSpacePosition1();
+                    const JPH::RVec3 p2 = b2->GetCenterOfMassTransform() * st->GetLocalSpacePosition2();
+                    const double err = JPH::Vec3(p1 - p2).Length();
+                    if (err > maxJointErr)
+                        maxJointErr = err;
+                }
+            }
+        }
+        tel.activeConstraints = activeConstraints;
+        tel.effectiveVelSteps = maxVelSteps;
+        tel.effectivePosSteps = maxPosSteps;
+        tel.maxJointError = maxJointErr;
+        return tel;
+    }
+
+    std::vector<ActiveBodyDiagnostic> PhysicsTaskScheduler::diagnoseActiveBodies(std::size_t maxCount) const
+    {
+        std::vector<ActiveBodyDiagnostic> out;
+        const auto& noLock = mWorld.GetBodyLockInterfaceNoLock();
+        const JPH::BodyID* activeIds = mWorld.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+        const std::uint32_t numActive = mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+        out.reserve(std::min<std::size_t>(numActive, maxCount));
+        for (std::uint32_t i = 0; i < numActive && out.size() < maxCount; ++i)
+        {
+            const JPH::Body* body = noLock.TryGetBody(activeIds[i]);
+            if (!body || !body->IsDynamic())
+                continue;
+            const auto* mp = body->GetMotionProperties();
+            ActiveBodyDiagnostic d;
+            d.bodyIndex = body->GetID().GetIndex();
+            d.layer = static_cast<std::uint32_t>(body->GetObjectLayer());
+            if (mRagdollTransforms.contains(body))
+                d.kind = "ragdoll";
+            else if (mDynamicTransforms.contains(const_cast<JPH::Body*>(body)))
+                d.kind = (body->GetObjectLayer() == Layers::FURNITURE) ? "furniture" : "prop";
+            else if (body->GetObjectLayer() == Layers::FURNITURE)
+                d.kind = "sack_tip";
+            else if (body->GetObjectLayer() == Layers::LOOSE_MESH)
+                d.kind = "loose_mesh";
+            else if (body->GetObjectLayer() & Layers::FOOT)
+                d.kind = "foot";
+            else
+                d.kind = "other";
+            if (const auto* holder = getUserPointer(body))
+            {
+                const auto ptr = holder->getPtr();
+                if (!ptr.isEmpty())
+                    d.refId = ptr.getCellRef().getRefId().toString();
+            }
+            d.linearSpeed = mp->GetLinearVelocity().Length();
+            d.angularSpeed = mp->GetAngularVelocity().Length();
+            const JPH::RVec3 pos = body->GetCenterOfMassPosition();
+            d.posX = pos.GetX();
+            d.posY = pos.GetY();
+            d.posZ = pos.GetZ();
+            d.islandIndex = mp->GetIslandIndexInternal();
+            d.velStepsOverride = mp->GetNumVelocityStepsOverride();
+            d.posStepsOverride = mp->GetNumPositionStepsOverride();
+            d.linearCast = mp->GetMotionQuality() == JPH::EMotionQuality::LinearCast;
+            const float invM = mp->GetInverseMass();
+            d.mass = invM > 0.f ? (1.0 / invM) : 0.0;
+            out.push_back(std::move(d));
+        }
+        return out;
     }
 }

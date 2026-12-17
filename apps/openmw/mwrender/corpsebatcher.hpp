@@ -4,16 +4,20 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <osg/Array>
+#include <osg/Geometry>
 #include <osg/Group>
 #include <osg/Matrixd>
 #include <osg/StateSet>
 #include <osg/Vec3d>
 #include <osg/observer_ptr>
 #include <osg/ref_ptr>
+
+#include <components/esm3/refnum.hpp>
 
 #include "../mwworld/ptr.hpp"
 
@@ -32,12 +36,19 @@ namespace MWRender
 {
     class Animation;
 
-    /// Merges sleeping ragdoll corpses into small spatial static VBO batches
-    /// grouped by shared StateSet. Original actor scene graphs are hidden while
-    /// baked and restored instantaneously on wake, loot, blood decal, or cut.
+    /// Merges sleeping ragdoll corpses and sleeping static dynamic props into spatial
+    /// static VBO batches grouped by structurally canonical StateSet. Original scene
+    /// graphs are hidden while baked and restored instantaneously on wake, move,
+    /// loot, blood decal, or cut.
     class CorpseBatcher
     {
     public:
+        enum class Kind : std::uint8_t
+        {
+            Corpse = 0,
+            Prop = 1,
+        };
+
         CorpseBatcher(const osg::ref_ptr<osg::Group>& rootNode, SceneUtil::UnrefQueue& unrefQueue);
         ~CorpseBatcher();
 
@@ -48,16 +59,21 @@ namespace MWRender
         /// Returns true if accepted into a bucket (or already batched).
         bool registerSleeping(const MWWorld::Ptr& ptr, Animation* anim);
 
-        /// Immediately restore the live actor node and schedule its bucket rebuild.
+        /// Snapshot a sleeping static dynamic prop/scenery into a spatial batch bucket.
+        /// Returns true if accepted into a bucket (or already batched).
+        bool registerSleepingProp(const MWWorld::Ptr& ptr);
+
+        /// Immediately restore the live node and schedule its bucket index patch / rebuild.
         void unbake(const MWWorld::LiveCellRefBase* ref);
 
-        /// Remove all batched corpses belonging to an unloaded cell.
+        /// Remove all batched entries belonging to an unloaded cell.
         void removeCell(const MWWorld::CellStore* cell);
 
-        /// Rebuild dirty buckets (unbake removals synchronously, new bakes amortized).
+        /// Apply urgent index patches synchronously and amortize new bucket builds.
         void update();
 
         osg::Group* getBatchRoot() const { return mBatchRoot.get(); }
+        osg::Group* getPropBatchRoot() const { return mPropBatchRoot.get(); }
 
         std::size_t bakedCount() const { return mEntries.size(); }
         std::size_t bucketCount() const { return mBuckets.size(); }
@@ -66,6 +82,7 @@ namespace MWRender
         struct BakedPiece
         {
             osg::ref_ptr<const osg::StateSet> stateSet;
+            std::string canonicalStateKey;
             std::vector<osg::Vec3d> positions;
             std::vector<osg::Vec3f> normals;
             std::vector<osg::Vec4f> tangents;
@@ -97,6 +114,7 @@ namespace MWRender
         {
             std::vector<osg::observer_ptr<const osg::StateSet>> inputs;
             osg::ref_ptr<const osg::StateSet> merged;
+            std::string canonicalKey;
         };
 
         using MergedStateCache = std::unordered_map<StateStackKey, CachedMergedState, StateStackHash>;
@@ -105,6 +123,8 @@ namespace MWRender
         {
             const MWWorld::LiveCellRefBase* ref = nullptr;
             const MWWorld::CellStore* cell = nullptr;
+            ESM::RefNum refNum;
+            Kind kind = Kind::Corpse;
             osg::observer_ptr<osg::Node> baseNode;
             osg::observer_ptr<Animation> animation;
             osg::Node::NodeMask savedNodeMask = 0;
@@ -117,10 +137,28 @@ namespace MWRender
         struct BucketKey
         {
             const MWWorld::CellStore* cell = nullptr;
+            Kind kind = Kind::Corpse;
             int tileX = 0;
             int tileY = 0;
             int sub = 0;
             auto operator<=>(const BucketKey&) const = default;
+        };
+
+        struct MemberIndexSlice
+        {
+            const MWWorld::LiveCellRefBase* ref = nullptr;
+            std::uint32_t indexOffset = 0;
+            std::uint32_t indexCount = 0;
+            bool alive = true;
+        };
+
+        struct BucketGroup
+        {
+            osg::ref_ptr<osg::Geometry> geom;
+            std::vector<unsigned int> fullIndices;
+            std::vector<MemberIndexSlice> slices;
+            std::size_t deadIndices = 0;
+            bool needsIndexPatch = false;
         };
 
         struct Bucket
@@ -129,24 +167,34 @@ namespace MWRender
             BucketKey key;
             std::vector<const MWWorld::LiveCellRefBase*> members;
             osg::ref_ptr<osg::Group> node;
+            std::vector<BucketGroup> groups;
+            // Keep replaced geometries alive until the whole bucket is dropped so no
+            // BufferData on the shared bucket VBO/EBO is ever unreffed concurrently
+            // while DrawThreadPerContext is compiling/drawing surviving geometries.
+            std::vector<osg::ref_ptr<osg::Object>> retainedObjects;
             bool dirty = false;
-            bool urgent = false; // True when a member was unbaked; rebuild same frame.
+            bool urgent = false; // Full rebuild needed synchronously.
+            bool urgentIndexPatch = false; // Lightweight index-only swap needed synchronously.
         };
 
         bool snapshotCorpse(osg::Node& baseNode, std::vector<BakedPiece>& outPieces);
+        bool snapshotProp(osg::Node& baseNode, std::vector<BakedPiece>& outPieces);
+        std::uint64_t assignBucket(const MWWorld::CellStore* cell, Kind kind, const osg::Vec3f& pos);
         void rebuildBucket(Bucket& bucket);
+        void patchBucketIndices(Bucket& bucket);
         void dropBucketNode(Bucket& bucket);
         void pruneMergedStateCache();
 
         osg::ref_ptr<osg::Group> mRootNode;
         osg::ref_ptr<osg::Group> mBatchRoot;
+        osg::ref_ptr<osg::Group> mPropBatchRoot;
         SceneUtil::UnrefQueue& mUnrefQueue;
         std::uint64_t mNextBucketId = 1;
         MergedStateCache mMergedStateCache;
         std::unordered_map<const MWWorld::LiveCellRefBase*, Entry> mEntries;
         std::unordered_map<std::uint64_t, Bucket> mBuckets;
         std::map<BucketKey, std::uint64_t> mBucketIndex;
-        std::array<std::vector<osg::ref_ptr<osg::Group>>, 2> mDeferredDrops;
+        std::array<std::vector<osg::ref_ptr<osg::Object>>, 3> mDeferredDrops;
         std::size_t mDropSlot = 0;
     };
 }

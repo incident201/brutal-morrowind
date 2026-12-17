@@ -287,6 +287,7 @@ namespace MWRender
 
         mutable NodeMap mNodeMap;
         mutable bool mNodeMapCreated;
+        mutable std::vector<std::pair<std::string, osg::MatrixTransform*>> mRagdollBoneNodeCache;
         bool mRagdollPose = false;
         bool mRagdollAsleep = false;
         bool mBakedInCorpseBatch = false;
@@ -640,6 +641,7 @@ namespace MWRender
         std::optional<osg::Matrixf> sampleBoneInModelSpace(
             std::string_view group, std::string_view bone, float time) const;
         void setBoneWorldMatrix(std::string_view bone, const osg::Matrixf& world);
+        void setRagdollBoneWorldMatrices(const std::vector<std::pair<std::string, osg::Matrixf>>& poses);
         void setBoneLocalMatrix(std::string_view bone, const osg::Matrixf& local);
         void stopAllAnimations();
         // Explicit ownership keeps animation callbacks from replacing the physical pose.

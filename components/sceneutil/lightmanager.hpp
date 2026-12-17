@@ -285,7 +285,39 @@ namespace SceneUtil
         using LightSourceViewBoundCollection = std::vector<LightSourceViewBound>;
         std::map<osg::observer_ptr<osg::Camera>, LightSourceViewBoundCollection> mLightsInViewSpace;
 
-        std::map<std::pair<const osg::RefMatrix*, std::vector<int>>, osg::ref_ptr<osg::StateSet>> mLightListStateSets;
+        struct LightListStateKey
+        {
+            const osg::RefMatrix* viewMatrix = nullptr;
+            std::uint8_t inlineCount = 0;
+            std::array<int, 16> inlineIds{};
+            std::vector<int> overflowIds;
+
+            bool operator==(const LightListStateKey& o) const noexcept
+            {
+                if (viewMatrix != o.viewMatrix || inlineCount != o.inlineCount)
+                    return false;
+                for (std::uint8_t i = 0; i < inlineCount; ++i)
+                    if (inlineIds[i] != o.inlineIds[i])
+                        return false;
+                return overflowIds == o.overflowIds;
+            }
+        };
+
+        struct LightListStateKeyHash
+        {
+            std::size_t operator()(const LightListStateKey& k) const noexcept
+            {
+                std::size_t h = std::hash<const void*>{}(k.viewMatrix);
+                h ^= static_cast<std::size_t>(k.inlineCount) + 0x9e3779b9 + (h << 6) + (h >> 2);
+                for (std::uint8_t i = 0; i < k.inlineCount; ++i)
+                    h ^= std::hash<int>{}(k.inlineIds[i]) + 0x9e3779b9 + (h << 6) + (h >> 2);
+                for (int id : k.overflowIds)
+                    h ^= std::hash<int>{}(id) + 0x9e3779b9 + (h << 6) + (h >> 2);
+                return h;
+            }
+        };
+
+        std::unordered_map<LightListStateKey, osg::ref_ptr<osg::StateSet>, LightListStateKeyHash> mLightListStateSets;
 
         size_t mLightingMask;
 

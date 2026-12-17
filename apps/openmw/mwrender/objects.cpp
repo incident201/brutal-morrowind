@@ -90,8 +90,9 @@ namespace MWRender
                 animated = false;
         }
 
-        mObjects.emplace(
-            ptr.mRef, new ObjectAnimation(ptr, animationMesh, mResourceSystem, animated, allowLight));
+        osg::ref_ptr<ObjectAnimation> anim(new ObjectAnimation(ptr, animationMesh, mResourceSystem, animated, allowLight));
+        anim->setCorpseBatcher(mCorpseBatcher.get());
+        mObjects.emplace(ptr.mRef, std::move(anim));
         if (!animated && ptr.getType() == ESM::REC_CONT)
             repairSceneryBase(*ptr.getRefData().getBaseNode(), mesh);
     }

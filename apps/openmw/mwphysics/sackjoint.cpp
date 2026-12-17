@@ -90,8 +90,8 @@ namespace MWPhysics
         joint.mTwistMaxAngle = JPH::DegreesToRadians(18.f);
         joint.mTwistMinAngle = -joint.mTwistMaxAngle;
         joint.mMaxFrictionTorque = .45f * torqueScale;
-        joint.mNumVelocityStepsOverride = 14;
-        joint.mNumPositionStepsOverride = 6;
+        joint.mNumVelocityStepsOverride = 12;
+        joint.mNumPositionStepsOverride = 4;
         joint.mSwingMotorSettings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping, .65f, .95f };
         joint.mSwingMotorSettings.SetTorqueLimit(.28f * torqueScale);
         joint.mTwistMotorSettings.mSpringSettings = { JPH::ESpringMode::FrequencyAndDamping, .85f, .95f };

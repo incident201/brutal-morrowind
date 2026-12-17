@@ -1659,8 +1659,8 @@ namespace MWPhysics
                 // the entire creature on a single contact at the tip.
                 const bool longLevers = rig.mBodyExtent * size > 1000.f
                     || (rig.mArchetype == CreatureArchetype::Aquatic && rig.mParts.size() >= 10);
-                motionProperties->SetNumVelocityStepsOverride(longLevers ? 32 : 22);
-                motionProperties->SetNumPositionStepsOverride(longLevers ? 16 : 10);
+                motionProperties->SetNumVelocityStepsOverride(longLevers ? 18 : 14);
+                motionProperties->SetNumPositionStepsOverride(longLevers ? 6 : 5);
             }
 
             // Convex hulls have real flat contact faces (unlike rolling capsules/spheres),
@@ -3533,9 +3533,10 @@ namespace MWPhysics
         return state;
     }
 
-    std::vector<std::pair<std::string, osg::Matrixf>> Ragdoll::getBonePoses(
+    const std::vector<std::pair<std::string, osg::Matrixf>>& Ragdoll::getBonePosesRef(
         std::optional<float> interpolation, bool onlyChanged) const
     {
+        static const std::vector<std::pair<std::string, osg::Matrixf>> sEmpty;
         if (onlyChanged && mPublishedSleep)
         {
             const bool anyActive = std::any_of(mBodies.begin(), mBodies.end(),
@@ -3543,21 +3544,20 @@ namespace MWPhysics
                 || std::any_of(mLooseMeshes.begin(), mLooseMeshes.end(),
                     [](const auto& p) { return p->mBody->IsActive(); });
             if (!anyActive)
-                return {};
+                return sEmpty;
             mPublishedSleep = false;
         }
         // One lock spans the entire articulated body, so joints cannot mix physics steps.
-        std::vector<JPH::RMat44> rendered;
-        mLastTransforms = mTaskScheduler->readRigidBodyTransforms(
-            mBodies, &mLinearVelocities, &mAngularVelocities, &rendered, interpolation);
+        mTaskScheduler->readRigidBodyTransformsInto(
+            mBodies, mLastTransforms, &mLinearVelocities, &mAngularVelocities, &mScratchRendered, interpolation);
         mMaxSpeed = mMaxAngularSpeed = 0.f;
-        for (size_t i=0; i<mBodies.size(); ++i)
+        for (size_t i = 0; i < mBodies.size(); ++i)
         {
             mMaxSpeed = std::max(mMaxSpeed, float(mLinearVelocities[i].Length()));
             mMaxAngularSpeed = std::max(mMaxAngularSpeed, float(mAngularVelocities[i].Length()));
         }
         for (const auto& prop : mLooseMeshes)
-            rendered.push_back(mTaskScheduler->renderedRagdollTransform(*prop->mBody, interpolation));
+            mScratchRendered.push_back(mTaskScheduler->renderedRagdollTransform(*prop->mBody, interpolation));
         const bool anyActive = std::any_of(mBodies.begin(), mBodies.end(),
                                    [](const JPH::Body* b) { return b->IsActive(); })
             || std::any_of(mLooseMeshes.begin(), mLooseMeshes.end(),
@@ -3580,46 +3580,111 @@ namespace MWPhysics
             }
             return false;
         };
-        const bool publish = !onlyChanged || transformsChanged(rendered, mLastPublishedTransforms);
+        const bool publish = !onlyChanged || transformsChanged(mScratchRendered, mLastPublishedTransforms);
         if (onlyChanged && publish)
-            mLastPublishedTransforms = rendered;
+            mLastPublishedTransforms = mScratchRendered;
         if (!publish)
         {
             if (onlyChanged && !anyActive && mMaxSpeed == 0.f && mMaxAngularSpeed == 0.f)
                 mPublishedSleep = true;
-            return {};
+            return sEmpty;
         }
-        if (rendered == mLastRenderedTransforms)
-            return getLastBonePoses();
+        if (mScratchRendered == mLastRenderedTransforms)
+            return getLastBonePosesRef();
         mPublishedSleep = false;
-        mLastRenderedTransforms = std::move(rendered);
-        mLastPoses.clear();
-        mLastPoses.reserve(mParts.size());
-        for (size_t i = 0; i < mParts.size(); ++i)
+        mLastRenderedTransforms.swap(mScratchRendered);
+        if (mLastPoses.size() != mParts.size())
         {
-            const auto& part = mParts[i];
-            mLastPoses.emplace_back(part->mBone, part->renderedBone(mLastRenderedTransforms[i]));
+            mLastPoses.clear();
+            mLastPoses.reserve(mParts.size());
+            for (size_t i = 0; i < mParts.size(); ++i)
+            {
+                const auto& part = mParts[i];
+                mLastPoses.emplace_back(part->mBone, part->renderedBone(mLastRenderedTransforms[i]));
+            }
         }
-        return getLastBonePoses();
+        else
+        {
+            for (size_t i = 0; i < mParts.size(); ++i)
+                mLastPoses[i].second = mParts[i]->renderedBone(mLastRenderedTransforms[i]);
+        }
+        mOutputPosesDirty = true;
+        return getLastBonePosesRef();
+    }
+
+    std::vector<std::pair<std::string, osg::Matrixf>> Ragdoll::getBonePoses(
+        std::optional<float> interpolation, bool onlyChanged) const
+    {
+        return getBonePosesRef(interpolation, onlyChanged);
+    }
+
+    const std::vector<std::pair<std::string, osg::Matrixf>>& Ragdoll::getLastBonePosesRef() const
+    {
+        if (!mOutputPosesDirty && !mOutputPoses.empty())
+            return mOutputPoses;
+        const bool hasSkinRoot = mCreature && mCreature->mSkinRoot && !mLastPoses.empty();
+        const std::size_t looseCount = mLastRenderedTransforms.size() > mParts.size()
+            ? std::min(mLooseMeshes.size(), mLastRenderedTransforms.size() - mParts.size())
+            : 0;
+        const std::size_t totalCount = (hasSkinRoot ? 1 : 0) + mLastPoses.size() + looseCount;
+        const bool rebuildNames = mOutputPoses.size() != totalCount;
+        if (rebuildNames)
+        {
+            mOutputPoses.clear();
+            mOutputPoses.reserve(totalCount);
+            if (hasSkinRoot)
+            {
+                const auto& root = *mCreature->mSkinRoot;
+                mOutputPoses.emplace_back(root.mBone, root.mInRoot * mLastPoses.front().second);
+            }
+            const std::size_t startIdx = mOutputPoses.size();
+            for (const auto& entry : mLastPoses)
+                mOutputPoses.push_back(entry);
+            if (mRootPoseIndex > 0 && mRootPoseIndex < mLastPoses.size())
+                std::rotate(mOutputPoses.begin() + startIdx, mOutputPoses.begin() + startIdx + 1,
+                    mOutputPoses.begin() + startIdx + mRootPoseIndex + 1);
+            for (std::size_t i = 0; i < looseCount; ++i)
+            {
+                const auto& prop = *mLooseMeshes[i];
+                const auto& body = mLastRenderedTransforms[mParts.size() + i];
+                mOutputPoses.emplace_back(prop.mBone, prop.renderedBone(body));
+            }
+        }
+        else
+        {
+            std::size_t outIdx = 0;
+            if (hasSkinRoot)
+            {
+                const auto& root = *mCreature->mSkinRoot;
+                mOutputPoses[outIdx++].second = root.mInRoot * mLastPoses.front().second;
+            }
+            if (mRootPoseIndex > 0 && mRootPoseIndex < mLastPoses.size())
+            {
+                for (std::size_t i = 1; i <= mRootPoseIndex; ++i)
+                    mOutputPoses[outIdx++].second = mLastPoses[i].second;
+                mOutputPoses[outIdx++].second = mLastPoses[0].second;
+                for (std::size_t i = mRootPoseIndex + 1; i < mLastPoses.size(); ++i)
+                    mOutputPoses[outIdx++].second = mLastPoses[i].second;
+            }
+            else
+            {
+                for (std::size_t i = 0; i < mLastPoses.size(); ++i)
+                    mOutputPoses[outIdx++].second = mLastPoses[i].second;
+            }
+            for (std::size_t i = 0; i < looseCount; ++i)
+            {
+                const auto& prop = *mLooseMeshes[i];
+                const auto& body = mLastRenderedTransforms[mParts.size() + i];
+                mOutputPoses[outIdx++].second = prop.renderedBone(body);
+            }
+        }
+        mOutputPosesDirty = false;
+        return mOutputPoses;
     }
 
     std::vector<std::pair<std::string, osg::Matrixf>> Ragdoll::getLastBonePoses() const
     {
-        auto result = mLastPoses;
-        if (mRootPoseIndex > 0 && mRootPoseIndex < result.size())
-            std::rotate(result.begin(), result.begin() + 1, result.begin() + mRootPoseIndex + 1);
-        for (std::size_t i = 0; i < mLooseMeshes.size() && mParts.size() + i < mLastRenderedTransforms.size(); ++i)
-        {
-            const auto& prop = *mLooseMeshes[i];
-            const auto& body = mLastRenderedTransforms[mParts.size() + i];
-            result.emplace_back(prop.mBone, prop.renderedBone(body));
-        }
-        if (mCreature && mCreature->mSkinRoot && !mLastPoses.empty())
-        {
-            const auto& root = *mCreature->mSkinRoot;
-            result.emplace(result.begin(), root.mBone, root.mInRoot * mLastPoses.front().second);
-        }
-        return result;
+        return getLastBonePosesRef();
     }
 
     namespace

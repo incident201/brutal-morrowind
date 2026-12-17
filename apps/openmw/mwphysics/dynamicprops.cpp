@@ -98,9 +98,18 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::applyWaterToDynamicProps(float dt)
     {
+        if (!mWaterEnabled)
+        {
+            for (const auto& [body, normal] : mSheetBodies)
+                if (body->IsActive())
+                    applySheetAirForces(*body, normal, dt);
+            return;
+        }
         for (const auto& [body, prop] : mDynamicTransforms)
         {
-            const bool inWater = mWaterEnabled && body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight;
+            if (!body->IsActive())
+                continue;
+            const bool inWater = body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight;
             if (inWater)
             {
                 if (body->GetObjectLayer() == Layers::FURNITURE)
@@ -141,6 +150,10 @@ namespace MWPhysics
         mDynamicTransforms.insert_or_assign(
             body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density,
                       object.isSheet(), object.getSheetNormal() });
+        std::erase_if(mSheetBodies, [body](const auto& entry) { return entry.first == body; });
+        if (object.isSheet())
+            mSheetBodies.emplace_back(body, object.getSheetNormal());
+        mHasUnsettledHistory = true;
     }
 
     void PhysicsTaskScheduler::resetDynamicObjectHistory(const Object& object)
@@ -517,7 +530,9 @@ namespace MWPhysics
             // sleeping body must not freeze on an interpolated in-flight pose.
             if (asleep)
                 prop.history.reset(body->GetCenterOfMassTransform());
-            DynamicObjectTransform snapshot{ object->getPtr(), {}, {}, false, missile, missile && asleep };
+            DynamicObjectTransform snapshot{
+                object->getPtr(), {}, {}, false, missile, missile && asleep, asleep && !missile
+            };
             if (object->takeDynamicTransforms(prop.history.rendered(mRagdollInterpolation),
                     snapshot.authoritative, snapshot.rendered, snapshot.authoritativeChanged))
             {
@@ -607,6 +622,7 @@ namespace MWPhysics
         mImpactSoundCooldowns.erase(body);
         if (mDynamicTransforms.erase(body) != 0 && !mUnverifiedEquipment.empty())
             std::erase(mUnverifiedEquipment, body->GetID());
+        std::erase_if(mSheetBodies, [body](const auto& entry) { return entry.first == body; });
         mRagdollTransforms.erase(body);
         forgetSuperKickObject(body);
     }

@@ -58,6 +58,8 @@
 
 #include <components/sceneutil/color.hpp>
 #include <components/sceneutil/depth.hpp>
+#include <components/sceneutil/renderprofiler.hpp>
+#include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/screencapture.hpp>
 #include <components/sceneutil/unrefqueue.hpp>
 #include <components/sceneutil/util.hpp>
@@ -473,6 +475,7 @@ void OMW::Engine::updatePlayerDeath(float duration, bool paused)
 
 bool OMW::Engine::frame(unsigned frameNumber, float frametime)
 {
+    SceneUtil::RenderProfiler::beginFrame();
     const osg::Timer* const timer = osg::Timer::instance();
     // Viewer stats times are relative to the viewer start tick, so express it on the clock the subsystems use
     const Misc::FrameClock::time_point statsEpoch = Misc::FrameClock::now()
@@ -629,15 +632,29 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
     mStereoManager->updateSettings(Settings::camera().mNearClip, Settings::camera().mViewingDistance);
 
     mViewer->eventTraversal();
-    mViewer->updateTraversal();
+    SceneUtil::RigGeometry::clearPendingSkinning();
+    {
+        const bool prof = SceneUtil::RenderProfiler::enabled();
+        const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
+        mViewer->updateTraversal();
+        if (prof)
+            SceneUtil::RenderProfiler::current().osgUpdateWallMs = SceneUtil::RenderProfiler::elapsedMs(start);
+    }
     // Read evaluated bones and their matching simulation interval, after OSG's
     // keyframe callbacks have written this frame's local transforms.
     if (mStateManager->getState() != MWBase::StateManager::State_NoGame)
     {
+        const bool prof = SceneUtil::RenderProfiler::enabled();
+        const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
         mWorld->sampleNpcRagdollAnimation(frametime);
         mWorld->samplePlayerSwordWallContact(frametime, *mViewer->getFrameStamp());
         mWorld->samplePlayerObjectGrip(frametime, *mViewer->getFrameStamp());
+        if (prof)
+            SceneUtil::RenderProfiler::current().postUpdateSamplesMs = SceneUtil::RenderProfiler::elapsedMs(start);
     }
+
+    // Parallel SIMD pre-skinning of recently-visible active skeletons before Cull traversal.
+    SceneUtil::RigGeometry::flushParallelSkinning(mViewer->getFrameStamp()->getFrameNumber());
 
     // update focus object for GUI
     {
@@ -648,9 +665,21 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
     // if there is a separate Lua thread, it starts the update now
     mLuaWorker->allowUpdate(statsEpoch, frameNumber, frameStats);
 
-    mViewer->renderingTraversals();
+    {
+        const bool prof = SceneUtil::RenderProfiler::enabled();
+        const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
+        mViewer->renderingTraversals();
+        if (prof)
+            SceneUtil::RenderProfiler::current().osgRenderingTraversalsWallMs = SceneUtil::RenderProfiler::elapsedMs(start);
+    }
 
-    mLuaWorker->finishUpdate(statsEpoch, frameNumber, frameStats);
+    {
+        const bool prof = SceneUtil::RenderProfiler::enabled();
+        const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
+        mLuaWorker->finishUpdate(statsEpoch, frameNumber, frameStats);
+        if (prof)
+            SceneUtil::RenderProfiler::current().luaFinishWaitMs = SceneUtil::RenderProfiler::elapsedMs(start);
+    }
 
     // The Lua state is unused until the next frame starts: the worker collects
     // garbage through the frame tail and the framerate-limiter sleep.
@@ -1302,7 +1331,7 @@ void OMW::Engine::go()
     osg::ref_ptr<Resource::StatsHandler> resourcesHandler = new Resource::StatsHandler(stats.is_open(), *mVFS);
     mViewer->addEventHandler(resourcesHandler);
 
-    if (stats.is_open())
+    if (stats.is_open() || SceneUtil::RenderProfiler::enabled())
         Resource::collectStatistics(*mViewer);
 
     // Start the game

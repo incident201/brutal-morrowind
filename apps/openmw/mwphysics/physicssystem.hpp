@@ -26,6 +26,7 @@
 #include "joltlayers.hpp"
 #include "ragdollstep.hpp"
 #include "raycasting.hpp"
+#include "telemetry.hpp"
 
 namespace osg
 {
@@ -415,6 +416,7 @@ namespace MWPhysics
         bool toggleCollisionMode();
 
         /// Determine new position based on all queued movements, then clear the list.
+        bool willStepSimulation(float dt) const { return mTimeAccum + dt >= mPhysicsDt; }
         void stepSimulation(float dt, bool skipSimulation, Misc::FrameClock::time_point statsEpoch,
             unsigned int frameNumber, Misc::FrameStats& stats);
 
@@ -587,6 +589,9 @@ namespace MWPhysics
 
         void reportStats(unsigned int frameNumber, Misc::FrameStats& stats) const;
         void reportCollision(const osg::Vec3f& position, const osg::Vec3f& normal);
+        PhysicsTelemetry getPhysicsTelemetry() const;
+        std::vector<ActiveBodyDiagnostic> getActivePhysicsBodies(std::size_t maxCount = 256) const;
+        PhysicsTelemetry& frameTelemetry();
 
         float mPhysicsDt;
 

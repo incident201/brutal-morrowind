@@ -22,6 +22,7 @@
 #include "../mwworld/spellcaststate.hpp"
 
 #include "../mwmechanics/movingtarget.hpp"
+#include "../mwphysics/telemetry.hpp"
 
 #include "../mwrender/rendermode.hpp"
 
@@ -378,6 +379,8 @@ namespace MWBase
             const osg::Vec3f& center, float radius, std::vector<MWWorld::Ptr>& out) = 0;
         virtual std::vector<MWWorld::RagdollDroppedItem> getNpcRagdollDroppedItems(const MWWorld::Ptr& ptr) const = 0;
         virtual std::vector<osg::Vec3f> getReleasedEquipmentState(const MWWorld::Ptr& ptr) const = 0;
+        virtual MWPhysics::PhysicsTelemetry getPhysicsTelemetry() const = 0;
+        virtual std::vector<MWPhysics::ActiveBodyDiagnostic> getActivePhysicsBodies(std::size_t maxCount = 256) const = 0;
         virtual bool applyNpcRagdollImpact(const MWWorld::Ptr& ptr, std::size_t part, const osg::Vec3f& point,
             const osg::Vec3f& impulse, std::uint64_t id) = 0;
         virtual bool applyNpcRagdollGroundFinisherImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& point,
@@ -413,6 +416,7 @@ namespace MWBase
         virtual MWWorld::Ptr getHeldObject() const = 0;
         virtual void syncDynamicObject(const MWWorld::Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation,
             const osg::Vec3f& renderedPosition, const osg::Quat& renderedRotation, bool authoritativeChanged) = 0;
+        virtual void setDynamicObjectSleeping(const MWWorld::Ptr& ptr, bool sleeping) {}
         virtual void queueMovement(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity) = 0;
         virtual void addActorExternalVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& delta) = 0;
         virtual void clearActorExternalVelocity(const MWWorld::Ptr& ptr) = 0;

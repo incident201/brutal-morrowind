@@ -145,6 +145,11 @@ namespace SceneUtil
         bool supports(const osg::PrimitiveFunctor&) const override { return true; }
         void accept(osg::PrimitiveFunctor&) const override;
 
+        /// Pre-skin recently visible active RigGeometries in parallel before Cull traversal.
+        static void flushParallelSkinning(unsigned int frameNumber);
+        /// Discard any queued RigGeometries (e.g. if a frame is aborted before flush).
+        static void clearPendingSkinning();
+
         struct CopyBoundingBoxCallback : osg::Drawable::ComputeBoundingBoxCallback
         {
             osg::BoundingBox boundingBox;
@@ -162,6 +167,10 @@ namespace SceneUtil
     private:
         void cull(osg::NodeVisitor* nv);
         void updateBounds(osg::NodeVisitor* nv);
+        void skinForFrame(unsigned int traversalNumber, double* outSkinMs, std::uint32_t* outVertsSkinned,
+            bool* outExecuted, bool* outSkippedPose);
+        void buildSkinTransformCache(const osg::NodePath& path);
+        osg::Matrixf evaluateCachedSkinTransform() const;
 
         osg::ref_ptr<osg::Geometry> mGeometry[2];
         osg::Geometry* getGeometry(unsigned int frame) const;
@@ -173,30 +182,55 @@ namespace SceneUtil
         {
             std::vector<osg::Matrixf> bones;
             osg::Matrixf transform;
-            std::array<unsigned int, 3> sourceVersions;
+            std::array<unsigned int, 3> sourceVersions{};
+            bool valid = false;
 
             bool matches(const SkinPose& previous) const;
         };
-        std::unique_ptr<std::array<std::optional<SkinPose>, 2>> mSkinPoses;
+        std::unique_ptr<std::array<SkinPose, 2>> mSkinPoses;
+        std::vector<osg::Matrixf> mBoneMatScratch;
         osg::ref_ptr<const osg::Vec4Array> mSourceTangents;
         Skeleton* mSkeleton{ nullptr };
 
         osg::Matrixf mSkinTransform;
+        std::vector<const osg::Transform*> mCachedSkinChain;
+        const osg::Node* mCachedSkinParent{ nullptr };
+        std::size_t mCachedSkinPathSize{ 0 };
+        bool mCachedSkinNested{ false };
+        bool mCachedSkinValid{ false };
 
         using VertexList = std::vector<unsigned short>;
+        struct FlatInfluenceGroup
+        {
+            std::array<std::uint16_t, 4> bones{};
+            std::array<float, 4> weights{};
+            std::uint8_t count = 0;
+            std::uint32_t vertOffset = 0;
+            std::uint32_t vertCount = 0;
+        };
         struct InfluenceData
         {
             std::vector<BoneInfo> mBones;
             std::vector<std::pair<BoneWeights, VertexList>> mInfluences;
+            // Contiguous flat representation for fast SSE2 skinning (groups with <= 4 bones).
+            std::vector<FlatInfluenceGroup> mFlatGroups;
+            std::vector<std::uint16_t> mFlatVertices;
+            std::vector<std::size_t> mOverflowGroupIndices;
             osg::Matrixf mTransform;
             std::string mRootBone;
+
+            void rebuildFlatInfluences();
         };
         std::shared_ptr<InfluenceData> mData;
         std::vector<Bone*> mNodes;
+        std::vector<const BonePoseOverride*> mBoneOverrideLookup;
         BonePoseOverrides mBonePoseOverrides; // Owned by this instance; mData remains shared and immutable.
+        bool mHasBonePoseOverrides{ false };
         osg::Matrixf getBoneMatrix(std::size_t index) const;
 
         unsigned int mLastFrameNumber{ 0 };
+        unsigned int mLastCullTraversal{ 0 };
+        unsigned int mQueuedSkinFrame{ 0 };
         unsigned int mLastSkinnedPoseVersion{ 0 };
         unsigned int mLastBoundsPoseVersion{ 0 };
         bool mBoundsFirstFrame{ true };

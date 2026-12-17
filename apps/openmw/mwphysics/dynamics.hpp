@@ -32,7 +32,11 @@ namespace MWPhysics
         settings.mMassPropertiesOverride.mMass = mass;
         // Jolt's metre-based default clips even a normal long fall in game units.
         settings.mMaxLinearVelocity = 2400.f;
-        settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        // Large bulky shapes cannot tunnel on ordinary steps; keep LinearCast CCD
+        // for small/thin shapes, ragdoll limbs and fast projectiles.
+        const auto* shape = settings.GetShape();
+        const bool bulky = shape && shape->GetInnerRadius() >= 8.f;
+        settings.mMotionQuality = bulky ? JPH::EMotionQuality::Discrete : JPH::EMotionQuality::LinearCast;
         settings.mEnhancedInternalEdgeRemoval = true;
     }
 
@@ -85,11 +89,14 @@ namespace MWPhysics
             settings.mAngularDamping = .55f;
             return;
         }
-        settings.mMaxAngularVelocity = 200.f;
+        // Jolt's own default angular velocity cap is ~47 rad/s; 25 rad/s (~4 rev/s)
+        // keeps thrown/kicked props lively while preventing thin blades and polearms
+        // from rotating across one-sided static triangles in a single integration step.
+        settings.mMaxAngularVelocity = 25.f;
         settings.mFriction = 0.75f;
         settings.mRestitution = release ? 0.f : .08f;
         settings.mLinearDamping = .08f;
-        settings.mAngularDamping = .08f;
+        settings.mAngularDamping = .22f;
     }
 
     // A heavily loaded crate can weigh as much as the entire stack below
@@ -102,11 +109,14 @@ namespace MWPhysics
 
     constexpr FurnishingIterations furnishingIterations(float mass)
     {
+        // Jolt uses the MAX override across an entire island. With ContactEvents::conditionSupport
+        // conditioning high mass ratios directly in ContactSettings, moderate overrides keep
+        // heavy stacks rock-solid without multiplying solver cost across mixed piles.
         if (mass > 90.f)
-            return { 36, 8 };
+            return { 16, 5 };
         if (mass > 38.f)
-            return { 24, 6 };
-        return { 12, 4 };
+            return { 12, 4 };
+        return { 0, 0 };
     }
 
     inline void configureFurnishing(JPH::BodyCreationSettings& settings, float mass)
@@ -193,14 +203,18 @@ namespace MWPhysics
             return;
         const JPH::Vec3 normal = (body.GetRotation() * localNormal).NormalizedOr(JPH::Vec3::sAxisZ());
         const float vn = linear.Dot(normal);
-        // Strong quadratic + linear aerodynamic drag perpendicular to the flat sheet
-        // yields a realistic ~80-95 u/s flat terminal descent while allowing edge-on glide.
-        const float normalDrag = std::min(.92f, (3.2f + .048f * std::abs(vn)) * dt);
-        const float tangentDrag = std::min(.35f, .65f * dt);
         const JPH::Vec3 vt = linear - normal * vn;
+        const float vtLen = vt.Length();
+        // Strong quadratic + linear aerodynamic drag perpendicular to the flat sheet
+        // yields a realistic ~80-95 u/s flat terminal descent, while moderate quadratic
+        // edge drag prevents edge-on paper sheets from accelerating laterally into walls.
+        const float normalDrag = std::min(.92f, (3.2f + .048f * std::abs(vn)) * dt);
+        const float tangentDrag = std::min(.55f, (1.4f + .018f * vtLen) * dt);
         JPH::Vec3 nextLinear = vt * (1.f - tangentDrag) + normal * (vn * (1.f - normalDrag));
 
-        // Gentle aerodynamic pitching/flutter when falling obliquely through air.
+        // Gentle passive aerodynamic pitching/flutter when falling obliquely through air.
+        // Lateral glide is strictly bounded by dissipated normal momentum and never increases
+        // total kinetic energy.
         const float speed = std::sqrt(speedSq);
         if (speed > 18.f && std::abs(vn) > 10.f)
         {
@@ -213,16 +227,21 @@ namespace MWPhysics
                 const float flutter = std::min(1.f, (speed - 18.f) / 140.f);
                 JPH::Vec3 angular = motion->GetAngularVelocity();
                 // Center of pressure lies slightly toward the leading edge: pitch up gently.
-                angular += pitch * (6.5f * flutter * dt);
-                // Soft lateral lift along the sheet's downward-tilted plane creates natural gliding sway.
+                angular += pitch * (5.0f * flutter * dt);
+                // Convert a fraction of dissipated normal speed into soft lateral sway.
                 const JPH::Vec3 glide = (vDir - face * face.Dot(vDir)).NormalizedOr(JPH::Vec3::sZero());
-                nextLinear += glide * (std::abs(vn) * sinTilt * 1.15f * dt);
+                const float dissipatedNormal = std::abs(vn) * normalDrag;
+                nextLinear += glide * (dissipatedNormal * sinTilt * 0.45f);
                 const float angLenSq = angular.LengthSq();
-                if (angLenSq > 64.f)
-                    angular *= 8.f / std::sqrt(angLenSq);
+                if (angLenSq > 36.f)
+                    angular *= 6.f / std::sqrt(angLenSq);
                 motion->SetAngularVelocityClamped(angular);
             }
         }
+        // Strictly passive aerodynamics: never inject net kinetic energy.
+        const float nextSpeedSq = nextLinear.LengthSq();
+        if (nextSpeedSq > speedSq)
+            nextLinear *= speed / std::sqrt(nextSpeedSq);
         motion->SetLinearVelocityClamped(nextLinear);
     }
 

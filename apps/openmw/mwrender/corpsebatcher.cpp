@@ -5,34 +5,350 @@
 #include <cstring>
 #include <tuple>
 
+#include <osg/AlphaFunc>
+#include <osg/BlendEquation>
+#include <osg/BlendFunc>
+#include <osg/CullFace>
+#include <osg/Depth>
 #include <osg/FrontFace>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/Image>
+#include <osg/LOD>
 #include <osg/LightSource>
+#include <osg/Material>
 #include <osg/MatrixTransform>
+#include <osg/PolygonOffset>
 #include <osg/PrimitiveSet>
+#include <osg/Sequence>
+#include <osg/ShadeModel>
+#include <osg/Switch>
+#include <osg/TexEnv>
+#include <osg/TexMat>
+#include <osg/Texture>
 #include <osg/Transform>
+#include <osg/Uniform>
 #include <osgParticle/ParticleSystem>
 
+#include <components/debug/debuglog.hpp>
 #include <components/sceneutil/lightmanager.hpp>
+#include <components/sceneutil/material.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/renderprofiler.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/skeleton.hpp>
 #include <components/sceneutil/surfacedecals.hpp>
+#include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/unrefqueue.hpp>
+#include <components/sceneutil/userdata.hpp>
+#include <components/shader/removedalphafunc.hpp>
 
 #include "actoranimation.hpp"
 #include "animation.hpp"
+#include "objectpaging.hpp"
 #include "vismask.hpp"
 
 namespace MWRender
 {
     namespace
     {
-        constexpr float sTileSize = 512.f;
+        // Shift spatial grid by half a tile so cell origin (0,0) lies in the
+        // center of tile (0,0) rather than splitting interior piles across 4 tiles.
+        constexpr float sTileSize = 1024.f;
         constexpr std::size_t sMaxCorpsesPerBucket = 32;
+        constexpr std::size_t sMaxPropsPerBucket = 96;
         constexpr int sMaxNewBucketsPerFrame = 4;
+
+        template <class T>
+        void appendBytes(std::string& out, const T& val)
+        {
+            const char* p = reinterpret_cast<const char*>(&val);
+            out.append(p, sizeof(T));
+        }
+
+        void appendVec4(std::string& out, const osg::Vec4f& v)
+        {
+            appendBytes(out, v.x());
+            appendBytes(out, v.y());
+            appendBytes(out, v.z());
+            appendBytes(out, v.w());
+        }
+
+        void appendString(std::string& out, const std::string& s)
+        {
+            const std::uint32_t len = static_cast<std::uint32_t>(s.size());
+            appendBytes(out, len);
+            out.append(s);
+        }
+
+        void appendStateAttribute(std::string& out, const osg::StateAttribute* attr)
+        {
+            if (!attr)
+            {
+                appendBytes(out, static_cast<std::uint8_t>(0));
+                return;
+            }
+            if (attr->getUpdateCallback() || attr->getEventCallback())
+            {
+                appendBytes(out, static_cast<std::uint8_t>(254));
+                appendBytes(out, attr);
+                return;
+            }
+            if (const auto* mat = dynamic_cast<const SceneUtil::Material*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(13));
+                appendVec4(out, mat->getDiffuse());
+                appendVec4(out, mat->getAmbient());
+                appendVec4(out, mat->getSpecular());
+                appendVec4(out, mat->getEmission());
+                appendBytes(out, mat->getShininess());
+                appendBytes(out, mat->getEmissiveMultiplier());
+                appendBytes(out, mat->getSpecularStrength());
+                appendBytes(out, static_cast<std::int32_t>(mat->getVertexColorMode()));
+                return;
+            }
+            if (const auto* tt = dynamic_cast<const SceneUtil::TextureType*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(14));
+                appendString(out, tt->getName());
+                return;
+            }
+            if (const auto* raf = dynamic_cast<const Shader::RemovedAlphaFunc*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(15));
+                appendBytes(out, static_cast<int>(raf->getFunction()));
+                appendBytes(out, raf->getReferenceValue());
+                return;
+            }
+            if (const auto* mat = dynamic_cast<const osg::Material*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(1));
+                appendBytes(out, static_cast<int>(mat->getColorMode()));
+                appendVec4(out, mat->getAmbient(osg::Material::FRONT));
+                appendVec4(out, mat->getDiffuse(osg::Material::FRONT));
+                appendVec4(out, mat->getSpecular(osg::Material::FRONT));
+                appendVec4(out, mat->getEmission(osg::Material::FRONT));
+                appendBytes(out, mat->getShininess(osg::Material::FRONT));
+                appendVec4(out, mat->getAmbient(osg::Material::BACK));
+                appendVec4(out, mat->getDiffuse(osg::Material::BACK));
+                appendVec4(out, mat->getSpecular(osg::Material::BACK));
+                appendVec4(out, mat->getEmission(osg::Material::BACK));
+                appendBytes(out, mat->getShininess(osg::Material::BACK));
+                return;
+            }
+            if (const auto* bf = dynamic_cast<const osg::BlendFunc*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(2));
+                appendBytes(out, bf->getSource());
+                appendBytes(out, bf->getDestination());
+                appendBytes(out, bf->getSourceAlpha());
+                appendBytes(out, bf->getDestinationAlpha());
+                return;
+            }
+            if (const auto* be = dynamic_cast<const osg::BlendEquation*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(3));
+                appendBytes(out, static_cast<int>(be->getEquationRGB()));
+                appendBytes(out, static_cast<int>(be->getEquationAlpha()));
+                return;
+            }
+            if (const auto* af = dynamic_cast<const osg::AlphaFunc*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(4));
+                appendBytes(out, static_cast<int>(af->getFunction()));
+                appendBytes(out, af->getReferenceValue());
+                return;
+            }
+            if (const auto* cf = dynamic_cast<const osg::CullFace*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(5));
+                appendBytes(out, static_cast<int>(cf->getMode()));
+                return;
+            }
+            if (const auto* d = dynamic_cast<const osg::Depth*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(6));
+                appendBytes(out, static_cast<int>(d->getFunction()));
+                appendBytes(out, d->getZNear());
+                appendBytes(out, d->getZFar());
+                appendBytes(out, static_cast<std::uint8_t>(d->getWriteMask() ? 1 : 0));
+                return;
+            }
+            if (const auto* ff = dynamic_cast<const osg::FrontFace*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(7));
+                appendBytes(out, static_cast<int>(ff->getMode()));
+                return;
+            }
+            if (const auto* po = dynamic_cast<const osg::PolygonOffset*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(8));
+                appendBytes(out, po->getFactor());
+                appendBytes(out, po->getUnits());
+                return;
+            }
+            if (const auto* sm = dynamic_cast<const osg::ShadeModel*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(9));
+                appendBytes(out, static_cast<int>(sm->getMode()));
+                return;
+            }
+            if (const auto* te = dynamic_cast<const osg::TexEnv*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(10));
+                appendBytes(out, static_cast<int>(te->getMode()));
+                appendVec4(out, te->getColor());
+                return;
+            }
+            if (const auto* tm = dynamic_cast<const osg::TexMat*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(11));
+                appendBytes(out, static_cast<std::uint8_t>(tm->getScaleByTextureRectangleSize() ? 1 : 0));
+                const osg::Matrixd& m = tm->getMatrix();
+                for (int r = 0; r < 4; ++r)
+                    for (int c = 0; c < 4; ++c)
+                        appendBytes(out, static_cast<float>(m(r, c)));
+                return;
+            }
+            if (const auto* tex = dynamic_cast<const osg::Texture*>(attr))
+            {
+                appendBytes(out, static_cast<std::uint8_t>(12));
+                const osg::Image* img = tex->getNumImages() > 0 ? tex->getImage(0) : nullptr;
+                if (img && !img->getFileName().empty())
+                {
+                    appendBytes(out, static_cast<std::uint8_t>(1));
+                    appendString(out, img->getFileName());
+                }
+                else
+                {
+                    appendBytes(out, static_cast<std::uint8_t>(0));
+                    appendBytes(out, tex);
+                }
+                appendBytes(out, static_cast<int>(tex->getWrap(osg::Texture::WRAP_S)));
+                appendBytes(out, static_cast<int>(tex->getWrap(osg::Texture::WRAP_T)));
+                appendBytes(out, static_cast<int>(tex->getWrap(osg::Texture::WRAP_R)));
+                appendBytes(out, static_cast<int>(tex->getFilter(osg::Texture::MIN_FILTER)));
+                appendBytes(out, static_cast<int>(tex->getFilter(osg::Texture::MAG_FILTER)));
+                appendBytes(out, tex->getMaxAnisotropy());
+                appendBytes(out, static_cast<int>(tex->getInternalFormatMode()));
+                appendBytes(out, static_cast<std::uint8_t>(tex->getResizeNonPowerOfTwoHint() ? 1 : 0));
+                appendBytes(out, static_cast<std::uint8_t>(tex->getShadowComparison() ? 1 : 0));
+                return;
+            }
+            // Conservative fallback for any unknown attribute (Program, custom StateAttribute, etc.)
+            appendBytes(out, static_cast<std::uint8_t>(255));
+            appendBytes(out, attr);
+        }
+
+        std::string buildCanonicalStateKey(const osg::StateSet* ss)
+        {
+            if (!ss)
+                return {};
+            std::string key;
+            key.reserve(256);
+            if (ss->getUpdateCallback() || ss->getEventCallback())
+            {
+                appendBytes(key, static_cast<std::uint8_t>(254));
+                appendBytes(key, ss);
+                return key;
+            }
+            appendBytes(key, static_cast<std::uint8_t>(1));
+            appendBytes(key, ss->getRenderingHint());
+            appendBytes(key, static_cast<int>(ss->getRenderBinMode()));
+            appendBytes(key, ss->getBinNumber());
+            appendString(key, ss->getBinName());
+
+            const auto& modes = ss->getModeList();
+            appendBytes(key, static_cast<std::uint32_t>(modes.size()));
+            for (const auto& [mode, val] : modes)
+            {
+                appendBytes(key, mode);
+                appendBytes(key, val);
+            }
+
+            const auto& attrs = ss->getAttributeList();
+            appendBytes(key, static_cast<std::uint32_t>(attrs.size()));
+            for (const auto& [typePair, attrPair] : attrs)
+            {
+                appendBytes(key, static_cast<int>(typePair.first));
+                appendBytes(key, typePair.second);
+                appendBytes(key, attrPair.second);
+                appendStateAttribute(key, attrPair.first.get());
+            }
+
+            const auto& texModes = ss->getTextureModeList();
+            appendBytes(key, static_cast<std::uint32_t>(texModes.size()));
+            for (std::size_t u = 0; u < texModes.size(); ++u)
+            {
+                appendBytes(key, static_cast<std::uint32_t>(texModes[u].size()));
+                for (const auto& [mode, val] : texModes[u])
+                {
+                    appendBytes(key, mode);
+                    appendBytes(key, val);
+                }
+            }
+
+            const auto& texAttrs = ss->getTextureAttributeList();
+            appendBytes(key, static_cast<std::uint32_t>(texAttrs.size()));
+            for (std::size_t u = 0; u < texAttrs.size(); ++u)
+            {
+                appendBytes(key, static_cast<std::uint32_t>(texAttrs[u].size()));
+                for (const auto& [typePair, attrPair] : texAttrs[u])
+                {
+                    appendBytes(key, static_cast<int>(typePair.first));
+                    appendBytes(key, typePair.second);
+                    appendBytes(key, attrPair.second);
+                    appendStateAttribute(key, attrPair.first.get());
+                }
+            }
+
+            const auto& uniforms = ss->getUniformList();
+            appendBytes(key, static_cast<std::uint32_t>(uniforms.size()));
+            for (const auto& [name, uniPair] : uniforms)
+            {
+                appendString(key, name);
+                appendBytes(key, uniPair.second);
+                const osg::Uniform* uni = uniPair.first.get();
+                if (!uni || uni->getUpdateCallback() || uni->getEventCallback())
+                {
+                    appendBytes(key, static_cast<std::uint8_t>(255));
+                    appendBytes(key, uni);
+                    continue;
+                }
+                appendBytes(key, static_cast<std::uint8_t>(1));
+                appendBytes(key, static_cast<int>(uni->getType()));
+                appendBytes(key, uni->getNumElements());
+                if (const auto* fa = uni->getFloatArray())
+                {
+                    appendBytes(key, static_cast<std::uint8_t>(1));
+                    appendBytes(key, static_cast<std::uint32_t>(fa->size()));
+                    if (!fa->empty())
+                        key.append(reinterpret_cast<const char*>(fa->getDataPointer()), fa->getTotalDataSize());
+                }
+                else if (const auto* ia = uni->getIntArray())
+                {
+                    appendBytes(key, static_cast<std::uint8_t>(2));
+                    appendBytes(key, static_cast<std::uint32_t>(ia->size()));
+                    if (!ia->empty())
+                        key.append(reinterpret_cast<const char*>(ia->getDataPointer()), ia->getTotalDataSize());
+                }
+                else if (const auto* ua = uni->getUIntArray())
+                {
+                    appendBytes(key, static_cast<std::uint8_t>(3));
+                    appendBytes(key, static_cast<std::uint32_t>(ua->size()));
+                    if (!ua->empty())
+                        key.append(reinterpret_cast<const char*>(ua->getDataPointer()), ua->getTotalDataSize());
+                }
+                else
+                {
+                    appendBytes(key, static_cast<std::uint8_t>(255));
+                    appendBytes(key, uni);
+                }
+            }
+
+            return key;
+        }
 
         bool isFrontFaceOnlyStateSet(const osg::StateSet* ss, bool& outClockwise)
         {
@@ -102,10 +418,11 @@ namespace MWRender
         }
 
         template <class Cache>
-        osg::ref_ptr<const osg::StateSet> resolveEffectiveStateSet(
-            const std::vector<const osg::StateSet*>& rawStack, bool& outClockwise, Cache* cache)
+        osg::ref_ptr<const osg::StateSet> resolveEffectiveStateSet(const std::vector<const osg::StateSet*>& rawStack,
+            bool& outClockwise, std::string& outCanonicalKey, Cache* cache)
         {
             outClockwise = false;
+            outCanonicalKey.clear();
             std::vector<const osg::StateSet*> effective;
             effective.reserve(rawStack.size());
             for (const osg::StateSet* ss : rawStack)
@@ -132,8 +449,6 @@ namespace MWRender
             }
             if (effective.empty())
                 return nullptr;
-            if (effective.size() == 1)
-                return effective.front();
             if (cache)
             {
                 typename Cache::key_type key{ effective };
@@ -146,30 +461,51 @@ namespace MWRender
                         valid = it->second.inputs[i].lock(locked) && locked.get() == effective[i];
                     }
                     if (valid && it->second.merged)
+                    {
+                        outCanonicalKey = it->second.canonicalKey;
                         return it->second.merged;
+                    }
                     cache->erase(it);
                 }
-                osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
-                for (std::size_t i = 1; i < effective.size(); ++i)
-                    merged->merge(*effective[i]);
+                osg::ref_ptr<const osg::StateSet> result;
+                if (effective.size() == 1)
+                {
+                    result = effective.front();
+                }
+                else
+                {
+                    osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
+                    for (std::size_t i = 1; i < effective.size(); ++i)
+                        merged->merge(*effective[i]);
+                    result = merged;
+                }
                 typename Cache::mapped_type cached;
                 cached.inputs.reserve(effective.size());
                 for (const osg::StateSet* ss : effective)
                     cached.inputs.emplace_back(ss);
-                cached.merged = merged;
+                cached.merged = result;
+                cached.canonicalKey = buildCanonicalStateKey(result.get());
+                outCanonicalKey = cached.canonicalKey;
                 cache->emplace(std::move(key), std::move(cached));
-                return merged;
+                return result;
+            }
+            if (effective.size() == 1)
+            {
+                outCanonicalKey = buildCanonicalStateKey(effective.front());
+                return effective.front();
             }
             osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
             for (std::size_t i = 1; i < effective.size(); ++i)
                 merged->merge(*effective[i]);
+            outCanonicalKey = buildCanonicalStateKey(merged.get());
             return merged;
         }
 
         bool appendGeometryPiece(const osg::Geometry& geom, const osg::Matrixd& localToWorld,
-            const osg::ref_ptr<const osg::StateSet>& stateSet, bool flipWinding,
+            const osg::ref_ptr<const osg::StateSet>& stateSet, std::string canonicalKey, bool flipWinding,
             std::vector<CorpseBatcher::BakedPiece>& out, const osg::Vec3Array* overrideVerts = nullptr,
-            const osg::Vec3Array* overrideNorms = nullptr, osg::Array::Binding overrideNormBinding = osg::Array::BIND_UNDEFINED,
+            const osg::Vec3Array* overrideNorms = nullptr,
+            osg::Array::Binding overrideNormBinding = osg::Array::BIND_UNDEFINED,
             const osg::Vec4Array* overrideTangs = nullptr)
         {
             const auto* verts = overrideVerts ? overrideVerts : dynamic_cast<const osg::Vec3Array*>(geom.getVertexArray());
@@ -178,6 +514,7 @@ namespace MWRender
 
             CorpseBatcher::BakedPiece piece;
             piece.stateSet = stateSet;
+            piece.canonicalStateKey = std::move(canonicalKey);
             if (!extractTriangles(geom, flipWinding, piece.indices))
                 return true;
 
@@ -278,7 +615,7 @@ namespace MWRender
 
         void appendDecalPiece(const osg::Vec3Array& dPos, const osg::Vec3Array& dNorm,
             const SceneUtil::SurfaceDecals::PatchData& patch, const osg::Matrixd& localToWorld,
-            const osg::ref_ptr<const osg::StateSet>& stateSet, bool flipWinding,
+            const osg::ref_ptr<const osg::StateSet>& stateSet, std::string canonicalKey, bool flipWinding,
             std::vector<CorpseBatcher::BakedPiece>& out)
         {
             const std::size_t n = dPos.size();
@@ -286,6 +623,7 @@ namespace MWRender
                 return;
             CorpseBatcher::BakedPiece piece;
             piece.stateSet = stateSet;
+            piece.canonicalStateKey = std::move(canonicalKey);
             piece.positions.resize(n);
             piece.normals.resize(n);
             std::vector<osg::Vec2f> uvs(n);
@@ -412,8 +750,9 @@ namespace MWRender
                     if (pushedGeom)
                         mStateStack.push_back(morphed->getStateSet());
                     bool cw = false;
-                    auto ss = resolveEffectiveStateSet(mStateStack, cw, mStateCache);
-                    appendGeometryPiece(*morphed, mMatrixStack.back(), ss, cw, *mOutPieces);
+                    std::string canon;
+                    auto ss = resolveEffectiveStateSet(mStateStack, cw, canon, mStateCache);
+                    appendGeometryPiece(*morphed, mMatrixStack.back(), ss, std::move(canon), cw, *mOutPieces);
                     if (pushedGeom)
                         mStateStack.pop_back();
 
@@ -432,8 +771,10 @@ namespace MWRender
                             if (pushedDecal)
                                 mStateStack.push_back(patch.stateSet.get());
                             bool dcw = false;
-                            auto dss = resolveEffectiveStateSet(mStateStack, dcw, mStateCache);
-                            appendDecalPiece(*dPos, *dNorm, patch, mMatrixStack.back(), dss, dcw, *mOutPieces);
+                            std::string dcanon;
+                            auto dss = resolveEffectiveStateSet(mStateStack, dcw, dcanon, mStateCache);
+                            appendDecalPiece(
+                                *dPos, *dNorm, patch, mMatrixStack.back(), dss, std::move(dcanon), dcw, *mOutPieces);
                             if (pushedDecal)
                                 mStateStack.pop_back();
                         }
@@ -467,8 +808,9 @@ namespace MWRender
                     if (pushedGeom)
                         mStateStack.push_back(sourceGeom->getStateSet());
                     bool cw = false;
-                    auto ss = resolveEffectiveStateSet(mStateStack, cw, mStateCache);
-                    appendGeometryPiece(*sourceGeom, mMatrixStack.back(), ss, cw, *mOutPieces,
+                    std::string canon;
+                    auto ss = resolveEffectiveStateSet(mStateStack, cw, canon, mStateCache);
+                    appendGeometryPiece(*sourceGeom, mMatrixStack.back(), ss, std::move(canon), cw, *mOutPieces,
                         skin->positions.get(), skin->normals.get(), skin->normalBinding, skin->tangents.get());
                     if (pushedGeom)
                         mStateStack.pop_back();
@@ -489,8 +831,10 @@ namespace MWRender
                             if (pushedDecal)
                                 mStateStack.push_back(patch.stateSet.get());
                             bool dcw = false;
-                            auto dss = resolveEffectiveStateSet(mStateStack, dcw, mStateCache);
-                            appendDecalPiece(*dPos, *dNorm, patch, mMatrixStack.back(), dss, dcw, *mOutPieces);
+                            std::string dcanon;
+                            auto dss = resolveEffectiveStateSet(mStateStack, dcw, dcanon, mStateCache);
+                            appendDecalPiece(
+                                *dPos, *dNorm, patch, mMatrixStack.back(), dss, std::move(dcanon), dcw, *mOutPieces);
                             if (pushedDecal)
                                 mStateStack.pop_back();
                         }
@@ -509,8 +853,114 @@ namespace MWRender
                     if (pushedGeom)
                         mStateStack.push_back(geom->getStateSet());
                     bool cw = false;
-                    auto ss = resolveEffectiveStateSet(mStateStack, cw, mStateCache);
-                    appendGeometryPiece(*geom, mMatrixStack.back(), ss, cw, *mOutPieces);
+                    std::string canon;
+                    auto ss = resolveEffectiveStateSet(mStateStack, cw, canon, mStateCache);
+                    appendGeometryPiece(*geom, mMatrixStack.back(), ss, std::move(canon), cw, *mOutPieces);
+                    if (pushedGeom)
+                        mStateStack.pop_back();
+                }
+            }
+
+        private:
+            std::vector<CorpseBatcher::BakedPiece>* mOutPieces;
+            Cache* mStateCache;
+            std::vector<osg::Matrixd> mMatrixStack;
+            std::vector<const osg::StateSet*> mStateStack;
+            bool mValid = true;
+        };
+
+        template <class Cache>
+        class PropSnapshotVisitor : public osg::NodeVisitor
+        {
+        public:
+            explicit PropSnapshotVisitor(std::vector<CorpseBatcher::BakedPiece>* outPieces, Cache* stateCache = nullptr)
+                : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN)
+                , mOutPieces(outPieces)
+                , mStateCache(stateCache)
+            {
+                mMatrixStack.push_back(osg::Matrixd::identity());
+            }
+
+            bool ok() const { return mValid; }
+
+            bool shouldTraverse(const osg::Node& node)
+            {
+                const unsigned int mask = node.getNodeMask();
+                if (mask == 0)
+                    return false;
+                if (node.getUpdateCallback() != nullptr || node.getNumChildrenRequiringUpdateTraversal() > 0)
+                {
+                    mValid = false;
+                    return false;
+                }
+                if (dynamic_cast<const osg::LightSource*>(&node) || dynamic_cast<const SceneUtil::LightSource*>(&node)
+                    || dynamic_cast<const osg::Switch*>(&node) || dynamic_cast<const osg::Sequence*>(&node)
+                    || dynamic_cast<const osg::LOD*>(&node))
+                {
+                    mValid = false;
+                    return false;
+                }
+                if ((mask & Mask_Object) == 0)
+                {
+                    if (node.getName() == "Brutal Invisible Pipeline Prewarm")
+                        return false;
+                    if (mask & (Mask_ParticleSystem | Mask_Effect))
+                        mValid = false;
+                    return false;
+                }
+                return true;
+            }
+
+            void apply(osg::Node& node) override
+            {
+                if (!mValid || !shouldTraverse(node))
+                    return;
+                const bool pushedState = node.getStateSet() != nullptr;
+                if (pushedState)
+                    mStateStack.push_back(node.getStateSet());
+                traverse(node);
+                if (pushedState)
+                    mStateStack.pop_back();
+            }
+
+            void apply(osg::Transform& transform) override
+            {
+                if (!mValid || !shouldTraverse(transform))
+                    return;
+                osg::Matrixd next = mMatrixStack.back();
+                transform.computeLocalToWorldMatrix(next, this);
+                mMatrixStack.push_back(next);
+                const bool pushedState = transform.getStateSet() != nullptr;
+                if (pushedState)
+                    mStateStack.push_back(transform.getStateSet());
+                traverse(transform);
+                if (pushedState)
+                    mStateStack.pop_back();
+                mMatrixStack.pop_back();
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                if (!mValid || !shouldTraverse(drawable))
+                    return;
+                if (dynamic_cast<osgParticle::ParticleSystem*>(&drawable)
+                    || dynamic_cast<SceneUtil::MorphGeometry*>(&drawable)
+                    || dynamic_cast<SceneUtil::RigGeometry*>(&drawable))
+                {
+                    mValid = false;
+                    return;
+                }
+                if (const osg::Geometry* geom = drawable.asGeometry())
+                {
+                    if (!mOutPieces)
+                        return;
+                    const bool pushedGeom = geom->getStateSet() != nullptr;
+                    if (pushedGeom)
+                        mStateStack.push_back(geom->getStateSet());
+                    bool cw = false;
+                    std::string canon;
+                    auto ss = resolveEffectiveStateSet(mStateStack, cw, canon, mStateCache);
+                    appendGeometryPiece(*geom, mMatrixStack.back(), ss, std::move(canon), cw, *mOutPieces);
                     if (pushedGeom)
                         mStateStack.pop_back();
                 }
@@ -526,7 +976,7 @@ namespace MWRender
 
         struct MergeKey
         {
-            const osg::StateSet* stateSet = nullptr;
+            std::string stateKey;
             bool hasNormals = false;
             bool hasTangents = false;
             bool hasColors = false;
@@ -539,7 +989,7 @@ namespace MWRender
         {
             std::size_t operator()(const MergeKey& k) const noexcept
             {
-                std::size_t h = std::hash<const void*>{}(k.stateSet);
+                std::size_t h = std::hash<std::string>{}(k.stateKey);
                 const std::size_t flags = (k.hasNormals ? 1u : 0u) | (k.hasTangents ? 2u : 0u)
                     | (k.hasColors ? 4u : 0u) | (k.uvMask << 3u);
                 return h ^ (flags * 2654435761u);
@@ -550,12 +1000,18 @@ namespace MWRender
     CorpseBatcher::CorpseBatcher(const osg::ref_ptr<osg::Group>& rootNode, SceneUtil::UnrefQueue& unrefQueue)
         : mRootNode(rootNode)
         , mBatchRoot(new osg::Group)
+        , mPropBatchRoot(new osg::Group)
         , mUnrefQueue(unrefQueue)
     {
         mBatchRoot->setName("SleepingCorpseBatchRoot");
         mBatchRoot->setNodeMask(Mask_Actor);
+        mPropBatchRoot->setName("SleepingPropBatchRoot");
+        mPropBatchRoot->setNodeMask(Mask_Object);
         if (mRootNode)
+        {
             mRootNode->addChild(mBatchRoot);
+            mRootNode->addChild(mPropBatchRoot);
+        }
     }
 
     CorpseBatcher::~CorpseBatcher()
@@ -575,8 +1031,13 @@ namespace MWRender
         mBucketIndex.clear();
         for (auto& slot : mDeferredDrops)
             slot.clear();
-        if (mRootNode && mBatchRoot)
-            mRootNode->removeChild(mBatchRoot);
+        if (mRootNode)
+        {
+            if (mBatchRoot)
+                mRootNode->removeChild(mBatchRoot);
+            if (mPropBatchRoot)
+                mRootNode->removeChild(mPropBatchRoot);
+        }
     }
 
     bool CorpseBatcher::canSnapshot(const MWWorld::Ptr& ptr, const Animation& anim) const
@@ -607,56 +1068,112 @@ namespace MWRender
         return visitor.ok() && !outPieces.empty();
     }
 
-    bool CorpseBatcher::registerSleeping(const MWWorld::Ptr& ptr, Animation* anim)
+    bool CorpseBatcher::snapshotProp(osg::Node& baseNode, std::vector<BakedPiece>& outPieces)
     {
-        if (!anim || ptr.isEmpty())
-            return false;
-        if (mEntries.contains(ptr.mRef))
-            return true;
-        if (!canSnapshot(ptr, *anim))
-            return false;
+        outPieces.clear();
+        PropSnapshotVisitor<MergedStateCache> visitor(&outPieces, &mMergedStateCache);
+        baseNode.accept(visitor);
+        return visitor.ok() && !outPieces.empty();
+    }
 
-        auto* baseNode = ptr.getRefData().getBaseNode();
-        std::vector<BakedPiece> pieces;
-        if (!snapshotCorpse(*baseNode, pieces))
-            return false;
+    std::uint64_t CorpseBatcher::assignBucket(const MWWorld::CellStore* cell, Kind kind, const osg::Vec3f& pos)
+    {
+        const int tileX = static_cast<int>(std::floor((pos.x() + sTileSize * 0.5f) / sTileSize));
+        const int tileY = static_cast<int>(std::floor((pos.y() + sTileSize * 0.5f) / sTileSize));
+        const std::size_t maxPerBucket = kind == Kind::Corpse ? sMaxCorpsesPerBucket : sMaxPropsPerBucket;
 
-        const auto pos = ptr.getRefData().getPosition().asVec3();
-        const int tileX = static_cast<int>(std::floor(pos.x() / sTileSize));
-        const int tileY = static_cast<int>(std::floor(pos.y() / sTileSize));
-        const MWWorld::CellStore* cell = ptr.getCell();
-
-        // Find an existing bucket in this spatial tile with spare capacity.
-        std::uint64_t chosenId = 0;
         for (int sub = 0;; ++sub)
         {
-            BucketKey key{ cell, tileX, tileY, sub };
+            BucketKey key{ cell, kind, tileX, tileY, sub };
             auto it = mBucketIndex.find(key);
             if (it == mBucketIndex.end())
             {
-                chosenId = mNextBucketId++;
+                const std::uint64_t chosenId = mNextBucketId++;
                 Bucket bucket;
                 bucket.id = chosenId;
                 bucket.key = key;
                 bucket.dirty = true;
                 mBuckets.emplace(chosenId, std::move(bucket));
                 mBucketIndex.emplace(key, chosenId);
-                break;
+                return chosenId;
             }
             auto& existing = mBuckets.at(it->second);
-            if (existing.members.size() < sMaxCorpsesPerBucket)
+            if (existing.members.size() < maxPerBucket)
             {
-                chosenId = existing.id;
                 existing.dirty = true;
-                break;
+                return existing.id;
             }
         }
+    }
+
+    bool CorpseBatcher::registerSleeping(const MWWorld::Ptr& ptr, Animation* anim)
+    {
+        if (!anim || ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+            return false;
+        if (mEntries.contains(ptr.mRef))
+            return true;
+        auto* baseNode = ptr.getRefData().getBaseNode();
+        if (!baseNode || baseNode->getNodeMask() == 0 || !anim->isRagdollPose())
+            return false;
+        if (const auto* actor = dynamic_cast<const ActorAnimation*>(anim))
+        {
+            if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered()
+                || actor->getSeveredLimbsMask() != 0)
+                return false;
+        }
+
+        // Single-pass validation + snapshot (avoids traversing the entire skeleton twice).
+        std::vector<BakedPiece> pieces;
+        if (!snapshotCorpse(*baseNode, pieces))
+            return false;
+
+        const auto pos = ptr.getRefData().getPosition().asVec3();
+        const MWWorld::CellStore* cell = ptr.getCell();
+        const std::uint64_t chosenId = assignBucket(cell, Kind::Corpse, pos);
 
         Entry entry;
         entry.ref = ptr.mRef;
         entry.cell = cell;
+        entry.refNum = ptr.getCellRef().getRefNum();
+        entry.kind = Kind::Corpse;
         entry.baseNode = baseNode;
         entry.animation = anim;
+        entry.savedNodeMask = baseNode->getNodeMask();
+        entry.hidden = false;
+        entry.anchor = osg::Vec3d(pos);
+        entry.bucketId = chosenId;
+        entry.pieces = std::move(pieces);
+        mEntries.emplace(ptr.mRef, std::move(entry));
+        mBuckets.at(chosenId).members.push_back(ptr.mRef);
+        return true;
+    }
+
+    bool CorpseBatcher::registerSleepingProp(const MWWorld::Ptr& ptr)
+    {
+        if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+            return false;
+        if (mEntries.contains(ptr.mRef))
+            return true;
+        auto* baseNode = ptr.getRefData().getBaseNode();
+        if (!baseNode || (baseNode->getNodeMask() & Mask_Object) == 0)
+            return false;
+        if (!ptr.getRefData().getAnimationState().mShieldProjectiles.empty())
+            return false;
+
+        std::vector<BakedPiece> pieces;
+        if (!snapshotProp(*baseNode, pieces))
+            return false;
+
+        const auto pos = ptr.getRefData().getPosition().asVec3();
+        const MWWorld::CellStore* cell = ptr.getCell();
+        const std::uint64_t chosenId = assignBucket(cell, Kind::Prop, pos);
+
+        Entry entry;
+        entry.ref = ptr.mRef;
+        entry.cell = cell;
+        entry.refNum = ptr.getCellRef().getRefNum();
+        entry.kind = Kind::Prop;
+        entry.baseNode = baseNode;
         entry.savedNodeMask = baseNode->getNodeMask();
         entry.hidden = false;
         entry.anchor = osg::Vec3d(pos);
@@ -672,6 +1189,8 @@ namespace MWRender
         const auto it = mEntries.find(ref);
         if (it == mEntries.end())
             return;
+        if (SceneUtil::RenderProfiler::enabled())
+            ++SceneUtil::RenderProfiler::current().corpseBatchUnbakes;
 
         Entry& entry = it->second;
         if (entry.hidden)
@@ -685,10 +1204,47 @@ namespace MWRender
 
         if (auto bit = mBuckets.find(entry.bucketId); bit != mBuckets.end())
         {
-            auto& members = bit->second.members;
-            std::erase(members, ref);
-            bit->second.dirty = true;
-            bit->second.urgent = true;
+            auto& bucket = bit->second;
+            std::erase(bucket.members, ref);
+            if (bucket.members.empty())
+            {
+                bucket.dirty = true;
+                bucket.urgent = true;
+                bucket.urgentIndexPatch = false;
+            }
+            else if (bucket.node && !bucket.groups.empty() && !bucket.dirty)
+            {
+                // Fast zero-vertex-copy index patch: hide only this member's triangles
+                // synchronously while keeping all shared vertex/normal/UV VBOs intact.
+                bool patchedAny = false;
+                std::size_t totalDead = 0;
+                std::size_t totalFull = 0;
+                for (auto& bg : bucket.groups)
+                {
+                    for (auto& sl : bg.slices)
+                    {
+                        if (sl.alive && sl.ref == ref)
+                        {
+                            sl.alive = false;
+                            bg.deadIndices += sl.indexCount;
+                            bg.needsIndexPatch = true;
+                            patchedAny = true;
+                        }
+                    }
+                    totalDead += bg.deadIndices;
+                    totalFull += bg.fullIndices.size();
+                }
+                if (patchedAny)
+                    bucket.urgentIndexPatch = true;
+                if (totalFull > 0 && totalDead * 2 > totalFull)
+                    bucket.dirty = true; // Amortized vertex compaction only when >50% of bucket is dead.
+            }
+            else
+            {
+                bucket.dirty = true;
+                if (bucket.node)
+                    bucket.urgent = true;
+            }
         }
         mEntries.erase(it);
     }
@@ -737,18 +1293,92 @@ namespace MWRender
     {
         if (bucket.node)
         {
-            if (mBatchRoot)
-                mBatchRoot->removeChild(bucket.node);
-            // Retain dropped buckets for two frames before offloading to UnrefQueue so
-            // OSG's DrawThreadPerContext cannot still be drawing them when unreffed.
+            osg::Group* parent = bucket.key.kind == Kind::Prop ? mPropBatchRoot.get() : mBatchRoot.get();
+            if (parent)
+                parent->removeChild(bucket.node);
+            // Retain dropped buckets (and any replaced geometries sharing their VBO/EBO)
+            // for three frames before offloading to UnrefQueue so DrawThreadPerContext
+            // cannot still be compiling or drawing them when unreffed.
             mDeferredDrops[mDropSlot].push_back(std::move(bucket.node));
+        }
+        for (auto& obj : bucket.retainedObjects)
+            mDeferredDrops[mDropSlot].push_back(std::move(obj));
+        bucket.retainedObjects.clear();
+        bucket.groups.clear();
+    }
+
+    void CorpseBatcher::patchBucketIndices(Bucket& bucket)
+    {
+        bucket.urgentIndexPatch = false;
+        if (!bucket.node)
+            return;
+        for (auto& bg : bucket.groups)
+        {
+            if (!bg.needsIndexPatch || !bg.geom)
+                continue;
+            bg.needsIndexPatch = false;
+
+            std::size_t liveCount = 0;
+            for (const auto& sl : bg.slices)
+                if (sl.alive)
+                    liveCount += sl.indexCount;
+
+            osg::ref_ptr<osg::Geometry> oldGeom = bg.geom;
+            if (liveCount == 0)
+            {
+                bucket.node->removeChild(oldGeom);
+                bg.geom = nullptr;
+                bucket.retainedObjects.push_back(std::move(oldGeom));
+                continue;
+            }
+
+            // Build a lightweight replacement Geometry referencing the exact same immutable
+            // vertex/normal/tangent/color/UV arrays (and shared bucket VBO) without mutating
+            // the bucket's shared EBO; only the fresh DrawElementsUInt gets a standalone EBO.
+            osg::ref_ptr<osg::Geometry> newGeom = new osg::Geometry;
+            newGeom->setUseDisplayList(false);
+            newGeom->setUseVertexBufferObjects(true);
+            newGeom->setDataVariance(osg::Object::STATIC);
+            if (oldGeom->getStateSet())
+                newGeom->setStateSet(oldGeom->getStateSet());
+            if (oldGeom->getUserDataContainer())
+                newGeom->setUserDataContainer(oldGeom->getUserDataContainer());
+            if (auto* arr = oldGeom->getVertexArray())
+                newGeom->setVertexArray(arr);
+            if (auto* arr = oldGeom->getNormalArray())
+                newGeom->setNormalArray(arr, arr->getBinding());
+            if (auto* arr = oldGeom->getColorArray())
+                newGeom->setColorArray(arr, arr->getBinding());
+            for (unsigned int u = 0; u < oldGeom->getNumTexCoordArrays(); ++u)
+                if (auto* arr = oldGeom->getTexCoordArray(u))
+                    newGeom->setTexCoordArray(u, arr, arr->getBinding());
+
+            osg::ref_ptr<osg::ElementBufferObject> patchEbo = new osg::ElementBufferObject;
+            patchEbo->setUsage(GL_STATIC_DRAW_ARB);
+            osg::ref_ptr<osg::DrawElementsUInt> newIdx = new osg::DrawElementsUInt(GL_TRIANGLES);
+            newIdx->reserve(liveCount);
+            newIdx->setElementBufferObject(patchEbo);
+            for (const auto& sl : bg.slices)
+            {
+                if (!sl.alive)
+                    continue;
+                const auto begin = bg.fullIndices.begin() + sl.indexOffset;
+                newIdx->insert(newIdx->end(), begin, begin + sl.indexCount);
+            }
+            newGeom->addPrimitiveSet(newIdx);
+            bucket.node->replaceChild(oldGeom, newGeom);
+            bg.geom = std::move(newGeom);
+            bucket.retainedObjects.push_back(std::move(oldGeom));
         }
     }
 
     void CorpseBatcher::rebuildBucket(Bucket& bucket)
     {
+        if (SceneUtil::RenderProfiler::enabled())
+            ++SceneUtil::RenderProfiler::current().corpseBatchRebuilds;
         bucket.dirty = false;
         bucket.urgent = false;
+        bucket.urgentIndexPatch = false;
         dropBucketNode(bucket);
         if (bucket.members.empty())
             return;
@@ -767,10 +1397,17 @@ namespace MWRender
             return;
         origin /= static_cast<double>(validMembers);
 
+        struct PieceRef
+        {
+            const MWWorld::LiveCellRefBase* ref = nullptr;
+            ESM::RefNum refNum;
+            const BakedPiece* piece = nullptr;
+        };
+
         struct GroupAccum
         {
             osg::ref_ptr<const osg::StateSet> stateSet;
-            std::vector<const BakedPiece*> pieces;
+            std::vector<PieceRef> pieces;
             std::size_t totalVerts = 0;
             std::size_t totalIndices = 0;
         };
@@ -781,10 +1418,11 @@ namespace MWRender
             const auto it = mEntries.find(ref);
             if (it == mEntries.end())
                 continue;
+            const ESM::RefNum refNum = it->second.refNum;
             for (const auto& piece : it->second.pieces)
             {
                 MergeKey key;
-                key.stateSet = piece.stateSet.get();
+                key.stateKey = piece.canonicalStateKey;
                 key.hasNormals = !piece.normals.empty();
                 key.hasTangents = !piece.tangents.empty();
                 key.hasColors = !piece.colors.empty();
@@ -793,21 +1431,33 @@ namespace MWRender
                 auto& acc = groups[key];
                 if (!acc.stateSet)
                     acc.stateSet = piece.stateSet;
-                acc.pieces.push_back(&piece);
+                acc.pieces.push_back({ ref, refNum, &piece });
                 acc.totalVerts += piece.positions.size();
                 acc.totalIndices += piece.indices.size();
             }
         }
 
+        const bool isProp = bucket.key.kind == Kind::Prop;
         osg::ref_ptr<SceneUtil::PositionAttitudeTransform> group = new SceneUtil::PositionAttitudeTransform;
         group->setPosition(osg::Vec3f(origin));
-        group->setNodeMask(Mask_Actor);
+        group->setNodeMask(isProp ? Mask_Object : Mask_Actor);
         group->addCullCallback(new SceneUtil::LightListCallback);
 
+        bucket.groups.reserve(groups.size());
+
+        // Share a single static VertexBufferObject and ElementBufferObject across all
+        // geometries in this bucket to minimize OpenGL buffer binds on the draw thread.
+        osg::ref_ptr<osg::VertexBufferObject> bucketVbo = new osg::VertexBufferObject;
+        bucketVbo->setUsage(GL_STATIC_DRAW_ARB);
+        osg::ref_ptr<osg::ElementBufferObject> bucketEbo = new osg::ElementBufferObject;
+        bucketEbo->setUsage(GL_STATIC_DRAW_ARB);
+
+        std::size_t totalPiecesIn = 0;
         for (const auto& [key, acc] : groups)
         {
             if (acc.totalVerts == 0 || acc.totalIndices == 0)
                 continue;
+            totalPiecesIn += acc.pieces.size();
             osg::ref_ptr<osg::Geometry> geom = new osg::Geometry;
             geom->setUseDisplayList(false);
             geom->setUseVertexBufferObjects(true);
@@ -817,12 +1467,25 @@ namespace MWRender
 
             osg::ref_ptr<osg::Vec3Array> posArr = new osg::Vec3Array;
             posArr->reserve(acc.totalVerts);
+            posArr->setVertexBufferObject(bucketVbo);
             osg::ref_ptr<osg::Vec3Array> normArr = key.hasNormals ? new osg::Vec3Array : nullptr;
-            if (normArr) normArr->reserve(acc.totalVerts);
+            if (normArr)
+            {
+                normArr->reserve(acc.totalVerts);
+                normArr->setVertexBufferObject(bucketVbo);
+            }
             osg::ref_ptr<osg::Vec4Array> tangArr = key.hasTangents ? new osg::Vec4Array : nullptr;
-            if (tangArr) tangArr->reserve(acc.totalVerts);
+            if (tangArr)
+            {
+                tangArr->reserve(acc.totalVerts);
+                tangArr->setVertexBufferObject(bucketVbo);
+            }
             osg::ref_ptr<osg::Vec4Array> colArr = key.hasColors ? new osg::Vec4Array : nullptr;
-            if (colArr) colArr->reserve(acc.totalVerts);
+            if (colArr)
+            {
+                colArr->reserve(acc.totalVerts);
+                colArr->setVertexBufferObject(bucketVbo);
+            }
             std::array<osg::ref_ptr<osg::Vec2Array>, 4> uvArrs;
             for (unsigned int u = 0; u < 4; ++u)
             {
@@ -830,15 +1493,23 @@ namespace MWRender
                 {
                     uvArrs[u] = new osg::Vec2Array;
                     uvArrs[u]->reserve(acc.totalVerts);
+                    uvArrs[u]->setVertexBufferObject(bucketVbo);
                 }
             }
 
             osg::ref_ptr<osg::DrawElementsUInt> idxArr = new osg::DrawElementsUInt(GL_TRIANGLES);
             idxArr->reserve(acc.totalIndices);
+            idxArr->setElementBufferObject(bucketEbo);
+
+            BucketGroup bg;
+            bg.fullIndices.reserve(acc.totalIndices);
+            bg.slices.reserve(acc.pieces.size());
 
             unsigned int baseVertex = 0;
-            for (const BakedPiece* piece : acc.pieces)
+            for (const PieceRef& pr : acc.pieces)
             {
+                const BakedPiece* piece = pr.piece;
+                const std::uint32_t idxStart = static_cast<std::uint32_t>(bg.fullIndices.size());
                 for (const osg::Vec3d& p : piece->positions)
                     posArr->push_back(osg::Vec3f(p - origin));
                 if (normArr)
@@ -851,7 +1522,20 @@ namespace MWRender
                     if (u < 4 && uvArrs[u])
                         uvArrs[u]->insert(uvArrs[u]->end(), vec.begin(), vec.end());
                 for (unsigned int idx : piece->indices)
-                    idxArr->push_back(baseVertex + idx);
+                {
+                    const unsigned int shifted = baseVertex + idx;
+                    idxArr->push_back(shifted);
+                    bg.fullIndices.push_back(shifted);
+                }
+                const std::uint32_t idxCount = static_cast<std::uint32_t>(piece->indices.size());
+                if (!bg.slices.empty() && bg.slices.back().ref == pr.ref)
+                    bg.slices.back().indexCount += idxCount;
+                else
+                    bg.slices.push_back({ pr.ref, idxStart, idxCount, true });
+
+                if (isProp && pr.refNum.isSet())
+                    SceneUtil::addUserData(*geom, RefnumMarker{ pr.refNum, static_cast<unsigned int>(piece->positions.size()) });
+
                 baseVertex += static_cast<unsigned int>(piece->positions.size());
             }
 
@@ -867,11 +1551,21 @@ namespace MWRender
                     geom->setTexCoordArray(u, uvArrs[u], osg::Array::BIND_PER_VERTEX);
             geom->addPrimitiveSet(idxArr);
             group->addChild(geom);
+
+            bg.geom = std::move(geom);
+            bucket.groups.push_back(std::move(bg));
         }
 
+        if (SceneUtil::RenderProfiler::enabled())
+        {
+            Log(Debug::Verbose) << "CorpseBatcher rebuild kind=" << (isProp ? "prop" : "corpse")
+                                << " members=" << bucket.members.size() << " pieces=" << totalPiecesIn
+                                << " drawables=" << bucket.groups.size();
+        }
         bucket.node = group;
-        if (mBatchRoot)
-            mBatchRoot->addChild(bucket.node);
+        osg::Group* parent = isProp ? mPropBatchRoot.get() : mBatchRoot.get();
+        if (parent)
+            parent->addChild(bucket.node);
 
         for (const auto* ref : bucket.members)
         {
@@ -891,20 +1585,23 @@ namespace MWRender
 
     void CorpseBatcher::update()
     {
+        const bool prof = SceneUtil::RenderProfiler::enabled();
+        const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
         mDropSlot = (mDropSlot + 1) % mDeferredDrops.size();
-        for (auto& node : mDeferredDrops[mDropSlot])
-            mUnrefQueue.push(std::make_shared<osg::ref_ptr<osg::Group>>(std::move(node)));
+        for (auto& obj : mDeferredDrops[mDropSlot])
+            mUnrefQueue.push(std::make_shared<osg::ref_ptr<osg::Object>>(std::move(obj)));
         mDeferredDrops[mDropSlot].clear();
 
         std::vector<std::uint64_t> urgentIds;
+        std::vector<std::uint64_t> patchIds;
         std::vector<std::uint64_t> deferredIds;
         for (const auto& [id, bucket] : mBuckets)
         {
-            if (!bucket.dirty)
-                continue;
-            if (bucket.urgent || bucket.members.empty())
+            if (bucket.urgent || (bucket.dirty && bucket.members.empty()))
                 urgentIds.push_back(id);
-            else
+            else if (bucket.urgentIndexPatch)
+                patchIds.push_back(id);
+            else if (bucket.dirty)
                 deferredIds.push_back(id);
         }
 
@@ -921,6 +1618,14 @@ namespace MWRender
             }
         }
 
+        for (std::uint64_t id : patchIds)
+        {
+            auto it = mBuckets.find(id);
+            if (it == mBuckets.end())
+                continue;
+            patchBucketIndices(it->second);
+        }
+
         int built = 0;
         for (std::uint64_t id : deferredIds)
         {
@@ -932,6 +1637,8 @@ namespace MWRender
             rebuildBucket(it->second);
             ++built;
         }
+        if (prof)
+            SceneUtil::RenderProfiler::current().corpseBatchUpdateMs += SceneUtil::RenderProfiler::elapsedMs(start);
     }
 
     std::size_t CorpseBatcher::batchDrawableCount() const

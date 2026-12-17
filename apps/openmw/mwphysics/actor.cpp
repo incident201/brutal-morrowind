@@ -409,11 +409,21 @@ namespace MWPhysics
         const JPH::RVec3 newPos = Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition);
         const JPH::Quat newRot = Misc::Convert::toJolt(mRotation);
         const double distSq = (newPos - oldPos).LengthSq();
-        if (kinematicDt > 0.f && wasActiveActor && !shapeChanged && distSq > 1e-4 && distSq < 256.0 * 256.0)
+        if (kinematicDt > 0.f && wasActiveActor && !shapeChanged && distSq > 1e-2 && distSq < 256.0 * 256.0)
         {
-            // Give Jolt's solver real kinematic velocity during the upcoming dynamics step
-            // so moving actors naturally push dynamic props and wake resting contacts.
-            bodies.MoveKinematic(getPhysicsBody(), newPos, newRot, kinematicDt);
+            // Only activate the kinematic body (MoveKinematic) when dynamic bodies
+            // actually lie within its swept AABB. Avoids activating/deactivating
+            // distant pacing actors on every physics step when nothing is nearby.
+            JPH::AABox swept = oldBounds;
+            JPH::AABox targetBounds = oldBounds;
+            targetBounds.Translate(JPH::Vec3(newPos - oldPos));
+            swept.Encapsulate(targetBounds);
+            swept.ExpandBy(JPH::Vec3::sReplicate(4.f));
+            if (mTaskScheduler->hasDynamicBodyInBox(swept))
+                bodies.MoveKinematic(getPhysicsBody(), newPos, newRot, kinematicDt);
+            else
+                bodies.SetPositionAndRotationWhenChanged(
+                    getPhysicsBody(), newPos, newRot, JPH::EActivation::DontActivate);
         }
         else
         {

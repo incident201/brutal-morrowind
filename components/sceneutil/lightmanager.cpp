@@ -1,4 +1,5 @@
 #include "lightmanager.hpp"
+#include "renderprofiler.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -530,12 +531,21 @@ namespace SceneUtil
     osg::ref_ptr<osg::StateSet> LightManager::getLightListStateSet(
         const LightList& lightList, size_t frameNum, const osg::RefMatrix* viewMatrix)
     {
-        std::vector<int> lightIds;
-        lightIds.reserve(lightList.size());
-        for (const LightSourceViewBound* light : lightList)
-            lightIds.push_back(light->mLightSource->getId());
+        LightListStateKey key;
+        key.viewMatrix = viewMatrix;
+        const std::size_t n = lightList.size();
+        const std::size_t inlineN = std::min<std::size_t>(n, key.inlineIds.size());
+        key.inlineCount = static_cast<std::uint8_t>(inlineN);
+        for (std::size_t i = 0; i < inlineN; ++i)
+            key.inlineIds[i] = lightList[i]->mLightSource->getId();
+        if (n > inlineN)
+        {
+            key.overflowIds.reserve(n - inlineN);
+            for (std::size_t i = inlineN; i < n; ++i)
+                key.overflowIds.push_back(lightList[i]->mLightSource->getId());
+        }
 
-        auto [found, inserted] = mLightListStateSets.try_emplace(std::make_pair(viewMatrix, std::move(lightIds)));
+        auto [found, inserted] = mLightListStateSets.try_emplace(std::move(key));
         if (!inserted)
             return found->second;
 
@@ -683,19 +693,29 @@ namespace SceneUtil
 
     bool LightListCallback::pushLightState(osg::Node* node, osgUtil::CullVisitor* cv)
     {
+        const bool prof = RenderProfiler::enabled();
+        const auto start = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+        if (prof)
+            ++RenderProfiler::current().lightListCalls;
+        const auto finish = [&](bool ret) {
+            if (prof)
+                RenderProfiler::current().lightListMs += RenderProfiler::elapsedMs(start);
+            return ret;
+        };
+
         if (!mLightManager)
         {
             mLightManager = findLightManager(cv->getNodePath());
             if (!mLightManager)
-                return false;
+                return finish(false);
         }
 
         // This cull callback SHOULD REALLY NOT EXIST when clustered shading is active!
         if (mLightManager->getClusteredLighting())
-            return false;
+            return finish(false);
 
         if (!(cv->getTraversalMask() & mLightManager->getLightingMask()))
-            return false;
+            return finish(false);
 
         // Possible optimizations:
         // - organize lights in a quad tree
@@ -707,6 +727,8 @@ namespace SceneUtil
         // This makes sure we don't update it more than once per frame when rendering with multiple cameras
         if (mLastFrameNumber != cv->getTraversalNumber())
         {
+            if (prof)
+                ++RenderProfiler::current().lightListRecomputed;
             mLastFrameNumber = cv->getTraversalNumber();
 
             // Get the node bounds in view space
@@ -757,8 +779,8 @@ namespace SceneUtil
         if (!mLightList.empty())
         {
             cv->pushStateSet(mLightManager->getLightListStateSet(mLightList, mLastFrameNumber, viewMatrix));
-            return true;
+            return finish(true);
         }
-        return false;
+        return finish(false);
     }
 }

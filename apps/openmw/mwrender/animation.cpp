@@ -2331,6 +2331,121 @@ namespace MWRender
         found->second->setMatrix(world * osg::Matrixf::inverse(parentWorld));
     }
 
+    void Animation::setRagdollBoneWorldMatrices(const std::vector<std::pair<std::string, osg::Matrixf>>& poses)
+    {
+        if (poses.empty())
+            return;
+        setRagdollSleeping(false);
+        const auto& nodes = getNodeMap();
+        bool cacheValid = mRagdollBoneNodeCache.size() == poses.size();
+        if (cacheValid)
+        {
+            for (std::size_t i = 0; i < poses.size(); ++i)
+            {
+                if (mRagdollBoneNodeCache[i].first != poses[i].first)
+                {
+                    cacheValid = false;
+                    break;
+                }
+            }
+        }
+        if (!cacheValid)
+        {
+            mRagdollBoneNodeCache.clear();
+            mRagdollBoneNodeCache.reserve(poses.size());
+            for (const auto& [bone, _] : poses)
+            {
+                const auto found = nodes.find(bone);
+                mRagdollBoneNodeCache.emplace_back(bone, found != nodes.end() ? found->second : nullptr);
+            }
+        }
+        if (mSkeleton)
+            mSkeleton->bumpPoseVersion();
+
+        // Poses arrive parent-first. Memoize ancestor world matrices on the stack
+        // so we walk up to the scene root once per ragdoll instead of once per bone.
+        struct CachedWorld
+        {
+            const osg::Node* node;
+            osg::Matrix world;
+        };
+        CachedWorld worldCache[96];
+        std::size_t cacheCount = 0;
+        const auto findCached = [&](const osg::Node* n) -> const osg::Matrix* {
+            for (std::size_t i = cacheCount; i-- > 0;)
+                if (worldCache[i].node == n)
+                    return &worldCache[i].world;
+            return nullptr;
+        };
+        const auto storeCached = [&](const osg::Node* n, const osg::Matrix& m) {
+            if (cacheCount < std::size(worldCache))
+                worldCache[cacheCount++] = { n, m };
+        };
+
+        for (std::size_t idx = 0; idx < poses.size(); ++idx)
+        {
+            osg::MatrixTransform* node = mRagdollBoneNodeCache[idx].second;
+            if (!node)
+                continue;
+            const osg::Matrixf& world = poses[idx].second;
+            osg::Node* parent = node->getNumParents() ? node->getParent(0) : nullptr;
+            osg::Matrix parentWorld;
+            if (parent)
+            {
+                if (const osg::Matrix* cached = findCached(parent))
+                {
+                    parentWorld = *cached;
+                }
+                else
+                {
+                    osg::Node* chain[32];
+                    std::size_t count = 0;
+                    const osg::Matrix* base = nullptr;
+                    bool overflow = false;
+                    for (osg::Node* p = parent; p != nullptr; p = p->getNumParents() ? p->getParent(0) : nullptr)
+                    {
+                        if (const osg::Matrix* hit = findCached(p))
+                        {
+                            base = hit;
+                            break;
+                        }
+                        if (const osg::Camera* camera = p->asCamera())
+                            if (camera->getReferenceFrame() != osg::Transform::RELATIVE_RF || camera->getNumParents() == 0)
+                                break;
+                        if (count == std::size(chain))
+                        {
+                            overflow = true;
+                            break;
+                        }
+                        chain[count++] = p;
+                    }
+                    if (overflow)
+                    {
+                        osg::NodePathList paths = node->getParentalNodePaths();
+                        if (paths.empty())
+                            continue;
+                        osg::NodePath& toParent = paths.front();
+                        toParent.pop_back();
+                        parentWorld = SceneUtil::computeLocalToWorldUnmasked(toParent);
+                    }
+                    else
+                    {
+                        if (base)
+                            parentWorld = *base;
+                        for (std::size_t i = count; i-- > 0;)
+                        {
+                            if (const osg::Transform* transform = chain[i]->asTransform())
+                                transform->computeLocalToWorldMatrix(parentWorld, nullptr);
+                            storeCached(chain[i], parentWorld);
+                        }
+                    }
+                }
+            }
+            node->setMatrix(world * osg::Matrixf::inverse(parentWorld));
+            storeCached(node, osg::Matrix(world));
+        }
+    }
+
     void Animation::stopAllAnimations()
     {
         mStates.clear();
@@ -3694,6 +3809,7 @@ namespace MWRender
 
         mNodeMap.clear();
         mNodeMapCreated = false;
+        mRagdollBoneNodeCache.clear();
         mActiveControllers.clear();
         // These maps own node references. A family/equipment rebuild replaces
         // every node, so cached blends must not keep the detached rig alive.

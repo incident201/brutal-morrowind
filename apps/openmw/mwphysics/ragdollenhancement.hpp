@@ -229,8 +229,8 @@ namespace MWPhysics::RagdollEnhancement
             settings.mPlaneHalfConeAngle = planeHalf;
             settings.mTwistMaxAngle = twistMax;
             settings.mTwistMinAngle = -twistMax;
-            settings.mNumVelocityStepsOverride = settings.mConstraintPriority >= 6 ? 32 : 14;
-            settings.mNumPositionStepsOverride = 6;
+            settings.mNumVelocityStepsOverride = settings.mConstraintPriority >= 6 ? 16 : 12;
+            settings.mNumPositionStepsOverride = 5;
             JPH::Ref<JPH::SwingTwistConstraint> next = new JPH::SwingTwistConstraint(mParent, mChild, settings);
             if (mConstraint)
             {

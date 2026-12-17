@@ -1541,11 +1541,12 @@ namespace MWPhysics
             : history->second.rendered(interpolation.value_or(mRagdollInterpolation));
     }
 
-    std::vector<JPH::RMat44> PhysicsTaskScheduler::readRigidBodyTransforms(
-        const std::vector<JPH::Body*>& bodies, std::vector<JPH::Vec3>* linear, std::vector<JPH::Vec3>* angular,
+    void PhysicsTaskScheduler::readRigidBodyTransformsInto(
+        const std::vector<JPH::Body*>& bodies, std::vector<JPH::RMat44>& transforms,
+        std::vector<JPH::Vec3>* linear, std::vector<JPH::Vec3>* angular,
         std::vector<JPH::RMat44>* rendered, std::optional<float> interpolation) const
     {
-        std::vector<JPH::RMat44> transforms;
+        transforms.clear();
         transforms.reserve(bodies.size());
         const auto prepare = [&](auto* out) {
             if (out)
@@ -1567,6 +1568,14 @@ namespace MWPhysics
             if (angular)
                 angular->push_back(body->GetAngularVelocity());
         }
+    }
+
+    std::vector<JPH::RMat44> PhysicsTaskScheduler::readRigidBodyTransforms(
+        const std::vector<JPH::Body*>& bodies, std::vector<JPH::Vec3>* linear, std::vector<JPH::Vec3>* angular,
+        std::vector<JPH::RMat44>* rendered, std::optional<float> interpolation) const
+    {
+        std::vector<JPH::RMat44> transforms;
+        readRigidBodyTransformsInto(bodies, transforms, linear, angular, rendered, interpolation);
         return transforms;
     }
 }
