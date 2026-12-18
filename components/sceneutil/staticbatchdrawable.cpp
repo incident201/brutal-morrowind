@@ -849,12 +849,12 @@ namespace SceneUtil
         vas->applyDisablingOfVertexAttributes(state);
 
         osg::GLBufferObject* ebo = snap->ebo ? snap->ebo->getOrCreateGLBufferObject(contextID) : nullptr;
-        GLsizeiptr eboBaseOffset = 0;
+        std::uintptr_t eboBaseOffset = 0;
         const std::uint32_t* clientIndices = nullptr;
         if (ebo)
         {
             vas->bindElementBufferObject(ebo);
-            eboBaseOffset = ebo->getOffset(snap->indices->getBufferIndex());
+            eboBaseOffset = static_cast<std::uintptr_t>(ebo->getOffset(snap->indices->getBufferIndex()));
         }
         else
         {
