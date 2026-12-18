@@ -502,8 +502,11 @@ namespace MWLua
             return l == nullptr || l->getPtrOrEmpty().isEmpty() || l->getPtrOrEmpty().mRef->isDeleted();
         });
 
-        mGlobalScripts.statsNextFrame();
-        forEachActive(mActiveLocalScripts, [](LocalScripts* scripts) { scripts->statsNextFrame(); });
+        if (LuaUtil::LuaState::isProfilerEnabled())
+        {
+            mGlobalScripts.statsNextFrame();
+            forEachActive(mActiveLocalScripts, [](LocalScripts* scripts) { scripts->statsNextFrame(); });
+        }
 
         mLuaEvents.finalizeEventBatch();
 

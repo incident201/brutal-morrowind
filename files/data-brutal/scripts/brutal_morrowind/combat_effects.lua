@@ -571,10 +571,16 @@ return {
             if not dead then
                 corpseCutPending = false
                 deadIdleWait = 0
+                if not pendingLethalBlood and corpseCutCooldown == 0 and not restoreBloodDecals
+                    and not requestAvailability and not cutState and not decapSelected and not torsoSelected
+                    and limbMask == 0 and confirmedLimbMask == 0 and not restoreLimbs
+                    and not restoreDecapitation and not restoreBisection then
+                    return
+                end
             elseif not pendingLethalBlood and not corpseCutPending and corpseCutCooldown == 0
                 and not restoreBloodDecals and not restoreLimbs and not restoreDecapitation and not restoreBisection
                 and cutMask() == 0 and not headDone and not decapSelected and not torsoSelected and limbMask == 0 then
-                deadIdleWait = 0.5 + corpseStagger()
+                deadIdleWait = 1.5 + corpseStagger()
             end
             if corpseCutPending and corpseCutCooldown == 0 then
                 corpseCutPending = false
@@ -588,13 +594,15 @@ return {
             end
             local cutPending = (decapSelected and not headDone) or (torsoSelected and not torsoDone)
                 or (limbMask ~= confirmedLimbMask) or restoreLimbs or restoreDecapitation or restoreBisection
-            if not dead or cutPending or corpseCutCooldown > 0 then
-                confirmCuts()
-            else
-                confirmWait = (confirmWait or 0) - dt
-                if confirmWait <= 0 then
+            if dead then
+                if cutPending or corpseCutCooldown > 0 then
                     confirmCuts()
-                    confirmWait = 1.0
+                else
+                    confirmWait = (confirmWait or 0) - dt
+                    if confirmWait <= 0 then
+                        confirmCuts()
+                        confirmWait = 1.0
+                    end
                 end
             end
             if cutState and not dead then cutState = nil end
@@ -660,7 +668,7 @@ return {
                 restoreBisection = false
                 if torsoSelected then requestBisection(util.vector3(0, 0, 0), nil, torsoPoseData,true) end
             end
-            if decapSelected and not types.Actor.isDead(self) then
+            if decapSelected and not dead then
                 decapSelected, restoreDecapitation, headDone = false, false, false
             end
             if restoreDecapitation then

@@ -2,14 +2,34 @@ local settings=require('scripts.brutal_morrowind.settings')
 -- Native engine motion only. Lua attributes wall damage to the accepted kick;
 -- OpenMW owns actor displacement, collision, gravity, and fall-height tracking.
 local self = require('openmw.self')
+local async = require('openmw.async')
 local core = require('openmw.core')
 local types = require('openmw.types')
 local util = require('openmw.util')
 local native = require('scripts.brutal_morrowind.native_impulse')
 local C = require('scripts.brutal_morrowind.config')
 local reaction, impacts, nativePushes = nil, 0, 0
+local watchingReaction = false
 -- Actor.stagger is optional; reactions work without it.
 local hasStagger, stagger = pcall(function() return types.Actor.stagger end)
+
+local function refreshReaction()
+    if not reaction then return end
+    if not settings.get('enabled') or core.getSimulationTime() > reaction.expiresAt
+        or types.Actor.isDead(self) or self.cell ~= reaction.cell
+        or types.Actor.isSwimming(self) then
+        reaction = nil
+    end
+end
+
+local function pollReaction()
+    watchingReaction = false
+    refreshReaction()
+    if reaction then
+        watchingReaction = true
+        async:newUnsavableSimulationTimer(0.05, pollReaction)
+    end
+end
 
 local function begin(data)
     if not settings.get('enabled') then return end
@@ -24,14 +44,18 @@ local function begin(data)
     core.sendGlobalEvent('BrutalNpcKick', {actor=self, attacker=data.attacker,
         kick=data.kick==true, bash=data.bash==true, knockDown=data.knockDown==true,
         velocity=direction:normalize()*speed + util.vector3(0, 0, speed*C.ledgeKickLift)})
-    reaction = {age = 0, attacker = data.attacker, cell = self.cell, speed = speed}
+    reaction = {expiresAt = core.getSimulationTime() + 1, attacker = data.attacker, cell = self.cell, speed = speed}
+    if not watchingReaction then
+        watchingReaction = true
+        async:newUnsavableSimulationTimer(0.05, pollReaction)
+    end
     nativePushes = nativePushes + 1
 end
 
 local function nativeImpact(data)
     if not settings.get('enabled') then reaction=nil;return end
-    if not reaction or types.Actor.isDead(self) or self.cell ~= reaction.cell
-        or not reaction.attacker:isValid() then return end
+    refreshReaction()
+    if not reaction or not reaction.attacker:isValid() then return end
     if data.hitObject and (types.Actor.objectIsInstance(data.hitObject)
         or types.Item.objectIsInstance(data.hitObject)) then return end
     if data.speed < C.wallMinSpeed or math.abs(data.normal.z) > 0.7 then return end
@@ -44,23 +68,16 @@ local function nativeImpact(data)
     reaction = nil
 end
 
-local function update(dt)
-    if not reaction or dt <= 0 then return end
-    if not settings.get('enabled') then reaction=nil;return end
-    reaction.age = reaction.age + dt
-    if reaction.age > 1 or types.Actor.isDead(self) or self.cell ~= reaction.cell
-        or types.Actor.isSwimming(self) then reaction = nil end
-end
-
 return {
     interfaceName = 'BrutalReaction',
-    interface = {status = function() return {
+    interface = {status = function()
+        refreshReaction()
+        return {
         -- The attribution window may outlast grounded motion; it is transient.
         moving = reaction ~= nil, moves = 0, impacts = impacts,
         native = true, nativePushes = nativePushes, staggerAvailable = hasStagger and stagger ~= nil,
     } end},
     engineHandlers = {
-        onUpdate = update,
         onInactive = function() reaction = nil end,
         onLoad = function() reaction = nil end,
     },

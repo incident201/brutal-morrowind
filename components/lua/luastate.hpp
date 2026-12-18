@@ -186,6 +186,8 @@ namespace LuaUtil
         static sol::protected_function_result throwIfError(sol::protected_function_result&&);
 
     private:
+        template <typename ProtectedFn, typename... Args>
+        friend sol::protected_function_result callProtected(ScriptId scriptId, const ProtectedFn& fn, Args&&... args);
         template <typename... Args>
         friend sol::protected_function_result call(const sol::protected_function& fn, Args&&... args);
         template <typename... Args>
@@ -233,8 +235,8 @@ namespace LuaUtil
     // 2) When called with ScriptId it tracks resource usage (scriptId refers to the script that is responsible for this
     // call).
 
-    template <typename... Args>
-    sol::protected_function_result call(const sol::protected_function& fn, Args&&... args)
+    template <typename ProtectedFn, typename... Args>
+    sol::protected_function_result callProtected(const ProtectedFn& fn, Args&&... args)
     {
         try
         {
@@ -251,9 +253,22 @@ namespace LuaUtil
         }
     }
 
-    // Lua must be initialized through LuaUtil::LuaState, otherwise this function will segfault.
     template <typename... Args>
-    sol::protected_function_result call(ScriptId scriptId, const sol::protected_function& fn, Args&&... args)
+    sol::protected_function_result call(const sol::protected_function& fn, Args&&... args)
+    {
+        return callProtected(fn, std::forward<Args>(args)...);
+    }
+
+    template <typename Fn, typename... Args>
+        requires std::is_same_v<std::remove_cvref_t<Fn>, sol::main_protected_function>
+    sol::protected_function_result call(const Fn& fn, Args&&... args)
+    {
+        return callProtected(fn, std::forward<Args>(args)...);
+    }
+
+    // Lua must be initialized through LuaUtil::LuaState, otherwise this function will segfault.
+    template <typename ProtectedFn, typename... Args>
+    sol::protected_function_result callProtected(ScriptId scriptId, const ProtectedFn& fn, Args&&... args)
     {
         LuaState* luaState = nullptr;
         if (LuaState::sProfilerEnabled && scriptId.mContainer)
@@ -281,6 +296,19 @@ namespace LuaUtil
                 luaState->mActiveScriptIdStack.pop_back();
             throw std::runtime_error("Unknown error");
         }
+    }
+
+    template <typename... Args>
+    sol::protected_function_result call(ScriptId scriptId, const sol::protected_function& fn, Args&&... args)
+    {
+        return callProtected(scriptId, fn, std::forward<Args>(args)...);
+    }
+
+    template <typename Fn, typename... Args>
+        requires std::is_same_v<std::remove_cvref_t<Fn>, sol::main_protected_function>
+    sol::protected_function_result call(ScriptId scriptId, const Fn& fn, Args&&... args)
+    {
+        return callProtected(scriptId, fn, std::forward<Args>(args)...);
     }
 
     // work around for a (likely) sol3 bug

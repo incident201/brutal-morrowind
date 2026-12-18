@@ -1,4 +1,5 @@
 local anim = require('openmw.animation')
+local async = require('openmw.async')
 local self = require('openmw.self')
 local auxUtil = require('openmw_aux.util')
 
@@ -30,19 +31,22 @@ local function onAnimationTextKey(groupname, key)
     auxUtil.callMultipleEventHandlers({ textKeyHandlers[groupname], textKeyHandlers[''] }, groupname, key)
 end
 
-local initialized = false
+local pendingEnable = false
 
-local function onUpdate(dt)
-    if dt <= 0 then
+local function enableLuaAnimations()
+    pendingEnable = false
+    self:_enableLuaAnimations(true)
+end
+
+-- The script is loaded before the actor's CharacterController object is initialized, therefore
+-- we delay this one-shot initialization step to the first unpaused simulation tick instead of
+-- keeping a permanent per-frame onUpdate handler on every active actor.
+local function scheduleEnable()
+    if pendingEnable then
         return
     end
-
-    -- The script is loaded before the actor's CharacterController object is initialized, therefore
-    -- we have to delay this initialization step or the call won't have any effect.
-    if not initialized then
-        self:_enableLuaAnimations(true)
-        initialized = true
-    end
+    pendingEnable = true
+    async:newUnsavableSimulationTimer(0, enableLuaAnimations)
 end
 
 return {
@@ -50,7 +54,9 @@ return {
         _onPlayAnimation = playBlendedAnimation,
         _onAnimationEnded = onAnimationEnded,
         _onAnimationTextKey = onAnimationTextKey,
-        onUpdate = onUpdate,
+        onInit = scheduleEnable,
+        onLoad = scheduleEnable,
+        onActive = scheduleEnable,
     },
     
     interfaceName = 'AnimationController',

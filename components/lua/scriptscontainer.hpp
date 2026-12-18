@@ -219,7 +219,7 @@ namespace LuaUtil
         struct Handler
         {
             int mScriptId;
-            sol::main_function mFn;
+            sol::main_protected_function mFn;
         };
 
         struct EngineHandlerList
@@ -238,6 +238,8 @@ namespace LuaUtil
         template <typename... Args>
         void callEngineHandlers(EngineHandlerList& handlers, const Args&... args)
         {
+            if (std::holds_alternative<LoadedData>(mData) && handlers.mList.empty())
+                return;
             ensureLoaded();
             for (Handler& handler : handlers.mList)
             {

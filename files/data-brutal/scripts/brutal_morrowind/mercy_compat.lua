@@ -7,6 +7,7 @@
 -- Coordinates non-fighting routines (Mercy STAND_GROUND/MERCY/RETREAT/HIDE/casts,
 -- Take Cover hiding/fleeing/repositioning, Fair Care healing/item-heal windows)
 -- with Brutal Morrowind's C++ tactical combat overlay without modifying any mod.
+local async = require('openmw.async')
 local core = require('openmw.core')
 local I = require('openmw.interfaces')
 local omwself = require('openmw.self')
@@ -38,6 +39,9 @@ local wantPauseCombat = false
 local wantPauseLocomotion = false
 local prevLock = 0
 local postActionTimer = 0
+local fallbackProbeScheduled = false
+local fallbackActive = false
+local fallbackLastTime = nil
 
 local function setSuppress(v)
     if lastSuppress == v then
@@ -307,7 +311,8 @@ local function onUpdate(dt)
     if dt <= 0 then
         return
     end
-    if not anyKnownModContent and not mercy and not I.MercyCAO and not I.TakeCover and not I.FairCare and not I.NGardeFencer then
+    if not anyKnownModContent and not mercy
+        and not I.MercyCAO and not I.TakeCover and not I.FairCare and not I.NGardeFencer then
         return
     end
     if types.Actor.isDead(omwself) then
@@ -384,6 +389,86 @@ local function onUpdate(dt)
     applyPause(pauseCombat, pauseLocomotion)
 end
 
+-- When none of the known external combat .omwscripts content files are active,
+-- omit the per-frame onUpdate engine handler entirely (true zero per-frame cost),
+-- while still probing once after activation in case a user renamed a mod file.
+local function runFallbackTick()
+    if not fallbackActive then
+        return
+    end
+    local now = core.getSimulationTime()
+    local dt = fallbackLastTime and math.max(0, now - fallbackLastTime) or 0.016
+    fallbackLastTime = now
+    if dt > 0 then
+        onUpdate(dt)
+    end
+    async:newUnsavableSimulationTimer(0.016, runFallbackTick)
+end
+
+local function probeRenamedMods()
+    fallbackProbeScheduled = false
+    if anyKnownModContent or fallbackActive then
+        return
+    end
+    if mercy or I.MercyCAO or I.TakeCover or I.FairCare or I.NGardeFencer then
+        fallbackActive = true
+        fallbackLastTime = core.getSimulationTime()
+        onUpdate(0.016)
+        async:newUnsavableSimulationTimer(0.016, runFallbackTick)
+    end
+end
+
+local function scheduleFallbackProbe()
+    if anyKnownModContent or fallbackActive or fallbackProbeScheduled then
+        return
+    end
+    fallbackProbeScheduled = true
+    async:newUnsavableSimulationTimer(0, probeRenamedMods)
+end
+
+local engineHandlers = {
+    onInit = function()
+        scheduleFallbackProbe()
+    end,
+    onActive = function()
+        if not mercy then
+            mercyChecked = false
+        end
+        attachMercy()
+        enforceNGardeStop()
+        scheduleFallbackProbe()
+    end,
+    onInactive = function()
+        releaseAll()
+        ngardeStopped = false
+        fallbackActive = false
+        fallbackLastTime = nil
+    end,
+    onLoad = function()
+        restoreRange()
+        mercyChecked = false
+        mercy = nil
+        ngardeStopped = false
+        lastSuppress = nil
+        lastManaged = nil
+        lastBlockNative = nil
+        lastObserve = nil
+        lastPauseCombat = false
+        lastPauseLocomotion = false
+        wantPauseCombat = false
+        wantPauseLocomotion = false
+        prevLock = 0
+        postActionTimer = 0
+        fallbackActive = false
+        fallbackLastTime = nil
+        scheduleFallbackProbe()
+    end,
+    _onBrutalExternalAiUpdated = onExternalAiUpdated,
+}
+if anyKnownModContent then
+    engineHandlers.onUpdate = onUpdate
+end
+
 return {
     interfaceName = 'BrutalExternalAiCompat',
     interface = {
@@ -403,36 +488,6 @@ return {
             }
         end,
     },
-    engineHandlers = {
-        onActive = function()
-            if not mercy then
-                mercyChecked = false
-            end
-            attachMercy()
-            enforceNGardeStop()
-        end,
-        onInactive = function()
-            releaseAll()
-            ngardeStopped = false
-        end,
-        onLoad = function()
-            restoreRange()
-            mercyChecked = false
-            mercy = nil
-            ngardeStopped = false
-            lastSuppress = nil
-            lastManaged = nil
-            lastBlockNative = nil
-            lastObserve = nil
-            lastPauseCombat = false
-            lastPauseLocomotion = false
-            wantPauseCombat = false
-            wantPauseLocomotion = false
-            prevLock = 0
-            postActionTimer = 0
-        end,
-        onUpdate = onUpdate,
-        _onBrutalExternalAiUpdated = onExternalAiUpdated,
-    },
+    engineHandlers = engineHandlers,
     eventHandlers = {},
 }

@@ -340,7 +340,7 @@ namespace LuaUtil
             pos--;
         }
         list[pos].mScriptId = scriptId;
-        list[pos].mFn = std::move(fn);
+        list[pos].mFn = sol::main_protected_function(std::move(fn));
     }
 
     void ScriptsContainer::removeHandler(std::vector<Handler>& list, int scriptId)
@@ -780,6 +780,18 @@ namespace LuaUtil
 
     void ScriptsContainer::processTimers(double simulationTime, double gameTime, double realTime, bool isPaused)
     {
+        if (const LoadedData* data = std::get_if<LoadedData>(&mData))
+        {
+            const bool hasDueTimer
+                = (!isPaused
+                      && ((!data->mSimulationTimersQueue.empty()
+                              && data->mSimulationTimersQueue.front().mTime <= simulationTime)
+                          || (!data->mGameTimersQueue.empty()
+                              && data->mGameTimersQueue.front().mTime <= gameTime)))
+                || (!data->mRealTimeTimersQueue.empty() && data->mRealTimeTimersQueue.front().mTime <= realTime);
+            if (!hasDueTimer)
+                return;
+        }
         mLua.protectedCall([&](LuaView& view) {
             LoadedData& data = ensureLoaded();
             if (!isPaused)
