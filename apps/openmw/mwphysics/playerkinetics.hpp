@@ -2,6 +2,7 @@
 #define OPENMW_MWPHYSICS_PLAYERKINETICS_H
 
 #include <algorithm>
+#include <cmath>
 
 namespace MWPhysics::PlayerKinetics
 {
@@ -62,9 +63,11 @@ namespace MWPhysics::PlayerKinetics
 
     struct GroundMotion
     {
-        float mSpeed;
+        float mSpeed = 0.f;
         float mCadence = 1.f;
         float mStride = 1.f;
+        float mVelocityX = 0.f;
+        float mVelocityY = 0.f;
     };
 
     inline constexpr GroundMotion runMotion(float speed)
@@ -114,21 +117,36 @@ namespace MWPhysics::PlayerKinetics
         return y > .3f && x * x <= .09f;
     }
 
-    // DM's directional speeds: x = side input, y = forward input (unit vector).
-    inline constexpr GroundMotion directionalMotion(
+    // DM's directional speeds: x = side input, y = forward input.
+    inline GroundMotion directionalMotion(
         int gait, bool sneak, float x, float y, float speed, float inputMagnitude = 1.f)
     {
-        const bool side = x * x > .09f, forward = y > .3f, back = y < -.3f;
+        const float len = std::hypot(x, y);
+        const float nx = len > 0.f ? x / len : 0.f;
+        const float ny = len > 0.f ? y / len : 0.f;
+        const auto isotropic = [nx, ny](float pace, float cadence = 1.f, float stride = 1.f) {
+            return GroundMotion{ pace, cadence, stride, nx * pace, ny * pace };
+        };
+        const bool side = nx * nx > .09f, forward = ny > .3f, back = ny < -.3f;
         if (sneak)
-            return { DmScale * (back ? (side ? 60.f : 30.f) : forward ? (side ? 60.f : 50.f) : 45.f) };
+            return isotropic(DmScale * (back ? (side ? 60.f : 30.f) : forward ? (side ? 60.f : 50.f) : 45.f));
         if (back)
-            return { DmScale * (side ? 80.f : 60.f) };
+            return isotropic(DmScale * (side ? 80.f : 60.f));
         if (gait == Gait_Walk)
-            return { DmScale * (forward && side ? 80.f : 100.f) };
-        GroundMotion motion = gait == Gait_Sprint && sprintDirection(x, y) ? sprintMotion(speed) : runMotion(speed);
-        // The arm track also follows the magnitude of the analog stick.
-        motion.mCadence *= inputMagnitude;
-        return motion;
+            return isotropic(DmScale * (forward && side ? 80.f : 100.f));
+        if (gait == Gait_Sprint && sprintDirection(nx, ny))
+        {
+            const GroundMotion motion = sprintMotion(speed);
+            // The arm track also follows the magnitude of the analog stick.
+            return isotropic(motion.mSpeed, motion.mCadence * inputMagnitude, motion.mStride);
+        }
+        // Scale only the forward (+Y) running component with Speed; lateral
+        // strafing keeps Dark Messiah's base run speed and combines by vector sum.
+        const float forwardSpeed = ny > 0.f ? runMotion(speed).mSpeed : RunSpeed;
+        const float vx = nx * RunSpeed;
+        const float vy = ny * forwardSpeed;
+        const float pace = len > 0.f ? std::hypot(vx, vy) : RunSpeed;
+        return { pace, (pace / RunSpeed) * inputMagnitude, 1.f, vx, vy };
     }
 }
 #endif

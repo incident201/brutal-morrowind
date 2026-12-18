@@ -6021,8 +6021,16 @@ namespace MWMechanics
             mBrutalSprinting = (kineticPlayer || Settings::game().mBrutalSlide)
                 && gait == MWPhysics::PlayerKinetics::Gait_Sprint && !sneak && !inwater && !flying && speed > 0.f
                 && MWPhysics::PlayerKinetics::sprintDirection(vec.x(), vec.y());
-            vec.x() *= speed;
-            vec.y() *= speed;
+            if (kineticPlayer && !inwater && !flying && canMove)
+            {
+                vec.x() = groundMotion.mVelocityX * movementSettings.mSpeedFactor;
+                vec.y() = groundMotion.mVelocityY * movementSettings.mSpeedFactor;
+            }
+            else
+            {
+                vec.x() *= speed;
+                vec.y() *= speed;
+            }
             // The physics channel retains the sprint's world momentum throughout a
             // slide. Movement input must neither steer it nor start a jumping attack.
             if (isPlayer && stats.mBrutalSlidePhase != 0)

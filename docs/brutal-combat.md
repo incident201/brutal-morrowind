@@ -141,8 +141,10 @@ ignores these items so a weapon on the floor cannot stop the slide.
 
 Kinetic movement uses modified Speed, including magic and equipment. At 50 the
 player keeps the original Dark Messiah pace of 332 units/s running and 498
-units/s sprinting. Running forward, sideways or diagonally scales from 88% to
-112% of that running pace and stops gaining at 100. Walking, backing up,
+units/s sprinting. Running forward scales from 88% to 112% of that running pace
+and stops gaining at 100. Sideways strafing keeps the base 332 units/s running
+pace, and forward-diagonal running combines the scaled forward component with
+the unscaled lateral component by vector addition. Walking, backing up,
 sneaking, swimming and flying keep their own rules. Overload forces a walk.
 
 Only forward sprinting gains the extra speed above 100. Its maximum approaches
