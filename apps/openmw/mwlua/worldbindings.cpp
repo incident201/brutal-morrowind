@@ -215,6 +215,7 @@ namespace MWLua
             std::string attachment;
             std::string woundKind;
             int woundPart=-1;
+            int bloodType=-1;
             if (options)
             {
                 intensity = float(options->get_or<Misc::FiniteFloat>("intensity", 1.f));
@@ -224,6 +225,7 @@ namespace MWLua
                 attachment = options->get<sol::optional<std::string>>("attachment").value_or("");
                 woundKind = options->get<sol::optional<std::string>>("woundKind").value_or("");
                 woundPart = options->get<sol::optional<int>>("woundPart").value_or(-1);
+                bloodType = options->get<sol::optional<int>>("bloodType").value_or(-1);
             }
             if (!attachment.empty() && (attachment != "shield" || kind != "sparks" || !actor))
                 throw std::runtime_error("Shield attachment requires sparks and an actor");
@@ -241,10 +243,25 @@ namespace MWLua
                 && Settings::game().mNpcBloodDecals;
             if (!particles && !marks) return false;
             context.mLuaManager->addAction([kind=std::move(kind), position=osg::Vec3f(position),
-                direction=osg::Vec3f(direction), intensity, power, contactExact, actor, attachment, woundKind, woundPart, shieldPlacement, context]() mutable {
+                direction=osg::Vec3f(direction), intensity, power, contactExact, actor, attachment, woundKind, woundPart, bloodType, shieldPlacement, context]() mutable {
                 auto world = MWBase::Environment::get().getWorld();
                 osg::Vec3f actualPosition = position;
                 osg::Vec3f decalDirection = direction;
+                int effectiveBloodType = bloodType;
+                if (kind == "blood" && effectiveBloodType < 0 && actor)
+                {
+                    const auto ptr = actor->ptrOrEmpty();
+                    if (!ptr.isEmpty())
+                    {
+                        if (ptr.getType() == ESM::Creature::sRecordId)
+                            effectiveBloodType = ptr.get<ESM::Creature>()->mBase->mBloodType;
+                        else if (ptr.getType() == ESM::NPC::sRecordId)
+                            effectiveBloodType = ptr.get<ESM::NPC>()->mBase->mBloodType;
+                    }
+                }
+                if (effectiveBloodType < 0)
+                    effectiveBloodType = 0;
+                const bool redBlood = (effectiveBloodType == 0);
                 const auto projectBloodSurface = [&](const MWWorld::Ptr& ptr, const osg::Vec3f& point) {
                     osg::Vec3f outward = direction;
                     if (outward.normalize() <= .001f) return false;
@@ -272,7 +289,7 @@ namespace MWLua
                     ++shieldPlacement->bloodProjectionMisses;
                     return false;
                 };
-                if (kind == "blood" && actor && !contactExact && Settings::game().mNpcBloodDecals)
+                if (kind == "blood" && redBlood && actor && !contactExact && Settings::game().mNpcBloodDecals)
                 {
                     const auto ptr = actor->ptrOrEmpty();
                     if (!ptr.isEmpty() && ptr.isInCell() && ptr.getRefData().isEnabled())
@@ -327,18 +344,10 @@ namespace MWLua
                 shieldPlacement->lastKind = kind;
                 shieldPlacement->lastExact = contactExact;
                 if (contactExact) ++shieldPlacement->exactContacts;
-                bool blockNonRedCreatureBlood = false;
-                if (kind == "blood" && actor)
-                {
-                    const auto ptr = actor->ptrOrEmpty();
-                    if (!ptr.isEmpty() && ptr.getType() == ESM::Creature::sRecordId
-                        && ptr.get<ESM::Creature>()->mBase->mBloodType != 0)
-                        blockNonRedCreatureBlood = true;
-                }
-                if (!blockNonRedCreatureBlood && Settings::game().mBrutalEnabled
+                if (Settings::game().mBrutalEnabled
                     && (kind == "blood" ? Settings::game().mBrutalBloodEffects : Settings::game().mBrutalSparkEffects))
-                    world->spawnBrutalImpact(kind, actualPosition, direction, intensity, power);
-                if (!blockNonRedCreatureBlood && Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals
+                    world->spawnBrutalImpact(kind, actualPosition, direction, intensity, power, effectiveBloodType, woundKind);
+                if (redBlood && Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals
                     && kind == "blood" && actor)
                 {
                     const auto ptr = actor->ptrOrEmpty();
@@ -384,7 +393,8 @@ namespace MWLua
             sol::table result(lua->unsafeState(), sol::create);
             for (const auto& [key, value] : MWBase::Environment::get().getWorld()->getBrutalImpactStats())
             {
-                if (key == "enabled" || key == "bloodAvailable" || key == "sparksAvailable") result[key] = value != 0;
+                if (key == "enabled" || key == "bloodAvailable" || key == "sparksAvailable"
+                    || key == "dmBloodAvailable" || key == "dmSparksAvailable") result[key] = value != 0;
                 else result[key] = value;
             }
             result["lastShieldAnchored"] = shieldPlacement->anchored;

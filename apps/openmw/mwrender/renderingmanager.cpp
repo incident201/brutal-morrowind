@@ -1572,10 +1572,12 @@ namespace MWRender
     }
 
     void RenderingManager::spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
-        const osg::Vec3f& direction, float intensity, bool power)
+        const osg::Vec3f& direction, float intensity, bool power, int bloodType, std::string_view woundKind)
     {
-        if(kind.starts_with("cut"))mEffectManager->queueCutBlood(kind,position,direction,intensity);
-        else mEffectManager->spawnBrutalImpact(kind, position, direction, intensity, power);
+        if (kind.starts_with("cut"))
+            mEffectManager->queueCutBlood(kind, position, direction, intensity);
+        else
+            mEffectManager->spawnBrutalImpact(kind, position, direction, intensity, power, bloodType, woundKind);
     }
 
     bool RenderingManager::spawnBrutalDecapitation(const osg::Vec3f& lowerCenter, const osg::Vec3f& lowerNormal,

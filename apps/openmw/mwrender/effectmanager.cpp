@@ -8,6 +8,7 @@
 #include <osg/Geometry>
 #include <osg/BlendFunc>
 #include <osg/Depth>
+#include <components/fallback/fallback.hpp>
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/resource/imagemanager.hpp>
@@ -34,6 +35,312 @@
 
 namespace MWRender
 {
+    namespace
+    {
+        float procRand(uint32_t& state)
+        {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            return float(state & 0x00ffffffu) / float(0x01000000u);
+        }
+
+        float smoothStep(float x)
+        {
+            x = std::clamp(x, 0.f, 1.f);
+            return x * x * (3.f - 2.f * x);
+        }
+
+        osg::ref_ptr<osg::Image> allocRgba(int w, int h)
+        {
+            osg::ref_ptr<osg::Image> img = new osg::Image;
+            img->allocateImage(w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+            std::fill_n(img->data(), static_cast<std::size_t>(w) * h * 4, static_cast<unsigned char>(0));
+            return img;
+        }
+
+        void writeBloodPixel(unsigned char* px, float cov, float shade, bool coloredRed, float alphaScale = 1.f)
+        {
+            const unsigned char a = static_cast<unsigned char>(std::clamp(cov * alphaScale, 0.f, 1.f) * 255.f);
+            if (a <= px[3])
+                return;
+            if (coloredRed)
+            {
+                const float r = std::clamp(0.42f - 0.24f * shade, 0.12f, 0.50f);
+                const float g = std::clamp(0.05f - 0.035f * shade, 0.01f, 0.07f);
+                const float b = std::clamp(0.04f - 0.025f * shade, 0.01f, 0.06f);
+                px[0] = static_cast<unsigned char>(r * 255.f);
+                px[1] = static_cast<unsigned char>(g * 255.f);
+                px[2] = static_cast<unsigned char>(b * 255.f);
+            }
+            else
+            {
+                const float v = std::clamp(0.86f - 0.34f * shade, 0.40f, 0.96f);
+                const unsigned char g = static_cast<unsigned char>(v * 255.f);
+                px[0] = g;
+                px[1] = g;
+                px[2] = g;
+            }
+            px[3] = a;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralDropImage(bool coloredRed)
+        {
+            constexpr int w = 128, h = 64;
+            auto img = allocRgba(w, h);
+            struct Drop { float cx, cy, rx, ry, ang; };
+            std::vector<Drop> drops;
+            uint32_t rng = 0x51a3f219u;
+            // Leading elongated droplets on +X with trailing fine spray behind on -X.
+            drops.push_back({ 0.42f, 0.04f, 0.22f, 0.15f, 0.15f });
+            drops.push_back({ 0.22f, -0.06f, 0.18f, 0.11f, -0.10f });
+            drops.push_back({ 0.62f, -0.02f, 0.11f, 0.08f, 0.08f });
+            for (int i = 0; i < 18; ++i)
+            {
+                const float x = -0.82f + 1.56f * procRand(rng);
+                const float spread = 0.22f + 0.36f * (1.f - (x + 0.85f) * 0.4f);
+                const float y = (procRand(rng) * 2.f - 1.f) * spread;
+                const float rx = 0.04f + 0.085f * procRand(rng);
+                const float ry = rx * (0.45f + 0.45f * procRand(rng));
+                drops.push_back({ x, y, rx, ry, (procRand(rng) * 2.f - 1.f) * 0.5f });
+            }
+            for (int y = 1; y + 1 < h; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(h) - 1.f;
+                for (int x = 1; x + 1 < w; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(w) - 1.f;
+                    float cov = 0.f;
+                    for (const auto& d : drops)
+                    {
+                        const float dx = nx - d.cx;
+                        const float dy = ny - d.cy;
+                        const float c = std::cos(d.ang), s = std::sin(d.ang);
+                        const float lx = (dx * c + dy * s) / d.rx;
+                        const float ly = (-dx * s + dy * c) / d.ry;
+                        const float dist = std::hypot(lx, ly);
+                        const float ripple = 0.10f * std::sin(nx * 19.f + ny * 23.f);
+                        cov = std::max(cov, smoothStep((1.f + ripple - dist) * 4.5f));
+                    }
+                    if (cov > 0.02f)
+                        writeBloodPixel(img->data(x, y), cov, cov * 0.7f, coloredRed);
+                }
+            }
+            return img;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralSplashImage(bool coloredRed, uint32_t seed)
+        {
+            constexpr int s = 128;
+            auto img = allocRgba(s, s);
+            struct Blob { float cx, cy, rx, ry, ang; };
+            std::vector<Blob> blobs;
+            uint32_t rng = seed;
+            // Offset jagged core + radiating detached satellite drops (never a puffy circle).
+            for (int i = 0; i < 6; ++i)
+            {
+                const float a = procRand(rng) * 6.2831853f;
+                const float r = 0.06f + 0.18f * procRand(rng);
+                blobs.push_back({ std::cos(a) * r + 0.08f, std::sin(a) * r,
+                    0.10f + 0.12f * procRand(rng), 0.06f + 0.09f * procRand(rng), a });
+            }
+            for (int i = 0; i < 24; ++i)
+            {
+                const float a = procRand(rng) * 6.2831853f;
+                const float r = 0.22f + 0.62f * procRand(rng);
+                const float rx = 0.03f + 0.065f * procRand(rng);
+                const float ry = rx * (0.40f + 0.55f * procRand(rng));
+                blobs.push_back({ std::cos(a) * r, std::sin(a) * r, rx, ry, a });
+            }
+            for (int y = 1; y + 1 < s; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(s) - 1.f;
+                for (int x = 1; x + 1 < s; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(s) - 1.f;
+                    float cov = 0.f;
+                    for (const auto& b : blobs)
+                    {
+                        const float dx = nx - b.cx;
+                        const float dy = ny - b.cy;
+                        const float cs = std::cos(b.ang), sn = std::sin(b.ang);
+                        const float lx = (dx * cs + dy * sn) / b.rx;
+                        const float ly = (-dx * sn + dy * cs) / b.ry;
+                        const float dist = std::hypot(lx, ly);
+                        const float ripple = 0.12f * std::sin(nx * 27.f - ny * 21.f);
+                        cov = std::max(cov, smoothStep((1.f + ripple - dist) * 5.0f));
+                    }
+                    if (cov > 0.02f)
+                        writeBloodPixel(img->data(x, y), cov, cov * 0.75f, coloredRed);
+                }
+            }
+            return img;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralCoreImage(bool coloredRed)
+        {
+            constexpr int s = 128;
+            auto img = allocRgba(s, s);
+            struct Dot { float cx, cy, r; };
+            std::vector<Dot> dots;
+            uint32_t rng = 0x7c12b84du;
+            for (int i = 0; i < 32; ++i)
+            {
+                const float a = procRand(rng) * 6.2831853f;
+                const float rad = 0.10f + 0.78f * std::sqrt(procRand(rng));
+                dots.push_back({ std::cos(a) * rad, std::sin(a) * rad, 0.025f + 0.055f * procRand(rng) });
+            }
+            for (int y = 1; y + 1 < s; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(s) - 1.f;
+                for (int x = 1; x + 1 < s; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(s) - 1.f;
+                    float cov = 0.f;
+                    for (const auto& d : dots)
+                        cov = std::max(cov, smoothStep((d.r - std::hypot(nx - d.cx, ny - d.cy)) * 35.f));
+                    if (cov > 0.02f)
+                        writeBloodPixel(img->data(x, y), cov, cov * 0.65f, coloredRed, 0.9f);
+                }
+            }
+            return img;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralSingleDropImage(bool coloredRed)
+        {
+            // Single crisp velocity-aligned blood droplet (teardrop + tapered tail),
+            // oriented along +X so alignVelocity stretches each independent droplet naturally.
+            constexpr int w = 64, h = 32;
+            auto img = allocRgba(w, h);
+            for (int y = 1; y + 1 < h; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(h) - 1.f;
+                for (int x = 1; x + 1 < w; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(w) - 1.f;
+                    // Asymmetric teardrop: bulbous leading edge around x = +0.42, fine tapered tail toward x = -0.85.
+                    const float t = std::clamp((nx + 0.88f) / 1.72f, 0.f, 1.f);
+                    const float profile = std::pow(t, 0.65f) * std::sqrt(std::max(0.f, 1.f - t * t * 0.92f));
+                    const float halfWidth = 0.72f * profile;
+                    float cov = 0.f;
+                    if (halfWidth > 0.01f && nx > -0.88f && nx < 0.86f)
+                    {
+                        const float d = std::abs(ny) / halfWidth;
+                        cov = smoothStep((1.f - d) * 3.8f);
+                    }
+                    // Tiny satellite micro-bead behind the tail for liquid breakup.
+                    const float sat = std::hypot((nx + 0.76f) / 0.12f, (ny - 0.10f) / 0.16f);
+                    cov = std::max(cov, smoothStep((1.f - sat) * 3.5f) * 0.85f);
+                    if (cov > 0.02f)
+                    {
+                        const float hl = std::clamp(1.f - std::hypot((nx - 0.36f) / 0.45f, (ny + 0.12f) / 0.5f), 0.f, 1.f);
+                        writeBloodPixel(img->data(x, y), cov, hl, coloredRed, 0.96f);
+                    }
+                }
+            }
+            return img;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralBoneSplinterImage(int shape)
+        {
+            // Single angular fractured bone fragment (never a repeated multi-shard cluster stamp).
+            constexpr int s = 64;
+            auto img = allocRgba(s, s);
+            for (int y = 1; y + 1 < s; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(s) - 1.f;
+                for (int x = 1; x + 1 < s; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(s) - 1.f;
+                    float d = 2.f;
+                    float ridge = 0.f;
+                    if (shape == 0)
+                    {
+                        // Long jagged bone splinter with slight curvature and chipped tip.
+                        const float curve = ny - 0.10f * nx * nx + 0.05f * std::sin(nx * 5.f);
+                        const float taper = 0.24f * (1.f - 0.55f * std::abs(nx - 0.15f));
+                        const float u = nx / 0.84f;
+                        const float v = curve / std::max(0.05f, taper);
+                        d = 0.55f * (std::abs(u) + std::abs(v)) + 0.45f * std::max(std::abs(u), std::abs(v));
+                        ridge = std::clamp(0.5f - curve * 2.2f, 0.f, 1.f);
+                    }
+                    else
+                    {
+                        // Short asymmetric broken bone chip / wedge.
+                        const float u = (nx + 0.18f * ny) / 0.62f;
+                        const float v = (ny - 0.28f * nx) / 0.44f;
+                        const float notch = (nx > 0.1f && ny > 0.05f) ? 0.22f : 0.f;
+                        d = 0.72f * (std::abs(u) + std::abs(v)) + 0.28f * std::max(std::abs(u), std::abs(v)) + notch;
+                        ridge = std::clamp(0.55f - (nx + ny) * 0.45f, 0.f, 1.f);
+                    }
+                    const float a = smoothStep((1.f - d) * 6.5f);
+                    if (a > 0.02f)
+                    {
+                        const float shade = 0.72f + 0.28f * ridge * std::clamp(1.f - d * 0.6f, 0.f, 1.f);
+                        auto* px = img->data(x, y);
+                        const unsigned char g = static_cast<unsigned char>(std::clamp(shade, 0.f, 1.f) * 255.f);
+                        px[0] = g;
+                        px[1] = g;
+                        px[2] = g;
+                        px[3] = static_cast<unsigned char>(a * 255.f);
+                    }
+                }
+            }
+            return img;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralBoneDustImage()
+        {
+            constexpr int s = 64;
+            auto img = allocRgba(s, s);
+            for (int y = 1; y + 1 < s; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(s) - 1.f;
+                for (int x = 1; x + 1 < s; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(s) - 1.f;
+                    const float r = std::hypot(nx, ny);
+                    // Subtle irregular dry-dust wisp (low alpha, breaks up smoothly).
+                    const float wobble = 0.16f * std::sin(nx * 5.f + ny * 3.f) * std::cos(ny * 6.f - nx * 4.f);
+                    float a = std::max(0.f, 1.f - (r + wobble) * 1.15f);
+                    a = a * a * 0.34f;
+                    if (a > 0.01f)
+                    {
+                        auto* px = img->data(x, y);
+                        const unsigned char g = static_cast<unsigned char>(std::clamp(0.84f + 0.12f * a, 0.f, 1.f) * 255.f);
+                        px[0] = g;
+                        px[1] = g;
+                        px[2] = g;
+                        px[3] = static_cast<unsigned char>(std::clamp(a, 0.f, 0.38f) * 255.f);
+                    }
+                }
+            }
+            return img;
+        }
+
+        osg::ref_ptr<osg::Image> makeProceduralSparkImage()
+        {
+            constexpr int w = 32, h = 64;
+            auto img = allocRgba(w, h);
+            for (int y = 0; y < h; ++y)
+            {
+                const float ny = (float(y) + 0.5f) * 2.f / float(h) - 1.f;
+                for (int x = 0; x < w; ++x)
+                {
+                    const float nx = (float(x) + 0.5f) * 2.f / float(w) - 1.f;
+                    const float core = std::exp(-(nx * nx * 16.f + ny * ny * 3.6f));
+                    const float glow = std::exp(-(nx * nx * 4.5f + ny * ny * 1.8f));
+                    const float v = std::clamp(0.75f * core + 0.35f * glow, 0.f, 1.f);
+                    auto* px = img->data(x, y);
+                    px[0] = static_cast<unsigned char>(std::clamp(v * 1.2f, 0.f, 1.f) * 255.f);
+                    px[1] = static_cast<unsigned char>(std::clamp(v * 0.85f + 0.25f * core, 0.f, 1.f) * 255.f);
+                    px[2] = static_cast<unsigned char>(std::clamp(v * 0.30f + 0.70f * core, 0.f, 1.f) * 255.f);
+                    px[3] = static_cast<unsigned char>(std::clamp(v * 1.35f, 0.f, 1.f) * 255.f);
+                }
+            }
+            return img;
+        }
+    }
 
     EffectManager::EffectManager(osg::ref_ptr<osg::Group> parent, Resource::ResourceSystem* resourceSystem)
         : mParentNode(std::move(parent))
@@ -46,25 +353,173 @@ namespace MWRender
         clear();
     }
 
+    osg::Vec3f EffectManager::sampleCustomBloodColor(int bloodType)
+    {
+        if (const auto it = mCustomBloodColors.find(bloodType); it != mCustomBloodColors.end())
+            return it->second;
+        osg::Vec3f result(0.48f, 0.64f, 0.24f);
+        const std::string key = "Blood_Texture_" + std::to_string(bloodType);
+        const std::string_view texName = Fallback::Map::getString(key);
+        if (!texName.empty())
+        {
+            const auto* vfs = mResourceSystem->getVFS();
+            const VFS::Path::Normalized candidates[] = {
+                VFS::Path::Normalized("textures/" + std::string(texName)),
+                VFS::Path::Normalized(texName),
+            };
+            for (const auto& candidate : candidates)
+            {
+                if (!vfs->exists(candidate))
+                    continue;
+                try
+                {
+                    osg::ref_ptr<osg::Image> img = mResourceSystem->getImageManager()->getImage(candidate);
+                    if (img && img->s() > 0 && img->t() > 0)
+                    {
+                        double sumR = 0.0, sumG = 0.0, sumB = 0.0, sumW = 0.0;
+                        const int stepX = std::max(1, img->s() / 32);
+                        const int stepY = std::max(1, img->t() / 32);
+                        for (int y = 0; y < img->t(); y += stepY)
+                            for (int x = 0; x < img->s(); x += stepX)
+                            {
+                                const osg::Vec4f c = img->getColor(x, y);
+                                const float w = c.a();
+                                if (w > 0.1f)
+                                {
+                                    sumR += c.r() * w;
+                                    sumG += c.g() * w;
+                                    sumB += c.b() * w;
+                                    sumW += w;
+                                }
+                            }
+                        if (sumW > 1e-3)
+                        {
+                            result.set(float(sumR / sumW), float(sumG / sumW), float(sumB / sumW));
+                            const float peak = std::max({ result.x(), result.y(), result.z(), 0.01f });
+                            if (peak < 0.55f)
+                                result *= (0.55f / peak);
+                        }
+                    }
+                }
+                catch (const std::exception&)
+                {
+                }
+                break;
+            }
+        }
+        mCustomBloodColors[bloodType] = result;
+        return result;
+    }
+
     void EffectManager::prewarmBrutalImpacts()
     {
         if (mBrutalPrewarmAttempted || !Settings::game().mBrutalImpactEffects)
             return;
         mBrutalPrewarmAttempted = true;
         const auto started = std::chrono::steady_clock::now();
-        constexpr const char* paths[]{"textures/brutal_dm/blood.png", "textures/brutal_dm/spark.png",
-            "textures/brutal_dm/blood_drop.png", "textures/brutal_dm/blood_core.png",
-            "textures/brutal_dm/blood_spray_00.png", "textures/brutal_dm/blood_spatter.png"};
-        for (int index = 0; index < 6; ++index)
+        // Template slots:
+        //  0: legacy blood blotch    1: steel additive spark    2: red directional drop
+        //  3: red core droplets      4: 47-frame blood spray    5: red spatter
+        //  6: red diagonal slash     7: red droplet burst       8: tintable grayscale drop
+        //  9: tintable grayscale slash 10: tintable grayscale burst
+        // 11: procedural bone shards 12: procedural dry bone dust 13: gold Dwemer additive spark
+        constexpr const char* paths[kBrutalTemplateCount]{
+            "textures/brutal_dm/blood.png",
+            "textures/brutal_dm/spark.png",
+            "textures/brutal_dm/blood_drop.png",
+            "textures/brutal_dm/blood_core.png",
+            "textures/brutal_dm/blood_spray_00.png",
+            "textures/brutal_dm/blood_spatter.png",
+            "textures/brutal_dm/blood_slash.png",
+            "textures/brutal_dm/blood_burst.png",
+            "textures/brutal_dm/blood_drop_tint.png",
+            "textures/brutal_dm/blood_slash_tint.png",
+            "textures/brutal_dm/blood_burst_tint.png",
+            nullptr, // 11: single long bone splinter
+            nullptr, // 12: subtle dry bone dust
+            "textures/brutal_dm/spark.png", // 13: Dwemer brass spark
+            nullptr, // 14: single short bone chip
+            nullptr, // 15: single fine red droplet
+            nullptr, // 16: single fine tintable droplet
+        };
+        for (int index = 0; index < kBrutalTemplateCount; ++index)
         {
-            const bool spark = index == 1;
-            const VFS::Path::NormalizedView path(paths[index]);
-            if (!mResourceSystem->getVFS()->exists(path))
-                continue;
+            const bool spark = (index == 1 || index == 13);
+            const bool goldSpark = (index == 13);
+            const bool wideDrop = (index == 2 || index == 8 || index == 15 || index == 16);
             try
             {
-                osg::ref_ptr<osg::Image> loadedImage = mResourceSystem->getImageManager()->getImage(path);
-                if (spark && loadedImage && loadedImage->getPixelFormat() == GL_RGBA
+                osg::ref_ptr<osg::Image> loadedImage;
+                bool loadedFromVfs = false;
+                if (paths[index] != nullptr)
+                {
+                    const VFS::Path::NormalizedView path(paths[index]);
+                    if (mResourceSystem->getVFS()->exists(path))
+                    {
+                        loadedImage = mResourceSystem->getImageManager()->getImage(path);
+                        loadedFromVfs = (loadedImage != nullptr);
+                    }
+                }
+                if (!loadedImage)
+                {
+                    // Procedural synthesis guarantees zero vanilla Morrowind cloud fallback
+                    // even without Dark Messiah assets imported, and supplies bone/dust textures.
+                    switch (index)
+                    {
+                        case 1:
+                        case 13:
+                            loadedImage = makeProceduralSparkImage();
+                            break;
+                        case 2:
+                            loadedImage = makeProceduralDropImage(true);
+                            break;
+                        case 3:
+                            loadedImage = makeProceduralCoreImage(true);
+                            break;
+                        case 4:
+                            loadedImage = makeProceduralSplashImage(true, 0x1943a7c1u);
+                            break;
+                        case 0:
+                        case 5:
+                            loadedImage = makeProceduralSplashImage(true, 0x2a91c411u);
+                            break;
+                        case 6:
+                            loadedImage = makeProceduralSplashImage(true, 0x6f318b23u);
+                            break;
+                        case 7:
+                            loadedImage = makeProceduralSplashImage(true, 0x91e52d47u);
+                            break;
+                        case 8:
+                            loadedImage = makeProceduralDropImage(false);
+                            break;
+                        case 9:
+                            loadedImage = makeProceduralSplashImage(false, 0x6f318b23u);
+                            break;
+                        case 10:
+                            loadedImage = makeProceduralSplashImage(false, 0x91e52d47u);
+                            break;
+                        case 11:
+                            loadedImage = makeProceduralBoneSplinterImage(0);
+                            break;
+                        case 12:
+                            loadedImage = makeProceduralBoneDustImage();
+                            break;
+                        case 14:
+                            loadedImage = makeProceduralBoneSplinterImage(1);
+                            break;
+                        case 15:
+                            loadedImage = makeProceduralSingleDropImage(true);
+                            break;
+                        case 16:
+                            loadedImage = makeProceduralSingleDropImage(false);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                if (!loadedImage)
+                    continue;
+                if (spark && loadedFromVfs && loadedImage->getPixelFormat() == GL_RGBA
                     && loadedImage->getDataType() == GL_UNSIGNED_BYTE)
                 {
                     // Dark Messiah's effects/spark.vtf has an opaque alpha channel (255) over a black
@@ -94,10 +549,10 @@ namespace MWRender
                 mResourceSystem->getSceneManager()->applyFilterSettings(texture);
                 osg::ref_ptr<osg::Billboard> billboard = new osg::Billboard;
                 billboard->setMode(osg::Billboard::POINT_ROT_EYE);
-                billboard->setNormal(osg::Vec3f(0,-1,0));
-                const float height = spark ? 0.45f : index == 2 ? .5f : 1.f;
+                billboard->setNormal(osg::Vec3f(0, -1, 0));
+                const float height = spark ? 0.45f : wideDrop ? 0.5f : 1.f;
                 osg::ref_ptr<osg::Geometry> geometry = osg::createTexturedQuadGeometry(
-                    osg::Vec3f(-0.5f,0,-height*.5f), osg::Vec3f(1,0,0), osg::Vec3f(0,0,height));
+                    osg::Vec3f(-0.5f, 0, -height * .5f), osg::Vec3f(1, 0, 0), osg::Vec3f(0, 0, height));
                 if (spark)
                 {
                     // spark.png is vertical (32x64); rotate UVs 90 deg so the long streak aligns
@@ -115,17 +570,33 @@ namespace MWRender
                 geometry->setUseDisplayList(false);
                 geometry->setUseVertexBufferObjects(true);
                 osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array;
-                colors->push_back(osg::Vec4(0,0,0,1));
+                colors->push_back(spark ? osg::Vec4(0, 0, 0, 1) : osg::Vec4(1, 1, 1, 1));
                 geometry->setColorArray(colors, osg::Array::BIND_OVERALL);
                 billboard->addDrawable(geometry);
                 auto* state = billboard->getOrCreateStateSet();
                 state->setMode(GL_LIGHTING, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
-                osg::ref_ptr<SceneUtil::Material> material = new SceneUtil::Material({
-                    .mDiffuse = { 0.f, 0.f, 0.f, 1.f },
-                    .mAmbient = { 0.f, 0.f, 0.f, 1.f },
-                    .mEmission = { 1.f, 1.f, 1.f, 1.f },
-                    .mVertexColorMode = SceneUtil::VertexColorModes::Diffuse,
-                });
+                mBrutalTemplateLit[index] = !spark;
+                const bool redBloodTemplate = index == 0 || (index >= 2 && index <= 7) || index == 15;
+                const bool boneTemplate = index == 11 || index == 12 || index == 14;
+                osg::ref_ptr<SceneUtil::Material> material = spark
+                    ? new SceneUtil::Material({
+                        .mDiffuse = { 0.f, 0.f, 0.f, 1.f },
+                        .mAmbient = { 0.f, 0.f, 0.f, 1.f },
+                        .mEmission = goldSpark ? osg::Vec4f(1.0f, 0.76f, 0.24f, 1.f) : osg::Vec4f(1.f, 1.f, 1.f, 1.f),
+                        .mVertexColorMode = SceneUtil::VertexColorModes::Diffuse,
+                    })
+                    : new SceneUtil::Material({
+                        .mDiffuse = { 1.f, 1.f, 1.f, 1.f },
+                        .mAmbient = { 1.f, 1.f, 1.f, 1.f },
+                        // Dark Messiah's colored blood textures bake deep crimson RGB; a modest
+                        // emission floor keeps droplets legible in dim interiors while scene light
+                        // still drives highlights outdoors. Grayscale tint templates stay at 0 so
+                        // emission never washes out custom blood colors.
+                        .mEmission = redBloodTemplate ? osg::Vec4f(0.32f, 0.32f, 0.32f, 1.f)
+                            : boneTemplate ? osg::Vec4f(0.18f, 0.18f, 0.18f, 1.f)
+                            : osg::Vec4f(0.f, 0.f, 0.f, 1.f),
+                        .mVertexColorMode = SceneUtil::VertexColorModes::AmbientAndDiffuse,
+                    });
                 material->setStateSet(state, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
                 state->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
                 state->setTextureAttributeAndModes(0, texture, osg::StateAttribute::ON);
@@ -133,7 +604,7 @@ namespace MWRender
                 state->setAttributeAndModes(spark
                         ? new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE)
                         : new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-                state->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL,0,1,false));
+                state->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0, 1, false));
                 state->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
                 mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(state, false);
                 mResourceSystem->getSceneManager()->recreateShaders(billboard);
@@ -144,25 +615,25 @@ namespace MWRender
                 }
                 // This node never enters the scene and consumes no particle RNG.
                 mBrutalImpactTemplates[index] = std::move(billboard);
-                if(index==4)
+                if (index == 4 && loadedFromVfs)
                 {
                     // Dark Messiah's 47-frame VTF animation, decoded by the importer.
                     // Immutable states are selected by age; no texture IO on a cut.
                     std::vector<osg::ref_ptr<osg::StateSet>> frames;
-                    for(unsigned frame=0;frame<47;++frame)
+                    for (unsigned frame = 0; frame < 47; ++frame)
                     {
-                        const std::string number=(frame<10?"0":"")+std::to_string(frame);
-                        const VFS::Path::Normalized framePath("textures/brutal_dm/blood_spray_"+number+".png");
-                        if(!mResourceSystem->getVFS()->exists(framePath)){frames.clear();break;}
-                        osg::ref_ptr<osg::Texture2D> image=new osg::Texture2D(mResourceSystem->getImageManager()->getImage(framePath));
-                        image->setWrap(osg::Texture::WRAP_S,osg::Texture::CLAMP_TO_EDGE);
-                        image->setWrap(osg::Texture::WRAP_T,osg::Texture::CLAMP_TO_EDGE);
+                        const std::string number = (frame < 10 ? "0" : "") + std::to_string(frame);
+                        const VFS::Path::Normalized framePath("textures/brutal_dm/blood_spray_" + number + ".png");
+                        if (!mResourceSystem->getVFS()->exists(framePath)) { frames.clear(); break; }
+                        osg::ref_ptr<osg::Texture2D> image = new osg::Texture2D(mResourceSystem->getImageManager()->getImage(framePath));
+                        image->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+                        image->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
                         mResourceSystem->getSceneManager()->applyFilterSettings(image);
-                        osg::ref_ptr<osg::StateSet> frameState=new osg::StateSet(*mBrutalImpactTemplates[index]->getStateSet(),osg::CopyOp::SHALLOW_COPY);
-                        frameState->setTextureAttributeAndModes(0,image,osg::StateAttribute::ON);
+                        osg::ref_ptr<osg::StateSet> frameState = new osg::StateSet(*mBrutalImpactTemplates[index]->getStateSet(), osg::CopyOp::SHALLOW_COPY);
+                        frameState->setTextureAttributeAndModes(0, image, osg::StateAttribute::ON);
                         frames.push_back(frameState);
                     }
-                    mCutSprayFrames=std::move(frames);
+                    mCutSprayFrames = std::move(frames);
                 }
             }
             catch (const std::exception& error)
@@ -170,7 +641,7 @@ namespace MWRender
                 Log(Debug::Warning) << "Could not prepare combat impact resources: " << error.what();
             }
         }
-        mBrutalPrewarmMilliseconds = std::chrono::duration<double,std::milli>(
+        mBrutalPrewarmMilliseconds = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - started).count();
     }
 
@@ -255,9 +726,12 @@ namespace MWRender
     std::map<std::string, double> EffectManager::getBrutalImpactStats() const
     {
         const auto* vfs = mResourceSystem->getVFS();
-        return { {"enabled", Settings::game().mBrutalImpactEffects ? 1.0 : 0.0},
-            {"bloodAvailable", vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/blood.png")) ? 1.0 : 0.0},
-            {"sparksAvailable", vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/spark.png")) ? 1.0 : 0.0},
+        const bool enabled = Settings::game().mBrutalImpactEffects;
+        return { {"enabled", enabled ? 1.0 : 0.0},
+            {"bloodAvailable", enabled ? 1.0 : 0.0},
+            {"sparksAvailable", enabled ? 1.0 : 0.0},
+            {"dmBloodAvailable", vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/blood_drop.png")) ? 1.0 : 0.0},
+            {"dmSparksAvailable", vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/spark.png")) ? 1.0 : 0.0},
             {"spawnedBlood", double(mBrutalBloodCount)}, {"spawnedSparks", double(mBrutalSparkCount)},
             {"cutSprayFrames",double(mCutSprayFrames.size())},
             {"decapBursts", double(mBrutalDecapitationBursts)},
@@ -281,10 +755,10 @@ namespace MWRender
                 [](const auto& entry) { return entry.second.attached; }))},
             {"cachedBatches", double(mBrutalParticleBatches.size())}, {"batchBuilds", double(mBrutalBatchBuilds)},
             {"alive", double(mBrutalParticles.size())}, {"limit", 1536.0},
-            {"bloodPrepared", mBrutalImpactTemplates[0] ? 1.0 : 0.0},
+            {"bloodPrepared", mBrutalImpactTemplates[2] ? 1.0 : 0.0},
             {"sparksPrepared", mBrutalImpactTemplates[1] ? 1.0 : 0.0},
             {"preparationMilliseconds", mBrutalPrewarmMilliseconds},
-            {"bloodCompileQueued", mBrutalCompileQueued[0] ? 1.0 : 0.0},
+            {"bloodCompileQueued", mBrutalCompileQueued[2] ? 1.0 : 0.0},
             {"sparksCompileQueued", mBrutalCompileQueued[1] ? 1.0 : 0.0},
             {"warmDrawables", mBrutalWarmDraw ? double(mBrutalWarmDraw->drawableCount()) : 0.0},
             {"warmDrawn", mBrutalWarmDraw && mBrutalWarmDraw->drawn() ? 1.0 : 0.0},
@@ -292,28 +766,27 @@ namespace MWRender
     }
 
     bool EffectManager::spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
-        const osg::Vec3f& direction, float intensity, bool power)
+        const osg::Vec3f& direction, float intensity, bool power, int bloodType, std::string_view woundKind)
     {
         constexpr std::size_t maxParticles = 1536;
         const bool wallSpark = kind == "wall_sparks";
         const bool spark = kind == "sparks" || wallSpark;
         const bool fountain = kind == "cutfountain";
+        const bool bloodHit = kind == "blood";
         const int variant = spark ? 1
-            : kind == "blood" ? 0
+            : bloodHit ? 2
             : (kind == "cutdrop" || fountain) ? 2
             : kind == "cutcore" ? 3
             : kind == "cutspray" ? 4
             : kind == "cutspatter" ? 5
             : -1;
-        const bool flow = variant >= 2;
+        const bool flow = !spark && !bloodHit && variant >= 2;
         if (!Settings::game().mBrutalEnabled
             || (spark ? !Settings::game().mBrutalSparkEffects : !Settings::game().mBrutalBloodEffects)
             || variant < 0 || (flow && intensity <= .0001f) || !Settings::game().mBrutalImpactEffects
             || mBrutalParticles.size() >= maxParticles)
             return false;
         prewarmBrutalImpacts();
-        const auto& prepared = mBrutalImpactTemplates[variant];
-        if (!prepared) return false;
         const auto random = [this]() {
             mBrutalRandom ^= mBrutalRandom << 13;
             mBrutalRandom ^= mBrutalRandom >> 17;
@@ -325,6 +798,273 @@ namespace MWRender
         osg::Vec3f tangent = normal ^ osg::Vec3f(0, 0, 1);
         if (tangent.normalize() < 0.001f) tangent.set(1, 0, 0);
         const osg::Vec3f bitangent = tangent ^ normal;
+
+        if (bloodHit)
+        {
+            const float scale = std::clamp(intensity, 0.25f, 2.5f);
+            const bool heavy = power || scale >= 1.75f;
+            const bool isSlash = woundKind == "slash";
+            const bool isChop = woundKind == "chop";
+            const bool isThrust = woundKind == "thrust" || woundKind == "stab" || woundKind == "projectile";
+            const bool isKick = woundKind == "kick";
+
+            if (bloodType == 1)
+            {
+                // Skeletons / undead bone: many independent small-to-medium jagged bone
+                // splinters (two distinct single-fragment silhouettes, varied aspect/scale/tone)
+                // plus subtle fast-dissolving dry bone dust.
+                if (!mBrutalImpactTemplates[11])
+                    return false;
+                const int shardCount = std::clamp(int(std::lround((heavy ? 36.f : 24.f) * std::clamp(scale, 0.55f, 1.35f))), 16, 48);
+                const int dustCount = mBrutalImpactTemplates[12] ? (heavy ? 7 : 5) : 0;
+                for (int i = 0; i < shardCount && mBrutalParticles.size() < maxParticles; ++i)
+                {
+                    BrutalParticle p;
+                    const bool chip = ((i & 1) == 1) && mBrutalImpactTemplates[14];
+                    p.variant = chip ? 14 : 11;
+                    p.position = position + tangent * ((random() * 2.f - 1.f) * 4.5f)
+                        + bitangent * ((random() * 2.f - 1.f) * 4.5f);
+                    osg::Vec3f dir = normal * (0.45f + 0.70f * random())
+                        + tangent * ((random() * 2.f - 1.f) * 1.15f)
+                        + bitangent * ((random() * 2.f - 1.f) * 0.90f + 0.25f);
+                    if (dir.normalize() < 1e-4f) dir = normal;
+                    const float speedU = random();
+                    p.velocity = dir * ((55.f + 195.f * speedU) * (heavy ? 1.18f : 1.f));
+                    p.gravity = 620.f + 260.f * random();
+                    p.drag = 0.45f + 0.55f * random();
+                    // Skewed distribution: lots of tiny bone chips + a few medium splinters, zero big stamps.
+                    const float sizeU = random();
+                    p.size = (1.15f + 3.25f * sizeU * sizeU) * (heavy ? 1.12f : 1.f);
+                    p.endSize = p.size * 0.88f;
+                    p.aspect = chip ? (0.65f + 0.85f * random()) : (0.85f + 1.35f * random());
+                    p.roll = random() * 6.2831853f;
+                    p.rollRate = (random() < 0.5f ? -1.f : 1.f) * (7.f + 18.f * random());
+                    p.life = 0.22f + 0.36f * random();
+                    p.opacity = 0.95f;
+                    const float tone = 0.68f + 0.62f * random();
+                    const float warmth = 0.92f + 0.08f * random();
+                    p.color.set(1.22f * tone, 1.14f * tone * warmth, 0.95f * tone * warmth);
+                    mBrutalParticles.push_back(std::move(p));
+                    ++mBrutalBloodCount;
+                }
+                for (int i = 0; i < dustCount && mBrutalParticles.size() < maxParticles; ++i)
+                {
+                    BrutalParticle p;
+                    p.variant = 12;
+                    p.position = position + tangent * ((random() * 2.f - 1.f) * 5.f)
+                        + bitangent * ((random() * 2.f - 1.f) * 5.f);
+                    p.velocity = normal * (18.f + 36.f * random())
+                        + tangent * ((random() * 2.f - 1.f) * 42.f)
+                        + bitangent * ((random() * 2.f - 1.f) * 30.f + 12.f);
+                    p.gravity = 90.f;
+                    p.drag = 3.2f;
+                    p.size = (3.8f + 3.8f * random()) * (heavy ? 1.15f : 1.f);
+                    p.endSize = p.size * 1.55f;
+                    p.roll = random() * 6.2831853f;
+                    p.rollRate = (random() < 0.5f ? -1.f : 1.f) * (1.5f + 3.f * random());
+                    p.life = 0.18f + 0.16f * random();
+                    p.opacity = 0.48f;
+                    const float tone = 0.85f + 0.25f * random();
+                    p.color.set(1.08f * tone, 1.02f * tone, 0.88f * tone);
+                    mBrutalParticles.push_back(std::move(p));
+                    ++mBrutalBloodCount;
+                }
+                return true;
+            }
+
+            if (bloodType == 2)
+            {
+                // Dwemer constructs / metal: brass-gold incandescent sparks + fine bronze metal shavings.
+                if (!mBrutalImpactTemplates[13])
+                    return false;
+                const int sparkCount = std::clamp(int(std::lround((heavy ? 20.f : 14.f) * std::clamp(scale, 0.5f, 1.5f))), 8, 30);
+                const int chipCount = mBrutalImpactTemplates[11] ? (heavy ? 10 : 6) : 0;
+                for (int i = 0; i < sparkCount && mBrutalParticles.size() < maxParticles; ++i)
+                {
+                    BrutalParticle p;
+                    p.variant = 13;
+                    p.alignVelocity = true;
+                    p.position = position + tangent * ((random() * 2.f - 1.f) * 2.f)
+                        + bitangent * ((random() * 2.f - 1.f) * 2.f);
+                    const float speedMul = 0.55f + 0.95f * random();
+                    p.velocity = (normal * (40.f + 70.f * random())
+                        + tangent * ((random() * 2.f - 1.f) * 195.f)
+                        + bitangent * (-35.f + 175.f * random())) * speedMul;
+                    p.gravity = 460.f;
+                    p.drag = 2.0f;
+                    p.size = (1.0f + 1.25f * random()) * (heavy ? 1.18f : 1.f);
+                    p.aspect = 1.5f + 1.3f * random();
+                    p.life = 0.18f + 0.28f * random();
+                    p.opacity = heavy ? 1.35f : 1.15f;
+                    mBrutalParticles.push_back(std::move(p));
+                    ++mBrutalBloodCount;
+                }
+                for (int i = 0; i < chipCount && mBrutalParticles.size() < maxParticles; ++i)
+                {
+                    BrutalParticle p;
+                    p.variant = ((i & 1) == 1 && mBrutalImpactTemplates[14]) ? 14 : 11;
+                    p.position = position + tangent * ((random() * 2.f - 1.f) * 2.5f)
+                        + bitangent * ((random() * 2.f - 1.f) * 2.5f);
+                    p.velocity = normal * (55.f + 115.f * random())
+                        + tangent * ((random() * 2.f - 1.f) * 135.f)
+                        + bitangent * ((random() * 2.f - 1.f) * 95.f + 35.f);
+                    p.gravity = 720.f + 180.f * random();
+                    p.drag = 0.5f;
+                    const float sizeU = random();
+                    p.size = 0.95f + 1.75f * sizeU * sizeU;
+                    p.aspect = 0.7f + 1.1f * random();
+                    p.roll = random() * 6.2831853f;
+                    p.rollRate = (random() < 0.5f ? -1.f : 1.f) * (10.f + 16.f * random());
+                    p.life = 0.20f + 0.24f * random();
+                    p.opacity = 0.92f;
+                    const float tone = 0.75f + 0.45f * random();
+                    p.color.set(0.72f * tone, 0.52f * tone, 0.20f * tone);
+                    mBrutalParticles.push_back(std::move(p));
+                    ++mBrutalBloodCount;
+                }
+                return true;
+            }
+
+            // Red flesh blood (bloodType == 0) or custom modded blood (bloodType >= 3).
+            const bool customColor = bloodType != 0;
+            const int fineDropVar = customColor ? 16 : 15;
+            const int dropVar = customColor ? 8 : 2;
+            const int slashVar = customColor ? 9 : 6;
+            const int burstVar = customColor ? 10 : 7;
+            const int spatterVar = customColor ? 10 : 5;
+            if (!mBrutalImpactTemplates[dropVar])
+                return false;
+            const osg::Vec3f tint = customColor
+                ? (sampleCustomBloodColor(bloodType) * 1.42f)
+                : osg::Vec3f(1.40f, 1.38f, 1.38f);
+
+            const float spreadT = isSlash ? 0.92f : isChop ? 0.34f : isThrust ? 0.36f : 0.68f;
+            const float spreadB = isSlash ? 0.32f : isChop ? 0.80f : isThrust ? 0.34f : 0.54f;
+            const float upBias = isChop ? 0.34f : isKick ? 0.24f : 0.18f;
+            const float speedBase = isKick ? 75.f : isThrust ? 120.f : 95.f;
+            const float speedSpan = isKick ? 95.f : 180.f;
+
+            // Layer 1: high-count fine independent velocity-aligned droplets (varied sizes,
+            // arcs, stretch & shade — eliminates repetitive large cluster stamps).
+            const int fineCount = mBrutalImpactTemplates[fineDropVar]
+                ? std::clamp(int(std::lround((heavy ? 28.f : isKick ? 14.f : 20.f) * std::clamp(scale, 0.50f, 1.35f))), 12, 38)
+                : 0;
+            for (int i = 0; i < fineCount && mBrutalParticles.size() < maxParticles; ++i)
+            {
+                BrutalParticle p;
+                p.variant = fineDropVar;
+                p.alignVelocity = true;
+                osg::Vec3f dir = normal * (0.55f + 0.60f * random())
+                    + tangent * ((random() * 2.f - 1.f) * spreadT * 1.15f)
+                    + bitangent * ((random() * 2.f - 1.f) * spreadB * 1.15f + upBias * random());
+                if (dir.normalize() < 1e-4f) dir = normal;
+                p.position = position + tangent * ((random() * 2.f - 1.f) * 3.8f)
+                    + bitangent * ((random() * 2.f - 1.f) * 3.8f);
+                const float speedU = random();
+                p.velocity = dir * ((speedBase * 0.72f + speedSpan * speedU) * (heavy ? 1.16f : 1.f));
+                p.gravity = 680.f + 240.f * random();
+                p.drag = 0.75f + 0.65f * random();
+                const float sizeU = random();
+                p.size = (0.95f + 2.85f * sizeU * sizeU) * (heavy ? 1.12f : isKick ? 0.85f : 1.f);
+                p.endSize = p.size * 0.86f;
+                p.aspect = 0.95f + 1.85f * random();
+                p.life = 0.20f + 0.32f * random();
+                p.opacity = 0.86f + 0.12f * random();
+                const float shade = 0.64f + 0.56f * random();
+                p.color = tint * shade;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
+
+            // Layer 2: medium directional Dark Messiah droplet streaks (compact & varied).
+            const int dropCount = std::clamp(
+                int(std::lround((heavy ? 10.f : isKick ? 4.f : 7.f) * std::clamp(scale, 0.50f, 1.35f))), 4, 14);
+            for (int i = 0; i < dropCount && mBrutalParticles.size() < maxParticles; ++i)
+            {
+                BrutalParticle p;
+                p.variant = dropVar;
+                p.alignVelocity = true;
+                osg::Vec3f dir = normal * (0.70f + 0.45f * random())
+                    + tangent * ((random() * 2.f - 1.f) * spreadT)
+                    + bitangent * ((random() * 2.f - 1.f) * spreadB + upBias * random());
+                if (dir.normalize() < 1e-4f) dir = normal;
+                p.position = position + tangent * ((random() * 2.f - 1.f) * 3.f)
+                    + bitangent * ((random() * 2.f - 1.f) * 3.f);
+                p.velocity = dir * ((speedBase + speedSpan * 0.75f * random()) * (heavy ? 1.15f : 1.f));
+                p.gravity = 700.f + 140.f * random();
+                p.drag = 0.95f + 0.40f * random();
+                const float sizeU = random();
+                p.size = (2.6f + 3.8f * sizeU * sizeU) * (heavy ? 1.15f : isKick ? 0.85f : 1.f);
+                p.endSize = p.size * 1.12f;
+                p.aspect = 0.95f + 0.85f * random();
+                p.life = 0.22f + 0.24f * random();
+                p.opacity = 0.90f;
+                const float shade = 0.72f + 0.44f * random();
+                p.color = tint * shade;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
+
+            // Layer 3: compact, short-lived wound-entry DM splash accent (1 normal, 2 heavy —
+            // never dominates the burst with big repeated clusters).
+            const int splashCount = heavy ? 2 : 1;
+            for (int i = 0; i < splashCount && mBrutalParticles.size() < maxParticles; ++i)
+            {
+                const int chosenVar = (i == 0)
+                    ? ((isSlash || isChop) ? slashVar : burstVar)
+                    : (customColor ? burstVar : spatterVar);
+                if (!mBrutalImpactTemplates[chosenVar])
+                    continue;
+                BrutalParticle p;
+                p.variant = chosenVar;
+                osg::Vec3f dir = normal * (0.8f + 0.35f * random())
+                    + tangent * ((random() * 2.f - 1.f) * (spreadT * 0.45f))
+                    + bitangent * ((random() * 2.f - 1.f) * (spreadB * 0.45f));
+                if (dir.normalize() < 1e-4f) dir = normal;
+                p.position = position + dir * (1.5f + 2.f * random());
+                p.velocity = dir * ((35.f + 45.f * random()) * (heavy ? 1.18f : 1.f));
+                p.gravity = 520.f;
+                p.drag = 1.9f;
+                p.size = (4.2f + 2.8f * random()) * (heavy ? 1.18f : isKick ? 0.80f : 1.f);
+                p.endSize = p.size * 1.25f;
+                p.roll = random() * 6.2831853f;
+                p.rollRate = (random() < 0.5f ? -1.f : 1.f) * (4.5f + 5.f * random());
+                p.life = 0.12f + 0.08f * random();
+                p.opacity = 0.84f;
+                const float shade = 0.80f + 0.32f * random();
+                p.color = tint * shade;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
+
+            // Layer 4: compact 47-frame directional arterial spray jet on heavy/power/crit red-blood strikes.
+            if (!customColor && heavy && mBrutalImpactTemplates[4] && !mCutSprayFrames.empty()
+                && mBrutalParticles.size() < maxParticles)
+            {
+                osg::Vec3f jetDir = normal + tangent * ((random() * 2.f - 1.f) * 0.18f)
+                    + bitangent * ((random() * 2.f - 1.f) * 0.16f + 0.10f);
+                if (jetDir.normalize() < 1e-4f) jetDir = normal;
+                BrutalParticle p;
+                p.variant = 4;
+                p.alignDirection = true;
+                p.direction = jetDir;
+                p.size = 11.f + 4.5f * random();
+                p.endSize = p.size * 1.25f;
+                p.position = position + jetDir * (p.size * 0.25f);
+                p.velocity = jetDir * (38.f + 35.f * random());
+                p.gravity = 280.f;
+                p.drag = 1.2f;
+                p.life = 0.30f + 0.12f * random();
+                p.opacity = 0.88f;
+                p.color = tint;
+                mBrutalParticles.push_back(std::move(p));
+                ++mBrutalBloodCount;
+            }
+            return true;
+        }
+
+        const auto& prepared = mBrutalImpactTemplates[variant];
+        if (!prepared) return false;
         const float flowIntensity = std::clamp(intensity, 0.f, 1.35f);
         // High-intensity melee sparks must remain visible as the attacking blade
         // passes over the contact. Leave wall impacts and ordinary sparks alone.
@@ -332,7 +1072,7 @@ namespace MWRender
         const int count = fountain
             ? std::clamp(int(std::lround(10.f * flowIntensity)), 1, 14)
             : flow ? 1
-            : std::clamp(int((spark ? 12.f : 7.f) * std::clamp(intensity, 0.1f, 3.f) * (power ? 1.5f : 1.f)), 1, 48);
+            : std::clamp(int(12.f * std::clamp(intensity, 0.1f, 3.f) * (power ? 1.5f : 1.f)), 1, 48);
         for (int i = 0; i < count && mBrutalParticles.size() < maxParticles; ++i)
         {
             BrutalParticle particle;
@@ -688,9 +1428,9 @@ namespace MWRender
                 ? particle.size + (particle.endSize - particle.size) * progress
                 : particle.size;
             float alpha = 0.f;
-            if (particle.variant == 2 && particle.alignVelocity)
+            if ((particle.variant == 2 || particle.variant == 8) && particle.alignVelocity)
             {
-                const float tailFade = progress < 0.6f ? 1.f : (1.f - (progress - 0.6f) / 0.4f);
+                const float tailFade = progress < 0.58f ? 1.f : (1.f - (progress - 0.58f) / 0.42f);
                 alpha = tailFade * particle.opacity;
             }
             else if (particle.variant == 4)
@@ -708,7 +1448,7 @@ namespace MWRender
             if (particle.alignVelocity && particle.velocity.length2() > 1e-4f)
             {
                 axis = particle.velocity;
-                if (particle.spark)
+                if (particle.spark || particle.variant == 13)
                     aspect *= std::clamp(particle.velocity.length() / 130.f, 0.55f, 1.35f);
             }
             else if (particle.alignDirection && particle.direction.length2() > 1e-4f)
@@ -723,20 +1463,20 @@ namespace MWRender
                 if (blendFrames && frame1 != frame0 && frac > 0.01f && frac < 0.99f)
                 {
                     particles[{particle.variant, frame0}].push_back(
-                        {particle.position, size, alpha * (1.f - frac), axis, aspect, particle.roll});
+                        {particle.position, size, alpha * (1.f - frac), axis, aspect, particle.roll, particle.color});
                     particles[{particle.variant, frame1}].push_back(
-                        {particle.position, size, alpha * frac, axis, aspect, particle.roll});
+                        {particle.position, size, alpha * frac, axis, aspect, particle.roll, particle.color});
                 }
                 else
                 {
                     particles[{particle.variant, frame0}].push_back(
-                        {particle.position, size, alpha, axis, aspect, particle.roll});
+                        {particle.position, size, alpha, axis, aspect, particle.roll, particle.color});
                 }
             }
             else
             {
                 particles[{particle.variant, -1}].push_back(
-                    {particle.position, size, alpha, axis, aspect, particle.roll});
+                    {particle.position, size, alpha, axis, aspect, particle.roll, particle.color});
             }
         }
         for (auto it = mBrutalParticleBatches.begin(); it != mBrutalParticleBatches.end();)
@@ -765,7 +1505,8 @@ namespace MWRender
             {
                 auto* source = mBrutalImpactTemplates[key.first].get();
                 batch.node = new BrutalParticleBatch(source,
-                    key.second >= 0 ? mCutSprayFrames[key.second].get() : source->getStateSet());
+                    key.second >= 0 ? mCutSprayFrames[key.second].get() : source->getStateSet(),
+                    mBrutalTemplateLit[key.first]);
                 batch.node->setNodeMask(Mask_ParticleSystem);
                 ++mBrutalBatchBuilds;
             }

@@ -149,6 +149,22 @@ local function weaponClash(attack)
         or mentions(name, weaponMetals) or mentions(texture, weaponMetals)
 end
 
+local function actorBloodType(actor)
+    if types.NPC.objectIsInstance(actor) then
+        local rec = types.NPC.record(actor)
+        return rec and rec.bloodType or 0
+    end
+    if types.Creature.objectIsInstance(actor) then
+        local rec = types.Creature.record(actor)
+        return rec and rec.bloodType or 0
+    end
+    return 0
+end
+
+local function isRedBloodActor(actor)
+    return actorBloodType(actor) == 0
+end
+
 local function burst(kind, position, attack)
     if kind=='blood' and not (settings.get('bloodEffects') or settings.get('bloodDecals'))
         or kind=='sparks' and not settings.get('sparkEffects') then return end
@@ -177,6 +193,7 @@ local function burst(kind, position, attack)
         actor = self, kind = kind, position = position, direction = outward,
         woundKind = projectileNormal and 'projectile' or (attack and attack.brutalAttackType or ''),
         woundPart = attack and attack.brutalContactPart or nil,
+        bloodType = kind == 'blood' and actorBloodType(self) or nil,
         attachment = kind == 'sparks' and attack and attack.brutalBlocked
             and (weaponBlock and 'weapon' or 'shield') or nil,
         contactExact = exact or false,
@@ -199,30 +216,35 @@ local function flushPendingLethalBlood()
     local pending = pendingLethalBlood
     if not pending then return end
     pendingLethalBlood = nil
+    if not settings.get('enabled') or not settings.get('bloodEffects') then
+        if available and settings.get('enabled') and settings.get('bloodDecals') and isRedBloodActor(self)
+            and not types.Player.objectIsInstance(self) and not (pending.attack and pending.attack.brutalContactNormal) then
+            burst('blood', pending.position, pending.attack)
+        end
+        return previous.spawnBloodEffect(pending.position)
+    end
     if not types.Player.objectIsInstance(self) and not (pending.attack and pending.attack.brutalContactNormal) then
         burst('blood', pending.position, pending.attack)
     end
-    if not settings.get('bloodEffects') then return previous.spawnBloodEffect(pending.position) end
-end
-
-local function isRedBloodActor(actor)
-    if types.NPC.objectIsInstance(actor) then return true end
-    if types.Creature.objectIsInstance(actor) then
-        local rec = types.Creature.record(actor)
-        return rec ~= nil and (rec.bloodType or 0) == 0
-    end
-    return false
 end
 
 interface.spawnBloodEffect = function(position)
     flushPendingLethalBlood()
-    -- Non-flesh creatures (skeletons, centurions, ghosts, atronachs) keep their own stock blood.
-    if not available or not isRedBloodActor(self) then return previous.spawnBloodEffect(position) end
-    -- Defer the ordinary hit blood puff on a potentially dismembering lethal player
+    -- If Brutal blood effects are manually turned off, fall back to vanilla Morrowind blood
+    -- while keeping independent red wound decals when enabled.
+    if not settings.get('enabled') or not settings.get('bloodEffects') then
+        if available and settings.get('enabled') and settings.get('bloodDecals') and isRedBloodActor(self)
+            and not types.Player.objectIsInstance(self) and not (currentAttack and currentAttack.brutalContactNormal) then
+            burst('blood', position, currentAttack)
+        end
+        return previous.spawnBloodEffect(position)
+    end
+    if not available then return previous.spawnBloodEffect(position) end
+    -- Defer the ordinary hit blood burst on a potentially dismembering lethal player
     -- melee blow so a successful sever replaces it cleanly with the cut blood fountain.
     local dmg = currentAttack and currentAttack.damage and currentAttack.damage.health or 0
     local curHp = types.Actor.stats.dynamic.health(self).current
-    if settings.get('dismemberment') and settings.get('bloodEffects')
+    if isRedBloodActor(self) and settings.get('dismemberment')
         and types.Actor.getBrutalOption('dismemberment')
         and not types.Player.objectIsInstance(self)
         and currentAttack and currentAttack.sourceType == 'melee'
@@ -233,12 +255,11 @@ interface.spawnBloodEffect = function(position)
         pendingLethalBlood = { position = position, attack = currentAttack, ticks = 0 }
         return
     end
-    -- Marks have their own switch. Native placement can record a wound without
-    -- emitting our blood particles; keep stock blood in that combination.
+    -- Route every bloodType (0 red flesh, 1 skeleton bone/dust, 2 Dwemer sparks,
+    -- 3+ custom blood) through the native multi-layer renderer; never spawn vanilla clouds.
     if not types.Player.objectIsInstance(self) and not (currentAttack and currentAttack.brutalContactNormal) then
         burst('blood', position, currentAttack)
     end
-    if not settings.get('bloodEffects') then return previous.spawnBloodEffect(position) end
     -- Keep the stock first-person choice: world blood belongs on the opponent,
     -- while the normal damage vignette communicates wounds to the player.
 end

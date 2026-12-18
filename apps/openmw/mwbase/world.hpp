@@ -653,7 +653,8 @@ namespace MWBase
 
         virtual void removeEffect(std::string_view effectId) = 0;
         virtual void spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
-            const osg::Vec3f& direction, float intensity, bool power) = 0;
+            const osg::Vec3f& direction, float intensity, bool power,
+            int bloodType = 0, std::string_view woundKind = {}) = 0;
         virtual std::map<std::string, double> getBrutalImpactStats() const = 0;
 
 

@@ -46,7 +46,8 @@ namespace MWRender
 
         void removeEffect(std::string_view effectId);
         bool spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
-            const osg::Vec3f& direction, float intensity, bool power);
+            const osg::Vec3f& direction, float intensity, bool power,
+            int bloodType = 0, std::string_view woundKind = {});
         bool spawnBrutalDecapitation(const osg::Vec3f& lowerCenter, const osg::Vec3f& lowerNormal,
             const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity,
             float intensityScale = 1.f);
@@ -63,18 +64,23 @@ namespace MWRender
     private:
         void prewarmBrutalImpacts();
         void updateBrutalParticleBatches(float dt);
+        osg::Vec3f sampleCustomBloodColor(int bloodType);
+        static constexpr int kBrutalTemplateCount = 17;
         // Immutable render templates only. Each spawned particle owns its colors.
-        osg::ref_ptr<osg::Billboard> mBrutalImpactTemplates[6];
+        osg::ref_ptr<osg::Billboard> mBrutalImpactTemplates[kBrutalTemplateCount];
+        bool mBrutalTemplateLit[kBrutalTemplateCount] = {};
         std::vector<osg::ref_ptr<osg::StateSet>> mCutSprayFrames;
+        std::map<int, osg::Vec3f> mCustomBloodColors;
         bool mBrutalPrewarmAttempted = false;
         double mBrutalPrewarmMilliseconds = 0;
-        bool mBrutalCompileQueued[6] = {};
+        bool mBrutalCompileQueued[kBrutalTemplateCount] = {};
         bool mBrutalWarmDrawAttempted = false;
         std::unique_ptr<ClippedRenderPrewarm> mBrutalWarmDraw;
         osg::ref_ptr<osg::PositionAttitudeTransform> mBrutalWarmTransform;
         struct BrutalParticle
         {
             osg::Vec3f position, velocity, direction;
+            osg::Vec3f color{ 1.35f, 1.35f, 1.35f };
             float age = 0.f, life = 0.5f, size = 1.f, endSize = 0.f;
             float gravity = 180.f, drag = 0.f;
             float roll = 0.f, rollRate = 0.f;

@@ -30,10 +30,11 @@ namespace MWRender
             osg::Vec3f axis;
             float aspect = 1.f;
             float roll = 0.f;
+            osg::Vec3f color{ 1.f, 1.f, 1.f };
         };
 
-        BrutalParticleBatch(osg::Billboard* source, osg::StateSet* state)
-            : mSource(source), mState(state)
+        BrutalParticleBatch(osg::Billboard* source, osg::StateSet* state, bool lit = false)
+            : mSource(source), mState(state), mLit(lit)
         {
             setCullingActive(false);
         }
@@ -69,6 +70,11 @@ namespace MWRender
                 buffer.geometry->setVertexArray(buffer.positions);
                 buffer.geometry->setTexCoordArray(0, buffer.uvs, osg::Array::BIND_PER_VERTEX);
                 buffer.geometry->setColorArray(buffer.colors, osg::Array::BIND_PER_VERTEX);
+                if (mLit)
+                {
+                    buffer.normals = new osg::Vec3Array(1);
+                    buffer.geometry->setNormalArray(buffer.normals, osg::Array::BIND_OVERALL);
+                }
                 buffer.draw = new osg::DrawArrays(GL_TRIANGLES);
                 buffer.geometry->addPrimitiveSet(buffer.draw);
             }
@@ -78,10 +84,18 @@ namespace MWRender
             const auto& modelView = *cv->getModelViewMatrix();
             osg::Vec3f camRight(modelView(0, 0), modelView(1, 0), modelView(2, 0));
             osg::Vec3f camUp(modelView(0, 1), modelView(1, 1), modelView(2, 1));
+            osg::Vec3f camBack(modelView(0, 2), modelView(1, 2), modelView(2, 2));
             if (camRight.normalize() < 1e-5f)
                 camRight.set(1.f, 0.f, 0.f);
             if (camUp.normalize() < 1e-5f)
                 camUp.set(0.f, 1.f, 0.f);
+            if (camBack.normalize() < 1e-5f)
+                camBack.set(0.f, 0.f, 1.f);
+            if (buffer.normals)
+            {
+                (*buffer.normals)[0] = camBack;
+                buffer.normals->dirty();
+            }
             mOrderedScratch.assign(mParticles.begin(), mParticles.end());
             std::stable_sort(mOrderedScratch.begin(), mOrderedScratch.end(), [&](const auto& a, const auto& b) {
                 return (a.position * modelView).z() < (b.position * modelView).z();
@@ -126,7 +140,9 @@ namespace MWRender
                         + dirY * (corners[i].z() * scaleY);
                     buffer.positions->push_back(worldPos);
                     buffer.uvs->push_back(uv[i]);
-                    buffer.colors->push_back(osg::Vec4(0, 0, 0, particle.alpha));
+                    buffer.colors->push_back(mLit
+                        ? osg::Vec4(particle.color.x(), particle.color.y(), particle.color.z(), particle.alpha)
+                        : osg::Vec4(0.f, 0.f, 0.f, particle.alpha));
                 }
             }
             buffer.positions->dirty();
@@ -144,6 +160,7 @@ namespace MWRender
             osg::ref_ptr<osg::Vec3Array> positions;
             osg::ref_ptr<osg::Vec2Array> uvs;
             osg::ref_ptr<osg::Vec4Array> colors;
+            osg::ref_ptr<osg::Vec3Array> normals;
             osg::ref_ptr<osg::DrawArrays> draw;
         };
         struct View
@@ -153,6 +170,7 @@ namespace MWRender
         };
         osg::ref_ptr<osg::Billboard> mSource;
         osg::ref_ptr<osg::StateSet> mState;
+        bool mLit = false;
         std::vector<Particle> mParticles;
         std::vector<Particle> mOrderedScratch;
         std::map<osg::Camera*, View> mBuffers;

@@ -785,7 +785,8 @@ namespace MWWorld
 
         void removeEffect(std::string_view effectId) override;
         void spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
-            const osg::Vec3f& direction, float intensity, bool power) override;
+            const osg::Vec3f& direction, float intensity, bool power,
+            int bloodType = 0, std::string_view woundKind = {}) override;
         std::map<std::string, double> getBrutalImpactStats() const override;
 
 

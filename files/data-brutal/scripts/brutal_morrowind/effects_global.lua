@@ -1,14 +1,24 @@
 local settings=require('scripts.brutal_morrowind.settings')
 local world = require('openmw.world')
 local types = require('openmw.types')
-local assetsLoaded = pcall(require, 'scripts.brutal_assets.effects')
 local function available()
-    if not assetsLoaded or type(world.spawnBrutalImpact) ~= 'function'
+    if type(world.spawnBrutalImpact) ~= 'function'
         or type(world.getBrutalImpactStats) ~= 'function' then return false end
     local state = world.getBrutalImpactStats()
     -- Availability describes resources, not the current switches. Local
     -- Combat scripts cache this capability and must resume after re-enabling.
     return state.bloodAvailable == true and state.sparksAvailable == true
+end
+local function actorBloodType(actor)
+    if types.NPC.objectIsInstance(actor) then
+        local rec = types.NPC.record(actor)
+        return rec and rec.bloodType or 0
+    end
+    if types.Creature.objectIsInstance(actor) then
+        local rec = types.Creature.record(actor)
+        return rec and rec.bloodType or 0
+    end
+    return 0
 end
 local function setBloodData(data, fromSave)
     if type(world.setBrutalBloodData) == 'function' then world.setBrutalBloodData(data or '', fromSave) end
@@ -51,10 +61,7 @@ eventHandlers = {
         local actor, player = data.actor, world.players[1]
         if not actor or not actor:isValid() or not actor.enabled or not actor.cell
             or not player or not player.cell or not types.Actor.objectIsInstance(actor) then return end
-        if data.kind == 'blood' and not types.NPC.objectIsInstance(actor) then
-            local rec = types.Creature.objectIsInstance(actor) and types.Creature.record(actor) or nil
-            if not rec or (rec.bloodType or 0) ~= 0 then return end
-        end
+        local bloodType = data.kind == 'blood' and (type(data.bloodType) == 'number' and data.bloodType or actorBloodType(actor)) or nil
         local connected = actor.cell == player.cell or (actor.cell.isExterior and player.cell.isExterior)
         if not connected or not data.position or (data.position - player.position):length() > 2400 then return end
         local maxActorDist = (data.contactExact and types.Actor.isDead(actor)) and 2400 or 450
@@ -66,6 +73,7 @@ eventHandlers = {
                 or not data.contactExact and data.kind == 'sparks' and data.attachment == 'shield' and actor or nil,
             woundKind = data.woundKind,
             woundPart = data.woundPart,
+            bloodType = bloodType,
             attachment = not data.contactExact and data.kind == 'sparks' and data.attachment == 'shield' and 'shield' or nil,
         })
     end,

@@ -7007,9 +7007,9 @@ namespace MWWorld
     }
 
     void World::spawnBrutalImpact(std::string_view kind, const osg::Vec3f& position,
-        const osg::Vec3f& direction, float intensity, bool power)
+        const osg::Vec3f& direction, float intensity, bool power, int bloodType, std::string_view woundKind)
     {
-        mRendering->spawnBrutalImpact(kind, position, direction, intensity, power);
+        mRendering->spawnBrutalImpact(kind, position, direction, intensity, power, bloodType, woundKind);
     }
 
     std::map<std::string, double> World::getBrutalImpactStats() const

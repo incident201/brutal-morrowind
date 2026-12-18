@@ -3064,10 +3064,11 @@ namespace MWMechanics
             outward = osg::Vec3f(0.f, 0.f, 1.f);
         auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
         const osg::Vec3f contact = backstabContact(victim, playerNpc, step, outward);
-        const bool redBlood = victim.get<ESM::NPC>()->mBase->mBloodType == 0;
-        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects && redBlood)
+        const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
+        const bool redBlood = bloodType == 0;
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
         {
-            world->spawnBrutalImpact("blood", contact, outward, 1.8f, true);
+            world->spawnBrutalImpact("blood", contact, outward, 1.8f, true, bloodType, "stab");
         }
         if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
         {
@@ -3747,9 +3748,10 @@ namespace MWMechanics
         if (outward.normalize() < 1e-3f)
             outward = osg::Vec3f(0.f, 1.f, 0.f);
         const osg::Vec3f contact = adrenalineFinisherContact(victim, "Bip01 Spine1", outward);
-        const bool redBlood = victim.get<ESM::NPC>()->mBase->mBloodType == 0;
-        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects && redBlood)
-            world->spawnBrutalImpact("blood", contact, outward, 2.0f, true);
+        const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
+        const bool redBlood = bloodType == 0;
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
+            world->spawnBrutalImpact("blood", contact, outward, 2.0f, true, bloodType, "stab");
         if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
         {
             if (auto* victimNpc = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(victim)))
@@ -3800,9 +3802,9 @@ namespace MWMechanics
         const osg::Vec3f forward(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
         osg::Vec3f outward = -forward;
         const osg::Vec3f contact = adrenalineFinisherContact(victim, "Bip01 Spine1", outward);
-        const bool redBlood = victim.get<ESM::NPC>()->mBase->mBloodType == 0;
-        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects && redBlood)
-            world->spawnBrutalImpact("blood", contact, outward, 2.2f, true);
+        const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
+            world->spawnBrutalImpact("blood", contact, outward, 2.2f, true, bloodType, "kick");
 
         auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
         auto& victimStats = victim.getClass().getCreatureStats(victim);
@@ -3955,9 +3957,10 @@ namespace MWMechanics
 
         osg::Vec3f outward = -flight;
         const osg::Vec3f contact = adrenalineFinisherContact(victim, "Bip01 Neck", outward);
-        const bool redBlood = victim.get<ESM::NPC>()->mBase->mBloodType == 0;
-        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects && redBlood)
-            world->spawnBrutalImpact("blood", contact, outward, 2.2f, true);
+        const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
+        const bool redBlood = bloodType == 0;
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
+            world->spawnBrutalImpact("blood", contact, outward, 2.2f, true, bloodType, "stab");
         if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
         {
             if (auto* victimNpc = dynamic_cast<MWRender::NpcAnimation*>(victimAnim))
