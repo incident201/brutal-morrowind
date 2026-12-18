@@ -56,6 +56,14 @@ def main():
         if GROUP.fullmatch(path.stem):
             add_keys(path, PHASES['hurtwalk'])
             changed += 1
+    # Foot contacts 6004/6005 have different phases on the orc.
+    for folder, walk, run in [('brutal_npc_bow', PHASES['walk1h'], PHASES['run']),
+                              ('brutal_npc_bow_orc', (.25, .75), (.4, .9))]:
+        for path in sorted((args.data / 'Animations' / folder).glob('*bow.kf')):
+            match = GROUP.fullmatch(path.stem.removesuffix('bow'))
+            if match:
+                add_keys(path, walk if match.group(1) == 'walk' else run)
+                changed += 1
     if not changed:
         raise ValueError('No NPC walk or run loops found')
     print(f'Footstep keys in {changed} loops')

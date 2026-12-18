@@ -1560,6 +1560,8 @@ namespace MWRender
         const bool importedNpc = (mPtr.getClass().isNpc() || mCreatureMelee)
             && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr()
             && (pairedNpc || kfname.value().starts_with("animations/brutal_npc/")
+                || kfname.value().starts_with("animations/brutal_npc_bow/")
+                || kfname.value().starts_with("animations/brutal_npc_bow_orc/")
                 || kfname.value().starts_with("animations/brutal_npc_beast/")
                 || kfname.value().starts_with("animations/brutal_npc_wounded/"));
         animsrc->mCreatureMeleeSource = importedNpc && mCreatureMelee;
@@ -1628,7 +1630,9 @@ namespace MWRender
             && (polearm || kfname.value().starts_with("animations/brutal_fp_dagger/"));
         animsrc->mImportedDaggerArms = importedFamily && kfname.value().starts_with("animations/brutal_fp_dagger/");
         animsrc->mImportedPairedArms = paired;
-        animsrc->mImportedBow = kfname.value().starts_with("animations/brutal_fp_bow/");
+        animsrc->mImportedBow = kfname.value().starts_with("animations/brutal_fp_bow/")
+            || kfname.value().starts_with("animations/brutal_npc_bow/")
+            || kfname.value().starts_with("animations/brutal_npc_bow_orc/");
         if (Settings::game().mSmoothAnimTransitions || importedNpc || importedFamily)
         {
             constexpr VFS::Path::ExtensionView yaml("yaml");

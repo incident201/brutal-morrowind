@@ -18,6 +18,7 @@ namespace MWMechanics
         virtual const ESM::Weapon* getWeapon() const { return nullptr; }
         virtual ESM::RefId getSpell() const { return {}; }
         virtual bool isAttackingOrSpell() const { return true; }
+        virtual bool isBackupWeapon(const MWWorld::Ptr&) const { return false; }
         virtual bool isFleeing() const { return false; }
     };
 
@@ -85,14 +86,17 @@ namespace MWMechanics
     private:
         MWWorld::Ptr mAmmunition;
         MWWorld::Ptr mWeapon;
+        bool mBackup;
 
     public:
         /// \a weapon may be empty for hand-to-hand combat
-        ActionWeapon(const MWWorld::Ptr& weapon, const MWWorld::Ptr& ammo = MWWorld::Ptr())
+        ActionWeapon(const MWWorld::Ptr& weapon, const MWWorld::Ptr& ammo = MWWorld::Ptr(), bool backup = false)
             : mAmmunition(ammo)
             , mWeapon(weapon)
+            , mBackup(backup)
         {
         }
+        bool isBackupWeapon(const MWWorld::Ptr& weapon) const override { return mBackup && weapon == mWeapon; }
         /// Equips the given weapon.
         void prepare(const MWWorld::Ptr& actor) override;
         float getCombatRange(bool& isRanged) const override;
@@ -100,9 +104,9 @@ namespace MWMechanics
     };
 
     // Select without equipping, consuming or changing stance. Pickup uses the same priorities as combat.
-    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
+    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade = false);
     float getBestActionRating(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
-    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
+    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade = false);
 
     float getDistanceMinusHalfExtents(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool minusZDist = false);
     float getMaxAttackDistance(const MWWorld::Ptr& actor);

@@ -1753,6 +1753,8 @@ namespace MWRender
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
         mViewmodelSet = brutalPlayerArms ? brutalViewmodelSet() : BrutalViewmodel_Default;
         mNpcPairedModel.clear();
+        mArrowMount.reset();
+        mNpcBowEquipped = false;
         mStandUpArmLowering = 0.f;
         mShieldHeight = mShieldAttackBlend = mShieldRestBlend = 0.f;
         constexpr VFS::Path::NormalizedView brutalSkeleton("meshes/brutal_fp/xbase_anim.1st.nif");
@@ -1885,6 +1887,20 @@ namespace MWRender
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_npc_beast.nif"), smodel);
             // Dark Messiah's wounded guard: used only while the NPC is wounded.
             loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_npc_wounded.nif"), smodel);
+            // Load grip and clips together. Older imports and custom skeletons
+            // without a compatible hand must keep their original bow attachment.
+            if (getNode("Bip01 L Hand") && getNode("Bip01 R Hand")
+                && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("animations/brutal_npc_bow/bowandarrow.kf"))
+                && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("animations/brutal_npc_bow/idlebow.kf")))
+            {
+                loadArrowMount(true);
+                if (mArrowMount)
+                {
+                    loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_npc_bow.nif"), smodel);
+                    if (mNpc->mRace == ESM::RefId::stringRefId("orc"))
+                        loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_npc_bow_orc.nif"), smodel);
+                }
+            }
             // The NPC animation selector is independent of AI tactics.
             if (Settings::game().mBrutalEnabled)
             {
@@ -1926,6 +1942,8 @@ namespace MWRender
         }
         if (!mBeastRace)
             return false;
+        if (path.starts_with("animations/brutal_npc_bow/walk") || path.starts_with("animations/brutal_npc_bow/run"))
+            return true;
         const bool dmBody = path.starts_with("animations/brutal_npc/") || path.starts_with("animations/brutal_npc_wounded/")
             || path.starts_with("animations/brutal_firstperson/");
         if (!dmBody)
@@ -3559,7 +3577,7 @@ namespace MWRender
         }
     }
 
-    static osg::Matrixf computeFirstPersonBowMountAdjust(osg::Node& bowRoot)
+    static osg::Matrixf computeBowMountAdjust(osg::Node& bowRoot, bool npc)
     {
         // Model-independent bow grip fitter (mirrors the runtime shield-strap and melee-hilt
         // fitters below): slice the actual bow mesh across its handle region (excluding morphed
@@ -3737,7 +3755,7 @@ namespace MWRender
         const float brace = std::max(gripCx - restStringX, 4.f);
         // Cant around the seated grip pivot just enough to keep the resting/drawing bowstring
         // outside the left wrist and forearm without detaching the grip from the closed fist.
-        const float roll = std::asin(std::clamp(3.3f / brace, 0.26f, 0.40f));
+        const float roll = npc ? 0.f : std::asin(std::clamp(3.3f / brace, 0.26f, 0.40f));
 
         return osg::Matrixf::translate(-gripCx, -3.6f, -gripCz)
             * osg::Matrixf::rotate(roll, osg::Y_AXIS)
@@ -3751,14 +3769,15 @@ namespace MWRender
         // forward (+X) / string (-X) frame; SceneUtil's "Left" X-mirror would flip the bow
         // backwards so it bends away from the player and pulls the string forward out of view.
         const bool isFirstPersonBow = bonename == sBrutalLeftWeaponBone && mViewmodelSet == BrutalViewmodel_Bow;
-        const bool allowLeftMirror = !isFirstPersonBow;
+        const bool npcBow = bonename == "Brutal Archer Grip";
+        const bool allowLeftMirror = !isFirstPersonBow && !npcBow;
         osg::ref_ptr<osg::Node> attached = attach(model, bonename, bonefilter, isLight, allowLeftMirror);
-        if (isFirstPersonBow && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
-            && !mBodyAwareness && !mShadowOnly && mPtr == MWMechanics::getPlayer())
+        if (npcBow || (isFirstPersonBow && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
+            && !mBodyAwareness && !mShadowOnly && mPtr == MWMechanics::getPlayer()))
         {
             if (osg::Group* parent = attached->getNumParents() > 0 ? attached->getParent(0) : nullptr)
             {
-                mBowMountAdjust = computeFirstPersonBowMountAdjust(*attached);
+                mBowMountAdjust = computeBowMountAdjust(*attached, npcBow);
                 osg::ref_ptr<osg::MatrixTransform> wrapper = new osg::MatrixTransform(mBowMountAdjust);
                 wrapper->addChild(attached);
                 parent->replaceChild(attached, wrapper);
@@ -6553,7 +6572,11 @@ namespace MWRender
     void NpcAnimation::removeIndividualPart(ESM::PartReferenceType type)
     {
         if (type == ESM::PRT_Weapon)
+        {
             mBowMountAdjust.makeIdentity();
+            mNpcBowEquipped = false;
+            mHasLastBowArrowAim = false;
+        }
         if (type == ESM::PRT_Skirt || type == ESM::PRT_LKnee || type == ESM::PRT_RKnee)
             clearRagdollGarmentCoverage();
         mPartPriorities[type] = 0;
@@ -6756,7 +6779,12 @@ namespace MWRender
                     const ESM::RefId weaponTypeId = weapon->get<ESM::Weapon>()->mBase->mData.mType;
                     const std::string& weaponBonename = MWMechanics::getWeaponType(weaponTypeId)->mAttachBone;
 
-                    if (weaponBonename != bonename)
+                    if (weaponTypeId == ESM::WeaponType::MarksmanBow && mArrowMount && getNode("Brutal Archer Grip"))
+                    {
+                        bonename = "Brutal Archer Grip";
+                        mNpcBowEquipped = true;
+                    }
+                    else if (weaponBonename != bonename)
                     {
                         const NodeMap& nodeMap = getNodeMap();
                         NodeMap::const_iterator found = nodeMap.find(weaponBonename);
@@ -7141,10 +7169,11 @@ namespace MWRender
             mPlayerShadowAnimation->showCarriedLeft(mShowCarriedLeft);
     }
 
-    void NpcAnimation::loadArrowMount()
+    void NpcAnimation::loadArrowMount(bool npc)
     {
         mArrowMount.reset();
-        constexpr VFS::Path::NormalizedView path("animations/brutal_fp_bow/arrow-mount.txt");
+        const VFS::Path::NormalizedView path(npc ? "animations/brutal_npc_bow/arrow-mount.txt"
+                                                 : "animations/brutal_fp_bow/arrow-mount.txt");
         if (!mResourceSystem->getVFS()->exists(path))
             return;
         try
@@ -7153,19 +7182,55 @@ namespace MWRender
             std::string word;
             ArrowMount mount;
             int found = 0;
+            osg::Matrixf grip;
+            bool hasGrip = false;
             while (*stream >> word)
             {
+                if (npc && word == "grip")
+                {
+                    for (int r = 0; r < 4; ++r)
+                        for (int c = 0; c < 3; ++c)
+                            if (!(*stream >> grip(r, c)) || !std::isfinite(grip(r, c)))
+                                return;
+                    hasGrip = true;
+                    continue;
+                }
                 osg::Vec3f* target = word == "nock" ? &mount.mNock
                     : word == "rest"                ? &mount.mRest
                     : word == "hold"                ? &mount.mHold
                                                     : nullptr;
                 if (target == nullptr)
                     continue;
-                *stream >> target->x() >> target->y() >> target->z();
-                ++found;
+                if (!(*stream >> target->x() >> target->y() >> target->z()))
+                    return;
+                found |= word == "nock" ? 1 : word == "rest" ? 2 : 4;
             }
-            if (found >= 2)
-                mArrowMount = mount;
+            if ((found & 3) != 3)
+                return;
+            if (npc)
+            {
+                if (!hasGrip || found != 7)
+                    return;
+                auto bone = new osg::MatrixTransform(grip);
+                bone->setName("Brutal Archer Grip");
+                getNodeMap().at("Bip01 L Hand")->addChild(bone);
+                mNodeMap.emplace(bone->getName(), bone);
+                // Both wrists and the weapon morph must have advanced before fitting.
+                struct ArcherPose final : osg::NodeCallback
+                {
+                    osg::observer_ptr<NpcAnimation> mOwner;
+                    explicit ArcherPose(NpcAnimation* owner) : mOwner(owner) {}
+                    void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
+                    {
+                        traverse(node, visitor);
+                        osg::ref_ptr<NpcAnimation> owner;
+                        if (mOwner.lock(owner) && owner->mNpcBowEquipped)
+                            owner->fitNockedArrow();
+                    }
+                };
+                mObjectRoot->addUpdateCallback(new ArcherPose(this));
+            }
+            mArrowMount = mount;
         }
         catch (const std::exception& e)
         {
@@ -7196,7 +7261,7 @@ namespace MWRender
             return std::nullopt;
         // The rest moves with the fitted bow, including its mesh-specific grip correction.
         osg::Vec3f rest = mArrowMount->mRest * *left;
-        if (const auto bowMount = getBoneWorldMatrix(sBrutalLeftWeaponBone))
+        if (const auto bowMount = getBoneWorldMatrix(mNpcBowEquipped ? "Brutal Archer Grip" : sBrutalLeftWeaponBone))
         {
             const osg::Vec3f restLocal = rest * osg::Matrixf::inverse(*bowMount);
             rest = (restLocal * mBowMountAdjust) * *bowMount;
@@ -7304,7 +7369,7 @@ namespace MWRender
     void NpcAnimation::fitBowstring()
     {
         osg::Node* weaponNode = mObjectParts[ESM::PRT_Weapon] ? mObjectParts[ESM::PRT_Weapon]->getNode() : nullptr;
-        if (!mArrowMount || mViewMode != VM_FirstPerson || mViewmodelSet != BrutalViewmodel_Bow || !weaponNode)
+        if (!mArrowMount || (!mNpcBowEquipped && (mViewMode != VM_FirstPerson || mViewmodelSet != BrutalViewmodel_Bow)) || !weaponNode)
         {
             mBowstringMorphs.clear();
             mBowstringWeaponNode = nullptr;
@@ -7329,8 +7394,11 @@ namespace MWRender
         const bool fast = fastStart >= 0.f && time >= fastStart;
         const float pullStart = getTextKeyTime(fast ? "bowandarrow: shoot fast min attack" : "bowandarrow: shoot min attack");
         const float maxAttack = getTextKeyTime(fast ? "bowandarrow: shoot fast max attack" : "bowandarrow: shoot max attack");
+        // The NPC clip has a hold between maximum draw and the power
+        // stroke. The vanilla weight curve starts unloading much earlier.
+        const float stroke = mNpcBowEquipped ? getTextKeyTime("bowandarrow: shoot min hit") : maxAttack;
         const bool drawingOrHolding
-            = mAmmunition && time >= 0.f && pullStart >= 0.f && maxAttack >= 0.f && time <= maxAttack + 0.01f;
+            = mAmmunition && time >= 0.f && pullStart >= 0.f && stroke >= 0.f && time <= stroke + .005f;
 
         float engage = 0.f;
         if (drawingOrHolding)
@@ -7346,6 +7414,14 @@ namespace MWRender
             if (!morph.mGeometry.lock(geom) || !morph.mLiveOffsets || geom->getMorphTargetList().size() < 2)
                 continue;
 
+            if (mNpcBowEquipped && mAmmunition && time >= pullStart && stroke > pullStart)
+            {
+                const float release = getTextKeyTime("bowandarrow: shoot release");
+                const float draw = std::clamp((time - pullStart) / (maxAttack - pullStart), .06f, 1.f);
+                const float hold = std::clamp((release - time) / std::max(.01f, release - stroke), 0.f, 1.f);
+                geom->getMorphTarget(1).setWeight(draw * hold);
+                geom->dirty();
+            }
             const float w = geom->getMorphTarget(1).getWeight();
             osg::Vec3f desiredPull = morph.mLastDrawPull;
 
@@ -7357,8 +7433,9 @@ namespace MWRender
                     const osg::Matrixf morphToWorld = osg::computeLocalToWorld(paths.front());
                     const osg::Vec3f nockLocal = nockWorld * osg::Matrixf::inverse(morphToWorld);
                     osg::Vec3f rawPull = nockLocal - morph.mRestNock;
-                    // Bowstrings only pull backward toward the archer (-X in Morrowind bow space).
-                    if (rawPull.x() > 0.f)
+                    // The steel shortbow has a rotated geometry node. Test
+                    // against this mesh's draw vector in morph-local space.
+                    if (rawPull * morph.mOrigNockDelta < 0.f)
                         rawPull.set(0.f, 0.f, 0.f);
                     const osg::Vec3f actualPull = rawPull * engage;
                     morph.mLastDrawPull = actualPull;
@@ -7545,8 +7622,8 @@ namespace MWRender
         if (!mAmmunition)
             mHasLastBowArrowAim = false;
 
-        if (mArrowMount && mNockedArrow && mAmmunition && mViewMode == VM_FirstPerson
-            && mViewmodelSet == BrutalViewmodel_Bow && mNockedArrow->getNumParents() > 0)
+        if (mArrowMount && mNockedArrow && mAmmunition
+            && (mNpcBowEquipped || (mViewMode == VM_FirstPerson && mViewmodelSet == BrutalViewmodel_Bow)) && mNockedArrow->getNumParents() > 0)
         {
             const auto right = getBoneWorldMatrix("Bip01 R Hand");
             const auto rest = getBowRestWorld();
@@ -7566,7 +7643,8 @@ namespace MWRender
                 const bool hideEarlyFast = fast && fastNock >= 0.f && time < fastNock - 0.04f;
                 mNockedArrow->setNodeMask(hideEarlyFast ? 0u : ~0u);
 
-                const bool launching = maxAttack >= 0.f && time > maxAttack + 0.005f;
+                const float stroke = mNpcBowEquipped ? getTextKeyTime("bowandarrow: shoot min hit") : maxAttack;
+                const bool launching = stroke >= 0.f && time > stroke + 0.005f;
                 osg::Vec3f nock = *nockOpt;
                 osg::Vec3f forward = *rest - nock;
                 bool validForward = false;
@@ -7633,7 +7711,7 @@ namespace MWRender
         WeaponAnimation::attachArrow(mPtr);
 
         // The Dark Messiah bow: the arrow follows the fingers that hold it, not the bow's own arrow bone.
-        if (mArrowMount && mAmmunition && mViewMode == VM_FirstPerson && mViewmodelSet == BrutalViewmodel_Bow)
+        if (mArrowMount && mAmmunition && (mNpcBowEquipped || (mViewMode == VM_FirstPerson && mViewmodelSet == BrutalViewmodel_Bow)))
         {
             osg::ref_ptr<osg::Node> arrow = mAmmunition->getNode();
             if (arrow->getNumParents() > 0)
@@ -7659,10 +7737,9 @@ namespace MWRender
         MWWorld::ConstContainerStoreIterator ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
         if (ammo != inv.end() && !ammo->getClass().getEnchantment(*ammo).empty())
         {
-            osg::Group* bone = getArrowBone();
-            if (bone != nullptr && bone->getNumChildren())
+            if (mAmmunition)
                 SceneUtil::addEnchantedGlow(
-                    bone->getChild(0), mResourceSystem, ammo->getClass().getEnchantmentColor(*ammo));
+                    mAmmunition->getNode(), mResourceSystem, ammo->getClass().getEnchantmentColor(*ammo));
         }
 
         updateQuiver();
@@ -7696,6 +7773,8 @@ namespace MWRender
         if (ammoType.empty())
             return nullptr;
 
+        if (mNpcBowEquipped)
+            return getNodeMap().at("Bip01 R Hand").get();
         // Try to find and attachment bone in actor's skeleton, otherwise fall back to the ArrowBone in weapon's mesh
         osg::Group* bone = getBoneByName(MWMechanics::getWeaponType(ammoType)->mAttachBone);
         if (bone == nullptr)

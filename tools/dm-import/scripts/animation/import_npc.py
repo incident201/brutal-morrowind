@@ -107,6 +107,7 @@ class GuardImporter(Importer):
         self.mapping=dict(self.mapping,**{'Weapon Bone':'__native_weapon','Shield Bone':'__source_shield'})
         # Optional right-hand goal: {'point': handle position over the feet, 'profile': t -> 0..1}.
         self.reach=None
+        self.archer_aim=None
 
     def blended(self,clip,toward,weight):
         """The clip with every bone only `weight` of the way from `toward`'s first frame."""
@@ -185,10 +186,15 @@ class GuardImporter(Importer):
             for target,source in self.mapping.items():
                 if weights.get(source,1)==0 and target in fallback:pose[target]=fallback[target]
         world=self.target_world(pose)
+        if self.archer_aim and base[2].name == '@bow_attack':
+            self.archer_aim.shoulders(time, pose, world)
+            world=self.target_world(pose)
         for side,names in SIDES.items():
             clav,upper,fore,hand=names['mw'];_,ds,de,dh=names['dm'];scale=self.arm_scale[side]
             shoulder=world[upper][:3,3];Rh=self.basis@dm[dh][:3,:3]@self.hand_map[side]
             target=shoulder+scale*self.basis@(dm[dh][:3,3]-dm[ds][:3,3])
+            if self.archer_aim and base[2].name == '@bow_attack':
+                target, Rh = self.archer_aim.wrist(side, time, world, target, Rh)
             if side == 'L' and base[2].name == '@attack_grab':
                 # The orc can hold a human above the floor with a level forearm.
                 # A human attacker has to raise the arm and keep the held body
@@ -196,7 +202,7 @@ class GuardImporter(Importer):
                 weight = np.interp(time * base[2].fps, [0, 6, 32, 63, 67, 73], [0, 14, 17, 15, 26, 0])
                 target[2] += weight
                 target[1] = max(target[1], min(weight / 14., 1.) * 39.)
-            if side=='R':
+            if side=='R' and not base[2].name.lower().startswith(('@bow_', 'anm_bow_', '@grab_bow', '@drop_bow')):
                 handle=dm[self.attachments['RightHand'][0]]@self.attachments['RightHand'][1]@self.sword_idle
                 target=shoulder+scale*self.basis@(handle[:3,3]-dm[ds][:3,3])-Rh@self.nodes['Weapon Bone'].translation
                 if self.reach is not None:
@@ -210,6 +216,8 @@ class GuardImporter(Importer):
             d=np.clip(distance,abs(L1-L2)+1e-3,L1+L2-1e-3);target=shoulder+axis*d
             normal=self.basis@dm[de][:3,:3]@self.dm_hinge[side];bend=cross(axis,normal)
             if norm(bend)<1e-6:bend=cross(axis,[0,0,1])
+            if self.archer_aim and base[2].name == '@bow_attack':
+                bend = self.archer_aim.elbow(side, time, axis, bend)
             bend/=norm(bend);a=(L1*L1-L2*L2+d*d)/(2*d)
             elbow=shoulder+axis*a+bend*np.sqrt(max(L1*L1-a*a,0))
             normal=cross(elbow-shoulder,target-elbow);normal/=norm(normal)
@@ -219,7 +227,12 @@ class GuardImporter(Importer):
             local=Rf.T@Rh;twist=np.arctan2(local[2,1]-local[1,2],local[1,1]+local[2,2])
             if side in self.roll_state:
                 prev=self.roll_state[side];twist=prev+np.arctan2(np.sin(twist-prev),np.cos(twist-prev))
-            self.roll_state[side]=twist;c,s=np.cos(twist/2),np.sin(twist/2)
+            self.roll_state[side]=twist
+            if self.archer_aim and base[2].name == '@bow_attack':
+                # Native elbows are simple hinges. Do not feed half of
+                # every hand roll into a segmented sleeve at full draw.
+                twist *= 1. - .38 * self.archer_aim.weight(time)
+            c,s=np.cos(twist/2),np.sin(twist/2)
             Rf=Rf@np.array([[1,0,0],[0,c,-s],[0,s,c]])
             pose[upper]=matrix_quat(world[clav][:3,:3].T@Ru)
             pose[fore]=matrix_quat(Ru.T@Rf);pose[hand]=matrix_quat(Rf.T@Rh)
@@ -297,9 +310,24 @@ class GuardImporter(Importer):
                                                     'brutal_npc_bow_kick') or group.startswith((
                 'hit','brutal_clinch','brutal_npc_dodge','brutal_npc_bash','brutal_npc_kick',
                 'brutal_npc_block_attack','brutal_npc_attack'))
+            archer = out.name.startswith('brutal_npc_bow')
             relaxed = matrix_quat(self.nodes[name].rotation)
             q=q if armed or (group in ('brutal_npc_grab', 'brutal_player_held') and name.startswith('Bip01 R')) else relaxed
             keys=[[rows[0][0],*q],[rows[-1][0],*q]]
+            if archer:
+                # Close the bow hand around the grip. The string hand hooks the
+                # nock only from the quiver pickup to the release.
+                if name.startswith('Bip01 L'):
+                    right = self.grip[name.replace(' L ', ' R ')]
+                    held = right * np.array([1., -1., -1., 1.])
+                    keys = [[0., *held], [rows[-1][0], *held]]
+                else:
+                    keys = [[0., *relaxed], [rows[-1][0], *relaxed]]
+                    if group == 'bowandarrow':
+                        marks = dict((label, t) for t, label in textkeys)
+                        grab, loose = marks['shoot attach'], marks['shoot release']
+                        hook = sample_quaternion(np.array([relaxed, self.grip[name]]), .7)
+                        keys[1:1] = [[grab-.1, *relaxed], [grab, *hook], [loose, *hook], [loose+.09, *relaxed]]
             if group == 'brutal_npc_grab' and name.startswith('Bip01 L'):
                 marks = {label: float(t) for t, label in textkeys}
                 contact, release = marks['grab contact'], marks['grab release']
@@ -313,14 +341,15 @@ class GuardImporter(Importer):
             ctrl.data.translations=nif.NiPosData(keys=np.array([[0,*self.nodes[name].translation]],np.float32))
         stream.save(path)
         yaml=f"blending_rules:\n  - from: '*'\n    to: '*'\n    easing: linear\n    duration: {blend_duration:g}\n"
-        for attack in ('chop','slash','thrust'):
+        for attack in (() if out.name.startswith('brutal_npc_bow') else ('chop','slash','thrust')):
             for source,target in [(attack+' start',attack+' max attack')]+[(attack+' max attack',attack+' '+strength+' follow start') for strength in ('small','medium','large')]:
                 yaml+=f"  - from: 'weapononehand:{source}'\n    to: 'weapononehand:{target}'\n    easing: linear\n    duration: 0\n"
         yaml+="  - from: ''\n    to: '*'\n    easing: linear\n    duration: 0\n"
         path.with_suffix('.yaml').write_text(yaml)
         check=nif.NiStream();check.load(path)
         assert all(np.isfinite(c.data.rotations.keys).all() for c in check.root.controllers)
-        self.group_records[group]={'segments':self.segment_records,'markers':[(float(t),label) for t,label in textkeys]}
+        record = 'orc_' + group if out.name == 'brutal_npc_bow_orc' else group
+        self.group_records[record]={'segments':self.segment_records,'markers':[(float(t),label) for t,label in textkeys]}
         self.segment_records=[]
 
     def stride_velocity(self, group, times, poses, direction):
@@ -744,6 +773,10 @@ def main():
     i.weapon_guard(wounded,(('chop','@attack_wounded_1'),('slash','@attack_wounded_2'),('thrust','@attack_wounded_1')))
     wounded_records,i.group_records=i.group_records,records
     i.player_grab(out)
+    from import_npc_bow import write_archer
+    records, i.group_records = i.group_records, {}
+    write_archer(i, out.parent / 'brutal_npc_bow', sample_quaternion)
+    bow_records, i.group_records = i.group_records, records
     if a.native_guard_animation is not None:
         paired=write_native_paired_guards(a.skeleton,a.native_guard_animation,a.output)
         i.group_records.update(paired['groups'])
@@ -754,10 +787,12 @@ def main():
         'inputs':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (a.skeleton,a.grip_animation,i.attachment_model,a.work_dir/'npc_orc_animations_combat.mdl',a.work_dir/'player_animations.mdl',a.work_dir/'player_head_mvt.mdl',*native_guard_sources)},
         'coverage':{'converted':['idle','one-handed sword','shield block','hanging weapon guard','small upper-body hit reactions','heavy full-body kick reaction','walk/run in four directions',
                                  'wounded idle, hurt walk and one-handed attacks','weapon pickup from the ground and from a table',
-                                 'paired NPC grab and player lift with head motion']
+                                 'paired NPC grab and player lift with head motion', 'guard and orc archery']
                     +(['native paired close/wide weapon guards'] if native_guard_sources else []),
-                    'fallback':['two-handed melee attacks and locomotion','hand-to-hand','bow','crossbow','thrown weapons','spell casting','sneak','jump','death/get-up']},
-        'groups':i.group_records,'wounded_groups':wounded_records,
+                    'fallback':['two-handed melee attacks and locomotion','hand-to-hand','crossbow','thrown weapons','spell casting','sneak','jump','death/get-up']},
+        'groups':i.group_records,'wounded_groups':wounded_records,'bow_groups':bow_records,
+        'bow_outputs':{str(path.relative_to(a.output)):hashlib.sha256(path.read_bytes()).hexdigest()
+                       for path in sorted(out.parent.glob('brutal_npc_bow*/*')) if path.is_file()},
         'wounded_outputs':{path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(wounded.iterdir()) if path.suffix in ('.kf','.yaml')},
         'arm_scales':i.arm_scale,
         'attachments':{name:{'parent':parent,'matrix':matrix.tolist()} for name,(parent,matrix) in i.attachments.items() if name in ('RightHand','LeftShield')},

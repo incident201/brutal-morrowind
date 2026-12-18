@@ -471,7 +471,8 @@ namespace MWRender
         osg::Vec3f mLastBowArrowForward{ 0.f, 1.f, 0.f };
         bool mHasLastBowArrowAim = false;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBowArmSourcePose;
-        void loadArrowMount();
+        void loadArrowMount(bool npc = false);
+        bool mNpcBowEquipped = false;
         std::optional<osg::Vec3f> getBowNockWorld() const;
         std::optional<osg::Vec3f> getBowRestWorld() const;
         std::optional<osg::Vec3f> getBowstringNockWorld() const;

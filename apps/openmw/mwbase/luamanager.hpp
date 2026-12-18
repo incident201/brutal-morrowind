@@ -205,6 +205,8 @@ namespace MWBase
             // Set by the compatibility bridge when an external AI/tactics mod (e.g. Take Cover,
             // Fair Care) is active on this actor so _onBrutalExternalAiUpdated runs after mod scripts.
             bool mBrutalExternalAiObserve = false;
+            bool mBrutalTakeCover = false;
+            bool mBrutalExternalRanged = false;
 
             bool mJump = false;
             bool mRun = false;

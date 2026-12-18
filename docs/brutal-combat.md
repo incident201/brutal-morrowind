@@ -718,6 +718,89 @@ Implementation: [AI movement](../apps/openmw/mwmechanics/aicombat.cpp),
 [spell selection](../apps/openmw/mwmechanics/spellpriority.cpp), and
 [character controller](../apps/openmw/mwmechanics/character.cpp).
 
+## NPC archery
+
+Recipe 62 imports separate guard and orc stances, walks, runs, dodges,
+searches and shots. Orcs use the shorter orc draw and release. Both styles
+use the upright parts of their own pickup and drop animations for equipment
+changes. Each has four movement directions. The engine rotates movement for
+diagonal travel. The existing ranged kick remains shared.
+
+The vanilla chest follows Spine1 while the clavicles follow the neck.
+The importer keeps both upper arms seated in the chest as the head turns.
+For stationary clips it fits the pelvis and both knees to a common stance
+for that style, using the target leg lengths and each foot's bind height.
+The importer checks ankle positions and orientation, shoulder drift during
+the draw and arrow alignment at full draw. The renderer seats the actual
+bow handle in the left hand and fits the arrow and string to the right
+fingers. Classic NPC animations and installations without this import keep
+their original attachment.
+
+Dark Messiah NPC combat enables short retreats, reactive sidesteps and
+firing positions. The planner tests ground, a swept actor path, and a
+sampled projectile arc including other actors. A cover position needs a
+reachable firing point. Archers can draw behind an obstacle, step out and
+check again before releasing. They recheck the route and shelter before
+returning. If the target disappears nearby, the archer briefly searches
+toward the last sighting before normal pursuit resumes. A blocked move
+times out and repeated retreats trigger a longer pause.
+
+Between attacks, sustained pressure, close contact or an opponent closing
+fast enough to reach melee range within 0.65 seconds can trigger a switch
+to a usable melee weapon. The archer keeps it for at least 1.8 seconds and
+needs both distance and a clear shot to return to the bow. If the target
+breaks away during that delay, the archer holds a clear firing lane instead
+of chasing with the backup weapon. Marksman skill and fatigue influence
+lead, reaction time and shot recovery. Ranged dodges use the attack phase
+and the same aim and occlusion test as shield defence.
+
+Archers measure the time between observations and predict where the target
+will be when the arrow arrives, including movement directly away from the
+shooter. The air trajectory uses the arrow's launch speed and gravity.
+
+At the start of each draw the NPC samples one angular error. With modified
+Marksman divided by 100 as M and remaining fatigue divided by maximum
+fatigue as F (both clamped to 0–1), the horizontal limit in degrees is
+`0.12 + 2.8 × (1 − M)² + 1.4 × (1 − F)²`. The vertical limit is 65% of
+that spread. A uniform direction and uniform radius favour the centre.
+The offset stays fixed in aim space as the archer tracks the target.
+The same angular error therefore produces a wider miss at longer range.
+
+While drawing, an archer turns toward the visible opponent with the
+horizontal lead from the last observation. Turning in place keeps the
+bow stance through release so the fallback turn cannot swing the arrow
+origin to one side. A moving archer still plays the appropriate steps.
+The final obstruction check includes lead and aim error. Once released, an NPC's arrow
+follows its launch trajectory even if the player changes direction.
+An archer finishes the shot before chasing a visible target beyond bow
+range. On re-entry the archer closes to about three quarters of that range
+or spends up to four more seconds closing, whichever comes first. This
+keeps the pathfinder from steering the shot towards the ground.
+
+Nearby archers with sight of each other and the same opponent share a
+temporary line of engagement. They claim separate points on an arc in
+lateral order, preserving the original center as each archer moves. One
+moves during a partner's early draw. The others keep firing, then can move
+in turn. If cover fire never comes, a bounded delay lets the waiting archer
+resume shooting. Claimed firing points, shelter and active destinations are
+excluded from other archers' choices. Each archer owns its own plan in the
+combat package. There is no persistent squad state. A shield bearer can
+provide an offset firing position with a clear arc. The planner uses short
+direct moves and leaves longer detours to the normal pathfinder.
+
+Take Cover owns ranged evasion and firing positions when its interface is
+present. The bridge observes its movement and firing controls, Mercy's
+combat state and Fair Care's healing windows. A live control write, an
+explicit pause or a non-combat routine still takes precedence. If Mercy
+falls back to engine AI with a stale behavior flag, Brutal makes the
+combat decision. This lets a cornered archer draw a blade after a kick.
+If Mercy then takes over melee, the engine can restore the bow between
+actions only while the same backup weapon is equipped. NPC archery uses
+the existing N'Garde compatibility controls.
+
+See [archer tactics](../apps/openmw/mwmechanics/archertactics.cpp) and
+[bow conversion](../tools/dm-import/scripts/animation/import_npc_bow.py).
+
 ## Ground-finisher victim recovery
 
 Starting a ground finisher requires a prone hostile NPC either strictly below

@@ -83,6 +83,10 @@ namespace MWLua
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiManaged = v; };
         selfAPI["_setBrutalExternalAiBlockNative"]
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiBlockNative = v; };
+        selfAPI["_setBrutalRangedControl"] = [](SelfObject& self, bool takeCover, bool occupied) {
+            self.mControls.mBrutalTakeCover = takeCover;
+            self.mControls.mBrutalExternalRanged = occupied;
+        };
         selfAPI["_setBrutalExternalAiObserve"]
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiObserve = v; };
         selfAPI["_getBrutalExternalAiState"] = [](SelfObject& self) -> std::tuple<int, bool, bool, float, bool> {

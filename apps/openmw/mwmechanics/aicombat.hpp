@@ -2,6 +2,7 @@
 #define GAME_MWMECHANICS_AICOMBAT_H
 
 #include "aitemporarybase.hpp"
+#include "archertactics.hpp"
 #include "brutalcounter.hpp"
 #include "brutalmissileguard.hpp"
 
@@ -27,10 +28,13 @@ namespace MWMechanics
 {
     class Action;
 
+    bool aimsMissileAt(const MWWorld::Ptr& shooter, const MWWorld::Ptr& defender);
+
     /// \brief This class holds the variables AiCombat needs which are deleted if the package becomes inactive.
     struct AiCombatStorage : AiTemporaryBase
     {
         float mAttackCooldown;
+        ArcherTactics mArcher;
         AiReactionTimer mReaction;
         float mTimerCombatMove;
         bool mReadyToAttack;

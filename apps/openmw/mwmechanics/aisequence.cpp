@@ -142,6 +142,12 @@ namespace MWMechanics
         return mNumCombatPackages > 0;
     }
 
+    const ArcherTactics* AiSequence::getArcherTactics() const
+    {
+        const auto* combat = mAiState.getPtr<AiCombatStorage>();
+        return combat && isInCombat() && !combat->isFleeing() ? &combat->mArcher : nullptr;
+    }
+
     bool AiSequence::isInPursuit() const
     {
         return mNumPursuitPackages > 0;

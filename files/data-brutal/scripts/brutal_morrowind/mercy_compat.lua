@@ -226,7 +226,17 @@ local function releaseMercyOnly()
     applyPause(false, false)
 end
 
+-- Take Cover may hold a shot before isRepositioning() becomes true. C++ also
+-- checks for a pending Lua control write in that window. Never pause either mod
+-- just because a bow is drawn.
+local function setRangedControl(hasTC, occupied)
+    if omwself._setBrutalRangedControl then
+        omwself:_setBrutalRangedControl(hasTC, occupied)
+    end
+end
+
 local function releaseAll()
+    setRangedControl(false, false)
     releaseMercyOnly()
     setSuppress(false)
     setManaged(false)
@@ -249,6 +259,7 @@ local function onExternalAiUpdated()
     local mercyActive = mercy ~= nil and mercy.enabled ~= false
 
     if not mercyActive then
+        setRangedControl(hasTC, otherSuppress or tcEvading)
         releaseMercyOnly()
         setObserve(hasTC or hasFC)
         -- If Mercy is installed and only paused by Take Cover's ranged dodge,
@@ -282,9 +293,14 @@ local function onExternalAiUpdated()
     end
 
     setObserve(hasTC or hasFC)
+    -- Mercy clears vanillaBehavior before it can return through a fallback
+    -- path with engine AI enabled. After a kick this can persist indefinitely.
+    -- Explicit locks still win. Otherwise use actual AI ownership and control
+    -- writes in AiCombat so Brutal can choose a blade on the first free tick.
+    setRangedControl(hasTC, otherSuppress or tcEvading or not inFight or blockNative)
     setSuppress(not inFight or blockNative or otherSuppress)
     -- Native follow-ups must respect the same pause if Mercy hands navigation back.
-    setBlockNative(blockNative or otherSuppress or (inFight and postActionTimer > 0))
+    setBlockNative(blockNative or otherSuppress or tcEvading or (inFight and postActionTimer > 0))
 end
 
 local function onUpdate(dt)

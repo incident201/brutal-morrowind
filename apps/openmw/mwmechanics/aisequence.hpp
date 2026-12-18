@@ -26,6 +26,7 @@ namespace ESM
 
 namespace MWMechanics
 {
+    struct ArcherTactics;
     class AiPackage;
     class CharacterController;
 
@@ -115,6 +116,9 @@ namespace MWMechanics
 
         /// Is there any combat package?
         bool isInCombat() const;
+
+        /// Read only during this update. Never create or replace another actor's package state.
+        const ArcherTactics* getArcherTactics() const;
 
         /// Is there any pursuit package.
         bool isInPursuit() const;

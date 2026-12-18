@@ -58,7 +58,7 @@ namespace
     std::string_view chooseBestAttack(const ESM::Weapon* weapon);
 
     osg::Vec3f AimDirToMovingTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-        const osg::Vec3f& vLastTargetPos, float duration, ESM::RefId weapType, float strength);
+        const osg::Vec3f& vLastTargetPos, float duration, ESM::RefId weapType, float strength, bool archer);
 
     bool hitAttemptMatchesTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
     {
@@ -69,6 +69,39 @@ namespace
 
 namespace MWMechanics
 {
+    bool aimsMissileAt(const MWWorld::Ptr& shooter, const MWWorld::Ptr& defender)
+    {
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto origin = getMeleeAim(shooter).first;
+        const auto& rotation = shooter.getRefData().getPosition().rot;
+        // Match WeaponAnimation::releaseArrow's world-space orientation.
+        const osg::Quat orientation = osg::Quat(rotation[0], osg::Vec3f(-1, 0, 0))
+            * osg::Quat(rotation[2], osg::Vec3f(0, 0, -1));
+        const osg::Vec3f direction = orientation * osg::Vec3f(0, 1, 0);
+        const auto position = defender.getRefData().getPosition().asVec3();
+        const float yaw = defender.getRefData().getPosition().rot[2];
+        const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+        if ((origin - position) * forward <= 0.f)
+            return false;
+        const auto half = world->getHalfExtents(defender, true);
+        const float radius = std::max(half.x(), half.y()) + 12.f;
+        const osg::Vec3f minimum = position - osg::Vec3f(radius, radius, 8.f);
+        const osg::Vec3f maximum = position + osg::Vec3f(radius, radius, half.z() * 2.f + 12.f);
+        if (!BrutalMissileGuard::aimsAtBody(origin, direction, minimum, maximum))
+            return false;
+        // A nearer actor or solid cover can own the aim even though both
+        // opponents fall on the same line. Recheck this ray without the AI's
+        // slower general LOS cache.
+        const auto center = position + osg::Vec3f(0, 0, half.z());
+        const float distance = (center - origin) * direction;
+        if (distance <= 0.f)
+            return false;
+        constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+            | MWPhysics::Layers::DOOR | MWPhysics::Layers::ACTOR | MWPhysics::Layers::DYNAMIC_WORLD;
+        const auto hit = world->getRayCasting()->castRay(origin, origin + direction * distance, { shooter }, {}, mask);
+        return !hit.mHit || hit.mHitObject == defender;
+    }
+
     namespace
     {
         // npc_guard.qct zones and timings, converted from DM inches to Morrowind units.
@@ -389,39 +422,6 @@ namespace MWMechanics
             return characterController.startBrutalNpcAction(escape, target, intent, &group);
         }
 
-        bool aimsMissileAt(const MWWorld::Ptr& shooter, const MWWorld::Ptr& defender)
-        {
-            const auto world = MWBase::Environment::get().getWorld();
-            const auto origin = getMeleeAim(shooter).first;
-            const auto& rotation = shooter.getRefData().getPosition().rot;
-            // Match WeaponAnimation::releaseArrow's world-space orientation.
-            const osg::Quat orientation = osg::Quat(rotation[0], osg::Vec3f(-1, 0, 0))
-                * osg::Quat(rotation[2], osg::Vec3f(0, 0, -1));
-            const osg::Vec3f direction = orientation * osg::Vec3f(0, 1, 0);
-            const auto position = defender.getRefData().getPosition().asVec3();
-            const float yaw = defender.getRefData().getPosition().rot[2];
-            const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
-            if ((origin - position) * forward <= 0.f)
-                return false;
-            const auto half = world->getHalfExtents(defender, true);
-            const float radius = std::max(half.x(), half.y()) + 12.f;
-            const osg::Vec3f minimum = position - osg::Vec3f(radius, radius, 8.f);
-            const osg::Vec3f maximum = position + osg::Vec3f(radius, radius, half.z() * 2.f + 12.f);
-            if (!BrutalMissileGuard::aimsAtBody(origin, direction, minimum, maximum))
-                return false;
-            // A nearer actor or solid cover can own the aim even though both
-            // opponents fall on the same line. Recheck this ray without the AI's
-            // slower general LOS cache.
-            const auto center = position + osg::Vec3f(0, 0, half.z());
-            const float distance = (center - origin) * direction;
-            if (distance <= 0.f)
-                return false;
-            constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
-                | MWPhysics::Layers::DOOR | MWPhysics::Layers::ACTOR | MWPhysics::Layers::DYNAMIC_WORLD;
-            const auto hit = world->getRayCasting()->castRay(origin, origin + direction * distance, { shooter }, {}, mask);
-            return !hit.mHit || hit.mHitObject == defender;
-        }
-
         // True when the attacker is looking directly toward a defender who is facing them.
         bool aimsMeleeAt(const MWWorld::Ptr& attacker, const MWWorld::Ptr& defender)
         {
@@ -648,6 +648,23 @@ namespace MWMechanics
             storage.mDmPursuing = storage.mDmTargetWithdrawing = storage.mDmHaveTargetPosition = false;
             storage.mDmTargetAwaySpeed = storage.mDmTargetSpeed = storage.mDmActorTowardSpeed = 0.f;
             storage.mDmRetreatPursuit = 0.f;
+        }
+
+        // A temporary weapon commitment should not turn into a long chase.
+        // Keep the new firing lane through the next decision tick. A blocked
+        // lane, a new target or a different weapon immediately ends the wait.
+        bool waitingForBow(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const AiCombatStorage& storage, double now)
+        {
+            const auto& archer = storage.mArcher;
+            if (archer.mKeepBladeUntil <= 0. || now > archer.mKeepBladeUntil + .5 || !storage.mLOS
+                || storage.mUseCustomDestination || archer.mPressureTarget != target.getCellRef().getRefNum()
+                || getDistanceToBounds(actor, target) <= 265.f || !ArcherTactics::enabled(actor)
+                || isTargetMagicallyHidden(target))
+                return false;
+            auto& inv = actor.getClass().getInventoryStore(actor);
+            const auto equipped = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            return equipped != inv.end() && storage.mCurrentAction->isBackupWeapon(*equipped)
+                && ArcherTactics::clearShot(actor, target, actor.getRefData().getPosition().asVec3(), .9f);
         }
 
         // Both controllers need target velocity for a leap or lunge. Only native AI
@@ -905,7 +922,10 @@ namespace MWMechanics
         }
 
         if (characterController.isBrutalBowKicking()
-            || (!blockNativeActions && !storage.isFleeing() && characterController.startBrutalBowKick(target)))
+            || (!blockNativeActions && !storage.isFleeing()
+                && !(luaControls && (luaControls->mBrutalExternalRanged
+                    || (luaControls->mBrutalTakeCover && luaControls->mChanged)))
+                && characterController.startBrutalBowKick(target)))
         {
             clearDefence();
             storage.stopAttack();
@@ -987,7 +1007,32 @@ namespace MWMechanics
                 storage.mDmClosingForGuardBreak = brutalMelee && !isBrutalWoundedNpc(actor) && breakerReady
                     && (storage.mDmTargetGuardTime >= 1.6f || recentBlocked >= 3)
                     && storage.mDmTargetGuardTime < 5.0f;
-                if (!brutalMelee)
+                // Near maximum range navigation alternates between running
+                // and stopping every few frames. Finish an existing shot with
+                // its ballistic pitch, then close enough for another draw.
+                auto& plan = storage.mArcher;
+                const auto* weapon = storage.mCurrentAction->getWeapon();
+                const bool bow = ranged && weapon && weapon->mData.mType == ESM::WeaponType::MarksmanBow
+                    && targetReachedTolerance > 0.f && ArcherTactics::enabled(actor)
+                    && !MWBase::Environment::get().getWorld()->isSwimming(actor);
+                const bool finishShot = bow && (storage.mAttack || characterController.isMissileAttackActive());
+                if (bow && !finishShot)
+                {
+                    const float gap = getDistanceToBounds(actor, target);
+                    if (gap > storage.mAttackRange)
+                        plan.mCloseRangeUntil = simNow + 4.;
+                    if (gap < storage.mAttackRange * .75f || simNow >= plan.mCloseRangeUntil)
+                        plan.mCloseRangeUntil = 0.;
+                    if (plan.mCloseRangeUntil > 0.)
+                    {
+                        targetReachedTolerance *= .75f;
+                        storage.mReadyToAttack = false;
+                    }
+                }
+                else
+                    plan.mCloseRangeUntil = 0.;
+                const bool keepDistance = brutalMelee && waitingForBow(actor, target, storage, simNow);
+                if (!brutalMelee || keepDistance)
                     resetPursuit(storage);
                 else
                 {
@@ -999,7 +1044,14 @@ namespace MWMechanics
                             storage.mCurrentAction->getWeapon(), simNow))
                         return false;
                 }
-                if (brutalMelee && targetReachedTolerance > 0.f)
+                if (keepDistance)
+                {
+                    storage.mReadyToAttack = false;
+                    stopMovementForBrutalAction(actor);
+                    zTurn(actor, getZAngleToDir(
+                        target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3()));
+                }
+                else if (brutalMelee && targetReachedTolerance > 0.f)
                 {
                     // pathTo uses roots, while combat range uses the gap between
                     // bodies. Leave a small moving-target buffer so the navigator
@@ -1018,8 +1070,9 @@ namespace MWMechanics
                 const osg::Vec3f destination = storage.mUseCustomDestination
                     ? storage.mCustomDestination
                     : target.getRefData().getPosition().asVec3();
-                const bool isTargetReached = pathTo(actor, destination, duration,
-                    characterController.getSupportedMovementDirections(), targetReachedTolerance);
+                const bool isTargetReached = finishShot || (!keepDistance
+                    && pathTo(actor, destination, duration, characterController.getSupportedMovementDirections(),
+                        targetReachedTolerance));
                 if (isTargetReached && !brutalMelee)
                     storage.mReadyToAttack = true;
             }
@@ -1067,9 +1120,16 @@ namespace MWMechanics
             }
             updateBrutalSpread(actor, target, storage, duration);
             storage.mRotateMove = false;
-            if ((storage.mReadyToAttack && !storage.mDmPursuing) || tacticalMove)
+            const bool archerMove = storage.mArcher.update(actor, target, storage, characterController);
+            if (archerMove && characterController.isBrutalNpcActionActive())
+            {
+                stopMovementForBrutalAction(actor);
+                actorStats.setAttackingOrSpell(false);
+                return false;
+            }
+            if ((storage.mReadyToAttack && !storage.mDmPursuing) || tacticalMove || archerMove)
                 updateActorsMovement(actor, duration, storage);
-            if (storage.mRotateMove)
+            if (storage.mRotateMove && !archerMove)
                 return false;
             storage.updateAttack(actor, characterController);
         }
@@ -1093,6 +1153,9 @@ namespace MWMechanics
         AiState& state, float duration, const MWBase::LuaManager::ActorControls& luaControls)
     {
         AiCombatStorage& storage = state.get<AiCombatStorage>();
+        if (storage.mArcher.mPhase == ArcherTactics::Phase::Search)
+            characterController.updateBowSearch(false);
+        storage.mArcher.resetMovement(storage);
         auto& actorStats = actor.getClass().getCreatureStats(actor);
         const auto clearDefence = [&] {
             resetPursuit(storage);
@@ -1232,7 +1295,11 @@ namespace MWMechanics
             return 3;
         }
 
-        if (characterController.startBrutalBowKick(target))
+        // Here Lua has actually disabled engine AI. An active Mercy fight
+        // belongs to its controller until it hands the actor back.
+        if (!luaControls.mBrutalExternalAiManaged && !luaControls.mBrutalExternalRanged
+            && !luaControls.mBrutalExternalAiBlockNative
+            && characterController.startBrutalBowKick(target))
         {
             clearDefence();
             storage.stopAttack();
@@ -1288,6 +1355,41 @@ namespace MWMechanics
             storage.updateCombatMove(duration);
             observePursuit(actor, target, storage, duration);
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+            // A new melee command can arrive on the exact tick the blade
+            // cooldown ends. Give the archer priority for its own substitution
+            // while a lane is open. An actual swing, spell, recovery, scripted
+            // weapon change or explicit mod lock must still run to completion.
+            auto& archer = storage.mArcher;
+            if (archer.mKeepBladeUntil > 0. && archer.mPressureTarget == target.getCellRef().getRefNum()
+                && storage.mCurrentAction && storage.mCurrentAction->isBackupWeapon(weaponPtr)
+                && !luaControls.mBrutalExternalAiBlockNative && !actorStats.getHitRecovery()
+                && characterController.readyToPrepareAttack() && !isTargetMagicallyHidden(target)
+                && storage.mLOS && getDistanceToBounds(actor, target) > 265.f
+                && ArcherTactics::clearShot(actor, target, actor.getRefData().getPosition().asVec3(), .9f))
+            {
+                bool hold = now < archer.mKeepBladeUntil;
+                if (!hold)
+                {
+                    archer.mKeepBladeUntil = 0.;
+                    auto action = chooseNextAction(actor, target);
+                    if (const auto* bow = action->getWeapon(); bow && bow->mData.mType == ESM::WeaponType::MarksmanBow)
+                    {
+                        action->prepare(actor);
+                        storage.mCurrentAction = std::move(action);
+                        hold = true;
+                    }
+                }
+                if (hold)
+                {
+                    clearDefence();
+                    storage.stopAttack();
+                    actorStats.setAttackingOrSpell(false);
+                    stopMovementForBrutalAction(actor);
+                    zTurn(actor, getZAngleToDir(
+                        target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3()));
+                    return 2;
+                }
+            }
             // The post-action pause prevents another entry, but must not disable
             // reactive defence while the opponent is counterattacking.
             if (!luaControls.mBrutalExternalAiBlockNative
@@ -1934,7 +2036,7 @@ namespace MWMechanics
 
             if (characterController.readyToPrepareAttack())
             {
-                currentAction = prepareNextAction(actor, target);
+                currentAction = prepareNextAction(actor, target, storage.mArcher.preferBlade(actor, target));
                 actionCooldown = currentAction->getActionCooldown();
             }
         }
@@ -1993,11 +2095,43 @@ namespace MWMechanics
         storage.mReadyToAttack = currentAction->isAttackingOrSpell() && storage.mLOS
             && distToTarget <= (dmMelee ? std::min(rangeAttack, storage.mDmStrikeRange) : rangeAttack);
 
+        const bool archer = weapon && weapon->mData.mType == ESM::WeaponType::MarksmanBow
+            && ArcherTactics::enabled(actor) && !actorClass.getCreatureStats(actor).getKnockedDown()
+            && !MWBase::Environment::get().getWorld()->isSwimming(actor);
+        const bool prepareInCover = archer && storage.mArcher.preparingShot() && distToTarget <= rangeAttack
+            && !isTargetMagicallyHidden(target);
+        if (archer && storage.mArcher.mCloseRangeUntil > 0.)
+            storage.mReadyToAttack = false;
+        else if (prepareInCover)
+            storage.mReadyToAttack = true;
         if (isRangedCombat)
         {
             // rotate actor taking into account target movement direction and projectile speed
-            osg::Vec3f vAimDir = AimDirToMovingTarget(actor, target, storage.mLastTargetPos, AI_REACTION_TIME,
-                (weapon ? weapon->mData.mType : ESM::RefId{}), storage.mStrength);
+            auto previous = storage.mLastTargetPos;
+            float elapsed = AI_REACTION_TIME;
+            if (archer)
+            {
+                // Reaction ticks vary in length. Ignore the first observation,
+                // teleports and samples from before a long interruption.
+                const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                const double dt = now - storage.mArcher.mLastAim;
+                storage.mArcher.mLastAim = now;
+                const auto travel = vTargetPos - previous;
+                if (dt < .03 || dt > .6 || travel.length2() > 200.f * 200.f)
+                    previous = vTargetPos;
+                else
+                {
+                    elapsed = static_cast<float>(dt);
+                    previous = vTargetPos - travel * (.55f + .45f * ArcherTactics::skill(actor));
+                }
+            }
+            else
+                storage.mArcher.mLastAim = -1.;
+            osg::Vec3f vAimDir = AimDirToMovingTarget(actor, target, previous, elapsed,
+                (weapon ? weapon->mData.mType : ESM::RefId{}), storage.mStrength, archer);
+            if (archer)
+                storage.mArcher.adjustAim(vAimDir, vTargetPos - vActorPos,
+                    storage.mAttack || characterController.isMissileAttackActive());
 
             storage.mMovement.mRotation[0] = getXAngleToDir(vAimDir);
             storage.mMovement.mRotation[2] = getZAngleToDir(vAimDir);
@@ -2014,7 +2148,8 @@ namespace MWMechanics
 
         if (storage.mReadyToAttack)
         {
-            storage.startCombatMove(isRangedCombat, distToTarget, rangeAttack, actor, target, characterController);
+            if (!archer)
+                storage.startCombatMove(isRangedCombat, distToTarget, rangeAttack, actor, target, characterController);
             // start new attack
             bool canShout = true;
             bool canStart = true;
@@ -2027,9 +2162,15 @@ namespace MWMechanics
                 if (Settings::game().mBrutalEnabled && actorClass.isNpc() && actor != getPlayer())
                     canStart = rateSpell(spell, actor, target) > 0.f;
             }
+            if (archer && !prepareInCover && (storage.mArcher.mHoldFire
+                || !ArcherTactics::clearShot(actor, target, vActorPos, .9f)))
+                canStart = false;
             if (canStart && !blockNativeActions)
                 storage.startAttackIfReady(actor, target, characterController, weapon, isRangedCombat, canShout);
         }
+
+        if (archer && storage.mArcher.mOwnsMovement)
+            return false;
 
         // If actor uses custom destination it has to try to rebuild path because environment can change
         // (door is opened between actor and target) or target position has changed and current custom destination
@@ -2262,6 +2403,9 @@ namespace MWMechanics
         bool isRangedCombat = false;
         storage.mCurrentAction->getCombatRange(isRangedCombat);
         float eps = isRangedCombat ? osg::DegreesToRadians(0.5f) : osg::DegreesToRadians(3.f);
+        // Half a degree spans an entire body at the edge of bow range.
+        if (isRangedCombat && storage.mArcher.mLastAim >= 0.)
+            eps = osg::DegreesToRadians(.08f);
         float targetAngleRadians = storage.mMovement.mRotation[axis];
         storage.mRotateMove = !smoothTurn(actor, targetAngleRadians, axis, eps);
     }
@@ -3489,6 +3633,15 @@ namespace MWMechanics
                 }
 
                 mStrength = Misc::Rng::rollClosedProbability(prng);
+                const bool bow = weapon && weapon->mData.mType == ESM::WeaponType::MarksmanBow
+                    && ArcherTactics::enabled(actor);
+                if (bow)
+                {
+                    mArcher.beginDraw(actor);
+                    const float gap = getDistanceToBounds(actor, target);
+                    const float minimum = gap > 650.f ? .9f : mArcher.preparingShot() ? .85f : gap > 185.f ? .75f : .5f;
+                    mStrength = minimum + mStrength * ((minimum >= .75f ? 1.f : .8f) - minimum);
+                }
                 stats.mBrutalGuardBreakingAttack = darkMessiah && !unarmed
                     && (!hasGuardBreakerClips || !canUseGuardBreaker)
                     && mDmTargetGuardTime >= DmGuardChargeDelay;
@@ -3525,6 +3678,8 @@ namespace MWMechanics
                     }
                 }
                 mAttackCooldown = std::min(baseDelay + 0.01f * Misc::Rng::roll0to99(prng), baseDelay + 0.9f);
+                if (bow)
+                    mAttackCooldown = .25f + .75f * (1.f - ArcherTactics::skill(actor));
                 // AttackCool/BersekerMin/MaxTime, counted after recovery in updateDarkMessiah.
                 if (darkMessiah)
                 {
@@ -3634,7 +3789,7 @@ namespace
     }
 
     osg::Vec3f AimDirToMovingTarget(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-        const osg::Vec3f& vLastTargetPos, float duration, ESM::RefId weapType, float strength)
+        const osg::Vec3f& vLastTargetPos, float duration, ESM::RefId weapType, float strength, bool archer)
     {
         float projSpeed;
         const MWWorld::Store<ESM::GameSetting>& gmst
@@ -3680,6 +3835,26 @@ namespace
                     actor, aim, projSpeed, gravity, thrown);
                 aim = vDirToTarget + vTargetMoveDir * prediction.mFlightTime;
                 aim.z() += prediction.mDrop;
+            }
+            return aim;
+        }
+
+        if (archer && projSpeed > 0.f)
+        {
+            // The perpendicular distance vanishes for a target retreating
+            // straight down the shot line. Solve flight time using the full
+            // displacement, including the target's radial motion and fall
+            // compensation. Leave the existing underwater predictor above.
+            const float gravity = MWMechanics::physicalProjectiles() ? MWMechanics::getProjectileGravity() : 0.f;
+            const float direct = distToTarget / projSpeed;
+            float flight = direct;
+            auto aim = vDirToTarget;
+            for (int i = 0; i < 4; ++i)
+            {
+                aim = vDirToTarget + vTargetMoveDir * flight;
+                aim.z() += .5f * gravity * flight * flight;
+                // Unreachable trajectories must not produce an unbounded lead.
+                flight = std::min(aim.length() / projSpeed, 2.f * direct);
             }
             return aim;
         }

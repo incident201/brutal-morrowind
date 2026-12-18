@@ -160,7 +160,7 @@ namespace MWMechanics
         return mWeapon.get<ESM::Weapon>()->mBase;
     }
 
-    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)
+    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade)
     {
         Spells& spells = actor.getClass().getCreatureStats(actor).getSpells();
 
@@ -207,9 +207,17 @@ namespace MWMechanics
             MWWorld::Ptr bestBolt;
             float bestBoltRating = rateAmmo(actor, enemy, bestBolt, ESM::WeaponType::Bolt);
 
+            MWWorld::Ptr blade;
+            float bestMelee = 0.f;
             for (MWWorld::ContainerStoreIterator it = store.begin(); it != store.end(); ++it)
             {
                 float rating = rateWeapon(*it, actor, enemy, {}, bestArrowRating, bestBoltRating);
+                if (preferBlade && rating > bestMelee
+                    && getWeaponType(it->get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass == ESM::WeaponType::Melee)
+                {
+                    blade = *it;
+                    bestMelee = rating;
+                }
                 if (rating > bestActionRating)
                 {
                     const ESM::Weapon* weapon = it->get<ESM::Weapon>()->mBase;
@@ -226,6 +234,11 @@ namespace MWMechanics
                     antiFleeRating = vanillaRateWeaponAndAmmo(*it, ammo, actor, enemy);
                 }
             }
+            // Only substitute a usable melee weapon for a bow. Keep the
+            // original action rating for spell, potion and flight decisions.
+            if (const auto* chosen = bestAction->getWeapon(); !blade.isEmpty() && chosen
+                && chosen->mData.mType == ESM::WeaponType::MarksmanBow)
+                bestAction = std::make_unique<ActionWeapon>(blade, MWWorld::Ptr{}, true);
         }
 
         for (const ESM::Spell* spell : spells)
@@ -266,9 +279,9 @@ namespace MWMechanics
         return bestAction;
     }
 
-    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)
+    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade)
     {
-        auto action = chooseNextAction(actor, enemy);
+        auto action = chooseNextAction(actor, enemy, preferBlade);
         if (action)
             action->prepare(actor);
         return action;
