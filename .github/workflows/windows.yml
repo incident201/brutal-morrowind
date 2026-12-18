@@ -41,6 +41,17 @@ jobs:
 
     - uses: actions/checkout@v6
 
+    # Keep network fetches out of the parallel compiler jobs. The importer
+    # checks the staged commit markers on cache hits and misses alike.
+    - name: Cache pinned importer libraries
+      uses: actions/cache@v5
+      with:
+        path: ${{ github.workspace }}/build/tools/dm-import/stage/third_party
+        key: dm-import-windows-${{ hashFiles('tools/dm-import/dependencies.json', 'tools/dm-import/fetch_dependencies.py') }}
+
+    - name: Stage pinned importer libraries
+      run: python tools/dm-import/fetch_dependencies.py build/tools/dm-import/stage/third_party
+
     - name: Cache the importer's Python runtime
       id: python-cache
       uses: actions/cache@v5
