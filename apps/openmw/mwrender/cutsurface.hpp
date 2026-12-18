@@ -39,7 +39,7 @@ namespace MWRender
         osg::Geometry* pickBuffer() const;
 
         mutable std::mutex mMutex;
-        std::array<osg::ref_ptr<osg::Geometry>, 2> mDraw;
+        std::array<osg::ref_ptr<osg::Geometry>, 3> mDraw;
         unsigned mLastTraversal = sQuery;
         mutable osg::ref_ptr<osg::Geometry> mPick;
     };

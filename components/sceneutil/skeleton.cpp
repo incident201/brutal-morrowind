@@ -176,6 +176,8 @@ namespace SceneUtil
             if (mActive == SemiActive && mLastFrameNumber != 0 && mLastCullFrameNumber + 3 <= nv.getTraversalNumber())
                 return;
             mLastUpdatePoseVersion = mPoseVersion;
+            if (mDynamicSkinBatch && RigGeometry::tryUpdateDynamicSkinFastPath(*this, &nv))
+                return;
         }
         else if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
         {

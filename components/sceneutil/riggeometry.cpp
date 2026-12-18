@@ -1749,6 +1749,14 @@ namespace SceneUtil
         unsigned int cullFastPathVersion = 0;
         osg::Node::NodeMask cullExcludedMaskUnion = 0;
         std::vector<UnbatchedLeaf> unbatchedLeaves;
+
+        // Cached Update fast-path state (skips bone MatrixTransform traversal when Skeleton
+        // has no Group/Transform UpdateCallbacks beneath it, running any leaf Drawable
+        // callbacks like MorphGeometry directly).
+        bool updateFastPathBuilt = false;
+        bool updateFastPathValid = false;
+        unsigned int updateFastPathVersion = 0;
+        std::vector<osg::observer_ptr<osg::Drawable>> updateCallbackDrawables;
     };
 
     void RigGeometry::skinToExternalBuffers(const osg::Matrixf& targetSkinTransform, osg::Vec3f* posDstPtr,
@@ -2198,6 +2206,179 @@ namespace SceneUtil
         }
 
         cullDynamicSkinBatch(skeleton, cv);
+        return true;
+    }
+
+    bool RigGeometry::tryUpdateDynamicSkinFastPath(Skeleton& skeleton, osg::NodeVisitor* nv)
+    {
+        const auto& batch = skeleton.getDynamicSkinBatch();
+        if (!batch || batch->incomplete || batch->structureVersion != skeleton.getStructureVersion()
+            || batch->partitions.empty())
+            return false;
+
+        const unsigned int cullVer = skeleton.getCullCacheVersion();
+        if (!batch->updateFastPathBuilt || batch->updateFastPathVersion != cullVer)
+        {
+            batch->updateFastPathBuilt = true;
+            batch->updateFastPathVersion = cullVer;
+            batch->updateCallbackDrawables.clear();
+
+            struct UpdateProbe final : osg::NodeVisitor
+            {
+                const DynamicSkinBatch& batch;
+                std::vector<osg::observer_ptr<osg::Drawable>>& cbDrawables;
+                bool ok = true;
+                UpdateProbe(const DynamicSkinBatch& b, std::vector<osg::observer_ptr<osg::Drawable>>& cbs)
+                    : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                    , batch(b)
+                    , cbDrawables(cbs)
+                {
+                }
+                void apply(osg::Node& node) override
+                {
+                    if (!ok || node.getNodeMask() == 0)
+                        return;
+                    if (node.getUpdateCallback() != nullptr
+                        || dynamic_cast<const osg::Switch*>(&node)
+                        || dynamic_cast<const osg::Sequence*>(&node)
+                        || dynamic_cast<const osg::LOD*>(&node))
+                    {
+                        ok = false;
+                        return;
+                    }
+                    if (node.getNumChildrenRequiringUpdateTraversal() > 0)
+                        traverse(node);
+                }
+                void apply(osg::Drawable& drawable) override
+                {
+                    if (!ok || drawable.getNodeMask() == 0)
+                        return;
+                    if (dynamic_cast<const osgParticle::ParticleSystem*>(&drawable))
+                    {
+                        ok = false;
+                        return;
+                    }
+                    if (const auto* rig = dynamic_cast<const RigGeometry*>(&drawable))
+                    {
+                        if (drawable.getUpdateCallback() != nullptr || !batch.batchedSet.contains(rig))
+                            ok = false;
+                        return;
+                    }
+                    if (drawable.getUpdateCallback() != nullptr)
+                        cbDrawables.emplace_back(&drawable);
+                }
+            };
+            UpdateProbe probe(*batch, batch->updateCallbackDrawables);
+            skeleton.osg::Group::traverse(probe);
+            batch->updateFastPathValid = probe.ok;
+            if (!probe.ok)
+                batch->updateCallbackDrawables.clear();
+        }
+
+        if (!batch->updateFastPathValid)
+            return false;
+
+        for (const auto& obs : batch->updateCallbackDrawables)
+        {
+            osg::ref_ptr<osg::Drawable> drw;
+            if (!obs.lock(drw))
+            {
+                batch->updateFastPathBuilt = false;
+                return false;
+            }
+            if (drw->getNodeMask() == 0)
+                continue;
+            if (osg::Callback* cb = drw->getUpdateCallback())
+                cb->run(drw.get(), nv);
+        }
+
+        const unsigned int traversalNumber = nv->getTraversalNumber();
+        const unsigned int poseVersion = skeleton.getPoseVersion();
+        const bool active = skeleton.getActive();
+        skeleton.updateBoneMatrices(traversalNumber);
+
+        for (const auto& part : batch->partitions)
+        {
+            for (const auto& rs : part.rigs)
+            {
+                osg::ref_ptr<RigGeometry> r;
+                if (!rs.rig.lock(r) || r->mSkeleton != &skeleton || !r->mCachedSkinValid || !r->mData)
+                    return false;
+                if (!isRigVisibleInSkeleton(*r, &skeleton))
+                    return false;
+
+                if (!active && !r->mBoundsFirstFrame && r->mLastBoundsPoseVersion == poseVersion)
+                    continue;
+                r->mBoundsFirstFrame = false;
+                r->mLastBoundsPoseVersion = poseVersion;
+
+                r->mSkinTransform = r->evaluateCachedSkinTransform();
+                r->mBatchLocalToSkeleton = r->evaluateRigToSkeletonMatrix();
+                r->mBatchLocalToSkeletonIsIdentity = r->mBatchLocalToSkeleton.isIdentity();
+
+                osg::BoundingBox box;
+                const std::size_t boneCount = r->mData->mBones.size();
+                const BoneInfo* boneInfos = r->mData->mBones.data();
+                const Bone* const* nodes = r->mNodes.data();
+                const bool skinIsIdentity = r->mSkinTransform.isIdentity();
+                for (std::size_t index = 0; index < boneCount; ++index)
+                {
+                    if (nodes[index] == nullptr)
+                        continue;
+                    osg::BoundingSpheref bs = boneInfos[index].mBoundSphere;
+                    if (skinIsIdentity)
+                        transformBoundingSphere(r->getBoneMatrix(index), bs);
+                    else
+                        transformBoundingSphere(r->getBoneMatrix(index) * r->mSkinTransform, bs);
+                    box.expandBy(bs);
+                }
+
+                bool updateBox = false;
+                osg::BoundingBox targetBox = box;
+                if (!active)
+                {
+                    updateBox = (box != r->_boundingBox);
+                }
+                else if (!r->_boundingBox.valid() || !box.valid()
+                    || box.xMin() < r->_boundingBox.xMin() || box.xMax() > r->_boundingBox.xMax()
+                    || box.yMin() < r->_boundingBox.yMin() || box.yMax() > r->_boundingBox.yMax()
+                    || box.zMin() < r->_boundingBox.zMin() || box.zMax() > r->_boundingBox.zMax())
+                {
+                    if (box.valid())
+                    {
+                        constexpr float kPad = 12.f;
+                        targetBox.set(box.xMin() - kPad, box.yMin() - kPad, box.zMin() - kPad,
+                            box.xMax() + kPad, box.yMax() + kPad, box.zMax() + kPad);
+                    }
+                    updateBox = true;
+                }
+                if (updateBox)
+                {
+                    r->_boundingBox = targetBox;
+                    r->_boundingSphere = osg::BoundingSphere(r->_boundingBox);
+                    r->_boundingSphereComputed = true;
+                    for (unsigned int i = 0; i < r->getNumParents(); ++i)
+                        r->getParent(i)->dirtyBound();
+                    for (unsigned int i = 0; i < 2; ++i)
+                    {
+                        osg::Geometry& geom = *r->mGeometry[i];
+                        static_cast<CopyBoundingBoxCallback*>(geom.getComputeBoundingBoxCallback())->boundingBox
+                            = r->_boundingBox;
+                        static_cast<CopyBoundingSphereCallback*>(geom.getComputeBoundingSphereCallback())->boundingSphere
+                            = r->_boundingSphere;
+                        geom.dirtyBound();
+                    }
+                }
+
+                if (r->mSourceGeometry && r->mQueuedSkinFrame != traversalNumber
+                    && (active || r->mLastSkinnedPoseVersion != poseVersion)
+                    && r->mLastCullTraversal + 2 >= traversalNumber)
+                {
+                    r->mQueuedSkinFrame = traversalNumber;
+                    skinPool().pending.push_back(r.get());
+                }
+            }
+        }
         return true;
     }
 

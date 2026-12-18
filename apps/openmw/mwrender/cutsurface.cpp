@@ -17,7 +17,7 @@ namespace MWRender
     void CutSurface::prepare()
     {
         std::lock_guard lock(mMutex);
-        if (mDraw[0] && mDraw[1])
+        if (mDraw[0] && mDraw[1] && mDraw[2])
         {
             // Shader recreation replaces the wrapper StateSet; preserve the
             // live vertex buffers while publishing its current material.
@@ -29,11 +29,12 @@ namespace MWRender
         }
         for (auto& buffer : mDraw)
         {
-            // Arrays are private, including their buffer objects. Materials
-            // remain immutable and shared with this actor's prepared surface.
+            // Triple-buffered per-frame geometry (mDraw[frame % 3]) keeps DrawThread
+            // reading an immutable slot while MainThread writes the next frame's pose,
+            // so STATIC avoids serializing DrawThreadPerContext on endDynamicDrawBlock.
             buffer = new osg::Geometry(*this,
                 osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES | osg::CopyOp::DEEP_COPY_OBJECTS);
-            buffer->setDataVariance(osg::Object::DYNAMIC);
+            buffer->setDataVariance(osg::Object::STATIC);
             buffer->setCullingActive(false);
             osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
             vbo->setUsage(GL_DYNAMIC_DRAW_ARB);
@@ -93,7 +94,7 @@ namespace MWRender
 
     osg::Geometry* CutSurface::drawBuffer(unsigned frame)
     {
-        auto& buffer = mDraw[frame % 2];
+        auto& buffer = mDraw[frame % mDraw.size()];
         if (buffer && mLastTraversal != frame && pose(buffer.get(), frame))
             mLastTraversal = frame;
         return buffer.get();

@@ -57,7 +57,9 @@ namespace SceneUtil
         {
             auto& geometry = buffer.geometry;
             geometry = new osg::Geometry;
-            geometry->setDataVariance(osg::Object::DYNAMIC);
+            // Triple-buffered per-frame geometry (buffers[frame % 3]) keeps DrawThread
+            // reading an immutable slot without blocking DrawThreadPerContext.
+            geometry->setDataVariance(osg::Object::STATIC);
             geometry->setName("Surface decal");
             geometry->setNodeMask(mask);
             geometry->setStateSet(state);
@@ -173,7 +175,7 @@ namespace SceneUtil
     {
         if (mPatches.empty())
             return;
-        const unsigned int bufferIndex = visitor.getTraversalNumber() % 2;
+        const unsigned int bufferIndex = visitor.getTraversalNumber() % 3;
         const auto* vertices = current.getVertexArray();
         const auto* normals = current.getNormalArray();
         const Source source{ vertices, normals, vertices ? vertices->getModifiedCount() : 0u,

@@ -1186,14 +1186,14 @@ namespace MWPhysics
             && mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0
             && mSuperKicks.empty() && mFlyingObjects.empty())
         {
-            if (mHeavySolverSteps || mHeavyPileSleep)
+            if (mHeavySolverTier != 0 || mHeavyPileSleep)
             {
                 auto settings = mWorld.GetPhysicsSettings();
                 settings.mNumVelocitySteps = 10;
                 settings.mNumPositionSteps = 4;
                 settings.mPointVelocitySleepThreshold = 6.5f;
                 mWorld.SetPhysicsSettings(settings);
-                mHeavySolverSteps = false;
+                mHeavySolverTier = 0;
                 mHeavyPileSleep = false;
             }
             mCrowdCalmTime = 0.f;
@@ -1234,15 +1234,16 @@ namespace MWPhysics
         mHasUnsettledHistory = true;
 
         const bool heavyLoad = activeRagdollBodies + activePropBodies > 120;
+        const int solverTier = heavyLoad ? 1 : 0;
         const bool heavyPile = activeRagdollBodies > 160;
-        if (heavyLoad != mHeavySolverSteps || heavyPile != mHeavyPileSleep)
+        if (solverTier != mHeavySolverTier || heavyPile != mHeavyPileSleep)
         {
             auto settings = mWorld.GetPhysicsSettings();
-            settings.mNumVelocitySteps = heavyLoad ? 8 : 10;
+            settings.mNumVelocitySteps = solverTier == 1 ? 8 : 10;
             settings.mNumPositionSteps = 4;
             settings.mPointVelocitySleepThreshold = heavyPile ? 12.f : 6.5f;
             mWorld.SetPhysicsSettings(settings);
-            mHeavySolverSteps = heavyLoad;
+            mHeavySolverTier = solverTier;
             mHeavyPileSleep = heavyPile;
         }
         mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
@@ -1282,7 +1283,7 @@ namespace MWPhysics
                         mContacts->mFlyingBodyIds.push_back(part->GetID());
             const auto tDec0 = Misc::FrameClock::now();
             tel.contactProcessMs += msSince(tPre0, tDec0);
-            // Never let a single Jolt collision substep exceed 1/60s (even under heavy
+            // Never let a single Jolt collision substep exceed ~1/60s (even under heavy
             // crowd catch-up), so fast-falling ragdoll limbs never tunnel into thin
             // one-sided roof eaves or static geometry.
             int collisionSteps = heavyLoad

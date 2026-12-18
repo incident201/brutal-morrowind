@@ -1221,6 +1221,32 @@ namespace MWRender
                 return;
             if (mDynamicRigidBatchRoot && &group == mDynamicRigidBatchRoot)
                 return;
+            // When skipping ragdolls (e.g. crosshair focus ray), avoid calling enter() ->
+            // getBound() on the top-level world/postprocessor/shadow/scene/cell container
+            // Groups: that forces OSG to recursively recompute dirty bounding spheres across
+            // hundreds of moving ragdoll bone transforms before apply(Transform&) can skip them.
+            if (mSkipRagdolls)
+            {
+                for (const osg::Group* container : mSkipBoundContainers)
+                {
+                    if (&group == container)
+                    {
+                        traverse(group);
+                        return;
+                    }
+                }
+                if (mSceneRoot && group.getNumParents() == 1 && typeid(group) == typeid(osg::Group))
+                {
+                    const osg::Group* parent = group.getParent(0);
+                    if (parent == mSceneRoot
+                        || (parent && parent->getNumParents() == 1 && parent->getParent(0) == mSceneRoot
+                            && group.getName() == "Cell Dynamic"))
+                    {
+                        traverse(group);
+                        return;
+                    }
+                }
+            }
             osgUtil::IntersectionVisitor::apply(group);
         }
 
@@ -1260,6 +1286,24 @@ namespace MWRender
         void setCorpseBatchRoot(const osg::Group* root) { mCorpseBatchRoot = root; }
         void setPropBatchRoot(const osg::Group* root) { mPropBatchRoot = root; }
         void setDynamicRigidBatchRoot(const osg::Group* root) { mDynamicRigidBatchRoot = root; }
+        void setContainerRoots(const osg::Group* cameraRoot, const osg::Group* sceneRoot)
+        {
+            mSceneRoot = sceneRoot;
+            mSkipBoundContainers.clear();
+            if (!sceneRoot)
+                return;
+            // Collect all container Groups on the path from Camera down to SceneRoot
+            // (PostProcessor, RootNode, ShadowedScene, SceneRoot).
+            const osg::Node* cur = sceneRoot;
+            while (cur && cur != cameraRoot && mSkipBoundContainers.size() < 8)
+            {
+                if (const auto* grp = cur->asGroup())
+                    mSkipBoundContainers.push_back(grp);
+                if (cur->getNumParents() != 1)
+                    break;
+                cur = cur->getParent(0);
+            }
+        }
 
     private:
         std::span<const MWWorld::Ptr> mIgnoreList;
@@ -1267,6 +1311,8 @@ namespace MWRender
         const osg::Group* mCorpseBatchRoot = nullptr;
         const osg::Group* mPropBatchRoot = nullptr;
         const osg::Group* mDynamicRigidBatchRoot = nullptr;
+        const osg::Group* mSceneRoot = nullptr;
+        std::vector<const osg::Group*> mSkipBoundContainers;
         bool mContainsPagedRefs = false;
         bool mIgnoreMissileItems = false;
         bool mSkipRagdolls = false;
@@ -1289,6 +1335,7 @@ namespace MWRender
             mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getPropBatchRoot() : nullptr);
         mIntersectionVisitor->setDynamicRigidBatchRoot(
             mObjects && mObjects->getDynamicRigidBatcher() ? mObjects->getDynamicRigidBatcher()->getRoot() : nullptr);
+        mIntersectionVisitor->setContainerRoots(mViewer->getCamera(), mSceneRoot.get());
 
         MWWorld::Scene* worldScene = MWBase::Environment::get().getWorldScene();
         for (const auto& ptr : ignoreList)

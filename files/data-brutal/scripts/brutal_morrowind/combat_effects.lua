@@ -31,6 +31,13 @@ local headDone, torsoDone, limbsDone = false, false, false
 local function validLimbMask(mask)
     return type(mask)=='number' and mask>=1 and mask<=15 and mask==math.floor(mask)
 end
+local deadIdleWait, wasDeadIdle = 0, false
+local function corpseStagger()
+    local id = tostring(self.id or '')
+    local h = 0
+    for i = 1, #id do h = (h * 31 + id:byte(i)) % 19 end
+    return h * 0.05
+end
 local function confirmCuts()
     if type(types.Actor.isHeadSevered)=='function' and types.Actor.isHeadSevered(self) == true then
         headDone = true
@@ -547,13 +554,28 @@ return {
     },
     engineHandlers = {
         onUpdate = function(dt)
+            if wasDeadIdle and not pendingLethalBlood and not corpseCutPending and corpseCutCooldown == 0
+                and not restoreBloodDecals and not restoreLimbs and not restoreDecapitation and not restoreBisection
+                and cutMask() == 0 and not headDone and not decapSelected and not torsoSelected and limbMask == 0
+                and deadIdleWait > dt then
+                deadIdleWait = deadIdleWait - dt
+                return
+            end
             if pendingLethalBlood then
                 pendingLethalBlood.ticks = (pendingLethalBlood.ticks or 0) + 1
                 if pendingLethalBlood.ticks >= 2 then flushPendingLethalBlood() end
             end
             if corpseCutCooldown > 0 then corpseCutCooldown = math.max(0, corpseCutCooldown - dt) end
             local dead = types.Actor.isDead(self)
-            if not dead then corpseCutPending = false end
+            wasDeadIdle = dead
+            if not dead then
+                corpseCutPending = false
+                deadIdleWait = 0
+            elseif not pendingLethalBlood and not corpseCutPending and corpseCutCooldown == 0
+                and not restoreBloodDecals and not restoreLimbs and not restoreDecapitation and not restoreBisection
+                and cutMask() == 0 and not headDone and not decapSelected and not torsoSelected and limbMask == 0 then
+                deadIdleWait = 0.5 + corpseStagger()
+            end
             if corpseCutPending and corpseCutCooldown == 0 then
                 corpseCutPending = false
                 confirmCuts()

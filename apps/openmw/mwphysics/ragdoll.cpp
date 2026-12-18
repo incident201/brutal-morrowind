@@ -3565,6 +3565,11 @@ namespace MWPhysics
         // Sleeping bodies retain their evaluated matrices. Avoid dirtying every
         // bone and its bounds merely because another render frame has elapsed.
         // While active in a dense pile, ignore sub-millimetre jitter until sleep.
+        // For a barely-nudged body (speed < 8 u/s, angular < 0.25 rad/s), require
+        // a visible displacement (~0.25u / ~1.8 deg) before unbaking/dirtying render state.
+        const bool barelyMoving = anyActive && mMaxSpeed < 8.f && mMaxAngularSpeed < .25f;
+        const float posEpsSq = barelyMoving ? (.25f * .25f) : (.02f * .02f);
+        const float axisEpsSq = barelyMoving ? 1e-3f : 1e-5f;
         auto transformsChanged = [&](const std::vector<JPH::RMat44>& a, const std::vector<JPH::RMat44>& b) {
             if (a.size() != b.size())
                 return true;
@@ -3572,10 +3577,10 @@ namespace MWPhysics
                 return a != b;
             for (std::size_t i = 0; i < a.size(); ++i)
             {
-                if (JPH::Vec3(a[i].GetTranslation() - b[i].GetTranslation()).LengthSq() > .02f * .02f)
+                if (JPH::Vec3(a[i].GetTranslation() - b[i].GetTranslation()).LengthSq() > posEpsSq)
                     return true;
-                if ((a[i].GetAxisX() - b[i].GetAxisX()).LengthSq() > 1e-5f
-                    || (a[i].GetAxisY() - b[i].GetAxisY()).LengthSq() > 1e-5f)
+                if ((a[i].GetAxisX() - b[i].GetAxisX()).LengthSq() > axisEpsSq
+                    || (a[i].GetAxisY() - b[i].GetAxisY()).LengthSq() > axisEpsSq)
                     return true;
             }
             return false;

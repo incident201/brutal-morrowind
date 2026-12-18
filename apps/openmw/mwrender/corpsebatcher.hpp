@@ -212,6 +212,7 @@ namespace MWRender
         std::map<BucketKey, std::uint64_t> mBucketIndex;
         std::array<std::vector<osg::ref_ptr<osg::Object>>, 3> mDeferredDrops;
         std::size_t mDropSlot = 0;
+        std::size_t mCorpseRegistrationsThisFrame = 0;
     };
 }
 

@@ -2755,11 +2755,13 @@ namespace MWPhysics
                 const float dx = position->x() - curPos.x();
                 const float dy = position->y() - curPos.y();
                 const float dz = position->z() - curPos.z();
-                // While actively simulating in a pile, skip expensive 11-hull GJK
-                // support queries unless the corpse has moved noticeably or came to rest.
-                if (!atRest && dx * dx + dy * dy < .5f * .5f && std::abs(dz) < 32.f && !poses.empty())
+                // While actively simulating in a pile or falling, skip expensive 11-hull GJK
+                // support queries and world->moveObject() until the corpse drifts meaningfully
+                // from its reference or comes to rest. World bone poses are still applied
+                // relative to the current reference, so rendered limbs remain exact every frame.
+                if (!atRest && dx * dx + dy * dy < 24.f * 24.f && std::abs(dz) < 64.f && !poses.empty())
                     position.reset();
-                else
+                else if (atRest)
                     // A corpse's standing pelvis offset places its reference below
                     // the floor. That offset cannot be reused with the ordinary
                     // completed death pose reconstructed by a saved-game load.

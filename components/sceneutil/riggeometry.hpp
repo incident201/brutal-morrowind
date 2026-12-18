@@ -161,6 +161,10 @@ namespace SceneUtil
         /// skips traversing bone MatrixTransforms when all remaining unbatched drawables (0..4)
         /// have clean, callback-free transform chains. Returns true if Cull was handled.
         static bool tryCullDynamicSkinFastPath(Skeleton& skeleton, osgUtil::CullVisitor* cv);
+        /// Fast-path Update for a Skeleton with no UpdateCallbacks inside its bone tree
+        /// (e.g. dead ragdolls whose KeyframeControllers were stripped): skips traversing
+        /// bone MatrixTransforms and updates batched RigGeometry bounds/skinning queue directly.
+        static bool tryUpdateDynamicSkinFastPath(Skeleton& skeleton, osg::NodeVisitor* nv);
         /// Release GL objects owned by a Skeleton's dynamic skin batch.
         static void releaseDynamicSkinBatchGLObjects(const DynamicSkinBatch& batch, osg::State* state);
 

@@ -52,11 +52,14 @@ namespace MWRender
             if (!cv || mParticles.empty()) return;
             auto& view = mBuffers[cv->getCurrentCamera()];
             view.camera = cv->getCurrentCamera();
-            auto& buffer = view.frames[cv->getTraversalNumber() % 2];
+            auto& buffer = view.frames[cv->getTraversalNumber() % view.frames.size()];
             if (!buffer.geometry)
             {
                 buffer.geometry = new osg::Geometry;
-                buffer.geometry->setDataVariance(osg::Object::DYNAMIC);
+                // Triple-buffered per camera (frames[frame % 3]) guarantees DrawThread
+                // never reads the slot Cull writes; STATIC avoids stalling MainThread
+                // on TransparentBin's endDynamicDrawBlock for the entire draw pass.
+                buffer.geometry->setDataVariance(osg::Object::STATIC);
                 // Exclude batched particles from the transparent depth post-pass
                 // (TransparentDepthBinCallback checks drawable node mask == Mask_ParticleSystem),
                 // preventing rectangular quads from polluting post-processing depth.
@@ -166,7 +169,7 @@ namespace MWRender
         struct View
         {
             osg::observer_ptr<osg::Camera> camera;
-            std::array<Buffer, 2> frames;
+            std::array<Buffer, 3> frames;
         };
         osg::ref_ptr<osg::Billboard> mSource;
         osg::ref_ptr<osg::StateSet> mState;

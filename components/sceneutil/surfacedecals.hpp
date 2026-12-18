@@ -95,7 +95,7 @@ namespace SceneUtil
         {
             PatchId id;
             PatchData data;
-            std::array<Buffer, 2> buffers;
+            std::array<Buffer, 3> buffers;
         };
 
         std::size_t mMaxPatches;

@@ -1288,10 +1288,14 @@ namespace MWRender
     {
         mRequestedActive = active;
         if (mSkeleton)
-            mSkeleton->setActive(((mRagdollPose && !mRagdollAsleep) || mRagdollRecoveryProgress) && active > 0
+        {
+            const bool forceActive = active > 0
+                && (mRagdollRecoveryProgress || (mRagdollPose && !mRagdollAsleep && requiresActiveRagdollBounds()));
+            mSkeleton->setActive(forceActive
                 ? SceneUtil::Skeleton::Active
                 : (mRagdollPose && mRagdollAsleep ? SceneUtil::Skeleton::Inactive
                                                   : static_cast<SceneUtil::Skeleton::ActiveType>(active)));
+        }
     }
 
     void Animation::setRagdollSleeping(bool sleeping)
@@ -1314,8 +1318,9 @@ namespace MWRender
             return;
         if (mRagdollAsleep)
         {
-            // Retry batching periodically once a corpse that slept off-screen has been skinned.
-            if (!mBakedInCorpseBatch && (++mRagdollSleepFrames & 7u) == 0 && mCorpseBatcher
+            // Retry batching periodically once a corpse that slept off-screen has been skinned
+            // or when registration was deferred by the per-frame CorpseBatcher budget.
+            if (!mBakedInCorpseBatch && (++mRagdollSleepFrames & 1u) == 0 && mCorpseBatcher
                 && mPtr.getRefData().getBaseNode() && mPtr.getRefData().getBaseNode()->getNodeMask() != 0)
                 mCorpseBatcher->registerSleeping(mPtr, this);
             return;
@@ -3102,7 +3107,8 @@ namespace MWRender
             }
         }
 
-        addControllers();
+        if (!mRagdollPose)
+            addControllers();
         for (const auto& [node,callback]:mRagdollRecoveryControllers)
         {
             const bool driven=std::any_of(mActiveControllers.begin(),mActiveControllers.end(),

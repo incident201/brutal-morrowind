@@ -1404,9 +1404,11 @@ namespace MWRender
             built.opacity = splat.opacity;
             if (splat.mark == Mark::Pool && poolScale(splat, hour) < 1.f)
             {
-                // Keep changing UV scale out of the immutable static batches.
+                // Keep changing UV scale out of the immutable static batches, but
+                // publish immutable STATIC StateSet replacements so DrawThreadPerContext
+                // never blocks MainThread at TransparentBin endDynamicDrawBlock.
                 built.growth = new osg::Uniform("bloodScale", poolScale(splat, hour));
-                built.growth->setDataVariance(osg::Object::DYNAMIC);
+                built.growth->setDataVariance(osg::Object::STATIC);
                 osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
                 color->push_back(osg::Vec4f(fade, dry, splat.opacity, 1.f));
                 geometry->setColorArray(color, osg::Array::BIND_OVERALL);
@@ -1424,7 +1426,7 @@ namespace MWRender
         if (built.growth)
         {
             osg::ref_ptr<osg::StateSet> growing = new osg::StateSet(*look, osg::CopyOp::SHALLOW_COPY);
-            growing->setDataVariance(osg::Object::DYNAMIC);
+            growing->setDataVariance(osg::Object::STATIC);
             growing->addUniform(built.growth,
                 osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED);
             transform->setStateSet(growing);
@@ -1568,13 +1570,26 @@ namespace MWRender
             return;
         auto& built = found->second;
         const float scale = poolScale(splat, hour);
-        built.growth->set(scale);
         if (scale >= 1.f)
         {
             mSplatRoot->removeChild(built.node);
             built.node->setStateSet(built.look);
             built.growth = nullptr;
             mSplatBatchesDirty = true;
+            return;
+        }
+        float prevScale = 0.f;
+        built.growth->get(prevScale);
+        if (std::abs(scale - prevScale) >= 0.01f)
+        {
+            osg::ref_ptr<osg::Uniform> nextUniform = new osg::Uniform("bloodScale", scale);
+            nextUniform->setDataVariance(osg::Object::STATIC);
+            osg::ref_ptr<osg::StateSet> nextState = new osg::StateSet(*built.look, osg::CopyOp::SHALLOW_COPY);
+            nextState->setDataVariance(osg::Object::STATIC);
+            nextState->addUniform(nextUniform,
+                osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED);
+            built.node->setStateSet(nextState);
+            built.growth = nextUniform;
         }
     }
 

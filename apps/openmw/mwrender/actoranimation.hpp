@@ -90,6 +90,10 @@ namespace MWRender
         void setDetachedVisibility(float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas);
         void clearDetachedVisibility();
         bool hasDetachedVisibility() const { return mDismemberedVisibility.valid(); }
+        bool requiresActiveRagdollBounds() const override
+        {
+            return mDismemberedVisibility.valid() || isHeadSevered() || isTorsoSevered() || getSeveredLimbsMask() != 0;
+        }
         bool isVisibleForIntersection(const osg::NodePath& path) const;
         float getTorsoVisibilityAlpha() const;
         std::map<unsigned, float> getDetachedVisibilityAlphas() const;

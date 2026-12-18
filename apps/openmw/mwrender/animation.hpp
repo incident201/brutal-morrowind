@@ -459,6 +459,7 @@ namespace MWRender
         /// @see SceneUtil::Skeleton::setActive
         /// 0 = Inactive, 1 = Active in place, 2 = Active
         void setActive(int active);
+        virtual bool requiresActiveRagdollBounds() const { return false; }
 
         osg::Group* getOrCreateObjectRoot();
 

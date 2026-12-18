@@ -12,7 +12,13 @@ local wasAlive, lastDirection, hitAge, hitStrength = nil, nil, 10, 0
 local poweredHit = false
 local authoredVelocity
 local maxPoseBytes = types.Actor.MAX_RAGDOLL_POSE_BYTES
-local ragdollPose, restoreRagdoll, restoreDelay, poseWait, poseStableCount = '', false, 0, 0, 0
+local function staggerOffset()
+    local id = tostring(self.id or '')
+    local h = 0
+    for i = 1, #id do h = (h * 31 + id:byte(i)) % 17 end
+    return h * 0.06
+end
+local ragdollPose, restoreRagdoll, restoreDelay, poseWait, poseStableCount = '', false, 0, 0.5, 0
 local wallPin = nil
 local announceSavedPose = false
 local function capturePose()
@@ -176,6 +182,7 @@ return {eventHandlers = {
 }, engineHandlers = {
     onInit = function()
         wasAlive = not types.Actor.isDead(self)
+        poseWait = 0.5 + staggerOffset()
         scheduleRestore()
     end,
     onSave = function()
@@ -210,9 +217,9 @@ return {eventHandlers = {
             core.sendGlobalEvent('BrutalRagdollDeath', { actor = self, velocity = util.vector3(0, 0, 0),
                 savedPose = ragdollPose, wallPin = wallPin, fromSave = true, poseOnly = true })
         end
-        -- Fast path for settled dead corpses: avoid per-frame C++ FFI calls
-        -- until the periodic pose/resurrection timer expires.
-        if wasAlive == false and not restoreRagdoll and poseStableCount >= 2 and poseWait > dt then
+        -- Fast path for dead corpses: avoid per-frame C++ FFI calls
+        -- until the staggered pose/resurrection timer expires.
+        if wasAlive == false and not restoreRagdoll and poseWait > dt then
             poseWait = poseWait - dt
             hitAge = hitAge + dt
             return
@@ -247,7 +254,7 @@ return {eventHandlers = {
             poseWait = math.max(0, poseWait - dt)
             if poseWait == 0 then
                 capturePose()
-                poseWait = poseStableCount >= 2 and 3.0 or 0.25
+                poseWait = (poseStableCount >= 2 and 4.0 or 1.0) + staggerOffset()
             end
         end
         wasAlive = alive

@@ -41,9 +41,10 @@ namespace MWRender
         // center of tile (0,0) rather than splitting interior piles across 4 tiles.
         constexpr float sTileSizeXY = 768.f;
         constexpr float sTileSizeZ = 448.f;
-        constexpr std::size_t sMaxCorpsesPerBucket = 32;
+        constexpr std::size_t sMaxCorpsesPerBucket = 16;
         constexpr std::size_t sMaxPropsPerBucket = 96;
-        constexpr int sMaxNewBucketsPerFrame = 4;
+        constexpr int sMaxNewBucketsPerFrame = 1;
+        constexpr std::size_t sMaxCorpseRegistrationsPerFrame = 16;
 
         bool isFrontFaceOnlyStateSet(const osg::StateSet* ss, bool& outClockwise)
         {
@@ -766,6 +767,8 @@ namespace MWRender
             return false;
         if (mEntries.contains(ptr.mRef))
             return true;
+        if (mCorpseRegistrationsThisFrame >= sMaxCorpseRegistrationsPerFrame)
+            return false;
         auto* baseNode = ptr.getRefData().getBaseNode();
         if (!baseNode || baseNode->getNodeMask() == 0 || !anim->isRagdollPose())
             return false;
@@ -806,6 +809,7 @@ namespace MWRender
         entry.pieces = std::move(pieces);
         mEntries.emplace(ptr.mRef, std::move(entry));
         mBuckets.at(chosenId).members.push_back(ptr.mRef);
+        ++mCorpseRegistrationsThisFrame;
         return true;
     }
 
@@ -815,6 +819,8 @@ namespace MWRender
             return false;
         if (mEntries.contains(ptr.mRef))
             return true;
+        if (mCorpseRegistrationsThisFrame >= sMaxCorpseRegistrationsPerFrame)
+            return false;
         auto* baseNode = ptr.getRefData().getBaseNode();
         if (!baseNode || (baseNode->getNodeMask() & (Mask_Object | Mask_ObjectPickOnly)) == 0)
             return false;
@@ -855,6 +861,7 @@ namespace MWRender
         entry.pieces = std::move(pieces);
         mEntries.emplace(ptr.mRef, std::move(entry));
         mBuckets.at(chosenId).members.push_back(ptr.mRef);
+        ++mCorpseRegistrationsThisFrame;
         return true;
     }
 
@@ -1256,6 +1263,7 @@ namespace MWRender
 
     void CorpseBatcher::update()
     {
+        mCorpseRegistrationsThisFrame = 0;
         const bool prof = SceneUtil::RenderProfiler::enabled();
         const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
         mDropSlot = (mDropSlot + 1) % mDeferredDrops.size();
