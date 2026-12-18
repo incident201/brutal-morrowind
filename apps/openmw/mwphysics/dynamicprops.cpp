@@ -27,10 +27,13 @@ namespace MWPhysics
             return currentSteps;
 
         // A crate's own inner radius says nothing about a small item or
-        // limb caught between it and the floor. Resolve the first impact
-        // before the sleeping target has a velocity of its own.
+        // limb caught between it and the floor. Escalate substeps only when
+        // the furniture actually closes on a thinner target underneath it
+        // faster than that target's thickness (ignoring co-falling neighbours
+        // and bulky targets whose own radius already prevents tunneling).
         constexpr float supportTravel = 3.f;
-        const auto displacement = body.GetLinearVelocity() * dt;
+        const auto bodyVel = body.GetLinearVelocity();
+        const auto displacement = bodyVel * dt;
         if (body.GetObjectLayer() == ObjectLayers::FURNITURE && -displacement.GetZ() > supportTravel * currentSteps)
         {
             struct Supports final : JPH::ObjectLayerFilter
@@ -40,16 +43,45 @@ namespace MWPhysics
                     return layer == ObjectLayers::RAGDOLL || layer == ObjectLayers::PROP;
                 }
             };
-            auto swept = body.GetWorldSpaceBounds();
+            const float specDist = world.GetPhysicsSettings().mSpeculativeContactDistance;
+            const auto bodyBounds = body.GetWorldSpaceBounds();
+            auto swept = bodyBounds;
             auto end = swept;
             end.Translate(displacement);
             swept.Encapsulate(end);
-            swept.ExpandBy(JPH::Vec3::sReplicate(world.GetPhysicsSettings().mSpeculativeContactDistance));
-            JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> targets;
+            swept.ExpandBy(JPH::Vec3::sReplicate(specDist));
+            JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> targets;
             world.GetBroadPhaseQuery().CollideAABox(
                 swept, targets, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), Supports());
-            if (targets.HadHit())
-                currentSteps = std::min(stepCap, static_cast<int>(std::ceil(-displacement.GetZ() / supportTravel)));
+            const auto& noLock = world.GetBodyLockInterfaceNoLock();
+            for (const JPH::BodyID& targetId : targets.mHits)
+            {
+                if (targetId == body.GetID())
+                    continue;
+                const JPH::Body* target = noLock.TryGetBody(targetId);
+                if (!target || !target->IsDynamic())
+                    continue;
+                const auto targetVel = target->GetLinearVelocity();
+                const float relClosingZ = (targetVel.GetZ() - bodyVel.GetZ()) * dt;
+                if (relClosingZ <= supportTravel * currentSteps)
+                    continue;
+                const auto targetBounds = target->GetWorldSpaceBounds();
+                const auto relDisp = (bodyVel - targetVel) * dt;
+                auto relSwept = bodyBounds;
+                auto relEnd = bodyBounds;
+                relEnd.Translate(relDisp);
+                relSwept.Encapsulate(relEnd);
+                relSwept.ExpandBy(JPH::Vec3::sReplicate(specDist));
+                if (!relSwept.Overlaps(targetBounds))
+                    continue;
+                const float targetSafeTravel = std::max(supportTravel, 1.5f * target->GetShape()->GetInnerRadius());
+                if (relClosingZ > targetSafeTravel * currentSteps)
+                {
+                    currentSteps = std::min(stepCap, static_cast<int>(std::ceil(relClosingZ / targetSafeTravel)));
+                    if (currentSteps >= stepCap)
+                        break;
+                }
+            }
         }
 
         // Jolt rotates before LinearCast, whereas linear translation is already
