@@ -45,6 +45,7 @@ namespace MWPhysics
         };
 
         float mSpeculativeContactDistance = 0.f;
+        bool mCrowdIsolation = false;
         std::vector<JPH::BodyID> mFlyingBodyIds;
         struct SuperKickFilterEntry
         {
@@ -145,6 +146,26 @@ namespace MWPhysics
                     }
                 }
                 return JPH::ValidateResult::AcceptContact;
+            }
+            // In large corpse piles, prevent a gentle lateral graze from one active
+            // ragdoll limb from cascading awake hundreds of sleeping neighbours.
+            // Vertical support contacts and genuine impacts remain intact.
+            if (mCrowdIsolation && a.IsDynamic() && a.IsActive() != b.IsActive()
+                && a.GetObjectLayer() == ObjectLayers::RAGDOLL
+                && b.GetObjectLayer() == ObjectLayers::RAGDOLL
+                && a.GetCollisionGroup().GetGroupID() != b.GetCollisionGroup().GetGroupID())
+            {
+                const JPH::Body& active = a.IsActive() ? a : b;
+                const JPH::Vec3 axis = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                const JPH::Vec3 dirActiveToSleep = a.IsActive() ? axis : -axis;
+                const JPH::Vec3 vel = active.GetLinearVelocity();
+                const float closing = vel.Dot(dirActiveToSleep);
+                if (dirActiveToSleep.GetZ() >= -.5f && hit.mPenetrationDepth < 1.5f
+                    && closing < 30.f && vel.LengthSq() < 45.f * 45.f)
+                {
+                    shard.rejected.fetch_add(1, std::memory_order_relaxed);
+                    return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+                }
             }
             return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
         }

@@ -1136,8 +1136,8 @@ namespace MWPhysics
         const auto [acts, deacts] = mActivationTracker->takeActivationCounts();
         tel.activations = acts;
         tel.deactivations = deacts;
-        tel.heavyLoad = false;
-        tel.crowdIsolation = false;
+        tel.heavyLoad = mHeavyPileSleep;
+        tel.crowdIsolation = mContacts->mCrowdIsolation;
         tel.workerThreads = static_cast<std::uint32_t>(mJobs->GetMaxConcurrency());
         tel.joltParallelism = tel.joltUpdateMs > 0.001 ? (tel.joltUpdateCpuMs / tel.joltUpdateMs) : 0.0;
 
@@ -1166,6 +1166,14 @@ namespace MWPhysics
             && mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0
             && mSuperKicks.empty() && mFlyingObjects.empty())
         {
+            if (mHeavyPileSleep)
+            {
+                auto settings = mWorld.GetPhysicsSettings();
+                settings.mPointVelocitySleepThreshold = 6.5f;
+                mWorld.SetPhysicsSettings(settings);
+                mHeavyPileSleep = false;
+            }
+            mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
             const auto t0 = Misc::FrameClock::now();
             for (auto* action : mRagdollActions)
                 action->beforeStep(dt);
@@ -1199,12 +1207,23 @@ namespace MWPhysics
         }
         mHasUnsettledHistory = true;
 
+        const bool heavyPile = activeRagdollBodies > 160;
+        if (heavyPile != mHeavyPileSleep)
+        {
+            auto settings = mWorld.GetPhysicsSettings();
+            settings.mPointVelocitySleepThreshold = heavyPile ? 12.f : 6.5f;
+            mWorld.SetPhysicsSettings(settings);
+            mHeavyPileSleep = heavyPile;
+        }
+        mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
+
         const auto tSub0 = Misc::FrameClock::now();
         // Use Jolt's native collisionSteps inside a single Update() for normal fixed steps.
         // Only split outer motor steps when dt significantly exceeds the physics step or
-        // high-velocity ragdolls/superkicks need finer motor updates.
+        // high-velocity ragdolls/superkicks need finer motor updates. Under a massive active
+        // ragdoll pile, cap catch-up outer steps to avoid a low-FPS simulation death spiral.
         const int maxOuterSteps = (activeRagdollBodies == 0 && mSuperKicks.empty()) ? 1
-            : (dt > mDefaultPhysicsDt * 1.5f ? 4 : 1);
+            : (dt > mDefaultPhysicsDt * 1.5f ? (activeRagdollBodies > 300 ? 2 : 4) : 1);
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / mDefaultPhysicsDt)), 1, maxOuterSteps);
         const float subDt = dt / steps;
         const bool parallelActions = activeRagdollBodies > 0 && mRagdollActions.size() >= 8;
@@ -1235,8 +1254,10 @@ namespace MWPhysics
             const auto tDec0 = Misc::FrameClock::now();
             tel.contactProcessMs += msSince(tPre0, tDec0);
             // Let Jolt run 1 collision step per 60Hz tick by default; escalate only
-            // for long delta steps, fast rotating compound limbs, or fast props.
-            int collisionSteps = std::clamp(static_cast<int>(std::ceil(subDt / mDefaultPhysicsDt)), 1, 2);
+            // for genuinely long delta steps (with 15% slack to prevent 1% frame-time
+            // jitter above 16.67ms from doubling substeps), fast rotating compound limbs,
+            // or fast props.
+            int collisionSteps = subDt > mDefaultPhysicsDt * 1.15f ? 2 : 1;
             if (activeRagdollBodies > 0 && subDt > rotatingLinkStep && collisionSteps < 2)
             {
                 const bool rotatingLink = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),

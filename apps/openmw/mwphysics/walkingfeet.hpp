@@ -109,7 +109,11 @@ namespace MWPhysics
 
             boot->motor->SetTargetPositionCS(JPH::Vec3(position - boot->anchor));
             boot->motor->SetTargetVelocityCS(velocity);
-            tasks.bodies().ActivateBody(boot->body->GetID());
+            const float sleepThresh = tasks.world().GetPhysicsSettings().mPointVelocitySleepThreshold;
+            const bool moving = velocity.LengthSq() > sleepThresh * sleepThresh
+                || (position - boot->body->GetPosition()).LengthSq() > 0.25f;
+            if (moving)
+                tasks.bodies().ActivateBody(boot->body->GetID());
         }
     };
 }

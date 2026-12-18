@@ -344,7 +344,8 @@ namespace MWPhysics
                 || profile->type == Furnishing::Bench;
             const float settle = profile->type == Furnishing::Sack ? std::min(3.f, .12f * thickness)
                                                                    : std::min(2.f, .08f * thickness);
-            const float maxHorizShift = std::min(8.5f, .32f * thickness);
+            const float horizExtent = std::min(baseBounds.GetSize().GetX(), baseBounds.GetSize().GetY());
+            const float maxHorizShift = std::min(10.f, .32f * std::max(thickness, horizExtent));
             const float maxFloorLift = legged ? std::min(8.f, .25f * worldHeight)
                 : profile->type == Furnishing::Sack ? std::min(22.f, .35f * worldHeight)
                                                     : std::min(10.f, .25f * worldHeight);
@@ -366,7 +367,12 @@ namespace MWPhysics
 
             // Resolve minor authored overlaps with floors, baseboards, walls
             // and stacked neighbors into a clean starting pose before waking.
-            for (int pass = 0; pass < 3; ++pass)
+            // When lifting supports[0] directly into the player's hands, it will
+            // never be simulated at baseCenter + shift: validate its authored
+            // embed bounds and discover anything resting on top on pass 0 without
+            // pushing a floor-embedded sack upward into an overhead fixture.
+            const bool liftingTarget = lifting && next == 0;
+            for (int pass = 0; pass < (liftingTarget ? 1 : 3); ++pass)
             {
                 const auto center = baseCenter + shift;
                 const auto transform = JPH::RMat44::sRotationTranslation(rotation, center);
@@ -384,6 +390,8 @@ namespace MWPhysics
                 for (const auto& hit : hits.mHits)
                 {
                     if (isPlannedBody(hit.mBodyID2) || isQueuedAboveBody(next, hit.mBodyID2))
+                        continue;
+                    if (lifting && next > 0 && hit.mBodyID2 == mObjects.at(supports[0].ptr.mRef)->getPhysicsBody())
                         continue;
                     const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                     if (!other)
@@ -438,7 +446,26 @@ namespace MWPhysics
                     if (sepNormal.GetZ() < -.55f)
                     {
                         if (!movable)
+                        {
+                            // A tilted soft sack leaning against a bed/shelf edge has a strong
+                            // horizontal separation component; nudge it horizontally instead of
+                            // rejecting a minor corner graze as embedded under a flat ceiling.
+                            if (profile->type == Furnishing::Sack && sepNormal.GetZ() > -.85f && dist <= 6.f)
+                            {
+                                JPH::Vec3 h(sepNormal.GetX(), sepNormal.GetY(), 0.f);
+                                const float len = h.Length();
+                                if (len > 1e-4f)
+                                {
+                                    h /= len;
+                                    const float push = dist / len + .05f;
+                                    const float along = h.Dot(stepH);
+                                    if (along < push)
+                                        stepH += h * (push - along);
+                                    continue;
+                                }
+                            }
                             return false; // Embedded into an overhead ceiling or fixed shelf.
+                        }
                         // A tilted or leaning movable neighbor can overhang sideways;
                         // only nudge horizontally if needed and never reject as a ceiling.
                         continue;
@@ -524,12 +551,13 @@ namespace MWPhysics
                     return false;
             }
 
-            // Final verification: immovable architecture must be completely clear.
-            // Moderate sideways overlaps with adjacent movable props are allowed
-            // and handled via temporary initial-overlap pair exclusion on activation.
+            // Final verification: immovable architecture must be completely clear
+            // for bodies waking in place. Moderate sideways overlaps with adjacent
+            // movable props are allowed and handled via temporary pair exclusion.
             const auto finalCenter = baseCenter + shift;
             const auto finalTransform = JPH::RMat44::sRotationTranslation(rotation, finalCenter);
             const auto finalBounds = shape->GetWorldSpaceBounds(finalTransform, JPH::Vec3::sReplicate(1));
+            if (!liftingTarget)
             {
                 JPH::CollideShapeSettings verify;
                 verify.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
@@ -540,13 +568,18 @@ namespace MWPhysics
                 {
                     if (isPlannedBody(hit.mBodyID2) || isQueuedAboveBody(next, hit.mBodyID2))
                         continue;
+                    if (lifting && next > 0 && hit.mBodyID2 == mObjects.at(supports[0].ptr.mRef)->getPhysicsBody())
+                        continue;
                     const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                     if (!other)
                         continue;
                     const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
                     const bool terrain = other->GetObjectLayer() == ObjectLayers::HEIGHTMAP && vertical < -.75f;
                     const bool movable = isMovableOther(other);
-                    if (movable && hit.mPenetrationDepth <= std::min(8.5f, .45f * thickness))
+                    const float maxMovableOverlap = profile->type == Furnishing::Sack
+                        ? std::min(16.f, .35f * std::max(thickness, horizExtent))
+                        : std::min(8.5f, .45f * thickness);
+                    if (movable && hit.mPenetrationDepth <= maxMovableOverlap)
                         continue;
                     if (!movable && other->GetObjectLayer() == ObjectLayers::RIGID_SURFACE)
                     {
@@ -565,12 +598,15 @@ namespace MWPhysics
                         return false;
                 }
             }
-            const PlannedShape candidate{ JPH::TransformedShape(finalCenter, rotation, shape, body->GetID()),
-                finalBounds, body->GetID(), settle, shift.GetZ() };
-            for (const auto& previous : planned)
-                if (candidate.overlaps(previous))
-                    return false;
-            planned.push_back(candidate);
+            if (!(lifting && next == 0))
+            {
+                const PlannedShape candidate{ JPH::TransformedShape(finalCenter, rotation, shape, body->GetID()),
+                    finalBounds, body->GetID(), settle, shift.GetZ() };
+                for (const auto& previous : planned)
+                    if (candidate.overlaps(previous))
+                        return false;
+                planned.push_back(candidate);
+            }
             supports[next].shift = (lifting && next == 0) ? osg::Vec3f() : Misc::Convert::toOsg(shift);
         }
         return true;

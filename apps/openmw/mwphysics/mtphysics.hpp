@@ -411,6 +411,7 @@ namespace MWPhysics
         int mLOSCacheExpiry;
         Misc::BudgetMeasurement mBudget;
         unsigned int mBudgetCursor = 0;
+        bool mHeavyPileSleep = false;
         PhysicsTelemetry mFrameTelemetry;
     };
 

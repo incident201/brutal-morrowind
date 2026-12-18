@@ -6,10 +6,10 @@ return {
     -- Dark Messiah stamina, in its own units out of `staminaMax` (player_stamina_base_max);
     -- applied as fractions of the Morrowind fatigue maximum.
     staminaMax = 9,
-    kickStaminaNeeded = 3, -- mm_player_stamina_needed_for_kick
-    kickStaminaNpc = 3, -- stamina_kick_npc: a kick that strikes an NPC
-    kickStaminaOther = 1, -- stamina_kick_all: a kick that strikes anything else
-    slideStaminaCost = 4, -- spent immediately when the slide starts (misses and finisher slides included)
+    kickStaminaNeeded = 2, -- 1.5x lower than Dark Messiah's 3/9 base reserve
+    kickStaminaNpc = 2, -- 1.5x lower than 3/9: spent up front on kick launch
+    kickStaminaOther = 2 / 3, -- 1.5x lower than 1/9
+    slideStaminaCost = 8 / 3, -- 1.5x lower than 4/9: spent immediately when the slide starts (misses and finisher slides included)
     slideRunUpTime = 0.35, -- continuous forward sprint/run seconds required before sliding
     slideMinSpeedFraction = 0.80, -- required actual horizontal speed fraction during run-up
     slideMinTripSpeed = 220, -- minimum active slide speed to ragdoll-trip an NPC

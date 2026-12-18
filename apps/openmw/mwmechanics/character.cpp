@@ -8328,7 +8328,7 @@ namespace MWMechanics
             if (Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat && !world->getGodModeState())
             {
                 const auto fatigue = stats.getFatigue();
-                const float required = fatigue.getBase() * (4.f / 9.f);
+                const float required = fatigue.getBase() * (8.f / 27.f);
                 if (required > 0.f && fatigue.getCurrent() < required)
                 {
                     const float ratio = std::clamp(fatigue.getCurrent() / required, 0.f, 1.f);
