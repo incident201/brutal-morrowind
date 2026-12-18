@@ -1,4 +1,5 @@
 #include "objects.hpp"
+#include <components/esm/fourcc.hpp>
 #include <components/esm3/loadcont.hpp>
 
 #include <osg/Group>
@@ -38,29 +39,52 @@ namespace MWRender
         mObjects.clear();
 
         for (CellMap::iterator iter = mCellSceneNodes.begin(); iter != mCellSceneNodes.end(); ++iter)
-            iter->second->getParent(0)->removeChild(iter->second);
+            iter->second.root->getParent(0)->removeChild(iter->second.root);
         mCellSceneNodes.clear();
+    }
+
+    namespace
+    {
+        bool isPotentiallyDynamicCellObject(const MWWorld::Ptr& ptr)
+        {
+            const unsigned int type = ptr.getType();
+            return type == ESM::REC_NPC_ || type == ESM::REC_NPC_4 || type == ESM::REC_CREA
+                || type == ESM::REC_CONT || type == ESM::REC_WEAP || type == ESM::REC_ARMO
+                || type == ESM::REC_CLOT || type == ESM::REC_MISC || type == ESM::REC_INGR
+                || type == ESM::REC_ALCH || type == ESM::REC_BOOK || type == ESM::REC_APPA
+                || type == ESM::REC_LOCK || type == ESM::REC_PROB || type == ESM::REC_REPA;
+        }
+    }
+
+    Objects::CellNodeGroup& Objects::getOrCreateCellGroup(const MWWorld::CellStore* cell)
+    {
+        CellMap::iterator found = mCellSceneNodes.find(cell);
+        if (found != mCellSceneNodes.end())
+            return found->second;
+
+        CellNodeGroup group;
+        group.root = new osg::Group;
+        group.root->setName("Cell Root");
+        group.staticGroup = new osg::Group;
+        group.staticGroup->setName("Cell Static");
+        group.dynamicGroup = new osg::Group;
+        group.dynamicGroup->setName("Cell Dynamic");
+        group.root->addChild(group.staticGroup);
+        group.root->addChild(group.dynamicGroup);
+        mRootNode->addChild(group.root);
+        return mCellSceneNodes.emplace(cell, std::move(group)).first->second;
     }
 
     void Objects::insertBegin(const MWWorld::Ptr& ptr)
     {
         assert(mObjects.find(ptr.mRef) == mObjects.end());
 
-        osg::ref_ptr<osg::Group> cellnode;
-
-        CellMap::iterator found = mCellSceneNodes.find(ptr.getCell());
-        if (found == mCellSceneNodes.end())
-        {
-            cellnode = new osg::Group;
-            cellnode->setName("Cell Root");
-            mRootNode->addChild(cellnode);
-            mCellSceneNodes[ptr.getCell()] = cellnode;
-        }
-        else
-            cellnode = found->second;
+        CellNodeGroup& cellGroup = getOrCreateCellGroup(ptr.getCell());
+        osg::Group* targetGroup
+            = isPotentiallyDynamicCellObject(ptr) ? cellGroup.dynamicGroup.get() : cellGroup.staticGroup.get();
 
         osg::ref_ptr<SceneUtil::PositionAttitudeTransform> insert(new SceneUtil::PositionAttitudeTransform);
-        cellnode->addChild(insert);
+        targetGroup->addChild(insert);
 
         SceneUtil::addUserData(*insert, ptr);
 
@@ -182,9 +206,11 @@ namespace MWRender
             // A remote fragment can be the only scene node associated
             // with an inactive cell. There will be no removeCell for it.
             const auto cell = ptr.isInCell() ? mCellSceneNodes.find(ptr.getCell()) : mCellSceneNodes.end();
-            if (cell != mCellSceneNodes.end() && cell->second->getNumChildren() == 0)
+            if (cell != mCellSceneNodes.end()
+                && cell->second.staticGroup->getNumChildren() == 0
+                && cell->second.dynamicGroup->getNumChildren() == 0)
             {
-                mRootNode->removeChild(cell->second);
+                mRootNode->removeChild(cell->second.root);
                 mCellSceneNodes.erase(cell);
             }
             return true;
@@ -219,7 +245,7 @@ namespace MWRender
         CellMap::iterator cell = mCellSceneNodes.find(store);
         if (cell != mCellSceneNodes.end())
         {
-            cell->second->getParent(0)->removeChild(cell->second);
+            cell->second.root->getParent(0)->removeChild(cell->second.root);
             mCellSceneNodes.erase(cell);
         }
     }
@@ -233,25 +259,16 @@ namespace MWRender
             return;
 
         MWWorld::CellStore* newCell = cur.getCell();
-
-        osg::Group* cellnode;
-        if (mCellSceneNodes.find(newCell) == mCellSceneNodes.end())
-        {
-            cellnode = new osg::Group;
-            mRootNode->addChild(cellnode);
-            mCellSceneNodes[newCell] = cellnode;
-        }
-        else
-        {
-            cellnode = mCellSceneNodes[newCell];
-        }
+        CellNodeGroup& cellGroup = getOrCreateCellGroup(newCell);
+        osg::Group* targetGroup
+            = isPotentiallyDynamicCellObject(cur) ? cellGroup.dynamicGroup.get() : cellGroup.staticGroup.get();
 
         if (MWWorld::Ptr* ptr = SceneUtil::findUserData<MWWorld::Ptr>(*objectNode))
             *ptr = cur;
 
         if (objectNode->getNumParents())
             objectNode->getParent(0)->removeChild(objectNode);
-        cellnode->addChild(objectNode);
+        targetGroup->addChild(objectNode);
 
         PtrAnimationMap::iterator iter = mObjects.find(old.mRef);
         if (iter != mObjects.end())

@@ -1,6 +1,8 @@
 #include "skeleton.hpp"
+#include "riggeometry.hpp"
 
 #include <osg/MatrixTransform>
+#include <osgUtil/CullVisitor>
 
 #include <components/debug/debuglog.hpp>
 #include <components/misc/strings/lower.hpp>
@@ -41,6 +43,7 @@ namespace SceneUtil
         , mLastCullFrameNumber(0)
         , mPoseVersion(1)
         , mLastUpdatePoseVersion(0)
+        , mStructureVersion(1)
     {
     }
 
@@ -53,6 +56,7 @@ namespace SceneUtil
         , mLastCullFrameNumber(0)
         , mPoseVersion(1)
         , mLastUpdatePoseVersion(0)
+        , mStructureVersion(1)
     {
     }
 
@@ -150,8 +154,16 @@ namespace SceneUtil
         mLastFrameNumber = 0;
         mNeedToUpdateBoneMatrices = true;
         ++mPoseVersion;
+        ++mStructureVersion;
         mBoneCache.clear();
         mBoneCacheInit = false;
+    }
+
+    void Skeleton::releaseGLObjects(osg::State* state) const
+    {
+        osg::Group::releaseGLObjects(state);
+        if (mDynamicSkinBatch)
+            RigGeometry::releaseDynamicSkinBatchGLObjects(*mDynamicSkinBatch, state);
     }
 
     void Skeleton::traverse(osg::NodeVisitor& nv)
@@ -168,6 +180,9 @@ namespace SceneUtil
             mLastCullFrameNumber = nv.getTraversalNumber();
 
         osg::Group::traverse(nv);
+
+        if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR && mDynamicSkinBatch)
+            RigGeometry::cullDynamicSkinBatch(*this, static_cast<osgUtil::CullVisitor*>(&nv));
     }
 
     void Skeleton::childInserted(unsigned int)

@@ -39,7 +39,13 @@ namespace MWRender
     {
         using PtrAnimationMap = std::map<const MWWorld::LiveCellRefBase*, osg::ref_ptr<Animation>>;
 
-        typedef std::map<const MWWorld::CellStore*, osg::ref_ptr<osg::Group>> CellMap;
+        struct CellNodeGroup
+        {
+            osg::ref_ptr<osg::Group> root;
+            osg::ref_ptr<osg::Group> staticGroup;
+            osg::ref_ptr<osg::Group> dynamicGroup;
+        };
+        typedef std::map<const MWWorld::CellStore*, CellNodeGroup> CellMap;
         CellMap mCellSceneNodes;
         PtrAnimationMap mObjects;
         osg::ref_ptr<osg::Group> mRootNode;
@@ -47,6 +53,7 @@ namespace MWRender
         SceneUtil::UnrefQueue& mUnrefQueue;
         std::unique_ptr<CorpseBatcher> mCorpseBatcher;
 
+        CellNodeGroup& getOrCreateCellGroup(const MWWorld::CellStore* cell);
         void insertBegin(const MWWorld::Ptr& ptr);
 
     public:

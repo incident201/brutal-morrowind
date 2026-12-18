@@ -6,8 +6,14 @@
 #include <memory>
 #include <unordered_map>
 
+namespace osgUtil
+{
+    class CullVisitor;
+}
+
 namespace SceneUtil
 {
+    struct DynamicSkinBatch;
 
     /// @brief Defines a Bone hierarchy, used for updating of skeleton-space bone matrices.
     /// @note To prevent unnecessary updates, only bones that are used for skinning will be added to this hierarchy.
@@ -71,6 +77,14 @@ namespace SceneUtil
         }
         unsigned int getPoseVersion() const { return mPoseVersion; }
 
+        void bumpStructureVersion() { ++mStructureVersion; }
+        unsigned int getStructureVersion() const { return mStructureVersion; }
+
+        const std::shared_ptr<DynamicSkinBatch>& getDynamicSkinBatch() const { return mDynamicSkinBatch; }
+        void setDynamicSkinBatch(std::shared_ptr<DynamicSkinBatch> batch) { mDynamicSkinBatch = std::move(batch); }
+
+        void releaseGLObjects(osg::State* state = nullptr) const override;
+
         void childInserted(unsigned int) override;
         void childRemoved(unsigned int, unsigned int) override;
 
@@ -91,6 +105,8 @@ namespace SceneUtil
         unsigned int mLastCullFrameNumber;
         unsigned int mPoseVersion;
         unsigned int mLastUpdatePoseVersion;
+        unsigned int mStructureVersion;
+        std::shared_ptr<DynamicSkinBatch> mDynamicSkinBatch;
     };
 
 }

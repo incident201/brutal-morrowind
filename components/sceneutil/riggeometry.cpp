@@ -5,16 +5,25 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
 #endif
 
+#include <osg/BufferObject>
+#include <osg/GLExtensions>
 #include <osg/MatrixTransform>
+#include <osg/Program>
+#include <osg/Texture>
 #include <osg/TriangleIndexFunctor>
+#include <osg/VertexArrayState>
 
 #include <osgUtil/CullVisitor>
 
@@ -23,15 +32,108 @@
 
 #include "renderprofiler.hpp"
 #include "skeleton.hpp"
+#include "staticbatchdrawable.hpp"
 #include "util.hpp"
 
 namespace SceneUtil
 {
     namespace
     {
+        constexpr unsigned int kSkinStreamRingCount = 3;
+
+        inline std::size_t align16(std::size_t n) noexcept
+        {
+            return (n + 15u) & ~std::size_t(15u);
+        }
+
+        // Shared 3-frame ring-buffered streaming VBO for all active skinned RigGeometries.
+        // Main thread / parallel workers write disjoint slices into staging[frame % 3] before Cull;
+        // DrawThread uploads the entire frame's skinned vertex data in ONE glBufferData(orphan) +
+        // ONE glBufferSubData per context per frame (collapsing ~500 glBufferSubData calls to 1).
+        struct RigSkinStreamPool
+        {
+            struct GLContextSlot
+            {
+                GLuint vbo = 0;
+                std::size_t capacity = 0;
+                std::uint64_t uploadedTag = 0;
+            };
+
+            struct RingSlot
+            {
+                std::vector<std::uint8_t> staging;
+                std::size_t usedBytes = 0;
+                std::uint64_t frameTag = 0;
+                osg::buffered_object<GLContextSlot> glSlots;
+            };
+
+            std::array<RingSlot, kSkinStreamRingCount> slots;
+            std::uint64_t nextFrameTag = 1;
+
+            static RigSkinStreamPool& instance()
+            {
+                static RigSkinStreamPool sPool;
+                return sPool;
+            }
+
+            std::uint64_t beginFrame(unsigned int slotIdx, std::size_t totalBytes)
+            {
+                RingSlot& s = slots[slotIdx];
+                s.frameTag = nextFrameTag++;
+                s.usedBytes = totalBytes;
+                if (s.staging.size() < totalBytes)
+                    s.staging.resize(std::max<std::size_t>(totalBytes, s.staging.size() * 2));
+                return s.frameTag;
+            }
+
+            GLuint ensureUploaded(unsigned int slotIdx, std::uint64_t expectedTag, osg::State& state)
+            {
+                if (slotIdx >= kSkinStreamRingCount || expectedTag == 0)
+                    return 0;
+                RingSlot& s = slots[slotIdx];
+                if (s.frameTag != expectedTag || s.usedBytes == 0)
+                    return 0;
+                osg::GLExtensions* ext = state.get<osg::GLExtensions>();
+                if (!ext || !ext->glGenBuffers || !ext->glBindBuffer || !ext->glBufferData
+                    || !ext->glBufferSubData)
+                    return 0;
+
+                GLContextSlot& ctx = s.glSlots[state.getContextID()];
+                if (ctx.vbo == 0)
+                    ext->glGenBuffers(1, &ctx.vbo);
+                if (ctx.vbo == 0)
+                    return 0;
+
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, ctx.vbo);
+                if (ctx.uploadedTag != expectedTag)
+                {
+                    if (s.usedBytes > ctx.capacity)
+                        ctx.capacity = std::max<std::size_t>(256u * 1024u, std::max(s.usedBytes, ctx.capacity * 2));
+                    ext->glBufferData(
+                        GL_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.capacity), nullptr, GL_STREAM_DRAW_ARB);
+                    ext->glBufferSubData(
+                        GL_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(s.usedBytes), s.staging.data());
+                    ctx.uploadedTag = expectedTag;
+                }
+                return ctx.vbo;
+            }
+        };
+
+        struct SkinTask
+        {
+            RigGeometry* rig = nullptr;
+            osg::Matrixf skinMatrix;
+            osg::Vec3f* posDst = nullptr;
+            osg::Vec3f* normDst = nullptr;
+            osg::Vec4f* tangDst = nullptr;
+            std::size_t expectedVerts = 0;
+            bool isBatched = false;
+        };
+
         struct ParallelSkinPool
         {
             std::vector<RigGeometry*> pending;
+            std::vector<SkinTask> tasks;
             std::vector<std::thread> workers;
             std::mutex mtx;
             std::condition_variable cvStart;
@@ -50,7 +152,7 @@ namespace SceneUtil
                 std::uint32_t executed = 0;
                 std::uint32_t skippedPose = 0;
             };
-            using ItemRunner = void (*)(RigGeometry*, unsigned int, bool, WorkerAccum&);
+            using ItemRunner = void (*)(const SkinTask&, unsigned int, bool, WorkerAccum&);
             ItemRunner runner = nullptr;
             std::vector<WorkerAccum> accums;
 
@@ -280,16 +382,27 @@ namespace SceneUtil
         }
     }
 
-    void RigGeometry::InfluenceData::rebuildFlatInfluences()
+    void RigGeometry::InfluenceData::rebuildFlatInfluences(std::size_t numVertices)
     {
         mFlatGroups.clear();
         mFlatVertices.clear();
         mOverflowGroupIndices.clear();
+        mUninfluencedVertices.clear();
 
+        std::vector<std::uint8_t> influenced(numVertices, 0);
         std::size_t totalVerts = 0;
         for (const auto& [influences, verts] : mInfluences)
+        {
             if (!influences.empty() && influences.size() <= 4)
                 totalVerts += verts.size();
+            if (!influences.empty() && numVertices > 0)
+                for (unsigned short v : verts)
+                    if (v < numVertices)
+                        influenced[v] = 1;
+        }
+        for (std::size_t v = 0; v < numVertices; ++v)
+            if (!influenced[v])
+                mUninfluencedVertices.push_back(static_cast<std::uint16_t>(v));
 
         mFlatGroups.reserve(mInfluences.size());
         mFlatVertices.reserve(totalVerts);
@@ -363,9 +476,13 @@ namespace SceneUtil
     {
         if (mSurfaceDecals && mSourceGeometry != sourceGeometry)
             mSurfaceDecals->clear();
+        if (mSkeleton)
+            mSkeleton->bumpStructureVersion();
         mSkinPoses.reset();
         mLastSkinnedPoseVersion = 0;
         mLastBoundsPoseVersion = 0;
+        mBatchedStreamFrame = 0;
+        mStreamedView.frameTag = 0;
         for (unsigned int i = 0; i < 2; ++i)
             mGeometry[i] = nullptr;
 
@@ -436,7 +553,11 @@ namespace SceneUtil
     SurfaceDecals* RigGeometry::getOrCreateSurfaceDecals()
     {
         if (!mSurfaceDecals)
+        {
             mSurfaceDecals = new SurfaceDecals;
+            if (mSkeleton)
+                mSkeleton->bumpStructureVersion();
+        }
         return mSurfaceDecals.get();
     }
 
@@ -557,13 +678,51 @@ namespace SceneUtil
         return result;
     }
 
+    bool RigGeometry::getLastSkinnedRigLocalPositions(
+        const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch) const
+    {
+        if (mStreamedView.frameTag != 0 && mStreamedView.slot < kSkinStreamRingCount && mStreamedView.vertCount > 0)
+        {
+            const auto& s = RigSkinStreamPool::instance().slots[mStreamedView.slot];
+            if (s.frameTag == mStreamedView.frameTag
+                && mStreamedView.posByteOffset + mStreamedView.vertCount * sizeof(osg::Vec3f) <= s.staging.size())
+            {
+                const auto* skelPos
+                    = reinterpret_cast<const osg::Vec3f*>(s.staging.data() + mStreamedView.posByteOffset);
+                if (mStreamedView.localToSkeletonIsIdentity)
+                {
+                    outPtr = skelPos;
+                    outCount = mStreamedView.vertCount;
+                    return true;
+                }
+                scratch.resize(mStreamedView.vertCount);
+                for (std::size_t i = 0; i < mStreamedView.vertCount; ++i)
+                    scratch[i] = skelPos[i] * mStreamedView.invLocalToSkeleton;
+                outPtr = scratch.data();
+                outCount = mStreamedView.vertCount;
+                return true;
+            }
+        }
+        const auto* geometry = getGeometry(mLastFrameNumber);
+        if (!geometry)
+            return false;
+        const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
+        if (!vertices || vertices->empty())
+            return false;
+        outPtr = vertices->asVector().data();
+        outCount = vertices->size();
+        return true;
+    }
+
     std::string_view RigGeometry::getHitBone(unsigned primitive, const osg::Vec3d& point) const
     {
         const auto* geometry = getGeometry(mLastFrameNumber);
         if (!geometry || !mData)
             return {};
-        const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
-        if (!vertices)
+        const osg::Vec3f* vertsPtr = nullptr;
+        std::size_t vertCount = 0;
+        std::vector<osg::Vec3f> scratch;
+        if (!getLastSkinnedRigLocalPositions(vertsPtr, vertCount, scratch))
             return {};
 
         // RigGeometry is a Drawable, so OSG does not reliably supply an
@@ -581,11 +740,11 @@ namespace SceneUtil
         osg::TriangleIndexFunctor<Triangle> hit;
         hit.wanted = primitive;
         geometry->accept(hit);
-        if (primitive >= hit.current || *std::max_element(hit.indices.begin(), hit.indices.end()) >= vertices->size())
+        if (primitive >= hit.current || *std::max_element(hit.indices.begin(), hit.indices.end()) >= vertCount)
             return {};
-        const osg::Vec3d a = (*vertices)[hit.indices[0]];
-        const osg::Vec3d u = osg::Vec3d((*vertices)[hit.indices[1]]) - a;
-        const osg::Vec3d v = osg::Vec3d((*vertices)[hit.indices[2]]) - a;
+        const osg::Vec3d a = vertsPtr[hit.indices[0]];
+        const osg::Vec3d u = osg::Vec3d(vertsPtr[hit.indices[1]]) - a;
+        const osg::Vec3d v = osg::Vec3d(vertsPtr[hit.indices[2]]) - a;
         const auto normal = u ^ v;
         const double area = normal.length2();
         if (area < 1e-16)
@@ -1191,6 +1350,539 @@ namespace SceneUtil
             *outSkinMs = RenderProfiler::elapsedMs(skinStart);
     }
 
+    namespace
+    {
+        bool extractRigTriangles(const osg::Geometry& geom, std::vector<std::uint32_t>& outIndices, std::uint32_t baseVertex)
+        {
+            const auto* verts = dynamic_cast<const osg::Vec3Array*>(geom.getVertexArray());
+            if (!verts || verts->empty())
+                return false;
+            const std::uint32_t numVerts = static_cast<std::uint32_t>(verts->size());
+            const std::size_t before = outIndices.size();
+            auto emitTri = [&](unsigned int a, unsigned int b, unsigned int c) {
+                if (a >= numVerts || b >= numVerts || c >= numVerts)
+                    return;
+                outIndices.push_back(baseVertex + a);
+                outIndices.push_back(baseVertex + b);
+                outIndices.push_back(baseVertex + c);
+            };
+            for (unsigned int p = 0; p < geom.getNumPrimitiveSets(); ++p)
+            {
+                const osg::PrimitiveSet* ps = geom.getPrimitiveSet(p);
+                if (!ps)
+                    continue;
+                const GLenum mode = ps->getMode();
+                if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN)
+                    return false;
+                const unsigned int n = ps->getNumIndices();
+                if (n < 3)
+                    continue;
+                if (mode == GL_TRIANGLES)
+                {
+                    for (unsigned int i = 0; i + 2 < n; i += 3)
+                        emitTri(ps->index(i), ps->index(i + 1), ps->index(i + 2));
+                }
+                else if (mode == GL_TRIANGLE_STRIP)
+                {
+                    for (unsigned int i = 0; i + 2 < n; ++i)
+                    {
+                        if (i & 1)
+                            emitTri(ps->index(i + 1), ps->index(i), ps->index(i + 2));
+                        else
+                            emitTri(ps->index(i), ps->index(i + 1), ps->index(i + 2));
+                    }
+                }
+                else if (mode == GL_TRIANGLE_FAN)
+                {
+                    const unsigned int root = ps->index(0);
+                    for (unsigned int i = 1; i + 1 < n; ++i)
+                        emitTri(root, ps->index(i), ps->index(i + 1));
+                }
+            }
+            return outIndices.size() > before;
+        }
+
+        osg::ref_ptr<const osg::StateSet> mergeRigStateSetStack(
+            const std::vector<const osg::StateSet*>& ancestors, const osg::StateSet* rigSS, const osg::StateSet* geomSS)
+        {
+            std::vector<const osg::StateSet*> stack;
+            stack.reserve(ancestors.size() + 2);
+            auto pushIfNonEmpty = [&](const osg::StateSet* ss) {
+                if (!ss)
+                    return;
+                if (ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
+                    && ss->getUniformList().empty() && ss->getModeList().empty()
+                    && ss->getTextureModeList().empty()
+                    && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS)
+                    return;
+                stack.push_back(ss);
+            };
+            for (const osg::StateSet* ss : ancestors)
+                pushIfNonEmpty(ss);
+            pushIfNonEmpty(rigSS);
+            pushIfNonEmpty(geomSS);
+            if (stack.empty())
+                return nullptr;
+            if (stack.size() == 1)
+                return stack[0];
+            osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*stack[0], osg::CopyOp::SHALLOW_COPY);
+            for (std::size_t i = 1; i < stack.size(); ++i)
+                merged->merge(*stack[i]);
+            return merged;
+        }
+
+        class DynamicSkinDrawable : public osg::Drawable
+        {
+        public:
+            struct SubBatch
+            {
+                std::uint32_t indexOffset = 0;
+                std::uint32_t indexCount = 0;
+                std::uint32_t materialIndex = 0;
+                std::uint8_t texUnitMask = 0;
+                std::array<osg::ref_ptr<const osg::Texture>, StaticBatchDrawable::kMaxTexUnits> textures;
+            };
+
+            struct Snapshot
+            {
+                osg::ref_ptr<osg::VertexBufferObject> staticVbo;
+                osg::ref_ptr<osg::ElementBufferObject> ebo;
+                osg::ref_ptr<osg::Vec4Array> colors;
+                std::array<osg::ref_ptr<osg::Vec2Array>, 4> uvs;
+                osg::ref_ptr<osg::DrawElementsUInt> indices;
+                std::vector<StaticBatchDrawable::MaterialUniformSet> materials;
+                std::vector<osg::ref_ptr<const osg::Uniform>> baseUniforms;
+                std::vector<SubBatch> subBatches;
+                std::array<unsigned int, StaticBatchDrawable::kMaxTexUnits> samplerNameIDs{};
+                std::uint8_t usedTexUnitMask = 0;
+                bool hasNormals = false;
+                bool hasTangents = false;
+                bool hasAlphaTest = false;
+                std::uint32_t totalVerts = 0;
+                std::uint32_t totalIndices = 0;
+            };
+
+            struct FrameBinding
+            {
+                std::uint64_t frameTag = 0;
+                std::uintptr_t posOffset = 0;
+                std::uintptr_t normOffset = 0;
+                std::uintptr_t tangOffset = 0;
+            };
+
+            DynamicSkinDrawable() = default;
+            DynamicSkinDrawable(std::shared_ptr<const Snapshot> snap, osg::StateSet* ss, osg::Node::NodeMask mask)
+                : mSnapshot(std::move(snap))
+            {
+                setUseDisplayList(false);
+                setUseVertexBufferObjects(true);
+                setUseVertexArrayObject(false);
+                setCullingActive(false);
+                // Uses a 3-frame lock-free ring buffer (RigSkinStreamPool + mFrames[3]), so
+                // DrawThreadPerContext never needs to block MainThread on endDynamicDrawBlock.
+                setDataVariance(osg::Object::STATIC);
+                setNodeMask(mask);
+                if (ss)
+                    setStateSet(ss);
+            }
+            DynamicSkinDrawable(const DynamicSkinDrawable& other, const osg::CopyOp& copyop)
+                : osg::Drawable(other, copyop)
+                , mSnapshot(other.mSnapshot)
+            {
+            }
+
+            META_Object(SceneUtil, DynamicSkinDrawable)
+
+            void setFrameBinding(unsigned int slot, const FrameBinding& fb)
+            {
+                mFrames[slot % kSkinStreamRingCount] = fb;
+                mLastSlot.store(slot % kSkinStreamRingCount, std::memory_order_relaxed);
+            }
+
+            void releaseGLObjects(osg::State* state = nullptr) const override
+            {
+                osg::Drawable::releaseGLObjects(state);
+                const auto snap = mSnapshot;
+                if (!snap)
+                    return;
+                if (snap->staticVbo)
+                    snap->staticVbo->releaseGLObjects(state);
+                if (snap->ebo)
+                    snap->ebo->releaseGLObjects(state);
+            }
+
+            void drawImplementation(osg::RenderInfo& renderInfo) const override
+            {
+                const auto snap = mSnapshot;
+                if (!snap || !snap->indices || snap->totalIndices == 0 || snap->subBatches.empty()
+                    || !renderInfo.getState())
+                    return;
+
+                osg::State& state = *renderInfo.getState();
+                const unsigned int contextID = state.getContextID();
+                const unsigned int slotIdx = state.getFrameStamp()
+                    ? (state.getFrameStamp()->getFrameNumber() % kSkinStreamRingCount)
+                    : mLastSlot.load(std::memory_order_relaxed);
+                const FrameBinding fb = mFrames[slotIdx];
+                if (fb.frameTag == 0)
+                    return;
+
+                osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
+                if (!vas)
+                    return;
+
+                // Ensure OSG's cached VBO binding is cleared before we bind the streaming VBO.
+                vas->unbindVertexBufferObject();
+                const GLuint streamVbo = RigSkinStreamPool::instance().ensureUploaded(slotIdx, fb.frameTag, state);
+                if (streamVbo == 0)
+                    return;
+
+                const osg::Program::PerContextProgram* pcp = state.getLastAppliedProgramObject();
+                static const unsigned int sAlphaTestShadowsNameID = osg::Uniform::getNameID("alphaTestShadows");
+                const bool isOpaqueShadowPass
+                    = !snap->hasAlphaTest && pcp && pcp->getUniformLocation(sAlphaTestShadowsNameID) >= 0;
+
+                std::uint8_t activeTexUnitMask = isOpaqueShadowPass ? 0u : snap->usedTexUnitMask;
+                if (pcp && activeTexUnitMask != 0)
+                {
+                    for (unsigned int u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                    {
+                        if ((activeTexUnitMask & (1u << u)) && snap->samplerNameIDs[u] != 0)
+                        {
+                            if (pcp->getUniformLocation(snap->samplerNameIDs[u]) < 0)
+                                activeTexUnitMask &= static_cast<std::uint8_t>(~(1u << u));
+                        }
+                    }
+                }
+
+                if (snap->hasTangents || snap->uvs[1] || snap->uvs[2] || snap->uvs[3])
+                    vas->assignTexCoordArrayDispatcher(8);
+
+                // Explicitly clear cached array pointers on dynamic attributes so OSG's raw-pointer
+                // setArray() overload always enables & dispatches against our bound streaming VBO
+                // instead of early-returning to disable a previously-bound osg::Array.
+                vas->dirty();
+                vas->lazyDisablingOfVertexAttributes();
+                vas->disableVertexArray(state);
+                if (snap->hasNormals)
+                    vas->disableNormalArray(state);
+                if (snap->hasTangents)
+                    vas->disableTexCoordArray(state, 7);
+
+                vas->setVertexArray(state, 3, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(fb.posOffset));
+                if (snap->hasNormals)
+                    vas->setNormalArray(state, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(fb.normOffset));
+                if (snap->hasTangents)
+                    vas->setTexCoordArray(state, 7, 4, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(fb.tangOffset));
+
+                osg::GLBufferObject* staticVbo
+                    = snap->staticVbo ? snap->staticVbo->getOrCreateGLBufferObject(contextID) : nullptr;
+                if (staticVbo)
+                    vas->bindVertexBufferObject(staticVbo);
+
+                if (snap->colors)
+                    vas->setColorArray(state, snap->colors.get());
+                for (unsigned int u = 0; u < 4; ++u)
+                    if (snap->uvs[u])
+                        vas->setTexCoordArray(state, u, snap->uvs[u].get());
+
+                vas->applyDisablingOfVertexAttributes(state);
+
+                osg::GLBufferObject* ebo = snap->ebo ? snap->ebo->getOrCreateGLBufferObject(contextID) : nullptr;
+                std::uintptr_t eboBaseOffset = 0;
+                const std::uint32_t* clientIndices = nullptr;
+                if (ebo)
+                {
+                    vas->bindElementBufferObject(ebo);
+                    eboBaseOffset = static_cast<std::uintptr_t>(ebo->getOffset(snap->indices->getBufferIndex()));
+                }
+                else
+                {
+                    clientIndices = snap->indices->asVector().data();
+                }
+
+                std::array<const osg::Texture*, StaticBatchDrawable::kMaxTexUnits> boundTex{};
+                std::uint8_t touchedTexUnits = 0;
+                std::uint32_t currentMaterial = UINT32_MAX;
+                bool touchedUniforms = false;
+                const bool hasMaterials = !isOpaqueShadowPass && pcp && !snap->materials.empty();
+
+                if (isOpaqueShadowPass)
+                {
+                    // Single draw call for the entire actor partition in opaque shadow cascades.
+                    if (ebo)
+                    {
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(snap->totalIndices), GL_UNSIGNED_INT,
+                            reinterpret_cast<const GLvoid*>(eboBaseOffset));
+                    }
+                    else
+                    {
+                        glDrawElements(
+                            GL_TRIANGLES, static_cast<GLsizei>(snap->totalIndices), GL_UNSIGNED_INT, clientIndices);
+                    }
+                }
+                else
+                {
+                    for (const SubBatch& sub : snap->subBatches)
+                    {
+                        if (sub.indexCount == 0)
+                            continue;
+                        if (hasMaterials && sub.materialIndex != currentMaterial)
+                        {
+                            for (const auto& u : snap->materials[sub.materialIndex].uniforms)
+                                pcp->apply(*u);
+                            currentMaterial = sub.materialIndex;
+                            touchedUniforms = true;
+                        }
+                        const std::uint8_t bindMask = static_cast<std::uint8_t>(sub.texUnitMask & activeTexUnitMask);
+                        if (bindMask != 0)
+                        {
+                            for (unsigned int u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                            {
+                                if (!(bindMask & (1u << u)))
+                                    continue;
+                                const osg::Texture* tex = sub.textures[u].get();
+                                if (tex && tex != boundTex[u])
+                                {
+                                    if (state.setActiveTextureUnit(u))
+                                    {
+                                        tex->apply(state);
+                                        boundTex[u] = tex;
+                                        touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                                    }
+                                }
+                            }
+                        }
+                        if (ebo)
+                        {
+                            const GLvoid* offsetPtr = reinterpret_cast<const GLvoid*>(
+                                eboBaseOffset + static_cast<std::uintptr_t>(sub.indexOffset) * sizeof(GLuint));
+                            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sub.indexCount), GL_UNSIGNED_INT, offsetPtr);
+                        }
+                        else
+                        {
+                            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sub.indexCount), GL_UNSIGNED_INT,
+                                clientIndices + sub.indexOffset);
+                        }
+                    }
+                }
+
+                // Synchronize / invalidate all touched OSG GL state caches on exit.
+                if (ebo)
+                    vas->unbindElementBufferObject();
+                if (staticVbo)
+                    vas->unbindVertexBufferObject();
+                if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                    ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+                vas->dirty();
+                state.dirtyAllVertexArrays();
+
+                if (touchedTexUnits != 0)
+                {
+                    for (unsigned int u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                        if (touchedTexUnits & (1u << u))
+                            state.haveAppliedTextureAttribute(u, osg::StateAttribute::TEXTURE);
+                    if (touchedTexUnits > 1u)
+                        state.setActiveTextureUnit(0);
+                }
+
+                if (touchedUniforms && pcp)
+                {
+                    for (const auto& u : snap->baseUniforms)
+                        pcp->apply(*u);
+                    pcp->resetAppliedUniforms();
+                }
+            }
+
+        private:
+            std::shared_ptr<const Snapshot> mSnapshot;
+            std::array<FrameBinding, kSkinStreamRingCount> mFrames{};
+            std::atomic<unsigned int> mLastSlot{ 0 };
+        };
+    }
+
+    struct DynamicSkinBatch
+    {
+        struct RigSlot
+        {
+            osg::observer_ptr<RigGeometry> rig;
+            const osg::Geometry* sourceGeom = nullptr;
+            const osg::StateSet* rigStateSet = nullptr;
+            osg::Node::NodeMask effectiveNodeMask = ~0u;
+            std::uint32_t vertOffset = 0;
+            std::uint32_t vertCount = 0;
+        };
+
+        struct Partition
+        {
+            osg::ref_ptr<DynamicSkinDrawable> drawable;
+            std::vector<RigSlot> rigs;
+            std::uint32_t totalVerts = 0;
+            bool hasNormals = false;
+            bool hasTangents = false;
+        };
+
+        unsigned int structureVersion = 0;
+        unsigned int lastStreamedFrame = 0;
+        bool incomplete = false;
+        std::vector<Partition> partitions;
+        std::unordered_set<const RigGeometry*> batchedSet;
+    };
+
+    void RigGeometry::skinToExternalBuffers(const osg::Matrixf& targetSkinTransform, osg::Vec3f* posDstPtr,
+        osg::Vec3f* normDstPtr, osg::Vec4f* tangDstPtr, std::size_t expectedVerts, double* outSkinMs,
+        std::uint32_t* outVertsSkinned)
+    {
+        if (!mSourceGeometry || !mData || !posDstPtr)
+            return;
+        const auto* positionSrc = static_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!positionSrc || positionSrc->size() != expectedVerts)
+            return;
+        const auto* normalSrc = static_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const osg::Vec4Array* tangentSrc = mSourceTangents;
+
+        const std::size_t boneCount = mNodes.size();
+        mBoneMatScratch.resize(boneCount);
+        const BoneInfo* boneInfos = mData->mBones.data();
+        const Bone* const* nodes = mNodes.data();
+        for (std::size_t bi = 0; bi < boneCount; ++bi)
+        {
+            if (nodes[bi] != nullptr)
+                mBoneMatScratch[bi] = boneInfos[bi].mInvBindMatrix * getBoneMatrix(bi);
+            else
+                mBoneMatScratch[bi].makeIdentity();
+        }
+
+        const bool prof = outSkinMs != nullptr;
+        const auto skinStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+        std::uint32_t vertsSkinned = 0;
+
+        const osg::Vec3f* posSrcPtr = positionSrc->asVector().data();
+        const osg::Vec3f* normSrcPtr = (normalSrc && normalSrc->size() == expectedVerts) ? normalSrc->asVector().data() : nullptr;
+        const osg::Vec4f* tangSrcPtr = (tangentSrc && tangentSrc->size() == expectedVerts) ? tangentSrc->asVector().data() : nullptr;
+        osg::Vec3f* normDst = normSrcPtr ? normDstPtr : nullptr;
+        osg::Vec4f* tangDst = tangSrcPtr ? tangDstPtr : nullptr;
+
+        if (!mData->mUninfluencedVertices.empty())
+        {
+            for (std::uint16_t v : mData->mUninfluencedVertices)
+            {
+                if (v >= expectedVerts)
+                    continue;
+                posDstPtr[v] = posSrcPtr[v] * mBatchLocalToSkeleton;
+                if (normDst)
+                    normDst[v] = osg::Matrixf::transform3x3(normSrcPtr[v], mBatchLocalToSkeleton);
+                if (tangDst)
+                {
+                    const osg::Vec4f& t = tangSrcPtr[v];
+                    osg::Vec3f tt = osg::Matrixf::transform3x3(osg::Vec3f(t.x(), t.y(), t.z()), mBatchLocalToSkeleton);
+                    tangDst[v].set(tt.x(), tt.y(), tt.z(), t.w());
+                }
+            }
+        }
+
+        const bool affine = isAffineMatrix(targetSkinTransform);
+        const osg::Matrixf* boneMats = mBoneMatScratch.data();
+
+        if (affine && !mData->mFlatGroups.empty())
+        {
+            const std::uint16_t* flatVerts = mData->mFlatVertices.data();
+            for (const FlatInfluenceGroup& fg : mData->mFlatGroups)
+            {
+                osg::Matrixf resultMat;
+                bool initialized = false;
+                for (std::uint8_t k = 0; k < fg.count; ++k)
+                {
+                    const std::uint16_t idx = fg.bones[k];
+                    if (nodes[idx] == nullptr)
+                        continue;
+                    if (!initialized)
+                    {
+                        initScaledMatrix4x3(resultMat, boneMats[idx], fg.weights[k]);
+                        initialized = true;
+                    }
+                    else
+                    {
+                        blendMatrix4x3(resultMat, boneMats[idx], fg.weights[k]);
+                    }
+                }
+                if (!initialized)
+                    resultMat.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                else
+                {
+                    float* d = resultMat.ptr();
+                    d[3] = 0.f;
+                    d[7] = 0.f;
+                    d[11] = 0.f;
+                    d[15] = 1.f;
+                }
+                resultMat *= targetSkinTransform;
+                vertsSkinned += fg.vertCount;
+                skinVerticesAffine(resultMat, flatVerts + fg.vertOffset, fg.vertCount, posSrcPtr, posDstPtr,
+                    normSrcPtr, normDst, tangSrcPtr, tangDst);
+            }
+
+            for (std::size_t gi : mData->mOverflowGroupIndices)
+            {
+                const auto& [influences, vertices] = mData->mInfluences[gi];
+                osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                for (const auto& [index, weight] : influences)
+                {
+                    if (nodes[index] == nullptr)
+                        continue;
+                    blendMatrix4x3(resultMat, boneMats[index], weight);
+                }
+                float* d = resultMat.ptr();
+                d[3] = 0.f;
+                d[7] = 0.f;
+                d[11] = 0.f;
+                d[15] = 1.f;
+                resultMat *= targetSkinTransform;
+                vertsSkinned += static_cast<std::uint32_t>(vertices.size());
+                skinVerticesAffine(resultMat, vertices.data(), vertices.size(), posSrcPtr, posDstPtr, normSrcPtr,
+                    normDst, tangSrcPtr, tangDst);
+            }
+        }
+        else
+        {
+            for (const auto& [influences, vertices] : mData->mInfluences)
+            {
+                osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                for (const auto& [index, weight] : influences)
+                {
+                    if (nodes[index] == nullptr)
+                        continue;
+                    blendMatrix4x3(resultMat, boneMats[index], weight);
+                }
+                float* d = resultMat.ptr();
+                d[3] = 0.f;
+                d[7] = 0.f;
+                d[11] = 0.f;
+                d[15] = 1.f;
+                resultMat *= targetSkinTransform;
+                vertsSkinned += static_cast<std::uint32_t>(vertices.size());
+                for (unsigned short vertex : vertices)
+                {
+                    posDstPtr[vertex] = resultMat.preMult(posSrcPtr[vertex]);
+                    if (normDst)
+                        normDst[vertex] = osg::Matrixf::transform3x3(normSrcPtr[vertex], resultMat);
+                    if (tangDst)
+                    {
+                        const osg::Vec4f& srcTangent = tangSrcPtr[vertex];
+                        osg::Vec3f transformedTangent = osg::Matrixf::transform3x3(
+                            osg::Vec3f(srcTangent.x(), srcTangent.y(), srcTangent.z()), resultMat);
+                        tangDst[vertex] = osg::Vec4f(transformedTangent, srcTangent.w());
+                    }
+                }
+            }
+        }
+
+        if (outVertsSkinned)
+            *outVertsSkinned = vertsSkinned;
+        if (prof)
+            *outSkinMs = RenderProfiler::elapsedMs(skinStart);
+    }
+
     void ParallelSkinPool::runWorkerRange(std::size_t slot)
     {
         auto& acc = accums[slot];
@@ -1201,7 +1893,7 @@ namespace SceneUtil
             const std::size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
             if (idx >= taskCount)
                 break;
-            runner(pending[idx], frameNumber, prof, acc);
+            runner(tasks[idx], frameNumber, prof, acc);
         }
     }
 
@@ -1210,19 +1902,565 @@ namespace SceneUtil
         skinPool().pending.clear();
     }
 
+    void RigGeometry::cullDynamicSkinBatch(Skeleton& skeleton, osgUtil::CullVisitor* cv)
+    {
+        const auto& batch = skeleton.getDynamicSkinBatch();
+        if (!batch || batch->lastStreamedFrame != cv->getTraversalNumber())
+            return;
+        for (const auto& part : batch->partitions)
+        {
+            if (part.drawable && cv->validNodeMask(*part.drawable))
+            {
+                cv->pushOntoNodePath(part.drawable.get());
+                cv->apply(*part.drawable);
+                cv->popFromNodePath();
+            }
+        }
+    }
+
+    void RigGeometry::releaseDynamicSkinBatchGLObjects(const DynamicSkinBatch& batch, osg::State* state)
+    {
+        for (const auto& part : batch.partitions)
+            if (part.drawable)
+                part.drawable->releaseGLObjects(state);
+    }
+
     void RigGeometry::flushParallelSkinning(unsigned int frameNumber)
     {
         auto& pool = skinPool();
         if (pool.pending.empty())
             return;
 
-        pool.runner = [](RigGeometry* rig, unsigned int fn, bool prof, ParallelSkinPool::WorkerAccum& acc) {
+        const bool prof = RenderProfiler::enabled();
+        const auto wallStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
+
+        // Group queued rigs by Skeleton and finalize bone matrices on main thread first.
+        std::vector<Skeleton*> uniqueSkeletons;
+        std::unordered_map<Skeleton*, std::vector<RigGeometry*>> rigsBySkeleton;
+        uniqueSkeletons.reserve(32);
+        for (RigGeometry* rig : pool.pending)
+        {
+            if (!rig || !rig->mSkeleton)
+                continue;
+            auto& list = rigsBySkeleton[rig->mSkeleton];
+            if (list.empty())
+            {
+                uniqueSkeletons.push_back(rig->mSkeleton);
+                rig->mSkeleton->forceUpdateBoneMatrices();
+            }
+            list.push_back(rig);
+        }
+
+        // Helper to build a Skeleton's DynamicSkinBatch partitions from all currently eligible rigs.
+        auto rebuildSkeletonBatch = [](Skeleton* skel, const std::vector<RigGeometry*>& queuedRigs) {
+            auto batch = std::make_shared<DynamicSkinBatch>();
+            batch->structureVersion = skel->getStructureVersion();
+
+            // Walk the skeleton once to capture all RigGeometry children (including edge limbs).
+            struct CollectVisitor : osg::NodeVisitor
+            {
+                std::vector<RigGeometry*> rigs;
+                CollectVisitor()
+                    : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                {
+                }
+                void apply(osg::Drawable& d) override
+                {
+                    if (auto* r = dynamic_cast<RigGeometry*>(&d))
+                        rigs.push_back(r);
+                }
+            };
+            CollectVisitor collector;
+            skel->osg::Group::traverse(collector);
+            if (collector.rigs.empty())
+                collector.rigs = queuedRigs;
+
+            struct Candidate
+            {
+                RigGeometry* rig = nullptr;
+                const osg::Geometry* src = nullptr;
+                osg::ref_ptr<const osg::StateSet> effectiveSS;
+                std::uint32_t numVerts = 0;
+                bool hasNormals = false;
+                bool hasTangents = false;
+                bool hasColors = false;
+                std::uint8_t uvMask = 0;
+                std::vector<std::uint32_t> localIndices;
+            };
+
+            struct PartAccum
+            {
+                osg::ref_ptr<const osg::StateSet> sampleSS;
+                bool hasNormals = false;
+                bool hasTangents = false;
+                bool hasColors = false;
+                std::uint8_t uvMask = 0;
+                osg::Node::NodeMask effectiveNodeMask = ~0u;
+                std::vector<Candidate> candidates;
+            };
+
+            std::unordered_map<std::string, PartAccum> partMap;
+            std::vector<std::string> partOrder;
+
+            for (RigGeometry* rig : collector.rigs)
+            {
+                if (!rig || rig->mSkeleton != skel || !rig->mSourceGeometry || !rig->mData)
+                    continue;
+                if (!rig->mCachedSkinValid || rig->mNodes.empty())
+                {
+                    batch->incomplete = true;
+                    continue;
+                }
+                if (rig->mSurfaceDecals || rig->mBatchHasAncestorCullCallback || rig->mBatchEffectiveNodeMask == 0)
+                    continue;
+
+                const osg::Geometry& src = *rig->mSourceGeometry;
+                const auto* posArr = dynamic_cast<const osg::Vec3Array*>(src.getVertexArray());
+                if (!posArr || posArr->empty() || posArr->size() > 65535u)
+                    continue;
+
+                const auto* normArr = dynamic_cast<const osg::Vec3Array*>(src.getNormalArray());
+                if (src.getNormalArray() && (!normArr || normArr->size() != posArr->size()))
+                    continue;
+                const auto* tangArr = rig->mSourceTangents.get();
+                if (tangArr && tangArr->size() != posArr->size())
+                    continue;
+
+                // Verify supported color & UV arrays.
+                bool hasColors = false;
+                if (const osg::Array* col = src.getColorArray())
+                {
+                    const bool okType = dynamic_cast<const osg::Vec4Array*>(col) || dynamic_cast<const osg::Vec3Array*>(col);
+                    const bool okBind = (col->getBinding() == osg::Array::BIND_PER_VERTEX && col->getNumElements() == posArr->size())
+                        || (col->getBinding() == osg::Array::BIND_OVERALL && col->getNumElements() >= 1);
+                    if (!okType || !okBind)
+                        continue;
+                    hasColors = true;
+                }
+                std::uint8_t uvMask = 0;
+                bool uvOk = true;
+                for (unsigned int u = 0; u < src.getNumTexCoordArrays(); ++u)
+                {
+                    if (u == 7)
+                        continue;
+                    const osg::Array* uv = src.getTexCoordArray(u);
+                    if (!uv)
+                        continue;
+                    if (u >= 4)
+                    {
+                        uvOk = false;
+                        break;
+                    }
+                    const auto* uv2 = dynamic_cast<const osg::Vec2Array*>(uv);
+                    if (!uv2 || uv2->size() != posArr->size())
+                    {
+                        uvOk = false;
+                        break;
+                    }
+                    uvMask |= static_cast<std::uint8_t>(1u << u);
+                }
+                if (!uvOk)
+                    continue;
+
+                osg::ref_ptr<const osg::StateSet> effSS
+                    = mergeRigStateSetStack(rig->mBatchAncestorStateSets, rig->getStateSet(), src.getStateSet());
+                if (!effSS || !BatchStateUtil::isEligibleForMultiDrawBatch(effSS.get()))
+                    continue;
+
+                Candidate cand;
+                cand.rig = rig;
+                cand.src = &src;
+                cand.effectiveSS = effSS;
+                cand.numVerts = static_cast<std::uint32_t>(posArr->size());
+                cand.hasNormals = (normArr != nullptr);
+                cand.hasTangents = (tangArr != nullptr);
+                cand.hasColors = hasColors;
+                cand.uvMask = uvMask;
+                if (!extractRigTriangles(src, cand.localIndices, 0))
+                    continue;
+
+                const std::string pkey = BatchStateUtil::buildPartitionKey(effSS.get(), cand.hasNormals,
+                    cand.hasTangents, cand.hasColors, cand.uvMask, static_cast<std::uint32_t>(rig->mBatchEffectiveNodeMask));
+                auto [it, inserted] = partMap.try_emplace(pkey);
+                if (inserted)
+                {
+                    partOrder.push_back(pkey);
+                    it->second.sampleSS = effSS;
+                    it->second.hasNormals = cand.hasNormals;
+                    it->second.hasTangents = cand.hasTangents;
+                    it->second.hasColors = cand.hasColors;
+                    it->second.uvMask = cand.uvMask;
+                    it->second.effectiveNodeMask = rig->mBatchEffectiveNodeMask;
+                }
+                it->second.candidates.push_back(std::move(cand));
+            }
+
+            for (const std::string& pkey : partOrder)
+            {
+                PartAccum& acc = partMap[pkey];
+                if (acc.candidates.empty())
+                    continue;
+
+                // Group sub-batches by identical (textures + material uniforms) to minimize switches.
+                struct SubGroup
+                {
+                    osg::ref_ptr<const osg::StateSet> sampleSS;
+                    std::vector<const Candidate*> items;
+                    std::uint32_t materialIndex = 0;
+                    std::uint8_t texUnitMask = 0;
+                    std::array<osg::ref_ptr<const osg::Texture>, StaticBatchDrawable::kMaxTexUnits> textures;
+                };
+                std::unordered_map<std::string, SubGroup> subMap;
+                std::vector<const osg::StateSet*> subSampleStateSets;
+                for (const Candidate& c : acc.candidates)
+                {
+                    const std::string skey = BatchStateUtil::buildSubBatchKey(c.effectiveSS.get());
+                    auto [sit, ins] = subMap.try_emplace(skey);
+                    if (ins)
+                    {
+                        sit->second.sampleSS = c.effectiveSS;
+                        subSampleStateSets.push_back(c.effectiveSS.get());
+                    }
+                    sit->second.items.push_back(&c);
+                }
+
+                auto partState = BatchStateUtil::buildPartitionStateSet(acc.sampleSS.get(), subSampleStateSets);
+                auto snap = std::make_shared<DynamicSkinDrawable::Snapshot>();
+                snap->usedTexUnitMask = partState.usedTexUnitMask;
+                snap->samplerNameIDs = partState.samplerNameIDs;
+                snap->baseUniforms = std::move(partState.baseUniforms);
+                snap->hasAlphaTest = partState.hasAlphaTest;
+                snap->hasNormals = acc.hasNormals;
+                snap->hasTangents = acc.hasTangents;
+
+                std::unordered_map<std::string, std::uint32_t> matMap;
+                std::vector<SubGroup*> orderedSubs;
+                orderedSubs.reserve(subMap.size());
+                for (auto& [skey, sg] : subMap)
+                {
+                    if (!partState.varyingUniformNames.empty())
+                    {
+                        std::string mkey;
+                        StaticBatchDrawable::MaterialUniformSet mset;
+                        mset.uniforms.reserve(partState.varyingUniformNames.size());
+                        const auto& ulist = sg.sampleSS->getUniformList();
+                        for (const std::string& name : partState.varyingUniformNames)
+                        {
+                            osg::ref_ptr<const osg::Uniform> u;
+                            if (auto it = ulist.find(name); it != ulist.end() && it->second.first)
+                                u = internImmutableUniform(it->second.first.get());
+                            else
+                                u = BatchStateUtil::getKnownDefaultUniform(name);
+                            const auto* ptr = u.get();
+                            mkey.append(reinterpret_cast<const char*>(&ptr), sizeof(ptr));
+                            mset.uniforms.push_back(std::move(u));
+                        }
+                        auto [mit, ins] = matMap.emplace(std::move(mkey), static_cast<std::uint32_t>(snap->materials.size()));
+                        if (ins)
+                            snap->materials.push_back(std::move(mset));
+                        sg.materialIndex = mit->second;
+                    }
+                    const auto& tal = sg.sampleSS->getTextureAttributeList();
+                    for (unsigned int u = 0; u < tal.size() && u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                    {
+                        for (const auto& [tm, ap] : tal[u])
+                        {
+                            if (tm.first == osg::StateAttribute::TEXTURE)
+                            {
+                                if (const auto* tex = dynamic_cast<const osg::Texture*>(ap.first.get()))
+                                {
+                                    sg.textures[u] = tex;
+                                    sg.texUnitMask |= static_cast<std::uint8_t>(1u << u);
+                                }
+                            }
+                        }
+                    }
+                    orderedSubs.push_back(&sg);
+                }
+
+                std::sort(orderedSubs.begin(), orderedSubs.end(), [](const SubGroup* a, const SubGroup* b) {
+                    if (a->materialIndex != b->materialIndex)
+                        return a->materialIndex < b->materialIndex;
+                    for (std::size_t u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                        if (a->textures[u].get() != b->textures[u].get())
+                            return a->textures[u].get() < b->textures[u].get();
+                    return false;
+                });
+
+                std::uint32_t totalVerts = 0;
+                std::uint32_t totalIndices = 0;
+                for (const SubGroup* sg : orderedSubs)
+                {
+                    for (const Candidate* c : sg->items)
+                    {
+                        totalVerts += c->numVerts;
+                        totalIndices += static_cast<std::uint32_t>(c->localIndices.size());
+                    }
+                }
+                if (totalVerts == 0 || totalIndices == 0)
+                    continue;
+
+                const bool needStaticVbo = acc.hasColors || acc.uvMask != 0;
+                if (needStaticVbo)
+                {
+                    snap->staticVbo = new osg::VertexBufferObject;
+                    snap->staticVbo->setUsage(GL_STATIC_DRAW_ARB);
+                }
+                if (acc.hasColors)
+                {
+                    snap->colors = new osg::Vec4Array;
+                    snap->colors->reserve(totalVerts);
+                    snap->colors->setBinding(osg::Array::BIND_PER_VERTEX);
+                    snap->colors->setVertexBufferObject(snap->staticVbo);
+                }
+                for (unsigned int u = 0; u < 4; ++u)
+                {
+                    if (acc.uvMask & (1u << u))
+                    {
+                        snap->uvs[u] = new osg::Vec2Array;
+                        snap->uvs[u]->reserve(totalVerts);
+                        snap->uvs[u]->setBinding(osg::Array::BIND_PER_VERTEX);
+                        snap->uvs[u]->setVertexBufferObject(snap->staticVbo);
+                    }
+                }
+
+                snap->ebo = new osg::ElementBufferObject;
+                snap->ebo->setUsage(GL_STATIC_DRAW_ARB);
+                snap->indices = new osg::DrawElementsUInt(GL_TRIANGLES);
+                snap->indices->reserve(totalIndices);
+                snap->indices->setElementBufferObject(snap->ebo);
+                snap->subBatches.reserve(orderedSubs.size());
+
+                DynamicSkinBatch::Partition part;
+                part.hasNormals = acc.hasNormals;
+                part.hasTangents = acc.hasTangents;
+                part.totalVerts = totalVerts;
+                part.rigs.reserve(acc.candidates.size());
+
+                std::uint32_t baseVert = 0;
+                for (const SubGroup* sg : orderedSubs)
+                {
+                    DynamicSkinDrawable::SubBatch sub;
+                    sub.indexOffset = static_cast<std::uint32_t>(snap->indices->size());
+                    sub.materialIndex = sg->materialIndex;
+                    sub.texUnitMask = sg->texUnitMask;
+                    sub.textures = sg->textures;
+
+                    for (const Candidate* c : sg->items)
+                    {
+                        if (acc.hasColors)
+                        {
+                            const osg::Array* col = c->src->getColorArray();
+                            if (const auto* c4 = dynamic_cast<const osg::Vec4Array*>(col))
+                            {
+                                if (col->getBinding() == osg::Array::BIND_OVERALL)
+                                    snap->colors->insert(snap->colors->end(), c->numVerts, (*c4)[0]);
+                                else
+                                    snap->colors->insert(snap->colors->end(), c4->begin(), c4->end());
+                            }
+                            else if (const auto* c3 = dynamic_cast<const osg::Vec3Array*>(col))
+                            {
+                                if (col->getBinding() == osg::Array::BIND_OVERALL)
+                                {
+                                    const osg::Vec3f& v = (*c3)[0];
+                                    snap->colors->insert(
+                                        snap->colors->end(), c->numVerts, osg::Vec4f(v.x(), v.y(), v.z(), 1.f));
+                                }
+                                else
+                                {
+                                    for (const osg::Vec3f& v : *c3)
+                                        snap->colors->push_back(osg::Vec4f(v.x(), v.y(), v.z(), 1.f));
+                                }
+                            }
+                        }
+                        for (unsigned int u = 0; u < 4; ++u)
+                        {
+                            if (snap->uvs[u])
+                            {
+                                const auto* uv2 = static_cast<const osg::Vec2Array*>(c->src->getTexCoordArray(u));
+                                snap->uvs[u]->insert(snap->uvs[u]->end(), uv2->begin(), uv2->end());
+                            }
+                        }
+                        for (std::uint32_t idx : c->localIndices)
+                            snap->indices->push_back(baseVert + idx);
+
+                        part.rigs.push_back({ c->rig, c->src, c->rig->getStateSet(), c->rig->mBatchEffectiveNodeMask,
+                            baseVert, c->numVerts });
+                        batch->batchedSet.insert(c->rig);
+                        baseVert += c->numVerts;
+                    }
+
+                    sub.indexCount = static_cast<std::uint32_t>(snap->indices->size()) - sub.indexOffset;
+                    if (sub.indexCount > 0)
+                        snap->subBatches.push_back(std::move(sub));
+                }
+
+                snap->totalVerts = totalVerts;
+                snap->totalIndices = static_cast<std::uint32_t>(snap->indices->size());
+                if (snap->totalIndices > 0)
+                {
+                    part.drawable = new DynamicSkinDrawable(
+                        std::move(snap), partState.partitionStateSet.get(), acc.effectiveNodeMask);
+                    batch->partitions.push_back(std::move(part));
+                }
+            }
+
+            skel->setDynamicSkinBatch(batch);
+            return batch;
+        };
+
+        // Step 1: Ensure every active skeleton has an up-to-date DynamicSkinBatch and compute total streaming bytes.
+        struct ActivePartLayout
+        {
+            DynamicSkinBatch::Partition* part = nullptr;
+            std::size_t posOffset = 0;
+            std::size_t normOffset = 0;
+            std::size_t tangOffset = 0;
+        };
+        std::vector<ActivePartLayout> activeParts;
+        std::size_t totalStreamBytes = 0;
+
+        for (Skeleton* skel : uniqueSkeletons)
+        {
+            const auto& queuedRigs = rigsBySkeleton[skel];
+            auto batch = skel->getDynamicSkinBatch();
+            bool needRebuild = !batch || batch->structureVersion != skel->getStructureVersion() || batch->incomplete;
+            if (!needRebuild)
+            {
+                for (const auto& part : batch->partitions)
+                {
+                    for (const auto& rs : part.rigs)
+                    {
+                        osg::ref_ptr<RigGeometry> r;
+                        if (!rs.rig.lock(r) || r->mSourceGeometry.get() != rs.sourceGeom
+                            || r->getStateSet() != rs.rigStateSet || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask
+                            || r->mSurfaceDecals || r->mBatchHasAncestorCullCallback)
+                        {
+                            needRebuild = true;
+                            break;
+                        }
+                    }
+                    if (needRebuild)
+                        break;
+                }
+            }
+            if (needRebuild)
+                batch = rebuildSkeletonBatch(skel, queuedRigs);
+
+            if (batch && !batch->partitions.empty())
+            {
+                batch->lastStreamedFrame = frameNumber;
+                for (auto& part : batch->partitions)
+                {
+                    ActivePartLayout lay;
+                    lay.part = &part;
+                    lay.posOffset = align16(totalStreamBytes);
+                    totalStreamBytes = lay.posOffset + static_cast<std::size_t>(part.totalVerts) * sizeof(osg::Vec3f);
+                    if (part.hasNormals)
+                    {
+                        lay.normOffset = align16(totalStreamBytes);
+                        totalStreamBytes = lay.normOffset + static_cast<std::size_t>(part.totalVerts) * sizeof(osg::Vec3f);
+                    }
+                    if (part.hasTangents)
+                    {
+                        lay.tangOffset = align16(totalStreamBytes);
+                        totalStreamBytes = lay.tangOffset + static_cast<std::size_t>(part.totalVerts) * sizeof(osg::Vec4f);
+                    }
+                    activeParts.push_back(lay);
+                }
+            }
+        }
+
+        // Step 2: Reserve 1 single contiguous staging slice in the 3-frame ring buffer and build task list.
+        pool.tasks.clear();
+        pool.tasks.reserve(pool.pending.size() + 32);
+
+        const unsigned int slotIdx = frameNumber % kSkinStreamRingCount;
+        std::uint64_t frameTag = 0;
+        std::uint8_t* stagingBase = nullptr;
+        if (totalStreamBytes > 0)
+        {
+            auto& streamPool = RigSkinStreamPool::instance();
+            frameTag = streamPool.beginFrame(slotIdx, totalStreamBytes);
+            stagingBase = streamPool.slots[slotIdx].staging.data();
+        }
+
+        for (const ActivePartLayout& lay : activeParts)
+        {
+            DynamicSkinDrawable::FrameBinding fb;
+            fb.frameTag = frameTag;
+            fb.posOffset = lay.posOffset;
+            fb.normOffset = lay.normOffset;
+            fb.tangOffset = lay.tangOffset;
+            lay.part->drawable->setFrameBinding(slotIdx, fb);
+
+            auto* partPos = reinterpret_cast<osg::Vec3f*>(stagingBase + lay.posOffset);
+            auto* partNorm = lay.part->hasNormals ? reinterpret_cast<osg::Vec3f*>(stagingBase + lay.normOffset) : nullptr;
+            auto* partTang = lay.part->hasTangents ? reinterpret_cast<osg::Vec4f*>(stagingBase + lay.tangOffset) : nullptr;
+
+            for (const auto& rs : lay.part->rigs)
+            {
+                osg::ref_ptr<RigGeometry> r;
+                if (!rs.rig.lock(r))
+                    continue;
+                r->mBatchedStreamFrame = frameNumber;
+                r->mLastFrameNumber = frameNumber;
+                r->mLastSkinnedPoseVersion = r->mSkeleton ? r->mSkeleton->getPoseVersion() : 0;
+
+                r->mStreamedView.slot = slotIdx;
+                r->mStreamedView.frameTag = frameTag;
+                r->mStreamedView.posByteOffset = lay.posOffset + static_cast<std::size_t>(rs.vertOffset) * sizeof(osg::Vec3f);
+                r->mStreamedView.vertCount = rs.vertCount;
+                r->mStreamedView.localToSkeletonIsIdentity = r->mBatchLocalToSkeletonIsIdentity;
+                if (!r->mBatchLocalToSkeletonIsIdentity)
+                    r->mStreamedView.invLocalToSkeleton = osg::Matrixf::inverse(r->mBatchLocalToSkeleton);
+
+                SkinTask task;
+                task.rig = r.get();
+                task.skinMatrix = r->mBatchLocalToSkeletonIsIdentity
+                    ? r->mSkinTransform
+                    : (r->mSkinTransform * r->mBatchLocalToSkeleton);
+                task.posDst = partPos + rs.vertOffset;
+                task.normDst = partNorm ? (partNorm + rs.vertOffset) : nullptr;
+                task.tangDst = partTang ? (partTang + rs.vertOffset) : nullptr;
+                task.expectedVerts = rs.vertCount;
+                task.isBatched = true;
+                pool.tasks.push_back(task);
+            }
+        }
+
+        // Any queued rigs that were NOT eligible for DynamicSkinBatch still skin via their normal path.
+        for (Skeleton* skel : uniqueSkeletons)
+        {
+            const auto& batch = skel->getDynamicSkinBatch();
+            for (RigGeometry* rig : rigsBySkeleton[skel])
+            {
+                if (batch && batch->lastStreamedFrame == frameNumber && batch->batchedSet.contains(rig))
+                    continue;
+                rig->mBatchedStreamFrame = 0;
+                SkinTask task;
+                task.rig = rig;
+                task.isBatched = false;
+                pool.tasks.push_back(task);
+            }
+        }
+
+        pool.runner = [](const SkinTask& task, unsigned int fn, bool profFlag, ParallelSkinPool::WorkerAccum& acc) {
             double skinMs = 0.0;
             std::uint32_t verts = 0;
             bool executed = false;
             bool skippedPose = false;
-            rig->skinForFrame(fn, prof ? &skinMs : nullptr, &verts, &executed, &skippedPose);
-            if (prof)
+            if (task.isBatched)
+            {
+                task.rig->skinToExternalBuffers(task.skinMatrix, task.posDst, task.normDst, task.tangDst,
+                    task.expectedVerts, profFlag ? &skinMs : nullptr, &verts);
+                executed = true;
+            }
+            else
+            {
+                task.rig->skinForFrame(fn, profFlag ? &skinMs : nullptr, &verts, &executed, &skippedPose);
+            }
+            if (profFlag)
             {
                 acc.skinMs += skinMs;
                 acc.verts += verts;
@@ -1233,26 +2471,7 @@ namespace SceneUtil
             }
         };
 
-        const bool prof = RenderProfiler::enabled();
-        const auto wallStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
-
-        // Finalize bone matrices for all queued skeletons on main thread first
-        // (force-updating each unique skeleton once so post-traverse UpdateCallbacks
-        // like SwordClinchPoseCallback / PlayerGrabPose are reflected) so workers
-        // only read immutable bone matrices.
-        std::vector<Skeleton*> uniqueSkeletons;
-        uniqueSkeletons.reserve(32);
-        for (RigGeometry* rig : pool.pending)
-        {
-            if (rig->mSkeleton
-                && std::find(uniqueSkeletons.begin(), uniqueSkeletons.end(), rig->mSkeleton) == uniqueSkeletons.end())
-            {
-                uniqueSkeletons.push_back(rig->mSkeleton);
-                rig->mSkeleton->forceUpdateBoneMatrices();
-            }
-        }
-
-        const std::size_t count = pool.pending.size();
+        const std::size_t count = pool.tasks.size();
         if (count >= 6)
         {
             pool.ensureWorkers();
@@ -1268,7 +2487,6 @@ namespace SceneUtil
                 }
                 pool.cvStart.notify_all();
 
-                // Main thread also participates in draining the work queue.
                 pool.runWorkerRange(pool.workers.size());
 
                 {
@@ -1293,23 +2511,16 @@ namespace SceneUtil
         }
 
         // Small batch fallback on main thread.
-        for (RigGeometry* rig : pool.pending)
+        ParallelSkinPool::WorkerAccum acc;
+        for (const SkinTask& task : pool.tasks)
+            pool.runner(task, frameNumber, prof, acc);
+        if (prof)
         {
-            double skinMs = 0.0;
-            std::uint32_t verts = 0;
-            bool executed = false;
-            bool skippedPose = false;
-            rig->skinForFrame(frameNumber, prof ? &skinMs : nullptr, &verts, &executed, &skippedPose);
-            if (prof)
-            {
-                auto& cur = RenderProfiler::current();
-                cur.rigSkinMs += skinMs;
-                cur.rigVerticesSkinned += verts;
-                if (executed)
-                    ++cur.rigSkinExecuted;
-                if (skippedPose)
-                    ++cur.rigSkinSkippedPose;
-            }
+            auto& cur = RenderProfiler::current();
+            cur.rigSkinMs += RenderProfiler::elapsedMs(wallStart);
+            cur.rigVerticesSkinned += acc.verts;
+            cur.rigSkinExecuted += acc.executed;
+            cur.rigSkinSkippedPose += acc.skippedPose;
         }
         pool.pending.clear();
     }
@@ -1452,7 +2663,11 @@ namespace SceneUtil
     void RigGeometry::buildSkinTransformCache(const osg::NodePath& path)
     {
         mCachedSkinChain.clear();
+        mRigToSkeletonChain.clear();
+        mBatchAncestorStateSets.clear();
         mCachedSkinNested = false;
+        mBatchHasAncestorCullCallback = (getCullCallback() != nullptr);
+        mBatchEffectiveNodeMask = getNodeMask();
         mCachedSkinPathSize = path.size();
         mCachedSkinParent = path.size() >= 2 ? path[path.size() - 2] : nullptr;
         mCachedSkinValid = true;
@@ -1462,6 +2677,18 @@ namespace SceneUtil
             return;
 
         const auto begin = skeleton + 1;
+        for (auto it = begin; it + 1 < path.end(); ++it)
+        {
+            const osg::Node* n = *it;
+            if (const auto* transform = n->asTransform())
+                mRigToSkeletonChain.push_back(transform);
+            if (const osg::StateSet* ss = n->getStateSet())
+                mBatchAncestorStateSets.push_back(ss);
+            if (n->getCullCallback() != nullptr)
+                mBatchHasAncestorCullCallback = true;
+            mBatchEffectiveNodeMask &= n->getNodeMask();
+        }
+
         auto root = path.end();
         if (!mData->mRootBone.empty())
             root = std::find_if(begin, path.end(), [&](const osg::Node* node) {
@@ -1491,6 +2718,20 @@ namespace SceneUtil
         for (auto it = begin; it != end; ++it)
             if (const auto* transform = (*it)->asTransform())
                 mCachedSkinChain.push_back(transform);
+    }
+
+    osg::Matrixf RigGeometry::evaluateRigToSkeletonMatrix() const
+    {
+        if (mRigToSkeletonChain.empty())
+            return osg::Matrixf::identity();
+        osg::Matrix localToSkel;
+        for (const osg::Transform* transform : mRigToSkeletonChain)
+        {
+            const auto* matrix = transform->asMatrixTransform();
+            if (!matrix || !matrix->getMatrix().isIdentity())
+                transform->computeLocalToWorldMatrix(localToSkel, nullptr);
+        }
+        return osg::Matrixf(localToSkel);
     }
 
     osg::Matrixf RigGeometry::evaluateCachedSkinTransform() const
@@ -1539,6 +2780,15 @@ namespace SceneUtil
         if (!mCachedSkinValid || mCachedSkinPathSize != path.size() || mCachedSkinParent != parent)
             buildSkinTransformCache(path);
         mSkinTransform = evaluateCachedSkinTransform();
+        mBatchLocalToSkeleton = evaluateRigToSkeletonMatrix();
+        mBatchLocalToSkeletonIsIdentity = mBatchLocalToSkeleton.isIdentity();
+        // Keep effective mask fresh if a limb's NodeMask is toggled at runtime.
+        osg::Node::NodeMask mask = getNodeMask();
+        auto skelIt = std::find(path.begin(), path.end(), static_cast<const osg::Node*>(mSkeleton));
+        if (skelIt != path.end())
+            for (auto it = skelIt + 1; it + 1 < path.end(); ++it)
+                mask &= (*it)->getNodeMask();
+        mBatchEffectiveNodeMask = mask;
 
         osg::BoundingBox box;
         const std::size_t boneCount = mData->mBones.size();
@@ -1558,11 +2808,42 @@ namespace SceneUtil
             box.expandBy(bs);
         }
 
-        if (box != _boundingBox)
+        // Hysteresis bounds for active skeletons: pad by 12u so tiny per-frame bone
+        // motion doesn't trigger hundreds of dirtyBound() walks up Cell Root every frame.
+        bool updateBox = false;
+        osg::BoundingBox targetBox = box;
+        if (!active)
+        {
+            updateBox = (box != _boundingBox);
+        }
+        else if (!_boundingBox.valid() || !box.valid()
+            || box.xMin() < _boundingBox.xMin() || box.xMax() > _boundingBox.xMax()
+            || box.yMin() < _boundingBox.yMin() || box.yMax() > _boundingBox.yMax()
+            || box.zMin() < _boundingBox.zMin() || box.zMax() > _boundingBox.zMax())
+        {
+            if (box.valid())
+            {
+                constexpr float kPad = 12.f;
+                targetBox.set(box.xMin() - kPad, box.yMin() - kPad, box.zMin() - kPad,
+                    box.xMax() + kPad, box.yMax() + kPad, box.zMax() + kPad);
+            }
+            updateBox = true;
+        }
+        else if ((_boundingBox.xMax() - _boundingBox.xMin()) > (box.xMax() - box.xMin()) * 2.5f + 48.f
+            || (_boundingBox.yMax() - _boundingBox.yMin()) > (box.yMax() - box.yMin()) * 2.5f + 48.f
+            || (_boundingBox.zMax() - _boundingBox.zMin()) > (box.zMax() - box.zMin()) * 2.5f + 48.f)
+        {
+            constexpr float kPad = 12.f;
+            targetBox.set(box.xMin() - kPad, box.yMin() - kPad, box.zMin() - kPad,
+                box.xMax() + kPad, box.yMax() + kPad, box.zMax() + kPad);
+            updateBox = true;
+        }
+
+        if (updateBox)
         {
             if (prof)
                 ++RenderProfiler::current().rigBoundsUpdated;
-            _boundingBox = box;
+            _boundingBox = targetBox;
             _boundingSphere = osg::BoundingSphere(_boundingBox);
             _boundingSphereComputed = true;
             for (unsigned int i = 0; i < getNumParents(); ++i)
@@ -1667,7 +2948,7 @@ namespace SceneUtil
 
         mData->mInfluences.reserve(influencesToVertices.size());
         mData->mInfluences.assign(influencesToVertices.begin(), influencesToVertices.end());
-        mData->rebuildFlatInfluences();
+        mData->rebuildFlatInfluences(influences.size());
     }
 
     void RigGeometry::setTransform(osg::Matrixf&& transform)
@@ -1694,6 +2975,12 @@ namespace SceneUtil
 
         if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
         {
+            if (mBatchedStreamFrame == nv.getTraversalNumber())
+            {
+                mLastCullTraversal = nv.getTraversalNumber();
+                nv.popFromNodePath();
+                return;
+            }
             // The cull visitor won't be applied to the node itself,
             // but we want to use its state to render the child geometry.
             osg::StateSet* stateset = getStateSet();
@@ -1715,6 +3002,20 @@ namespace SceneUtil
 
     void RigGeometry::accept(osg::PrimitiveFunctor& func) const
     {
+        if (mStreamedView.frameTag != 0 && mSourceGeometry)
+        {
+            const osg::Vec3f* vertsPtr = nullptr;
+            std::size_t vertCount = 0;
+            std::vector<osg::Vec3f> scratch;
+            if (getLastSkinnedRigLocalPositions(vertsPtr, vertCount, scratch))
+            {
+                func.setVertexArray(static_cast<unsigned int>(vertCount), vertsPtr);
+                for (unsigned int i = 0; i < mSourceGeometry->getNumPrimitiveSets(); ++i)
+                    if (const osg::PrimitiveSet* ps = mSourceGeometry->getPrimitiveSet(i))
+                        ps->accept(func);
+                return;
+            }
+        }
         getGeometry(mLastFrameNumber)->accept(func);
     }
 

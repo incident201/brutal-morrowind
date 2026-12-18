@@ -331,17 +331,18 @@ namespace SceneUtil
 
         // Partition key captures the FULL rendering state EXCEPT per-subbatch Texture2D bindings
         // and known static SceneUtil::Material/surface uniforms.
-        std::string buildPartitionKey(const StaticBatchInput& in)
+        std::string buildPartitionKeyImpl(const osg::StateSet* ss, bool hasNormals, bool hasTangents, bool hasColors,
+            std::uint8_t uvMask, std::uint32_t extraTag)
         {
-            const osg::StateSet* ss = in.stateSet.get();
             std::string key;
             key.reserve(256);
 
-            // Vertex layout
-            appendBytes(key, static_cast<std::uint8_t>(!in.normals.empty() ? 1 : 0));
-            appendBytes(key, static_cast<std::uint8_t>(!in.tangents.empty() ? 1 : 0));
-            appendBytes(key, static_cast<std::uint8_t>(!in.colors.empty() ? 1 : 0));
-            appendBytes(key, in.uvMask);
+            // Vertex layout + optional caller tag (e.g. NodeMask for dynamic skinning partitions)
+            appendBytes(key, static_cast<std::uint8_t>(hasNormals ? 1 : 0));
+            appendBytes(key, static_cast<std::uint8_t>(hasTangents ? 1 : 0));
+            appendBytes(key, static_cast<std::uint8_t>(hasColors ? 1 : 0));
+            appendBytes(key, uvMask);
+            appendBytes(key, extraTag);
 
             // Render bin / hint
             appendBytes(key, ss->getRenderingHint());
@@ -438,7 +439,11 @@ namespace SceneUtil
             return key;
         }
 
-        // Exact sub-batch merge key within a partition (textures + material uniforms).
+        std::string buildPartitionKey(const StaticBatchInput& in)
+        {
+            return buildPartitionKeyImpl(in.stateSet.get(), !in.normals.empty(), !in.tangents.empty(),
+                !in.colors.empty(), in.uvMask, 0u);
+        }
         std::string buildSubBatchKey(const osg::StateSet* ss)
         {
             std::string key;
@@ -1434,5 +1439,138 @@ namespace SceneUtil
         }
 
         return result;
+    }
+
+    namespace BatchStateUtil
+    {
+        bool isEligibleForMultiDrawBatch(const osg::StateSet* ss)
+        {
+            return isEligibleForStaticBatch(ss);
+        }
+
+        std::string buildPartitionKey(const osg::StateSet* ss, bool hasNormals, bool hasTangents, bool hasColors,
+            std::uint8_t uvMask, std::uint32_t extraTag)
+        {
+            return buildPartitionKeyImpl(ss, hasNormals, hasTangents, hasColors, uvMask, extraTag);
+        }
+
+        std::string buildSubBatchKey(const osg::StateSet* ss)
+        {
+            return ::SceneUtil::buildSubBatchKey(ss);
+        }
+
+        const osg::ref_ptr<const osg::Uniform>& getKnownDefaultUniform(const std::string& name)
+        {
+            return ::SceneUtil::getKnownDefaultUniform(name);
+        }
+
+        bool isKnownVaryingMaterialUniform(const std::string& name)
+        {
+            return ::SceneUtil::isKnownVaryingMaterialUniform(name);
+        }
+
+        PartitionStateResult buildPartitionStateSet(
+            const osg::StateSet* refSS, const std::vector<const osg::StateSet*>& subGroupStateSets)
+        {
+            PartitionStateResult out;
+            if (!refSS)
+                return out;
+
+            std::unordered_set<std::string> candidateUniformNames;
+            for (const osg::StateSet* ss : subGroupStateSets)
+            {
+                if (!ss)
+                    continue;
+                for (const auto& [name, up] : ss->getUniformList())
+                    if (::SceneUtil::isKnownVaryingMaterialUniform(name))
+                        candidateUniformNames.insert(name);
+            }
+
+            std::vector<osg::ref_ptr<const osg::Uniform>> constantMaterialUniforms;
+            for (const std::string& name : candidateUniformNames)
+            {
+                std::unordered_set<const osg::Uniform*> seen;
+                bool allHaveIt = true;
+                for (const osg::StateSet* ss : subGroupStateSets)
+                {
+                    if (!ss)
+                    {
+                        allHaveIt = false;
+                        continue;
+                    }
+                    const auto& ulist = ss->getUniformList();
+                    auto it = ulist.find(name);
+                    if (it != ulist.end() && it->second.first)
+                    {
+                        auto interned = internImmutableUniform(it->second.first.get());
+                        seen.insert(interned.get());
+                    }
+                    else
+                    {
+                        allHaveIt = false;
+                    }
+                }
+                if (!allHaveIt)
+                    seen.insert(::SceneUtil::getKnownDefaultUniform(name).get());
+
+                if (seen.size() > 1)
+                    out.varyingUniformNames.push_back(name);
+                else if (seen.size() == 1 && allHaveIt)
+                    constantMaterialUniforms.emplace_back(*seen.begin());
+            }
+
+            osg::ref_ptr<osg::StateSet> partSS = new osg::StateSet;
+            partSS->setDataVariance(osg::Object::STATIC);
+            partSS->setRenderingHint(refSS->getRenderingHint());
+            partSS->setRenderBinDetails(refSS->getBinNumber(), refSS->getBinName(), refSS->getRenderBinMode());
+
+            for (const auto& [mode, val] : refSS->getModeList())
+                partSS->setMode(mode, val);
+            for (const auto& [tm, ap] : refSS->getAttributeList())
+            {
+                if (tm.first == osg::StateAttribute::MATERIAL && dynamic_cast<const SceneUtil::Material*>(ap.first.get()))
+                    continue;
+                if (ap.first)
+                    partSS->setAttribute(ap.first.get(), ap.second);
+            }
+            const auto& refTML = refSS->getTextureModeList();
+            for (unsigned int u = 0; u < refTML.size(); ++u)
+                for (const auto& [mode, val] : refTML[u])
+                    partSS->setTextureMode(u, mode, val);
+
+            const auto& refTAL = refSS->getTextureAttributeList();
+            for (unsigned int u = 0; u < refTAL.size() && u < StaticBatchDrawable::kMaxTexUnits; ++u)
+            {
+                for (const auto& [tm, ap] : refTAL[u])
+                {
+                    if (tm.first == osg::StateAttribute::TEXTURE)
+                    {
+                        out.usedTexUnitMask |= static_cast<std::uint8_t>(1u << u);
+                    }
+                    else if (ap.first)
+                    {
+                        partSS->setTextureAttribute(u, ap.first.get(), ap.second);
+                        if (const auto* tt = dynamic_cast<const SceneUtil::TextureType*>(ap.first.get()))
+                            out.samplerNameIDs[u] = osg::Uniform::getNameID(tt->getName());
+                    }
+                }
+            }
+            for (const auto& [name, up] : refSS->getUniformList())
+            {
+                if (::SceneUtil::isKnownVaryingMaterialUniform(name) || !up.first)
+                    continue;
+                if (auto interned = internImmutableUniform(up.first.get()))
+                    partSS->addUniform(const_cast<osg::Uniform*>(interned.get()), up.second);
+            }
+            for (const auto& u : constantMaterialUniforms)
+                partSS->addUniform(const_cast<osg::Uniform*>(u.get()), osg::StateAttribute::ON);
+
+            if (const auto* af = dynamic_cast<const osg::AlphaFunc*>(partSS->getAttribute(osg::StateAttribute::ALPHAFUNC)))
+                out.hasAlphaTest = (af->getFunction() != osg::AlphaFunc::ALWAYS);
+            for (const std::string& name : out.varyingUniformNames)
+                out.baseUniforms.push_back(::SceneUtil::getKnownDefaultUniform(name));
+            out.partitionStateSet = std::move(partSS);
+            return out;
+        }
     }
 }

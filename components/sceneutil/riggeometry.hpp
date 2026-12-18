@@ -14,10 +14,16 @@
 #include <optional>
 #include <string_view>
 
+namespace osgUtil
+{
+    class CullVisitor;
+}
+
 namespace SceneUtil
 {
     class Skeleton;
     class Bone;
+    struct DynamicSkinBatch;
 
     // Evaluates Transform nodes along path regardless of NodeMask, so hidden
     // original body-part roots (such as Better Bodies' offset Chest/Groin/Neck
@@ -149,6 +155,10 @@ namespace SceneUtil
         static void flushParallelSkinning(unsigned int frameNumber);
         /// Discard any queued RigGeometries (e.g. if a frame is aborted before flush).
         static void clearPendingSkinning();
+        /// Submit any batched dynamic skin drawables for a Skeleton during Cull traversal.
+        static void cullDynamicSkinBatch(Skeleton& skeleton, osgUtil::CullVisitor* cv);
+        /// Release GL objects owned by a Skeleton's dynamic skin batch.
+        static void releaseDynamicSkinBatchGLObjects(const DynamicSkinBatch& batch, osg::State* state);
 
         struct CopyBoundingBoxCallback : osg::Drawable::ComputeBoundingBoxCallback
         {
@@ -169,8 +179,13 @@ namespace SceneUtil
         void updateBounds(osg::NodeVisitor* nv);
         void skinForFrame(unsigned int traversalNumber, double* outSkinMs, std::uint32_t* outVertsSkinned,
             bool* outExecuted, bool* outSkippedPose);
+        void skinToExternalBuffers(const osg::Matrixf& targetSkinTransform, osg::Vec3f* posDst, osg::Vec3f* normDst,
+            osg::Vec4f* tangDst, std::size_t expectedVerts, double* outSkinMs, std::uint32_t* outVertsSkinned);
         void buildSkinTransformCache(const osg::NodePath& path);
         osg::Matrixf evaluateCachedSkinTransform() const;
+        osg::Matrixf evaluateRigToSkeletonMatrix() const;
+        bool getLastSkinnedRigLocalPositions(
+            const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch) const;
 
         osg::ref_ptr<osg::Geometry> mGeometry[2];
         osg::Geometry* getGeometry(unsigned int frame) const;
@@ -194,10 +209,28 @@ namespace SceneUtil
 
         osg::Matrixf mSkinTransform;
         std::vector<const osg::Transform*> mCachedSkinChain;
+        std::vector<const osg::Transform*> mRigToSkeletonChain;
+        std::vector<const osg::StateSet*> mBatchAncestorStateSets;
         const osg::Node* mCachedSkinParent{ nullptr };
         std::size_t mCachedSkinPathSize{ 0 };
         bool mCachedSkinNested{ false };
         bool mCachedSkinValid{ false };
+        bool mBatchHasAncestorCullCallback{ false };
+        osg::Node::NodeMask mBatchEffectiveNodeMask{ ~0u };
+        osg::Matrixf mBatchLocalToSkeleton;
+        bool mBatchLocalToSkeletonIsIdentity{ true };
+
+        struct StreamedView
+        {
+            unsigned int slot = 0;
+            std::uint64_t frameTag = 0;
+            std::size_t posByteOffset = 0;
+            std::size_t vertCount = 0;
+            osg::Matrixf invLocalToSkeleton;
+            bool localToSkeletonIsIdentity = true;
+        };
+        StreamedView mStreamedView;
+        unsigned int mBatchedStreamFrame{ 0 };
 
         using VertexList = std::vector<unsigned short>;
         struct FlatInfluenceGroup
@@ -216,10 +249,11 @@ namespace SceneUtil
             std::vector<FlatInfluenceGroup> mFlatGroups;
             std::vector<std::uint16_t> mFlatVertices;
             std::vector<std::size_t> mOverflowGroupIndices;
+            std::vector<std::uint16_t> mUninfluencedVertices;
             osg::Matrixf mTransform;
             std::string mRootBone;
 
-            void rebuildFlatInfluences();
+            void rebuildFlatInfluences(std::size_t numVertices = 0);
         };
         std::shared_ptr<InfluenceData> mData;
         std::vector<Bone*> mNodes;

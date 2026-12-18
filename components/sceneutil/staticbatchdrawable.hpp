@@ -182,6 +182,31 @@ namespace SceneUtil
 
         StaticBatchBuildResult build(const std::vector<const StaticBatchInput*>& inputs) const;
     };
+
+    /// Reusable state-compatibility, partition-key, and partition-StateSet utilities shared across
+    /// StaticBatchDrawable (CorpseBatcher, static batching) and DynamicSkinBatch (active RigGeometry batching).
+    namespace BatchStateUtil
+    {
+        bool isEligibleForMultiDrawBatch(const osg::StateSet* ss);
+        std::string buildPartitionKey(const osg::StateSet* ss, bool hasNormals, bool hasTangents, bool hasColors,
+            std::uint8_t uvMask, std::uint32_t extraTag = 0);
+        std::string buildSubBatchKey(const osg::StateSet* ss);
+        const osg::ref_ptr<const osg::Uniform>& getKnownDefaultUniform(const std::string& name);
+        bool isKnownVaryingMaterialUniform(const std::string& name);
+
+        struct PartitionStateResult
+        {
+            osg::ref_ptr<osg::StateSet> partitionStateSet;
+            std::vector<std::string> varyingUniformNames;
+            std::vector<osg::ref_ptr<const osg::Uniform>> baseUniforms;
+            std::array<unsigned int, StaticBatchDrawable::kMaxTexUnits> samplerNameIDs{};
+            std::uint8_t usedTexUnitMask = 0;
+            bool hasAlphaTest = false;
+        };
+
+        PartitionStateResult buildPartitionStateSet(
+            const osg::StateSet* sampleStateSet, const std::vector<const osg::StateSet*>& subGroupStateSets);
+    }
 }
 
 #endif
