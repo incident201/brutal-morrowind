@@ -1,5 +1,6 @@
 #include "lightmanager.hpp"
 #include "renderprofiler.hpp"
+#include "staticbatchdrawable.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -568,7 +569,9 @@ namespace SceneUtil
         }
 
         stateset->addUniform(data);
-        stateset->addUniform(new osg::Uniform("PointLightCount", static_cast<int>(lightList.size())));
+        osg::ref_ptr<osg::Uniform> countUni = new osg::Uniform("PointLightCount", static_cast<int>(lightList.size()));
+        auto internedCount = internImmutableUniform(countUni.get());
+        stateset->addUniform(const_cast<osg::Uniform*>(internedCount ? internedCount.get() : countUni.get()));
 
         found->second = stateset;
         return stateset;

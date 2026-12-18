@@ -1,4 +1,5 @@
 #include "material.hpp"
+#include "staticbatchdrawable.hpp"
 
 #include <algorithm>
 
@@ -49,6 +50,28 @@ namespace SceneUtil
         stateset->addUniform(mEmissiveMult, overrideValue);
         stateset->addUniform(mSpecularStrength, overrideValue);
         stateset->addUniform(mVertexColorMode, overrideValue);
+    }
+
+    void Material::setStateSetInterned(
+        osg::StateSet* stateset, osg::StateAttribute::OverrideValue overrideValue, bool omitDefaults) const
+    {
+        static const MaterialConfig kDefault{};
+        auto add = [&](const osg::ref_ptr<osg::Uniform>& uni, bool isDefault) {
+            if (omitDefaults && isDefault)
+                return;
+            if (auto interned = internImmutableUniform(uni.get()))
+                stateset->addUniform(const_cast<osg::Uniform*>(interned.get()), overrideValue);
+            else
+                stateset->addUniform(uni, overrideValue);
+        };
+        add(mDiffuse, mConfig.mDiffuse == kDefault.mDiffuse);
+        add(mAmbient, mConfig.mAmbient == kDefault.mAmbient);
+        add(mSpecular, mConfig.mSpecular == kDefault.mSpecular);
+        add(mEmission, mConfig.mEmission == kDefault.mEmission);
+        add(mShininess, mConfig.mShininess == kDefault.mShininess);
+        add(mEmissiveMult, mConfig.mEmissiveMult == kDefault.mEmissiveMult);
+        add(mSpecularStrength, mConfig.mSpecularStrength == kDefault.mSpecularStrength);
+        add(mVertexColorMode, mConfig.mVertexColorMode == kDefault.mVertexColorMode);
     }
 
     void Material::updateStateSet(osg::StateSet* stateset) const

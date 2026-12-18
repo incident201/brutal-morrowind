@@ -240,7 +240,7 @@ namespace MWRender
         stateset->setMode(GL_NORMALIZE, osg::StateAttribute::ON);
         stateset->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
         osg::ref_ptr<SceneUtil::Material> defaultMat(new SceneUtil::Material);
-        defaultMat->updateStateSet(stateset);
+        defaultMat->setStateSetInterned(stateset, osg::StateAttribute::ON, false);
         stateset->setAttribute(defaultMat);
 
         SceneUtil::ShadowManager::instance().disableShadowsForStateSet(*stateset);
@@ -256,6 +256,7 @@ namespace MWRender
             new osg::Uniform("screenRes", osg::Vec2f{ static_cast<float>(sizeX), static_cast<float>(sizeY) }));
         stateset->addUniform(new osg::Uniform("alpha", 1.f));
         stateset->addUniform(new osg::Uniform("actorFade", 1.f));
+        stateset->addUniform(new osg::Uniform("heldGripFade", 0.f));
 
         osg::ref_ptr<osg::Texture2D> dummyTexture = new osg::Texture2D();
         dummyTexture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);

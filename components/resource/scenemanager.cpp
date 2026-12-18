@@ -47,6 +47,7 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/optimizer.hpp>
 #include <components/sceneutil/riggeometryosgaextension.hpp>
+#include <components/sceneutil/staticbatchdrawable.hpp>
 #include <components/sceneutil/templateref.hpp>
 #include <components/sceneutil/util.hpp>
 #include <components/sceneutil/visitor.hpp>
@@ -757,9 +758,15 @@ namespace Resource
                     }
                 }
 
-                node->getOrCreateStateSet()->addUniform(new osg::Uniform("envMapColor", osg::Vec4f(1, 1, 1, 1)));
-                node->getOrCreateStateSet()->addUniform(new osg::Uniform("useFalloff", false));
-                node->getOrCreateStateSet()->addUniform(new osg::Uniform("distortionStrength", 0.f));
+                auto addInterned = [&](osg::Uniform* raw) {
+                    osg::ref_ptr<osg::Uniform> holder(raw);
+                    auto interned = SceneUtil::internImmutableUniform(holder.get());
+                    node->getOrCreateStateSet()->addUniform(
+                        const_cast<osg::Uniform*>(interned ? interned.get() : holder.get()));
+                };
+                addInterned(new osg::Uniform("envMapColor", osg::Vec4f(1, 1, 1, 1)));
+                addInterned(new osg::Uniform("useFalloff", false));
+                addInterned(new osg::Uniform("distortionStrength", 0.f));
             }
 
             node->setUserValue(Misc::OsgUserValues::sFileHash,

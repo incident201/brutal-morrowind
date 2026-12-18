@@ -26,6 +26,7 @@
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/riggeometryosgaextension.hpp>
+#include <components/sceneutil/staticbatchdrawable.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/util.hpp>
 #include <components/settings/settings.hpp>
@@ -156,6 +157,7 @@ namespace Shader
         , mReconstructNormalZ(false)
         , mTexStageRequiringTangents(-1)
         , mSoftParticles(false)
+        , mHasAncestorMaterial(false)
         , mNode(nullptr)
     {
     }
@@ -442,8 +444,15 @@ namespace Shader
                 {
                     if (!writableStateSet)
                         writableStateSet = getWritableStateSet(node);
-                    static_cast<const SceneUtil::Material*>(it->second.first.get())
-                        ->setStateSet(writableStateSet, it->second.second);
+                    const auto* mat = static_cast<const SceneUtil::Material*>(it->second.first.get());
+                    const bool isStaticMaterial = !node.getUpdateCallback() && !stateset->getUpdateCallback()
+                        && !writableStateSet->getUpdateCallback();
+                    if (isStaticMaterial)
+                        mat->setStateSetInterned(
+                            writableStateSet, it->second.second, !mRequirements.back().mHasAncestorMaterial);
+                    else
+                        mat->setStateSet(writableStateSet, it->second.second);
+                    mRequirements.back().mHasAncestorMaterial = true;
                 }
                 else if (it->first.first == osg::StateAttribute::ALPHAFUNC)
                 {
@@ -543,18 +552,15 @@ namespace Shader
 
         if (defineMap["diffuseMap"] == "0")
         {
-            writableStateSet->addUniform(new osg::Uniform("useDiffuseMapForShadowAlpha", false));
+            osg::ref_ptr<osg::Uniform> tmp = new osg::Uniform("useDiffuseMapForShadowAlpha", false);
+            auto interned = SceneUtil::internImmutableUniform(tmp.get());
+            writableStateSet->addUniform(const_cast<osg::Uniform*>(interned ? interned.get() : tmp.get()));
             addedState->addUniform("useDiffuseMapForShadowAlpha");
         }
 
         defineMap["diffuseParallax"] = reqs.mDiffuseHeight ? "1" : "0";
         defineMap["parallax"] = reqs.mNormalHeight ? "1" : "0";
         defineMap["reconstructNormalZ"] = reqs.mReconstructNormalZ ? "1" : "0";
-
-        // A local neutral value prevents first-person fade state leaking to
-        // subsequent draws that share the same cached shader program.
-        writableStateSet->addUniform(new osg::Uniform("heldGripFade", 0.f));
-        addedState->addUniform("heldGripFade");
 
         defineMap["alphaFunc"] = std::to_string(reqs.mAlphaFunc);
         defineMap["additiveBlending"] = reqs.mAdditiveBlending ? "1" : "0";
@@ -569,7 +575,10 @@ namespace Shader
         defineMap["adjustCoverage"] = "0";
         if (reqs.mAlphaFunc != osg::AlphaFunc::ALWAYS)
         {
-            writableStateSet->addUniform(new osg::Uniform("alphaRef", reqs.mAlphaRef));
+            osg::ref_ptr<osg::Uniform> tmpAlphaRef = new osg::Uniform("alphaRef", reqs.mAlphaRef);
+            auto internedAlphaRef = SceneUtil::internImmutableUniform(tmpAlphaRef.get());
+            writableStateSet->addUniform(
+                const_cast<osg::Uniform*>(internedAlphaRef ? internedAlphaRef.get() : tmpAlphaRef.get()));
             addedState->addUniform("alphaRef");
 
             if (!removedState->getAttributePair(osg::StateAttribute::ALPHAFUNC))

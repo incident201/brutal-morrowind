@@ -587,7 +587,7 @@ namespace MWPhysics
 
     bool Object::updateNavigationRequired(bool moved) const
     {
-        return mScenery && isDynamic() ? mTaskScheduler->sceneryNavigationRequired(*mPhysicsBody, moved) : moved;
+        return isDynamic() ? mTaskScheduler->sceneryNavigationRequired(*mPhysicsBody, moved) : moved;
     }
 
     bool PhysicsTaskScheduler::sceneryNavigationRequired(JPH::Body& body, bool moved)
@@ -599,15 +599,22 @@ namespace MWPhysics
         if (!moved && !prop.navigationPending)
             return false;
         // Jolt and the saved pose are exact every step. Rebuilding the same
-        // navigation tiles for every tiny wobble of a pile is expensive.
-        // Refresh on the first move, appreciable changes and at final rest.
+        // navigation tiles for every tiny wobble or mid-air tumble of a pile is
+        // expensive and starves render/main threads of CPU and L3 cache.
+        // Refresh on the first move (to clear the old static footprint),
+        // appreciable slow-motion changes, and unconditionally at final rest.
         const bool settled = body.IsDynamic() && !body.IsActive();
-        if (prop.navigationStarted && !settled
-            && (body.GetPosition() - prop.navigationPosition).LengthSq() < 12.f * 12.f
-            && std::abs(body.GetRotation().Dot(prop.navigationRotation)) > .99452f) // 12 degrees
+        if (prop.navigationStarted && !settled)
         {
-            prop.navigationPending = true;
-            return false;
+            const bool movingFast = body.GetLinearVelocity().LengthSq() > 40.f * 40.f
+                || body.GetAngularVelocity().LengthSq() > 1.5f * 1.5f;
+            if (movingFast
+                || ((body.GetPosition() - prop.navigationPosition).LengthSq() < 24.f * 24.f
+                    && std::abs(body.GetRotation().Dot(prop.navigationRotation)) > .9848f)) // 20 degrees
+            {
+                prop.navigationPending = true;
+                return false;
+            }
         }
         prop.navigationStarted = true;
         prop.navigationPending = false;

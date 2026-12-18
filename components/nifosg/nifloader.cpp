@@ -57,6 +57,7 @@
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/skeleton.hpp>
+#include <components/sceneutil/staticbatchdrawable.hpp>
 #include <components/sceneutil/texmat.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/userdata.hpp>
@@ -668,7 +669,10 @@ namespace NifOsg
             attachNiSourceTexture("envMap", textureEffect->mTexture.getPtr(), textureEffect->wrapS(),
                 textureEffect->wrapT(), uvSet, stateset, boundTextures);
 
-            stateset->addUniform(new osg::Uniform("envMapColor", osg::Vec4f(1, 1, 1, 1)));
+            osg::ref_ptr<osg::Uniform> envColor = new osg::Uniform("envMapColor", osg::Vec4f(1, 1, 1, 1));
+            auto internedEnvColor = SceneUtil::internImmutableUniform(envColor.get());
+            stateset->addUniform(
+                const_cast<osg::Uniform*>(internedEnvColor ? internedEnvColor.get() : envColor.get()));
             return true;
         }
 
@@ -2297,7 +2301,11 @@ namespace NifOsg
                         stateset, boundTextures);
 
                 if (bgsm->mTree)
-                    stateset->addUniform(new osg::Uniform("useTreeAnim", true));
+                {
+                    osg::ref_ptr<osg::Uniform> u = new osg::Uniform("useTreeAnim", true);
+                    auto interned = SceneUtil::internImmutableUniform(u.get());
+                    stateset->addUniform(const_cast<osg::Uniform*>(interned ? interned.get() : u.get()));
+                }
             }
             else if (material->mShaderType == Bgsm::ShaderType::Effect)
             {
@@ -2308,7 +2316,9 @@ namespace NifOsg
                         stateset, boundTextures);
 
                 bool useFalloff = bgem->mFalloff;
-                stateset->addUniform(new osg::Uniform("useFalloff", useFalloff));
+                osg::ref_ptr<osg::Uniform> u = new osg::Uniform("useFalloff", useFalloff);
+                auto interned = SceneUtil::internImmutableUniform(u.get());
+                stateset->addUniform(const_cast<osg::Uniform*>(interned ? interned.get() : u.get()));
                 if (useFalloff)
                     stateset->addUniform(new osg::Uniform("falloffParams", bgem->mFalloffParams));
             }
@@ -2616,7 +2626,11 @@ namespace NifOsg
                         useFalloff = true;
                         stateset->addUniform(new osg::Uniform("falloffParams", texprop->mFalloffParams));
                     }
-                    stateset->addUniform(new osg::Uniform("useFalloff", useFalloff));
+                    {
+                        osg::ref_ptr<osg::Uniform> u = new osg::Uniform("useFalloff", useFalloff);
+                        auto interned = SceneUtil::internImmutableUniform(u.get());
+                        stateset->addUniform(const_cast<osg::Uniform*>(interned ? interned.get() : u.get()));
+                    }
                     handleTextureControllers(texprop, composite, stateset, animflags);
                     handleDepthFlags(stateset, texprop->depthTest(), texprop->depthWrite());
                     break;
@@ -2640,7 +2654,11 @@ namespace NifOsg
                     if (texprop->doubleSided())
                         stateset->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
                     if (texprop->treeAnim())
-                        stateset->addUniform(new osg::Uniform("useTreeAnim", true));
+                    {
+                        osg::ref_ptr<osg::Uniform> u = new osg::Uniform("useTreeAnim", true);
+                        auto interned = SceneUtil::internImmutableUniform(u.get());
+                        stateset->addUniform(const_cast<osg::Uniform*>(interned ? interned.get() : u.get()));
+                    }
                     handleDepthFlags(stateset, texprop->depthTest(), texprop->depthWrite());
                     if (texprop->refraction())
                         SceneUtil::setupDistortion(*node, { .mStrength = texprop->mRefractionStrength });
@@ -2681,7 +2699,11 @@ namespace NifOsg
                         }
                     }
                     bool useFalloff = texprop->useFalloff();
-                    stateset->addUniform(new osg::Uniform("useFalloff", useFalloff));
+                    {
+                        osg::ref_ptr<osg::Uniform> u = new osg::Uniform("useFalloff", useFalloff);
+                        auto interned = SceneUtil::internImmutableUniform(u.get());
+                        stateset->addUniform(const_cast<osg::Uniform*>(interned ? interned.get() : u.get()));
+                    }
                     if (useFalloff)
                         stateset->addUniform(new osg::Uniform("falloffParams", texprop->mFalloffParams));
                     handleTextureControllers(texprop, composite, stateset, animflags);

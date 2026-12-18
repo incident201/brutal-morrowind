@@ -54,6 +54,13 @@ namespace SceneUtil
         void setStateSet(
             osg::StateSet* stateset, osg::StateAttribute::OverrideValue overrideValue = osg::StateAttribute::ON) const;
 
+        /// Adds interned immutable material uniforms to stateset so identical values across
+        /// StateSets share a single osg::Uniform* pointer and skip redundant glUniform* calls.
+        /// When omitDefaults is true, fields equal to MaterialConfig{} defaults are omitted so
+        /// they inherit from the root default Material without bloating StateSet::UniformList.
+        void setStateSetInterned(osg::StateSet* stateset,
+            osg::StateAttribute::OverrideValue overrideValue = osg::StateAttribute::ON, bool omitDefaults = false) const;
+
         int compare(const StateAttribute& sa) const override;
 
         bool operator==(const Material& other) const;
