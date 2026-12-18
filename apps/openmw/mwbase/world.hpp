@@ -428,7 +428,8 @@ namespace MWBase
         virtual const MWPhysics::RayCastingInterface* getRayCasting() const = 0;
 
         virtual bool castRenderingRay(MWPhysics::RayCastingResult& res, const osg::Vec3f& from, const osg::Vec3f& to,
-            bool ignorePlayer, bool ignoreActors, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {}, bool melee = false)
+            bool ignorePlayer, bool ignoreActors, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},
+            bool melee = false, bool skipRagdolls = false)
             = 0;
 
         virtual std::vector<float> findRenderingSegmentCandidates(

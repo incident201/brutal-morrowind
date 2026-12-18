@@ -19,6 +19,7 @@ namespace SceneUtil
             , _position(pat._position)
             , _attitude(pat._attitude)
             , _scale(pat._scale)
+            , _ragdollPose(pat._ragdollPose)
         {
         }
 
@@ -45,6 +46,9 @@ namespace SceneUtil
         }
         inline const osg::Vec3f& getScale() const { return _scale; }
 
+        inline void setRagdollPose(bool ragdoll) { _ragdollPose = ragdoll; }
+        inline bool isRagdollPose() const { return _ragdollPose; }
+
         bool computeLocalToWorldMatrix(osg::Matrix& matrix, osg::NodeVisitor* nv) const override;
         bool computeWorldToLocalMatrix(osg::Matrix& matrix, osg::NodeVisitor* nv) const override;
 
@@ -54,6 +58,7 @@ namespace SceneUtil
         osg::Vec3f _position;
         osg::Quat _attitude;
         osg::Vec3f _scale;
+        bool _ragdollPose = false;
     };
 
 }

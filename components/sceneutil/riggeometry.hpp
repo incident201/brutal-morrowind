@@ -155,6 +155,10 @@ namespace SceneUtil
         static void flushParallelSkinning(unsigned int frameNumber);
         /// Discard any queued RigGeometries (e.g. if a frame is aborted before flush).
         static void clearPendingSkinning();
+        /// Register (or clear when sceneRoot == nullptr) the scene root where multi-actor
+        /// world-space skinned crowd batches attach spatial tile groups.
+        static void setWorldSkinRoot(osg::Group* sceneRoot, osg::Node::NodeMask actorMask = 0);
+        static osg::Group* getWorldSkinRoot();
         /// Submit any batched dynamic skin drawables for a Skeleton during Cull traversal.
         static void cullDynamicSkinBatch(Skeleton& skeleton, osgUtil::CullVisitor* cv);
         /// Fast-path Cull for a Skeleton whose RigGeometries are batched in DynamicSkinBatch:
@@ -165,6 +169,7 @@ namespace SceneUtil
         /// (e.g. dead ragdolls whose KeyframeControllers were stripped): skips traversing
         /// bone MatrixTransforms and updates batched RigGeometry bounds/skinning queue directly.
         static bool tryUpdateDynamicSkinFastPath(Skeleton& skeleton, osg::NodeVisitor* nv);
+        static bool tryComputeDynamicSkinBound(const Skeleton& skeleton, osg::BoundingSphere& outBound);
         /// Release GL objects owned by a Skeleton's dynamic skin batch.
         static void releaseDynamicSkinBatchGLObjects(const DynamicSkinBatch& batch, osg::State* state);
 
@@ -187,8 +192,9 @@ namespace SceneUtil
         void updateBounds(osg::NodeVisitor* nv);
         void skinForFrame(unsigned int traversalNumber, double* outSkinMs, std::uint32_t* outVertsSkinned,
             bool* outExecuted, bool* outSkippedPose);
-        void skinToExternalBuffers(const osg::Matrixf& targetSkinTransform, osg::Vec3f* posDst, osg::Vec3f* normDst,
-            osg::Vec4f* tangDst, std::size_t expectedVerts, double* outSkinMs, std::uint32_t* outVertsSkinned);
+        void skinToExternalBuffers(const osg::Matrixf& targetSkinTransform, const osg::Matrixf& targetLocalToOut,
+            bool useCofactorNormals, osg::Vec3f* posDst, osg::Vec3f* normDst, osg::Vec4f* tangDst,
+            std::size_t expectedVerts, double* outSkinMs, std::uint32_t* outVertsSkinned);
         void buildSkinTransformCache(const osg::NodePath& path);
         osg::Matrixf evaluateCachedSkinTransform() const;
         osg::Matrixf evaluateRigToSkeletonMatrix() const;
@@ -236,8 +242,8 @@ namespace SceneUtil
             std::uint64_t frameTag = 0;
             std::size_t posByteOffset = 0;
             std::size_t vertCount = 0;
-            osg::Matrixf invLocalToSkeleton;
-            bool localToSkeletonIsIdentity = true;
+            osg::Matrixf localToOut;
+            bool localToOutIsIdentity = true;
         };
         StreamedView mStreamedView;
         unsigned int mBatchedStreamFrame{ 0 };

@@ -21,6 +21,7 @@
 #include <osg/ref_ptr>
 
 #include <components/sceneutil/dynamicrigidbatch.hpp>
+#include <components/sceneutil/morphgeometry.hpp>
 
 #include "../mwworld/ptr.hpp"
 
@@ -179,6 +180,7 @@ namespace MWRender
             SceneUtil::Bone* bone = nullptr; // nullptr => directly in skeleton space
             osg::observer_ptr<osg::Geometry> sourceGeom;
             osg::observer_ptr<osg::Group> directParent;
+            osg::observer_ptr<SceneUtil::MorphGeometry> morphNode;
             TileKey cachedTile{};
             std::uint64_t cachedTileGen = 0;
             PartitionBucket* cachedPart = nullptr;
@@ -198,6 +200,7 @@ namespace MWRender
             bool corpseBatched = false;
             bool hiddenActive = false;
             bool needsRecollect = false;
+            bool collectedAsDead = false;
         };
 
         struct PendingInstance

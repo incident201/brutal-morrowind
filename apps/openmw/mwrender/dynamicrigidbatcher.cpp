@@ -39,6 +39,7 @@
 #include <components/sceneutil/unrefqueue.hpp>
 
 #include "../mwmechanics/actorutil.hpp"
+#include "../mwmechanics/creaturestats.hpp"
 #include "../mwworld/class.hpp"
 
 #include "actoranimation.hpp"
@@ -562,6 +563,8 @@ namespace MWRender
             struct RawPiece
             {
                 osg::Geometry* geom = nullptr;
+                osg::Node* hideNode = nullptr;
+                SceneUtil::MorphGeometry* morphNode = nullptr;
                 osg::Group* directParent = nullptr;
                 SceneUtil::Bone* bone = nullptr;
                 osg::Matrixd localToBone;
@@ -570,6 +573,7 @@ namespace MWRender
             };
 
             SceneUtil::Skeleton* skeleton = nullptr;
+            bool allowDeadStaticMorph = false;
             std::vector<RawPiece> pieces;
             bool debugLog = false;
             int debugBudget = 0;
@@ -579,9 +583,10 @@ namespace MWRender
             SceneUtil::Bone* currentBone = nullptr;
             osg::Matrixd localToBone;
 
-            explicit ActorRigidCollector(SceneUtil::Skeleton* skel)
+            explicit ActorRigidCollector(SceneUtil::Skeleton* skel, bool allowStaticMorph = false)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                 , skeleton(skel)
+                , allowDeadStaticMorph(allowStaticMorph)
             {
                 localToBone.makeIdentity();
             }
@@ -687,13 +692,55 @@ namespace MWRender
                 const unsigned int mask = drawable.getNodeMask();
                 if (mask == 0 || (mask & Mask_Actor) == 0)
                     return;
-                // Skip skinned meshes (DynamicSkinBatch), morph heads (blinking/lip-sync), particles, batch drawables.
+                // Skip skinned meshes (DynamicSkinBatch), particles, and batch drawables.
                 if (dynamic_cast<SceneUtil::RigGeometry*>(&drawable)
-                    || dynamic_cast<SceneUtil::MorphGeometry*>(&drawable)
                     || dynamic_cast<osgParticle::ParticleSystem*>(&drawable)
                     || dynamic_cast<SceneUtil::StaticBatchDrawable*>(&drawable)
                     || dynamic_cast<SceneUtil::DynamicRigidBatchDrawable*>(&drawable))
                     return;
+
+                // Dead ragdoll heads no longer blink or lip-sync; batch their neutral
+                // MorphGeometry source mesh like any other rigid head part (unless they
+                // carry surface blood decals).
+                if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable))
+                {
+                    if (!allowDeadStaticMorph)
+                        return;
+                    if (const auto* decals = morph->getSurfaceDecals(); decals && decals->patchCount() > 0)
+                        return;
+                    if (morph->getEventCallback() || morph->getCullCallback() || morph->getDrawCallback())
+                        return;
+                    osg::Geometry* src = morph->getSourceGeometry().get();
+                    if (!src)
+                        return;
+                    const bool pushedMorphSS = (morph->getStateSet() != nullptr);
+                    if (pushedMorphSS)
+                        ssStack.push_back(morph->getStateSet());
+                    const bool pushedSrcSS = (src->getStateSet() != nullptr);
+                    if (pushedSrcSS)
+                        ssStack.push_back(src->getStateSet());
+
+                    bool strippedCW = false;
+                    osg::ref_ptr<const osg::StateSet> effSS = mergeStateSetStack(ssStack, strippedCW);
+                    if (pushedSrcSS)
+                        ssStack.pop_back();
+                    if (pushedMorphSS)
+                        ssStack.pop_back();
+                    if (!effSS || !SceneUtil::BatchStateUtil::isEligibleForMultiDrawBatch(effSS.get()))
+                        return;
+
+                    RawPiece rp;
+                    rp.geom = src;
+                    rp.hideNode = morph;
+                    rp.morphNode = morph;
+                    rp.directParent = groupStack.empty() ? nullptr : groupStack.back();
+                    rp.bone = currentBone;
+                    rp.localToBone = localToBone;
+                    rp.effectiveSS = std::move(effSS);
+                    rp.flipWinding = strippedCW;
+                    pieces.push_back(std::move(rp));
+                    return;
+                }
 
                 auto* geom = drawable.asGeometry();
                 if (!geom || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
@@ -1136,7 +1183,12 @@ namespace MWRender
         if (actor->getAlpha() < 0.999f || actor->hasGlowUpdater())
             return false;
 
-        ActorRigidCollector collector(skel);
+        const MWWorld::Ptr actorPtr = actor->getPtr();
+        const bool isDeadActor = !actorPtr.isEmpty() && actorPtr.getClass().isActor()
+            && actorPtr.getClass().getCreatureStats(actorPtr).isDead();
+        entry.collectedAsDead = isDeadActor;
+
+        ActorRigidCollector collector(skel, isDeadActor);
         skel->accept(collector);
 
         if (collector.pieces.empty())
@@ -1155,10 +1207,11 @@ namespace MWRender
         std::unordered_map<osg::Node*, bool> hiddenAdded;
         for (const auto& rp : collector.pieces)
         {
+            osg::Node* leafNode = rp.hideNode ? rp.hideNode : static_cast<osg::Node*>(rp.geom);
             osg::Node* hideTarget = nullptr;
-            if (rp.geom->getNumParents() == 1)
+            if (leafNode->getNumParents() == 1)
             {
-                hideTarget = rp.geom;
+                hideTarget = leafNode;
             }
             else if (rp.directParent && rp.directParent != skel
                 && rp.directParent->getNumParents() == 1
@@ -1172,7 +1225,7 @@ namespace MWRender
             auto proto = getOrBuildProto(*rp.geom, rp.localToBone, rp.effectiveSS, rp.flipWinding);
             if (!proto)
                 continue;
-            entry.pieces.push_back(ActorPiece{ std::move(proto), rp.bone, rp.geom, rp.directParent });
+            entry.pieces.push_back(ActorPiece{ std::move(proto), rp.bone, rp.geom, rp.directParent, rp.morphNode });
             if (hiddenAdded.emplace(hideTarget, true).second)
                 entry.hiddenNodes.push_back(HiddenNodeRecord{ hideTarget, hideTarget->getNodeMask() });
         }
@@ -1708,9 +1761,13 @@ namespace MWRender
                 continue;
             }
 
-            // Detect skeleton/equipment mutations automatically via Skeleton::getStructureVersion()
-            // or detached leaf observers (using containsNode for shared Geometry compatibility).
-            bool dirty = entry.needsRecollect || (skel->getStructureVersion() != entry.structureVersion);
+            // Detect skeleton/equipment mutations, death/resurrection transitions, or new
+            // surface blood decals on a batched dead morph head.
+            const MWWorld::Ptr actorPtr = actor->getPtr();
+            const bool isDeadNow = !actorPtr.isEmpty() && actorPtr.getClass().isActor()
+                && actorPtr.getClass().getCreatureStats(actorPtr).isDead();
+            bool dirty = entry.needsRecollect || (skel->getStructureVersion() != entry.structureVersion)
+                || (isDeadNow != entry.collectedAsDead);
             if (!dirty)
             {
                 for (const HiddenNodeRecord& rec : entry.hiddenNodes)
@@ -1720,6 +1777,20 @@ namespace MWRender
                     {
                         dirty = true;
                         break;
+                    }
+                }
+            }
+            if (!dirty && entry.collectedAsDead)
+            {
+                for (const ActorPiece& piece : entry.pieces)
+                {
+                    if (auto morph = piece.morphNode.get())
+                    {
+                        if (const auto* decals = morph->getSurfaceDecals(); decals && decals->patchCount() > 0)
+                        {
+                            dirty = true;
+                            break;
+                        }
                     }
                 }
             }

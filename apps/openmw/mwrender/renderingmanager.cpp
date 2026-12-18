@@ -347,6 +347,7 @@ namespace MWRender
         mPathgrid = std::make_unique<Pathgrid>(mRootNode);
 
         mObjects = std::make_unique<Objects>(mResourceSystem, sceneRoot, unrefQueue);
+        SceneUtil::RigGeometry::setWorldSkinRoot(sceneRoot, Mask_Actor);
 
         if (getenv("OPENMW_DONT_PRECOMPILE") == nullptr)
         {
@@ -515,6 +516,7 @@ namespace MWRender
 
     RenderingManager::~RenderingManager()
     {
+        SceneUtil::RigGeometry::setWorldSkinRoot(nullptr);
         // let background loading thread finish before we delete anything else
         mWorkQueue = nullptr;
     }
@@ -1221,6 +1223,8 @@ namespace MWRender
                 return;
             if (mDynamicRigidBatchRoot && &group == mDynamicRigidBatchRoot)
                 return;
+            if (mWorldSkinBatchRoot && &group == mWorldSkinBatchRoot)
+                return;
             // When skipping ragdolls (e.g. crosshair focus ray), avoid calling enter() ->
             // getBound() on the top-level world/postprocessor/shadow/scene/cell container
             // Groups: that forces OSG to recursively recompute dirty bounding spheres across
@@ -1259,6 +1263,12 @@ namespace MWRender
             const auto* previous = mSplitActor;
             if (transform.getNodeMask() == Mask_Actor || transform.getNodeMask() == Mask_ActorPickOnly)
             {
+                if (mSkipRagdolls)
+                {
+                    if (const auto* pat = dynamic_cast<const SceneUtil::PositionAttitudeTransform*>(&transform);
+                        pat && pat->isRagdollPose())
+                        return;
+                }
                 if (const auto* ptr = SceneUtil::findUserData<MWWorld::Ptr>(transform))
                 {
                     const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(*ptr);
@@ -1286,6 +1296,7 @@ namespace MWRender
         void setCorpseBatchRoot(const osg::Group* root) { mCorpseBatchRoot = root; }
         void setPropBatchRoot(const osg::Group* root) { mPropBatchRoot = root; }
         void setDynamicRigidBatchRoot(const osg::Group* root) { mDynamicRigidBatchRoot = root; }
+        void setWorldSkinBatchRoot(const osg::Group* root) { mWorldSkinBatchRoot = root; }
         void setContainerRoots(const osg::Group* cameraRoot, const osg::Group* sceneRoot)
         {
             mSceneRoot = sceneRoot;
@@ -1311,6 +1322,7 @@ namespace MWRender
         const osg::Group* mCorpseBatchRoot = nullptr;
         const osg::Group* mPropBatchRoot = nullptr;
         const osg::Group* mDynamicRigidBatchRoot = nullptr;
+        const osg::Group* mWorldSkinBatchRoot = nullptr;
         const osg::Group* mSceneRoot = nullptr;
         std::vector<const osg::Group*> mSkipBoundContainers;
         bool mContainsPagedRefs = false;
@@ -1335,6 +1347,7 @@ namespace MWRender
             mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getPropBatchRoot() : nullptr);
         mIntersectionVisitor->setDynamicRigidBatchRoot(
             mObjects && mObjects->getDynamicRigidBatcher() ? mObjects->getDynamicRigidBatcher()->getRoot() : nullptr);
+        mIntersectionVisitor->setWorldSkinBatchRoot(SceneUtil::RigGeometry::getWorldSkinRoot());
         mIntersectionVisitor->setContainerRoots(mViewer->getCamera(), mSceneRoot.get());
 
         MWWorld::Scene* worldScene = MWBase::Environment::get().getWorldScene();
@@ -1478,7 +1491,8 @@ namespace MWRender
     }
 
     RenderingManager::RayResult RenderingManager::castRay(const osg::Vec3f& origin, const osg::Vec3f& dest,
-        bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList, bool melee)
+        bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList,
+        bool melee, bool skipRagdolls)
     {
         osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector(
             new osgUtil::LineSegmentIntersector(osgUtil::LineSegmentIntersector::MODEL, origin, dest));
@@ -1486,6 +1500,7 @@ namespace MWRender
             : osgUtil::LineSegmentIntersector::LIMIT_NEAREST);
 
         auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList);
+        static_cast<IntersectionVisitorWithIgnoreList*>(visitor.get())->setSkipRagdolls(skipRagdolls);
         visitor->setReferenceEyePoint(origin);
         visitor->setReferenceEyePointCoordinateFrame(osgUtil::Intersector::MODEL);
         mRootNode->accept(*visitor);

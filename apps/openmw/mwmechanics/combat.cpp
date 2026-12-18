@@ -2754,7 +2754,7 @@ namespace MWMechanics
         const std::array<MWWorld::Ptr, 1> ignore{ actor };
         MWPhysics::RayCastingResult surface;
         if (!world->castRenderingRay(surface, origin, origin + direction * length,
-                actor == getPlayer(), false, false, ignore, true)
+                actor == getPlayer(), false, false, ignore, true, true)
             || surface.mHitObject != target || surface.mHitPart != contactPart)
             return false;
         const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(world->getAnimation(target));
@@ -2795,7 +2795,7 @@ namespace MWMechanics
         const std::array<MWWorld::Ptr, 1> ignore{ actor };
         MWPhysics::RayCastingResult surface;
         if (!world->castRenderingRay(surface, origin, origin + direction * length,
-                actor == getPlayer(), false, false, ignore, true))
+                actor == getPlayer(), false, false, ignore, true, true))
             return;
         if (surface.mHitObject == victim && isAdaptiveGuardSurface(victim, surface.mHitPart))
         {
@@ -3121,6 +3121,10 @@ namespace MWMechanics
                 });
                 fan.erase(std::unique(fan.begin(), fan.end()), fan.end());
             }
+            const bool skipRagdollsInFan = std::none_of(candidates.begin(), candidates.end(), [&](const MWWorld::Ptr& c) {
+                const MWRender::Animation* anim = world->getAnimation(c);
+                return anim && anim->isRagdollPose();
+            });
             std::pair<MWWorld::Ptr, osg::Vec3f> firstContact;
             for (const osg::Vec2f& offset : fan)
             {
@@ -3128,7 +3132,8 @@ namespace MWMechanics
                 const osg::Vec3f direction = aimDirection * (std::cos(pitch) * std::cos(yaw))
                     + right * (std::cos(pitch) * std::sin(yaw)) + up * std::sin(pitch);
                 MWPhysics::RayCastingResult contact;
-                if (world->castRenderingRay(contact,aimOrigin,aimOrigin+direction*length,true,false, false, {}, true)
+                if (world->castRenderingRay(contact, aimOrigin, aimOrigin + direction * length, true, false, false, {},
+                        true, skipRagdollsInFan)
                     && !contact.mHitObject.isEmpty() && contact.mHitObject.getClass().isActor()
                     && !contact.mHitObject.getClass().getCreatureStats(contact.mHitObject).isDead()
                     && (isInMeleeReach(actor,contact.mHitObject,reach)
@@ -3205,7 +3210,7 @@ namespace MWMechanics
             if (!best.isEmpty())
             {
                 MWPhysics::RayCastingResult barrier;
-                if (world->castRenderingRay(barrier, aimOrigin, bestPoint, true, false, false, {}, true)
+                if (world->castRenderingRay(barrier, aimOrigin, bestPoint, true, false, false, {}, true, true)
                     && isAdaptiveGuardSurface(barrier.mHitObject, barrier.mHitPart)
                     && clearContact(barrier.mHitPos, barrier.mHitObject))
                 {
@@ -3315,7 +3320,10 @@ namespace MWMechanics
             const osg::Vec3f end=target+direction*(world->getHalfExtents(result).y()+16.f);
             const std::array<MWWorld::Ptr,1> ignore{actor};
             MWPhysics::RayCastingResult contact;
-            const bool rendered=world->castRenderingRay(contact,aimOrigin,end,false,false, false, ignore, true);
+            const MWRender::Animation* resultAnim = world->getAnimation(result);
+            const bool skipRagdolls = !resultAnim || !resultAnim->isRagdollPose();
+            const bool rendered = world->castRenderingRay(
+                contact, aimOrigin, end, false, false, false, ignore, true, skipRagdolls);
             if(rendered && contact.mHitObject==result && clearContact(contact.mHitPos,result))
             {
                 if(contactPart)*contactPart=contact.mHitPart;

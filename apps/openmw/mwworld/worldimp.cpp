@@ -4994,11 +4994,12 @@ namespace MWWorld
     }
 
     bool World::castRenderingRay(MWPhysics::RayCastingResult& res, const osg::Vec3f& from, const osg::Vec3f& to,
-        bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList, bool melee)
+        bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList,
+        bool melee, bool skipRagdolls)
     {
         MWRender::RenderingManager::RayResult rayRes
-            = mRendering->castRay(from, to, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList, melee);
-        if (!ignoreActors)
+            = mRendering->castRay(from, to, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList, melee, skipRagdolls);
+        if (!ignoreActors && !skipRagdolls)
         {
             const auto ragHit = mPhysics->castRagdollRay(from, to, ignorePlayer);
             if (ragHit.mHit && !ragHit.mHitObject.isEmpty()

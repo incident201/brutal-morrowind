@@ -50,6 +50,9 @@ namespace SceneUtil
         void updateBoneMatrices(unsigned int traversalNumber);
         void forceUpdateBoneMatrices();
         void updateBoneMatricesIfDirty();
+        bool needsBoneMatrixUpdate() const { return mNeedToUpdateBoneMatrices; }
+        void markBonesUpdatedByFastPath(unsigned int frameNumber) { mFastPathBonesUpdatedFrame = frameNumber; }
+        unsigned int getFastPathBonesUpdatedFrame() const { return mFastPathBonesUpdatedFrame; }
 
         enum ActiveType
         {
@@ -65,6 +68,7 @@ namespace SceneUtil
         bool getActive() const;
 
         void traverse(osg::NodeVisitor& nv) override;
+        osg::BoundingSphere computeBound() const override;
 
         void markDirty();
 
@@ -74,6 +78,7 @@ namespace SceneUtil
         {
             ++mPoseVersion;
             mNeedToUpdateBoneMatrices = true;
+            mFastPathBonesUpdatedFrame = 0;
         }
         unsigned int getPoseVersion() const { return mPoseVersion; }
 
@@ -112,6 +117,7 @@ namespace SceneUtil
 
         unsigned int mLastFrameNumber;
         unsigned int mLastCullFrameNumber;
+        unsigned int mFastPathBonesUpdatedFrame{ 0 };
         unsigned int mPoseVersion;
         unsigned int mLastUpdatePoseVersion;
         unsigned int mStructureVersion;

@@ -152,6 +152,7 @@ namespace SceneUtil
     void Skeleton::markDirty()
     {
         mLastFrameNumber = 0;
+        mFastPathBonesUpdatedFrame = 0;
         mNeedToUpdateBoneMatrices = true;
         ++mPoseVersion;
         ++mStructureVersion;
@@ -191,6 +192,17 @@ namespace SceneUtil
 
         if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR && mDynamicSkinBatch)
             RigGeometry::cullDynamicSkinBatch(*this, static_cast<osgUtil::CullVisitor*>(&nv));
+    }
+
+    osg::BoundingSphere Skeleton::computeBound() const
+    {
+        if (mDynamicSkinBatch)
+        {
+            osg::BoundingSphere bs;
+            if (RigGeometry::tryComputeDynamicSkinBound(*this, bs))
+                return bs;
+        }
+        return osg::Group::computeBound();
     }
 
     void Skeleton::childInserted(unsigned int)

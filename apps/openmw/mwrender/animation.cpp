@@ -28,6 +28,7 @@
 #include <osgAnimation/Bone>
 #include <osgAnimation/UpdateBone>
 
+#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/debug/debuglog.hpp>
 
 #include <components/resource/animblendrulesmanager.hpp>
@@ -2605,6 +2606,8 @@ namespace MWRender
             mRagdollLocalPose.emplace_back(node, node->getMatrix());
         mRagdollPose = true;
         *mRagdollActive = true;
+        if (auto* pat = dynamic_cast<SceneUtil::PositionAttitudeTransform*>(mInsert.get()))
+            pat->setRagdollPose(true);
         stopAllAnimations();
 
         // A creature can include an independently animated skeleton (for
@@ -2657,6 +2660,8 @@ namespace MWRender
         mRagdollAsleep = false;
         mRagdollSleepFrames = 0;
         *mRagdollActive = false;
+        if (auto* pat = dynamic_cast<SceneUtil::PositionAttitudeTransform*>(mInsert.get()))
+            pat->setRagdollPose(false);
         // RagdollRecovery owns the transition out of the physical pose; discard stale pre-ragdoll
         // blend state so smooth animation transitions do not blend through a standing idle frame.
         mAnimBlendControllers.clear();

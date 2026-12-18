@@ -40,6 +40,8 @@
 #include <components/debug/debuglog.hpp>
 #include <components/misc/strings/algorithm.hpp>
 
+#include "lightmanager.hpp"
+#include "positionattitudetransform.hpp"
 #include "renderprofiler.hpp"
 #include "skeleton.hpp"
 #include "staticbatchdrawable.hpp"
@@ -56,10 +58,11 @@ namespace SceneUtil
             return (n + 15u) & ~std::size_t(15u);
         }
 
-        // Shared 3-frame ring-buffered streaming VBO for all active skinned RigGeometries.
-        // Main thread / parallel workers write disjoint slices into staging[frame % 3] before Cull;
-        // DrawThread uploads the entire frame's skinned vertex data in ONE glBufferData(orphan) +
-        // ONE glBufferSubData per context per frame (collapsing ~500 glBufferSubData calls to 1).
+        // Shared 4-frame ring-buffered streaming VBO/EBO for all active skinned RigGeometries
+        // (both per-skeleton DynamicSkinDrawable and world-space crowd WorldSkinDrawable).
+        // Main thread / parallel workers write disjoint slices into staging[frame % 4] before Cull;
+        // DrawThread uploads the entire frame's skinned vertex (+ crowd index) data in ONE
+        // glBufferData(orphan) + ONE glBufferSubData per context per frame.
         struct RigSkinStreamPool
         {
             struct GLContextSlot
@@ -67,12 +70,17 @@ namespace SceneUtil
                 GLuint vbo = 0;
                 std::size_t capacity = 0;
                 std::uint64_t uploadedTag = 0;
+                GLuint ebo = 0;
+                std::size_t eboCapacity = 0;
+                std::uint64_t uploadedEboTag = 0;
             };
 
             struct RingSlot
             {
                 std::vector<std::uint8_t> staging;
                 std::size_t usedBytes = 0;
+                std::vector<std::uint32_t> indexStaging;
+                std::size_t usedIndices = 0;
                 std::uint64_t frameTag = 0;
                 osg::buffered_object<GLContextSlot> glSlots;
             };
@@ -86,22 +94,28 @@ namespace SceneUtil
                 return sPool;
             }
 
-            std::uint64_t beginFrame(unsigned int slotIdx, std::size_t totalBytes)
+            std::uint64_t beginFrame(unsigned int slotIdx, std::size_t totalBytes, std::size_t totalIndices = 0)
             {
                 RingSlot& s = slots[slotIdx];
                 s.frameTag = nextFrameTag++;
                 s.usedBytes = totalBytes;
+                s.usedIndices = totalIndices;
                 if (s.staging.size() < totalBytes)
                     s.staging.resize(std::max<std::size_t>(totalBytes, s.staging.size() * 2));
+                if (s.indexStaging.size() < totalIndices)
+                    s.indexStaging.resize(std::max<std::size_t>(totalIndices, s.indexStaging.size() * 2));
                 return s.frameTag;
             }
 
-            GLuint ensureUploaded(unsigned int slotIdx, std::uint64_t expectedTag, osg::State& state)
+            GLuint ensureUploaded(
+                unsigned int slotIdx, std::uint64_t expectedTag, osg::State& state, bool bindEbo = false)
             {
                 if (slotIdx >= kSkinStreamRingCount || expectedTag == 0)
                     return 0;
                 RingSlot& s = slots[slotIdx];
                 if (s.frameTag != expectedTag || s.usedBytes == 0)
+                    return 0;
+                if (bindEbo && s.usedIndices == 0)
                     return 0;
                 osg::GLExtensions* ext = state.get<osg::GLExtensions>();
                 if (!ext || !ext->glGenBuffers || !ext->glBindBuffer || !ext->glBufferData
@@ -125,25 +139,75 @@ namespace SceneUtil
                         GL_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(s.usedBytes), s.staging.data());
                     ctx.uploadedTag = expectedTag;
                 }
+
+                if (bindEbo)
+                {
+                    if (ctx.ebo == 0)
+                        ext->glGenBuffers(1, &ctx.ebo);
+                    if (ctx.ebo == 0)
+                        return 0;
+                    ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, ctx.ebo);
+                    if (ctx.uploadedEboTag != expectedTag)
+                    {
+                        const std::size_t idxBytes = s.usedIndices * sizeof(std::uint32_t);
+                        if (idxBytes > ctx.eboCapacity)
+                            ctx.eboCapacity
+                                = std::max<std::size_t>(128u * 1024u, std::max(idxBytes, ctx.eboCapacity * 2));
+                        ext->glBufferData(GL_ELEMENT_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.eboCapacity),
+                            nullptr, GL_STREAM_DRAW_ARB);
+                        ext->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(idxBytes),
+                            s.indexStaging.data());
+                        ctx.uploadedEboTag = expectedTag;
+                    }
+                }
                 return ctx.vbo;
             }
         };
 
+        struct WorldSubIndexCopy
+        {
+            std::uint32_t srcIndexOffset = 0;
+            std::uint32_t dstIndexOffset = 0;
+            std::uint32_t indexCount = 0;
+        };
+
         struct SkinTask
         {
+            enum class Mode : std::uint8_t
+            {
+                Solo = 0,
+                BatchedSkin,
+                WorldCopy,
+            };
+
+            Mode mode = Mode::Solo;
+            bool useCofactorNormals = false;
             RigGeometry* rig = nullptr;
             osg::Matrixf skinMatrix;
+            osg::Matrixf localToOut;
             osg::Vec3f* posDst = nullptr;
             osg::Vec3f* normDst = nullptr;
             osg::Vec4f* tangDst = nullptr;
             std::size_t expectedVerts = 0;
-            bool isBatched = false;
+
+            // WorldCopy payload (copies static colors/UVs + offsets indices into world ring buffer).
+            const osg::Vec4f* srcColors = nullptr;
+            std::array<const osg::Vec2f*, 4> srcUvs{};
+            const std::uint32_t* srcIndices = nullptr;
+            osg::Vec4f* colorDst = nullptr;
+            std::array<osg::Vec2f*, 4> uvDst{};
+            std::uint32_t* idxBase = nullptr;
+            std::uint32_t vertBase = 0;
+            std::uint32_t copyVerts = 0;
+            std::uint32_t subCopyOffset = 0;
+            std::uint32_t subCopyCount = 0;
         };
 
         struct ParallelSkinPool
         {
             std::vector<RigGeometry*> pending;
             std::vector<SkinTask> tasks;
+            std::vector<WorldSubIndexCopy> worldSubCopies;
             std::vector<std::thread> workers;
             std::mutex mtx;
             std::condition_variable cvStart;
@@ -276,9 +340,21 @@ namespace SceneUtil
             d[15] = 1.f;
         }
 
-        inline void skinVerticesAffine(const osg::Matrixf& m, const std::uint16_t* verts, std::size_t count,
-            const osg::Vec3f* posSrc, osg::Vec3f* posDst, const osg::Vec3f* normSrc, osg::Vec3f* normDst,
-            const osg::Vec4f* tangSrc, osg::Vec4f* tangDst) noexcept
+        inline osg::Matrixf cofactor3x3Matrix(const osg::Matrixf& m) noexcept
+        {
+            const float m00 = m(0, 0), m01 = m(0, 1), m02 = m(0, 2);
+            const float m10 = m(1, 0), m11 = m(1, 1), m12 = m(1, 2);
+            const float m20 = m(2, 0), m21 = m(2, 1), m22 = m(2, 2);
+            return osg::Matrixf(
+                m11 * m22 - m12 * m21, m12 * m20 - m10 * m22, m10 * m21 - m11 * m20, 0.f,
+                m21 * m02 - m22 * m01, m22 * m00 - m20 * m02, m20 * m01 - m21 * m00, 0.f,
+                m01 * m12 - m02 * m11, m02 * m10 - m00 * m12, m00 * m11 - m01 * m10, 0.f,
+                0.f, 0.f, 0.f, 1.f);
+        }
+
+        inline void skinVerticesAffineWithNormalMat(const osg::Matrixf& m, const osg::Matrixf& normM,
+            const std::uint16_t* verts, std::size_t count, const osg::Vec3f* posSrc, osg::Vec3f* posDst,
+            const osg::Vec3f* normSrc, osg::Vec3f* normDst, const osg::Vec4f* tangSrc, osg::Vec4f* tangDst) noexcept
         {
 #if defined(__SSE2__)
             const float* mp = m.ptr();
@@ -286,6 +362,10 @@ namespace SceneUtil
             const __m128 r1 = _mm_loadu_ps(mp + 4);
             const __m128 r2 = _mm_loadu_ps(mp + 8);
             const __m128 r3 = _mm_loadu_ps(mp + 12);
+            const float* nmp = normM.ptr();
+            const __m128 nr0 = _mm_loadu_ps(nmp + 0);
+            const __m128 nr1 = _mm_loadu_ps(nmp + 4);
+            const __m128 nr2 = _mm_loadu_ps(nmp + 8);
             alignas(16) float tmp[4];
 
             if (normDst && tangDst)
@@ -302,8 +382,8 @@ namespace SceneUtil
 
                     const osg::Vec3f& n = normSrc[v];
                     const __m128 rn = _mm_add_ps(
-                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(n.x()), r0), _mm_mul_ps(_mm_set1_ps(n.y()), r1)),
-                        _mm_mul_ps(_mm_set1_ps(n.z()), r2));
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(n.x()), nr0), _mm_mul_ps(_mm_set1_ps(n.y()), nr1)),
+                        _mm_mul_ps(_mm_set1_ps(n.z()), nr2));
                     _mm_store_ps(tmp, rn);
                     normDst[v].set(tmp[0], tmp[1], tmp[2]);
 
@@ -329,8 +409,8 @@ namespace SceneUtil
 
                     const osg::Vec3f& n = normSrc[v];
                     const __m128 rn = _mm_add_ps(
-                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(n.x()), r0), _mm_mul_ps(_mm_set1_ps(n.y()), r1)),
-                        _mm_mul_ps(_mm_set1_ps(n.z()), r2));
+                        _mm_add_ps(_mm_mul_ps(_mm_set1_ps(n.x()), nr0), _mm_mul_ps(_mm_set1_ps(n.y()), nr1)),
+                        _mm_mul_ps(_mm_set1_ps(n.z()), nr2));
                     _mm_store_ps(tmp, rn);
                     normDst[v].set(tmp[0], tmp[1], tmp[2]);
                 }
@@ -362,6 +442,9 @@ namespace SceneUtil
             const float m10 = m(1, 0), m11 = m(1, 1), m12 = m(1, 2);
             const float m20 = m(2, 0), m21 = m(2, 1), m22 = m(2, 2);
             const float m30 = m(3, 0), m31 = m(3, 1), m32 = m(3, 2);
+            const float n00 = normM(0, 0), n01 = normM(0, 1), n02 = normM(0, 2);
+            const float n10 = normM(1, 0), n11 = normM(1, 1), n12 = normM(1, 2);
+            const float n20 = normM(2, 0), n21 = normM(2, 1), n22 = normM(2, 2);
             for (std::size_t i = 0; i < count; ++i)
             {
                 const std::uint16_t v = verts[i];
@@ -374,9 +457,9 @@ namespace SceneUtil
                 {
                     const osg::Vec3f& n = normSrc[v];
                     normDst[v].set(
-                        m00 * n.x() + m10 * n.y() + m20 * n.z(),
-                        m01 * n.x() + m11 * n.y() + m21 * n.z(),
-                        m02 * n.x() + m12 * n.y() + m22 * n.z());
+                        n00 * n.x() + n10 * n.y() + n20 * n.z(),
+                        n01 * n.x() + n11 * n.y() + n21 * n.z(),
+                        n02 * n.x() + n12 * n.y() + n22 * n.z());
                 }
                 if (tangDst)
                 {
@@ -389,6 +472,13 @@ namespace SceneUtil
                 }
             }
 #endif
+        }
+
+        inline void skinVerticesAffine(const osg::Matrixf& m, const std::uint16_t* verts, std::size_t count,
+            const osg::Vec3f* posSrc, osg::Vec3f* posDst, const osg::Vec3f* normSrc, osg::Vec3f* normDst,
+            const osg::Vec4f* tangSrc, osg::Vec4f* tangDst) noexcept
+        {
+            skinVerticesAffineWithNormalMat(m, m, verts, count, posSrc, posDst, normSrc, normDst, tangSrc, tangDst);
         }
     }
 
@@ -699,15 +789,16 @@ namespace SceneUtil
             {
                 const auto* skelPos
                     = reinterpret_cast<const osg::Vec3f*>(s.staging.data() + mStreamedView.posByteOffset);
-                if (mStreamedView.localToSkeletonIsIdentity)
+                if (mStreamedView.localToOutIsIdentity)
                 {
                     outPtr = skelPos;
                     outCount = mStreamedView.vertCount;
                     return true;
                 }
+                const osg::Matrixf invLocalToOut = osg::Matrixf::inverse(mStreamedView.localToOut);
                 scratch.resize(mStreamedView.vertCount);
                 for (std::size_t i = 0; i < mStreamedView.vertCount; ++i)
-                    scratch[i] = skelPos[i] * mStreamedView.invLocalToSkeleton;
+                    scratch[i] = skelPos[i] * invLocalToOut;
                 outPtr = scratch.data();
                 outCount = mStreamedView.vertCount;
                 return true;
@@ -1708,6 +1799,622 @@ namespace SceneUtil
             std::array<FrameBinding, kSkinStreamRingCount> mFrames{};
             std::atomic<unsigned int> mLastSlot{ 0 };
         };
+
+        // Multi-actor world-space skinned crowd drawable.
+        // Merges >= 4 active skeletons sharing a (768x768x1024 spatial tile, worldPartitionKey)
+        // into ONE OSG Drawable under ONE LightListCallback tile Group, collapsing ~100
+        // LightList StateSet switches and ~400 glDrawElements calls per camera down to 1 & ~4.
+        class WorldSkinDrawable : public osg::Drawable
+        {
+        public:
+            struct FrameSlot
+            {
+                std::uint64_t poolTag = 0;
+                unsigned int poolSlot = 0;
+                std::uintptr_t posOffset = 0;
+                std::uintptr_t normOffset = 0;
+                std::uintptr_t tangOffset = 0;
+                std::uintptr_t colorOffset = 0;
+                std::array<std::uintptr_t, 4> uvOffsets{};
+                std::uint8_t uvMask = 0;
+                std::uint8_t usedTexUnitMask = 0;
+                bool hasNormals = false;
+                bool hasTangents = false;
+                bool hasColors = false;
+                bool hasAlphaTest = false;
+                std::uint32_t indexBaseOffset = 0;
+                std::uint32_t totalIndices = 0;
+                std::array<unsigned int, StaticBatchDrawable::kMaxTexUnits> samplerNameIDs{};
+                std::vector<osg::ref_ptr<const osg::Uniform>> baseUniforms;
+                std::vector<StaticBatchDrawable::MaterialUniformSet> materials;
+                std::vector<DynamicSkinDrawable::SubBatch> subBatches;
+                std::atomic<std::uint64_t> frameTag{ 0 };
+                mutable std::atomic<std::uint32_t> activeReaders{ 0 };
+            };
+
+            WorldSkinDrawable()
+            {
+                setUseDisplayList(false);
+                setUseVertexBufferObjects(true);
+                setUseVertexArrayObject(false);
+                setDataVariance(osg::Object::STATIC);
+            }
+            WorldSkinDrawable(osg::StateSet* ss, osg::Node::NodeMask mask)
+                : WorldSkinDrawable()
+            {
+                if (ss)
+                    setStateSet(ss);
+                setNodeMask(mask);
+            }
+            WorldSkinDrawable(const WorldSkinDrawable& other, const osg::CopyOp& copyop)
+                : osg::Drawable(other, copyop)
+                , mPaddedBounds(other.mPaddedBounds)
+            {
+                setUseDisplayList(false);
+                setUseVertexBufferObjects(true);
+                setUseVertexArrayObject(false);
+                setDataVariance(osg::Object::STATIC);
+            }
+
+            META_Object(SceneUtil, WorldSkinDrawable)
+
+            FrameSlot* acquireWriteSlot(std::uint64_t frameTag)
+            {
+                FrameSlot& preferred = mFrames[frameTag % kSkinStreamRingCount];
+                if (preferred.activeReaders.load(std::memory_order_acquire) == 0)
+                {
+                    preferred.frameTag.store(0, std::memory_order_seq_cst);
+                    if (preferred.activeReaders.load(std::memory_order_seq_cst) == 0)
+                        return &preferred;
+                }
+                FrameSlot* oldestFree = nullptr;
+                std::uint64_t oldestTag = UINT64_MAX;
+                for (FrameSlot& cand : mFrames)
+                {
+                    if (cand.activeReaders.load(std::memory_order_acquire) != 0)
+                        continue;
+                    const std::uint64_t t = cand.frameTag.load(std::memory_order_acquire);
+                    if (!oldestFree || t < oldestTag)
+                    {
+                        oldestFree = &cand;
+                        oldestTag = t;
+                    }
+                }
+                if (oldestFree)
+                {
+                    oldestFree->frameTag.store(0, std::memory_order_seq_cst);
+                    if (oldestFree->activeReaders.load(std::memory_order_seq_cst) == 0)
+                        return oldestFree;
+                }
+                return nullptr;
+            }
+
+            void commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag, const osg::BoundingBoxf& totalBounds)
+            {
+                if (!slot)
+                    return;
+                slot->frameTag.store(frameTag, std::memory_order_release);
+                mLatestFrameTag.store(frameTag, std::memory_order_release);
+                updateBoundsHysteresis(totalBounds);
+            }
+
+            void publishEmpty(std::uint64_t frameTag)
+            {
+                FrameSlot* slot = acquireWriteSlot(frameTag);
+                if (!slot)
+                    return;
+                slot->poolTag = 0;
+                slot->totalIndices = 0;
+                slot->subBatches.clear();
+                slot->frameTag.store(frameTag, std::memory_order_release);
+                mLatestFrameTag.store(frameTag, std::memory_order_release);
+                if (mPaddedBounds.valid())
+                {
+                    mPaddedBounds.init();
+                    dirtyBound();
+                }
+            }
+
+            osg::BoundingBox computeBoundingBox() const override { return mPaddedBounds; }
+
+            void drawImplementation(osg::RenderInfo& renderInfo) const override
+            {
+                if (!renderInfo.getState())
+                    return;
+                osg::State& state = *renderInfo.getState();
+
+                std::uint64_t targetTag = 0;
+                if (const osg::FrameStamp* fs = state.getFrameStamp())
+                    targetTag = fs->getFrameNumber();
+
+                struct ReaderGuard
+                {
+                    const FrameSlot* slot = nullptr;
+                    ~ReaderGuard()
+                    {
+                        if (slot)
+                            slot->activeReaders.fetch_sub(1, std::memory_order_release);
+                    }
+                    bool tryAcquire(const FrameSlot& cand, std::uint64_t expectedTag)
+                    {
+                        cand.activeReaders.fetch_add(1, std::memory_order_seq_cst);
+                        if (cand.frameTag.load(std::memory_order_seq_cst) == expectedTag)
+                        {
+                            slot = &cand;
+                            return true;
+                        }
+                        cand.activeReaders.fetch_sub(1, std::memory_order_release);
+                        return false;
+                    }
+                };
+
+                ReaderGuard guard;
+                auto acquireTag = [&](std::uint64_t tag) -> bool {
+                    if (tag == 0)
+                        return false;
+                    if (guard.tryAcquire(mFrames[tag % kSkinStreamRingCount], tag))
+                        return true;
+                    for (const FrameSlot& cand : mFrames)
+                        if (guard.tryAcquire(cand, tag))
+                            return true;
+                    return false;
+                };
+                if (!acquireTag(targetTag))
+                {
+                    const std::uint64_t latest = mLatestFrameTag.load(std::memory_order_acquire);
+                    if (!acquireTag(latest))
+                        return;
+                }
+
+                const FrameSlot& slot = *guard.slot;
+                if (slot.poolTag == 0 || slot.totalIndices == 0 || slot.subBatches.empty())
+                    return;
+
+                osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
+                if (!vas)
+                    return;
+
+                vas->unbindVertexBufferObject();
+                vas->unbindElementBufferObject();
+                const GLuint streamVbo
+                    = RigSkinStreamPool::instance().ensureUploaded(slot.poolSlot, slot.poolTag, state, true);
+                if (streamVbo == 0)
+                    return;
+
+                const osg::Program::PerContextProgram* pcp = state.getLastAppliedProgramObject();
+                static const unsigned int sAlphaTestShadowsNameID = osg::Uniform::getNameID("alphaTestShadows");
+                const bool isOpaqueShadowPass
+                    = !slot.hasAlphaTest && pcp && pcp->getUniformLocation(sAlphaTestShadowsNameID) >= 0;
+
+                std::uint8_t activeTexUnitMask = isOpaqueShadowPass ? 0u : slot.usedTexUnitMask;
+                if (pcp && activeTexUnitMask != 0)
+                {
+                    for (unsigned int u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                    {
+                        if ((activeTexUnitMask & (1u << u)) && slot.samplerNameIDs[u] != 0)
+                        {
+                            if (pcp->getUniformLocation(slot.samplerNameIDs[u]) < 0)
+                                activeTexUnitMask &= static_cast<std::uint8_t>(~(1u << u));
+                        }
+                    }
+                }
+
+                if (slot.hasTangents || (slot.uvMask & 0xEu))
+                    vas->assignTexCoordArrayDispatcher(8);
+
+                vas->dirty();
+                vas->lazyDisablingOfVertexAttributes();
+                vas->disableVertexArray(state);
+                if (slot.hasNormals)
+                    vas->disableNormalArray(state);
+                if (slot.hasTangents)
+                    vas->disableTexCoordArray(state, 7);
+                if (slot.hasColors)
+                    vas->disableColorArray(state);
+                for (unsigned int u = 0; u < 4; ++u)
+                    if (slot.uvMask & (1u << u))
+                        vas->disableTexCoordArray(state, u);
+
+                vas->setVertexArray(state, 3, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(slot.posOffset));
+                if (slot.hasNormals)
+                    vas->setNormalArray(state, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(slot.normOffset));
+                if (slot.hasTangents)
+                    vas->setTexCoordArray(state, 7, 4, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(slot.tangOffset));
+                if (slot.hasColors)
+                    vas->setColorArray(state, 4, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(slot.colorOffset));
+                for (unsigned int u = 0; u < 4; ++u)
+                    if (slot.uvMask & (1u << u))
+                        vas->setTexCoordArray(
+                            state, u, 2, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(slot.uvOffsets[u]));
+
+                vas->applyDisablingOfVertexAttributes(state);
+
+                std::array<const osg::Texture*, StaticBatchDrawable::kMaxTexUnits> boundTex{};
+                std::uint8_t touchedTexUnits = 0;
+                std::uint32_t currentMaterial = UINT32_MAX;
+                bool touchedUniforms = false;
+                const bool hasMaterials = !isOpaqueShadowPass && pcp && !slot.materials.empty();
+
+                if (isOpaqueShadowPass)
+                {
+                    const GLvoid* offsetPtr = reinterpret_cast<const GLvoid*>(
+                        static_cast<std::uintptr_t>(slot.indexBaseOffset) * sizeof(GLuint));
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(slot.totalIndices), GL_UNSIGNED_INT, offsetPtr);
+                }
+                else
+                {
+                    for (const DynamicSkinDrawable::SubBatch& sub : slot.subBatches)
+                    {
+                        if (sub.indexCount == 0)
+                            continue;
+                        if (hasMaterials && sub.materialIndex != currentMaterial)
+                        {
+                            for (const auto& u : slot.materials[sub.materialIndex].uniforms)
+                                pcp->apply(*u);
+                            currentMaterial = sub.materialIndex;
+                            touchedUniforms = true;
+                        }
+                        const std::uint8_t bindMask = static_cast<std::uint8_t>(sub.texUnitMask & activeTexUnitMask);
+                        if (bindMask != 0)
+                        {
+                            for (unsigned int u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                            {
+                                if (!(bindMask & (1u << u)))
+                                    continue;
+                                const osg::Texture* tex = sub.textures[u].get();
+                                if (tex && tex != boundTex[u])
+                                {
+                                    if (state.setActiveTextureUnit(u))
+                                    {
+                                        tex->apply(state);
+                                        boundTex[u] = tex;
+                                        touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                                    }
+                                }
+                            }
+                        }
+                        const GLvoid* offsetPtr = reinterpret_cast<const GLvoid*>(
+                            static_cast<std::uintptr_t>(slot.indexBaseOffset + sub.indexOffset) * sizeof(GLuint));
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sub.indexCount), GL_UNSIGNED_INT, offsetPtr);
+                    }
+                }
+
+                if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                {
+                    ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+                    ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+                }
+                vas->dirty();
+                state.dirtyAllVertexArrays();
+
+                if (touchedTexUnits != 0)
+                {
+                    for (unsigned int u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                        if (touchedTexUnits & (1u << u))
+                            state.haveAppliedTextureAttribute(u, osg::StateAttribute::TEXTURE);
+                    if (touchedTexUnits > 1u)
+                        state.setActiveTextureUnit(0);
+                }
+
+                if (touchedUniforms && pcp)
+                {
+                    for (const auto& u : slot.baseUniforms)
+                        pcp->apply(*u);
+                }
+            }
+
+        private:
+            void updateBoundsHysteresis(const osg::BoundingBoxf& totalBounds)
+            {
+                if (!totalBounds.valid())
+                {
+                    if (mPaddedBounds.valid())
+                    {
+                        mPaddedBounds.init();
+                        dirtyBound();
+                    }
+                    return;
+                }
+                constexpr float kPad = 32.f;
+                const bool outside = !mPaddedBounds.valid()
+                    || totalBounds.xMin() < mPaddedBounds.xMin() || totalBounds.xMax() > mPaddedBounds.xMax()
+                    || totalBounds.yMin() < mPaddedBounds.yMin() || totalBounds.yMax() > mPaddedBounds.yMax()
+                    || totalBounds.zMin() < mPaddedBounds.zMin() || totalBounds.zMax() > mPaddedBounds.zMax();
+                bool shrunk = false;
+                if (!outside && mPaddedBounds.valid())
+                {
+                    const float curSpan = (totalBounds._max - totalBounds._min).length();
+                    const float padSpan = (mPaddedBounds._max - mPaddedBounds._min).length();
+                    shrunk = (padSpan > 256.f && curSpan + 2.f * kPad < 0.5f * padSpan);
+                }
+                if (outside || shrunk)
+                {
+                    mPaddedBounds.set(
+                        totalBounds.xMin() - kPad, totalBounds.yMin() - kPad, totalBounds.zMin() - kPad,
+                        totalBounds.xMax() + kPad, totalBounds.yMax() + kPad, totalBounds.zMax() + kPad);
+                    dirtyBound();
+                }
+            }
+
+            std::array<FrameSlot, kSkinStreamRingCount> mFrames{};
+            std::atomic<std::uint64_t> mLatestFrameTag{ 0 };
+            osg::BoundingBoxf mPaddedBounds;
+        };
+
+        struct WorldSkinTileKey
+        {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            bool operator==(const WorldSkinTileKey& o) const noexcept { return x == o.x && y == o.y && z == o.z; }
+        };
+
+        struct WorldSkinTileKeyHash
+        {
+            std::size_t operator()(const WorldSkinTileKey& k) const noexcept
+            {
+                std::size_t h = static_cast<std::size_t>(k.x) * 73856093u;
+                h ^= static_cast<std::size_t>(k.y) * 19349663u;
+                h ^= static_cast<std::size_t>(k.z) * 83492791u;
+                return h;
+            }
+        };
+
+        struct WorldSkinManager
+        {
+            static constexpr float kTileSizeXY = 768.f;
+            static constexpr float kTileSizeZ = 1024.f;
+            static constexpr std::size_t kMinSkeletonsToMerge = 4;
+            static constexpr std::uint32_t kEmptyFramesBeforeCleanup = 120;
+
+            struct Bucket
+            {
+                osg::ref_ptr<WorldSkinDrawable> drawable;
+                unsigned int lastActiveFrame = 0;
+                bool active = false;
+            };
+
+            struct Tile
+            {
+                osg::ref_ptr<osg::Group> group;
+                std::unordered_map<std::string, Bucket> buckets;
+                std::uint32_t emptyFrames = 0;
+            };
+
+            osg::observer_ptr<osg::Group> sceneRoot;
+            osg::ref_ptr<osg::Group> root;
+            osg::Node::NodeMask actorMask = 0;
+            std::unordered_map<WorldSkinTileKey, Tile, WorldSkinTileKeyHash> tiles;
+            bool anyActive = false;
+
+            static WorldSkinManager& instance()
+            {
+                static WorldSkinManager sMgr;
+                return sMgr;
+            }
+
+            static WorldSkinTileKey tileForPos(const osg::Vec3f& p) noexcept
+            {
+                return WorldSkinTileKey{
+                    static_cast<int>(std::floor((p.x() + 0.5f * kTileSizeXY) / kTileSizeXY)),
+                    static_cast<int>(std::floor((p.y() + 0.5f * kTileSizeXY) / kTileSizeXY)),
+                    static_cast<int>(std::floor((p.z() + 0.5f * kTileSizeZ) / kTileSizeZ)),
+                };
+            }
+
+            void setSceneRoot(osg::Group* newSceneRoot, osg::Node::NodeMask newActorMask)
+            {
+                if (osg::ref_ptr<osg::Group> oldScene; sceneRoot.lock(oldScene) && root)
+                    oldScene->removeChild(root);
+                tiles.clear();
+                root = nullptr;
+                sceneRoot = nullptr;
+                actorMask = 0;
+                anyActive = false;
+
+                if (!newSceneRoot || newActorMask == 0)
+                    return;
+
+                sceneRoot = newSceneRoot;
+                actorMask = newActorMask;
+                root = new osg::Group;
+                root->setName("DynamicSkinWorldRoot");
+                root->setNodeMask(newActorMask);
+                root->setDataVariance(osg::Object::STATIC);
+                newSceneRoot->addChild(root);
+            }
+
+            WorldSkinDrawable* getOrCreateBucket(const WorldSkinTileKey& tileKey, const std::string& partKey,
+                osg::StateSet* stateSet, osg::Node::NodeMask partMask, unsigned int frameNumber)
+            {
+                if (!root)
+                    return nullptr;
+                auto [tit, tileIns] = tiles.try_emplace(tileKey);
+                Tile& tile = tit->second;
+                if (tileIns)
+                {
+                    tile.group = new osg::Group;
+                    tile.group->setName("DynamicSkinWorldTile");
+                    tile.group->setNodeMask(actorMask);
+                    tile.group->addCullCallback(new SceneUtil::LightListCallback);
+                    tile.group->setDataVariance(osg::Object::STATIC);
+                    root->addChild(tile.group);
+                }
+                tile.emptyFrames = 0;
+                auto [bit, bIns] = tile.buckets.try_emplace(partKey);
+                Bucket& b = bit->second;
+                if (bIns)
+                {
+                    b.drawable = new WorldSkinDrawable(stateSet, partMask);
+                    tile.group->addChild(b.drawable);
+                }
+                b.lastActiveFrame = frameNumber;
+                b.active = true;
+                anyActive = true;
+                return b.drawable.get();
+            }
+
+            void publishEmptyStale(unsigned int frameNumber)
+            {
+                if (!anyActive && tiles.empty())
+                    return;
+                bool stillActive = false;
+                for (auto tit = tiles.begin(); tit != tiles.end();)
+                {
+                    Tile& tile = tit->second;
+                    bool tileHasActive = false;
+                    for (auto& [pk, b] : tile.buckets)
+                    {
+                        if (b.lastActiveFrame == frameNumber && b.active)
+                        {
+                            tileHasActive = true;
+                            stillActive = true;
+                        }
+                        else if (b.active)
+                        {
+                            if (b.drawable)
+                                b.drawable->publishEmpty(frameNumber);
+                            b.active = false;
+                        }
+                    }
+                    if (!tileHasActive)
+                    {
+                        if (++tile.emptyFrames >= kEmptyFramesBeforeCleanup)
+                        {
+                            if (root && tile.group)
+                                root->removeChild(tile.group);
+                            tit = tiles.erase(tit);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        tile.emptyFrames = 0;
+                    }
+                    ++tit;
+                }
+                anyActive = stillActive;
+            }
+        };
+
+        bool isEmptyStateSet(const osg::StateSet* ss) noexcept
+        {
+            if (!ss)
+                return true;
+            return ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
+                && ss->getUniformList().empty() && ss->getModeList().empty()
+                && ss->getTextureModeList().empty()
+                && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS;
+        }
+
+        bool tryExtractWorldTransform(Skeleton* skel, const osg::Group* sceneRoot, osg::Node::NodeMask actorMask,
+            osg::Matrixf& outSkelToWorld, osg::Vec3f& outWorldPos, bool& outNonUniformScale,
+            const char** outRejectReason = nullptr)
+        {
+            auto reject = [&](const char* r) {
+                if (outRejectReason)
+                    *outRejectReason = r;
+                return false;
+            };
+            if (!skel || !sceneRoot || actorMask == 0)
+                return reject("null");
+            auto isAllowedCullCallbacks = [](osg::Node* n) -> bool {
+                for (osg::Callback* cb = n->getCullCallback(); cb != nullptr; cb = cb->getNestedCallback())
+                {
+                    auto* llc = dynamic_cast<SceneUtil::LightListCallback*>(cb);
+                    if (!llc || !llc->getIgnoredLightSources().empty())
+                        return false;
+                }
+                return true;
+            };
+            if (!isEmptyStateSet(skel->getStateSet()))
+                return reject("skel_stateset");
+            if (!isAllowedCullCallbacks(skel))
+                return reject("skel_cullcb");
+            if (skel->getNumParents() != 1)
+                return reject("skel_parents");
+
+            const osg::Transform* transforms[8];
+            std::size_t numTransforms = 0;
+            bool sawActorPat = false;
+            bool reachedSceneRoot = false;
+
+            osg::Node* cur = skel->getParent(0);
+            for (int depth = 0; cur && depth < 8; ++depth)
+            {
+                if (cur == sceneRoot)
+                {
+                    reachedSceneRoot = true;
+                    break;
+                }
+                if ((cur->getNodeMask() & actorMask) == 0)
+                    return reject("anc_mask");
+                if (!isEmptyStateSet(cur->getStateSet()))
+                    return reject("anc_stateset");
+                if (!isAllowedCullCallbacks(cur))
+                    return reject("anc_cullcb");
+                if (const auto* pat = dynamic_cast<const SceneUtil::PositionAttitudeTransform*>(cur))
+                {
+                    if (pat->getNodeMask() != actorMask)
+                        return reject("pat_mask");
+                    sawActorPat = true;
+                }
+                if (const osg::Transform* tr = cur->asTransform())
+                {
+                    if (numTransforms >= std::size(transforms))
+                        return reject("tr_depth");
+                    transforms[numTransforms++] = tr;
+                }
+                if (cur->getNumParents() != 1)
+                    return reject("anc_parents");
+                cur = cur->getParent(0);
+            }
+
+            if (!reachedSceneRoot || !sawActorPat || numTransforms == 0)
+                return reject(!reachedSceneRoot ? "no_sceneroot" : (!sawActorPat ? "no_pat" : "no_tr"));
+
+            osg::Matrixd m;
+            m.makeIdentity();
+            for (std::size_t i = numTransforms; i > 0; --i)
+                transforms[i - 1]->computeLocalToWorldMatrix(m, nullptr);
+
+            const osg::Vec3d trans = m.getTrans();
+            if (std::abs(trans.x()) > 500000.0 || std::abs(trans.y()) > 500000.0 || std::abs(trans.z()) > 500000.0)
+                return reject("far_origin");
+
+            // Require positive determinant (no mirrored winding); allow non-uniform race scale
+            // (e.g. Bosmer height=0.90, weight=1.00) using exact cofactor normal matrices.
+            const osg::Vec3d rx(m(0, 0), m(0, 1), m(0, 2));
+            const osg::Vec3d ry(m(1, 0), m(1, 1), m(1, 2));
+            const osg::Vec3d rz(m(2, 0), m(2, 1), m(2, 2));
+            const double lx2 = rx.length2();
+            const double ly2 = ry.length2();
+            const double lz2 = rz.length2();
+            if (lx2 < 1e-6 || ly2 < 1e-6 || lz2 < 1e-6)
+                return reject("zero_scale");
+            const double det = (rx ^ ry) * rz;
+            if (det <= 1e-6)
+                return reject("neg_det");
+
+            const double tol = 2e-3 * lx2;
+            outNonUniformScale = (std::abs(ly2 - lx2) > tol || std::abs(lz2 - lx2) > tol
+                || std::abs(rx * ry) > tol || std::abs(rx * rz) > tol || std::abs(ry * rz) > tol);
+
+            outSkelToWorld = osg::Matrixf(m);
+            outWorldPos.set(
+                static_cast<float>(trans.x()), static_cast<float>(trans.y()), static_cast<float>(trans.z()));
+            return true;
+        }
+    }
+
+    void RigGeometry::setWorldSkinRoot(osg::Group* sceneRoot, osg::Node::NodeMask actorMask)
+    {
+        WorldSkinManager::instance().setSceneRoot(sceneRoot, actorMask);
+    }
+
+    osg::Group* RigGeometry::getWorldSkinRoot()
+    {
+        return WorldSkinManager::instance().root.get();
     }
 
     struct DynamicSkinBatch
@@ -1725,10 +2432,16 @@ namespace SceneUtil
         struct Partition
         {
             osg::ref_ptr<DynamicSkinDrawable> drawable;
+            std::shared_ptr<const DynamicSkinDrawable::Snapshot> snapshot;
+            std::string worldPartitionKey;
             std::vector<RigSlot> rigs;
             std::uint32_t totalVerts = 0;
+            osg::Node::NodeMask effectiveNodeMask = ~0u;
+            std::uint8_t uvMask = 0;
             bool hasNormals = false;
             bool hasTangents = false;
+            bool hasColors = false;
+            unsigned int worldBatchedFrame = 0;
         };
 
         struct UnbatchedLeaf
@@ -1739,6 +2452,8 @@ namespace SceneUtil
 
         unsigned int structureVersion = 0;
         unsigned int lastStreamedFrame = 0;
+        unsigned int lastValidatedFrame = 0;
+        unsigned int lastCullMarkedFrame = 0;
         bool incomplete = false;
         std::vector<Partition> partitions;
         std::unordered_set<const RigGeometry*> batchedSet;
@@ -1759,9 +2474,9 @@ namespace SceneUtil
         std::vector<osg::observer_ptr<osg::Drawable>> updateCallbackDrawables;
     };
 
-    void RigGeometry::skinToExternalBuffers(const osg::Matrixf& targetSkinTransform, osg::Vec3f* posDstPtr,
-        osg::Vec3f* normDstPtr, osg::Vec4f* tangDstPtr, std::size_t expectedVerts, double* outSkinMs,
-        std::uint32_t* outVertsSkinned)
+    void RigGeometry::skinToExternalBuffers(const osg::Matrixf& targetSkinTransform,
+        const osg::Matrixf& targetLocalToOut, bool useCofactorNormals, osg::Vec3f* posDstPtr, osg::Vec3f* normDstPtr,
+        osg::Vec4f* tangDstPtr, std::size_t expectedVerts, double* outSkinMs, std::uint32_t* outVertsSkinned)
     {
         if (!mSourceGeometry || !mData || !posDstPtr)
             return;
@@ -1795,17 +2510,20 @@ namespace SceneUtil
 
         if (!mData->mUninfluencedVertices.empty())
         {
+            const osg::Matrixf uninfNormMat = (useCofactorNormals && normDst)
+                ? cofactor3x3Matrix(targetLocalToOut)
+                : targetLocalToOut;
             for (std::uint16_t v : mData->mUninfluencedVertices)
             {
                 if (v >= expectedVerts)
                     continue;
-                posDstPtr[v] = posSrcPtr[v] * mBatchLocalToSkeleton;
+                posDstPtr[v] = posSrcPtr[v] * targetLocalToOut;
                 if (normDst)
-                    normDst[v] = osg::Matrixf::transform3x3(normSrcPtr[v], mBatchLocalToSkeleton);
+                    normDst[v] = osg::Matrixf::transform3x3(normSrcPtr[v], uninfNormMat);
                 if (tangDst)
                 {
                     const osg::Vec4f& t = tangSrcPtr[v];
-                    osg::Vec3f tt = osg::Matrixf::transform3x3(osg::Vec3f(t.x(), t.y(), t.z()), mBatchLocalToSkeleton);
+                    osg::Vec3f tt = osg::Matrixf::transform3x3(osg::Vec3f(t.x(), t.y(), t.z()), targetLocalToOut);
                     tangDst[v].set(tt.x(), tt.y(), tt.z(), t.w());
                 }
             }
@@ -1848,8 +2566,17 @@ namespace SceneUtil
                 }
                 resultMat *= targetSkinTransform;
                 vertsSkinned += fg.vertCount;
-                skinVerticesAffine(resultMat, flatVerts + fg.vertOffset, fg.vertCount, posSrcPtr, posDstPtr,
-                    normSrcPtr, normDst, tangSrcPtr, tangDst);
+                if (useCofactorNormals && normDst)
+                {
+                    const osg::Matrixf normMat = cofactor3x3Matrix(resultMat);
+                    skinVerticesAffineWithNormalMat(resultMat, normMat, flatVerts + fg.vertOffset, fg.vertCount,
+                        posSrcPtr, posDstPtr, normSrcPtr, normDst, tangSrcPtr, tangDst);
+                }
+                else
+                {
+                    skinVerticesAffine(resultMat, flatVerts + fg.vertOffset, fg.vertCount, posSrcPtr, posDstPtr,
+                        normSrcPtr, normDst, tangSrcPtr, tangDst);
+                }
             }
 
             for (std::size_t gi : mData->mOverflowGroupIndices)
@@ -1869,8 +2596,17 @@ namespace SceneUtil
                 d[15] = 1.f;
                 resultMat *= targetSkinTransform;
                 vertsSkinned += static_cast<std::uint32_t>(vertices.size());
-                skinVerticesAffine(resultMat, vertices.data(), vertices.size(), posSrcPtr, posDstPtr, normSrcPtr,
-                    normDst, tangSrcPtr, tangDst);
+                if (useCofactorNormals && normDst)
+                {
+                    const osg::Matrixf normMat = cofactor3x3Matrix(resultMat);
+                    skinVerticesAffineWithNormalMat(resultMat, normMat, vertices.data(), vertices.size(), posSrcPtr,
+                        posDstPtr, normSrcPtr, normDst, tangSrcPtr, tangDst);
+                }
+                else
+                {
+                    skinVerticesAffine(resultMat, vertices.data(), vertices.size(), posSrcPtr, posDstPtr, normSrcPtr,
+                        normDst, tangSrcPtr, tangDst);
+                }
             }
         }
         else
@@ -1890,12 +2626,13 @@ namespace SceneUtil
                 d[11] = 0.f;
                 d[15] = 1.f;
                 resultMat *= targetSkinTransform;
+                const osg::Matrixf normMat = (useCofactorNormals && normDst) ? cofactor3x3Matrix(resultMat) : resultMat;
                 vertsSkinned += static_cast<std::uint32_t>(vertices.size());
                 for (unsigned short vertex : vertices)
                 {
                     posDstPtr[vertex] = resultMat.preMult(posSrcPtr[vertex]);
                     if (normDst)
-                        normDst[vertex] = osg::Matrixf::transform3x3(normSrcPtr[vertex], resultMat);
+                        normDst[vertex] = osg::Matrixf::transform3x3(normSrcPtr[vertex], normMat);
                     if (tangDst)
                     {
                         const osg::Vec4f& srcTangent = tangSrcPtr[vertex];
@@ -1980,16 +2717,30 @@ namespace SceneUtil
         const unsigned int frameNumber = cv->getTraversalNumber();
         if (!batch || batch->lastStreamedFrame != frameNumber)
             return;
+
+        // Keep batched RigGeometries marked visible for the next frame's
+        // updateBounds() parallel-skinning queue even when Skeleton Cull
+        // fast-path or WorldSkinBatcher skips individual RigGeometry submission.
+        // Mark once per frame (avoid repeating across reflection/refraction/shadow cameras).
+        if (batch->lastCullMarkedFrame != frameNumber)
+        {
+            batch->lastCullMarkedFrame = frameNumber;
+            for (const auto& part : batch->partitions)
+            {
+                for (const auto& rs : part.rigs)
+                {
+                    if (osg::ref_ptr<RigGeometry> r; rs.rig.lock(r))
+                        r->mLastCullTraversal = frameNumber;
+                }
+            }
+        }
+
         for (const auto& part : batch->partitions)
         {
+            if (part.worldBatchedFrame == frameNumber)
+                continue;
             if (part.drawable && cv->validNodeMask(*part.drawable))
             {
-                // Keep batched RigGeometries marked visible for the next frame's
-                // updateBounds() parallel-skinning queue even when Skeleton Cull
-                // fast-path skips individual RigGeometry::accept() traversal.
-                for (const auto& rs : part.rigs)
-                    if (osg::ref_ptr<RigGeometry> r; rs.rig.lock(r) && isRigVisibleInSkeleton(*r, &skeleton))
-                        r->mLastCullTraversal = frameNumber;
                 cv->pushOntoNodePath(part.drawable.get());
                 cv->apply(*part.drawable);
                 cv->popFromNodePath();
@@ -2296,7 +3047,9 @@ namespace SceneUtil
         const unsigned int poseVersion = skeleton.getPoseVersion();
         const bool active = skeleton.getActive();
         skeleton.updateBoneMatrices(traversalNumber);
+        skeleton.markBonesUpdatedByFastPath(traversalNumber);
 
+        bool allBatchValid = true;
         for (const auto& part : batch->partitions)
         {
             for (const auto& rs : part.rigs)
@@ -2306,6 +3059,12 @@ namespace SceneUtil
                     return false;
                 if (!isRigVisibleInSkeleton(*r, &skeleton))
                     return false;
+                if (r->mSourceGeometry.get() != rs.sourceGeom || r->getStateSet() != rs.rigStateSet
+                    || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask || r->mSurfaceDecals
+                    || r->mBatchHasAncestorCullCallback)
+                {
+                    allBatchValid = false;
+                }
 
                 if (!active && !r->mBoundsFirstFrame && r->mLastBoundsPoseVersion == poseVersion)
                     continue;
@@ -2379,6 +3138,42 @@ namespace SceneUtil
                 }
             }
         }
+        if (allBatchValid)
+            batch->lastValidatedFrame = traversalNumber;
+        return true;
+    }
+
+    bool RigGeometry::tryComputeDynamicSkinBound(const Skeleton& skeleton, osg::BoundingSphere& outBound)
+    {
+        const auto& batch = skeleton.getDynamicSkinBatch();
+        if (!batch || batch->incomplete || batch->structureVersion != skeleton.getStructureVersion()
+            || !batch->cullFastPathBuilt || !batch->cullFastPathValid
+            || !batch->unbatchedLeaves.empty() || batch->partitions.empty())
+            return false;
+
+        osg::BoundingBox totalBox;
+        for (const auto& part : batch->partitions)
+        {
+            for (const auto& rs : part.rigs)
+            {
+                osg::ref_ptr<RigGeometry> r;
+                if (!rs.rig.lock(r) || !r->_boundingBox.valid())
+                    return false;
+                if (r->mBatchLocalToSkeletonIsIdentity)
+                {
+                    totalBox.expandBy(r->_boundingBox);
+                }
+                else
+                {
+                    const osg::BoundingBox& b = r->_boundingBox;
+                    for (int ci = 0; ci < 8; ++ci)
+                        totalBox.expandBy(b.corner(ci) * r->mBatchLocalToSkeleton);
+                }
+            }
+        }
+        if (!totalBox.valid())
+            return false;
+        outBound = osg::BoundingSphere(totalBox);
         return true;
     }
 
@@ -2392,13 +3187,27 @@ namespace SceneUtil
     void RigGeometry::flushParallelSkinning(unsigned int frameNumber)
     {
         auto& pool = skinPool();
+        auto& worldMgr = WorldSkinManager::instance();
         if (pool.pending.empty())
+        {
+            worldMgr.publishEmptyStale(frameNumber);
             return;
+        }
+
+        static const bool sWorldBatchDisabled = [] {
+            const char* env = std::getenv("OPENMW_DISABLE_WORLD_SKIN_BATCH");
+            return env && env[0] != '\0' && env[0] != '0';
+        }();
+        static const bool sWorldBatchDebug = [] {
+            const char* env = std::getenv("OPENMW_DEBUG_WORLD_SKIN_BATCH");
+            return env && env[0] != '\0' && env[0] != '0';
+        }();
 
         const bool prof = RenderProfiler::enabled();
         const auto wallStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
 
-        // Group queued rigs by Skeleton and finalize bone matrices on main thread first.
+        // Group queued rigs by Skeleton and update bone matrices only when not already
+        // finalized by tryUpdateDynamicSkinFastPath() during this frame's UpdateVisitor.
         std::vector<Skeleton*> uniqueSkeletons;
         std::unordered_map<Skeleton*, std::vector<RigGeometry*>> rigsBySkeleton;
         uniqueSkeletons.reserve(32);
@@ -2410,7 +3219,11 @@ namespace SceneUtil
             if (list.empty())
             {
                 uniqueSkeletons.push_back(rig->mSkeleton);
-                rig->mSkeleton->forceUpdateBoneMatrices();
+                if (rig->mSkeleton->getFastPathBonesUpdatedFrame() != frameNumber
+                    || rig->mSkeleton->needsBoneMatrixUpdate())
+                {
+                    rig->mSkeleton->forceUpdateBoneMatrices();
+                }
             }
             list.push_back(rig);
         }
@@ -2602,10 +3415,15 @@ namespace SceneUtil
                 }
 
                 auto partState = BatchStateUtil::buildPartitionStateSet(acc.sampleSS.get(), subSampleStateSets);
+                std::sort(partState.varyingUniformNames.begin(), partState.varyingUniformNames.end());
                 auto snap = std::make_shared<DynamicSkinDrawable::Snapshot>();
                 snap->usedTexUnitMask = partState.usedTexUnitMask;
                 snap->samplerNameIDs = partState.samplerNameIDs;
                 snap->baseUniforms = std::move(partState.baseUniforms);
+                std::sort(snap->baseUniforms.begin(), snap->baseUniforms.end(),
+                    [](const osg::ref_ptr<const osg::Uniform>& a, const osg::ref_ptr<const osg::Uniform>& b) {
+                        return a->getNameID() < b->getNameID();
+                    });
                 snap->hasAlphaTest = partState.hasAlphaTest;
                 snap->hasNormals = acc.hasNormals;
                 snap->hasTangents = acc.hasTangents;
@@ -2711,8 +3529,30 @@ namespace SceneUtil
                 DynamicSkinBatch::Partition part;
                 part.hasNormals = acc.hasNormals;
                 part.hasTangents = acc.hasTangents;
+                part.hasColors = acc.hasColors;
+                part.uvMask = acc.uvMask;
+                part.effectiveNodeMask = acc.effectiveNodeMask;
                 part.totalVerts = totalVerts;
                 part.rigs.reserve(acc.candidates.size());
+
+                // Build canonical world-batch partition key: identical keys guarantee identical
+                // Partition StateSet, baseUniforms, and varyingUniformNames order.
+                part.worldPartitionKey = pkey;
+                part.worldPartitionKey.push_back('\x1f');
+                const std::uint32_t baseUniformCount = static_cast<std::uint32_t>(snap->baseUniforms.size());
+                part.worldPartitionKey.append(reinterpret_cast<const char*>(&baseUniformCount), sizeof(baseUniformCount));
+                for (const auto& u : snap->baseUniforms)
+                {
+                    const osg::Uniform* ptr = u.get();
+                    part.worldPartitionKey.append(reinterpret_cast<const char*>(&ptr), sizeof(ptr));
+                }
+                const std::uint32_t varyingCount = static_cast<std::uint32_t>(partState.varyingUniformNames.size());
+                part.worldPartitionKey.append(reinterpret_cast<const char*>(&varyingCount), sizeof(varyingCount));
+                for (const std::string& name : partState.varyingUniformNames)
+                {
+                    part.worldPartitionKey.append(name);
+                    part.worldPartitionKey.push_back('\0');
+                }
 
                 std::uint32_t baseVert = 0;
                 for (const SubGroup* sg : orderedSubs)
@@ -2776,6 +3616,7 @@ namespace SceneUtil
                 snap->totalIndices = static_cast<std::uint32_t>(snap->indices->size());
                 if (snap->totalIndices > 0)
                 {
+                    part.snapshot = snap;
                     part.drawable = new DynamicSkinDrawable(
                         std::move(snap), partState.partitionStateSet.get(), acc.effectiveNodeMask);
                     batch->partitions.push_back(std::move(part));
@@ -2786,7 +3627,29 @@ namespace SceneUtil
             return batch;
         };
 
-        // Step 1: Ensure every active skeleton has an up-to-date DynamicSkinBatch and compute total streaming bytes.
+        // Step 1: Ensure every active skeleton has an up-to-date DynamicSkinBatch and classify
+        // partitions into world-space crowd candidates vs per-skeleton solo partitions.
+        struct WorldCandidate
+        {
+            Skeleton* skel = nullptr;
+            DynamicSkinBatch::Partition* part = nullptr;
+            osg::Matrixf skelToWorld;
+            bool nonUniformScale = false;
+        };
+        struct WorldBucketKey
+        {
+            WorldSkinTileKey tile;
+            std::string partKey;
+            bool operator==(const WorldBucketKey& o) const noexcept { return tile == o.tile && partKey == o.partKey; }
+        };
+        struct WorldBucketKeyHash
+        {
+            std::size_t operator()(const WorldBucketKey& k) const noexcept
+            {
+                return WorldSkinTileKeyHash{}(k.tile) ^ (std::hash<std::string>{}(k.partKey) * 0x9e3779b97f4a7c15ull);
+            }
+        };
+
         struct ActivePartLayout
         {
             DynamicSkinBatch::Partition* part = nullptr;
@@ -2794,15 +3657,21 @@ namespace SceneUtil
             std::size_t normOffset = 0;
             std::size_t tangOffset = 0;
         };
-        std::vector<ActivePartLayout> activeParts;
-        std::size_t totalStreamBytes = 0;
+
+        osg::ref_ptr<osg::Group> worldSceneRoot;
+        const bool worldBatchEnabled = !sWorldBatchDisabled && worldMgr.root != nullptr
+            && worldMgr.actorMask != 0 && worldMgr.sceneRoot.lock(worldSceneRoot);
+
+        std::unordered_map<WorldBucketKey, std::vector<WorldCandidate>, WorldBucketKeyHash> worldGroups;
+        std::vector<DynamicSkinBatch::Partition*> soloParts;
+        soloParts.reserve(uniqueSkeletons.size() * 2);
 
         for (Skeleton* skel : uniqueSkeletons)
         {
             const auto& queuedRigs = rigsBySkeleton[skel];
             auto batch = skel->getDynamicSkinBatch();
             bool needRebuild = !batch || batch->structureVersion != skel->getStructureVersion() || batch->incomplete;
-            if (!needRebuild)
+            if (!needRebuild && batch->lastValidatedFrame != frameNumber)
             {
                 for (const auto& part : batch->partitions)
                 {
@@ -2831,41 +3700,431 @@ namespace SceneUtil
             if (batch && !batch->partitions.empty())
             {
                 batch->lastStreamedFrame = frameNumber;
+                bool worldEligible = false;
+                bool nonUniformScale = false;
+                osg::Matrixf skelToWorld;
+                WorldSkinTileKey tileKey;
+                const char* rejectReason = nullptr;
+                if (worldBatchEnabled && batch->cullFastPathBuilt && batch->cullFastPathValid)
+                {
+                    osg::Vec3f worldPos;
+                    if (tryExtractWorldTransform(skel, worldSceneRoot.get(), worldMgr.actorMask, skelToWorld, worldPos,
+                            nonUniformScale, sWorldBatchDebug ? &rejectReason : nullptr))
+                    {
+                        worldEligible = true;
+                        tileKey = WorldSkinManager::tileForPos(worldPos);
+                    }
+                }
+                if (sWorldBatchDebug && frameNumber % 120 == 0 && !worldEligible && uniqueSkeletons.size() >= 10)
+                {
+                    static unsigned int sLastRejectLogFrame = 0;
+                    if (sLastRejectLogFrame != frameNumber)
+                    {
+                        sLastRejectLogFrame = frameNumber;
+                        Log(Debug::Info) << "WorldSkinBatch reject sample f=" << frameNumber
+                                         << " enabled=" << worldBatchEnabled
+                                         << " cfBuilt=" << batch->cullFastPathBuilt
+                                         << " cfValid=" << batch->cullFastPathValid
+                                         << " reason=" << (rejectReason ? rejectReason : "cf");
+                    }
+                }
+
                 for (auto& part : batch->partitions)
                 {
-                    ActivePartLayout lay;
-                    lay.part = &part;
-                    lay.posOffset = align16(totalStreamBytes);
-                    totalStreamBytes = lay.posOffset + static_cast<std::size_t>(part.totalVerts) * sizeof(osg::Vec3f);
-                    if (part.hasNormals)
+                    part.worldBatchedFrame = 0;
+                    if (worldEligible && part.snapshot && part.drawable
+                        && (part.effectiveNodeMask & worldMgr.actorMask) != 0)
                     {
-                        lay.normOffset = align16(totalStreamBytes);
-                        totalStreamBytes = lay.normOffset + static_cast<std::size_t>(part.totalVerts) * sizeof(osg::Vec3f);
+                        worldGroups[WorldBucketKey{ tileKey, part.worldPartitionKey }].push_back(
+                            WorldCandidate{ skel, &part, skelToWorld, nonUniformScale });
                     }
-                    if (part.hasTangents)
+                    else
                     {
-                        lay.tangOffset = align16(totalStreamBytes);
-                        totalStreamBytes = lay.tangOffset + static_cast<std::size_t>(part.totalVerts) * sizeof(osg::Vec4f);
+                        soloParts.push_back(&part);
                     }
-                    activeParts.push_back(lay);
                 }
             }
         }
 
-        // Step 2: Reserve 1 single contiguous staging slice in the 3-frame ring buffer and build task list.
+        // Step 1b: Promote world groups with >= kMinSkeletonsToMerge skeletons into WorldSkinDrawable
+        // buckets; demote smaller groups back to per-skeleton DynamicSkinDrawable.
+        struct WorldBucketPlan
+        {
+            WorldSkinDrawable* drawable = nullptr;
+            WorldSkinDrawable::FrameSlot* slot = nullptr;
+            std::vector<WorldCandidate> entries;
+            std::vector<std::uint32_t> entryVertBase;
+            osg::BoundingBoxf totalBounds;
+            std::size_t posOffset = 0;
+            std::size_t normOffset = 0;
+            std::size_t tangOffset = 0;
+            std::size_t colorOffset = 0;
+            std::array<std::size_t, 4> uvOffsets{};
+            std::uint32_t indexBaseOffset = 0;
+            std::uint32_t totalVerts = 0;
+            std::uint32_t totalIndices = 0;
+            bool hasNormals = false;
+            bool hasTangents = false;
+            bool hasColors = false;
+            std::uint8_t uvMask = 0;
+            // Per-entry subbatch copy offsets into pool.worldSubCopies (filled once indexStaging exists).
+            struct EntrySubCopyPlan
+            {
+                std::uint32_t subCopyOffset = 0;
+                std::uint32_t subCopyCount = 0;
+            };
+            std::vector<EntrySubCopyPlan> entrySubPlans;
+        };
+
+        std::vector<WorldBucketPlan> worldPlans;
+        std::size_t totalStreamBytes = 0;
+        std::size_t totalWorldIndices = 0;
+        pool.worldSubCopies.clear();
+
+        for (auto& [key, entries] : worldGroups)
+        {
+            if (entries.size() < WorldSkinManager::kMinSkeletonsToMerge)
+            {
+                for (const WorldCandidate& wc : entries)
+                    soloParts.push_back(wc.part);
+                continue;
+            }
+
+            const DynamicSkinBatch::Partition& refPart = *entries[0].part;
+            const DynamicSkinDrawable::Snapshot& refSnap = *refPart.snapshot;
+            WorldSkinDrawable* drawable = worldMgr.getOrCreateBucket(
+                key.tile, key.partKey, refPart.drawable->getStateSet(), refPart.effectiveNodeMask, frameNumber);
+            WorldSkinDrawable::FrameSlot* slot = drawable ? drawable->acquireWriteSlot(frameNumber) : nullptr;
+            if (!drawable || !slot)
+            {
+                for (const WorldCandidate& wc : entries)
+                    soloParts.push_back(wc.part);
+                continue;
+            }
+
+            WorldBucketPlan plan;
+            plan.drawable = drawable;
+            plan.slot = slot;
+            plan.hasNormals = refPart.hasNormals;
+            plan.hasTangents = refPart.hasTangents;
+            plan.hasColors = refPart.hasColors;
+            plan.uvMask = refPart.uvMask;
+            plan.entries = std::move(entries);
+            plan.entryVertBase.resize(plan.entries.size(), 0);
+            plan.entrySubPlans.resize(plan.entries.size());
+
+            // Merge sub-batches across all entries in this bucket by identical (material uniforms + textures).
+            struct MergedSubAccum
+            {
+                std::uint32_t materialIndex = 0;
+                std::uint8_t texUnitMask = 0;
+                std::array<osg::ref_ptr<const osg::Texture>, StaticBatchDrawable::kMaxTexUnits> textures;
+                std::uint32_t totalIndices = 0;
+                std::uint32_t indexOffset = 0;
+                std::uint32_t cursor = 0;
+            };
+            std::unordered_map<std::string, std::uint32_t> mergedMatMap;
+            std::unordered_map<std::string, std::uint32_t> mergedSubMap;
+            std::vector<MergedSubAccum> mergedSubs;
+            slot->materials.clear();
+
+            // Record (mergedSubIdx) for each (entryIdx, localSubIdx).
+            struct LocalSubRef
+            {
+                std::uint32_t mergedSubIdx = 0;
+                std::uint32_t srcIndexOffset = 0;
+                std::uint32_t indexCount = 0;
+            };
+            std::vector<std::vector<LocalSubRef>> entryLocalSubs(plan.entries.size());
+
+            for (std::size_t ei = 0; ei < plan.entries.size(); ++ei)
+            {
+                const DynamicSkinBatch::Partition& ep = *plan.entries[ei].part;
+                const DynamicSkinDrawable::Snapshot& es = *ep.snapshot;
+                plan.entryVertBase[ei] = plan.totalVerts;
+                plan.totalVerts += ep.totalVerts;
+                entryLocalSubs[ei].reserve(es.subBatches.size());
+
+                for (const DynamicSkinDrawable::SubBatch& sub : es.subBatches)
+                {
+                    if (sub.indexCount == 0)
+                        continue;
+                    std::uint32_t mergedMatIdx = 0;
+                    if (!es.materials.empty() && sub.materialIndex < es.materials.size())
+                    {
+                        const auto& mset = es.materials[sub.materialIndex];
+                        std::string mkey;
+                        mkey.reserve(mset.uniforms.size() * sizeof(const osg::Uniform*));
+                        for (const auto& u : mset.uniforms)
+                        {
+                            const osg::Uniform* ptr = u.get();
+                            mkey.append(reinterpret_cast<const char*>(&ptr), sizeof(ptr));
+                        }
+                        auto [mit, mins] = mergedMatMap.emplace(std::move(mkey), static_cast<std::uint32_t>(slot->materials.size()));
+                        if (mins)
+                            slot->materials.push_back(mset);
+                        mergedMatIdx = mit->second;
+                    }
+
+                    std::string skey;
+                    skey.reserve(sizeof(mergedMatIdx) + 1 + StaticBatchDrawable::kMaxTexUnits * sizeof(const osg::Texture*));
+                    skey.append(reinterpret_cast<const char*>(&mergedMatIdx), sizeof(mergedMatIdx));
+                    skey.push_back(static_cast<char>(sub.texUnitMask));
+                    for (std::size_t u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                    {
+                        const osg::Texture* tp = sub.textures[u].get();
+                        skey.append(reinterpret_cast<const char*>(&tp), sizeof(tp));
+                    }
+
+                    auto [sit, sins] = mergedSubMap.emplace(std::move(skey), static_cast<std::uint32_t>(mergedSubs.size()));
+                    if (sins)
+                    {
+                        MergedSubAccum acc;
+                        acc.materialIndex = mergedMatIdx;
+                        acc.texUnitMask = sub.texUnitMask;
+                        acc.textures = sub.textures;
+                        mergedSubs.push_back(std::move(acc));
+                    }
+                    const std::uint32_t msIdx = sit->second;
+                    mergedSubs[msIdx].totalIndices += sub.indexCount;
+                    plan.totalIndices += sub.indexCount;
+                    entryLocalSubs[ei].push_back(LocalSubRef{ msIdx, sub.indexOffset, sub.indexCount });
+                }
+            }
+
+            if (plan.totalVerts == 0 || plan.totalIndices == 0 || mergedSubs.empty())
+            {
+                for (const WorldCandidate& wc : plan.entries)
+                    soloParts.push_back(wc.part);
+                continue;
+            }
+
+            // Order merged sub-batches by (materialIndex, textures) to minimize GL state switches.
+            std::vector<std::uint32_t> order(mergedSubs.size());
+            for (std::uint32_t i = 0; i < mergedSubs.size(); ++i)
+                order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
+                const auto& ma = mergedSubs[a];
+                const auto& mb = mergedSubs[b];
+                if (ma.materialIndex != mb.materialIndex)
+                    return ma.materialIndex < mb.materialIndex;
+                for (std::size_t u = 0; u < StaticBatchDrawable::kMaxTexUnits; ++u)
+                    if (ma.textures[u].get() != mb.textures[u].get())
+                        return ma.textures[u].get() < mb.textures[u].get();
+                return false;
+            });
+
+            slot->subBatches.clear();
+            slot->subBatches.reserve(order.size());
+            std::uint32_t idxCursor = 0;
+            for (std::uint32_t origIdx : order)
+            {
+                MergedSubAccum& ms = mergedSubs[origIdx];
+                ms.indexOffset = idxCursor;
+                ms.cursor = idxCursor;
+                DynamicSkinDrawable::SubBatch wsub;
+                wsub.indexOffset = idxCursor;
+                wsub.indexCount = ms.totalIndices;
+                wsub.materialIndex = ms.materialIndex;
+                wsub.texUnitMask = ms.texUnitMask;
+                wsub.textures = ms.textures;
+                slot->subBatches.push_back(std::move(wsub));
+                idxCursor += ms.totalIndices;
+            }
+
+            // Flatten per-entry sub-batch copy descriptors into pool.worldSubCopies.
+            for (std::size_t ei = 0; ei < plan.entries.size(); ++ei)
+            {
+                plan.entrySubPlans[ei].subCopyOffset = static_cast<std::uint32_t>(pool.worldSubCopies.size());
+                for (const LocalSubRef& ref : entryLocalSubs[ei])
+                {
+                    MergedSubAccum& ms = mergedSubs[ref.mergedSubIdx];
+                    pool.worldSubCopies.push_back(WorldSubIndexCopy{ ref.srcIndexOffset, ms.cursor, ref.indexCount });
+                    ms.cursor += ref.indexCount;
+                }
+                plan.entrySubPlans[ei].subCopyCount
+                    = static_cast<std::uint32_t>(pool.worldSubCopies.size()) - plan.entrySubPlans[ei].subCopyOffset;
+            }
+
+            // Reserve contiguous VBO + EBO staging offsets for this world bucket.
+            plan.posOffset = align16(totalStreamBytes);
+            totalStreamBytes = plan.posOffset + static_cast<std::size_t>(plan.totalVerts) * sizeof(osg::Vec3f);
+            if (plan.hasNormals)
+            {
+                plan.normOffset = align16(totalStreamBytes);
+                totalStreamBytes = plan.normOffset + static_cast<std::size_t>(plan.totalVerts) * sizeof(osg::Vec3f);
+            }
+            if (plan.hasTangents)
+            {
+                plan.tangOffset = align16(totalStreamBytes);
+                totalStreamBytes = plan.tangOffset + static_cast<std::size_t>(plan.totalVerts) * sizeof(osg::Vec4f);
+            }
+            if (plan.hasColors)
+            {
+                plan.colorOffset = align16(totalStreamBytes);
+                totalStreamBytes = plan.colorOffset + static_cast<std::size_t>(plan.totalVerts) * sizeof(osg::Vec4f);
+            }
+            for (unsigned int u = 0; u < 4; ++u)
+            {
+                if (plan.uvMask & (1u << u))
+                {
+                    plan.uvOffsets[u] = align16(totalStreamBytes);
+                    totalStreamBytes
+                        = plan.uvOffsets[u] + static_cast<std::size_t>(plan.totalVerts) * sizeof(osg::Vec2f);
+                }
+            }
+            plan.indexBaseOffset = static_cast<std::uint32_t>(totalWorldIndices);
+            totalWorldIndices += plan.totalIndices;
+
+            slot->usedTexUnitMask = refSnap.usedTexUnitMask;
+            slot->samplerNameIDs = refSnap.samplerNameIDs;
+            slot->baseUniforms = refSnap.baseUniforms;
+            slot->hasAlphaTest = refSnap.hasAlphaTest;
+            slot->hasNormals = plan.hasNormals;
+            slot->hasTangents = plan.hasTangents;
+            slot->hasColors = plan.hasColors;
+            slot->uvMask = plan.uvMask;
+            slot->posOffset = plan.posOffset;
+            slot->normOffset = plan.normOffset;
+            slot->tangOffset = plan.tangOffset;
+            slot->colorOffset = plan.colorOffset;
+            slot->uvOffsets = plan.uvOffsets;
+            slot->indexBaseOffset = plan.indexBaseOffset;
+            slot->totalIndices = plan.totalIndices;
+
+            for (WorldCandidate& wc : plan.entries)
+                wc.part->worldBatchedFrame = frameNumber;
+
+            worldPlans.push_back(std::move(plan));
+        }
+
+        // Reserve per-skeleton staging offsets for remaining solo partitions.
+        std::vector<ActivePartLayout> activeParts;
+        activeParts.reserve(soloParts.size());
+        for (DynamicSkinBatch::Partition* part : soloParts)
+        {
+            ActivePartLayout lay;
+            lay.part = part;
+            lay.posOffset = align16(totalStreamBytes);
+            totalStreamBytes = lay.posOffset + static_cast<std::size_t>(part->totalVerts) * sizeof(osg::Vec3f);
+            if (part->hasNormals)
+            {
+                lay.normOffset = align16(totalStreamBytes);
+                totalStreamBytes = lay.normOffset + static_cast<std::size_t>(part->totalVerts) * sizeof(osg::Vec3f);
+            }
+            if (part->hasTangents)
+            {
+                lay.tangOffset = align16(totalStreamBytes);
+                totalStreamBytes = lay.tangOffset + static_cast<std::size_t>(part->totalVerts) * sizeof(osg::Vec4f);
+            }
+            activeParts.push_back(lay);
+        }
+
+        // Step 2: Reserve 1 single contiguous staging slice in the 4-frame ring buffer and build task list.
         pool.tasks.clear();
-        pool.tasks.reserve(pool.pending.size() + 32);
+        pool.tasks.reserve(pool.pending.size() + worldPlans.size() * 16 + 32);
 
         const unsigned int slotIdx = frameNumber % kSkinStreamRingCount;
         std::uint64_t frameTag = 0;
         std::uint8_t* stagingBase = nullptr;
+        std::uint32_t* indexStagingBase = nullptr;
         if (totalStreamBytes > 0)
         {
             auto& streamPool = RigSkinStreamPool::instance();
-            frameTag = streamPool.beginFrame(slotIdx, totalStreamBytes);
+            frameTag = streamPool.beginFrame(slotIdx, totalStreamBytes, totalWorldIndices);
             stagingBase = streamPool.slots[slotIdx].staging.data();
+            if (totalWorldIndices > 0)
+                indexStagingBase = streamPool.slots[slotIdx].indexStaging.data();
         }
 
+        // Build tasks for WorldSkinBatcher buckets (skinning directly to world space + static UV/color/index copies).
+        for (WorldBucketPlan& plan : worldPlans)
+        {
+            plan.slot->poolSlot = slotIdx;
+            plan.slot->poolTag = frameTag;
+            plan.totalBounds.init();
+
+            auto* bucketPos = reinterpret_cast<osg::Vec3f*>(stagingBase + plan.posOffset);
+            auto* bucketNorm = plan.hasNormals ? reinterpret_cast<osg::Vec3f*>(stagingBase + plan.normOffset) : nullptr;
+            auto* bucketTang = plan.hasTangents ? reinterpret_cast<osg::Vec4f*>(stagingBase + plan.tangOffset) : nullptr;
+            auto* bucketCol = plan.hasColors ? reinterpret_cast<osg::Vec4f*>(stagingBase + plan.colorOffset) : nullptr;
+            std::array<osg::Vec2f*, 4> bucketUvs{};
+            for (unsigned int u = 0; u < 4; ++u)
+                if (plan.uvMask & (1u << u))
+                    bucketUvs[u] = reinterpret_cast<osg::Vec2f*>(stagingBase + plan.uvOffsets[u]);
+            std::uint32_t* bucketIdxBase = indexStagingBase + plan.indexBaseOffset;
+
+            for (std::size_t ei = 0; ei < plan.entries.size(); ++ei)
+            {
+                const WorldCandidate& wc = plan.entries[ei];
+                const std::uint32_t vertBase = plan.entryVertBase[ei];
+                const DynamicSkinDrawable::Snapshot& snap = *wc.part->snapshot;
+
+                // Queue parallel static color/UV/index copy for this skeleton entry.
+                {
+                    SkinTask copyTask;
+                    copyTask.mode = SkinTask::Mode::WorldCopy;
+                    copyTask.srcColors = snap.colors ? snap.colors->asVector().data() : nullptr;
+                    for (unsigned int u = 0; u < 4; ++u)
+                        copyTask.srcUvs[u] = snap.uvs[u] ? snap.uvs[u]->asVector().data() : nullptr;
+                    copyTask.srcIndices = snap.indices ? snap.indices->asVector().data() : nullptr;
+                    copyTask.colorDst = bucketCol ? (bucketCol + vertBase) : nullptr;
+                    for (unsigned int u = 0; u < 4; ++u)
+                        copyTask.uvDst[u] = bucketUvs[u] ? (bucketUvs[u] + vertBase) : nullptr;
+                    copyTask.idxBase = bucketIdxBase;
+                    copyTask.vertBase = vertBase;
+                    copyTask.copyVerts = wc.part->totalVerts;
+                    copyTask.subCopyOffset = plan.entrySubPlans[ei].subCopyOffset;
+                    copyTask.subCopyCount = plan.entrySubPlans[ei].subCopyCount;
+                    pool.tasks.push_back(copyTask);
+                }
+
+                // Queue parallel world-space skinning for each rig in this partition.
+                for (const auto& rs : wc.part->rigs)
+                {
+                    osg::ref_ptr<RigGeometry> r;
+                    if (!rs.rig.lock(r))
+                        continue;
+
+                    const osg::Matrixf rigToWorld = r->mBatchLocalToSkeletonIsIdentity
+                        ? wc.skelToWorld
+                        : (r->mBatchLocalToSkeleton * wc.skelToWorld);
+
+                    r->mBatchedStreamFrame = frameNumber;
+                    r->mLastFrameNumber = frameNumber;
+                    r->mLastSkinnedPoseVersion = r->mSkeleton ? r->mSkeleton->getPoseVersion() : 0;
+
+                    r->mStreamedView.slot = slotIdx;
+                    r->mStreamedView.frameTag = frameTag;
+                    r->mStreamedView.posByteOffset
+                        = plan.posOffset + static_cast<std::size_t>(vertBase + rs.vertOffset) * sizeof(osg::Vec3f);
+                    r->mStreamedView.vertCount = rs.vertCount;
+                    r->mStreamedView.localToOutIsIdentity = false;
+                    r->mStreamedView.localToOut = rigToWorld;
+
+                    if (r->_boundingBox.valid())
+                    {
+                        const osg::BoundingBox& b = r->_boundingBox;
+                        for (int ci = 0; ci < 8; ++ci)
+                            plan.totalBounds.expandBy(b.corner(ci) * rigToWorld);
+                    }
+
+                    SkinTask task;
+                    task.mode = SkinTask::Mode::BatchedSkin;
+                    task.useCofactorNormals = wc.nonUniformScale;
+                    task.rig = r.get();
+                    task.skinMatrix = r->mSkinTransform * rigToWorld;
+                    task.localToOut = rigToWorld;
+                    task.posDst = bucketPos + vertBase + rs.vertOffset;
+                    task.normDst = bucketNorm ? (bucketNorm + vertBase + rs.vertOffset) : nullptr;
+                    task.tangDst = bucketTang ? (bucketTang + vertBase + rs.vertOffset) : nullptr;
+                    task.expectedVerts = rs.vertCount;
+                    pool.tasks.push_back(task);
+                }
+            }
+        }
+
+        // Build tasks for solo per-skeleton DynamicSkinDrawables.
         for (const ActivePartLayout& lay : activeParts)
         {
             DynamicSkinDrawable::FrameBinding fb;
@@ -2892,20 +4151,21 @@ namespace SceneUtil
                 r->mStreamedView.frameTag = frameTag;
                 r->mStreamedView.posByteOffset = lay.posOffset + static_cast<std::size_t>(rs.vertOffset) * sizeof(osg::Vec3f);
                 r->mStreamedView.vertCount = rs.vertCount;
-                r->mStreamedView.localToSkeletonIsIdentity = r->mBatchLocalToSkeletonIsIdentity;
+                r->mStreamedView.localToOutIsIdentity = r->mBatchLocalToSkeletonIsIdentity;
                 if (!r->mBatchLocalToSkeletonIsIdentity)
-                    r->mStreamedView.invLocalToSkeleton = osg::Matrixf::inverse(r->mBatchLocalToSkeleton);
+                    r->mStreamedView.localToOut = r->mBatchLocalToSkeleton;
 
                 SkinTask task;
+                task.mode = SkinTask::Mode::BatchedSkin;
                 task.rig = r.get();
                 task.skinMatrix = r->mBatchLocalToSkeletonIsIdentity
                     ? r->mSkinTransform
                     : (r->mSkinTransform * r->mBatchLocalToSkeleton);
+                task.localToOut = r->mBatchLocalToSkeleton;
                 task.posDst = partPos + rs.vertOffset;
                 task.normDst = partNorm ? (partNorm + rs.vertOffset) : nullptr;
                 task.tangDst = partTang ? (partTang + rs.vertOffset) : nullptr;
                 task.expectedVerts = rs.vertCount;
-                task.isBatched = true;
                 pool.tasks.push_back(task);
             }
         }
@@ -2920,21 +4180,46 @@ namespace SceneUtil
                     continue;
                 rig->mBatchedStreamFrame = 0;
                 SkinTask task;
+                task.mode = SkinTask::Mode::Solo;
                 task.rig = rig;
-                task.isBatched = false;
                 pool.tasks.push_back(task);
             }
         }
 
         pool.runner = [](const SkinTask& task, unsigned int fn, bool profFlag, ParallelSkinPool::WorkerAccum& acc) {
+            if (task.mode == SkinTask::Mode::WorldCopy)
+            {
+                if (task.colorDst && task.srcColors)
+                    std::memcpy(task.colorDst, task.srcColors, static_cast<std::size_t>(task.copyVerts) * sizeof(osg::Vec4f));
+                for (unsigned int u = 0; u < 4; ++u)
+                {
+                    if (task.uvDst[u] && task.srcUvs[u])
+                        std::memcpy(task.uvDst[u], task.srcUvs[u], static_cast<std::size_t>(task.copyVerts) * sizeof(osg::Vec2f));
+                }
+                if (task.srcIndices && task.idxBase)
+                {
+                    const auto& copies = skinPool().worldSubCopies;
+                    const std::uint32_t vBase = task.vertBase;
+                    for (std::uint32_t ci = 0; ci < task.subCopyCount; ++ci)
+                    {
+                        const WorldSubIndexCopy& sc = copies[task.subCopyOffset + ci];
+                        const std::uint32_t* src = task.srcIndices + sc.srcIndexOffset;
+                        std::uint32_t* dst = task.idxBase + sc.dstIndexOffset;
+                        for (std::uint32_t k = 0; k < sc.indexCount; ++k)
+                            dst[k] = vBase + src[k];
+                    }
+                }
+                return;
+            }
+
             double skinMs = 0.0;
             std::uint32_t verts = 0;
             bool executed = false;
             bool skippedPose = false;
-            if (task.isBatched)
+            if (task.mode == SkinTask::Mode::BatchedSkin)
             {
-                task.rig->skinToExternalBuffers(task.skinMatrix, task.posDst, task.normDst, task.tangDst,
-                    task.expectedVerts, profFlag ? &skinMs : nullptr, &verts);
+                task.rig->skinToExternalBuffers(task.skinMatrix, task.localToOut, task.useCofactorNormals, task.posDst,
+                    task.normDst, task.tangDst, task.expectedVerts, profFlag ? &skinMs : nullptr, &verts);
                 executed = true;
             }
             else
@@ -2953,11 +4238,13 @@ namespace SceneUtil
         };
 
         const std::size_t count = pool.tasks.size();
+        bool ranParallel = false;
         if (count >= 6)
         {
             pool.ensureWorkers();
             if (!pool.workers.empty())
             {
+                ranParallel = true;
                 {
                     std::lock_guard<std::mutex> lock(pool.mtx);
                     pool.taskCount = count;
@@ -2974,35 +4261,54 @@ namespace SceneUtil
                     std::unique_lock<std::mutex> lock(pool.mtx);
                     pool.cvDone.wait(lock, [&]() { return pool.activeWorkers == 0; });
                 }
-
-                if (prof)
-                {
-                    auto& cur = RenderProfiler::current();
-                    cur.rigSkinMs += RenderProfiler::elapsedMs(wallStart);
-                    for (const auto& acc : pool.accums)
-                    {
-                        cur.rigSkinExecuted += acc.executed;
-                        cur.rigSkinSkippedPose += acc.skippedPose;
-                        cur.rigVerticesSkinned += acc.verts;
-                    }
-                }
-                pool.pending.clear();
-                return;
             }
         }
 
-        // Small batch fallback on main thread.
-        ParallelSkinPool::WorkerAccum acc;
-        for (const SkinTask& task : pool.tasks)
-            pool.runner(task, frameNumber, prof, acc);
-        if (prof)
+        if (!ranParallel)
+        {
+            ParallelSkinPool::WorkerAccum acc;
+            for (const SkinTask& task : pool.tasks)
+                pool.runner(task, frameNumber, prof, acc);
+            if (prof)
+            {
+                auto& cur = RenderProfiler::current();
+                cur.rigSkinMs += RenderProfiler::elapsedMs(wallStart);
+                cur.rigVerticesSkinned += acc.verts;
+                cur.rigSkinExecuted += acc.executed;
+                cur.rigSkinSkippedPose += acc.skippedPose;
+            }
+        }
+        else if (prof)
         {
             auto& cur = RenderProfiler::current();
             cur.rigSkinMs += RenderProfiler::elapsedMs(wallStart);
-            cur.rigVerticesSkinned += acc.verts;
-            cur.rigSkinExecuted += acc.executed;
-            cur.rigSkinSkippedPose += acc.skippedPose;
+            for (const auto& acc : pool.accums)
+            {
+                cur.rigSkinExecuted += acc.executed;
+                cur.rigSkinSkippedPose += acc.skippedPose;
+                cur.rigVerticesSkinned += acc.verts;
+            }
         }
+
+        // Publish WorldSkinDrawable slots ONLY after parallel workers have finished writing staging buffers.
+        for (WorldBucketPlan& plan : worldPlans)
+            plan.drawable->commitWriteSlot(plan.slot, frameNumber, plan.totalBounds);
+        worldMgr.publishEmptyStale(frameNumber);
+
+        if (sWorldBatchDebug && frameNumber % 60 == 0 && !worldPlans.empty())
+        {
+            std::size_t mergedSkels = 0, mergedSubs = 0;
+            for (const auto& p : worldPlans)
+            {
+                mergedSkels += p.entries.size();
+                mergedSubs += p.slot->subBatches.size();
+            }
+            Log(Debug::Info) << "WorldSkinBatch f=" << frameNumber << " buckets=" << worldPlans.size()
+                             << " mergedSkels=" << mergedSkels << " soloParts=" << activeParts.size()
+                             << " mergedSubs=" << mergedSubs << " totalVertsBytes=" << totalStreamBytes
+                             << " totalWorldIndices=" << totalWorldIndices;
+        }
+
         pool.pending.clear();
     }
 

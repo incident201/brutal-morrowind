@@ -563,7 +563,8 @@ namespace MWWorld
         const MWPhysics::RayCastingInterface* getRayCasting() const override;
 
         bool castRenderingRay(MWPhysics::RayCastingResult& res, const osg::Vec3f& from, const osg::Vec3f& to,
-            bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList, bool melee = false) override;
+            bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList,
+            bool melee = false, bool skipRagdolls = false) override;
 
         std::vector<float> findRenderingSegmentCandidates(
             std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments,

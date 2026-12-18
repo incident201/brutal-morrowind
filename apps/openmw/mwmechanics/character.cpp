@@ -3426,7 +3426,7 @@ namespace MWMechanics
         MWPhysics::RayCastingResult directHit;
         const std::array<MWWorld::Ptr, 1> ignorePlayer{ mPtr };
         const bool hasDirectHit = world->castRenderingRay(
-            directHit, eyeOrigin, eyeOrigin + aimDir * (maxDist + 24.f), true, false, false, ignorePlayer, true);
+            directHit, eyeOrigin, eyeOrigin + aimDir * (maxDist + 24.f), true, false, false, ignorePlayer, true, true);
 
         std::vector<MWWorld::Ptr> actors;
         MWBase::Environment::get().getMechanicsManager()->getActorsInRange(playerPos, maxDist + 24.f, actors);
@@ -5589,6 +5589,19 @@ namespace MWMechanics
         MWBase::World* world = MWBase::Environment::get().getWorld();
         MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
         const MWWorld::Class& cls = mPtr.getClass();
+        if (mAnimation->isRagdollPose() && cls.isActor() && mPtr != getPlayer())
+        {
+            const auto& stats = cls.getCreatureStats(mPtr);
+            if (stats.isDead() && !mGroundFinisher && mBackstab.mPhase == BrutalBackstabPhase::None
+                && mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None
+                && !stats.inPairedAnimation())
+            {
+                if (stats.getActiveSpells().begin() != stats.getActiveSpells().end())
+                    updateMagicEffects();
+                mBrutalSprinting = false;
+                return;
+            }
+        }
         osg::Vec3f movement(0.f, 0.f, 0.f);
         bool isMoving = false;
         float speed = 0.f;
