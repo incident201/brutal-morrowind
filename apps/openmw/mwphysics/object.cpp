@@ -159,7 +159,7 @@ namespace MWPhysics
         // half-thickness < 0.3u, allowing heavy contacts to push their COM across
         // a one-sided static floor triangle in a single solver step. Guarantee a
         // safe minimum collision half-thickness (~0.6u = ~8mm) along any thin axis.
-        constexpr float minHalfThickness = 0.65f;
+        constexpr float minHalfThickness = 0.85f;
         const JPH::Vec3 ext = bounds.GetExtent();
         for (int axis = 0; axis < 3; ++axis)
         {
@@ -178,7 +178,26 @@ namespace MWPhysics
             }
             bounds.ExpandBy(offset);
         }
-        const auto result = hull.Create();
+        auto result = hull.Create();
+        // Long blades with a thicker crossguard/pommel pass the AABB extent check
+        // above while the blade around the COM still has innerRadius < 0.5u,
+        // letting a heavy crate crush the COM across a one-sided floor triangle.
+        // Guarantee a minimum inner radius (~1.0u) around the center of mass.
+        constexpr float minInnerRadius = 1.0f;
+        if (result.IsValid() && result.Get()->GetInnerRadius() < minInnerRadius)
+        {
+            const JPH::Vec3 com = result.Get()->GetCenterOfMass();
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                JPH::Vec3 d = JPH::Vec3::sZero();
+                d.SetComponent(axis, minInnerRadius);
+                hull.mPoints.push_back(com + d);
+                hull.mPoints.push_back(com - d);
+            }
+            auto padded = hull.Create();
+            if (padded.IsValid())
+                result = std::move(padded);
+        }
         if (result.IsValid() && result.Get()->GetVolume() > 0.0001f && result.Get()->GetInnerRadius() > 0.001f)
             return result.Get();
         return {};

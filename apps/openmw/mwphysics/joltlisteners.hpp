@@ -257,10 +257,10 @@ namespace MWPhysics
         {
             // A heavy crate, creature limb or dense prop can be 10x-100x heavier
             // than a thin blade, plate or limb trapped against a one-sided floor.
-            // Condition any high-mass-ratio vertical support contact in Jolt's
-            // ContactSettings (leaving real masses and lateral impacts intact) so
-            // position solving cannot crush thin bodies through static meshes.
-            if (!a.IsDynamic() || !b.IsDynamic() || std::abs(normalZ) <= .5f)
+            // Condition any high-mass-ratio or high-inertia-ratio downward contact
+            // (including oblique impacts with |normalZ| > 0.2) in Jolt's ContactSettings
+            // so position solving cannot crush or torque thin bodies through static meshes.
+            if (!a.IsDynamic() || !b.IsDynamic() || std::abs(normalZ) <= .2f)
                 return;
             const bool firstBelow = normalZ > 0.f;
             const auto& upper = firstBelow ? b : a;
@@ -274,15 +274,34 @@ namespace MWPhysics
             if (upperGroup == Layers::RAGDOLL && lowerGroup == Layers::RAGDOLL
                 && upper.GetCollisionGroup().GetGroupID() == lower.GetCollisionGroup().GetGroupID())
                 return;
-            constexpr float maxRatio = 3.f;
-            const float support = lower.GetMotionProperties()->GetInverseMass();
-            const float limit = maxRatio * upper.GetMotionProperties()->GetInverseMass();
-            if (support <= limit)
+            const bool thinLower = lower.GetShape()->GetInnerRadius() < 2.5f;
+            const float maxRatio = thinLower ? 1.f : 3.f;
+            const auto* lowerMp = lower.GetMotionProperties();
+            const auto* upperMp = upper.GetMotionProperties();
+            const float support = lowerMp->GetInverseMass();
+            const float limit = maxRatio * upperMp->GetInverseMass();
+            float massScale = support > limit ? (limit / support) : 1.f;
+            float inertiaScale = massScale;
+            if (thinLower)
+            {
+                const float lowerInvI = lowerMp->GetInverseInertiaDiagonal().ReduceMax();
+                const float upperInvI = upperMp->GetInverseInertiaDiagonal().ReduceMax();
+                constexpr float maxInertiaRatio = 6.f;
+                if (lowerInvI > maxInertiaRatio * upperInvI && lowerInvI > 0.f)
+                    inertiaScale = std::min(inertiaScale, (maxInertiaRatio * upperInvI) / lowerInvI);
+            }
+            if (massScale >= 1.f && inertiaScale >= 1.f)
                 return;
             if (firstBelow)
-                settings.mInvMassScale1 = settings.mInvInertiaScale1 = limit / support;
+            {
+                settings.mInvMassScale1 = massScale;
+                settings.mInvInertiaScale1 = inertiaScale;
+            }
             else
-                settings.mInvMassScale2 = settings.mInvInertiaScale2 = limit / support;
+            {
+                settings.mInvMassScale2 = massScale;
+                settings.mInvInertiaScale2 = inertiaScale;
+            }
         }
 
         void collect(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
