@@ -93,6 +93,7 @@
 
 #include "actorspaths.hpp"
 #include "camera.hpp"
+#include "dynamicrigidbatcher.hpp"
 #include "characterpreview.hpp"
 #include "corpsebatcher.hpp"
 #include "../mwphysics/telemetry.hpp"
@@ -478,7 +479,7 @@ namespace MWRender
         mViewer->getCamera()->setCullingMode(cullingMode);
         mViewer->getCamera()->setName(Constants::SceneCamera);
 
-        auto mask = ~(Mask_UpdateVisitor | Mask_SimpleWater | Mask_PlayerShadow);
+        auto mask = ~(Mask_UpdateVisitor | Mask_SimpleWater | Mask_PlayerShadow | Mask_ObjectPickOnly | Mask_ActorPickOnly);
         MWBase::Environment::get().getWindowManager()->setCullMask(mask);
         NifOsg::Loader::setHiddenNodeMask(Mask_UpdateVisitor);
         NifOsg::Loader::setIntersectionDisabledNodeMask(Mask_Effect);
@@ -988,6 +989,12 @@ namespace MWRender
                 batcher->unbake(ptr.mRef);
     }
 
+    void RenderingManager::updateDynamicRigidBatch(unsigned int frameNumber)
+    {
+        if (mObjects)
+            mObjects->updateDynamicRigidBatch(frameNumber);
+    }
+
     void RenderingManager::removeObject(const MWWorld::Ptr& ptr)
     {
         mActorsPaths->remove(ptr);
@@ -1207,6 +1214,8 @@ namespace MWRender
         {
             if (mCorpseBatchRoot && &group == mCorpseBatchRoot)
                 return;
+            if (mDynamicRigidBatchRoot && &group == mDynamicRigidBatchRoot)
+                return;
             osgUtil::IntersectionVisitor::apply(group);
         }
 
@@ -1244,11 +1253,13 @@ namespace MWRender
         void setIgnoreMissileItems(bool ignore) { mIgnoreMissileItems = ignore; }
         void setSkipRagdolls(bool skip) { mSkipRagdolls = skip; }
         void setCorpseBatchRoot(const osg::Group* root) { mCorpseBatchRoot = root; }
+        void setDynamicRigidBatchRoot(const osg::Group* root) { mDynamicRigidBatchRoot = root; }
 
     private:
         std::span<const MWWorld::Ptr> mIgnoreList;
         const ActorAnimation* mSplitActor = nullptr;
         const osg::Group* mCorpseBatchRoot = nullptr;
+        const osg::Group* mDynamicRigidBatchRoot = nullptr;
         bool mContainsPagedRefs = false;
         bool mIgnoreMissileItems = false;
         bool mSkipRagdolls = false;
@@ -1267,6 +1278,8 @@ namespace MWRender
         mIntersectionVisitor->setSkipRagdolls(false);
         mIntersectionVisitor->setCorpseBatchRoot(
             mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getBatchRoot() : nullptr);
+        mIntersectionVisitor->setDynamicRigidBatchRoot(
+            mObjects && mObjects->getDynamicRigidBatcher() ? mObjects->getDynamicRigidBatcher()->getRoot() : nullptr);
 
         MWWorld::Scene* worldScene = MWBase::Environment::get().getWorldScene();
         for (const auto& ptr : ignoreList)
@@ -1292,7 +1305,7 @@ namespace MWRender
         if (ignorePlayer)
             mask &= ~(Mask_Player);
         if (ignoreActors)
-            mask &= ~(Mask_Actor | Mask_Player);
+            mask &= ~(Mask_Actor | Mask_ActorPickOnly | Mask_Player);
         if (ignoreTerrain)
             mask &= ~(Mask_Terrain);
 
@@ -1306,8 +1319,8 @@ namespace MWRender
         // chunks and terrain. Doors, containers, items and actors are skipped.
         constexpr unsigned BloodSurfaceMask = ~0u
             & ~(Mask_RenderToTexture | Mask_Sky | Mask_Debug | Mask_Effect | Mask_Water | Mask_SimpleWater
-                | Mask_Groundcover | Mask_Actor | Mask_Player | Mask_FirstPerson | Mask_Object
-                | Mask_ParticleSystem | Mask_WeatherParticles | Mask_Sun);
+                | Mask_Groundcover | Mask_Actor | Mask_ActorPickOnly | Mask_Player | Mask_FirstPerson | Mask_Object
+                | Mask_ObjectPickOnly | Mask_ParticleSystem | Mask_WeatherParticles | Mask_Sun);
 
         struct BloodTriangles
         {

@@ -184,6 +184,7 @@ namespace MWRender
         void scaleObject(const MWWorld::Ptr& ptr, const osg::Vec3f& scale);
         void setDynamicObjectSleeping(const MWWorld::Ptr& ptr, bool sleeping);
         void unbakeObject(const MWWorld::Ptr& ptr);
+        void updateDynamicRigidBatch(unsigned int frameNumber);
 
         void removeObject(const MWWorld::Ptr& ptr);
 

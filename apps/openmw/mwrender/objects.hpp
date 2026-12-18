@@ -34,6 +34,7 @@ namespace MWRender
 
     class Animation;
     class CorpseBatcher;
+    class DynamicRigidBatcher;
 
     class Objects
     {
@@ -52,6 +53,7 @@ namespace MWRender
         Resource::ResourceSystem* mResourceSystem;
         SceneUtil::UnrefQueue& mUnrefQueue;
         std::unique_ptr<CorpseBatcher> mCorpseBatcher;
+        std::unique_ptr<DynamicRigidBatcher> mDynamicRigidBatcher;
 
         CellNodeGroup& getOrCreateCellGroup(const MWWorld::CellStore* cell);
         void insertBegin(const MWWorld::Ptr& ptr);
@@ -79,6 +81,8 @@ namespace MWRender
         void updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& cur);
 
         CorpseBatcher* getCorpseBatcher() const { return mCorpseBatcher.get(); }
+        DynamicRigidBatcher* getDynamicRigidBatcher() const { return mDynamicRigidBatcher.get(); }
+        void updateDynamicRigidBatch(unsigned int frameNumber);
 
     private:
         void operator=(const Objects&);

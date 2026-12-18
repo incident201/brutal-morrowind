@@ -654,7 +654,12 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
     }
 
     // Parallel SIMD pre-skinning of recently-visible active skeletons before Cull traversal.
-    SceneUtil::RigGeometry::flushParallelSkinning(mViewer->getFrameStamp()->getFrameNumber());
+    const unsigned int renderFrameNumber = mViewer->getFrameStamp()->getFrameNumber();
+    SceneUtil::RigGeometry::flushParallelSkinning(renderFrameNumber);
+
+    // Publish world transforms for unified dynamic rigid batching (props + non-skinned bone parts).
+    if (mStateManager->getState() != MWBase::StateManager::State_NoGame)
+        mWorld->updateDynamicRigidBatch(renderFrameNumber);
 
     // update focus object for GUI
     {

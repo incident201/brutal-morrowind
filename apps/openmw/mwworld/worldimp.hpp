@@ -585,6 +585,7 @@ namespace MWWorld
         void sampleNpcRagdollAnimation(float duration);
         void samplePlayerObjectGrip(float duration, const osg::FrameStamp& frameStamp);
         void samplePlayerSwordWallContact(float duration, const osg::FrameStamp& frameStamp);
+        void updateDynamicRigidBatch(unsigned int frameNumber);
         void updatePhysics(float duration, bool paused, Misc::FrameClock::time_point statsEpoch,
             unsigned int frameNumber, Misc::FrameStats& stats);
 

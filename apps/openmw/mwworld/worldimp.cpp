@@ -4081,6 +4081,12 @@ namespace MWWorld
             mRendering->setDynamicObjectSleeping(ptr, sleeping);
     }
 
+    void World::updateDynamicRigidBatch(unsigned int frameNumber)
+    {
+        if (mRendering)
+            mRendering->updateDynamicRigidBatch(frameNumber);
+    }
+
     void World::queueMovement(const Ptr& ptr, const osg::Vec3f& velocity)
     {
         mPhysics->queueObjectMovement(ptr, velocity);

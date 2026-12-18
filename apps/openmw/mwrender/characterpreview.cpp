@@ -172,7 +172,7 @@ namespace MWRender
             camera->setProjectionMatrixAsPerspective(fovYDegrees, mAspectRatio, znear, zfar);
             camera->setViewport(0, 0, width(), height());
             camera->setRenderOrder(osg::Camera::PRE_RENDER);
-            camera->setCullMask(~(Mask_UpdateVisitor));
+            camera->setCullMask(~(Mask_UpdateVisitor | Mask_ObjectPickOnly | Mask_ActorPickOnly));
             camera->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
             SceneUtil::setCameraClearDepth(camera);
 

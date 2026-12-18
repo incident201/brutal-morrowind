@@ -4526,10 +4526,29 @@ namespace MWRender
 
     // ------------------------------
 
+    namespace
+    {
+        void markAncestorSkeletonDirty(osg::Node* node)
+        {
+            osg::Node* cur = node;
+            while (cur && cur->getNumParents() > 0)
+            {
+                osg::Group* parent = cur->getParent(0);
+                if (auto* skel = dynamic_cast<SceneUtil::Skeleton*>(parent))
+                {
+                    skel->markDirty();
+                    return;
+                }
+                cur = parent;
+            }
+        }
+    }
+
     PartHolder::PartHolder(osg::ref_ptr<osg::Node> node, VFS::Path::NormalizedView model)
         : mNode(std::move(node))
         , mModel(model)
     {
+        markAncestorSkeletonDirty(mNode.get());
     }
 
     PartHolder::~PartHolder()
@@ -4542,7 +4561,9 @@ namespace MWRender
             if (mNode->getNumParents() > 1)
                 Log(Debug::Verbose) << "Part \"" << mNode->getName() << "\" has multiple (" << mNode->getNumParents()
                                     << ") parents";
-            mNode->getParent(0)->removeChild(mNode);
+            osg::Group* parent = mNode->getParent(0);
+            markAncestorSkeletonDirty(mNode.get());
+            parent->removeChild(mNode);
         }
     }
 

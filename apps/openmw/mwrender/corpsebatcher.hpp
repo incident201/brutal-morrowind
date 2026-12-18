@@ -37,6 +37,7 @@ namespace SceneUtil
 namespace MWRender
 {
     class Animation;
+    class DynamicRigidBatcher;
 
     /// Merges sleeping ragdoll corpses and sleeping static dynamic props into spatial
     /// static VBO batches grouped by structurally canonical StateSet. Original scene
@@ -73,6 +74,8 @@ namespace MWRender
 
         /// Apply urgent index patches synchronously and amortize new bucket builds.
         void update();
+
+        void setDynamicRigidBatcher(DynamicRigidBatcher* batcher) { mDynamicRigidBatcher = batcher; }
 
         osg::Group* getBatchRoot() const { return mBatchRoot.get(); }
         osg::Group* getPropBatchRoot() const { return mPropBatchRoot.get(); }
@@ -200,6 +203,7 @@ namespace MWRender
         osg::ref_ptr<osg::Group> mBatchRoot;
         osg::ref_ptr<osg::Group> mPropBatchRoot;
         SceneUtil::UnrefQueue& mUnrefQueue;
+        DynamicRigidBatcher* mDynamicRigidBatcher = nullptr;
         std::uint64_t mNextBucketId = 1;
         MergedStateCache mMergedStateCache;
         std::unordered_map<const MWWorld::LiveCellRefBase*, Entry> mEntries;

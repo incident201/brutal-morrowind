@@ -1258,6 +1258,19 @@ namespace SceneUtil
             snap->usedTexUnitMask = usedTexUnitMask;
             if (const auto* af = dynamic_cast<const osg::AlphaFunc*>(partSS->getAttribute(osg::StateAttribute::ALPHAFUNC)))
                 snap->hasAlphaTest = (af->getFunction() != osg::AlphaFunc::ALWAYS);
+            if (!snap->hasAlphaTest)
+            {
+                for (const auto& [tm, ap] : partSS->getAttributeList())
+                {
+                    if (const auto* raf = dynamic_cast<const Shader::RemovedAlphaFunc*>(ap.first.get()))
+                    {
+                        snap->hasAlphaTest = (raf->getFunction() != osg::AlphaFunc::ALWAYS);
+                        break;
+                    }
+                }
+                if (!snap->hasAlphaTest && partSS->getUniform("alphaRef") != nullptr)
+                    snap->hasAlphaTest = true;
+            }
             snap->samplerNameIDs = samplerNameIDs;
             for (const std::string& name : varyingUniformNames)
                 snap->baseUniforms.push_back(getKnownDefaultUniform(name));
@@ -1567,10 +1580,74 @@ namespace SceneUtil
 
             if (const auto* af = dynamic_cast<const osg::AlphaFunc*>(partSS->getAttribute(osg::StateAttribute::ALPHAFUNC)))
                 out.hasAlphaTest = (af->getFunction() != osg::AlphaFunc::ALWAYS);
+            if (!out.hasAlphaTest)
+            {
+                for (const auto& [tm, ap] : partSS->getAttributeList())
+                {
+                    if (const auto* raf = dynamic_cast<const Shader::RemovedAlphaFunc*>(ap.first.get()))
+                    {
+                        out.hasAlphaTest = (raf->getFunction() != osg::AlphaFunc::ALWAYS);
+                        break;
+                    }
+                }
+                if (!out.hasAlphaTest && partSS->getUniform("alphaRef") != nullptr)
+                    out.hasAlphaTest = true;
+            }
             for (const std::string& name : out.varyingUniformNames)
                 out.baseUniforms.push_back(::SceneUtil::getKnownDefaultUniform(name));
             out.partitionStateSet = std::move(partSS);
             return out;
+        }
+
+        LocalFrustum extractLocalFrustum(const osg::Matrixd& mv, const osg::Matrixd& proj)
+        {
+            const auto f = ::SceneUtil::extractLocalFrustum(mv, proj);
+            LocalFrustum out;
+            out.count = f.count;
+            for (int i = 0; i < 5; ++i)
+                out.planes[i] = f.planes[i];
+            return out;
+        }
+
+        bool intersectsFrustum(const osg::BoundingBoxf& bb, const LocalFrustum& frustum)
+        {
+            if (!bb.valid())
+                return false;
+            for (int i = 0; i < frustum.count; ++i)
+            {
+                const osg::Vec4f& p = frustum.planes[i];
+                const float px = p.x() >= 0.f ? bb.xMax() : bb.xMin();
+                const float py = p.y() >= 0.f ? bb.yMax() : bb.yMin();
+                const float pz = p.z() >= 0.f ? bb.zMax() : bb.zMin();
+                if (p.x() * px + p.y() * py + p.z() * pz + p.w() < 0.f)
+                    return false;
+            }
+            return true;
+        }
+
+        osg::BoundingBoxf transformBoundingBox(const osg::BoundingBoxf& localBox, const osg::Matrixd& mat)
+        {
+            if (!localBox.valid())
+                return osg::BoundingBoxf();
+            // Fast Arvo AABB transform (exact for arbitrary rotation + non-uniform scale).
+            const double cx = 0.5 * (localBox.xMin() + localBox.xMax());
+            const double cy = 0.5 * (localBox.yMin() + localBox.yMax());
+            const double cz = 0.5 * (localBox.zMin() + localBox.zMax());
+            const double hx = 0.5 * (localBox.xMax() - localBox.xMin());
+            const double hy = 0.5 * (localBox.yMax() - localBox.yMin());
+            const double hz = 0.5 * (localBox.zMax() - localBox.zMin());
+
+            const double tx = cx * mat(0, 0) + cy * mat(1, 0) + cz * mat(2, 0) + mat(3, 0);
+            const double ty = cx * mat(0, 1) + cy * mat(1, 1) + cz * mat(2, 1) + mat(3, 1);
+            const double tz = cx * mat(0, 2) + cy * mat(1, 2) + cz * mat(2, 2) + mat(3, 2);
+
+            const double ex = std::abs(mat(0, 0)) * hx + std::abs(mat(1, 0)) * hy + std::abs(mat(2, 0)) * hz;
+            const double ey = std::abs(mat(0, 1)) * hx + std::abs(mat(1, 1)) * hy + std::abs(mat(2, 1)) * hz;
+            const double ez = std::abs(mat(0, 2)) * hx + std::abs(mat(1, 2)) * hy + std::abs(mat(2, 2)) * hz;
+
+            return osg::BoundingBoxf(static_cast<float>(tx - ex), static_cast<float>(ty - ey),
+                static_cast<float>(tz - ez), static_cast<float>(tx + ex), static_cast<float>(ty + ey),
+                static_cast<float>(tz + ez));
         }
     }
 }

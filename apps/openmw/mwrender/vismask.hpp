@@ -59,6 +59,11 @@ namespace MWRender
 
         // Full player model used by the shadow cameras in first person.
         Mask_PlayerShadow = (1 << 21),
+
+        // Hidden from render/shadow/reflection CullVisitors while batched by DynamicRigidBatcher,
+        // but kept visible to IntersectionVisitor for exact crosshair picking, grabbing, and melee hits.
+        Mask_ObjectPickOnly = (1 << 22),
+        Mask_ActorPickOnly = (1 << 23),
     };
 
     // Defines masks to remove when using ToggleWorld command

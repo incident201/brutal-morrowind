@@ -1,0 +1,1760 @@
+#include "dynamicrigidbatcher.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+#include <components/debug/debuglog.hpp>
+
+#include <osg/Billboard>
+#include <osg/ClipNode>
+#include <osg/FrontFace>
+#include <osg/Geode>
+#include <osg/Geometry>
+#include <osg/LOD>
+#include <osg/LightSource>
+#include <osg/MatrixTransform>
+#include <osg/OccluderNode>
+#include <osg/PrimitiveSet>
+#include <osg/Sequence>
+#include <osg/Switch>
+#include <osg/Transform>
+#include <osgParticle/ParticleSystem>
+
+#include <components/esm/fourcc.hpp>
+#include <components/sceneutil/lightmanager.hpp>
+#include <components/sceneutil/morphgeometry.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/riggeometry.hpp>
+#include <components/sceneutil/skeleton.hpp>
+#include <components/sceneutil/staticbatchdrawable.hpp>
+#include <components/sceneutil/surfacedecals.hpp>
+#include <components/sceneutil/unrefqueue.hpp>
+
+#include "../mwmechanics/actorutil.hpp"
+#include "../mwworld/class.hpp"
+
+#include "actoranimation.hpp"
+#include "animation.hpp"
+#include "vismask.hpp"
+
+namespace MWRender
+{
+    namespace
+    {
+        // Match CorpseBatcher's 1024u spatial tiling (shifted by half a tile so cell origin (0,0)
+        // stays centered in tile (0,0) rather than splitting interior piles across 4 tiles).
+        constexpr float kTileSize = 1024.f;
+        constexpr std::size_t kMaxVertsPerPrototype = 65535;
+        constexpr std::size_t kMaxVertsPerPartition = 500000;
+        constexpr std::uint32_t kEmptyFramesBeforeCleanup = 120;
+
+        template <class T>
+        void appendBytes(std::string& out, const T& val)
+        {
+            out.append(reinterpret_cast<const char*>(&val), sizeof(T));
+        }
+
+        double matrixDet3x3(const osg::Matrixd& m)
+        {
+            return m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
+                - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
+                + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
+        }
+
+        bool isFrontFaceOnlyStateSet(const osg::StateSet* ss, bool& outClockwise)
+        {
+            if (!ss || !ss->getTextureAttributeList().empty() || !ss->getUniformList().empty()
+                || !ss->getModeList().empty() || !ss->getTextureModeList().empty())
+                return false;
+            const auto& attrs = ss->getAttributeList();
+            if (attrs.size() != 1)
+                return false;
+            const auto* ff = dynamic_cast<const osg::FrontFace*>(attrs.begin()->second.first.get());
+            if (!ff)
+                return false;
+            outClockwise = (ff->getMode() == osg::FrontFace::CLOCKWISE);
+            return true;
+        }
+
+        bool stateSetHasDynamicCallbacks(const osg::StateSet* ss)
+        {
+            if (!ss)
+                return false;
+            if (ss->getUpdateCallback() || ss->getEventCallback())
+                return true;
+            for (const auto& [tm, ap] : ss->getAttributeList())
+                if (ap.first && (ap.first->getUpdateCallback() || ap.first->getEventCallback()))
+                    return true;
+            for (const auto& [name, up] : ss->getUniformList())
+                if (up.first && (up.first->getUpdateCallback() || up.first->getEventCallback()))
+                    return true;
+            for (const auto& unit : ss->getTextureAttributeList())
+                for (const auto& [tm, ap] : unit)
+                    if (ap.first && (ap.first->getUpdateCallback() || ap.first->getEventCallback()))
+                        return true;
+            return false;
+        }
+
+        osg::ref_ptr<const osg::StateSet> mergeStateSetStack(
+            const std::vector<const osg::StateSet*>& rawStack, bool& outStrippedClockwise)
+        {
+            outStrippedClockwise = false;
+            std::vector<const osg::StateSet*> effective;
+            effective.reserve(rawStack.size());
+            for (const osg::StateSet* ss : rawStack)
+            {
+                if (!ss)
+                    continue;
+                if (stateSetHasDynamicCallbacks(ss))
+                    return nullptr;
+                if (ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
+                    && ss->getUniformList().empty() && ss->getModeList().empty()
+                    && ss->getTextureModeList().empty()
+                    && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS)
+                    continue;
+                bool cw = false;
+                if (isFrontFaceOnlyStateSet(ss, cw))
+                {
+                    outStrippedClockwise = cw;
+                    continue;
+                }
+                effective.push_back(ss);
+            }
+            if (effective.empty())
+                return nullptr;
+            if (effective.size() == 1)
+                return effective.front();
+            osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
+            for (std::size_t i = 1; i < effective.size(); ++i)
+                merged->merge(*effective[i]);
+            return merged;
+        }
+
+        bool extractTriangles(const osg::Geometry& geom, bool flipWinding, std::vector<std::uint32_t>& outIndices)
+        {
+            const auto* verts = dynamic_cast<const osg::Vec3Array*>(geom.getVertexArray());
+            if (!verts || verts->empty() || verts->size() > kMaxVertsPerPrototype)
+                return false;
+            const std::uint32_t numVerts = static_cast<std::uint32_t>(verts->size());
+            const auto emitTri = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+                if (a >= numVerts || b >= numVerts || c >= numVerts)
+                    return;
+                if (flipWinding)
+                    std::swap(b, c);
+                outIndices.push_back(a);
+                outIndices.push_back(b);
+                outIndices.push_back(c);
+            };
+            for (unsigned int p = 0; p < geom.getNumPrimitiveSets(); ++p)
+            {
+                const osg::PrimitiveSet* ps = geom.getPrimitiveSet(p);
+                if (!ps)
+                    continue;
+                const GLenum mode = ps->getMode();
+                if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN)
+                    return false;
+                const unsigned int n = ps->getNumIndices();
+                if (n < 3)
+                    continue;
+                if (mode == GL_TRIANGLES)
+                {
+                    for (unsigned int i = 0; i + 2 < n; i += 3)
+                        emitTri(ps->index(i), ps->index(i + 1), ps->index(i + 2));
+                }
+                else if (mode == GL_TRIANGLE_STRIP)
+                {
+                    for (unsigned int i = 0; i + 2 < n; ++i)
+                    {
+                        if (i & 1)
+                            emitTri(ps->index(i + 1), ps->index(i), ps->index(i + 2));
+                        else
+                            emitTri(ps->index(i), ps->index(i + 1), ps->index(i + 2));
+                    }
+                }
+                else if (mode == GL_TRIANGLE_FAN)
+                {
+                    const std::uint32_t root = ps->index(0);
+                    for (unsigned int i = 1; i + 1 < n; ++i)
+                        emitTri(root, ps->index(i), ps->index(i + 1));
+                }
+            }
+            return !outIndices.empty();
+        }
+
+        bool isForbiddenBranchNode(const osg::Node& node)
+        {
+            return dynamic_cast<const osg::Switch*>(&node) || dynamic_cast<const osg::LOD*>(&node)
+                || dynamic_cast<const osg::Sequence*>(&node) || dynamic_cast<const osg::Billboard*>(&node)
+                || dynamic_cast<const osg::LightSource*>(&node) || dynamic_cast<const osg::ClipNode*>(&node)
+                || dynamic_cast<const osg::OccluderNode*>(&node)
+                || dynamic_cast<const SceneUtil::SurfaceDecals*>(&node);
+        }
+
+        bool isHarmlessRootCullCallback(const osg::Callback* cb)
+        {
+            while (cb)
+            {
+                if (!dynamic_cast<const SceneUtil::LightListCallback*>(cb))
+                    return false;
+                cb = cb->getNestedCallback();
+            }
+            return true;
+        }
+
+        // Collects eligible static opaque osg::Geometry leaves under a prop's baseNode.
+        struct PropCollector : public osg::NodeVisitor
+        {
+            struct RawPiece
+            {
+                osg::Geometry* geom = nullptr;
+                osg::Matrixd localToBase;
+                osg::ref_ptr<const osg::StateSet> effectiveSS;
+                bool flipWinding = false;
+            };
+
+            const osg::Node* rootBaseNode = nullptr;
+            const osg::Node* objectRoot = nullptr;
+            std::vector<RawPiece> pieces;
+            bool hadIneligible = false;
+
+            std::vector<const osg::StateSet*> ssStack;
+            osg::Matrixd curMat;
+
+            PropCollector(const osg::Node* base, const osg::Node* objRoot)
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                , rootBaseNode(base)
+                , objectRoot(objRoot)
+            {
+                curMat.makeIdentity();
+            }
+
+            void apply(osg::Node& node) override
+            {
+                if (&node != rootBaseNode)
+                {
+                    if (node.getNodeMask() == 0)
+                        return;
+                    if (isForbiddenBranchNode(node))
+                    {
+                        hadIneligible = true;
+                        return;
+                    }
+                    if (node.getUpdateCallback() || node.getEventCallback())
+                    {
+                        hadIneligible = true;
+                        return;
+                    }
+                    if (node.getCullCallback() && !(&node == objectRoot && isHarmlessRootCullCallback(node.getCullCallback())))
+                    {
+                        hadIneligible = true;
+                        return;
+                    }
+                }
+
+                const bool pushedSS = (node.getStateSet() != nullptr);
+                if (pushedSS)
+                {
+                    if (stateSetHasDynamicCallbacks(node.getStateSet()))
+                    {
+                        hadIneligible = true;
+                        return;
+                    }
+                    ssStack.push_back(node.getStateSet());
+                }
+
+                traverse(node);
+
+                if (pushedSS)
+                    ssStack.pop_back();
+            }
+
+            void apply(osg::Transform& xform) override
+            {
+                if (&xform == rootBaseNode)
+                {
+                    // BaseNode's world transform is applied per-frame; collect geometry in baseNode-local space.
+                    const bool pushedSS = (xform.getStateSet() != nullptr);
+                    if (pushedSS)
+                    {
+                        if (stateSetHasDynamicCallbacks(xform.getStateSet()))
+                        {
+                            hadIneligible = true;
+                            return;
+                        }
+                        ssStack.push_back(xform.getStateSet());
+                    }
+                    traverse(xform);
+                    if (pushedSS)
+                        ssStack.pop_back();
+                    return;
+                }
+
+                if (xform.getNodeMask() == 0)
+                    return;
+                if (isForbiddenBranchNode(xform) || xform.getUpdateCallback() || xform.getEventCallback()
+                    || (xform.getCullCallback() && !(&xform == objectRoot && isHarmlessRootCullCallback(xform.getCullCallback())))
+                    || xform.getReferenceFrame() != osg::Transform::RELATIVE_RF)
+                {
+                    hadIneligible = true;
+                    return;
+                }
+
+                const bool pushedSS = (xform.getStateSet() != nullptr);
+                if (pushedSS)
+                {
+                    if (stateSetHasDynamicCallbacks(xform.getStateSet()))
+                    {
+                        hadIneligible = true;
+                        return;
+                    }
+                    ssStack.push_back(xform.getStateSet());
+                }
+
+                const osg::Matrixd prevMat = curMat;
+                xform.computeLocalToWorldMatrix(curMat, this);
+                traverse(xform);
+                curMat = prevMat;
+
+                if (pushedSS)
+                    ssStack.pop_back();
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                if (drawable.getNodeMask() == 0)
+                    return;
+                if (dynamic_cast<osgParticle::ParticleSystem*>(&drawable)
+                    || dynamic_cast<SceneUtil::RigGeometry*>(&drawable)
+                    || dynamic_cast<SceneUtil::MorphGeometry*>(&drawable)
+                    || dynamic_cast<SceneUtil::StaticBatchDrawable*>(&drawable)
+                    || dynamic_cast<SceneUtil::DynamicRigidBatchDrawable*>(&drawable))
+                {
+                    hadIneligible = true;
+                    return;
+                }
+                auto* geom = drawable.asGeometry();
+                if (!geom || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
+                    || geom->getDrawCallback())
+                {
+                    hadIneligible = true;
+                    return;
+                }
+
+                const bool pushedSS = (geom->getStateSet() != nullptr);
+                if (pushedSS)
+                    ssStack.push_back(geom->getStateSet());
+
+                bool strippedCW = false;
+                osg::ref_ptr<const osg::StateSet> effSS = mergeStateSetStack(ssStack, strippedCW);
+                if (pushedSS)
+                    ssStack.pop_back();
+
+                if (!effSS || !SceneUtil::BatchStateUtil::isEligibleForMultiDrawBatch(effSS.get()))
+                {
+                    hadIneligible = true;
+                    return;
+                }
+
+                RawPiece rp;
+                rp.geom = geom;
+                rp.localToBase = curMat;
+                rp.effectiveSS = std::move(effSS);
+                rp.flipWinding = strippedCW;
+                pieces.push_back(std::move(rp));
+            }
+        };
+
+        // Collects eligible non-skinned opaque rigid osg::Geometry leaves attached to Skeleton bones.
+        struct ActorRigidCollector : public osg::NodeVisitor
+        {
+            struct RawPiece
+            {
+                osg::Geometry* geom = nullptr;
+                osg::Group* directParent = nullptr;
+                SceneUtil::Bone* bone = nullptr;
+                osg::Matrixd localToBone;
+                osg::ref_ptr<const osg::StateSet> effectiveSS;
+                bool flipWinding = false;
+            };
+
+            SceneUtil::Skeleton* skeleton = nullptr;
+            std::vector<RawPiece> pieces;
+            bool debugLog = false;
+            int debugBudget = 0;
+
+            std::vector<const osg::StateSet*> ssStack;
+            std::vector<osg::Group*> groupStack;
+            SceneUtil::Bone* currentBone = nullptr;
+            osg::Matrixd localToBone;
+
+            explicit ActorRigidCollector(SceneUtil::Skeleton* skel)
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                , skeleton(skel)
+            {
+                localToBone.makeIdentity();
+            }
+
+            void apply(osg::Group& group) override
+            {
+                if (&group != skeleton)
+                {
+                    const unsigned int mask = group.getNodeMask();
+                    if (mask == 0 || (mask & Mask_Actor) == 0)
+                        return;
+                    if (isForbiddenBranchNode(group) || group.getCullCallback() || group.getEventCallback()
+                        || group.getUpdateCallback())
+                        return;
+                }
+                bool pushedSS = false;
+                if (const osg::StateSet* ss = group.getStateSet())
+                {
+                    if (stateSetHasDynamicCallbacks(ss))
+                    {
+                        if (&group != skeleton)
+                        {
+                            if (debugLog && debugBudget-- > 0)
+                                Log(Debug::Info) << "  ActorRigid skip GroupSS name='" << group.getName() << "'";
+                            return;
+                        }
+                        // Root Skeleton StateSet may carry a neutral AlphaFader (alpha==1 is already verified).
+                    }
+                    else
+                    {
+                        ssStack.push_back(ss);
+                        pushedSS = true;
+                    }
+                }
+                groupStack.push_back(&group);
+                if (&group == skeleton)
+                    skeleton->osg::Group::traverse(*this);
+                else
+                    traverse(group);
+                groupStack.pop_back();
+                if (pushedSS)
+                    ssStack.pop_back();
+            }
+
+            void apply(osg::Transform& xform) override
+            {
+                const unsigned int mask = xform.getNodeMask();
+                if (mask == 0 || (mask & Mask_Actor) == 0)
+                    return;
+                if (isForbiddenBranchNode(xform) || xform.getCullCallback() || xform.getEventCallback()
+                    || xform.getReferenceFrame() != osg::Transform::RELATIVE_RF)
+                    return;
+
+                SceneUtil::Bone* prevBone = currentBone;
+                const osg::Matrixd prevMat = localToBone;
+
+                SceneUtil::Bone* matchedBone = nullptr;
+                if (auto* mt = xform.asMatrixTransform(); mt && !mt->getName().empty())
+                {
+                    if (SceneUtil::Bone* b = skeleton->getBone(mt->getName()); b && b->mNode == mt)
+                        matchedBone = b;
+                }
+
+                if (matchedBone)
+                {
+                    // Tracked Skeleton bone: Skeleton::updateBoneMatrices() updates its world transform
+                    // every frame, so animation UpdateCallbacks on bone MatrixTransforms are expected.
+                    currentBone = matchedBone;
+                    localToBone.makeIdentity();
+                }
+                else
+                {
+                    // Non-bone intermediate Transform: reject if animated/dynamic, or if a non-MatrixTransform
+                    // appears above any Skeleton bone (InitBoneCacheVisitor tracks only MatrixTransform paths).
+                    if (xform.getUpdateCallback() || (!currentBone && !xform.asMatrixTransform()))
+                        return;
+                    xform.computeLocalToWorldMatrix(localToBone, this);
+                }
+
+                const bool pushedSS = (xform.getStateSet() != nullptr);
+                if (pushedSS)
+                {
+                    if (stateSetHasDynamicCallbacks(xform.getStateSet()))
+                    {
+                        currentBone = prevBone;
+                        localToBone = prevMat;
+                        return;
+                    }
+                    ssStack.push_back(xform.getStateSet());
+                }
+                groupStack.push_back(&xform);
+                traverse(xform);
+                groupStack.pop_back();
+                if (pushedSS)
+                    ssStack.pop_back();
+
+                currentBone = prevBone;
+                localToBone = prevMat;
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                const unsigned int mask = drawable.getNodeMask();
+                if (mask == 0 || (mask & Mask_Actor) == 0)
+                    return;
+                // Skip skinned meshes (DynamicSkinBatch), morph heads (blinking/lip-sync), particles, batch drawables.
+                if (dynamic_cast<SceneUtil::RigGeometry*>(&drawable)
+                    || dynamic_cast<SceneUtil::MorphGeometry*>(&drawable)
+                    || dynamic_cast<osgParticle::ParticleSystem*>(&drawable)
+                    || dynamic_cast<SceneUtil::StaticBatchDrawable*>(&drawable)
+                    || dynamic_cast<SceneUtil::DynamicRigidBatchDrawable*>(&drawable))
+                    return;
+
+                auto* geom = drawable.asGeometry();
+                if (!geom || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
+                    || geom->getDrawCallback())
+                    return;
+
+                // Require a valid Bone or skeleton-space static attachment without non-bone animated ancestors.
+                const bool pushedSS = (geom->getStateSet() != nullptr);
+                if (pushedSS)
+                    ssStack.push_back(geom->getStateSet());
+
+                bool strippedCW = false;
+                osg::ref_ptr<const osg::StateSet> effSS = mergeStateSetStack(ssStack, strippedCW);
+                if (pushedSS)
+                    ssStack.pop_back();
+
+                if (!effSS || !SceneUtil::BatchStateUtil::isEligibleForMultiDrawBatch(effSS.get()))
+                {
+                    if (debugLog && debugBudget-- > 0)
+                        Log(Debug::Info) << "  ActorRigid skip DrawableSS geom='" << geom->getName()
+                                         << "' effSS=" << (effSS != nullptr);
+                    return;
+                }
+
+                RawPiece rp;
+                rp.geom = geom;
+                rp.directParent = groupStack.empty() ? nullptr : groupStack.back();
+                rp.bone = currentBone;
+                rp.localToBone = localToBone;
+                rp.effectiveSS = std::move(effSS);
+                rp.flipWinding = strippedCW;
+                pieces.push_back(std::move(rp));
+            }
+        };
+
+        osg::Matrixd computeNodeToWorld(const osg::Node* leaf, const osg::Group* stopRoot)
+        {
+            // Collect ancestor Transforms (typically 1-2 nodes: PositionAttitudeTransform baseNode)
+            // without heap allocation.
+            const osg::Transform* stack[16];
+            int count = 0;
+            const osg::Node* cur = leaf;
+            while (cur && cur != stopRoot && count < 16)
+            {
+                if (const auto* xf = cur->asTransform())
+                    stack[count++] = xf;
+                cur = cur->getNumParents() > 0 ? cur->getParent(0) : nullptr;
+            }
+            osg::Matrixd mat;
+            mat.makeIdentity();
+            for (int i = count - 1; i >= 0; --i)
+                stack[i]->computeLocalToWorldMatrix(mat, nullptr);
+            return mat;
+        }
+    }
+
+    DynamicRigidBatcher::DynamicRigidBatcher(
+        const osg::ref_ptr<osg::Group>& rootNode, SceneUtil::UnrefQueue& unrefQueue)
+        : mSceneRoot(rootNode)
+        , mUnrefQueue(unrefQueue)
+    {
+        mRoot = new osg::Group;
+        mRoot->setName("DynamicRigidBatchRoot");
+        mRoot->setDataVariance(osg::Object::STATIC);
+
+        mPropRoot = new osg::Group;
+        mPropRoot->setName("DynamicRigidBatchProps");
+        mPropRoot->setNodeMask(Mask_Object);
+        mPropRoot->setDataVariance(osg::Object::STATIC);
+
+        mActorRigidRoot = new osg::Group;
+        mActorRigidRoot->setName("DynamicRigidBatchActors");
+        mActorRigidRoot->setNodeMask(Mask_Actor);
+        mActorRigidRoot->setDataVariance(osg::Object::STATIC);
+
+        mRoot->addChild(mPropRoot);
+        mRoot->addChild(mActorRigidRoot);
+        if (mSceneRoot)
+            mSceneRoot->addChild(mRoot);
+    }
+
+    DynamicRigidBatcher::~DynamicRigidBatcher()
+    {
+        for (auto& [ref, entry] : mPropEntries)
+            applyHiddenState(entry, false);
+        for (auto& [ref, entry] : mActorEntries)
+            applyHiddenState(entry, false);
+        mPropEntries.clear();
+        mActorEntries.clear();
+        mTiles.clear();
+        if (mSceneRoot && mRoot)
+            mSceneRoot->removeChild(mRoot);
+    }
+
+    void DynamicRigidBatcher::applyHiddenState(PropEntry& entry, bool hide)
+    {
+        if (entry.hiddenActive == hide)
+            return;
+        if (hide)
+        {
+            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            {
+                if (auto node = rec.node.get())
+                    node->setNodeMask(Mask_ObjectPickOnly);
+            }
+            entry.hiddenActive = true;
+        }
+        else
+        {
+            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            {
+                if (auto node = rec.node.get())
+                {
+                    // Preserve external disable (NodeMask == 0) if someone explicitly hid the node.
+                    if (node->getNodeMask() == Mask_ObjectPickOnly)
+                        node->setNodeMask(rec.savedMask);
+                }
+            }
+            entry.hiddenActive = false;
+        }
+    }
+
+    void DynamicRigidBatcher::applyHiddenState(ActorEntry& entry, bool hide)
+    {
+        if (entry.hiddenActive == hide)
+            return;
+        if (hide)
+        {
+            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            {
+                if (auto node = rec.node.get())
+                    node->setNodeMask(Mask_ActorPickOnly | (rec.savedMask & Mask_UpdateVisitor));
+            }
+            entry.hiddenActive = true;
+        }
+        else
+        {
+            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            {
+                if (auto node = rec.node.get())
+                {
+                    if ((node->getNodeMask() & Mask_ActorPickOnly) != 0)
+                        node->setNodeMask(rec.savedMask);
+                }
+            }
+            entry.hiddenActive = false;
+        }
+    }
+
+    std::shared_ptr<const DynamicRigidBatcher::ProtoGeometry> DynamicRigidBatcher::getOrBuildProto(
+        const osg::Geometry& geom, const osg::Matrixd& localMatrix,
+        const osg::ref_ptr<const osg::StateSet>& effectiveSS, bool flipWinding)
+    {
+        const auto* verts = dynamic_cast<const osg::Vec3Array*>(geom.getVertexArray());
+        if (!verts || verts->empty() || verts->size() > kMaxVertsPerPrototype)
+            return nullptr;
+
+        const std::size_t n = verts->size();
+
+        // Validate normals, colors, UVs, and tangents before building key.
+        const auto* norms = dynamic_cast<const osg::Vec3Array*>(geom.getNormalArray());
+        if (geom.getNormalArray())
+        {
+            if (!norms)
+                return nullptr;
+            const auto bind = norms->getBinding();
+            if (!((bind == osg::Array::BIND_PER_VERTEX && norms->size() == n)
+                    || (bind == osg::Array::BIND_OVERALL && !norms->empty())))
+                return nullptr;
+        }
+
+        bool hasColors = false;
+        const osg::Array* colArr = geom.getColorArray();
+        if (colArr)
+        {
+            const bool okType = dynamic_cast<const osg::Vec4Array*>(colArr) || dynamic_cast<const osg::Vec3Array*>(colArr);
+            const auto bind = colArr->getBinding();
+            const bool okBind = (bind == osg::Array::BIND_PER_VERTEX && colArr->getNumElements() == n)
+                || (bind == osg::Array::BIND_OVERALL && colArr->getNumElements() >= 1);
+            if (!okType || !okBind)
+                return nullptr;
+            hasColors = true;
+        }
+
+        bool hasTangents = false;
+        const osg::Vec4Array* tangArr = nullptr;
+        std::uint8_t uvMask = 0;
+        for (unsigned int u = 0; u < geom.getNumTexCoordArrays(); ++u)
+        {
+            const osg::Array* arr = geom.getTexCoordArray(u);
+            if (!arr)
+                continue;
+            if (u == 7)
+            {
+                tangArr = dynamic_cast<const osg::Vec4Array*>(arr);
+                if (!tangArr || tangArr->size() != n)
+                    return nullptr;
+                hasTangents = true;
+                continue;
+            }
+            if (u >= 4)
+                return nullptr;
+            const auto* uv2 = dynamic_cast<const osg::Vec2Array*>(arr);
+            if (!uv2 || uv2->size() != n)
+                return nullptr;
+            uvMask |= static_cast<std::uint8_t>(1u << u);
+        }
+
+        const std::string subKey = SceneUtil::BatchStateUtil::buildSubBatchKey(effectiveSS.get());
+        const std::string partKey = SceneUtil::BatchStateUtil::buildPartitionKey(
+            effectiveSS.get(), norms != nullptr, hasTangents, hasColors, uvMask, 0u);
+
+        // Deduplicate identical prototypes across cloned NIF instances (which share vertex/index arrays).
+        std::string protoKey;
+        protoKey.reserve(160 + subKey.size());
+        appendBytes(protoKey, geom.getVertexArray());
+        appendBytes(protoKey, geom.getNormalArray());
+        appendBytes(protoKey, geom.getColorArray());
+        appendBytes(protoKey, geom.getNumTexCoordArrays() > 0 ? geom.getTexCoordArray(0) : static_cast<const osg::Array*>(nullptr));
+        appendBytes(protoKey, geom.getNumPrimitiveSets());
+        appendBytes(protoKey, geom.getNumPrimitiveSets() > 0 ? geom.getPrimitiveSet(0) : static_cast<const osg::PrimitiveSet*>(nullptr));
+        appendBytes(protoKey, static_cast<std::uint8_t>(flipWinding ? 1 : 0));
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                appendBytes(protoKey, static_cast<float>(localMatrix(r, c)));
+        appendBytes(protoKey, static_cast<std::uint32_t>(partKey.size()));
+        protoKey.append(partKey);
+        appendBytes(protoKey, static_cast<std::uint32_t>(subKey.size()));
+        protoKey.append(subKey);
+
+        if (auto it = mProtoCache.find(protoKey); it != mProtoCache.end())
+        {
+            if (auto cached = it->second.lock())
+                return cached;
+        }
+
+        auto proto = std::make_shared<ProtoGeometry>();
+        if (!extractTriangles(geom, flipWinding, proto->indices))
+            return nullptr;
+
+        proto->protoKey = protoKey;
+        proto->partitionKey = partKey;
+        proto->subBatchKey = subKey;
+        proto->stateSet = effectiveSS;
+        proto->uvMask = uvMask;
+
+        proto->positions.resize(n);
+        proto->localBounds.init();
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const osg::Vec3d tp = osg::Vec3d((*verts)[i]) * localMatrix;
+            const osg::Vec3f pf(static_cast<float>(tp.x()), static_cast<float>(tp.y()), static_cast<float>(tp.z()));
+            proto->positions[i] = pf;
+            proto->localBounds.expandBy(pf);
+        }
+
+        osg::Matrixd invMat;
+        const bool hasInv = invMat.invert(localMatrix);
+        const auto transformNormal = [&](const osg::Vec3f& v) -> osg::Vec3f {
+            if (!hasInv)
+                return v;
+            osg::Vec3f r(
+                static_cast<float>(invMat(0, 0) * v.x() + invMat(0, 1) * v.y() + invMat(0, 2) * v.z()),
+                static_cast<float>(invMat(1, 0) * v.x() + invMat(1, 1) * v.y() + invMat(1, 2) * v.z()),
+                static_cast<float>(invMat(2, 0) * v.x() + invMat(2, 1) * v.y() + invMat(2, 2) * v.z()));
+            const float len = r.length();
+            return len > 1e-6f ? r / len : osg::Vec3f(0.f, 0.f, 1.f);
+        };
+
+        if (norms)
+        {
+            if (norms->getBinding() == osg::Array::BIND_PER_VERTEX)
+            {
+                proto->normals.resize(n);
+                for (std::size_t i = 0; i < n; ++i)
+                    proto->normals[i] = transformNormal((*norms)[i]);
+            }
+            else
+            {
+                proto->normals.assign(n, transformNormal((*norms)[0]));
+            }
+        }
+
+        if (hasTangents && tangArr)
+        {
+            const float handedSign = matrixDet3x3(localMatrix) < 0.0 ? -1.f : 1.f;
+            proto->tangents.resize(n);
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const osg::Vec4f& t = (*tangArr)[i];
+                const osg::Vec3f tv = transformNormal(osg::Vec3f(t.x(), t.y(), t.z()));
+                proto->tangents[i] = osg::Vec4f(tv.x(), tv.y(), tv.z(), t.w() * handedSign);
+            }
+        }
+
+        if (hasColors && colArr)
+        {
+            if (const auto* c4 = dynamic_cast<const osg::Vec4Array*>(colArr))
+            {
+                if (c4->getBinding() == osg::Array::BIND_PER_VERTEX)
+                    proto->colors.assign(c4->begin(), c4->end());
+                else
+                    proto->colors.assign(n, (*c4)[0]);
+            }
+            else if (const auto* c3 = dynamic_cast<const osg::Vec3Array*>(colArr))
+            {
+                if (c3->getBinding() == osg::Array::BIND_PER_VERTEX)
+                {
+                    proto->colors.resize(n);
+                    for (std::size_t i = 0; i < n; ++i)
+                        proto->colors[i] = osg::Vec4f((*c3)[i], 1.f);
+                }
+                else
+                {
+                    proto->colors.assign(n, osg::Vec4f((*c3)[0], 1.f));
+                }
+            }
+        }
+
+        for (unsigned int u = 0; u < 4; ++u)
+        {
+            if ((uvMask & (1u << u)) == 0)
+                continue;
+            const auto* uv2 = static_cast<const osg::Vec2Array*>(geom.getTexCoordArray(u));
+            proto->uvs[u].assign(uv2->begin(), uv2->end());
+        }
+
+        mProtoCache[protoKey] = proto;
+        return proto;
+    }
+
+    bool DynamicRigidBatcher::collectPropEntry(PropEntry& entry)
+    {
+        auto base = entry.baseNode.get();
+        auto anim = entry.animation.get();
+        if (!base || !anim)
+            return false;
+
+        osg::Group* objRoot = anim->getObjectRoot();
+        if (!objRoot)
+            return false;
+
+        PropCollector collector(base, objRoot);
+        base->accept(collector);
+
+        entry.pieces.clear();
+        entry.hiddenNodes.clear();
+        entry.fullNodeHidden = false;
+
+        if (collector.pieces.empty())
+            return false;
+
+        bool allPiecesBuilt = !collector.hadIneligible;
+        std::vector<osg::Geometry*> batchedGeoms;
+        batchedGeoms.reserve(collector.pieces.size());
+
+        for (const auto& rp : collector.pieces)
+        {
+            auto proto = getOrBuildProto(*rp.geom, rp.localToBase, rp.effectiveSS, rp.flipWinding);
+            if (!proto)
+            {
+                allPiecesBuilt = false;
+                continue;
+            }
+            entry.pieces.push_back(PropPiece{ std::move(proto), rp.geom });
+            batchedGeoms.push_back(rp.geom);
+        }
+
+        if (entry.pieces.empty())
+            return false;
+
+        if (allPiecesBuilt)
+        {
+            entry.fullNodeHidden = true;
+            entry.hiddenNodes.push_back(HiddenNodeRecord{ base, base->getNodeMask() });
+        }
+        else
+        {
+            entry.fullNodeHidden = false;
+            entry.hiddenNodes.reserve(batchedGeoms.size());
+            std::vector<PropPiece> safePieces;
+            safePieces.reserve(entry.pieces.size());
+            for (std::size_t i = 0; i < entry.pieces.size(); ++i)
+            {
+                osg::Geometry* g = batchedGeoms[i];
+                osg::Node* hideTarget = nullptr;
+                if (g->getNumParents() == 1)
+                    hideTarget = g;
+                else if (g->getNumParents() > 1)
+                {
+                    // Never mutate NodeMask on a shared Geometry; find a unique single-child parent under baseNode.
+                    for (unsigned int pi = 0; pi < g->getNumParents(); ++pi)
+                    {
+                        osg::Group* p = g->getParent(pi);
+                        if (p && p != base && p->getNumParents() == 1 && p->getNumChildren() == 1)
+                        {
+                            // Verify p belongs to this prop's baseNode subtree.
+                            const osg::Node* cur = p;
+                            while (cur && cur != base && cur->getNumParents() == 1)
+                                cur = cur->getParent(0);
+                            if (cur == base)
+                            {
+                                hideTarget = p;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (hideTarget)
+                {
+                    safePieces.push_back(std::move(entry.pieces[i]));
+                    entry.hiddenNodes.push_back(HiddenNodeRecord{ hideTarget, hideTarget->getNodeMask() });
+                }
+            }
+            entry.pieces = std::move(safePieces);
+            if (entry.pieces.empty())
+                return false;
+        }
+
+        return true;
+    }
+
+    bool DynamicRigidBatcher::collectActorEntry(ActorEntry& entry)
+    {
+        auto base = entry.baseNode.get();
+        auto actor = entry.animation.get();
+        auto skel = entry.skeleton.get();
+        if (!base || !actor || !skel)
+            return false;
+
+        entry.pieces.clear();
+        entry.hiddenNodes.clear();
+        entry.structureVersion = skel->getStructureVersion();
+
+        if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered())
+            return false;
+        if (actor->getAlpha() < 0.999f || actor->hasGlowUpdater())
+            return false;
+
+        ActorRigidCollector collector(skel);
+        skel->accept(collector);
+
+        if (collector.pieces.empty())
+            return false;
+
+        entry.pieces.reserve(collector.pieces.size());
+        entry.hiddenNodes.reserve(collector.pieces.size());
+
+        // Count how many batched pieces live directly under each directParent so we can safely hide
+        // a per-actor Geode/Group when Geometry leaves are shared across multiple actors/player.
+        std::unordered_map<osg::Group*, std::size_t> batchedCountByParent;
+        for (const auto& rp : collector.pieces)
+            if (rp.directParent)
+                ++batchedCountByParent[rp.directParent];
+
+        std::unordered_map<osg::Node*, bool> hiddenAdded;
+        for (const auto& rp : collector.pieces)
+        {
+            osg::Node* hideTarget = nullptr;
+            if (rp.geom->getNumParents() == 1)
+            {
+                hideTarget = rp.geom;
+            }
+            else if (rp.directParent && rp.directParent != skel
+                && rp.directParent->getNumParents() == 1
+                && batchedCountByParent[rp.directParent] == rp.directParent->getNumChildren())
+            {
+                hideTarget = rp.directParent;
+            }
+            if (!hideTarget)
+                continue;
+
+            auto proto = getOrBuildProto(*rp.geom, rp.localToBone, rp.effectiveSS, rp.flipWinding);
+            if (!proto)
+                continue;
+            entry.pieces.push_back(ActorPiece{ std::move(proto), rp.bone, rp.geom, rp.directParent });
+            if (hiddenAdded.emplace(hideTarget, true).second)
+                entry.hiddenNodes.push_back(HiddenNodeRecord{ hideTarget, hideTarget->getNodeMask() });
+        }
+
+        return !entry.pieces.empty();
+    }
+
+    bool DynamicRigidBatcher::registerProp(const MWWorld::Ptr& ptr, ObjectAnimation* anim)
+    {
+        static const bool sDisabled = std::getenv("OPENMW_DISABLE_DYNAMIC_RIGID_BATCH") != nullptr;
+        if (sDisabled)
+            return false;
+        if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled() || !anim)
+            return false;
+        if (mPropEntries.contains(ptr.mRef))
+            return true;
+
+        const unsigned int type = ptr.getType();
+        if (type == ESM::REC_LIGH || type == ESM::REC_LIGH4 || type == ESM::REC_DOOR || type == ESM::REC_ACTI
+            || type == ESM::REC_STAT || type == ESM::REC_NPC_ || type == ESM::REC_NPC_4 || type == ESM::REC_CREA)
+            return false;
+
+        if (anim->hasAnimSources() || anim->hasGlowUpdater() || anim->canBeHarvested())
+            return false;
+        if (!ptr.getClass().getEnchantment(ptr).empty())
+            return false;
+        if (!ptr.getRefData().getAnimationState().mShieldProjectiles.empty())
+            return false;
+
+        auto* baseNode = ptr.getRefData().getBaseNode();
+        if (!baseNode || (baseNode->getNodeMask() & Mask_Object) == 0)
+            return false;
+        const osg::Vec3f sc = baseNode->getScale();
+        if (sc.x() * sc.y() * sc.z() <= 0.f)
+            return false;
+
+        PropEntry entry;
+        entry.ref = ptr.mRef;
+        entry.cell = ptr.getCell();
+        entry.baseNode = baseNode;
+        entry.animation = anim;
+        entry.corpseBatched = anim->isBakedInCorpseBatch();
+
+        if (!collectPropEntry(entry))
+            return false;
+
+        auto [it, inserted] = mPropEntries.emplace(ptr.mRef, std::move(entry));
+        if (inserted && !it->second.corpseBatched)
+            applyHiddenState(it->second, true);
+        return inserted;
+    }
+
+    bool DynamicRigidBatcher::registerActor(const MWWorld::Ptr& ptr, ActorAnimation* anim)
+    {
+        static const bool sDisabled = std::getenv("OPENMW_DISABLE_DYNAMIC_RIGID_BATCH") != nullptr;
+        if (sDisabled)
+            return false;
+        if (ptr.isEmpty() || !ptr.isInCell() || !anim)
+            return false;
+        if (ptr == MWMechanics::getPlayer())
+            return false;
+        if (ptr.getType() == ESM::REC_NPC_4)
+            return false;
+        if (mActorEntries.contains(ptr.mRef))
+            return true;
+
+        auto* baseNode = ptr.getRefData().getBaseNode();
+        if (!baseNode || (baseNode->getNodeMask() & (Mask_Player | Mask_FirstPerson | Mask_PlayerShadow)) != 0)
+            return false;
+
+        SceneUtil::Skeleton* skel = anim->getSkeleton();
+        if (!skel)
+            return false;
+
+        ActorEntry entry;
+        entry.ref = ptr.mRef;
+        entry.cell = ptr.getCell();
+        entry.baseNode = baseNode;
+        entry.animation = anim;
+        entry.skeleton = skel;
+        entry.corpseBatched = anim->isBakedInCorpseBatch();
+
+        collectActorEntry(entry);
+
+        auto [it, inserted] = mActorEntries.emplace(ptr.mRef, std::move(entry));
+        if (inserted && !it->second.corpseBatched && !it->second.pieces.empty())
+            applyHiddenState(it->second, true);
+        return inserted;
+    }
+
+    void DynamicRigidBatcher::unregister(const MWWorld::LiveCellRefBase* ref)
+    {
+        if (auto it = mPropEntries.find(ref); it != mPropEntries.end())
+        {
+            applyHiddenState(it->second, false);
+            mPropEntries.erase(it);
+        }
+        if (auto it = mActorEntries.find(ref); it != mActorEntries.end())
+        {
+            applyHiddenState(it->second, false);
+            mActorEntries.erase(it);
+        }
+    }
+
+    void DynamicRigidBatcher::removeCell(const MWWorld::CellStore* cell)
+    {
+        for (auto it = mPropEntries.begin(); it != mPropEntries.end();)
+        {
+            if (it->second.cell == cell)
+            {
+                applyHiddenState(it->second, false);
+                it = mPropEntries.erase(it);
+            }
+            else
+                ++it;
+        }
+        for (auto it = mActorEntries.begin(); it != mActorEntries.end();)
+        {
+            if (it->second.cell == cell)
+            {
+                applyHiddenState(it->second, false);
+                it = mActorEntries.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+
+    void DynamicRigidBatcher::updatePtr(const MWWorld::LiveCellRefBase* oldRef, const MWWorld::Ptr& cur)
+    {
+        if (auto it = mPropEntries.find(oldRef); it != mPropEntries.end())
+        {
+            PropEntry entry = std::move(it->second);
+            mPropEntries.erase(it);
+            entry.ref = cur.mRef;
+            entry.cell = cur.getCell();
+            mPropEntries.emplace(cur.mRef, std::move(entry));
+        }
+        if (auto it = mActorEntries.find(oldRef); it != mActorEntries.end())
+        {
+            ActorEntry entry = std::move(it->second);
+            mActorEntries.erase(it);
+            entry.ref = cur.mRef;
+            entry.cell = cur.getCell();
+            mActorEntries.emplace(cur.mRef, std::move(entry));
+        }
+    }
+
+    void DynamicRigidBatcher::setCorpseBatched(const MWWorld::LiveCellRefBase* ref, bool batched)
+    {
+        if (auto it = mPropEntries.find(ref); it != mPropEntries.end())
+        {
+            it->second.corpseBatched = batched;
+            if (batched)
+                applyHiddenState(it->second, false);
+            else if (!it->second.pieces.empty())
+                applyHiddenState(it->second, true);
+        }
+        if (auto it = mActorEntries.find(ref); it != mActorEntries.end())
+        {
+            it->second.corpseBatched = batched;
+            if (batched)
+                applyHiddenState(it->second, false);
+            else if (!it->second.pieces.empty())
+                applyHiddenState(it->second, true);
+        }
+    }
+
+    DynamicRigidBatcher::SpatialTile& DynamicRigidBatcher::getOrCreateTile(const TileKey& key)
+    {
+        if (auto it = mTiles.find(key); it != mTiles.end())
+            return it->second;
+
+        SpatialTile tile;
+        tile.group = new osg::Group;
+        tile.group->setName(key.kind == Kind::Prop ? "DynamicRigidPropTile" : "DynamicRigidActorTile");
+        tile.group->setNodeMask(key.kind == Kind::Prop ? Mask_Object : Mask_Actor);
+        tile.group->addCullCallback(new SceneUtil::LightListCallback);
+        tile.group->setDataVariance(osg::Object::STATIC);
+
+        if (key.kind == Kind::Prop)
+            mPropRoot->addChild(tile.group);
+        else
+            mActorRigidRoot->addChild(tile.group);
+
+        return mTiles.emplace(key, std::move(tile)).first->second;
+    }
+
+    std::uint32_t DynamicRigidBatcher::ensurePrototypeInPartition(SpatialTile& tile, Kind kind,
+        const std::shared_ptr<const ProtoGeometry>& proto, PartitionBucket*& outPart)
+    {
+        auto [pit, inserted] = tile.partitions.try_emplace(proto->partitionKey);
+        PartitionBucket& part = pit->second;
+        if (inserted)
+        {
+            part.drawable = new SceneUtil::DynamicRigidBatchDrawable(
+                nullptr, kind == Kind::Prop ? Mask_Object : Mask_Actor);
+            tile.group->addChild(part.drawable);
+            part.snapshotDirty = true;
+        }
+        outPart = &part;
+
+        if (auto it = part.protoIndexByKey.find(proto->protoKey); it != part.protoIndexByKey.end())
+            return it->second;
+
+        if (part.totalVertices + proto->positions.size() > kMaxVertsPerPartition)
+            return UINT32_MAX;
+
+        const std::uint32_t idx = static_cast<std::uint32_t>(part.protos.size());
+        part.protos.push_back(proto);
+        part.protoIndexByKey.emplace(proto->protoKey, idx);
+        part.totalVertices += proto->positions.size();
+        part.snapshotDirty = true;
+        return idx;
+    }
+
+    void DynamicRigidBatcher::rebuildPartitionSnapshot(PartitionBucket& part)
+    {
+        part.snapshotDirty = false;
+        if (part.protos.empty())
+        {
+            part.snapshot.reset();
+            return;
+        }
+
+        // Group unique sub-batches (textures + material uniforms) across all prototypes in this partition.
+        struct SubGroup
+        {
+            osg::ref_ptr<const osg::StateSet> sampleSS;
+            std::uint32_t subBatchIndex = 0;
+        };
+        std::unordered_map<std::string, SubGroup> subMap;
+        std::vector<const osg::StateSet*> subStateSets;
+        std::vector<std::uint32_t> protoSubBatch(part.protos.size(), 0);
+
+        for (std::size_t i = 0; i < part.protos.size(); ++i)
+        {
+            const ProtoGeometry& p = *part.protos[i];
+            auto [it, ins] = subMap.try_emplace(p.subBatchKey);
+            if (ins)
+            {
+                it->second.sampleSS = p.stateSet;
+                it->second.subBatchIndex = static_cast<std::uint32_t>(subStateSets.size());
+                subStateSets.push_back(p.stateSet.get());
+            }
+            protoSubBatch[i] = it->second.subBatchIndex;
+        }
+
+        const ProtoGeometry& sample = *part.protos.front();
+        const bool hasNormals = !sample.normals.empty();
+        const bool hasTangents = !sample.tangents.empty();
+        const bool hasColors = !sample.colors.empty();
+        const std::uint8_t uvMask = sample.uvMask;
+
+        auto partState = SceneUtil::BatchStateUtil::buildPartitionStateSet(sample.stateSet.get(), subStateSets);
+        part.drawable->setStateSet(partState.partitionStateSet.get());
+
+        auto snap = std::make_shared<SceneUtil::DynamicRigidBatchDrawable::Snapshot>();
+        snap->usedTexUnitMask = partState.usedTexUnitMask;
+        snap->hasAlphaTest = partState.hasAlphaTest;
+        snap->samplerNameIDs = partState.samplerNameIDs;
+        snap->baseUniforms = std::move(partState.baseUniforms);
+
+        // Deduplicate material uniform sets across sub-batches.
+        std::unordered_map<std::string, std::uint32_t> materialMap;
+        snap->subBatches.resize(subStateSets.size());
+        for (std::size_t si = 0; si < subStateSets.size(); ++si)
+        {
+            const osg::StateSet* ss = subStateSets[si];
+            SceneUtil::DynamicRigidBatchDrawable::SubBatchInfo& info = snap->subBatches[si];
+
+            const auto& tal = ss->getTextureAttributeList();
+            for (unsigned int u = 0; u < tal.size() && u < SceneUtil::DynamicRigidBatchDrawable::kMaxTexUnits; ++u)
+            {
+                for (const auto& [tm, ap] : tal[u])
+                {
+                    if (tm.first == osg::StateAttribute::TEXTURE)
+                    {
+                        if (const auto* tex = dynamic_cast<const osg::Texture*>(ap.first.get()))
+                        {
+                            info.textures[u] = tex;
+                            info.texUnitMask |= static_cast<std::uint8_t>(1u << u);
+                        }
+                    }
+                }
+            }
+
+            if (!partState.varyingUniformNames.empty())
+            {
+                std::string mkey;
+                SceneUtil::StaticBatchDrawable::MaterialUniformSet mset;
+                mset.uniforms.reserve(partState.varyingUniformNames.size());
+                const auto& ulist = ss->getUniformList();
+                for (const std::string& uname : partState.varyingUniformNames)
+                {
+                    osg::ref_ptr<const osg::Uniform> uptr;
+                    if (auto uit = ulist.find(uname); uit != ulist.end() && uit->second.first)
+                        uptr = SceneUtil::internImmutableUniform(uit->second.first.get());
+                    else
+                        uptr = SceneUtil::BatchStateUtil::getKnownDefaultUniform(uname);
+                    appendBytes(mkey, uptr.get());
+                    mset.uniforms.push_back(std::move(uptr));
+                }
+                auto [mit, mins] = materialMap.try_emplace(mkey, static_cast<std::uint32_t>(snap->materials.size()));
+                if (mins)
+                    snap->materials.push_back(std::move(mset));
+                info.materialIndex = mit->second;
+            }
+        }
+
+        std::size_t totalVerts = 0;
+        std::size_t totalIndices = 0;
+        for (const auto& p : part.protos)
+        {
+            totalVerts += p->positions.size();
+            totalIndices += p->indices.size();
+        }
+
+        snap->vbo = new osg::VertexBufferObject;
+        snap->vbo->setUsage(GL_STATIC_DRAW_ARB);
+        snap->ebo = new osg::ElementBufferObject;
+        snap->ebo->setUsage(GL_STATIC_DRAW_ARB);
+
+        snap->positions = new osg::Vec3Array;
+        snap->positions->reserve(totalVerts);
+        snap->positions->setBufferObject(snap->vbo.get());
+
+        if (hasNormals)
+        {
+            snap->normals = new osg::Vec3Array;
+            snap->normals->reserve(totalVerts);
+            snap->normals->setBinding(osg::Array::BIND_PER_VERTEX);
+            snap->normals->setBufferObject(snap->vbo.get());
+        }
+        if (hasTangents)
+        {
+            snap->tangents = new osg::Vec4Array;
+            snap->tangents->reserve(totalVerts);
+            snap->tangents->setBufferObject(snap->vbo.get());
+        }
+        if (hasColors)
+        {
+            snap->colors = new osg::Vec4Array;
+            snap->colors->reserve(totalVerts);
+            snap->colors->setBinding(osg::Array::BIND_PER_VERTEX);
+            snap->colors->setBufferObject(snap->vbo.get());
+        }
+        for (unsigned int u = 0; u < 4; ++u)
+        {
+            if (uvMask & (1u << u))
+            {
+                snap->uvs[u] = new osg::Vec2Array;
+                snap->uvs[u]->reserve(totalVerts);
+                snap->uvs[u]->setBufferObject(snap->vbo.get());
+            }
+        }
+
+        snap->indices = new osg::DrawElementsUInt(GL_TRIANGLES);
+        snap->indices->reserve(totalIndices);
+        snap->indices->setBufferObject(snap->ebo.get());
+
+        snap->prototypes.resize(part.protos.size());
+
+        std::uint32_t baseVert = 0;
+        for (std::size_t i = 0; i < part.protos.size(); ++i)
+        {
+            const ProtoGeometry& p = *part.protos[i];
+            const std::uint32_t idxStart = static_cast<std::uint32_t>(snap->indices->size());
+
+            snap->positions->insert(snap->positions->end(), p.positions.begin(), p.positions.end());
+            if (snap->normals)
+                snap->normals->insert(snap->normals->end(), p.normals.begin(), p.normals.end());
+            if (snap->tangents)
+                snap->tangents->insert(snap->tangents->end(), p.tangents.begin(), p.tangents.end());
+            if (snap->colors)
+                snap->colors->insert(snap->colors->end(), p.colors.begin(), p.colors.end());
+            for (unsigned int u = 0; u < 4; ++u)
+                if (snap->uvs[u])
+                    snap->uvs[u]->insert(snap->uvs[u]->end(), p.uvs[u].begin(), p.uvs[u].end());
+
+            for (std::uint32_t idx : p.indices)
+                snap->indices->push_back(baseVert + idx);
+
+            SceneUtil::DynamicRigidBatchDrawable::PrototypeSlice& slice = snap->prototypes[i];
+            slice.indexOffset = idxStart;
+            slice.indexCount = static_cast<std::uint32_t>(p.indices.size());
+            slice.subBatchIndex = protoSubBatch[i];
+            slice.localBounds = p.localBounds;
+
+            baseVert += static_cast<std::uint32_t>(p.positions.size());
+        }
+
+        part.snapshot = std::move(snap);
+    }
+
+    void DynamicRigidBatcher::update(unsigned int frameNumber)
+    {
+        static const bool sDebug = std::getenv("OPENMW_DYNAMIC_BATCH_DEBUG") != nullptr;
+        const auto tStart = sDebug ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        std::uint32_t debugCollects = 0;
+        std::uint32_t debugRebuilds = 0;
+
+        const std::uint64_t frameTag = frameNumber != 0 ? static_cast<std::uint64_t>(frameNumber) : ++mFrameCounter;
+
+        // Clear per-frame pending instance buffers without deallocating.
+        for (auto& [tk, tile] : mTiles)
+            for (auto& [pk, part] : tile.partitions)
+                part.pending.clear();
+
+        // 1. Gather active rigid prop instances.
+        for (auto it = mPropEntries.begin(); it != mPropEntries.end();)
+        {
+            PropEntry& entry = it->second;
+            auto base = entry.baseNode.get();
+            auto anim = entry.animation.get();
+            if (!base || !anim)
+            {
+                it = mPropEntries.erase(it);
+                continue;
+            }
+            ++it;
+
+            if (entry.corpseBatched || anim->isBakedInCorpseBatch())
+            {
+                if (entry.hiddenActive)
+                    applyHiddenState(entry, false);
+                continue;
+            }
+
+            // If externally hidden (NodeMask == 0) or glowing/fading, skip emitting.
+            const osg::Node::NodeMask curMask = base->getNodeMask();
+            if (curMask == 0)
+                continue;
+            if (anim->hasGlowUpdater() || anim->getAlpha() < 0.999f)
+            {
+                applyHiddenState(entry, false);
+                continue;
+            }
+            if (!entry.hiddenActive && !entry.pieces.empty())
+                applyHiddenState(entry, true);
+
+            osg::Matrixd worldMat;
+            worldMat.makeIdentity();
+            if (const auto* xf = base->asTransform())
+                xf->computeLocalToWorldMatrix(worldMat, nullptr);
+
+            // Safety check against runtime negative scale.
+            if (matrixDet3x3(worldMat) <= 0.0)
+            {
+                applyHiddenState(entry, false);
+                continue;
+            }
+
+            const osg::Vec3d worldPos = worldMat.getTrans();
+            const TileKey tk{
+                Kind::Prop,
+                static_cast<std::int32_t>(std::floor((worldPos.x() + 0.5 * kTileSize) / kTileSize)),
+                static_cast<std::int32_t>(std::floor((worldPos.y() + 0.5 * kTileSize) / kTileSize)),
+            };
+            SpatialTile* tilePtr = nullptr;
+
+            bool propOverflow = false;
+            for (PropPiece& piece : entry.pieces)
+            {
+                PartitionBucket* part = nullptr;
+                std::uint32_t pidx = UINT32_MAX;
+                if (piece.cachedTileGen == mTileGeneration && piece.cachedPart && piece.cachedTile == tk)
+                {
+                    part = piece.cachedPart;
+                    pidx = piece.cachedProtoIdx;
+                }
+                else
+                {
+                    if (!tilePtr)
+                        tilePtr = &getOrCreateTile(tk);
+                    pidx = ensurePrototypeInPartition(*tilePtr, Kind::Prop, piece.proto, part);
+                    if (pidx != UINT32_MAX && part)
+                    {
+                        piece.cachedTile = tk;
+                        piece.cachedTileGen = mTileGeneration;
+                        piece.cachedPart = part;
+                        piece.cachedProtoIdx = pidx;
+                    }
+                }
+                if (pidx == UINT32_MAX || !part)
+                {
+                    propOverflow = true;
+                    break;
+                }
+                PendingInstance inst;
+                inst.protoIndex = pidx;
+                inst.worldMatrix = worldMat;
+                inst.worldBounds = SceneUtil::BatchStateUtil::transformBoundingBox(piece.proto->localBounds, worldMat);
+                part->pending.push_back(inst);
+            }
+            if (propOverflow)
+                applyHiddenState(entry, false);
+        }
+
+        // 2. Gather active non-skinned rigid actor bone parts.
+        for (auto it = mActorEntries.begin(); it != mActorEntries.end();)
+        {
+            ActorEntry& entry = it->second;
+            auto base = entry.baseNode.get();
+            auto actor = entry.animation.get();
+            auto skel = entry.skeleton.get();
+            if (!base || !actor || !skel)
+            {
+                applyHiddenState(entry, false);
+                it = mActorEntries.erase(it);
+                continue;
+            }
+            ++it;
+
+            if (entry.corpseBatched || actor->isBakedInCorpseBatch())
+            {
+                if (entry.hiddenActive)
+                    applyHiddenState(entry, false);
+                continue;
+            }
+
+            // Respect actor visibility, fade/Chameleon/Invisibility, glow, and dismemberment.
+            if (base->getNodeMask() == 0)
+                continue;
+            if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered()
+                || actor->getAlpha() < 0.999f || actor->hasGlowUpdater())
+            {
+                if (entry.hiddenActive)
+                    applyHiddenState(entry, false);
+                entry.needsRecollect = true;
+                continue;
+            }
+
+            // Detect skeleton/equipment mutations automatically via Skeleton::getStructureVersion()
+            // or detached leaf observers (using containsNode for shared Geometry compatibility).
+            bool dirty = entry.needsRecollect || (skel->getStructureVersion() != entry.structureVersion);
+            if (!dirty)
+            {
+                for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+                {
+                    auto n = rec.node.get();
+                    if (!n || n->getNumParents() == 0)
+                    {
+                        dirty = true;
+                        break;
+                    }
+                }
+            }
+            if (dirty)
+            {
+                applyHiddenState(entry, false);
+                entry.needsRecollect = false;
+                collectActorEntry(entry);
+                ++debugCollects;
+            }
+
+            if (entry.pieces.empty())
+                continue;
+
+            if (!entry.hiddenActive)
+                applyHiddenState(entry, true);
+
+            // Ensure bone matrices are current (instant no-op if RigGeometry::flushParallelSkinning already updated).
+            skel->updateBoneMatrices(frameNumber);
+
+            const osg::Matrixd skelToWorld = computeNodeToWorld(skel, mSceneRoot.get());
+            if (matrixDet3x3(skelToWorld) <= 0.0)
+            {
+                applyHiddenState(entry, false);
+                continue;
+            }
+
+            const osg::Vec3d actorPos = skelToWorld.getTrans();
+            const TileKey tk{
+                Kind::ActorRigid,
+                static_cast<std::int32_t>(std::floor((actorPos.x() + 0.5 * kTileSize) / kTileSize)),
+                static_cast<std::int32_t>(std::floor((actorPos.y() + 0.5 * kTileSize) / kTileSize)),
+            };
+            SpatialTile* tilePtr = nullptr;
+
+            bool hadNegDetBone = false;
+            for (ActorPiece& piece : entry.pieces)
+            {
+                osg::Matrixd worldMat = piece.bone
+                    ? (osg::Matrixd(piece.bone->mMatrixInSkeletonSpace) * skelToWorld)
+                    : skelToWorld;
+
+                if (matrixDet3x3(worldMat) <= 0.0)
+                {
+                    hadNegDetBone = true;
+                    break;
+                }
+
+                PartitionBucket* part = nullptr;
+                std::uint32_t pidx = UINT32_MAX;
+                if (piece.cachedTileGen == mTileGeneration && piece.cachedPart && piece.cachedTile == tk)
+                {
+                    part = piece.cachedPart;
+                    pidx = piece.cachedProtoIdx;
+                }
+                else
+                {
+                    if (!tilePtr)
+                        tilePtr = &getOrCreateTile(tk);
+                    pidx = ensurePrototypeInPartition(*tilePtr, Kind::ActorRigid, piece.proto, part);
+                    if (pidx != UINT32_MAX && part)
+                    {
+                        piece.cachedTile = tk;
+                        piece.cachedTileGen = mTileGeneration;
+                        piece.cachedPart = part;
+                        piece.cachedProtoIdx = pidx;
+                    }
+                }
+                if (pidx == UINT32_MAX || !part)
+                {
+                    hadNegDetBone = true;
+                    break;
+                }
+                PendingInstance inst;
+                inst.protoIndex = pidx;
+                inst.worldMatrix = worldMat;
+                inst.worldBounds = SceneUtil::BatchStateUtil::transformBoundingBox(piece.proto->localBounds, worldMat);
+                part->pending.push_back(inst);
+            }
+
+            if (hadNegDetBone)
+                applyHiddenState(entry, false);
+        }
+
+        // 3. Rebuild any dirty partition snapshots and publish frame slots to DrawThread.
+        for (auto tit = mTiles.begin(); tit != mTiles.end();)
+        {
+            SpatialTile& tile = tit->second;
+            bool tileHasAny = false;
+
+            for (auto pit = tile.partitions.begin(); pit != tile.partitions.end();)
+            {
+                PartitionBucket& part = pit->second;
+                if (part.pending.empty())
+                {
+                    part.drawable->publishEmpty(frameTag);
+                    if (++part.emptyFrames >= kEmptyFramesBeforeCleanup)
+                    {
+                        tile.group->removeChild(part.drawable);
+                        mUnrefQueue.push(std::make_shared<osg::ref_ptr<osg::Drawable>>(std::move(part.drawable)));
+                        pit = tile.partitions.erase(pit);
+                        ++mTileGeneration;
+                        continue;
+                    }
+                    ++pit;
+                    continue;
+                }
+
+                part.emptyFrames = 0;
+                tileHasAny = true;
+
+                if (part.snapshotDirty || !part.snapshot)
+                {
+                    rebuildPartitionSnapshot(part);
+                    ++debugRebuilds;
+                }
+
+                if (!part.snapshot)
+                {
+                    part.drawable->publishEmpty(frameTag);
+                    ++pit;
+                    continue;
+                }
+
+                const auto& snap = *part.snapshot;
+                const std::size_t numSubs = snap.subBatches.size();
+
+                // Counting-sort instances by subBatchIndex in O(N + S) using reusable scratch buffers.
+                mScratchCounts.assign(numSubs, 0);
+                for (const PendingInstance& pi : part.pending)
+                {
+                    const std::uint32_t sb = snap.prototypes[pi.protoIndex].subBatchIndex;
+                    ++mScratchCounts[sb];
+                }
+
+                std::vector<SceneUtil::DynamicRigidBatchDrawable::SubBatchRange> ranges;
+                ranges.reserve(numSubs);
+                mScratchCursor.assign(numSubs, 0);
+                mScratchRangeSlot.assign(numSubs, UINT32_MAX);
+                std::uint32_t running = 0;
+                for (std::size_t si = 0; si < numSubs; ++si)
+                {
+                    if (mScratchCounts[si] == 0)
+                        continue;
+                    SceneUtil::DynamicRigidBatchDrawable::SubBatchRange r;
+                    r.subBatchIndex = static_cast<std::uint32_t>(si);
+                    r.firstItem = running;
+                    r.itemCount = mScratchCounts[si];
+                    r.bounds.init();
+                    mScratchRangeSlot[si] = static_cast<std::uint32_t>(ranges.size());
+                    ranges.push_back(r);
+                    mScratchCursor[si] = running;
+                    running += mScratchCounts[si];
+                }
+
+                std::vector<SceneUtil::DynamicRigidBatchDrawable::DrawItem> items(running);
+                osg::BoundingBoxf totalBounds;
+                totalBounds.init();
+
+                for (const PendingInstance& pi : part.pending)
+                {
+                    const auto& slice = snap.prototypes[pi.protoIndex];
+                    const std::uint32_t sb = slice.subBatchIndex;
+                    const std::uint32_t dst = mScratchCursor[sb]++;
+                    SceneUtil::DynamicRigidBatchDrawable::DrawItem& di = items[dst];
+                    di.indexOffset = slice.indexOffset;
+                    di.indexCount = slice.indexCount;
+                    di.worldMatrix = pi.worldMatrix;
+                    di.worldBounds = pi.worldBounds;
+
+                    ranges[mScratchRangeSlot[sb]].bounds.expandBy(pi.worldBounds);
+                    totalBounds.expandBy(pi.worldBounds);
+                }
+
+                part.drawable->publishFrame(frameTag, part.snapshot, std::move(items), std::move(ranges), totalBounds);
+                ++pit;
+            }
+
+            if (!tileHasAny && tile.partitions.empty())
+            {
+                if (++tile.emptyFrames >= kEmptyFramesBeforeCleanup)
+                {
+                    if (tit->first.kind == Kind::Prop)
+                        mPropRoot->removeChild(tile.group);
+                    else
+                        mActorRigidRoot->removeChild(tile.group);
+                    mUnrefQueue.push(std::make_shared<osg::ref_ptr<osg::Group>>(std::move(tile.group)));
+                    tit = mTiles.erase(tit);
+                    ++mTileGeneration;
+                    continue;
+                }
+            }
+            else
+            {
+                tile.emptyFrames = 0;
+            }
+            ++tit;
+        }
+
+        if (sDebug && (frameTag % 60 == 0 || debugCollects > 0 || debugRebuilds > 0))
+        {
+            const double updMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
+            std::size_t totalPropPieces = 0, hiddenProps = 0, totalActorPieces = 0, hiddenActors = 0;
+            for (const auto& [r, e] : mPropEntries)
+            {
+                totalPropPieces += e.pieces.size();
+                if (e.hiddenActive) ++hiddenProps;
+            }
+            for (const auto& [r, e] : mActorEntries)
+            {
+                totalActorPieces += e.pieces.size();
+                if (e.hiddenActive) ++hiddenActors;
+            }
+            std::size_t totalParts = 0, totalPending = 0, totalDrawables = 0;
+            for (const auto& [tk, tile] : mTiles)
+            {
+                totalParts += tile.partitions.size();
+                for (const auto& [pk, part] : tile.partitions)
+                {
+                    if (!part.pending.empty()) ++totalDrawables;
+                    totalPending += part.pending.size();
+                }
+            }
+            Log(Debug::Info) << "DynamicRigidBatcher f=" << frameTag
+                             << " updMs=" << updMs << " collects=" << debugCollects << " rebuilds=" << debugRebuilds
+                             << " props=" << mPropEntries.size() << "(hidden=" << hiddenProps << ",pieces=" << totalPropPieces << ")"
+                             << " actors=" << mActorEntries.size() << "(hidden=" << hiddenActors << ",pieces=" << totalActorPieces << ")"
+                             << " tiles=" << mTiles.size() << " parts=" << totalParts
+                             << " activeDrawables=" << totalDrawables << " instances=" << totalPending;
+        }
+    }
+}

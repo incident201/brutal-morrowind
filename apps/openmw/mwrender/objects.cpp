@@ -16,6 +16,7 @@
 #include "animation.hpp"
 #include "corpsebatcher.hpp"
 #include "creatureanimation.hpp"
+#include "dynamicrigidbatcher.hpp"
 #include "esm4npcanimation.hpp"
 #include "npcanimation.hpp"
 #include "sceneryrepair.hpp"
@@ -30,11 +31,16 @@ namespace MWRender
         , mResourceSystem(resourceSystem)
         , mUnrefQueue(unrefQueue)
         , mCorpseBatcher(std::make_unique<CorpseBatcher>(rootNode, unrefQueue))
+        , mDynamicRigidBatcher(std::make_unique<DynamicRigidBatcher>(rootNode, unrefQueue))
     {
+        mCorpseBatcher->setDynamicRigidBatcher(mDynamicRigidBatcher.get());
     }
 
     Objects::~Objects()
     {
+        if (mCorpseBatcher)
+            mCorpseBatcher->setDynamicRigidBatcher(nullptr);
+        mDynamicRigidBatcher.reset();
         mCorpseBatcher.reset();
         mObjects.clear();
 
@@ -115,10 +121,13 @@ namespace MWRender
         }
 
         osg::ref_ptr<ObjectAnimation> anim(new ObjectAnimation(ptr, animationMesh, mResourceSystem, animated, allowLight));
+        ObjectAnimation* animRaw = anim.get();
         anim->setCorpseBatcher(mCorpseBatcher.get());
         mObjects.emplace(ptr.mRef, std::move(anim));
         if (!animated && ptr.getType() == ESM::REC_CONT)
             repairSceneryBase(*ptr.getRefData().getBaseNode(), mesh);
+        if (mDynamicRigidBatcher && !animated && isPotentiallyDynamicCellObject(ptr))
+            mDynamicRigidBatcher->registerProp(ptr, animRaw);
     }
 
     void Objects::insertCreature(const MWWorld::Ptr& ptr, const std::string& mesh, bool weaponsShields)
@@ -149,6 +158,8 @@ namespace MWRender
             if (auto* armed = dynamic_cast<CreatureWeaponAnimation*>(listener); armed && !animationMesh.empty())
                 ptr.getClass().getInventoryStore(ptr).setInvListener(armed);
             ptr.getClass().getContainerStore(ptr).setContListener(listener);
+            if (mDynamicRigidBatcher)
+                mDynamicRigidBatcher->registerActor(ptr, listener);
         }
     }
 
@@ -174,12 +185,16 @@ namespace MWRender
             {
                 ptr.getClass().getInventoryStore(ptr).setInvListener(listener);
                 ptr.getClass().getInventoryStore(ptr).setContListener(listener);
+                if (mDynamicRigidBatcher)
+                    mDynamicRigidBatcher->registerActor(ptr, listener);
             }
         }
     }
 
     bool Objects::removeObject(const MWWorld::Ptr& ptr)
     {
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->unregister(ptr.mRef);
         if (mCorpseBatcher)
             mCorpseBatcher->unbake(ptr.mRef);
         if (!ptr.getRefData().getBaseNode())
@@ -220,6 +235,8 @@ namespace MWRender
 
     void Objects::removeCell(const MWWorld::CellStore* store)
     {
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->removeCell(store);
         if (mCorpseBatcher)
             mCorpseBatcher->removeCell(store);
         for (PtrAnimationMap::iterator iter = mObjects.begin(); iter != mObjects.end();)
@@ -254,6 +271,8 @@ namespace MWRender
     {
         if (mCorpseBatcher)
             mCorpseBatcher->unbake(old.mRef);
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->updatePtr(old.mRef, cur);
         osg::ref_ptr<osg::Node> objectNode = cur.getRefData().getBaseNode();
         if (!objectNode)
             return;
@@ -291,6 +310,12 @@ namespace MWRender
             return iter->second.get();
 
         return nullptr;
+    }
+
+    void Objects::updateDynamicRigidBatch(unsigned int frameNumber)
+    {
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->update(frameNumber);
     }
 
 }

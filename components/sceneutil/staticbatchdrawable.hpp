@@ -206,6 +206,16 @@ namespace SceneUtil
 
         PartitionStateResult buildPartitionStateSet(
             const osg::StateSet* sampleStateSet, const std::vector<const osg::StateSet*>& subGroupStateSets);
+
+        struct LocalFrustum
+        {
+            osg::Vec4f planes[5];
+            int count = 4;
+        };
+
+        LocalFrustum extractLocalFrustum(const osg::Matrixd& mv, const osg::Matrixd& proj);
+        bool intersectsFrustum(const osg::BoundingBoxf& bb, const LocalFrustum& frustum);
+        osg::BoundingBoxf transformBoundingBox(const osg::BoundingBoxf& localBox, const osg::Matrixd& mat);
     }
 }
 

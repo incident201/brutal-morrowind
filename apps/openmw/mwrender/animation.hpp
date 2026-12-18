@@ -699,6 +699,10 @@ namespace MWRender
         virtual void setVampire(bool vampire) {}
         void setAlpha(float actorFade, float alpha);
         float getAlpha() const { return std::min(mActorFade, mAlpha); }
+
+        SceneUtil::Skeleton* getSkeleton() const { return mSkeleton; }
+        bool hasGlowUpdater() const { return mGlowUpdater != nullptr; }
+        bool hasAnimSources() const { return !mAnimSources.empty(); }
         virtual void setPitchFactor(float factor) {}
         virtual void attachArrow() {}
         virtual void detachArrow() {}

@@ -29,6 +29,7 @@
 
 #include "actoranimation.hpp"
 #include "animation.hpp"
+#include "dynamicrigidbatcher.hpp"
 #include "objectpaging.hpp"
 #include "vismask.hpp"
 
@@ -362,7 +363,7 @@ namespace MWRender
                     mValid = false;
                     return false;
                 }
-                if ((mask & Mask_Actor) == 0)
+                if ((mask & (Mask_Actor | Mask_ActorPickOnly)) == 0)
                 {
                     if (node.getName() == "Brutal Invisible Pipeline Prewarm")
                         return false;
@@ -574,7 +575,7 @@ namespace MWRender
                     mValid = false;
                     return false;
                 }
-                if ((mask & Mask_Object) == 0)
+                if ((mask & (Mask_Object | Mask_ObjectPickOnly)) == 0)
                 {
                     if (node.getName() == "Brutal Invisible Pipeline Prewarm")
                         return false;
@@ -773,10 +774,17 @@ namespace MWRender
                 return false;
         }
 
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, true);
+
         // Single-pass validation + snapshot (avoids traversing the entire skeleton twice).
         std::vector<BakedPiece> pieces;
         if (!snapshotCorpse(*baseNode, pieces))
+        {
+            if (mDynamicRigidBatcher)
+                mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, false);
             return false;
+        }
 
         const auto pos = ptr.getRefData().getPosition().asVec3();
         const MWWorld::CellStore* cell = ptr.getCell();
@@ -806,14 +814,27 @@ namespace MWRender
         if (mEntries.contains(ptr.mRef))
             return true;
         auto* baseNode = ptr.getRefData().getBaseNode();
-        if (!baseNode || (baseNode->getNodeMask() & Mask_Object) == 0)
+        if (!baseNode || (baseNode->getNodeMask() & (Mask_Object | Mask_ObjectPickOnly)) == 0)
             return false;
         if (!ptr.getRefData().getAnimationState().mShieldProjectiles.empty())
             return false;
 
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, true);
+        if ((baseNode->getNodeMask() & Mask_Object) == 0)
+        {
+            if (mDynamicRigidBatcher)
+                mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, false);
+            return false;
+        }
+
         std::vector<BakedPiece> pieces;
         if (!snapshotProp(*baseNode, pieces))
+        {
+            if (mDynamicRigidBatcher)
+                mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, false);
             return false;
+        }
 
         const auto pos = ptr.getRefData().getPosition().asVec3();
         const MWWorld::CellStore* cell = ptr.getCell();
@@ -910,6 +931,8 @@ namespace MWRender
             }
         }
         mEntries.erase(it);
+        if (mDynamicRigidBatcher)
+            mDynamicRigidBatcher->setCorpseBatched(ref, false);
     }
 
     void CorpseBatcher::pruneMergedStateCache()
