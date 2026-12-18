@@ -70,6 +70,7 @@ namespace MWRender
 
         /// Registers an eligible non-animated ObjectAnimation prop for dynamic rigid batching.
         bool registerProp(const MWWorld::Ptr& ptr, ObjectAnimation* anim);
+        bool hasProp(const MWWorld::LiveCellRefBase* ref) const { return mPropEntries.contains(ref); }
 
         /// Registers an eligible non-player ActorAnimation so its non-skinned rigid bone parts
         /// (heads without MorphGeometry, hair, hands, feet, rigid armor, weapons, shields,
@@ -129,8 +130,12 @@ namespace MWRender
             Kind kind = Kind::Prop;
             std::int32_t tx = 0;
             std::int32_t ty = 0;
+            std::int32_t tz = 0;
 
-            bool operator==(const TileKey& o) const { return kind == o.kind && tx == o.tx && ty == o.ty; }
+            bool operator==(const TileKey& o) const
+            {
+                return kind == o.kind && tx == o.tx && ty == o.ty && tz == o.tz;
+            }
         };
 
         struct TileKeyHash
@@ -140,6 +145,7 @@ namespace MWRender
                 std::size_t h = static_cast<std::size_t>(k.kind);
                 h ^= static_cast<std::size_t>(static_cast<std::uint32_t>(k.tx)) + 0x9e3779b9u + (h << 6) + (h >> 2);
                 h ^= static_cast<std::size_t>(static_cast<std::uint32_t>(k.ty)) + 0x9e3779b9u + (h << 6) + (h >> 2);
+                h ^= static_cast<std::size_t>(static_cast<std::uint32_t>(k.tz)) + 0x9e3779b9u + (h << 6) + (h >> 2);
                 return h;
             }
         };

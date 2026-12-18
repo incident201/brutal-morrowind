@@ -333,10 +333,21 @@ namespace MWPhysics
                 || (b.GetObjectLayer() == ObjectLayers::ACTOR && Layers::group(a.GetObjectLayer()) == Layers::PROP))
             {
                 const auto& actor = a.GetObjectLayer() == ObjectLayers::ACTOR ? a : b;
+                const auto& prop = &actor == &a ? b : a;
                 const auto towardsProp = &actor == &a ? manifold.mWorldSpaceNormal : -manifold.mWorldSpaceNormal;
                 const auto point = manifold.GetWorldSpaceContactPointOn1(0);
+                // Prevent an infinite-mass kinematic actor capsule from bulldozing heavy
+                // non-liftable furniture (bookcases, desks, cabinets, heavy tables >= 65 kg)
+                // sideways when ramming into it (even along upper shelves above actor COM+24);
+                // MovementSolver still keeps furniture solid.
+                if (towardsProp.GetZ() <= 0.35f && prop.GetObjectLayer() == ObjectLayers::FURNITURE
+                    && prop.IsDynamic() && prop.GetMotionProperties()->GetInverseMass() <= 1.f / 65.f
+                    && !isFlyingBody(prop.GetID()))
+                {
+                    settings.mIsSensor = true;
+                }
                 // Keep props from sticking flat on top of an actor's bounding box crown.
-                if (towardsProp.GetZ() > 0.35f || point.GetZ() > actor.GetCenterOfMassPosition().GetZ() + 24.f)
+                else if (towardsProp.GetZ() > 0.35f || point.GetZ() > actor.GetCenterOfMassPosition().GetZ() + 24.f)
                 {
                     settings.mCombinedFriction = 0.f;
                     settings.mCombinedRestitution = std::max(settings.mCombinedRestitution, 0.2f);

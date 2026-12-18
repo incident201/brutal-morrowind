@@ -6569,6 +6569,8 @@ namespace MWRender
                 clearRagdollGarmentCoverage();
             neckNode->second->addChild(prepared->lower);
             headNode->second->addChild(prepared->upper);
+            if (mSkeleton)
+                mSkeleton->bumpStructureVersion();
             prepared->committed=true;
             for(auto& retainedRig:prepared->retainedRigs)
                 retainedRig.geometry->setBonePoseOverrides(std::move(retainedRig.poses));
@@ -7781,6 +7783,8 @@ namespace MWRender
                     bone->addChild(mNockedArrow);
                 bone->removeChild(arrow);
                 mNockedArrow->addChild(arrow);
+                if (mSkeleton)
+                    mSkeleton->bumpStructureVersion();
                 osg::ComputeBoundsVisitor bounds;
                 arrow->accept(bounds);
                 // The nock is the back end of the shaft.

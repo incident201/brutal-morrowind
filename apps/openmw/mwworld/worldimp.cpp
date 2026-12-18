@@ -2850,7 +2850,7 @@ namespace MWWorld
             if (!collectSupportedProps(support, mRendering->getCullSafeBoundingBox(support), cargo,
                     object->isDynamic() ? nullptr : object))
                 return false;
-            if (entry.shift.z() > .05f)
+            if (entry.shift.length2() > .05f * .05f)
                 for (std::size_t i = before; i < cargo.size(); ++i)
                     liftedCargo.emplace_back(cargo[i], entry.shift);
         }
@@ -4022,15 +4022,61 @@ namespace MWWorld
         const osg::Vec3f& renderedPosition, const osg::Quat& renderedRotation, bool authoritativeChanged)
     {
         Ptr updated = ptr;
+        const auto* object = mPhysics->getObject(ptr);
         if (authoritativeChanged)
         {
-            // World/cell/save state always follows the actual completed body.
-            updated = moveObject(ptr, position, false, false);
-            ESM::Position pose = updated.getRefData().getPosition();
-            const osg::Vec3f angles = Misc::toEulerAnglesZYX(rotation);
-            for (int axis = 0; axis < 3; ++axis)
-                pose.rot[axis] = angles[axis];
-            updated.getRefData().setPosition(pose);
+            // Fast path when a non-player prop stays inside its current cell: update
+            // RefData once, blacklist paging once per object, and avoid the redundant
+            // mRendering->moveObject() that moveAndRotateObject() immediately overwrites.
+            CellStore* currCell = ptr.isInCell() ? ptr.getCell() : nullptr;
+            bool sameCell = false;
+            if (currCell && ptr != mPlayer->getPlayer())
+            {
+                if (!currCell->isExterior())
+                {
+                    sameCell = true;
+                }
+                else
+                {
+                    const auto* cellRecord = currCell->getCell();
+                    const ESM::RefId worldspaceId = cellRecord->getWorldSpace();
+                    const ESM::ExteriorCellLocation loc
+                        = ESM::positionToExteriorCellLocation(position.x(), position.y(), worldspaceId);
+                    sameCell = (loc.mX == cellRecord->getGridX() && loc.mY == cellRecord->getGridY());
+                }
+            }
+
+            if (sameCell)
+            {
+                ESM::Position pose = updated.getRefData().getPosition();
+                pose.pos[0] = position.x();
+                pose.pos[1] = position.y();
+                pose.pos[2] = position.z();
+                const osg::Vec3f angles = Misc::toEulerAnglesZYX(rotation);
+                for (int axis = 0; axis < 3; ++axis)
+                    pose.rot[axis] = angles[axis];
+                updated.getRefData().setPosition(pose);
+                if (!object || !object->isPagingBlacklisted())
+                {
+                    mRendering->pagingBlacklistObject(mStore.find(updated.getCellRef().getRefId()), updated);
+                    mWorldScene->removeFromPagedRefs(updated);
+                    if (object)
+                        object->setPagingBlacklisted(true);
+                }
+            }
+            else
+            {
+                // World/cell/save state always follows the actual completed body.
+                updated = moveObject(ptr, position, false, false);
+                ESM::Position pose = updated.getRefData().getPosition();
+                const osg::Vec3f angles = Misc::toEulerAnglesZYX(rotation);
+                for (int axis = 0; axis < 3; ++axis)
+                    pose.rot[axis] = angles[axis];
+                updated.getRefData().setPosition(pose);
+                object = mPhysics->getObject(updated);
+                if (object)
+                    object->setPagingBlacklisted(true);
+            }
         }
         if (!updated.getRefData().getBaseNode())
             return;
@@ -4066,7 +4112,7 @@ namespace MWWorld
                 return false;
             });
         }
-        if (const auto* object = mPhysics->getObject(updated))
+        if (object)
         {
             if (const auto* profile = object->getScenery(); profile && profile->sections)
                 MWRender::bendSack(*updated.getRefData().getBaseNode(), *profile->sections, object->sackPose());

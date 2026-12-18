@@ -92,6 +92,8 @@ namespace MWPhysics
         // belong to the same completed-step snapshot.
         bool takeDynamicTransforms(const JPH::RMat44& renderedCenterOfMass,
             JPH::RMat44& authoritative, JPH::RMat44& rendered, bool& authoritativeChanged);
+        bool isPagingBlacklisted() const { return mPagingBlacklisted; }
+        void setPagingBlacklisted(bool blacklisted) const { mPagingBlacklisted = blacklisted; }
         /// @brief update object shape
         /// @return true if shape changed
         bool animateCollisionShapes();
@@ -127,6 +129,7 @@ namespace MWPhysics
         bool mDynamicTransformReady = false;
         bool mSheet = false;
         JPH::Vec3 mSheetNormal = JPH::Vec3::sAxisZ();
+        mutable bool mPagingBlacklisted = false;
     };
 }
 

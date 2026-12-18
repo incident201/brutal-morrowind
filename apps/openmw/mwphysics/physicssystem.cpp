@@ -200,6 +200,7 @@ namespace MWPhysics
         mWater.reset();
         mHeightFields.clear();
         mObjects.clear();
+        mStaticSceneryRefs.clear();
         mPushRagdolls.clear();
         mSuperKickSources.clear();
         mSuperKickVictims.clear();
@@ -689,6 +690,7 @@ namespace MWPhysics
         if (auto foundObject = mObjects.find(ptr.mRef); foundObject != mObjects.end())
         {
             mAnimatedObjects.erase(foundObject->second.get());
+            mStaticSceneryRefs.erase(ptr.mRef);
 
             mObjects.erase(foundObject);
         }
@@ -739,6 +741,11 @@ namespace MWPhysics
                 mRagdolls.erase(found);
                 mRagdolls.emplace(updated.mRef, std::move(ragdoll));
             }
+        }
+        if (old.mRef != updated.mRef)
+        {
+            if (mStaticSceneryRefs.erase(old.mRef) > 0)
+                mStaticSceneryRefs.insert(updated.mRef);
         }
         if (auto foundObject = mObjects.find(old.mRef); foundObject != mObjects.end())
             foundObject->second->updatePtr(updated);
@@ -3787,8 +3794,16 @@ namespace MWPhysics
         }
         object.setScenery(found->second);
         if (ptr.getRefData().getReleasedMotion())
+        {
             if (const float mass = getSceneryMass(ptr); mass > 0.f)
+            {
+                mStaticSceneryRefs.erase(ptr.mRef);
                 mTaskScheduler->addSleepingProp(mObjects.at(ptr.mRef), {}, mass);
+                return;
+            }
+        }
+        if (!object.isDynamic())
+            mStaticSceneryRefs.insert(ptr.mRef);
     }
 
     float PhysicsSystem::getSceneryMass(const MWWorld::ConstPtr& ptr) const

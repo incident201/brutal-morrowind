@@ -1011,17 +1011,36 @@ namespace MWPhysics
                 }
 
                 float dynDt = 0.f;
+                const unsigned stepsLeft = numSteps - step;
                 if (!activeDynamics && !mHasUnsettledHistory)
                 {
                     // Sleeping fast-path: keep cooldowns/hooks on the normal 60Hz tick.
                     dynDt = dt;
                     mDynamicsTimeAccum = timeAccum;
                 }
-                else if (numSteps > 1 || slidingPlayer || !pushes.motors().empty())
+                else if (numSteps > 1)
                 {
-                    // Multi-step catch-up or active slide/body-push: run full actor step.
-                    dynDt = dt;
-                    mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dt);
+                    // Multi-step catch-up: consume ONLY the remaining dynamics time needed
+                    // to align with the actor clock without double-counting any prior
+                    // intermediate 120Hz half-step.
+                    const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
+                    const float reservedForLater = static_cast<float>(stepsLeft - 1) * dt;
+                    dynDt = std::clamp(totalToConsume - reservedForLater, 0.f, dt);
+                    if (dynDt > 1e-4f)
+                        mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
+                    else
+                        dynDt = 0.f;
+                }
+                else if (slidingPlayer || !pushes.motors().empty())
+                {
+                    // Active slide or body-push: flush remaining dynamics debt up to dt
+                    // without double-counting time already advanced by a prior half-step.
+                    const float available = std::max(0.f, mDynamicsTimeAccum - timeAccum);
+                    dynDt = std::min(dt, available > 1e-4f ? available : mDynamicsTimeAccum);
+                    if (dynDt > 1e-4f)
+                        mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
+                    else
+                        dynDt = 0.f;
                 }
                 else if (mDynamicsTimeAccum >= dt * 0.95f)
                 {

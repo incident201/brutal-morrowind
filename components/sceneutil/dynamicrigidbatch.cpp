@@ -39,17 +39,42 @@ namespace SceneUtil
         setDataVariance(osg::Object::STATIC);
     }
 
-    void DynamicRigidBatchDrawable::publishFrame(std::uint64_t frameTag, std::shared_ptr<const Snapshot> snapshot,
-        std::vector<DrawItem>&& items, std::vector<SubBatchRange>&& subRanges, const osg::BoundingBoxf& totalBounds)
+    DynamicRigidBatchDrawable::FrameSlot* DynamicRigidBatchDrawable::acquireWriteSlot(std::uint64_t frameTag)
     {
-        FrameSlot& slot = mFrames[frameTag % kRingSize];
-        slot.snapshot = std::move(snapshot);
-        slot.items = std::move(items);
-        slot.subRanges = std::move(subRanges);
-        slot.totalBounds = totalBounds;
-        slot.frameTag.store(frameTag, std::memory_order_release);
-        mLatestFrameTag.store(frameTag, std::memory_order_release);
+        FrameSlot& preferred = mFrames[frameTag % kRingSize];
+        if (preferred.activeReaders.load(std::memory_order_acquire) == 0)
+        {
+            // Dekker seq_cst pair with ReaderGuard::tryAcquire guarantees neither
+            // x86 store buffers nor ARM64 reordering can let writer and reader overlap.
+            preferred.frameTag.store(0, std::memory_order_seq_cst);
+            if (preferred.activeReaders.load(std::memory_order_seq_cst) == 0)
+                return &preferred;
+        }
 
+        FrameSlot* oldestFree = nullptr;
+        std::uint64_t oldestTag = UINT64_MAX;
+        for (FrameSlot& cand : mFrames)
+        {
+            if (cand.activeReaders.load(std::memory_order_acquire) != 0)
+                continue;
+            const std::uint64_t t = cand.frameTag.load(std::memory_order_acquire);
+            if (!oldestFree || t < oldestTag)
+            {
+                oldestFree = &cand;
+                oldestTag = t;
+            }
+        }
+        if (oldestFree)
+        {
+            oldestFree->frameTag.store(0, std::memory_order_seq_cst);
+            if (oldestFree->activeReaders.load(std::memory_order_seq_cst) == 0)
+                return oldestFree;
+        }
+        return nullptr;
+    }
+
+    void DynamicRigidBatchDrawable::updateBoundsHysteresis(const osg::BoundingBoxf& totalBounds)
+    {
         // Hysteresis bounding box (±32u padding) to avoid dirtying parent Group bounds every frame.
         if (!totalBounds.valid())
         {
@@ -84,14 +109,40 @@ namespace SceneUtil
         }
     }
 
+    void DynamicRigidBatchDrawable::commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag,
+        const std::shared_ptr<const Snapshot>& snapshot, const osg::BoundingBoxf& totalBounds)
+    {
+        if (!slot)
+            return;
+        if (slot->snapshot.get() != snapshot.get())
+            slot->snapshot = snapshot;
+        slot->totalBounds = totalBounds;
+        slot->frameTag.store(frameTag, std::memory_order_release);
+        mLatestFrameTag.store(frameTag, std::memory_order_release);
+        updateBoundsHysteresis(totalBounds);
+    }
+
+    void DynamicRigidBatchDrawable::publishFrame(std::uint64_t frameTag, std::shared_ptr<const Snapshot> snapshot,
+        std::vector<DrawItem>&& items, std::vector<SubBatchRange>&& subRanges, const osg::BoundingBoxf& totalBounds)
+    {
+        FrameSlot* slot = acquireWriteSlot(frameTag);
+        if (!slot)
+            return;
+        slot->items = std::move(items);
+        slot->subRanges = std::move(subRanges);
+        commitWriteSlot(slot, frameTag, snapshot, totalBounds);
+    }
+
     void DynamicRigidBatchDrawable::publishEmpty(std::uint64_t frameTag)
     {
-        FrameSlot& slot = mFrames[frameTag % kRingSize];
-        slot.snapshot.reset();
-        slot.items.clear();
-        slot.subRanges.clear();
-        slot.totalBounds.init();
-        slot.frameTag.store(frameTag, std::memory_order_release);
+        FrameSlot* slot = acquireWriteSlot(frameTag);
+        if (!slot)
+            return;
+        slot->snapshot.reset();
+        slot->items.clear();
+        slot->subRanges.clear();
+        slot->totalBounds.init();
+        slot->frameTag.store(frameTag, std::memory_order_release);
         mLatestFrameTag.store(frameTag, std::memory_order_release);
         if (mPaddedBounds.valid())
         {
@@ -167,22 +218,44 @@ namespace SceneUtil
         if (const osg::FrameStamp* fs = state.getFrameStamp())
             targetTag = fs->getFrameNumber();
 
-        const FrameSlot* activeSlot = nullptr;
-        if (targetTag != 0)
+        struct ReaderGuard
         {
-            const FrameSlot& cand = mFrames[targetTag % kRingSize];
-            if (cand.frameTag.load(std::memory_order_acquire) == targetTag)
-                activeSlot = &cand;
-        }
-        if (!activeSlot)
-        {
-            const std::uint64_t latest = mLatestFrameTag.load(std::memory_order_acquire);
-            if (latest == 0)
-                return;
-            const FrameSlot& cand = mFrames[latest % kRingSize];
-            if (cand.frameTag.load(std::memory_order_acquire) == latest)
-                activeSlot = &cand;
-        }
+            const FrameSlot* slot = nullptr;
+            ReaderGuard() = default;
+            ~ReaderGuard()
+            {
+                if (slot)
+                    slot->activeReaders.fetch_sub(1, std::memory_order_release);
+            }
+            bool tryAcquire(const FrameSlot& cand, std::uint64_t expectedTag)
+            {
+                cand.activeReaders.fetch_add(1, std::memory_order_seq_cst);
+                if (cand.frameTag.load(std::memory_order_seq_cst) == expectedTag)
+                {
+                    slot = &cand;
+                    return true;
+                }
+                cand.activeReaders.fetch_sub(1, std::memory_order_release);
+                return false;
+            }
+        };
+
+        ReaderGuard readerGuard;
+        auto acquireTag = [&](std::uint64_t tag) -> bool {
+            if (tag == 0)
+                return false;
+            if (readerGuard.tryAcquire(mFrames[tag % kRingSize], tag))
+                return true;
+            for (const FrameSlot& cand : mFrames)
+                if (readerGuard.tryAcquire(cand, tag))
+                    return true;
+            return false;
+        };
+
+        if (!acquireTag(targetTag))
+            acquireTag(mLatestFrameTag.load(std::memory_order_acquire));
+
+        const FrameSlot* activeSlot = readerGuard.slot;
         if (!activeSlot || !activeSlot->snapshot || activeSlot->items.empty() || activeSlot->subRanges.empty())
             return;
 

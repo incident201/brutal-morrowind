@@ -143,6 +143,7 @@ namespace MWRender
             Kind kind = Kind::Corpse;
             int tileX = 0;
             int tileY = 0;
+            int tileZ = 0;
             int sub = 0;
             auto operator<=>(const BucketKey&) const = default;
         };

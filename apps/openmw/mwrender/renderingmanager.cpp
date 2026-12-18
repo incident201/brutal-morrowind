@@ -943,8 +943,11 @@ namespace MWRender
     void RenderingManager::moveAndRotateObject(const MWWorld::Ptr& ptr, const osg::Vec3f& pos, const osg::Quat& rot)
     {
         if (mObjects)
-            if (auto* batcher = mObjects->getCorpseBatcher())
+        {
+            if (auto* batcher = mObjects->getCorpseBatcher(); batcher && batcher->bakedCount() != 0)
                 batcher->unbake(ptr.mRef);
+            mObjects->notifyPropDynamic(ptr);
+        }
         if (ptr == mCamera->getTrackingPtr() && !mCamera->isVanityOrPreviewModeEnabled())
             mCamera->rotateCameraToTrackingPtr();
         auto* node = ptr.getRefData().getBaseNode();
@@ -1214,6 +1217,8 @@ namespace MWRender
         {
             if (mCorpseBatchRoot && &group == mCorpseBatchRoot)
                 return;
+            if (mPropBatchRoot && &group == mPropBatchRoot)
+                return;
             if (mDynamicRigidBatchRoot && &group == mDynamicRigidBatchRoot)
                 return;
             osgUtil::IntersectionVisitor::apply(group);
@@ -1226,7 +1231,7 @@ namespace MWRender
                 return;
             }
             const auto* previous = mSplitActor;
-            if (transform.getNodeMask() == Mask_Actor)
+            if (transform.getNodeMask() == Mask_Actor || transform.getNodeMask() == Mask_ActorPickOnly)
             {
                 if (const auto* ptr = SceneUtil::findUserData<MWWorld::Ptr>(transform))
                 {
@@ -1253,12 +1258,14 @@ namespace MWRender
         void setIgnoreMissileItems(bool ignore) { mIgnoreMissileItems = ignore; }
         void setSkipRagdolls(bool skip) { mSkipRagdolls = skip; }
         void setCorpseBatchRoot(const osg::Group* root) { mCorpseBatchRoot = root; }
+        void setPropBatchRoot(const osg::Group* root) { mPropBatchRoot = root; }
         void setDynamicRigidBatchRoot(const osg::Group* root) { mDynamicRigidBatchRoot = root; }
 
     private:
         std::span<const MWWorld::Ptr> mIgnoreList;
         const ActorAnimation* mSplitActor = nullptr;
         const osg::Group* mCorpseBatchRoot = nullptr;
+        const osg::Group* mPropBatchRoot = nullptr;
         const osg::Group* mDynamicRigidBatchRoot = nullptr;
         bool mContainsPagedRefs = false;
         bool mIgnoreMissileItems = false;
@@ -1278,6 +1285,8 @@ namespace MWRender
         mIntersectionVisitor->setSkipRagdolls(false);
         mIntersectionVisitor->setCorpseBatchRoot(
             mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getBatchRoot() : nullptr);
+        mIntersectionVisitor->setPropBatchRoot(
+            mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getPropBatchRoot() : nullptr);
         mIntersectionVisitor->setDynamicRigidBatchRoot(
             mObjects && mObjects->getDynamicRigidBatcher() ? mObjects->getDynamicRigidBatcher()->getRoot() : nullptr);
 

@@ -82,6 +82,7 @@ namespace MWRender
 
         CorpseBatcher* getCorpseBatcher() const { return mCorpseBatcher.get(); }
         DynamicRigidBatcher* getDynamicRigidBatcher() const { return mDynamicRigidBatcher.get(); }
+        void notifyPropDynamic(const MWWorld::Ptr& ptr);
         void updateDynamicRigidBatch(unsigned int frameNumber);
 
     private:

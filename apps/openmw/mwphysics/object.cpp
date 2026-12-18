@@ -158,35 +158,52 @@ namespace MWPhysics
         // Razor-thin blades, plates and parchment sheets can have a collision
         // half-thickness < 0.3u, allowing heavy contacts to push their COM across
         // a one-sided static floor triangle in a single solver step. Guarantee a
-        // safe minimum collision half-thickness (~0.6u = ~8mm) along any thin axis.
+        // safe minimum collision thickness while NEVER extending below the authored
+        // resting bottom (origMinZ) so plates/books on shelves/tables do not spawn
+        // intersecting their supporting surface.
         constexpr float minHalfThickness = 0.85f;
+        const float origMinZ = bounds.mMin.GetZ();
         const JPH::Vec3 ext = bounds.GetExtent();
         for (int axis = 0; axis < 3; ++axis)
         {
             if (ext[axis] >= minHalfThickness)
                 continue;
             const float delta = minHalfThickness - ext[axis];
-            JPH::Vec3 offset = JPH::Vec3::sZero();
-            offset.SetComponent(axis, delta);
             const std::size_t baseCount = hull.mPoints.size();
             hull.mPoints.reserve(baseCount * 2);
-            for (std::size_t i = 0; i < baseCount; ++i)
+            if (axis == 2)
             {
-                const JPH::Vec3 p = hull.mPoints[i];
-                hull.mPoints[i] = p + offset;
-                hull.mPoints.push_back(p - offset);
+                // Expand thin Z-axis upward only so the resting base stays flush.
+                const JPH::Vec3 upOffset(0.f, 0.f, 2.f * delta);
+                for (std::size_t i = 0; i < baseCount; ++i)
+                    hull.mPoints.push_back(hull.mPoints[i] + upOffset);
+                bounds.mMax.SetZ(bounds.mMax.GetZ() + 2.f * delta);
             }
-            bounds.ExpandBy(offset);
+            else
+            {
+                JPH::Vec3 offset = JPH::Vec3::sZero();
+                offset.SetComponent(axis, delta);
+                for (std::size_t i = 0; i < baseCount; ++i)
+                {
+                    const JPH::Vec3 p = hull.mPoints[i];
+                    hull.mPoints[i] = p + offset;
+                    hull.mPoints.push_back(p - offset);
+                }
+                bounds.ExpandBy(offset);
+            }
         }
         auto result = hull.Create();
         // Long blades with a thicker crossguard/pommel pass the AABB extent check
         // above while the blade around the COM still has innerRadius < 0.5u,
         // letting a heavy crate crush the COM across a one-sided floor triangle.
-        // Guarantee a minimum inner radius (~1.0u) around the center of mass.
+        // Guarantee a minimum inner radius (~1.0u) around a clamped center so we
+        // never push padded points below the resting base origMinZ.
         constexpr float minInnerRadius = 1.0f;
         if (result.IsValid() && result.Get()->GetInnerRadius() < minInnerRadius)
         {
-            const JPH::Vec3 com = result.Get()->GetCenterOfMass();
+            JPH::Vec3 com = result.Get()->GetCenterOfMass();
+            if (com.GetZ() - minInnerRadius < origMinZ)
+                com.SetZ(origMinZ + minInnerRadius);
             for (int axis = 0; axis < 3; ++axis)
             {
                 JPH::Vec3 d = JPH::Vec3::sZero();

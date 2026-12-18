@@ -155,6 +155,7 @@ namespace SceneUtil
         mNeedToUpdateBoneMatrices = true;
         ++mPoseVersion;
         ++mStructureVersion;
+        ++mCullCacheVersion;
         mBoneCache.clear();
         mBoneCacheInit = false;
     }
@@ -177,7 +178,12 @@ namespace SceneUtil
             mLastUpdatePoseVersion = mPoseVersion;
         }
         else if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
+        {
             mLastCullFrameNumber = nv.getTraversalNumber();
+            if (mDynamicSkinBatch
+                && RigGeometry::tryCullDynamicSkinFastPath(*this, static_cast<osgUtil::CullVisitor*>(&nv)))
+                return;
+        }
 
         osg::Group::traverse(nv);
 

@@ -44,9 +44,11 @@ namespace MWRender
 {
     namespace
     {
-        // Match CorpseBatcher's 1024u spatial tiling (shifted by half a tile so cell origin (0,0)
-        // stays centered in tile (0,0) rather than splitting interior piles across 4 tiles).
-        constexpr float kTileSize = 1024.f;
+        // 3D room/floor-sized spatial tiles (768u XY x 448u Z, shifted by half a tile so cell
+        // origin (0,0,0) stays centered in tile (0,0,0)) keep per-object point-light selection
+        // accurate across rooms and multi-story interiors without splitting local piles.
+        constexpr float kTileSizeXY = 768.f;
+        constexpr float kTileSizeZ = 448.f;
         constexpr std::size_t kMaxVertsPerPrototype = 65535;
         constexpr std::size_t kMaxVertsPerPartition = 500000;
         constexpr std::uint32_t kEmptyFramesBeforeCleanup = 120;
@@ -652,6 +654,8 @@ namespace MWRender
             }
             entry.hiddenActive = false;
         }
+        if (auto skel = entry.skeleton.get())
+            skel->bumpCullCacheVersion();
     }
 
     std::shared_ptr<const DynamicRigidBatcher::ProtoGeometry> DynamicRigidBatcher::getOrBuildProto(
@@ -1437,8 +1441,9 @@ namespace MWRender
             const osg::Vec3d worldPos = worldMat.getTrans();
             const TileKey tk{
                 Kind::Prop,
-                static_cast<std::int32_t>(std::floor((worldPos.x() + 0.5 * kTileSize) / kTileSize)),
-                static_cast<std::int32_t>(std::floor((worldPos.y() + 0.5 * kTileSize) / kTileSize)),
+                static_cast<std::int32_t>(std::floor((worldPos.x() + 0.5 * kTileSizeXY) / kTileSizeXY)),
+                static_cast<std::int32_t>(std::floor((worldPos.y() + 0.5 * kTileSizeXY) / kTileSizeXY)),
+                static_cast<std::int32_t>(std::floor((worldPos.z() + 0.5 * kTileSizeZ) / kTileSizeZ)),
             };
             SpatialTile* tilePtr = nullptr;
 
@@ -1556,8 +1561,9 @@ namespace MWRender
             const osg::Vec3d actorPos = skelToWorld.getTrans();
             const TileKey tk{
                 Kind::ActorRigid,
-                static_cast<std::int32_t>(std::floor((actorPos.x() + 0.5 * kTileSize) / kTileSize)),
-                static_cast<std::int32_t>(std::floor((actorPos.y() + 0.5 * kTileSize) / kTileSize)),
+                static_cast<std::int32_t>(std::floor((actorPos.x() + 0.5 * kTileSizeXY) / kTileSizeXY)),
+                static_cast<std::int32_t>(std::floor((actorPos.y() + 0.5 * kTileSizeXY) / kTileSizeXY)),
+                static_cast<std::int32_t>(std::floor((actorPos.z() + 0.5 * kTileSizeZ) / kTileSizeZ)),
             };
             SpatialTile* tilePtr = nullptr;
 
@@ -1653,6 +1659,15 @@ namespace MWRender
                 const auto& snap = *part.snapshot;
                 const std::size_t numSubs = snap.subBatches.size();
 
+                // Acquire a free slot directly in the 4-frame ring buffer and populate
+                // its pre-allocated vectors in place (zero per-frame heap allocations).
+                auto* writeSlot = part.drawable->acquireWriteSlot(frameTag);
+                if (!writeSlot)
+                {
+                    ++pit;
+                    continue;
+                }
+
                 // Counting-sort instances by subBatchIndex in O(N + S) using reusable scratch buffers.
                 mScratchCounts.assign(numSubs, 0);
                 for (const PendingInstance& pi : part.pending)
@@ -1661,8 +1676,10 @@ namespace MWRender
                     ++mScratchCounts[sb];
                 }
 
-                std::vector<SceneUtil::DynamicRigidBatchDrawable::SubBatchRange> ranges;
-                ranges.reserve(numSubs);
+                auto& ranges = writeSlot->subRanges;
+                ranges.clear();
+                if (ranges.capacity() < numSubs)
+                    ranges.reserve(numSubs);
                 mScratchCursor.assign(numSubs, 0);
                 mScratchRangeSlot.assign(numSubs, UINT32_MAX);
                 std::uint32_t running = 0;
@@ -1681,7 +1698,8 @@ namespace MWRender
                     running += mScratchCounts[si];
                 }
 
-                std::vector<SceneUtil::DynamicRigidBatchDrawable::DrawItem> items(running);
+                auto& items = writeSlot->items;
+                items.resize(running);
                 osg::BoundingBoxf totalBounds;
                 totalBounds.init();
 
@@ -1700,7 +1718,7 @@ namespace MWRender
                     totalBounds.expandBy(pi.worldBounds);
                 }
 
-                part.drawable->publishFrame(frameTag, part.snapshot, std::move(items), std::move(ranges), totalBounds);
+                part.drawable->commitWriteSlot(writeSlot, frameTag, part.snapshot, totalBounds);
                 ++pit;
             }
 

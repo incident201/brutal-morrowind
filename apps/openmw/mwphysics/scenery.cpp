@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <unordered_set>
 
 namespace MWPhysics
 {
@@ -585,6 +586,7 @@ namespace MWPhysics
             const float mass = object->sceneryLoad().mass;
             if (!object->isDynamic())
             {
+                mStaticSceneryRefs.erase(entry.ptr.mRef);
                 mTaskScheduler->addSleepingProp(
                     object, {}, mass, std::nullopt, Misc::Convert::toJolt<JPH::Vec3>(entry.shift));
                 activated.push_back(object.get());
@@ -675,8 +677,43 @@ namespace MWPhysics
 
     std::vector<MWWorld::Ptr> PhysicsSystem::getSceneryImpacts(float duration) const
     {
-        if (mSceneryShapes.empty() || !mTaskScheduler->hasTrackedDynamics())
+        if (mStaticSceneryRefs.empty() || !mTaskScheduler->hasTrackedDynamics())
             return {};
+
+        // Collect live unpromoted static scenery bodies and their world AABBs once so
+        // fast-moving bodies in open space skip NarrowPhaseQuery::CastShape completely.
+        struct StaticSceneryEntry
+        {
+            JPH::BodyID id;
+            JPH::AABox bounds;
+        };
+        std::vector<StaticSceneryEntry> staticScenery;
+        staticScenery.reserve(mStaticSceneryRefs.size());
+        std::unordered_set<JPH::BodyID> staticIds;
+        staticIds.reserve(mStaticSceneryRefs.size());
+        JPH::AABox unionBounds;
+        for (const MWWorld::LiveCellRefBase* ref : mStaticSceneryRefs)
+        {
+            const auto found = mObjects.find(ref);
+            if (found == mObjects.end())
+                continue;
+            const auto& obj = found->second;
+            if (!obj || obj->isDynamic() || !obj->getScenery())
+                continue;
+            const JPH::Body* body = obj->getCollisionObject();
+            if (!body || body->IsDynamic())
+                continue;
+            const auto layer = body->GetObjectLayer();
+            if (layer != ObjectLayers::WORLD && layer != ObjectLayers::RIGID_SURFACE)
+                continue;
+            const JPH::AABox bounds = body->GetWorldSpaceBounds();
+            staticScenery.push_back({ body->GetID(), bounds });
+            staticIds.insert(body->GetID());
+            unionBounds.Encapsulate(bounds);
+        }
+        if (staticScenery.empty())
+            return {};
+
         // Only a body on an actual collision course can convert a fixed
         // furnishing. An AABB overlap alone wakes neighbouring shelves through
         // walls and makes idle clutter consume simulation time.
@@ -686,21 +723,22 @@ namespace MWPhysics
         std::vector<MWWorld::Ptr> result;
         struct Candidates final : JPH::BodyFilter
         {
-            const PhysicsTaskScheduler& mScheduler;
+            const std::unordered_set<JPH::BodyID>& mStaticIds;
 
-            explicit Candidates(const PhysicsTaskScheduler& scheduler)
-                : mScheduler(scheduler)
+            explicit Candidates(const std::unordered_set<JPH::BodyID>& staticIds)
+                : mStaticIds(staticIds)
             {
+            }
+            bool ShouldCollide(const JPH::BodyID& bodyID) const override
+            {
+                return mStaticIds.contains(bodyID);
             }
             bool ShouldCollideLocked(const JPH::Body& body) const override
             {
-                if (body.GetObjectLayer() != ObjectLayers::WORLD && body.GetObjectLayer() != ObjectLayers::RIGID_SURFACE)
-                    return false;
-                const auto* object = dynamic_cast<const Object*>(mScheduler.getUserPointer(&body));
-                return object && object->getScenery();
+                return mStaticIds.contains(body.GetID());
             }
         };
-        const Candidates filter(*mTaskScheduler);
+        const Candidates filter(staticIds);
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         const float dt = std::clamp(duration, 1.f / 60.f, .08f);
@@ -717,9 +755,29 @@ namespace MWPhysics
             if (motion.LengthSq()
                 < JPH::Square(std::max(layer == ObjectLayers::RAGDOLL ? 115.f : 34.f, invMass * 120.f)))
                 continue;
+
+            const JPH::Vec3 disp = motion * dt;
+            JPH::AABox swept = body->GetWorldSpaceBounds();
+            JPH::AABox endBox = swept;
+            endBox.Translate(disp);
+            swept.Encapsulate(endBox);
+            if (!swept.Overlaps(unionBounds))
+                continue;
+            bool overlapsAny = false;
+            for (const auto& sc : staticScenery)
+            {
+                if (swept.Overlaps(sc.bounds))
+                {
+                    overlapsAny = true;
+                    break;
+                }
+            }
+            if (!overlapsAny)
+                continue;
+
             JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
             const JPH::RShapeCast cast(
-                body->GetShape(), JPH::Vec3::sReplicate(1), body->GetCenterOfMassTransform(), motion * dt);
+                body->GetShape(), JPH::Vec3::sReplicate(1), body->GetCenterOfMassTransform(), disp);
             world.GetNarrowPhaseQuery().CastShape(cast, settings, body->GetCenterOfMassPosition(), hits,
                 JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), {}, filter);
             if (!hits.HadHit() || hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).Dot(motion) < 20.f)

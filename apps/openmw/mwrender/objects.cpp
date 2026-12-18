@@ -121,13 +121,25 @@ namespace MWRender
         }
 
         osg::ref_ptr<ObjectAnimation> anim(new ObjectAnimation(ptr, animationMesh, mResourceSystem, animated, allowLight));
-        ObjectAnimation* animRaw = anim.get();
         anim->setCorpseBatcher(mCorpseBatcher.get());
         mObjects.emplace(ptr.mRef, std::move(anim));
-        if (!animated && ptr.getType() == ESM::REC_CONT)
+        if (!animated && (ptr.getType() == ESM::REC_CONT || ptr.getType() == ESM::REC_INGR))
             repairSceneryBase(*ptr.getRefData().getBaseNode(), mesh);
-        if (mDynamicRigidBatcher && !animated && isPotentiallyDynamicCellObject(ptr))
-            mDynamicRigidBatcher->registerProp(ptr, animRaw);
+        // Active moving props are registered lazily in notifyPropDynamic() when physics
+        // actually activates them, avoiding per-frame tracking of untouched static clutter.
+    }
+
+    void Objects::notifyPropDynamic(const MWWorld::Ptr& ptr)
+    {
+        if (!mDynamicRigidBatcher || mDynamicRigidBatcher->hasProp(ptr.mRef))
+            return;
+        if (!isPotentiallyDynamicCellObject(ptr))
+            return;
+        const auto it = mObjects.find(ptr.mRef);
+        if (it == mObjects.end())
+            return;
+        if (auto* objAnim = dynamic_cast<ObjectAnimation*>(it->second.get()))
+            mDynamicRigidBatcher->registerProp(ptr, objAnim);
     }
 
     void Objects::insertCreature(const MWWorld::Ptr& ptr, const std::string& mesh, bool weaponsShields)

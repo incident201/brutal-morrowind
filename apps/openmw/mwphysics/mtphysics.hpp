@@ -348,6 +348,7 @@ namespace MWPhysics
             bool refreshLoad = false;
             JPH::RVec3 navigationPosition = JPH::RVec3::sZero();
             JPH::Quat navigationRotation = JPH::Quat::sIdentity();
+            Misc::FrameClock::time_point navigationLastUpdate{};
             bool navigationStarted = false;
             bool navigationPending = false;
 

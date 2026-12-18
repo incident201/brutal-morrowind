@@ -58,6 +58,30 @@ namespace SceneUtil
     template <typename VT>
     inline void transformBoundingSphere(const osg::Matrixf& matrix, osg::BoundingSphereImpl<VT>& bsphere)
     {
+        // Fast affine path (zero perspective divisions, 1 mat-vec instead of 4):
+        // row-major OSG matrix transforms (center + r*e_i) - center = r * row_i.
+        const float* m = matrix.ptr();
+        if (m[3] == 0.f && m[7] == 0.f && m[11] == 0.f && m[15] == 1.f)
+        {
+            const auto cx = bsphere._center.x();
+            const auto cy = bsphere._center.y();
+            const auto cz = bsphere._center.z();
+            bsphere._center.set(
+                cx * m[0] + cy * m[4] + cz * m[8] + m[12],
+                cx * m[1] + cy * m[5] + cz * m[9] + m[13],
+                cx * m[2] + cy * m[6] + cz * m[10] + m[14]);
+            const float r0 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+            const float r1 = m[4] * m[4] + m[5] * m[5] + m[6] * m[6];
+            const float r2 = m[8] * m[8] + m[9] * m[9] + m[10] * m[10];
+            float maxScaleSq = r0;
+            if (r1 > maxScaleSq)
+                maxScaleSq = r1;
+            if (r2 > maxScaleSq)
+                maxScaleSq = r2;
+            bsphere._radius *= std::sqrt(maxScaleSq);
+            return;
+        }
+
         VT xdash = bsphere._center;
         xdash.x() += bsphere._radius;
         xdash = xdash * matrix;

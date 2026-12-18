@@ -40,7 +40,7 @@ namespace SceneUtil
     {
     public:
         static constexpr std::size_t kMaxTexUnits = StaticBatchDrawable::kMaxTexUnits;
-        static constexpr std::size_t kRingSize = 3;
+        static constexpr std::size_t kRingSize = 4;
 
         struct PrototypeSlice
         {
@@ -101,7 +101,25 @@ namespace SceneUtil
 
         META_Object(SceneUtil, DynamicRigidBatchDrawable)
 
-        /// Publishes a frame's visible rigid instances into the lock-free 3-frame ring buffer.
+        struct FrameSlot
+        {
+            std::shared_ptr<const Snapshot> snapshot;
+            std::vector<DrawItem> items;
+            std::vector<SubBatchRange> subRanges;
+            osg::BoundingBoxf totalBounds;
+            std::atomic<std::uint64_t> frameTag{ 0 };
+            mutable std::atomic<std::uint32_t> activeReaders{ 0 };
+        };
+
+        /// Acquires a free ring slot for zero-allocation MainThread writing.
+        /// Guarantees never overwriting a slot currently read by DrawThread.
+        FrameSlot* acquireWriteSlot(std::uint64_t frameTag);
+
+        /// Publishes a previously acquired write slot and updates hysteresis bounds.
+        void commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag,
+            const std::shared_ptr<const Snapshot>& snapshot, const osg::BoundingBoxf& totalBounds);
+
+        /// Publishes a frame's visible rigid instances into the lock-free 4-frame ring buffer.
         /// Must be called on MainThread before renderingTraversals().
         void publishFrame(std::uint64_t frameTag, std::shared_ptr<const Snapshot> snapshot,
             std::vector<DrawItem>&& items, std::vector<SubBatchRange>&& subRanges,
@@ -116,14 +134,7 @@ namespace SceneUtil
         osg::BoundingBox computeBoundingBox() const override;
 
     private:
-        struct FrameSlot
-        {
-            std::shared_ptr<const Snapshot> snapshot;
-            std::vector<DrawItem> items;
-            std::vector<SubBatchRange> subRanges;
-            osg::BoundingBoxf totalBounds;
-            std::atomic<std::uint64_t> frameTag{ 0 };
-        };
+        void updateBoundsHysteresis(const osg::BoundingBoxf& totalBounds);
 
         std::array<FrameSlot, kRingSize> mFrames;
         std::atomic<std::uint64_t> mLatestFrameTag{ 0 };

@@ -309,34 +309,68 @@ namespace MWPhysics
         void shelfPanels(Parts& parts, Mesh mesh, const Bounds& bounds)
         {
             const Point size = bounds._max - bounds._min;
+            // Measure side/back wall positions from the middle height band so overhanging
+            // top cornices and base plinths do not push side colliders outside the actual walls.
+            Bounds bodyBounds;
+            const float zLo = bounds.zMin() + size.z() * .15f;
+            const float zHi = bounds.zMax() - size.z() * .15f;
+            for (const auto& t : mesh)
+                for (const auto& v : { t.a, t.b, t.c })
+                    if (v.z() >= zLo && v.z() <= zHi)
+                        bodyBounds.expandBy(v);
+            if (!bodyBounds.valid()
+                || (bodyBounds.xMax() - bodyBounds.xMin()) < size.x() * .5f
+                || (bodyBounds.yMax() - bodyBounds.yMin()) < size.y() * .5f)
+                bodyBounds = bounds;
+            bodyBounds._min.z() = bounds.zMin();
+            bodyBounds._max.z() = bounds.zMax();
+            const Point bodySize = bodyBounds._max - bodyBounds._min;
+
             // The common shelves have a back panel. Open Dunmer shelves can
             // be loaded from either side. Only add an actual full-height back.
-            const int wide = size.x() > size.y() ? 0 : 1;
+            const int wide = bodySize.x() > bodySize.y() ? 0 : 1;
             const int deep = 1 - wide;
-            float rear = 0, front = 0;
+            float rear = 0.f, front = 0.f;
+            float rearDepthSum = 0.f, frontDepthSum = 0.f;
             for (const auto& t : mesh)
             {
                 if (std::max({ t.a.z(), t.b.z(), t.c.z() }) <= bounds.zMin())
                     continue;
                 const Point n = (t.b - t.a) ^ (t.c - t.a);
-                const float center = ((t.a + t.b + t.c) / 3.f - bounds.center())[deep];
+                const float triDepth = (t.a[deep] + t.b[deep] + t.c[deep]) / 3.f;
+                const float center = triDepth - bodyBounds.center()[deep];
                 const float area = .5f * std::abs(n[deep]);
-                if (center > size[deep] * .33f)
+                if (center > bodySize[deep] * .22f)
+                {
                     rear += area;
-                if (center < -size[deep] * .33f)
+                    rearDepthSum += triDepth * area;
+                }
+                if (center < -bodySize[deep] * .22f)
+                {
                     front += area;
+                    frontDepthSum += triDepth * area;
+                }
             }
             auto panel = [&](int axis, float sign, float thickness) {
-                auto center = bounds.center();
-                auto half = size * .5f;
+                auto center = bodyBounds.center();
+                auto half = bodySize * .5f;
                 center[axis] += sign * (half[axis] - thickness * .5f);
                 half[axis] = thickness * .5f;
                 parts.box(center, half);
             };
             for (float sign : { -1.f, 1.f })
                 panel(wide, sign, 4.f);
-            if (std::max(front, rear) > size[wide] * size.z() * .6f)
-                panel(deep, front > rear ? -1.f : 1.f, 2.5f);
+            if (std::max(front, rear) > bodySize[wide] * bodySize.z() * .42f)
+            {
+                const bool frontBack = front > rear;
+                const float wallDepth = frontBack ? (frontDepthSum / front) : (rearDepthSum / rear);
+                auto center = bodyBounds.center();
+                auto half = bodySize * .5f;
+                constexpr float backThick = 3.5f;
+                center[deep] = wallDepth;
+                half[deep] = backThick * .5f;
+                parts.box(center, half);
+            }
         }
 
         JPH::ShapeRefC seating(Mesh mesh, const Bounds& bounds, Furnishing type, bool& hasHandhold)

@@ -39,7 +39,8 @@ namespace MWRender
     {
         // Shift spatial grid by half a tile so cell origin (0,0) lies in the
         // center of tile (0,0) rather than splitting interior piles across 4 tiles.
-        constexpr float sTileSize = 1024.f;
+        constexpr float sTileSizeXY = 768.f;
+        constexpr float sTileSizeZ = 448.f;
         constexpr std::size_t sMaxCorpsesPerBucket = 32;
         constexpr std::size_t sMaxPropsPerBucket = 96;
         constexpr int sMaxNewBucketsPerFrame = 4;
@@ -730,13 +731,14 @@ namespace MWRender
 
     std::uint64_t CorpseBatcher::assignBucket(const MWWorld::CellStore* cell, Kind kind, const osg::Vec3f& pos)
     {
-        const int tileX = static_cast<int>(std::floor((pos.x() + sTileSize * 0.5f) / sTileSize));
-        const int tileY = static_cast<int>(std::floor((pos.y() + sTileSize * 0.5f) / sTileSize));
+        const int tileX = static_cast<int>(std::floor((pos.x() + sTileSizeXY * 0.5f) / sTileSizeXY));
+        const int tileY = static_cast<int>(std::floor((pos.y() + sTileSizeXY * 0.5f) / sTileSizeXY));
+        const int tileZ = static_cast<int>(std::floor((pos.z() + sTileSizeZ * 0.5f) / sTileSizeZ));
         const std::size_t maxPerBucket = kind == Kind::Corpse ? sMaxCorpsesPerBucket : sMaxPropsPerBucket;
 
         for (int sub = 0;; ++sub)
         {
-            BucketKey key{ cell, kind, tileX, tileY, sub };
+            BucketKey key{ cell, kind, tileX, tileY, tileZ, sub };
             auto it = mBucketIndex.find(key);
             if (it == mBucketIndex.end())
             {
@@ -1243,7 +1245,7 @@ namespace MWRender
                 if (auto node = it->second.baseNode.get())
                 {
                     it->second.savedNodeMask = node->getNodeMask();
-                    node->setNodeMask(0);
+                    node->setNodeMask(isProp ? Mask_ObjectPickOnly : Mask_ActorPickOnly);
                     it->second.hidden = true;
                     if (auto anim = it->second.animation.get())
                         anim->setBakedInCorpseBatch(true);

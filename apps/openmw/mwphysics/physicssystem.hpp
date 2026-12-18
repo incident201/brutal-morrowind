@@ -637,6 +637,7 @@ namespace MWPhysics
         ObjectMap mObjects;
         void initScenery(Object& object);
         std::map<std::string, std::shared_ptr<const SceneryShape>, std::less<>> mSceneryShapes;
+        std::unordered_set<const MWWorld::LiveCellRefBase*> mStaticSceneryRefs;
         void updateFootContacts();
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<Ragdoll>> mRagdolls;
 

@@ -157,6 +157,10 @@ namespace SceneUtil
         static void clearPendingSkinning();
         /// Submit any batched dynamic skin drawables for a Skeleton during Cull traversal.
         static void cullDynamicSkinBatch(Skeleton& skeleton, osgUtil::CullVisitor* cv);
+        /// Fast-path Cull for a Skeleton whose RigGeometries are batched in DynamicSkinBatch:
+        /// skips traversing bone MatrixTransforms when all remaining unbatched drawables (0..4)
+        /// have clean, callback-free transform chains. Returns true if Cull was handled.
+        static bool tryCullDynamicSkinFastPath(Skeleton& skeleton, osgUtil::CullVisitor* cv);
         /// Release GL objects owned by a Skeleton's dynamic skin batch.
         static void releaseDynamicSkinBatchGLObjects(const DynamicSkinBatch& batch, osg::State* state);
 
@@ -213,6 +217,8 @@ namespace SceneUtil
         std::vector<const osg::StateSet*> mBatchAncestorStateSets;
         const osg::Node* mCachedSkinParent{ nullptr };
         std::size_t mCachedSkinPathSize{ 0 };
+        std::size_t mCachedSkinSkeletonIndex{ 0 };
+        bool mCachedSkinHasSkeletonIndex{ false };
         bool mCachedSkinNested{ false };
         bool mCachedSkinValid{ false };
         bool mBatchHasAncestorCullCallback{ false };

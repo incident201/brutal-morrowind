@@ -1299,7 +1299,7 @@ namespace MWRender
         if (!sleeping)
         {
             mRagdollSleepFrames = 0;
-            if (mCorpseBatcher)
+            if (mBakedInCorpseBatch && mCorpseBatcher)
                 mCorpseBatcher->unbake(mPtr.mRef);
             if (mRagdollAsleep)
             {
@@ -2338,18 +2338,57 @@ namespace MWRender
         found->second->setMatrix(world * osg::Matrixf::inverse(parentWorld));
     }
 
+    namespace
+    {
+        inline osg::Matrixf invertRigidOrAffine(const osg::Matrixf& m)
+        {
+            const float* p = m.ptr();
+            if (std::abs(p[3]) <= 1e-6f && std::abs(p[7]) <= 1e-6f && std::abs(p[11]) <= 1e-6f
+                && std::abs(p[15] - 1.f) <= 1e-5f)
+            {
+                const float s0 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+                const float s1 = p[4] * p[4] + p[5] * p[5] + p[6] * p[6];
+                const float s2 = p[8] * p[8] + p[9] * p[9] + p[10] * p[10];
+                if (s0 > 1e-10f)
+                {
+                    const float tol = s0 * 1e-4f;
+                    const float d01 = p[0] * p[4] + p[1] * p[5] + p[2] * p[6];
+                    const float d02 = p[0] * p[8] + p[1] * p[9] + p[2] * p[10];
+                    const float d12 = p[4] * p[8] + p[5] * p[9] + p[6] * p[10];
+                    if (std::abs(s0 - s1) <= tol && std::abs(s0 - s2) <= tol && std::abs(d01) <= tol
+                        && std::abs(d02) <= tol && std::abs(d12) <= tol)
+                    {
+                        const float invS = 1.f / s0;
+                        const float tx = p[12], ty = p[13], tz = p[14];
+                        const float ix = -(tx * p[0] + ty * p[1] + tz * p[2]) * invS;
+                        const float iy = -(tx * p[4] + ty * p[5] + tz * p[6]) * invS;
+                        const float iz = -(tx * p[8] + ty * p[9] + tz * p[10]) * invS;
+                        return osg::Matrixf(
+                            p[0] * invS, p[4] * invS, p[8] * invS, 0.f,
+                            p[1] * invS, p[5] * invS, p[9] * invS, 0.f,
+                            p[2] * invS, p[6] * invS, p[10] * invS, 0.f,
+                            ix, iy, iz, 1.f);
+                    }
+                }
+            }
+            return osg::Matrixf::inverse(m);
+        }
+    }
+
     void Animation::setRagdollBoneWorldMatrices(const std::vector<std::pair<std::string, osg::Matrixf>>& poses)
     {
         if (poses.empty())
             return;
-        setRagdollSleeping(false);
-        const auto& nodes = getNodeMap();
-        bool cacheValid = mRagdollBoneNodeCache.size() == poses.size();
+        if (mRagdollAsleep || mBakedInCorpseBatch)
+            setRagdollSleeping(false);
+        const unsigned int skelVer = mSkeleton ? mSkeleton->getStructureVersion() : 0;
+        bool cacheValid = mRagdollBoneNodeCache.size() == poses.size()
+            && mRagdollCacheStructureVersion == skelVer;
         if (cacheValid)
         {
             for (std::size_t i = 0; i < poses.size(); ++i)
             {
-                if (mRagdollBoneNodeCache[i].first != poses[i].first)
+                if (mRagdollBoneNodeCache[i].name != poses[i].first)
                 {
                     cacheValid = false;
                     break;
@@ -2358,48 +2397,70 @@ namespace MWRender
         }
         if (!cacheValid)
         {
+            const auto& nodes = getNodeMap();
             mRagdollBoneNodeCache.clear();
             mRagdollBoneNodeCache.reserve(poses.size());
-            for (const auto& [bone, _] : poses)
+            for (std::size_t i = 0; i < poses.size(); ++i)
             {
+                const auto& bone = poses[i].first;
                 const auto found = nodes.find(bone);
-                mRagdollBoneNodeCache.emplace_back(bone, found != nodes.end() ? found->second : nullptr);
+                osg::MatrixTransform* node = found != nodes.end() ? found->second : nullptr;
+                osg::Node* parent = (node && node->getNumParents()) ? node->getParent(0) : nullptr;
+                int parentIdx = -1;
+                if (parent)
+                {
+                    for (std::size_t j = i; j-- > 0;)
+                    {
+                        if (mRagdollBoneNodeCache[j].node == parent)
+                        {
+                            parentIdx = static_cast<int>(j);
+                            break;
+                        }
+                    }
+                }
+                mRagdollBoneNodeCache.push_back({ bone, node, parent, parentIdx });
             }
+            mRagdollCacheStructureVersion = skelVer;
         }
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
 
-        // Poses arrive parent-first. Memoize ancestor world matrices on the stack
-        // so we walk up to the scene root once per ragdoll instead of once per bone.
+        // Poses arrive parent-first. Most bones reference an earlier ragdoll bone
+        // directly via O(1) parentCacheIdx; only root/non-ragdoll ancestors use the
+        // small stack cache to walk up to the scene root once per ragdoll.
         struct CachedWorld
         {
             const osg::Node* node;
-            osg::Matrix world;
+            osg::Matrixf world;
         };
         CachedWorld worldCache[96];
         std::size_t cacheCount = 0;
-        const auto findCached = [&](const osg::Node* n) -> const osg::Matrix* {
+        const auto findCached = [&](const osg::Node* n) -> const osg::Matrixf* {
             for (std::size_t i = cacheCount; i-- > 0;)
                 if (worldCache[i].node == n)
                     return &worldCache[i].world;
             return nullptr;
         };
-        const auto storeCached = [&](const osg::Node* n, const osg::Matrix& m) {
+        const auto storeCached = [&](const osg::Node* n, const osg::Matrixf& m) {
             if (cacheCount < std::size(worldCache))
                 worldCache[cacheCount++] = { n, m };
         };
 
         for (std::size_t idx = 0; idx < poses.size(); ++idx)
         {
-            osg::MatrixTransform* node = mRagdollBoneNodeCache[idx].second;
+            const auto& entry = mRagdollBoneNodeCache[idx];
+            osg::MatrixTransform* node = entry.node;
             if (!node)
                 continue;
             const osg::Matrixf& world = poses[idx].second;
-            osg::Node* parent = node->getNumParents() ? node->getParent(0) : nullptr;
-            osg::Matrix parentWorld;
-            if (parent)
+            osg::Matrixf parentWorld;
+            if (entry.parentCacheIdx >= 0)
             {
-                if (const osg::Matrix* cached = findCached(parent))
+                parentWorld = poses[static_cast<std::size_t>(entry.parentCacheIdx)].second;
+            }
+            else if (osg::Node* parent = entry.parent)
+            {
+                if (const osg::Matrixf* cached = findCached(parent))
                 {
                     parentWorld = *cached;
                 }
@@ -2407,11 +2468,11 @@ namespace MWRender
                 {
                     osg::Node* chain[32];
                     std::size_t count = 0;
-                    const osg::Matrix* base = nullptr;
+                    const osg::Matrixf* base = nullptr;
                     bool overflow = false;
                     for (osg::Node* p = parent; p != nullptr; p = p->getNumParents() ? p->getParent(0) : nullptr)
                     {
-                        if (const osg::Matrix* hit = findCached(p))
+                        if (const osg::Matrixf* hit = findCached(p))
                         {
                             base = hit;
                             break;
@@ -2433,23 +2494,25 @@ namespace MWRender
                             continue;
                         osg::NodePath& toParent = paths.front();
                         toParent.pop_back();
-                        parentWorld = SceneUtil::computeLocalToWorldUnmasked(toParent);
+                        parentWorld = osg::Matrixf(SceneUtil::computeLocalToWorldUnmasked(toParent));
                     }
                     else
                     {
-                        if (base)
-                            parentWorld = *base;
+                        osg::Matrix acc = base ? osg::Matrix(*base) : osg::Matrix::identity();
                         for (std::size_t i = count; i-- > 0;)
                         {
                             if (const osg::Transform* transform = chain[i]->asTransform())
-                                transform->computeLocalToWorldMatrix(parentWorld, nullptr);
-                            storeCached(chain[i], parentWorld);
+                                transform->computeLocalToWorldMatrix(acc, nullptr);
+                            storeCached(chain[i], osg::Matrixf(acc));
                         }
+                        parentWorld = osg::Matrixf(acc);
                     }
                 }
             }
-            node->setMatrix(world * osg::Matrixf::inverse(parentWorld));
-            storeCached(node, osg::Matrix(world));
+            const osg::Matrixf local = world * invertRigidOrAffine(parentWorld);
+            if (local != osg::Matrixf(node->getMatrix()))
+                node->setMatrix(local);
+            storeCached(node, world);
         }
     }
 
@@ -3457,6 +3520,8 @@ namespace MWRender
         attached->setNodeMask(Mask_Effect);
         attached->setName("Brutal Stuck Projectile");
         attached->addChild(&projectile);
+        if (mSkeleton)
+            mSkeleton->bumpStructureVersion();
         parent.addChild(attached);
         mStuckProjectiles.push_back(
             { &parent, std::move(attached), item, std::string(bone), osg::Vec3f(0.f, modelTip, 0.f) * transform });
@@ -4026,6 +4091,8 @@ namespace MWRender
         trans->setMatrix(finalTransform);
 
         parentNode->addChild(trans);
+        if (mSkeleton)
+            mSkeleton->bumpStructureVersion();
 
         osg::ref_ptr<osg::Node> node
             = mResourceSystem->getSceneManager()->getInstance(VFS::Path::toNormalized(model), trans);

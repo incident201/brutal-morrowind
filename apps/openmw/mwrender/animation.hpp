@@ -287,7 +287,15 @@ namespace MWRender
 
         mutable NodeMap mNodeMap;
         mutable bool mNodeMapCreated;
-        mutable std::vector<std::pair<std::string, osg::MatrixTransform*>> mRagdollBoneNodeCache;
+        struct RagdollBoneCacheEntry
+        {
+            std::string name;
+            osg::MatrixTransform* node = nullptr;
+            osg::Node* parent = nullptr;
+            int parentCacheIdx = -1;
+        };
+        mutable std::vector<RagdollBoneCacheEntry> mRagdollBoneNodeCache;
+        mutable unsigned int mRagdollCacheStructureVersion = 0;
         bool mRagdollPose = false;
         bool mRagdollAsleep = false;
         bool mBakedInCorpseBatch = false;

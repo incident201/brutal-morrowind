@@ -604,13 +604,21 @@ namespace MWPhysics
         // Refresh on the first move (to clear the old static footprint),
         // appreciable slow-motion changes, and unconditionally at final rest.
         const bool settled = body.IsDynamic() && !body.IsActive();
+        const auto now = Misc::FrameClock::now();
         if (prop.navigationStarted && !settled)
         {
+            const float distSq = static_cast<float>((body.GetPosition() - prop.navigationPosition).LengthSq());
             const bool movingFast = body.GetLinearVelocity().LengthSq() > 40.f * 40.f
                 || body.GetAngularVelocity().LengthSq() > 1.5f * 1.5f;
-            if (movingFast
-                || ((body.GetPosition() - prop.navigationPosition).LengthSq() < 24.f * 24.f
-                    && std::abs(body.GetRotation().Dot(prop.navigationRotation)) > .9848f)) // 20 degrees
+            // Even during continuous fast transport (e.g. carrying or pushing a large table
+            // across a room without stopping), refresh navmesh once the prop has traveled
+            // >= 96u and at least 0.75s elapsed since the last update.
+            const bool continuousRefresh = distSq >= 96.f * 96.f
+                && Misc::secondsBetween(prop.navigationLastUpdate, now) >= 0.75;
+            if (!continuousRefresh
+                && (movingFast
+                    || (distSq < 24.f * 24.f
+                        && std::abs(body.GetRotation().Dot(prop.navigationRotation)) > .9848f))) // 20 degrees
             {
                 prop.navigationPending = true;
                 return false;
@@ -620,6 +628,7 @@ namespace MWPhysics
         prop.navigationPending = false;
         prop.navigationPosition = body.GetPosition();
         prop.navigationRotation = body.GetRotation();
+        prop.navigationLastUpdate = now;
         return true;
     }
 

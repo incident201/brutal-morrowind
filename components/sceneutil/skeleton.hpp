@@ -77,8 +77,17 @@ namespace SceneUtil
         }
         unsigned int getPoseVersion() const { return mPoseVersion; }
 
-        void bumpStructureVersion() { ++mStructureVersion; }
+        void bumpStructureVersion()
+        {
+            ++mStructureVersion;
+            ++mCullCacheVersion;
+        }
         unsigned int getStructureVersion() const { return mStructureVersion; }
+
+        /// Incremented when visibility masks of child subtrees change (e.g. DynamicRigidBatcher
+        /// hide/unhide) without changing skinned RigGeometry geometry or bone topology.
+        void bumpCullCacheVersion() { ++mCullCacheVersion; }
+        unsigned int getCullCacheVersion() const { return mCullCacheVersion; }
 
         const std::shared_ptr<DynamicSkinBatch>& getDynamicSkinBatch() const { return mDynamicSkinBatch; }
         void setDynamicSkinBatch(std::shared_ptr<DynamicSkinBatch> batch) { mDynamicSkinBatch = std::move(batch); }
@@ -106,6 +115,7 @@ namespace SceneUtil
         unsigned int mPoseVersion;
         unsigned int mLastUpdatePoseVersion;
         unsigned int mStructureVersion;
+        unsigned int mCullCacheVersion{ 0 };
         std::shared_ptr<DynamicSkinBatch> mDynamicSkinBatch;
     };
 
