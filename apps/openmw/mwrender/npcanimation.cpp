@@ -3814,6 +3814,30 @@ namespace MWRender
                 }
             }
         }
+        // The TR chitin stock has an extra, reversed Bone0. Its geometry
+        // compensates for that frame, but its animated bolt still uses the
+        // original steel crossbow tracks. Undo only that ancestor on the
+        // bolt branch, keeping the string and slide controllers intact.
+        if (bonename == "Weapon Bone" && model.value() == "meshes/tr/w/tr_w_chitin_crossbow.nif"
+            && mPtr != MWMechanics::getPlayer() && hasAnimation("brutal_crossbow_search"))
+        {
+            SceneUtil::FindByNameVisitor find("ArrowBone");
+            attached->accept(find);
+            auto* bolt = find.mFoundNode;
+            auto* rail = bolt && bolt->getNumParents() == 1
+                ? dynamic_cast<osg::MatrixTransform*>(bolt->getParent(0)) : nullptr;
+            auto* extra = rail && rail->getNumParents() == 1
+                ? dynamic_cast<osg::MatrixTransform*>(rail->getParent(0)) : nullptr;
+            // Leave replacers and already corrected models alone.
+            if (extra && extra->getName() == "Bone0" && rail->getName() == "Bone01"
+                && extra->getMatrix()(1, 1) < -.9 && std::abs(rail->getMatrix()(1, 1) - .92) < .02)
+            {
+                osg::ref_ptr<osg::MatrixTransform> correction = new osg::MatrixTransform(
+                    rail->getMatrix() * osg::Matrix::inverse(rail->getMatrix() * extra->getMatrix()));
+                correction->addChild(bolt);
+                rail->replaceChild(bolt, correction);
+            }
+        }
         const bool pairedNpcWeapon = bonename == "Weapon Bone" && !isLight && mViewMode == VM_Normal
             && hasNpcPairedFamily();
         if (bonename == "Shield Bone" && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()

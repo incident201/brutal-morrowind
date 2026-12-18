@@ -339,6 +339,9 @@ class GuardImporter(Importer):
                 curled = sample_quaternion(np.array([relaxed, self.grip[name]]), .56)
                 keys = [[0., *relaxed], [contact, *relaxed], [contact+.1, *curled],
                         [release-.06, *curled], [release+.04, *relaxed], [rows[-1][0], *relaxed]]
+            if name in segments[0][2][0]:
+                # The support hand opens during the crossbow reload.
+                keys = [[float(offset+t), *pose[name]] for offset,times,poses in segments for t,pose in zip(times,poses)]
             if grip_at is not None and name.startswith('Bip01 R'):
                 relaxed=matrix_quat(self.nodes[name].rotation);held=self.grip[name]
                 keys=[[rows[0][0],*relaxed],[grip_at-.06,*relaxed],[grip_at,*held],[rows[-1][0],*held]]
@@ -780,6 +783,8 @@ def main():
     i.player_grab(out)
     from import_npc_thrown import write_thrower
     write_thrower(i, out)
+    from import_npc_crossbow import write_crossbow
+    write_crossbow(i, out, a.grip_animation, sample_quaternion)
     from import_npc_bow import write_archer
     records, i.group_records = i.group_records, {}
     write_archer(i, out.parent / 'brutal_npc_bow', sample_quaternion)
@@ -794,9 +799,10 @@ def main():
         'inputs':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (a.skeleton,a.grip_animation,i.attachment_model,a.work_dir/'npc_orc_animations_combat.mdl',a.work_dir/'player_animations.mdl',a.work_dir/'player_head_mvt.mdl',*native_guard_sources)},
         'coverage':{'converted':['idle','one-handed sword','shield block','hanging weapon guard','small upper-body hit reactions','heavy full-body kick reaction','walk/run in four directions',
                                  'wounded idle, hurt walk and one-handed attacks','weapon pickup from the ground and from a table',
-                                 'paired NPC grab and player lift with head motion', 'guard and orc archery', 'procedural overarm throw']
+                                 'paired NPC grab and player lift with head motion', 'guard and orc archery', 'procedural overarm throw',
+                                 'crossbow guard, aim, reload, search, dodge and kick']
                     +(['native paired close/wide weapon guards'] if native_guard_sources else []),
-                    'fallback':['two-handed melee attacks and locomotion','hand-to-hand','crossbow','spell casting','sneak','jump','death/get-up']},
+                    'fallback':['two-handed melee attacks and locomotion','hand-to-hand','spell casting','sneak','jump','death/get-up']},
         'groups':i.group_records,'wounded_groups':wounded_records,'bow_groups':bow_records,
         'bow_outputs':{str(path.relative_to(a.output)):hashlib.sha256(path.read_bytes()).hexdigest()
                        for path in sorted(out.parent.glob('brutal_npc_bow*/*')) if path.is_file()},

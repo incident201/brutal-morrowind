@@ -92,6 +92,17 @@ namespace
     const std::string sDieImpaled = "brutal_die_impaled";
     const std::string sDieDaggersFront = "brutal_die_daggers_front";
     constexpr std::string_view sBowKick = "brutal_npc_bow_kick";
+    constexpr std::string_view sCrossbowKick = "brutal_npc_crossbow_kick";
+
+    std::string_view rangedSearchGroup(const ESM::RefId& type)
+    {
+        if (type == ESM::WeaponType::MarksmanCrossbow)
+            return "brutal_crossbow_search";
+        if (type == ESM::WeaponType::MarksmanThrown)
+            return "brutal_throw_search";
+        return "brutal_bow_search";
+    }
+
     const std::string sSwordWipe = "brutal_sword_wipe";
 
     struct BrutalNpcWaypoint
@@ -1874,7 +1885,7 @@ namespace MWMechanics
 
         if (!ownKey)
             return;
-        if (groupname == sBowKick)
+        if (groupname == sBowKick || groupname == sCrossbowKick)
         {
             if (action == "hit")
                 hitBrutalBowKick();
@@ -2105,7 +2116,10 @@ namespace MWMechanics
                         if (!ArcherTactics::clearShot(
                                 mPtr, enemy, mPtr.getRefData().getPosition().asVec3(), mAttackStrength, offset))
                         {
-                            mAnimation->detachArrow();
+                            if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow)
+                                mBrutalBoltHeld = true;
+                            else
+                                mAnimation->detachArrow();
                             mReadyToHit = false;
                             return;
                         }
@@ -2329,7 +2343,9 @@ namespace MWMechanics
         auto& prng = MWBase::Environment::get().getWorld()->getPrng();
         mAttackStrength = calculateWindUp();
         mAttackWindUp = mAttackStrength;
-        if (mAttackStrength == -1.f)
+        if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow && ArcherTactics::enabled(mPtr))
+            mAttackStrength = 1.f;
+        else if (mAttackStrength == -1.f)
             mAttackStrength = std::min(1.f, 0.1f + Misc::Rng::rollClosedProbability(prng));
         // A ready adrenaline slide finisher needs one click, rather than a
         // charged hold inside the short glide. Keep the authored windup/release
@@ -4917,7 +4933,7 @@ namespace MWMechanics
                         || mAnimation->isPlaying("brutal_kick1h_low"))))
             {
                 mAttackStrength = mAttackWindUp = -1.f;
-                mReadyToHit = false;
+                mReadyToHit = mBrutalBoltHeld = false;
                 mBrutalChargedHold = mBrutalGuardCharge = false;
                 stats.mBrutalSlashRight = false;
                 stats.mBrutalSlideAttack = false;
@@ -5275,6 +5291,14 @@ namespace MWMechanics
                 mUpperBodyState = UpperBodyState::AttackEnd;
         }
 
+        // Finish a vetoed shot outside the text-key callback. The bolt
+        // is still on the rail, so skip the recoil and reload entirely.
+        if (mUpperBodyState == UpperBodyState::AttackRelease && mBrutalBoltHeld)
+        {
+            mBrutalBoltHeld = false;
+            mAnimation->disable(mCurrentWeapon);
+            mUpperBodyState = UpperBodyState::WeaponEquipped;
+        }
         if (mUpperBodyState == UpperBodyState::AttackRelease)
         {
             // The release state might have been reached before reaching the wind-up section. We'll play the new section
@@ -5289,10 +5313,11 @@ namespace MWMechanics
             const bool continuousNpcSwordRelease = mPtr != getPlayer() && usesNpcMeleeRig()
                 && (mCurrentWeapon == "weapononehand" || mAnimation->hasNpcPairedFamily())
                 && mAnimation->getTextKeyTime(mCurrentWeapon + ": brutal continuous release") >= 0.f;
-            const bool continuousThrowRelease = mCurrentWeapon == "throwweapon"
-                && mAnimation->getTextKeyTime("throwweapon: brutal continuous release") >= 0.f;
+            const bool continuousMissileRelease = (mCurrentWeapon == "throwweapon"
+                || (mCurrentWeapon == "crossbow" && mPtr != getPlayer()))
+                && mAnimation->getTextKeyTime(mCurrentWeapon + ": brutal continuous release") >= 0.f;
             const bool continuousRelease
-                = continuousPlayerSwordRelease || continuousNpcSwordRelease || continuousThrowRelease;
+                = continuousPlayerSwordRelease || continuousNpcSwordRelease || continuousMissileRelease;
             if (continuousRelease && currentTime < maxAttackTime)
             {
                 // prepareHit captured strength at release. Preserve the authored
@@ -5332,7 +5357,12 @@ namespace MWMechanics
                 std::string start = "follow start";
                 std::string stop = "follow stop";
 
-                if (mAttackType != "shoot")
+                // After the last bolt, finish recoil without spanning an
+                // empty crossbow. Let combat AI choose the next weapon.
+                if (!ammunition && mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow && mPtr != getPlayer()
+                    && mAnimation->getTextKeyTime("crossbow: shoot empty stop") >= 0.f)
+                    stop = "empty stop";
+                else if (mAttackType != "shoot")
                 {
                     std::string strength = mAttackStrength < 0.33f ? "small"
                         : mAttackStrength < 0.66f                  ? "medium"
@@ -6379,10 +6409,8 @@ namespace MWMechanics
                 if ((movestate == CharState_TurnLeft || movestate == CharState_TurnRight)
                     && mUpperBodyState >= UpperBodyState::AttackWindUp && mUpperBodyState <= UpperBodyState::AttackEnd
                     && (mAnimation->hasNpcPairedFamily()
-                        || (!isPlayer && ((mWeaponTypeId == ESM::WeaponType::MarksmanBow
-                                && mAnimation->hasAnimation("brutal_bow_search"))
-                            || (mWeaponTypeId == ESM::WeaponType::MarksmanThrown
-                                && mAnimation->hasAnimation("brutal_throw_search"))))))
+                        || (!isPlayer && ArcherTactics::supports(mWeaponTypeId)
+                            && mAnimation->hasAnimation(rangedSearchGroup(mWeaponTypeId)))))
                     movestate = CharState_None;
                 refreshCurrentAnims(idlestate, movestate, jumpstate, forceWeapon);
                 sprintReset.reset();
@@ -7299,23 +7327,22 @@ namespace MWMechanics
 
     bool CharacterController::isBrutalBowKicking() const
     {
-        return mAnimation && mCurrentHit == sBowKick && mAnimation->isPlaying(sBowKick);
+        return mAnimation && (mCurrentHit == sBowKick || mCurrentHit == sCrossbowKick)
+            && mAnimation->isPlaying(mCurrentHit);
     }
 
     void CharacterController::updateRangedSearch(bool searching)
     {
         if (!mAnimation)
             return;
-        if (!searching || !ArcherTactics::supports(mWeaponTypeId)
-            || mUpperBodyState != UpperBodyState::WeaponEquipped || mHitState != CharState_None)
-        {
-            for (std::string_view name : { "brutal_bow_search", "brutal_throw_search" })
-                if (mAnimation->isPlaying(name))
-                    mAnimation->disable(name);
+        const bool active = searching && ArcherTactics::supports(mWeaponTypeId)
+            && mUpperBodyState == UpperBodyState::WeaponEquipped && mHitState == CharState_None;
+        const auto group = rangedSearchGroup(mWeaponTypeId);
+        for (std::string_view name : { "brutal_bow_search", "brutal_throw_search", "brutal_crossbow_search" })
+            if ((!active || name != group) && mAnimation->isPlaying(name))
+                mAnimation->disable(name);
+        if (!active)
             return;
-        }
-        const std::string_view group = mWeaponTypeId == ESM::WeaponType::MarksmanThrown
-            ? "brutal_throw_search" : "brutal_bow_search";
         if (mAnimation->hasAnimation(group) && !mAnimation->isPlaying(group))
             playBlendedAnimation(std::string(group), Priority_Weapon, MWRender::BlendMask_All, true, 1.f,
                 "start", "stop", 0.f, 0);
@@ -7337,8 +7364,9 @@ namespace MWMechanics
 
     bool CharacterController::startBrutalBowKick(const MWWorld::Ptr& target)
     {
+        const auto kick = mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow ? sCrossbowKick : sBowKick;
         if (!Settings::game().mDarkMessiahNpcCombat || !mPtr.getClass().isNpc() || mPtr == getPlayer()
-            || !mAnimation || !mAnimation->hasAnimation(sBowKick) || mHitState != CharState_None
+            || !mAnimation || !mAnimation->hasAnimation(kick) || mHitState != CharState_None
             || mUpperBodyState < UpperBodyState::WeaponEquipped || brutalSimulationTime() < mBrutalBowKickReadyAt)
             return false;
         const auto weaponClass = getWeaponType(mWeaponTypeId)->mWeaponClass;
@@ -7360,7 +7388,7 @@ namespace MWMechanics
             return false;
         const double now = brutalSimulationTime();
         auto& pressure = target.getClass().getCreatureStats(target).mBrutalNpcCombat;
-        if ((target == getPlayer() && pressure.kickInProgress(now)) || !stagger(sBowKick))
+        if ((target == getPlayer() && pressure.kickInProgress(now)) || !stagger(kick))
             return false;
         if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
             mAnimation->detachArrow();
@@ -7630,6 +7658,8 @@ namespace MWMechanics
         {
             if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
                 group = dodgeLeft ? "brutal_bow_dodge_left" : "brutal_bow_dodge_right";
+            else if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow)
+                group = dodgeLeft ? "brutal_crossbow_dodge_left" : "brutal_crossbow_dodge_right";
             else if (mWeaponTypeId == ESM::WeaponType::MarksmanThrown && mAnimation->hasAnimation("brutal_throw_search"))
                 group = dodgeLeft ? "brutal_throw_dodge_left" : "brutal_throw_dodge_right";
         }

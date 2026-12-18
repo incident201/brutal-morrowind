@@ -718,13 +718,13 @@ Implementation: [AI movement](../apps/openmw/mwmechanics/aicombat.cpp),
 [spell selection](../apps/openmw/mwmechanics/spellpriority.cpp), and
 [character controller](../apps/openmw/mwmechanics/character.cpp).
 
-## NPC archery and throwing weapons
+## NPC bows, crossbows and throwing weapons
 
-Recipe 63 includes separate guard and orc stances, walks, runs, dodges,
+Recipe 64 includes separate guard and orc stances, walks, runs, dodges,
 searches and shots. Orcs use the shorter orc draw and release. Both styles
 use the upright parts of their own pickup and drop animations for equipment
 changes. Each has four movement directions. The engine rotates movement for
-diagonal travel. The existing ranged kick remains shared.
+diagonal travel. Both bow styles share a kick.
 
 The vanilla chest follows Spine1 while the clavicles follow the neck.
 The importer keeps both upper arms seated in the chest as the head turns.
@@ -735,6 +735,25 @@ the draw and arrow alignment at full draw. The renderer seats the actual
 bow handle in the left hand and fits the arrow and string to the right
 fingers. Classic NPC animations and installations without this import keep
 their original attachment.
+
+Crossbow users combine the guard's stance, steps, sidesteps and kick with
+the two-handed crossbow motion from the local Morrowind animation file.
+The importer seats both shoulders on the torso and solves the arms together
+to keep the support hand on the stock. During reload the NPC lowers the
+stock, spans the string and seats a bolt at the follow-attach key. The
+weapon mesh runs on its original clock. The Tamriel Data chitin crossbow
+needs an extra correction on the bolt branch because its stock and bolt
+use different parent frames. This correction applies only to the matching
+NPC model and hierarchy.
+
+Under native tactical control the aim phase determines when to fire.
+The NPC leaves cover with the crossbow already cocked and aims once
+it reaches the firing point. Prediction, clearance and release all use
+full launch speed. Marksman skill and fatigue still affect aim. If the firing lane
+closes just before release, the bolt stays loaded and the NPC skips the
+reload. After the last bolt, the NPC finishes recoil and can draw a spare
+blade immediately without cycling an empty weapon. The player's
+crossbow animation and controls are unchanged.
 
 For darts, throwing knives and stars, the importer builds an original
 overarm throw on the guard's stance and movement. The torso turns over
@@ -829,11 +848,12 @@ falls back to engine AI with a stale behavior flag, Brutal makes the
 combat decision. This lets a cornered archer draw a blade after a kick.
 If Mercy then takes over melee, the engine can restore ranged combat
 between actions while the same backup weapon is equipped. This includes
-a thrower who selected a blade at close range before Mercy first entered
-combat. NPC ranged attacks use the existing N'Garde compatibility controls.
+throwers and loaded crossbow users who chose a blade at close range before
+Mercy first entered combat. NPC ranged attacks use the existing N'Garde compatibility controls.
 
 See [ranged tactics](../apps/openmw/mwmechanics/archertactics.cpp),
-[bow conversion](../tools/dm-import/scripts/animation/import_npc_bow.py) and
+[bow conversion](../tools/dm-import/scripts/animation/import_npc_bow.py),
+[crossbow animation](../tools/dm-import/scripts/animation/import_npc_crossbow.py) and
 [throw animation](../tools/dm-import/scripts/animation/import_npc_thrown.py).
 
 ## Ground-finisher victim recovery

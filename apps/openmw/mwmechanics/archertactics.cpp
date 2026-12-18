@@ -274,7 +274,8 @@ namespace MWMechanics
 
     bool ArcherTactics::supports(const ESM::RefId& type)
     {
-        return type == ESM::WeaponType::MarksmanBow || type == ESM::WeaponType::MarksmanThrown;
+        return type == ESM::WeaponType::MarksmanBow || type == ESM::WeaponType::MarksmanCrossbow
+            || type == ESM::WeaponType::MarksmanThrown;
     }
 
     bool ArcherTactics::enabled(const MWWorld::Ptr& actor)
@@ -378,7 +379,8 @@ namespace MWMechanics
         ESM::RefId type;
         getActiveWeapon(actor, &type);
         const bool thrown = type == ESM::WeaponType::MarksmanThrown;
-        const float speed = std::max(1.f, getProjectileLaunchSpeed(thrown, strength));
+        const float speed = std::max(1.f, getProjectileLaunchSpeed(
+            thrown, type == ESM::WeaponType::MarksmanCrossbow ? 1.f : strength));
         const float flight = (to - from).length() / speed;
         const float drop = .5f * getProjectileGravity() * flight * flight;
         const int steps = std::clamp(static_cast<int>(std::ceil(std::sqrt(std::max(0.f, drop) / 4.f))), 1, 12);

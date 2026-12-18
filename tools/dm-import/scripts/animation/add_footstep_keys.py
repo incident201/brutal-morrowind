@@ -20,7 +20,7 @@ from es3 import nif  # noqa: E402
 # Fraction of the loop for the left and right foot: npc_guard_combat_animations.mdl Walk,
 # Combatwalk (the armed walk), Run and Hurtwalk (the wounded walk, armed and unarmed).
 PHASES = {'walk': (.278, .75), 'walk1h': (.219, .719), 'run': (.292, .625), 'hurtwalk': (.25, .714)}
-GROUP = re.compile(r'(walk|run)(forward|back|left|right)(1h|1t)?')
+GROUP = re.compile(r'(walk|run)(forward|back|left|right)(1h|1t|crossbow)?')
 
 
 def add_keys(path, phases):

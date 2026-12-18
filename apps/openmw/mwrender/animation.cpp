@@ -1634,7 +1634,8 @@ namespace MWRender
             || kfname.value().starts_with("animations/brutal_npc_bow/")
             || kfname.value().starts_with("animations/brutal_npc_bow_orc/")
             || kfname.value() == "animations/brutal_fp_thrown/throwweapon.kf"
-            || kfname.value() == "animations/brutal_npc/throwweapon.kf";
+            || kfname.value() == "animations/brutal_npc/throwweapon.kf"
+            || kfname.value() == "animations/brutal_npc/crossbow.kf";
         if (Settings::game().mSmoothAnimTransitions || importedNpc || importedFamily)
         {
             constexpr VFS::Path::ExtensionView yaml("yaml");

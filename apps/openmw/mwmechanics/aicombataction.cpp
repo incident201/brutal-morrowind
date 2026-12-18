@@ -210,14 +210,15 @@ namespace MWMechanics
 
             MWWorld::Ptr blade;
             float bestMelee = 0.f;
-            bool hasThrows = false;
+            bool hasBackupRanged = false;
             for (MWWorld::ContainerStoreIterator it = store.begin(); it != store.end(); ++it)
             {
                 float rating = rateWeapon(*it, actor, enemy, {}, bestArrowRating, bestBoltRating);
                 if (rating <= 0.f)
                     continue;
                 const auto& type = it->get<ESM::Weapon>()->mBase->mData.mType;
-                hasThrows |= type == ESM::WeaponType::MarksmanThrown;
+                hasBackupRanged |= type == ESM::WeaponType::MarksmanThrown
+                    || (type == ESM::WeaponType::MarksmanCrossbow && !bestBolt.isEmpty());
                 if (rating > bestMelee && getWeaponType(type)->mWeaponClass == ESM::WeaponType::Melee)
                 {
                     blade = *it;
@@ -241,10 +242,10 @@ namespace MWMechanics
             }
             // A blade may also win outright at contact before Mercy's first
             // FIGHT tick. Remember that native choice so we can reconsider
-            // the stack when the opponent moves away. Preserve the rating.
+            // ranged combat when the opponent moves away. Preserve the rating.
             if (const auto* chosen = bestAction->getWeapon(); !blade.isEmpty() && chosen
                 && ((preferBlade && ArcherTactics::supports(chosen->mData.mType))
-                    || (hasThrows && chosen == blade.get<ESM::Weapon>()->mBase)))
+                    || (hasBackupRanged && chosen == blade.get<ESM::Weapon>()->mBase)))
                 bestAction = std::make_unique<ActionWeapon>(blade, MWWorld::Ptr{}, true);
         }
 

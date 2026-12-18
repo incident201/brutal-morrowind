@@ -378,6 +378,7 @@ namespace MWMechanics
         float mAttackWindUp{ -1.f };
         float mAttackStrength{ -1.f };
         bool mReadyToHit{ false };
+        bool mBrutalBoltHeld = false;
         MWWorld::Ptr mAttackVictim;
         osg::Vec3f mAttackHitPos;
         bool mAttackSuccess{ false };

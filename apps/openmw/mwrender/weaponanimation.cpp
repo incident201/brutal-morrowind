@@ -34,7 +34,7 @@ namespace MWRender
         float current = mAnimation->getCurrentTime(mWeaponGroup);
         if (current == -1)
             return 0;
-        // Imported bows and throws drive the weapon model on its original
+        // Imported ranged animations drive the weapon model on its original
         // timeline.
         if (!mRelativeTime)
             return mAnimation->mapToOriginalGroupTime(mWeaponGroup, current);
@@ -165,7 +165,15 @@ namespace MWRender
             osg::NodePathList nodepaths = ammoNode->getParentalNodePaths();
             if (nodepaths.empty())
                 return;
-            osg::Vec3f launchPos = osg::computeLocalToWorld(nodepaths[0]).getTrans();
+            const auto world = osg::computeLocalToWorld(nodepaths[0]);
+            const osg::Vec3f launchPos = world.getTrans();
+            if (Log::sMinDebugLevel >= Debug::Debug
+                && weapon->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanCrossbow)
+            {
+                osg::Vec3f rail = osg::Matrix::transform3x3(osg::Y_AXIS, world);
+                rail.normalize();
+                Log(Debug::Debug) << "Crossbow release railDotFlight=" << rail * (orient * osg::Y_AXIS);
+            }
 
             const bool playerBow = actor == MWMechanics::getPlayer()
                 && weapon->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanBow;

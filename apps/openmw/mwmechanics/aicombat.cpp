@@ -282,7 +282,7 @@ namespace MWMechanics
                 return true;
             }
             for (const char* g : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low",
-                     "brutal_npc_kick", "brutal_npc_bow_kick" })
+                     "brutal_npc_kick", "brutal_npc_bow_kick", "brutal_npc_crossbow_kick" })
             {
                 if (anim->isPlaying(g))
                 {
@@ -2113,8 +2113,10 @@ namespace MWMechanics
         const bool archer = weapon && ArcherTactics::supports(weapon->mData.mType)
             && ArcherTactics::enabled(actor) && !actorClass.getCreatureStats(actor).getKnockedDown()
             && !MWBase::Environment::get().getWorld()->isSwimming(actor);
-        const bool prepareInCover = archer && storage.mArcher.preparingShot() && distToTarget <= rangeAttack
-            && !isTargetMagicallyHidden(target);
+        // A crossbow is already cocked. Sight it from the firing point,
+        // once the lateral run has stopped rotating the torso off the rail.
+        const bool prepareInCover = archer && weapon->mData.mType != ESM::WeaponType::MarksmanCrossbow
+            && storage.mArcher.preparingShot() && distToTarget <= rangeAttack && !isTargetMagicallyHidden(target);
         if (archer && storage.mArcher.mCloseRangeUntil > 0.)
             storage.mReadyToAttack = false;
         else if (prepareInCover)
@@ -3655,7 +3657,10 @@ namespace MWMechanics
                     mArcher.beginDraw(actor);
                     const float gap = getDistanceToBounds(actor, target);
                     const float minimum = gap > 650.f ? .9f : mArcher.preparingShot() ? .85f : gap > 185.f ? .75f : .5f;
-                    mStrength = minimum + mStrength * ((minimum >= .75f ? 1.f : .8f) - minimum);
+                    // A cocked crossbow always fires at full speed. Hold the
+                    // sight picture until the end of the aiming motion.
+                    mStrength = weapon->mData.mType == ESM::WeaponType::MarksmanCrossbow
+                        ? 1.f : minimum + mStrength * ((minimum >= .75f ? 1.f : .8f) - minimum);
                 }
                 stats.mBrutalGuardBreakingAttack = darkMessiah && !unarmed
                     && (!hasGuardBreakerClips || !canUseGuardBreaker)
