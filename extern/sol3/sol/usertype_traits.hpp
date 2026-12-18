@@ -24,6 +24,7 @@
 #ifndef SOL_USERTYPE_TRAITS_HPP
 #define SOL_USERTYPE_TRAITS_HPP
 
+#include <cstdint>
 #include <sol/demangle.hpp>
 
 namespace sol {
@@ -47,7 +48,15 @@ namespace sol {
 			return u_m;
 		}
 		static const std::string& user_gc_metatable() {
-			static const std::string u_g_m = std::string("sol.").append(detail::demangle<T>()).append(".user\xE2\x99\xBB");
+			// GCC's __PRETTY_FUNCTION__ omits lambda closure discriminators, so distinct
+			// lambdas with the same signature in one function collide on detail::demangle<T>().
+			// Disambiguate with a per-instantiation address in .bss so each type gets its own __gc.
+			static char unique_tag = 0;
+			static const std::string u_g_m = std::string("sol.")
+				.append(detail::demangle<T>())
+				.append("@")
+				.append(std::to_string(reinterpret_cast<std::uintptr_t>(&unique_tag)))
+				.append(".user\xE2\x99\xBB");
 			return u_g_m;
 		}
 		static const std::string& gc_table() {
