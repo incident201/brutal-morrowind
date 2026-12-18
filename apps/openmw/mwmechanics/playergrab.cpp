@@ -109,9 +109,9 @@ namespace MWMechanics
             // Only a cooperating AI in its fighting state may take this path.
             if (!controls)
                 return true;
-            if (controls->mBrutalExternalAiBlockNative)
+            if (controls->mBrutalExternalAiBlockNative || controls->mBrutalExternalAiSuppress)
                 return false;
-            return controls->mBrutalExternalAiManaged ? !controls->mBrutalExternalAiSuppress : !controls->mDisableAI;
+            return controls->mBrutalExternalAiManaged ? true : !controls->mDisableAI;
         }
 
         // All tests below use the same Jolt geometry as the living ragdoll.

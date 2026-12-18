@@ -44,6 +44,8 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/kick_global.lua
     scripts/brutal_morrowind/mercy_compat.lua
     scripts/brutal_morrowind/native_impulse.lua
+    scripts/brutal_morrowind/ngarde_compat_global.lua
+    scripts/brutal_morrowind/ngarde_compat_player.lua
     scripts/brutal_morrowind/object_grab.lua
     scripts/brutal_morrowind/player.lua
     scripts/brutal_morrowind/ragdoll_global.lua

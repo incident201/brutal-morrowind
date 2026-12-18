@@ -1,12 +1,14 @@
 MENU: scripts/brutal_morrowind/settings_menu.lua
 GLOBAL: scripts/brutal_morrowind/global.lua
+GLOBAL: scripts/brutal_morrowind/ngarde_compat_global.lua
 GLOBAL: scripts/brutal_morrowind/ragdoll_global.lua
 PLAYER: scripts/brutal_morrowind/settings_player.lua
+PLAYER: scripts/brutal_morrowind/ngarde_compat_player.lua
 PLAYER: scripts/brutal_morrowind/player.lua
 PLAYER: scripts/brutal_morrowind/stamina.lua
 PLAYER: scripts/brutal_morrowind/slide.lua
 NPC, CREATURE: scripts/brutal_morrowind/actor.lua
-NPC: scripts/brutal_morrowind/mercy_compat.lua
+NPC, CREATURE: scripts/brutal_morrowind/mercy_compat.lua
 NPC, CREATURE: scripts/brutal_morrowind/ragdoll_local.lua
 GLOBAL: scripts/brutal_morrowind/effects_global.lua
 GLOBAL: scripts/brutal_morrowind/adrenaline_time.lua

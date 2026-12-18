@@ -265,6 +265,9 @@ namespace MWLua
                 }
             }
             MWBase::MechanicsManager* mechanics = MWBase::Environment::get().getMechanicsManager();
+            if (stats.mBrutalExternalControlLock >= 3 || stats.inPairedAnimation()
+                || stats.mBrutalGroundFinisherVictim || stats.mBrutalAdrenalineFinisherVictim)
+                return; // Brutal full-body or paired action owns the actor; ignore setStance
             // We want to interrupt animation only if attack is preparing, but still is not triggered.
             // Otherwise we will get a "speedshooting" exploit, when player can skip reload animation by hitting "Toggle
             // Weapon" key twice.

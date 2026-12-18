@@ -2240,15 +2240,18 @@ namespace MWMechanics
                     if (!isPlayer)
                     {
                         auto& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
-                        // Mercy can hand navigation back to the engine during a fight.
-                        // Keep ownership across that switch, including the first frame.
-                        if (luaControls && luaControls->mBrutalExternalAiManaged)
-                        {
-                            if (ctrl.isBrutalNpcActionActive() || stats.mBrutalGrab == CreatureStats::GrabPhase::Approach)
-                                externalControlLock = 3;
-                            else if (stats.mBrutalNpcGuardRequested && !luaControls->mBrutalExternalAiSuppress)
-                                externalControlLock = std::max(externalControlLock, stats.mBrutalMissileGuard ? 1 : 2);
-                        }
+                        // Keep Brutal full-body and guard ownership across external Lua combat/AI mods
+                        // (e.g. Mercy: CAO, Take Cover, Fair Care, N'Garde), including when native AI is active.
+                        if (ctrl.isBrutalNpcActionActive() || ctrl.isBrutalBowKicking() || ctrl.isBrutalPickingUp()
+                            || ctrl.isApproaching() || stats.mBrutalGrab == CreatureStats::GrabPhase::Approach
+                            || stats.inPairedAnimation() || stats.mBrutalGroundFinisherVictim
+                            || stats.mBrutalAdrenalineFinisherVictim)
+                            externalControlLock = 3;
+                        else if (stats.getKnockedDown() || stats.mBrutalFullBodyRecovery)
+                            externalControlLock = std::max(externalControlLock, 2);
+                        else if (stats.mBrutalNpcGuardRequested
+                            && !(luaControls && luaControls->mBrutalExternalAiSuppress))
+                            externalControlLock = std::max(externalControlLock, stats.mBrutalMissileGuard ? 1 : 2);
                         stats.mBrutalExternalControlLock = externalControlLock;
                         stats.mBrutalExternalMeleeRange = luaControls && luaControls->mBrutalExternalAiManaged
                                 && stats.getDrawState() == DrawState::Weapon

@@ -128,18 +128,23 @@ Yes. In the **Scripts → Brutal Morrowind** section of the game settings, you c
 Turning off all Brutal Morrowind features keeps the original game mechanics.
 Jolt Physics 5.7.0 still handles collisions and movement.
 
-### 11. Is Brutal Morrowind compatible with X mod?
+## Mod compatibility
 
-It depends. Brutal Morrowind is just regular OpenMW with some changes.
+Brutal Morrowind is a modified OpenMW engine. Ordinary content and graphics mods that work with OpenMW generally work fine, while mods that modify physics, animations, camera, combat, or controls can conflict.
 
-So content and graphics mods that are compatible with the original OpenMW should work just fine. However, if a mod changes game physics, animations, camera, combat, or controls, there is a risk of conflicts.
+### Supported and tested
 
-A few concrete examples:
+* **Better Bodies (2.2 & 2.5) and Robert's Bodies:** Supported, including ragdolls, combined head and limb dismemberment with closed wound surfaces, equipment removal, and save/load. If you use a different body replacer and something breaks, please open an issue.
+* **Tamriel Rebuilt (TR / Tamriel_Data):** Supported. Works alongside Brutal Morrowind's combat, ragdoll physics, and gore, including geometry-driven creature ragdolls and dismemberment on supported TR creatures (animals and fleshy humanoid creatures) as well as TR-specific model fixes (such as Dremora Sharpshooter armor and cattle tail poses on save/load).
+* **Mercy: CAO:** Supported via the built-in engine tactical overlay and compatibility bridge (no Mercy fork or patch required). Mercy keeps driving high-level combat behavior (warnings, surrender, retreat, hiding, strafing, custom spells, attack bursts), while Brutal Morrowind preserves active shield/weapon guard with directional IK, missile blocking, reactive dodges, shield bashes, melee/bow kicks, 1H special attacks (`AttackRight` / `AttackFast`), weapon/shield pickup, leaps, lunges, and grabs/throws against an exhausted, badly wounded player. The bridge pauses Mercy's combat and locomotion during locked Brutal moves and returns control afterwards.
+* **Take Cover:** Supported standalone and alongside Mercy: CAO. Brutal Morrowind yields while Take Cover runs an actor to cover, keeps them hidden from unreachable enemies, or repositions a ranged attacker for a clear shot. In the other direction, engine-level control locks prevent Take Cover's ranged evasion and steering writes from overwriting active Brutal guards or full-body/paired actions (leaps, lunges, clinches, grabs, pickups, special attacks).
+* **Fair Care:** Supported standalone and alongside Mercy: CAO and Take Cover. Brutal Morrowind yields while Fair Care retreats to self-heal, runs to heal a partner, or opens its brief item-heal window. Engine-level stance and control locks prevent Fair Care from forcing a spell-stance switch (`setStance`) or steering overrides in the middle of a locked Brutal full-body or paired action; healing proceeds cleanly once the action ends.
 
-* **Body replacers:** There have been compatibility issues in the past with **Better Bodies** and **Robert's Bodies**, and those have been fixed. If you use a different body replacer and something doesn't work right, please open an issue describing the problem.
-* **Mercy: CAO (and similar combat AI overhauls):** Supported via a built-in engine tactical overlay and Mercy compatibility bridge (no Mercy fork or patch required). Mercy keeps driving high-level combat behavior (warnings, surrender, retreat, hiding, strafing, custom spells, attack bursts), while Brutal Morrowind preserves active shield/weapon guard with directional IK, missile blocking, reactive dodges, shield bashes, melee/bow kicks, 1H special attack animations (`AttackRight` / `AttackFast`), and dropped weapon/shield pickup during active fights. NPCs can also leap, lunge and grab an exhausted, badly wounded player to throw them. The bridge pauses Mercy’s combat and movement during these moves and returns control afterwards.
+### Direct conflicts
 
-For anything else, you'll have to check compatibility yourself.
+* **N'Garde — Active Block and Parry:** **Direct conflict (automatically paused while Brutal combat is enabled).** Both Brutal Morrowind and N'Garde replace active shield blocking, weapon parrying, shield bash, stagger/hit-recovery, and NPC melee spacing and attack windups. Letting both run at once breaks combat: N'Garde zeroes player movement on stagger, blocks `Use` inputs, plays conflicting guard/idle animations over Dark Messiah clips, cancels hit-recovery animations, intercepts `Hit` events (double-draining fatigue/durability and parrying Brutal kicks/bashes), and fights Brutal's NPC spacing and Mercy: CAO. Because N'Garde is included in common Modding-OpenMW lists and is often left enabled by mistake, Brutal Morrowind detects it and **automatically pauses N'Garde's conflicting Lua hooks** through N'Garde's own switches and runtime interface (without modifying N'Garde's files) whenever Brutal's active block, parry, or NPC combat AI is enabled. If you turn off Brutal Morrowind (or disable its block, parry, and NPC combat AI), your original N'Garde settings are automatically restored.
+
+For mods not listed above, you'll have to check compatibility yourself — bug reports and compatibility issues are always welcome.
 
 ## Building from source
 

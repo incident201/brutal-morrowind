@@ -89,7 +89,7 @@ namespace MWLua
             update(dt);
             // The built-in bridge runs before mod scripts. Sample their final decision
             // in the same tick, before the engine consumes these controls.
-            if (dt > 0 && mData.mControls.mBrutalExternalAiManaged)
+            if (dt > 0 && (mData.mControls.mBrutalExternalAiManaged || mData.mControls.mBrutalExternalAiObserve))
                 callEngineHandlers(mOnExternalAiUpdated);
         }
         void onConsume(const LObject& consumable) { callEngineHandlers(mOnConsumeHandlers, consumable); }

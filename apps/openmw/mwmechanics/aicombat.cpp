@@ -993,8 +993,7 @@ namespace MWMechanics
                 {
                     observePursuit(actor, target, storage, duration);
                     updateBrutalPursuit(actor, target, storage);
-                    const bool suppressed = luaControls && luaControls->mBrutalExternalAiManaged
-                        && luaControls->mBrutalExternalAiSuppress;
+                    const bool suppressed = luaControls && luaControls->mBrutalExternalAiSuppress;
                     if (!blockNativeActions && !suppressed
                         && tryStartApproach(actor, target, characterController, storage,
                             storage.mCurrentAction->getWeapon(), simNow))
@@ -1028,10 +1027,11 @@ namespace MWMechanics
             storage.updateCombatMove(duration);
             // Mercy can switch to native navigation for the recovery after
             // a counter. Its short attack pause must not tear down a guard
-            // that just started. Surrender, casting and retreat still cancel it.
+            // that just started. Surrender, casting, healing, hiding and retreat still cancel it.
+            const bool suppressed = luaControls && luaControls->mBrutalExternalAiSuppress;
             const bool keepGuard = actorStats.mBrutalNpcGuardRequested && luaControls
-                && luaControls->mBrutalExternalAiManaged && !luaControls->mBrutalExternalAiSuppress;
-            if (!blockNativeActions || keepGuard)
+                && luaControls->mBrutalExternalAiManaged && !suppressed;
+            if ((!blockNativeActions && !suppressed) || keepGuard)
                 storage.updateDarkMessiah(duration, actor, target, characterController);
             else
                 clearDefence();

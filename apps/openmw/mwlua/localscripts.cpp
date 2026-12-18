@@ -83,6 +83,8 @@ namespace MWLua
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiManaged = v; };
         selfAPI["_setBrutalExternalAiBlockNative"]
             = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiBlockNative = v; };
+        selfAPI["_setBrutalExternalAiObserve"]
+            = [](SelfObject& self, bool v) { self.mControls.mBrutalExternalAiObserve = v; };
         selfAPI["_getBrutalExternalAiState"] = [](SelfObject& self) -> std::tuple<int, bool, bool, float, bool> {
             const MWWorld::Ptr& ptr = self.ptr();
             if (ptr.isEmpty() || !ptr.getClass().isActor())

@@ -1,23 +1,37 @@
--- Compatibility bridge for Mercy: CAO (and similar OpenMW Lua combat AI overhauls).
--- Runs with zero per-frame overhead when Mercy: CAO is not installed.
--- Coordinates Mercy's non-fighting states (STAND_GROUND, MERCY, RETREAT, HIDE, custom casts)
--- and pick-only Magic Windows with Brutal Morrowind's C++ tactical combat overlay without
--- modifying Mercy itself.
+-- Compatibility bridge for external OpenMW Lua combat/AI mods:
+--   * Mercy: CAO (MercyCAO)
+--   * Take Cover (TakeCover)
+--   * Fair Care (FairCare)
+--   * N'Garde fallback guard (NGardeFencer)
+-- Runs with zero per-frame overhead when none of these mods are installed.
+-- Coordinates non-fighting routines (Mercy STAND_GROUND/MERCY/RETREAT/HIDE/casts,
+-- Take Cover hiding/fleeing/repositioning, Fair Care healing/item-heal windows)
+-- with Brutal Morrowind's C++ tactical combat overlay without modifying any mod.
+local core = require('openmw.core')
 local I = require('openmw.interfaces')
 local omwself = require('openmw.self')
 local types = require('openmw.types')
+local S = require('scripts.brutal_morrowind.settings')
 
 local SOURCE = 'BrutalMorrowind'
 local POST_ACTION_COMBAT_PAUSE = 0.35
 
+local hasMercyContent = core.contentFiles and core.contentFiles.has('mercycao.omwscripts') or false
+local hasTakeCoverContent = core.contentFiles and core.contentFiles.has('takecover.omwscripts') or false
+local hasFairCareContent = core.contentFiles and core.contentFiles.has('faircare.omwscripts') or false
+local hasNGardeContent = core.contentFiles and core.contentFiles.has('ngarde.omwscripts') or false
+local anyKnownModContent = hasMercyContent or hasTakeCoverContent or hasFairCareContent or hasNGardeContent
+
 local mercy = nil
-local checked = false
+local mercyChecked = false
 local extensionsRegistered = false
 local hasPartSwitches = false
+local ngardeStopped = false
 
 local lastSuppress = nil
 local lastManaged = nil
 local lastBlockNative = nil
+local lastObserve = nil
 local lastPauseCombat = false
 local lastPauseLocomotion = false
 local wantPauseCombat = false
@@ -55,6 +69,16 @@ local function setBlockNative(v)
     end
 end
 
+local function setObserve(v)
+    if lastObserve == v then
+        return
+    end
+    lastObserve = v
+    if omwself._setBrutalExternalAiObserve then
+        omwself:_setBrutalExternalAiObserve(v)
+    end
+end
+
 local function applyPause(pauseCombat, pauseLocomotion)
     wantPauseCombat = pauseCombat
     wantPauseLocomotion = pauseLocomotion
@@ -72,10 +96,10 @@ local function applyPause(pauseCombat, pauseLocomotion)
 end
 
 local function attachMercy()
-    if checked then
+    if mercyChecked then
         return mercy ~= nil
     end
-    checked = true
+    mercyChecked = true
     local iface = I.MercyCAO
     if not iface then
         return false
@@ -137,24 +161,104 @@ local function restoreRange()
     savedState, savedReach, appliedReach = nil, nil, nil
 end
 
-local function releaseAll()
+local function shouldSuppressNGarde()
+    if not S.get('enabled') then
+        return false
+    end
+    return S.get('activeBlockEnabled') or S.get('parryEnabled') or S.get('npcAiTweaks')
+end
+
+local function enforceNGardeStop()
+    local ng = I.NGardeFencer
+    if not ng then
+        ngardeStopped = false
+        return
+    end
+    if not shouldSuppressNGarde() then
+        ngardeStopped = false
+        return
+    end
+    -- Primary suppression uses N'Garde's NGarde_disableModKey so fencer.lua keeps
+    -- its target state intact if the user later disables Brutal mid-fight. Only
+    -- invoke stopProcessing() as a fallback if a newer N'Garde ignores disableMod.
+    local activeParry = (type(ng.isParrying) == 'function' and ng.isParrying())
+        or (type(ng.startedParry) == 'function' and ng.startedParry())
+        or (type(ng.isAttackForbidden) == 'function' and ng.isAttackForbidden())
+    if activeParry then
+        if type(ng.stopProcessing) == 'function' then
+            ng.stopProcessing()
+        elseif type(ng.forceLowerGuard) == 'function' then
+            ng.forceLowerGuard()
+        end
+        ngardeStopped = true
+    end
+end
+
+local function readOtherModStates()
+    local tc = I.TakeCover
+    local fc = I.FairCare
+    local tcSuppress, tcEvading = false, false
+    if tc then
+        local hidden = type(tc.isHidden) == 'function' and tc.isHidden() == true
+        local running = type(tc.isRunningToHidingSpot) == 'function' and tc.isRunningToHidingSpot() == true
+        local repositioning = type(tc.isRepositioning) == 'function' and tc.isRepositioning() == true
+        local fleeing = type(tc.isFleeing) == 'function' and tc.isFleeing() == true
+        tcEvading = type(tc.isEvading) == 'function' and tc.isEvading() == true
+        tcSuppress = hidden or running or repositioning or fleeing
+    end
+    local fcSuppress = false
+    if fc then
+        local healing = type(fc.isHealing) == 'function' and fc.isHealing() == true
+        local itemHealWait = false
+        if not healing and type(fc.getState) == 'function' then
+            local st = fc.getState()
+            itemHealWait = st ~= nil and st.wounded ~= nil and st.wounded.waitingAiSelfHealTime ~= nil
+        end
+        fcSuppress = healing or itemHealWait
+    end
+    return tc ~= nil, fc ~= nil, tcSuppress or fcSuppress, tcEvading
+end
+
+local function releaseMercyOnly()
     restoreRange()
     prevLock = 0
     postActionTimer = 0
     applyPause(false, false)
+end
+
+local function releaseAll()
+    releaseMercyOnly()
     setSuppress(false)
     setManaged(false)
     setBlockNative(false)
+    setObserve(false)
 end
 
--- The script is built in, so its onUpdate runs before Mercy. Read the decision
--- after Mercy has updated, including the first frame of a fight or spell window.
+-- The script is built in, so its onUpdate runs before mod scripts. Read the final
+-- decision after Mercy, Take Cover and Fair Care have updated, including the
+-- first frame of a fight, spell window, hiding run or heal.
 local function onExternalAiUpdated()
     restoreRange()
-    if not mercy or mercy.enabled == false then
+    if types.Actor.isDead(omwself) then
         releaseAll()
         return
     end
+    enforceNGardeStop()
+
+    local hasTC, hasFC, otherSuppress, tcEvading = readOtherModStates()
+    local mercyActive = mercy ~= nil and mercy.enabled ~= false
+
+    if not mercyActive then
+        releaseMercyOnly()
+        setObserve(hasTC or hasFC)
+        -- If Mercy is installed and only paused by Take Cover's ranged dodge,
+        -- keep native mBrutalNpcFlee disabled for that brief evasion window.
+        setManaged(mercy ~= nil and tcEvading)
+        setSuppress(otherSuppress)
+        setBlockNative(otherSuppress)
+        return
+    end
+
     local st = mercy.state
     local fightState = (st and st.COMBAT_STATE and st.COMBAT_STATE.FIGHT) or 'FIGHT'
     local inFight = st ~= nil
@@ -168,7 +272,7 @@ local function onExternalAiUpdated()
     -- our pre-update. A burst can already have been queued at the old reach.
     -- Reject only a new out-of-range button press, never release a windup,
     -- interrupt a cast or change Mercy's movement/target selection.
-    if inFight and not blockNative and not st.vanillaBehavior and not st.attackGroup
+    if inFight and not blockNative and not otherSuppress and not st.vanillaBehavior and not st.attackGroup
         and type(st.range) == 'number' and omwself.controls.use ~= omwself.ATTACK_TYPE.NoAttack
         and omwself.controls.use == st.attack and types.Actor.getStance(omwself) == types.Actor.STANCE.Weapon then
         local _, _, _, range, planted = omwself:_getBrutalExternalAiState()
@@ -177,20 +281,45 @@ local function onExternalAiUpdated()
         end
     end
 
-    setSuppress(not inFight or blockNative)
+    setObserve(hasTC or hasFC)
+    setSuppress(not inFight or blockNative or otherSuppress)
     -- Native follow-ups must respect the same pause if Mercy hands navigation back.
-    setBlockNative(blockNative or (inFight and postActionTimer > 0))
+    setBlockNative(blockNative or otherSuppress or (inFight and postActionTimer > 0))
 end
 
 local function onUpdate(dt)
     if dt <= 0 then
         return
     end
-    if not attachMercy() then
+    if not anyKnownModContent and not mercy and not I.MercyCAO and not I.TakeCover and not I.FairCare and not I.NGardeFencer then
         return
     end
-    if mercy.enabled == false or types.Actor.isDead(omwself) then
+    if types.Actor.isDead(omwself) then
         releaseAll()
+        return
+    end
+
+    enforceNGardeStop()
+
+    local hasMercy = attachMercy()
+    local hasTC = I.TakeCover ~= nil
+    local hasFC = I.FairCare ~= nil
+    setObserve(hasTC or hasFC)
+
+    if not hasMercy then
+        if not hasTC and not hasFC then
+            setSuppress(false)
+            setManaged(false)
+            setBlockNative(false)
+        end
+        return
+    end
+    if mercy.enabled == false then
+        releaseMercyOnly()
+        local _, _, otherSuppress, tcEvading = readOtherModStates()
+        setManaged(tcEvading)
+        setSuppress(otherSuppress)
+        setBlockNative(otherSuppress)
         return
     end
 
@@ -240,23 +369,45 @@ local function onUpdate(dt)
 end
 
 return {
+    interfaceName = 'BrutalExternalAiCompat',
+    interface = {
+        status = function()
+            return {
+                mercy = mercy ~= nil and mercy.enabled ~= false,
+                takeCover = I.TakeCover ~= nil,
+                fairCare = I.FairCare ~= nil,
+                ngarde = I.NGardeFencer ~= nil,
+                ngardeStopped = ngardeStopped,
+                suppress = lastSuppress == true,
+                managed = lastManaged == true,
+                blockNative = lastBlockNative == true,
+                observe = lastObserve == true,
+                pauseCombat = lastPauseCombat,
+                pauseLocomotion = lastPauseLocomotion,
+            }
+        end,
+    },
     engineHandlers = {
         onActive = function()
             if not mercy then
-                checked = false
+                mercyChecked = false
             end
             attachMercy()
+            enforceNGardeStop()
         end,
         onInactive = function()
             releaseAll()
+            ngardeStopped = false
         end,
         onLoad = function()
             restoreRange()
-            checked = false
+            mercyChecked = false
             mercy = nil
+            ngardeStopped = false
             lastSuppress = nil
             lastManaged = nil
             lastBlockNative = nil
+            lastObserve = nil
             lastPauseCombat = false
             lastPauseLocomotion = false
             wantPauseCombat = false
@@ -267,4 +418,5 @@ return {
         onUpdate = onUpdate,
         _onBrutalExternalAiUpdated = onExternalAiUpdated,
     },
+    eventHandlers = {},
 }

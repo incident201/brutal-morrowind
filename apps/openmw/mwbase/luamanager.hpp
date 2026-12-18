@@ -202,6 +202,9 @@ namespace MWBase
             // Set during external AI pick-only windows (e.g. Mercy's 0.4s Magic Window) so native
             // AiCombat does not launch dodges, pickups or special attacks while picking a spell.
             bool mBrutalExternalAiBlockNative = false;
+            // Set by the compatibility bridge when an external AI/tactics mod (e.g. Take Cover,
+            // Fair Care) is active on this actor so _onBrutalExternalAiUpdated runs after mod scripts.
+            bool mBrutalExternalAiObserve = false;
 
             bool mJump = false;
             bool mRun = false;
