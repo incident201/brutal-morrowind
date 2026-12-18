@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWMECHANICS_ARCHERTACTICS_H
 #define OPENMW_MWMECHANICS_ARCHERTACTICS_H
 
+#include <components/esm/refid.hpp>
 #include <components/esm3/refnum.hpp>
 #include <osg/Vec2f>
 #include <osg/Vec3f>
@@ -56,6 +57,7 @@ namespace MWMechanics
             CharacterController& controller);
         static bool clearShot(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const osg::Vec3f& origin,
             float strength, const osg::Vec3f& lead = {});
+        static bool supports(const ESM::RefId& type);
         static bool enabled(const MWWorld::Ptr& actor);
         static float skill(const MWWorld::Ptr& actor);
     };

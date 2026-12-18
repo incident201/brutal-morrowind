@@ -127,7 +127,7 @@ namespace MWMechanics
                         continue;
                     ESM::RefId type;
                     getActiveWeapon(other, &type);
-                    if (type != ESM::WeaponType::MarksmanBow)
+                    if (!ArcherTactics::supports(type))
                     {
                         const auto& inv = other.getClass().getInventoryStore(other);
                         const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
@@ -272,6 +272,11 @@ namespace MWMechanics
         }
     }
 
+    bool ArcherTactics::supports(const ESM::RefId& type)
+    {
+        return type == ESM::WeaponType::MarksmanBow || type == ESM::WeaponType::MarksmanThrown;
+    }
+
     bool ArcherTactics::enabled(const MWWorld::Ptr& actor)
     {
         if (!Settings::game().mDarkMessiahNpcCombat || !Settings::game().mBrutalEnabled || !actor.getClass().isNpc()
@@ -370,7 +375,10 @@ namespace MWMechanics
     {
         const auto from = origin + osg::Z_AXIS * (world().getHalfExtents(actor).z() * 1.72f);
         const auto to = position(target) + lead + osg::Z_AXIS * (world().getHalfExtents(target).z() * 1.35f);
-        const float speed = std::max(1.f, getProjectileLaunchSpeed(false, strength));
+        ESM::RefId type;
+        getActiveWeapon(actor, &type);
+        const bool thrown = type == ESM::WeaponType::MarksmanThrown;
+        const float speed = std::max(1.f, getProjectileLaunchSpeed(thrown, strength));
         const float flight = (to - from).length() / speed;
         const float drop = .5f * getProjectileGravity() * flight * flight;
         const int steps = std::clamp(static_cast<int>(std::ceil(std::sqrt(std::max(0.f, drop) / 4.f))), 1, 12);
@@ -405,13 +413,13 @@ namespace MWMechanics
     {
         const auto* weapon = storage.mCurrentAction ? storage.mCurrentAction->getWeapon() : nullptr;
         auto& stats = actor.getClass().getCreatureStats(actor);
-        if (!weapon || weapon->mData.mType != ESM::WeaponType::MarksmanBow || !enabled(actor) || stats.getKnockedDown()
+        if (!weapon || !supports(weapon->mData.mType) || !enabled(actor) || stats.getKnockedDown()
             || stats.isParalyzed() || stats.getHitRecovery() || controller.isScriptedAnimPlaying()
             || world().isSwimming(actor) || !world().isOnGround(actor) || world().isFlying(actor)
             || isTargetMagicallyHidden(target))
         {
             if (mPhase == Phase::Search)
-                controller.updateBowSearch(false);
+                controller.updateRangedSearch(false);
             if (mLastUpdate >= 0. || mOwnsMovement || mHoldFire)
                 resetMovement(storage);
             return false;
@@ -420,7 +428,7 @@ namespace MWMechanics
         if (mTarget != target.getCellRef().getRefNum() || now - mLastUpdate > 1.)
         {
             if (mPhase == Phase::Search)
-                controller.updateBowSearch(false);
+                controller.updateRangedSearch(false);
             resetMovement(storage);
             if (mTarget != target.getCellRef().getRefNum())
                 mNextCover = mNextFlank = mNextRetreat = mSuppressRetreatUntil = 0.;
@@ -444,7 +452,7 @@ namespace MWMechanics
         }
         if (release && (!visible || !clearShot(actor, target, pos, storage.mStrength, mAimOffset)))
         {
-            controller.cancelBowDraw();
+            controller.cancelMissileWindup();
             storage.stopAttack();
             resetMovement(storage);
             mNextCover = now;
@@ -459,7 +467,7 @@ namespace MWMechanics
         if (takeCover && (mPhase != Phase::Free || mFormationUntil > 0.))
         {
             if (mPhase == Phase::Search)
-                controller.updateBowSearch(false);
+                controller.updateRangedSearch(false);
             resetMovement(storage);
         }
         const float gap = getDistanceToBounds(actor, target);
@@ -477,7 +485,7 @@ namespace MWMechanics
 
         if (mPhase == Phase::Search && (visible || now >= mUntil))
         {
-            controller.updateBowSearch(false);
+            controller.updateRangedSearch(false);
             mPhase = Phase::Free;
         }
         if (now >= mNextPlan)
@@ -625,7 +633,7 @@ namespace MWMechanics
                 mLastSight = -100.;
                 mDestination = mLastSeen;
                 mUntil = now + .95;
-                controller.updateBowSearch(true);
+                controller.updateRangedSearch(true);
             }
             mHoldFire = !takeCover && (!clear || (now < mWaitForCover && gap > 270.f));
         }

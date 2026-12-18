@@ -306,7 +306,7 @@ class GuardImporter(Importer):
             else:
                 ctrl=nif.NiKeyframeController(data=nif.NiKeyframeData(),start_time=0.,stop_time=float(max(row[0] for row in rows)),flags=12)
                 stream.root.extra_datas.append(nif.NiStringExtraData(string_data=name));stream.root.controllers.append(ctrl)
-            armed=group.endswith('1h') or group in ('weapononehand','brutal_hit','shield','brutal_weapon_guard',
+            armed=group.endswith(('1h', '1t')) or group=='throwweapon' or group.startswith('brutal_throw_') or group in ('weapononehand','brutal_hit','shield','brutal_weapon_guard',
                                                     'brutal_npc_bow_kick') or group.startswith((
                 'hit','brutal_clinch','brutal_npc_dodge','brutal_npc_bash','brutal_npc_kick',
                 'brutal_npc_block_attack','brutal_npc_attack'))
@@ -314,6 +314,11 @@ class GuardImporter(Importer):
             relaxed = matrix_quat(self.nodes[name].rotation)
             q=q if armed or (group in ('brutal_npc_grab', 'brutal_player_held') and name.startswith('Bip01 R')) else relaxed
             keys=[[rows[0][0],*q],[rows[-1][0],*q]]
+            if group == 'throwweapon' and name.startswith('Bip01 R'):
+                marks = {label: float(t) for t, label in textkeys}
+                release, attach = marks['shoot release'], marks['shoot follow attach']
+                keys[1:1] = [[release-.04, *q], [release+.035, *relaxed], [attach-.06, *relaxed],
+                             [attach+.035, *q]]
             if archer:
                 # Close the bow hand around the grip. The string hand hooks the
                 # nock only from the quiver pickup to the release.
@@ -773,6 +778,8 @@ def main():
     i.weapon_guard(wounded,(('chop','@attack_wounded_1'),('slash','@attack_wounded_2'),('thrust','@attack_wounded_1')))
     wounded_records,i.group_records=i.group_records,records
     i.player_grab(out)
+    from import_npc_thrown import write_thrower
+    write_thrower(i, out)
     from import_npc_bow import write_archer
     records, i.group_records = i.group_records, {}
     write_archer(i, out.parent / 'brutal_npc_bow', sample_quaternion)
@@ -787,9 +794,9 @@ def main():
         'inputs':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (a.skeleton,a.grip_animation,i.attachment_model,a.work_dir/'npc_orc_animations_combat.mdl',a.work_dir/'player_animations.mdl',a.work_dir/'player_head_mvt.mdl',*native_guard_sources)},
         'coverage':{'converted':['idle','one-handed sword','shield block','hanging weapon guard','small upper-body hit reactions','heavy full-body kick reaction','walk/run in four directions',
                                  'wounded idle, hurt walk and one-handed attacks','weapon pickup from the ground and from a table',
-                                 'paired NPC grab and player lift with head motion', 'guard and orc archery']
+                                 'paired NPC grab and player lift with head motion', 'guard and orc archery', 'procedural overarm throw']
                     +(['native paired close/wide weapon guards'] if native_guard_sources else []),
-                    'fallback':['two-handed melee attacks and locomotion','hand-to-hand','crossbow','thrown weapons','spell casting','sneak','jump','death/get-up']},
+                    'fallback':['two-handed melee attacks and locomotion','hand-to-hand','crossbow','spell casting','sneak','jump','death/get-up']},
         'groups':i.group_records,'wounded_groups':wounded_records,'bow_groups':bow_records,
         'bow_outputs':{str(path.relative_to(a.output)):hashlib.sha256(path.read_bytes()).hexdigest()
                        for path in sorted(out.parent.glob('brutal_npc_bow*/*')) if path.is_file()},

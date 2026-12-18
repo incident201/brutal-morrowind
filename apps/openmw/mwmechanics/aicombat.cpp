@@ -653,7 +653,7 @@ namespace MWMechanics
         // A temporary weapon commitment should not turn into a long chase.
         // Keep the new firing lane through the next decision tick. A blocked
         // lane, a new target or a different weapon immediately ends the wait.
-        bool waitingForBow(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const AiCombatStorage& storage, double now)
+        bool waitingForRangedWeapon(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const AiCombatStorage& storage, double now)
         {
             const auto& archer = storage.mArcher;
             if (archer.mKeepBladeUntil <= 0. || now > archer.mKeepBladeUntil + .5 || !storage.mLOS
@@ -1012,11 +1012,11 @@ namespace MWMechanics
                 // its ballistic pitch, then close enough for another draw.
                 auto& plan = storage.mArcher;
                 const auto* weapon = storage.mCurrentAction->getWeapon();
-                const bool bow = ranged && weapon && weapon->mData.mType == ESM::WeaponType::MarksmanBow
+                const bool tacticalShot = ranged && weapon && ArcherTactics::supports(weapon->mData.mType)
                     && targetReachedTolerance > 0.f && ArcherTactics::enabled(actor)
                     && !MWBase::Environment::get().getWorld()->isSwimming(actor);
-                const bool finishShot = bow && (storage.mAttack || characterController.isMissileAttackActive());
-                if (bow && !finishShot)
+                const bool finishShot = tacticalShot && (storage.mAttack || characterController.isMissileAttackActive());
+                if (tacticalShot && !finishShot)
                 {
                     const float gap = getDistanceToBounds(actor, target);
                     if (gap > storage.mAttackRange)
@@ -1031,7 +1031,7 @@ namespace MWMechanics
                 }
                 else
                     plan.mCloseRangeUntil = 0.;
-                const bool keepDistance = brutalMelee && waitingForBow(actor, target, storage, simNow);
+                const bool keepDistance = brutalMelee && waitingForRangedWeapon(actor, target, storage, simNow);
                 if (!brutalMelee || keepDistance)
                     resetPursuit(storage);
                 else
@@ -1154,7 +1154,7 @@ namespace MWMechanics
     {
         AiCombatStorage& storage = state.get<AiCombatStorage>();
         if (storage.mArcher.mPhase == ArcherTactics::Phase::Search)
-            characterController.updateBowSearch(false);
+            characterController.updateRangedSearch(false);
         storage.mArcher.resetMovement(storage);
         auto& actorStats = actor.getClass().getCreatureStats(actor);
         const auto clearDefence = [&] {
@@ -1360,8 +1360,13 @@ namespace MWMechanics
             // while a lane is open. An actual swing, spell, recovery, scripted
             // weapon change or explicit mod lock must still run to completion.
             auto& archer = storage.mArcher;
-            if (archer.mKeepBladeUntil > 0. && archer.mPressureTarget == target.getCellRef().getRefNum()
-                && storage.mCurrentAction && storage.mCurrentAction->isBackupWeapon(weaponPtr)
+            const bool backup = storage.mCurrentAction && storage.mCurrentAction->isBackupWeapon(weaponPtr);
+            if (backup && archer.mKeepBladeUntil == 0. && getDistanceToBounds(actor, target) < 145.f)
+            {
+                archer.observeGap(target, getDistanceToBounds(actor, target), now);
+                archer.mKeepBladeUntil = now + 1.8;
+            }
+            if (backup && archer.mKeepBladeUntil > 0. && archer.mPressureTarget == target.getCellRef().getRefNum()
                 && !luaControls.mBrutalExternalAiBlockNative && !actorStats.getHitRecovery()
                 && characterController.readyToPrepareAttack() && !isTargetMagicallyHidden(target)
                 && storage.mLOS && getDistanceToBounds(actor, target) > 265.f
@@ -1372,7 +1377,8 @@ namespace MWMechanics
                 {
                     archer.mKeepBladeUntil = 0.;
                     auto action = chooseNextAction(actor, target);
-                    if (const auto* bow = action->getWeapon(); bow && bow->mData.mType == ESM::WeaponType::MarksmanBow)
+                    if (const auto* nextWeapon = action->getWeapon();
+                        nextWeapon && ArcherTactics::supports(nextWeapon->mData.mType))
                     {
                         action->prepare(actor);
                         storage.mCurrentAction = std::move(action);
@@ -2068,6 +2074,15 @@ namespace MWMechanics
 
         // Get weapon characteristics
         const ESM::Weapon* weapon = currentAction->getWeapon();
+        if (isRangedCombat && weapon && weapon->mData.mType == ESM::WeaponType::MarksmanThrown
+            && ArcherTactics::enabled(actor))
+        {
+            // Close to a practical throwing distance. A low projectile speed
+            // setting can make even that distance physically unreachable.
+            const float speed = getProjectileLaunchSpeed(true, .9f);
+            const float reach = speed * speed / std::max(1.f, getProjectileGravity());
+            rangeAttack = std::min({ rangeAttack, 1650.f, .7f * speed, .55f * reach });
+        }
         if (isRangedCombat && weapon && MWMechanics::physicalProjectiles()
             && MWBase::Environment::get().getWorld()->isUnderwater(MWWorld::ConstPtr(actor), 0.75f))
         {
@@ -2095,7 +2110,7 @@ namespace MWMechanics
         storage.mReadyToAttack = currentAction->isAttackingOrSpell() && storage.mLOS
             && distToTarget <= (dmMelee ? std::min(rangeAttack, storage.mDmStrikeRange) : rangeAttack);
 
-        const bool archer = weapon && weapon->mData.mType == ESM::WeaponType::MarksmanBow
+        const bool archer = weapon && ArcherTactics::supports(weapon->mData.mType)
             && ArcherTactics::enabled(actor) && !actorClass.getCreatureStats(actor).getKnockedDown()
             && !MWBase::Environment::get().getWorld()->isSwimming(actor);
         const bool prepareInCover = archer && storage.mArcher.preparingShot() && distToTarget <= rangeAttack
@@ -3633,9 +3648,9 @@ namespace MWMechanics
                 }
 
                 mStrength = Misc::Rng::rollClosedProbability(prng);
-                const bool bow = weapon && weapon->mData.mType == ESM::WeaponType::MarksmanBow
+                const bool tacticalShot = weapon && ArcherTactics::supports(weapon->mData.mType)
                     && ArcherTactics::enabled(actor);
-                if (bow)
+                if (tacticalShot)
                 {
                     mArcher.beginDraw(actor);
                     const float gap = getDistanceToBounds(actor, target);
@@ -3678,7 +3693,7 @@ namespace MWMechanics
                     }
                 }
                 mAttackCooldown = std::min(baseDelay + 0.01f * Misc::Rng::roll0to99(prng), baseDelay + 0.9f);
-                if (bow)
+                if (tacticalShot)
                     mAttackCooldown = .25f + .75f * (1.f - ArcherTactics::skill(actor));
                 // AttackCool/BersekerMin/MaxTime, counted after recovery in updateDarkMessiah.
                 if (darkMessiah)

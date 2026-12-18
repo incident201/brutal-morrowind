@@ -573,8 +573,8 @@ namespace MWMechanics
         bool isBrutalSprinting() const { return mBrutalSprinting; }
         bool startBrutalBowKick(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
-        void updateBowSearch(bool searching);
-        void cancelBowDraw();
+        void updateRangedSearch(bool searching);
+        void cancelMissileWindup();
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
         bool hasPairedNpcAction(BrutalNpcAction action) const;
         float getNpcPairedReach() const;

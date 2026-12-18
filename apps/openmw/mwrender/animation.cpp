@@ -1124,7 +1124,7 @@ namespace MWRender
         bool mImportedFarArms = false; // Dagger and staff sets: see familyClinchArmBlendRules.
         bool mImportedDaggerArms = false;
         bool mImportedPairedArms = false;
-        bool mImportedBow = false;
+        bool mRemapWeaponTime = false;
         bool mNpcCombatWalk = false;
         bool mNpcHumanGait = false;
         std::string mNpcPairedFamily;
@@ -1630,9 +1630,11 @@ namespace MWRender
             && (polearm || kfname.value().starts_with("animations/brutal_fp_dagger/"));
         animsrc->mImportedDaggerArms = importedFamily && kfname.value().starts_with("animations/brutal_fp_dagger/");
         animsrc->mImportedPairedArms = paired;
-        animsrc->mImportedBow = kfname.value().starts_with("animations/brutal_fp_bow/")
+        animsrc->mRemapWeaponTime = kfname.value().starts_with("animations/brutal_fp_bow/")
             || kfname.value().starts_with("animations/brutal_npc_bow/")
-            || kfname.value().starts_with("animations/brutal_npc_bow_orc/");
+            || kfname.value().starts_with("animations/brutal_npc_bow_orc/")
+            || kfname.value() == "animations/brutal_fp_thrown/throwweapon.kf"
+            || kfname.value() == "animations/brutal_npc/throwweapon.kf";
         if (Settings::game().mSmoothAnimTransitions || importedNpc || importedFamily)
         {
             constexpr VFS::Path::ExtensionView yaml("yaml");
@@ -3462,7 +3464,7 @@ namespace MWRender
     float Animation::mapToOriginalGroupTime(std::string_view group, float time, bool relative) const
     {
         const auto state = mStates.find(group);
-        if (state == mStates.end() || !state->second.mSource || !state->second.mSource->mImportedBow)
+        if (state == mStates.end() || !state->second.mSource || !state->second.mSource->mRemapWeaponTime)
             return time;
         const AnimSource* playing = state->second.mSource.get();
         const auto key = std::make_pair(std::string(group), playing);

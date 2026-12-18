@@ -718,9 +718,9 @@ Implementation: [AI movement](../apps/openmw/mwmechanics/aicombat.cpp),
 [spell selection](../apps/openmw/mwmechanics/spellpriority.cpp), and
 [character controller](../apps/openmw/mwmechanics/character.cpp).
 
-## NPC archery
+## NPC archery and throwing weapons
 
-Recipe 62 imports separate guard and orc stances, walks, runs, dodges,
+Recipe 63 includes separate guard and orc stances, walks, runs, dodges,
 searches and shots. Orcs use the shorter orc draw and release. Both styles
 use the upright parts of their own pickup and drop animations for equipment
 changes. Each has four movement directions. The engine rotates movement for
@@ -735,6 +735,39 @@ the draw and arrow alignment at full draw. The renderer seats the actual
 bow handle in the left hand and fits the arrow and string to the right
 fingers. Classic NPC animations and installations without this import keep
 their original attachment.
+
+For darts, throwing knives and stars, the importer builds an original
+overarm throw on the guard's stance and movement. The torso turns over
+planted feet, the elbow leads the wrist and the hand turns palm down at
+release. The left arm can carry a shield. The native release key removes
+one item from the stack. The hand opens, follows through and returns for
+the next weapon. The importer checks joint rotation between samples and
+hand alignment at release. The player keeps the first-person Dark Messiah
+dagger throw.
+
+The player and NPCs share [model-specific grips and flight axes](../apps/openmw/mwrender/projectilemodel.cpp).
+Knives are held by the blade near the point. Darts and javelins are held
+by the shaft, stars by an outer arm. Each rig turns the item about the
+contact point during the throw. At release, knives and darts travel
+point first. Attachment, flight, embedding and restored projectiles use
+the same axis, including meshes whose point is at negative Y. For example,
+the base game's steel throwing knife uses a different mesh and the opposite
+axis from Tamriel Data's steel knife.
+
+The profiles cover static thrown weapons in Morrowind, Tribunal, Bloodmoon
+and Tamriel Data 12 with Tamriel Rebuilt 26.11.19. The two animated Skyrim
+axes and the Dwemer junk star retain their mesh controllers. The engine
+maps custom throw timings back to the original animation for these controllers.
+Unknown meshes keep their authored attachment. A replacement using a known
+path keeps its own pivot when its bounds fail the fit check. Flight direction
+is keyed by path, so a replacement that reverses the tip needs its own profile.
+
+Throwers use the same tactical decisions, skill and fatigue spread, and
+intercept calculation as archers. They use the actual throwing speed for
+flight time and arc checks. Their range is capped at 1650 units, 0.7 seconds
+of travel or 55% of the level-ground ballistic range, whichever is shortest,
+using 90% charge. The cap applies to engagement decisions. It does not
+shorten a projectile's flight. A thrower and an archer can cover one another.
 
 Dark Messiah NPC combat enables short retreats, reactive sidesteps and
 firing positions. The planner tests ground, a swept actor path, and a
@@ -794,12 +827,14 @@ combat state and Fair Care's healing windows. A live control write, an
 explicit pause or a non-combat routine still takes precedence. If Mercy
 falls back to engine AI with a stale behavior flag, Brutal makes the
 combat decision. This lets a cornered archer draw a blade after a kick.
-If Mercy then takes over melee, the engine can restore the bow between
-actions only while the same backup weapon is equipped. NPC archery uses
-the existing N'Garde compatibility controls.
+If Mercy then takes over melee, the engine can restore ranged combat
+between actions while the same backup weapon is equipped. This includes
+a thrower who selected a blade at close range before Mercy first entered
+combat. NPC ranged attacks use the existing N'Garde compatibility controls.
 
-See [archer tactics](../apps/openmw/mwmechanics/archertactics.cpp) and
-[bow conversion](../tools/dm-import/scripts/animation/import_npc_bow.py).
+See [ranged tactics](../apps/openmw/mwmechanics/archertactics.cpp),
+[bow conversion](../tools/dm-import/scripts/animation/import_npc_bow.py) and
+[throw animation](../tools/dm-import/scripts/animation/import_npc_thrown.py).
 
 ## Ground-finisher victim recovery
 

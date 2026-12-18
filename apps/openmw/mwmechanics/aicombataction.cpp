@@ -15,6 +15,7 @@
 #include "../mwworld/inventorystore.hpp"
 
 #include "actorutil.hpp"
+#include "archertactics.hpp"
 #include "combat.hpp"
 #include "npcstats.hpp"
 #include "spellpriority.hpp"
@@ -209,11 +210,15 @@ namespace MWMechanics
 
             MWWorld::Ptr blade;
             float bestMelee = 0.f;
+            bool hasThrows = false;
             for (MWWorld::ContainerStoreIterator it = store.begin(); it != store.end(); ++it)
             {
                 float rating = rateWeapon(*it, actor, enemy, {}, bestArrowRating, bestBoltRating);
-                if (preferBlade && rating > bestMelee
-                    && getWeaponType(it->get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass == ESM::WeaponType::Melee)
+                if (rating <= 0.f)
+                    continue;
+                const auto& type = it->get<ESM::Weapon>()->mBase->mData.mType;
+                hasThrows |= type == ESM::WeaponType::MarksmanThrown;
+                if (rating > bestMelee && getWeaponType(type)->mWeaponClass == ESM::WeaponType::Melee)
                 {
                     blade = *it;
                     bestMelee = rating;
@@ -234,10 +239,12 @@ namespace MWMechanics
                     antiFleeRating = vanillaRateWeaponAndAmmo(*it, ammo, actor, enemy);
                 }
             }
-            // Only substitute a usable melee weapon for a bow. Keep the
-            // original action rating for spell, potion and flight decisions.
+            // A blade may also win outright at contact before Mercy's first
+            // FIGHT tick. Remember that native choice so we can reconsider
+            // the stack when the opponent moves away. Preserve the rating.
             if (const auto* chosen = bestAction->getWeapon(); !blade.isEmpty() && chosen
-                && chosen->mData.mType == ESM::WeaponType::MarksmanBow)
+                && ((preferBlade && ArcherTactics::supports(chosen->mData.mType))
+                    || (hasThrows && chosen == blade.get<ESM::Weapon>()->mBase)))
                 bestAction = std::make_unique<ActionWeapon>(blade, MWWorld::Ptr{}, true);
         }
 

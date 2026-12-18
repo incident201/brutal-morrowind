@@ -1,4 +1,5 @@
 #include "npcanimation.hpp"
+#include "projectilemodel.hpp"
 #include "griparms.hpp"
 #include "npcblood.hpp"
 #include "decapitation.hpp"
@@ -3784,6 +3785,35 @@ namespace MWRender
                 attached = wrapper;
             }
         }
+        if (bonename == "Weapon Bone" && !isLight && !mBodyAwareness && attached->getNumParents() > 0
+            && Settings::game().mBrutalEnabled && (mPtr == MWMechanics::getPlayer() || hasAnimation("brutal_throw_search")))
+        {
+            const auto* modelInfo = getThrownWeaponModel(model);
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto item = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (modelInfo && item != inv.end() && item->getType() == ESM::Weapon::sRecordId
+                && item->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanThrown)
+            {
+                osg::ComputeBoundsVisitor bounds;
+                attached->accept(bounds);
+                const auto& box = bounds.getBoundingBox();
+                // Replacers sometimes reuse a stock path with unrelated geometry.
+                if (box.valid() && box.contains(modelInfo->mGrip) && std::abs(box.yMin() - modelInfo->mMinY) < 2.f
+                    && std::abs(box.yMax() - modelInfo->mMaxY) < 2.f)
+                {
+                    using Rig = ThrownWeaponMount::Rig;
+                    const Rig rig = mPtr != MWMechanics::getPlayer() ? Rig::Thrower
+                        : mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
+                            && getTextKeyTime("throwweapon: brutal continuous release") >= 0.f
+                        ? Rig::FirstPerson : Rig::Native;
+                    auto* parent = attached->getParent(0);
+                    osg::ref_ptr<ThrownWeaponMount> wrapper = new ThrownWeaponMount(*modelInfo, rig, *this);
+                    wrapper->addChild(attached);
+                    parent->replaceChild(attached, wrapper);
+                    attached = wrapper;
+                }
+            }
+        }
         const bool pairedNpcWeapon = bonename == "Weapon Bone" && !isLight && mViewMode == VM_Normal
             && hasNpcPairedFamily();
         if (bonename == "Shield Bone" && !isLight && mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()
@@ -5214,6 +5244,8 @@ namespace MWRender
             {++mDecapitationWarmTimedOut;mDecapitationRenderPrewarm.reset();}
         }
         osg::Vec3f ret = Animation::runAnimation(timepassed);
+        if (auto* mount = dynamic_cast<ThrownWeaponMount*>(getWeaponNode()))
+            mount->update(getCurrentTime("throwweapon"));
         if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson())
         {
             const auto* state = mObjectRoot->getStateSet();

@@ -601,6 +601,12 @@ namespace MWWorld
         const osg::Quat attitude = selected || converged || state.mModelFacesBackward
             ? lookAt(state.mVelocity, state.mModelFacesBackward) : orient;
         createModel(state, model, pos, attitude, false, false, osg::Vec4(0, 0, 0, 0));
+        if (state.mThrown && Log::sMinDebugLevel >= Debug::Debug && state.mVelocity.length2() > 0.f)
+        {
+            const osg::Vec3f axis = state.mNode->getAttitude() * osg::Vec3f(0, 1, 0);
+            Log(Debug::Debug) << "Thrown projectile " << model.value()
+                              << " localYDotFlight=" << (axis * state.mVelocity) / state.mVelocity.length();
+        }
         if (!ptr.getClass().getEnchantment(ptr).empty())
             SceneUtil::addEnchantedGlow(state.mNode, mResourceSystem, ptr.getClass().getEnchantmentColor(ptr));
 

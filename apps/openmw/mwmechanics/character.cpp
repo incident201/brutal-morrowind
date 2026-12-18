@@ -2093,7 +2093,7 @@ namespace MWMechanics
             {
                 // An ally can still step into the lane during the release
                 // animation, after the AI has let go of the attack button.
-                if (mWeaponTypeId == ESM::WeaponType::MarksmanBow && ArcherTactics::enabled(mPtr))
+                if (ArcherTactics::supports(mWeaponTypeId) && ArcherTactics::enabled(mPtr))
                 {
                     MWWorld::Ptr enemy;
                     const auto& ai = charClass.getCreatureStats(mPtr).getAiSequence();
@@ -5289,7 +5289,7 @@ namespace MWMechanics
             const bool continuousNpcSwordRelease = mPtr != getPlayer() && usesNpcMeleeRig()
                 && (mCurrentWeapon == "weapononehand" || mAnimation->hasNpcPairedFamily())
                 && mAnimation->getTextKeyTime(mCurrentWeapon + ": brutal continuous release") >= 0.f;
-            const bool continuousThrowRelease = mPtr == getPlayer() && mCurrentWeapon == "throwweapon"
+            const bool continuousThrowRelease = mCurrentWeapon == "throwweapon"
                 && mAnimation->getTextKeyTime("throwweapon: brutal continuous release") >= 0.f;
             const bool continuousRelease
                 = continuousPlayerSwordRelease || continuousNpcSwordRelease || continuousThrowRelease;
@@ -6379,8 +6379,10 @@ namespace MWMechanics
                 if ((movestate == CharState_TurnLeft || movestate == CharState_TurnRight)
                     && mUpperBodyState >= UpperBodyState::AttackWindUp && mUpperBodyState <= UpperBodyState::AttackEnd
                     && (mAnimation->hasNpcPairedFamily()
-                        || (!isPlayer && mWeaponTypeId == ESM::WeaponType::MarksmanBow
-                            && mAnimation->hasAnimation("brutal_bow_search"))))
+                        || (!isPlayer && ((mWeaponTypeId == ESM::WeaponType::MarksmanBow
+                                && mAnimation->hasAnimation("brutal_bow_search"))
+                            || (mWeaponTypeId == ESM::WeaponType::MarksmanThrown
+                                && mAnimation->hasAnimation("brutal_throw_search"))))))
                     movestate = CharState_None;
                 refreshCurrentAnims(idlestate, movestate, jumpstate, forceWeapon);
                 sprintReset.reset();
@@ -7300,29 +7302,33 @@ namespace MWMechanics
         return mAnimation && mCurrentHit == sBowKick && mAnimation->isPlaying(sBowKick);
     }
 
-    void CharacterController::updateBowSearch(bool searching)
+    void CharacterController::updateRangedSearch(bool searching)
     {
-        constexpr std::string_view group = "brutal_bow_search";
-        if (!mAnimation || !mAnimation->hasAnimation(group))
+        if (!mAnimation)
             return;
-        if (!searching || mWeaponTypeId != ESM::WeaponType::MarksmanBow
+        if (!searching || !ArcherTactics::supports(mWeaponTypeId)
             || mUpperBodyState != UpperBodyState::WeaponEquipped || mHitState != CharState_None)
         {
-            if (mAnimation->isPlaying(group))
-                mAnimation->disable(group);
+            for (std::string_view name : { "brutal_bow_search", "brutal_throw_search" })
+                if (mAnimation->isPlaying(name))
+                    mAnimation->disable(name);
+            return;
         }
-        else if (!mAnimation->isPlaying(group))
+        const std::string_view group = mWeaponTypeId == ESM::WeaponType::MarksmanThrown
+            ? "brutal_throw_search" : "brutal_bow_search";
+        if (mAnimation->hasAnimation(group) && !mAnimation->isPlaying(group))
             playBlendedAnimation(std::string(group), Priority_Weapon, MWRender::BlendMask_All, true, 1.f,
                 "start", "stop", 0.f, 0);
     }
 
-    void CharacterController::cancelBowDraw()
+    void CharacterController::cancelMissileWindup()
     {
-        if (mAnimation && mPtr != getPlayer() && mWeaponTypeId == ESM::WeaponType::MarksmanBow
+        if (mAnimation && mPtr != getPlayer() && ArcherTactics::supports(mWeaponTypeId)
             && mUpperBodyState == UpperBodyState::AttackWindUp)
         {
             mAnimation->disable(mCurrentWeapon);
-            mAnimation->detachArrow();
+            if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
+                mAnimation->detachArrow();
             mReadyToHit = false;
             mUpperBodyState = UpperBodyState::WeaponEquipped;
             mPtr.getClass().getCreatureStats(mPtr).setAttackingOrSpell(false);
@@ -7618,11 +7624,15 @@ namespace MWMechanics
         const bool breaker = kick || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::WeaponCheck;
         if (breaker && (target.isEmpty() || !target.getClass().isMobile(target)))
             return false;
-        const bool bowDodge = mWeaponTypeId == ESM::WeaponType::MarksmanBow
-            && (action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight);
-        const std::string_view group = bowDodge
-            ? (action == BrutalNpcAction::DodgeLeft ? "brutal_bow_dodge_left" : "brutal_bow_dodge_right")
-            : brutalNpcActionGroupName(action);
+        std::string_view group = brutalNpcActionGroupName(action);
+        const bool dodgeLeft = action == BrutalNpcAction::DodgeLeft;
+        if (dodgeLeft || action == BrutalNpcAction::DodgeRight)
+        {
+            if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
+                group = dodgeLeft ? "brutal_bow_dodge_left" : "brutal_bow_dodge_right";
+            else if (mWeaponTypeId == ESM::WeaponType::MarksmanThrown && mAnimation->hasAnimation("brutal_throw_search"))
+                group = dodgeLeft ? "brutal_throw_dodge_left" : "brutal_throw_dodge_right";
+        }
         if (group.empty() || !mAnimation->hasAnimation(group))
             return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
@@ -7662,7 +7672,8 @@ namespace MWMechanics
 
         const auto* wt = getWeaponType(mWeaponTypeId);
         const bool unarmed = mWeaponTypeId == ESM::WeaponType::HandToHand && mWeapon.isEmpty();
-        if ((!bowDodge && wt->mWeaponClass != ESM::WeaponType::Melee) || (!unarmed && mWeapon.isEmpty()))
+        const bool rangedDodge = ArcherTactics::supports(mWeaponTypeId) && (dodgeLeft || action == BrutalNpcAction::DodgeRight);
+        if ((!rangedDodge && wt->mWeaponClass != ESM::WeaponType::Melee) || (!unarmed && mWeapon.isEmpty()))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
         // A two-handed fighter can only borrow moves that were actually

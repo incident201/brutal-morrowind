@@ -19,7 +19,8 @@ source_group(apps/openmw FILES main.cpp androidmain.cpp ${OPENMW_SOURCES} ${OPEN
 
 add_openmw_dir (mwrender
     actors objects sceneryrepair sackskin corpsebatcher renderingmanager animation rotatecontroller sky skyutil npcanimation playerviewcollision clinchpose npcguardpose npcguardtwopose swordwallcontact objectgrip npcblood brutalblood cutsurface limbsevering esm4npcanimation vismask
-    creatureanimation effectmanager util renderinginterface pathgrid rendermode weaponanimation weaponactoranimation projectilemodel screenshotmanager
+    creatureanimation effectmanager util renderinginterface pathgrid rendermode weaponanimation weaponactoranimation
+    projectilemodel screenshotmanager
     joltdebugdraw globalmap characterpreview camera localmap water terrainstorage ripplesimulation
     renderbin actoranimation landmanager navmesh actorspaths recastmesh fogmanager objectpaging groundcover
     postprocessor pingpongcull luminancecalculator pingpongcanvas transparentpass opaqueblit waterawaretransparentbin precipitationocclusion ripples

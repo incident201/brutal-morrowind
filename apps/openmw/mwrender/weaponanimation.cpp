@@ -1,7 +1,10 @@
 #include "weaponanimation.hpp"
 
+#include "projectilemodel.hpp"
+
 #include <osg/MatrixTransform>
 
+#include <components/debug/debuglog.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 
@@ -31,7 +34,7 @@ namespace MWRender
         float current = mAnimation->getCurrentTime(mWeaponGroup);
         if (current == -1)
             return 0;
-        // A replacement group (the Dark Messiah bow) drives the weapon model's own animation on its original
+        // Imported bows and throws drive the weapon model on its original
         // timeline.
         if (!mRelativeTime)
             return mAnimation->mapToOriginalGroupTime(mWeaponGroup, current);
@@ -130,7 +133,13 @@ namespace MWRender
             osg::NodePathList nodepaths = weaponNode->getParentalNodePaths();
             if (nodepaths.empty())
                 return;
-            osg::Vec3f launchPos = osg::computeLocalToWorld(nodepaths[0]).getTrans();
+            const osg::Matrixf world = osg::computeLocalToWorld(nodepaths[0]);
+            const auto* mount = dynamic_cast<const ThrownWeaponMount*>(weaponNode);
+            const osg::Vec3f launchPos = mount ? mount->launchOrigin(world, orient) : osg::Vec3f(world.getTrans());
+
+            if (Log::sMinDebugLevel >= Debug::Debug)
+                Log(Debug::Debug) << "Throw release " << (actor == MWMechanics::getPlayer() ? "player" : "actor")
+                                  << " fitted=" << (mount != nullptr) << " originDelta=" << (launchPos - osg::Vec3f(world.getTrans())).length();
 
             const float speed = MWMechanics::getProjectileLaunchSpeed(true, attackStrength);
 
