@@ -32,11 +32,11 @@ namespace MWPhysics
         settings.mMassPropertiesOverride.mMass = mass;
         // Jolt's metre-based default clips even a normal long fall in game units.
         settings.mMaxLinearVelocity = 2400.f;
-        // Large bulky shapes cannot tunnel on ordinary steps; keep LinearCast CCD
-        // for small/thin shapes, ragdoll limbs and fast projectiles.
-        const auto* shape = settings.GetShape();
-        const bool bulky = shape && shape->GetInnerRadius() >= 8.f;
-        settings.mMotionQuality = bulky ? JPH::EMotionQuality::Discrete : JPH::EMotionQuality::LinearCast;
+        // Keep Jolt's LinearCast CCD enabled on all dynamic bodies (including ragdoll
+        // torsos/pelvises whose inner radius exceeds 8u): Jolt only invokes CCD when
+        // displacement exceeds mLinearCastThreshold * innerRadius, so slow piles pay
+        // zero overhead while fast falls from heights never tunnel through thin roofs.
+        settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
         settings.mEnhancedInternalEdgeRemoval = true;
     }
 

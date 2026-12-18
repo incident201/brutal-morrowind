@@ -161,7 +161,7 @@ namespace MWPhysics
                 const JPH::Vec3 vel = active.GetLinearVelocity();
                 const float closing = vel.Dot(dirActiveToSleep);
                 if (dirActiveToSleep.GetZ() >= -.5f && hit.mPenetrationDepth < 1.5f
-                    && closing < 30.f && vel.LengthSq() < 45.f * 45.f)
+                    && closing < 45.f && vel.LengthSq() < 75.f * 75.f)
                 {
                     shard.rejected.fetch_add(1, std::memory_order_relaxed);
                     return JPH::ValidateResult::RejectAllContactsForThisBodyPair;

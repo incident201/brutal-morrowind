@@ -799,10 +799,10 @@ namespace MWPhysics
         mWorld.SetGravity(JPH::Vec3(0, 0, -627.2f));
         auto settings = mWorld.GetPhysicsSettings();
         settings.mSpeculativeContactDistance = .7f;
-        settings.mPenetrationSlop = .25f;
+        settings.mPenetrationSlop = .09f;
         settings.mMaxPenetrationDistance = 12.f;
-        settings.mLinearCastThreshold = .75f;
-        settings.mLinearCastMaxPenetration = .15f;
+        settings.mLinearCastThreshold = .5f;
+        settings.mLinearCastMaxPenetration = .12f;
         settings.mMinVelocityForRestitution = 64.f;
         settings.mPointVelocitySleepThreshold = 6.5f;
         settings.mTimeBeforeSleep = .5f;
@@ -1029,7 +1029,7 @@ namespace MWPhysics
                         if (stepsLeft == 1)
                         {
                             const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
-                            dynDt = std::clamp(totalToConsume, dt, mDefaultPhysicsDt * 2.5f);
+                            dynDt = std::clamp(totalToConsume, dt, mDefaultPhysicsDt * 2.0f);
                             mDynamicsTimeAccum = timeAccum;
                         }
                         else
@@ -1239,7 +1239,7 @@ namespace MWPhysics
         {
             auto settings = mWorld.GetPhysicsSettings();
             settings.mNumVelocitySteps = heavyLoad ? 8 : 10;
-            settings.mNumPositionSteps = heavyLoad ? 3 : 4;
+            settings.mNumPositionSteps = 4;
             settings.mPointVelocitySleepThreshold = heavyPile ? 12.f : 6.5f;
             mWorld.SetPhysicsSettings(settings);
             mHeavySolverSteps = heavyLoad;
@@ -1282,11 +1282,11 @@ namespace MWPhysics
                         mContacts->mFlyingBodyIds.push_back(part->GetID());
             const auto tDec0 = Misc::FrameClock::now();
             tel.contactProcessMs += msSince(tPre0, tDec0);
-            // Let Jolt run 1 collision step per 60Hz tick by default; under heavy crowd
-            // load skip global rotating-link substep escalation (30Hz threshold = 1 step
-            // up to 33.3ms), while keeping full prop substep protection for fast props.
+            // Never let a single Jolt collision substep exceed 1/60s (even under heavy
+            // crowd catch-up), so fast-falling ragdoll limbs never tunnel into thin
+            // one-sided roof eaves or static geometry.
             int collisionSteps = heavyLoad
-                ? std::clamp(static_cast<int>(std::ceil(subDt * 30.f)), 1, 2)
+                ? std::clamp(static_cast<int>(std::ceil(subDt * 60.f - 0.05f)), 1, 2)
                 : (subDt > mDefaultPhysicsDt * 1.15f ? 2 : 1);
             if (!heavyLoad && activeRagdollBodies > 0 && subDt > rotatingLinkStep && collisionSteps < 2)
             {

@@ -1,5 +1,7 @@
 #include "actoranimation.hpp"
 
+#include <components/sceneutil/skeleton.hpp>
+
 #include <bit>
 
 #include <components/nifosg/controller.hpp>
@@ -1095,6 +1097,14 @@ namespace MWRender
 
     void ActorAnimation::refreshDetachedVisibilityNodes()
     {
+        // Dismemberment mutates bone subtrees (adding cut regions/caps under bones)
+        // and sets NodeMask(0) on replaced original parts without changing direct
+        // children of mSkeleton; invalidate DynamicSkinBatch and CullCache immediately.
+        if (mSkeleton)
+        {
+            mSkeleton->setDynamicSkinBatch(nullptr);
+            mSkeleton->markDirty();
+        }
         if (!mDismemberedVisibility)
             return;
         if (!mDecapitation && !mLimbSevering)

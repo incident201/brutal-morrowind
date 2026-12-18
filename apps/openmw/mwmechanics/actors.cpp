@@ -1677,6 +1677,8 @@ namespace MWMechanics
                 continue;
             const MWWorld::Ptr& ptr = actor.getPtr();
             const MWWorld::Class& cls = ptr.getClass();
+            if (ptr != player && cls.getCreatureStats(ptr).isDead())
+                continue;
             cache.push_back({ ptr, cls.getMaxSpeed(ptr), world->getHalfExtents(ptr), cls.getMovementSettings(ptr) });
         }
 

@@ -1919,6 +1919,48 @@ namespace SceneUtil
         }
     }
 
+    namespace
+    {
+        bool isRigVisibleInSkeleton(const RigGeometry& rig, const Skeleton* skel)
+        {
+            if (!skel || rig.getNodeMask() == 0 || rig.getNumParents() == 0)
+                return false;
+            const osg::Node* cur = &rig;
+            while (cur && cur != skel)
+            {
+                if (cur->getNodeMask() == 0)
+                    return false;
+                const unsigned int np = cur->getNumParents();
+                if (np == 0)
+                    return false;
+                if (np == 1)
+                {
+                    cur = cur->getParent(0);
+                    continue;
+                }
+                const osg::NodePathList paths = cur->getParentalNodePaths(const_cast<Skeleton*>(skel));
+                for (const auto& path : paths)
+                {
+                    if (path.empty() || path.front() != skel)
+                        continue;
+                    bool ok = true;
+                    for (std::size_t i = 1; i < path.size(); ++i)
+                    {
+                        if (path[i]->getNodeMask() == 0)
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok)
+                        return true;
+                }
+                return false;
+            }
+            return cur == skel;
+        }
+    }
+
     void RigGeometry::clearPendingSkinning()
     {
         skinPool().pending.clear();
@@ -1938,7 +1980,7 @@ namespace SceneUtil
                 // updateBounds() parallel-skinning queue even when Skeleton Cull
                 // fast-path skips individual RigGeometry::accept() traversal.
                 for (const auto& rs : part.rigs)
-                    if (osg::ref_ptr<RigGeometry> r; rs.rig.lock(r))
+                    if (osg::ref_ptr<RigGeometry> r; rs.rig.lock(r) && isRigVisibleInSkeleton(*r, &skeleton))
                         r->mLastCullTraversal = frameNumber;
                 cv->pushOntoNodePath(part.drawable.get());
                 cv->apply(*part.drawable);
@@ -2197,7 +2239,8 @@ namespace SceneUtil
             auto batch = std::make_shared<DynamicSkinBatch>();
             batch->structureVersion = skel->getStructureVersion();
 
-            // Walk the skeleton once to capture all RigGeometry children (including edge limbs).
+            // Walk the skeleton once to capture all currently visible RigGeometry children
+            // (skipping any NodeMask == 0 subtrees such as hidden dismemberment originals).
             struct CollectVisitor : osg::NodeVisitor
             {
                 std::vector<RigGeometry*> rigs;
@@ -2205,8 +2248,16 @@ namespace SceneUtil
                     : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                 {
                 }
+                void apply(osg::Node& n) override
+                {
+                    if (n.getNodeMask() == 0)
+                        return;
+                    traverse(n);
+                }
                 void apply(osg::Drawable& d) override
                 {
+                    if (d.getNodeMask() == 0)
+                        return;
                     if (auto* r = dynamic_cast<RigGeometry*>(&d))
                         rigs.push_back(r);
                 }
@@ -2214,7 +2265,11 @@ namespace SceneUtil
             CollectVisitor collector;
             skel->osg::Group::traverse(collector);
             if (collector.rigs.empty())
-                collector.rigs = queuedRigs;
+            {
+                for (RigGeometry* r : queuedRigs)
+                    if (r && isRigVisibleInSkeleton(*r, skel))
+                        collector.rigs.push_back(r);
+            }
 
             struct Candidate
             {
@@ -2575,7 +2630,8 @@ namespace SceneUtil
                         osg::ref_ptr<RigGeometry> r;
                         if (!rs.rig.lock(r) || r->mSourceGeometry.get() != rs.sourceGeom
                             || r->getStateSet() != rs.rigStateSet || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask
-                            || r->mSurfaceDecals || r->mBatchHasAncestorCullCallback)
+                            || r->mSurfaceDecals || r->mBatchHasAncestorCullCallback
+                            || !isRigVisibleInSkeleton(*r, skel))
                         {
                             needRebuild = true;
                             break;
@@ -2586,7 +2642,10 @@ namespace SceneUtil
                 }
             }
             if (needRebuild)
+            {
                 batch = rebuildSkeletonBatch(skel, queuedRigs);
+                skel->bumpCullCacheVersion();
+            }
 
             if (batch && !batch->partitions.empty())
             {

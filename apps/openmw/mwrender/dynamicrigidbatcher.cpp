@@ -1130,7 +1130,8 @@ namespace MWRender
         entry.hiddenNodes.clear();
         entry.structureVersion = skel->getStructureVersion();
 
-        if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered())
+        if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered()
+            || actor->getSeveredLimbsMask() != 0)
             return false;
         if (actor->getAlpha() < 0.999f || actor->hasGlowUpdater())
             return false;
@@ -1698,6 +1699,7 @@ namespace MWRender
             if (base->getNodeMask() == 0)
                 continue;
             if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered()
+                || actor->getSeveredLimbsMask() != 0
                 || actor->getAlpha() < 0.999f || actor->hasGlowUpdater())
             {
                 if (entry.hiddenActive)
