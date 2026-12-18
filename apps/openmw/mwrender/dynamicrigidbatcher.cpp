@@ -1,10 +1,15 @@
 #include "dynamicrigidbatcher.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <mutex>
+#include <thread>
 
 #include <components/debug/debuglog.hpp>
 
@@ -51,7 +56,189 @@ namespace MWRender
         constexpr float kTileSizeZ = 448.f;
         constexpr std::size_t kMaxVertsPerPrototype = 65535;
         constexpr std::size_t kMaxVertsPerPartition = 500000;
+        constexpr std::size_t kMaxVertsPerMergedProto = 4096;
+        constexpr std::size_t kMaxMergedVertsPerFrame = 262144;
+        constexpr std::size_t kMinInstancesToMerge = 4;
         constexpr std::uint32_t kEmptyFramesBeforeCleanup = 120;
+
+        constexpr std::size_t align16(std::size_t v) noexcept
+        {
+            return (v + 15u) & ~std::size_t(15u);
+        }
+
+        struct RigidTransformPool
+        {
+            std::vector<std::thread> workers;
+            std::mutex mtx;
+            std::condition_variable cvStart;
+            std::condition_variable cvDone;
+            std::atomic<std::size_t> nextIndex{ 0 };
+            std::size_t taskCount = 0;
+            std::uint64_t generation = 0;
+            std::size_t activeWorkers = 0;
+            bool stopping = false;
+            std::function<void(std::size_t)> runner;
+
+            ~RigidTransformPool()
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    stopping = true;
+                    ++generation;
+                }
+                cvStart.notify_all();
+                for (auto& t : workers)
+                    if (t.joinable())
+                        t.join();
+            }
+
+            void ensureWorkers()
+            {
+                if (!workers.empty())
+                    return;
+                const unsigned int hw = std::thread::hardware_concurrency();
+                const unsigned int count = hw > 2 ? std::min(hw - 1, 7u) : (hw > 1 ? 1u : 0u);
+                workers.reserve(count);
+                for (unsigned int i = 0; i < count; ++i)
+                {
+                    workers.emplace_back([this]() {
+                        std::uint64_t seenGen = 0;
+                        for (;;)
+                        {
+                            {
+                                std::unique_lock<std::mutex> lock(mtx);
+                                cvStart.wait(lock, [&]() { return stopping || generation != seenGen; });
+                                if (stopping)
+                                    return;
+                                seenGen = generation;
+                            }
+                            for (;;)
+                            {
+                                const std::size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+                                if (idx >= taskCount)
+                                    break;
+                                runner(idx);
+                            }
+                            {
+                                std::lock_guard<std::mutex> lock(mtx);
+                                if (--activeWorkers == 0)
+                                    cvDone.notify_one();
+                            }
+                        }
+                    });
+                }
+            }
+
+            void run(std::size_t count, const std::function<void(std::size_t)>& fn)
+            {
+                if (count == 0)
+                    return;
+                ensureWorkers();
+                if (count < 2 || workers.empty())
+                {
+                    for (std::size_t i = 0; i < count; ++i)
+                        fn(i);
+                    return;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    taskCount = count;
+                    nextIndex.store(0, std::memory_order_relaxed);
+                    runner = fn;
+                    activeWorkers = workers.size();
+                    ++generation;
+                }
+                cvStart.notify_all();
+                for (;;)
+                {
+                    const std::size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= count)
+                        break;
+                    fn(idx);
+                }
+                std::unique_lock<std::mutex> lock(mtx);
+                cvDone.wait(lock, [&]() { return activeWorkers == 0; });
+            }
+
+            static RigidTransformPool& instance()
+            {
+                static RigidTransformPool sPool;
+                return sPool;
+            }
+        };
+
+        void transformRigidInstance(const osg::Matrixd& m, const osg::Vec3f* posSrc, const osg::Vec3f* normSrc,
+            const osg::Vec4f* tangSrc, std::size_t count, osg::Vec3f* posDst, osg::Vec3f* normDst,
+            osg::Vec4f* tangDst) noexcept
+        {
+            const float m00 = static_cast<float>(m(0, 0)), m01 = static_cast<float>(m(0, 1)), m02 = static_cast<float>(m(0, 2));
+            const float m10 = static_cast<float>(m(1, 0)), m11 = static_cast<float>(m(1, 1)), m12 = static_cast<float>(m(1, 2));
+            const float m20 = static_cast<float>(m(2, 0)), m21 = static_cast<float>(m(2, 1)), m22 = static_cast<float>(m(2, 2));
+            const float m30 = static_cast<float>(m(3, 0)), m31 = static_cast<float>(m(3, 1)), m32 = static_cast<float>(m(3, 2));
+
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const float x = posSrc[i].x(), y = posSrc[i].y(), z = posSrc[i].z();
+                posDst[i].set(
+                    x * m00 + y * m10 + z * m20 + m30,
+                    x * m01 + y * m11 + z * m21 + m31,
+                    x * m02 + y * m12 + z * m22 + m32);
+            }
+
+            if (normSrc && normDst)
+            {
+                // Cofactor matrix of upper-left 3x3 handles non-uniform scale accurately;
+                // since det > 0 is enforced upstream, normalizing gives the exact unit normal.
+                const float n00 = m11 * m22 - m12 * m21;
+                const float n01 = m12 * m20 - m10 * m22;
+                const float n02 = m10 * m21 - m11 * m20;
+                const float n10 = m21 * m02 - m22 * m01;
+                const float n11 = m22 * m00 - m20 * m02;
+                const float n12 = m20 * m01 - m21 * m00;
+                const float n20 = m01 * m12 - m02 * m11;
+                const float n21 = m02 * m10 - m00 * m12;
+                const float n22 = m00 * m11 - m01 * m10;
+
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const float nx = normSrc[i].x(), ny = normSrc[i].y(), nz = normSrc[i].z();
+                    const float rx = nx * n00 + ny * n10 + nz * n20;
+                    const float ry = nx * n01 + ny * n11 + nz * n21;
+                    const float rz = nx * n02 + ny * n12 + nz * n22;
+                    const float len2 = rx * rx + ry * ry + rz * rz;
+                    if (len2 > 1e-12f)
+                    {
+                        const float invLen = 1.f / std::sqrt(len2);
+                        normDst[i].set(rx * invLen, ry * invLen, rz * invLen);
+                    }
+                    else
+                    {
+                        normDst[i].set(0.f, 0.f, 1.f);
+                    }
+                }
+            }
+
+            if (tangSrc && tangDst)
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const float tx = tangSrc[i].x(), ty = tangSrc[i].y(), tz = tangSrc[i].z();
+                    const float rx = tx * m00 + ty * m10 + tz * m20;
+                    const float ry = tx * m01 + ty * m11 + tz * m21;
+                    const float rz = tx * m02 + ty * m12 + tz * m22;
+                    const float len2 = rx * rx + ry * ry + rz * rz;
+                    if (len2 > 1e-12f)
+                    {
+                        const float invLen = 1.f / std::sqrt(len2);
+                        tangDst[i].set(rx * invLen, ry * invLen, rz * invLen, tangSrc[i].w());
+                    }
+                    else
+                    {
+                        tangDst[i].set(1.f, 0.f, 0.f, tangSrc[i].w());
+                    }
+                }
+            }
+        }
 
         template <class T>
         void appendBytes(std::string& out, const T& val)
@@ -1616,7 +1803,31 @@ namespace MWRender
                 applyHiddenState(entry, false);
         }
 
-        // 3. Rebuild any dirty partition snapshots and publish frame slots to DrawThread.
+        // 3. Rebuild any dirty partition snapshots, plan single-upload merged streaming slices,
+        //    and publish frame slots to DrawThread.
+        struct MergedPlan
+        {
+            PartitionBucket* part = nullptr;
+            SceneUtil::DynamicRigidBatchDrawable::FrameSlot* slot = nullptr;
+            std::uint32_t totalVerts = 0;
+            std::uint32_t totalIndices = 0;
+            std::uintptr_t posOffset = 0;
+            std::uintptr_t normOffset = 0;
+            std::uintptr_t tangOffset = 0;
+            std::uintptr_t colorOffset = 0;
+            std::array<std::uintptr_t, 4> uvOffsets{};
+            std::uint8_t uvMask = 0;
+            bool hasNormals = false;
+            bool hasTangents = false;
+            bool hasColors = false;
+            std::uint32_t indexBaseOffset = 0;
+        };
+
+        std::vector<MergedPlan> mergedPlans;
+        std::size_t totalStreamVertBytes = 0;
+        std::size_t totalStreamIndices = 0;
+        std::size_t totalMergedVerts = 0;
+
         for (auto tit = mTiles.begin(); tit != mTiles.end();)
         {
             SpatialTile& tile = tit->second;
@@ -1667,6 +1878,79 @@ namespace MWRender
                     ++pit;
                     continue;
                 }
+
+                // Decide whether this partition qualifies for merged world-space streaming
+                // (collapsing N per-instance applyModelViewMatrix + glDrawElements calls into
+                // 1 glDrawElements per sub-batch).
+                bool canMerge = part.pending.size() >= kMinInstancesToMerge;
+                std::size_t partVerts = 0;
+                std::size_t partIndices = 0;
+                if (canMerge)
+                {
+                    for (const PendingInstance& pi : part.pending)
+                    {
+                        const ProtoGeometry& proto = *part.protos[pi.protoIndex];
+                        if (proto.positions.size() > kMaxVertsPerMergedProto)
+                        {
+                            canMerge = false;
+                            break;
+                        }
+                        partVerts += proto.positions.size();
+                        partIndices += proto.indices.size();
+                    }
+                    if (partVerts == 0 || partIndices == 0 || totalMergedVerts + partVerts > kMaxMergedVertsPerFrame)
+                        canMerge = false;
+                }
+
+                if (canMerge)
+                {
+                    MergedPlan plan;
+                    plan.part = &part;
+                    plan.slot = writeSlot;
+                    plan.totalVerts = static_cast<std::uint32_t>(partVerts);
+                    plan.totalIndices = static_cast<std::uint32_t>(partIndices);
+                    plan.hasNormals = (snap.normals != nullptr);
+                    plan.hasTangents = (snap.tangents != nullptr);
+                    plan.hasColors = (snap.colors != nullptr);
+                    for (unsigned int u = 0; u < 4; ++u)
+                        if (snap.uvs[u])
+                            plan.uvMask |= static_cast<std::uint8_t>(1u << u);
+
+                    plan.posOffset = align16(totalStreamVertBytes);
+                    totalStreamVertBytes = plan.posOffset + partVerts * sizeof(osg::Vec3f);
+                    if (plan.hasNormals)
+                    {
+                        plan.normOffset = align16(totalStreamVertBytes);
+                        totalStreamVertBytes = plan.normOffset + partVerts * sizeof(osg::Vec3f);
+                    }
+                    if (plan.hasTangents)
+                    {
+                        plan.tangOffset = align16(totalStreamVertBytes);
+                        totalStreamVertBytes = plan.tangOffset + partVerts * sizeof(osg::Vec4f);
+                    }
+                    if (plan.hasColors)
+                    {
+                        plan.colorOffset = align16(totalStreamVertBytes);
+                        totalStreamVertBytes = plan.colorOffset + partVerts * sizeof(osg::Vec4f);
+                    }
+                    for (unsigned int u = 0; u < 4; ++u)
+                    {
+                        if (plan.uvMask & (1u << u))
+                        {
+                            plan.uvOffsets[u] = align16(totalStreamVertBytes);
+                            totalStreamVertBytes = plan.uvOffsets[u] + partVerts * sizeof(osg::Vec2f);
+                        }
+                    }
+                    plan.indexBaseOffset = static_cast<std::uint32_t>(totalStreamIndices);
+                    totalStreamIndices += partIndices;
+                    totalMergedVerts += partVerts;
+                    mergedPlans.push_back(plan);
+                    ++pit;
+                    continue;
+                }
+
+                // Fallback path (1-3 instances or high-poly modded meshes): static prototype VBO.
+                writeSlot->merged = SceneUtil::DynamicRigidBatchDrawable::MergedStreamBinding{};
 
                 // Counting-sort instances by subBatchIndex in O(N + S) using reusable scratch buffers.
                 mScratchCounts.assign(numSubs, 0);
@@ -1743,6 +2027,189 @@ namespace MWRender
             ++tit;
         }
 
+        // 3b. Fill the single shared streaming VBO/EBO for all merged partitions and publish.
+        if (!mergedPlans.empty())
+        {
+            const auto streamRes = SceneUtil::DynamicRigidBatchDrawable::beginStreamFrame(
+                frameTag, totalStreamVertBytes, totalStreamIndices);
+
+            std::vector<osg::BoundingBoxf> planBounds(mergedPlans.size());
+
+            auto processPlan = [&](std::size_t piIdx) {
+                const MergedPlan& plan = mergedPlans[piIdx];
+                PartitionBucket& part = *plan.part;
+                const auto& snap = *part.snapshot;
+                const std::size_t numSubs = snap.subBatches.size();
+                auto* writeSlot = plan.slot;
+
+                std::vector<std::uint32_t> subVertCounts(numSubs, 0);
+                std::vector<std::uint32_t> subIdxCounts(numSubs, 0);
+                std::vector<std::uint32_t> subVertCursor(numSubs, 0);
+                std::vector<std::uint32_t> subIdxCursor(numSubs, 0);
+                std::vector<std::uint32_t> rangeSlot(numSubs, UINT32_MAX);
+
+                if (!streamRes.valid)
+                {
+                    // Ring pool busy fallback: publish via static prototype VBO path.
+                    writeSlot->merged = SceneUtil::DynamicRigidBatchDrawable::MergedStreamBinding{};
+                    std::vector<std::uint32_t> counts(numSubs, 0);
+                    for (const PendingInstance& pi : part.pending)
+                        ++counts[snap.prototypes[pi.protoIndex].subBatchIndex];
+
+                    auto& ranges = writeSlot->subRanges;
+                    ranges.clear();
+                    std::vector<std::uint32_t> cursor(numSubs, 0);
+                    std::uint32_t running = 0;
+                    for (std::size_t si = 0; si < numSubs; ++si)
+                    {
+                        if (counts[si] == 0)
+                            continue;
+                        SceneUtil::DynamicRigidBatchDrawable::SubBatchRange r;
+                        r.subBatchIndex = static_cast<std::uint32_t>(si);
+                        r.firstItem = running;
+                        r.itemCount = counts[si];
+                        r.bounds.init();
+                        rangeSlot[si] = static_cast<std::uint32_t>(ranges.size());
+                        ranges.push_back(r);
+                        cursor[si] = running;
+                        running += counts[si];
+                    }
+                    auto& items = writeSlot->items;
+                    items.resize(running);
+                    osg::BoundingBoxf totalBounds;
+                    totalBounds.init();
+                    for (const PendingInstance& pi : part.pending)
+                    {
+                        const auto& slice = snap.prototypes[pi.protoIndex];
+                        const std::uint32_t sb = slice.subBatchIndex;
+                        SceneUtil::DynamicRigidBatchDrawable::DrawItem& di = items[cursor[sb]++];
+                        di.indexOffset = slice.indexOffset;
+                        di.indexCount = slice.indexCount;
+                        di.worldMatrix = pi.worldMatrix;
+                        di.worldBounds = pi.worldBounds;
+                        ranges[rangeSlot[sb]].bounds.expandBy(pi.worldBounds);
+                        totalBounds.expandBy(pi.worldBounds);
+                    }
+                    planBounds[piIdx] = totalBounds;
+                    return;
+                }
+
+                for (const PendingInstance& pi : part.pending)
+                {
+                    const std::uint32_t sb = snap.prototypes[pi.protoIndex].subBatchIndex;
+                    const ProtoGeometry& proto = *part.protos[pi.protoIndex];
+                    subVertCounts[sb] += static_cast<std::uint32_t>(proto.positions.size());
+                    subIdxCounts[sb] += static_cast<std::uint32_t>(proto.indices.size());
+                }
+
+                auto& ranges = writeSlot->subRanges;
+                ranges.clear();
+                if (ranges.capacity() < numSubs)
+                    ranges.reserve(numSubs);
+
+                std::uint32_t runV = 0;
+                std::uint32_t runI = 0;
+                for (std::size_t si = 0; si < numSubs; ++si)
+                {
+                    if (subIdxCounts[si] == 0)
+                        continue;
+                    SceneUtil::DynamicRigidBatchDrawable::SubBatchRange r;
+                    r.subBatchIndex = static_cast<std::uint32_t>(si);
+                    r.mergedIndexOffset = runI;
+                    r.mergedIndexCount = subIdxCounts[si];
+                    r.bounds.init();
+                    rangeSlot[si] = static_cast<std::uint32_t>(ranges.size());
+                    ranges.push_back(r);
+                    subVertCursor[si] = runV;
+                    subIdxCursor[si] = runI;
+                    runV += subVertCounts[si];
+                    runI += subIdxCounts[si];
+                }
+
+                auto* posBase = reinterpret_cast<osg::Vec3f*>(streamRes.vertexBase + plan.posOffset);
+                auto* normBase = plan.hasNormals ? reinterpret_cast<osg::Vec3f*>(streamRes.vertexBase + plan.normOffset) : nullptr;
+                auto* tangBase = plan.hasTangents ? reinterpret_cast<osg::Vec4f*>(streamRes.vertexBase + plan.tangOffset) : nullptr;
+                auto* colorBase = plan.hasColors ? reinterpret_cast<osg::Vec4f*>(streamRes.vertexBase + plan.colorOffset) : nullptr;
+                std::array<osg::Vec2f*, 4> uvBase{};
+                for (unsigned int u = 0; u < 4; ++u)
+                    if (plan.uvMask & (1u << u))
+                        uvBase[u] = reinterpret_cast<osg::Vec2f*>(streamRes.vertexBase + plan.uvOffsets[u]);
+                std::uint32_t* idxBase = streamRes.indexBase + plan.indexBaseOffset;
+
+                osg::BoundingBoxf totalBounds;
+                totalBounds.init();
+
+                for (const PendingInstance& pi : part.pending)
+                {
+                    const std::uint32_t sb = snap.prototypes[pi.protoIndex].subBatchIndex;
+                    const ProtoGeometry& proto = *part.protos[pi.protoIndex];
+                    const std::uint32_t vCount = static_cast<std::uint32_t>(proto.positions.size());
+                    const std::uint32_t iCount = static_cast<std::uint32_t>(proto.indices.size());
+                    const std::uint32_t vDst = subVertCursor[sb];
+                    const std::uint32_t iDst = subIdxCursor[sb];
+                    subVertCursor[sb] += vCount;
+                    subIdxCursor[sb] += iCount;
+
+                    transformRigidInstance(pi.worldMatrix,
+                        proto.positions.data(),
+                        (normBase && !proto.normals.empty()) ? proto.normals.data() : nullptr,
+                        (tangBase && !proto.tangents.empty()) ? proto.tangents.data() : nullptr,
+                        vCount,
+                        posBase + vDst,
+                        normBase ? (normBase + vDst) : nullptr,
+                        tangBase ? (tangBase + vDst) : nullptr);
+
+                    if (colorBase && proto.colors.size() == vCount)
+                        std::memcpy(colorBase + vDst, proto.colors.data(), vCount * sizeof(osg::Vec4f));
+                    for (unsigned int u = 0; u < 4; ++u)
+                        if (uvBase[u] && proto.uvs[u].size() == vCount)
+                            std::memcpy(uvBase[u] + vDst, proto.uvs[u].data(), vCount * sizeof(osg::Vec2f));
+
+                    const std::uint32_t* srcIdx = proto.indices.data();
+                    std::uint32_t* dstIdx = idxBase + iDst;
+                    for (std::uint32_t k = 0; k < iCount; ++k)
+                        dstIdx[k] = vDst + srcIdx[k];
+
+                    ranges[rangeSlot[sb]].bounds.expandBy(pi.worldBounds);
+                    totalBounds.expandBy(pi.worldBounds);
+                }
+
+                SceneUtil::DynamicRigidBatchDrawable::MergedStreamBinding mb;
+                mb.enabled = true;
+                mb.poolSlot = streamRes.slotIndex;
+                mb.poolTag = streamRes.tag;
+                mb.posOffset = plan.posOffset;
+                mb.normOffset = plan.normOffset;
+                mb.tangOffset = plan.tangOffset;
+                mb.colorOffset = plan.colorOffset;
+                mb.uvOffsets = plan.uvOffsets;
+                mb.uvMask = plan.uvMask;
+                mb.hasNormals = plan.hasNormals;
+                mb.hasTangents = plan.hasTangents;
+                mb.hasColors = plan.hasColors;
+                mb.indexBaseOffset = plan.indexBaseOffset;
+                mb.totalIndices = plan.totalIndices;
+                writeSlot->merged = mb;
+                writeSlot->items.clear();
+                planBounds[piIdx] = totalBounds;
+            };
+
+            if (totalMergedVerts >= 8192 && mergedPlans.size() >= 2)
+                RigidTransformPool::instance().run(mergedPlans.size(), processPlan);
+            else
+                for (std::size_t piIdx = 0; piIdx < mergedPlans.size(); ++piIdx)
+                    processPlan(piIdx);
+
+            if (streamRes.valid)
+                SceneUtil::DynamicRigidBatchDrawable::commitStreamFrame(streamRes);
+
+            for (std::size_t piIdx = 0; piIdx < mergedPlans.size(); ++piIdx)
+            {
+                const MergedPlan& plan = mergedPlans[piIdx];
+                plan.part->drawable->commitWriteSlot(plan.slot, frameTag, plan.part->snapshot, planBounds[piIdx]);
+            }
+        }
+
         if (sDebug && (frameTag % 60 == 0 || debugCollects > 0 || debugRebuilds > 0))
         {
             const double updMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
@@ -1772,7 +2239,8 @@ namespace MWRender
                              << " props=" << mPropEntries.size() << "(hidden=" << hiddenProps << ",pieces=" << totalPropPieces << ")"
                              << " actors=" << mActorEntries.size() << "(hidden=" << hiddenActors << ",pieces=" << totalActorPieces << ")"
                              << " tiles=" << mTiles.size() << " parts=" << totalParts
-                             << " activeDrawables=" << totalDrawables << " instances=" << totalPending;
+                             << " activeDrawables=" << totalDrawables << " instances=" << totalPending
+                             << " mergedPlans=" << mergedPlans.size() << " mergedVerts=" << totalMergedVerts;
         }
     }
 }

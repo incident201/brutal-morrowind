@@ -1,5 +1,6 @@
 #include "dynamicrigidbatch.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_set>
@@ -8,9 +9,178 @@
 #include <osg/Program>
 #include <osg/State>
 #include <osg/VertexArrayState>
+#include <osg/buffered_value>
 
 namespace SceneUtil
 {
+    namespace
+    {
+        struct RigidStreamPool
+        {
+            static constexpr std::size_t kPoolSlots = DynamicRigidBatchDrawable::kRingSize;
+
+            struct GLContextSlot
+            {
+                GLuint vbo = 0;
+                GLuint ebo = 0;
+                std::size_t vboCapacity = 0;
+                std::size_t eboCapacity = 0;
+                std::uint64_t uploadedTag = 0;
+            };
+
+            struct RingSlot
+            {
+                std::vector<std::uint8_t> vertexStaging;
+                std::vector<std::uint32_t> indexStaging;
+                std::size_t usedVertBytes = 0;
+                std::size_t usedIndices = 0;
+                std::atomic<std::uint64_t> publishedTag{ 0 };
+                mutable std::atomic<std::uint32_t> activeReaders{ 0 };
+                mutable osg::buffered_object<GLContextSlot> glSlots;
+            };
+
+            std::array<RingSlot, kPoolSlots> slots;
+            std::uint64_t nextTag = 1;
+
+            static RigidStreamPool& instance()
+            {
+                static RigidStreamPool sPool;
+                return sPool;
+            }
+
+            DynamicRigidBatchDrawable::StreamPoolReservation beginFrame(
+                std::uint64_t frameTag, std::size_t totalVertBytes, std::size_t totalIndices)
+            {
+                DynamicRigidBatchDrawable::StreamPoolReservation res;
+                if (totalVertBytes == 0 || totalIndices == 0)
+                    return res;
+
+                unsigned int chosen = static_cast<unsigned int>(frameTag % kPoolSlots);
+                RingSlot* target = nullptr;
+                auto tryClaim = [&](unsigned int idx) -> bool {
+                    RingSlot& s = slots[idx];
+                    if (s.activeReaders.load(std::memory_order_acquire) != 0)
+                        return false;
+                    s.publishedTag.store(0, std::memory_order_seq_cst);
+                    if (s.activeReaders.load(std::memory_order_seq_cst) == 0)
+                    {
+                        chosen = idx;
+                        target = &s;
+                        return true;
+                    }
+                    return false;
+                };
+
+                if (!tryClaim(chosen))
+                {
+                    for (unsigned int i = 0; i < kPoolSlots; ++i)
+                    {
+                        if (i != chosen && tryClaim(i))
+                            break;
+                    }
+                }
+                if (!target)
+                    return res;
+
+                if (target->vertexStaging.size() < totalVertBytes)
+                    target->vertexStaging.resize(
+                        std::max<std::size_t>(totalVertBytes, std::max<std::size_t>(256u * 1024u, target->vertexStaging.size() * 2)));
+                if (target->indexStaging.size() < totalIndices)
+                    target->indexStaging.resize(
+                        std::max<std::size_t>(totalIndices, std::max<std::size_t>(32u * 1024u, target->indexStaging.size() * 2)));
+
+                target->usedVertBytes = totalVertBytes;
+                target->usedIndices = totalIndices;
+
+                res.slotIndex = chosen;
+                res.tag = nextTag++;
+                res.vertexBase = target->vertexStaging.data();
+                res.indexBase = target->indexStaging.data();
+                res.valid = true;
+                return res;
+            }
+
+            void commitFrame(const DynamicRigidBatchDrawable::StreamPoolReservation& res)
+            {
+                if (!res.valid || res.slotIndex >= kPoolSlots)
+                    return;
+                slots[res.slotIndex].publishedTag.store(res.tag, std::memory_order_release);
+            }
+
+            struct PoolReadGuard
+            {
+                const RingSlot* slot = nullptr;
+                ~PoolReadGuard()
+                {
+                    if (slot)
+                        slot->activeReaders.fetch_sub(1, std::memory_order_release);
+                }
+            };
+
+            bool acquireAndBind(unsigned int slotIdx, std::uint64_t expectedTag, osg::State& state,
+                PoolReadGuard& guard) const
+            {
+                if (slotIdx >= kPoolSlots || expectedTag == 0)
+                    return false;
+                const RingSlot& s = slots[slotIdx];
+                s.activeReaders.fetch_add(1, std::memory_order_seq_cst);
+                if (s.publishedTag.load(std::memory_order_seq_cst) != expectedTag
+                    || s.usedVertBytes == 0 || s.usedIndices == 0)
+                {
+                    s.activeReaders.fetch_sub(1, std::memory_order_release);
+                    return false;
+                }
+                guard.slot = &s;
+
+                osg::GLExtensions* ext = state.get<osg::GLExtensions>();
+                if (!ext || !ext->glGenBuffers || !ext->glBindBuffer || !ext->glBufferData
+                    || !ext->glBufferSubData)
+                    return false;
+
+                GLContextSlot& ctx = s.glSlots[state.getContextID()];
+                if (ctx.vbo == 0)
+                    ext->glGenBuffers(1, &ctx.vbo);
+                if (ctx.ebo == 0)
+                    ext->glGenBuffers(1, &ctx.ebo);
+                if (ctx.vbo == 0 || ctx.ebo == 0)
+                    return false;
+
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, ctx.vbo);
+                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, ctx.ebo);
+                if (ctx.uploadedTag != expectedTag)
+                {
+                    if (s.usedVertBytes > ctx.vboCapacity)
+                        ctx.vboCapacity = std::max<std::size_t>(256u * 1024u, std::max(s.usedVertBytes, ctx.vboCapacity * 2));
+                    ext->glBufferData(
+                        GL_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.vboCapacity), nullptr, GL_STREAM_DRAW_ARB);
+                    ext->glBufferSubData(
+                        GL_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(s.usedVertBytes), s.vertexStaging.data());
+
+                    const std::size_t indexBytes = s.usedIndices * sizeof(std::uint32_t);
+                    if (indexBytes > ctx.eboCapacity)
+                        ctx.eboCapacity = std::max<std::size_t>(128u * 1024u, std::max(indexBytes, ctx.eboCapacity * 2));
+                    ext->glBufferData(
+                        GL_ELEMENT_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.eboCapacity), nullptr, GL_STREAM_DRAW_ARB);
+                    ext->glBufferSubData(
+                        GL_ELEMENT_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(indexBytes), s.indexStaging.data());
+
+                    ctx.uploadedTag = expectedTag;
+                }
+                return true;
+            }
+        };
+    }
+
+    DynamicRigidBatchDrawable::StreamPoolReservation DynamicRigidBatchDrawable::beginStreamFrame(
+        std::uint64_t frameTag, std::size_t totalVertexBytes, std::size_t totalIndexCount)
+    {
+        return RigidStreamPool::instance().beginFrame(frameTag, totalVertexBytes, totalIndexCount);
+    }
+
+    void DynamicRigidBatchDrawable::commitStreamFrame(const StreamPoolReservation& res)
+    {
+        RigidStreamPool::instance().commitFrame(res);
+    }
     DynamicRigidBatchDrawable::DynamicRigidBatchDrawable()
     {
         setUseDisplayList(false);
@@ -130,6 +300,7 @@ namespace SceneUtil
             return;
         slot->items = std::move(items);
         slot->subRanges = std::move(subRanges);
+        slot->merged = MergedStreamBinding{};
         commitWriteSlot(slot, frameTag, snapshot, totalBounds);
     }
 
@@ -141,6 +312,7 @@ namespace SceneUtil
         slot->snapshot.reset();
         slot->items.clear();
         slot->subRanges.clear();
+        slot->merged = MergedStreamBinding{};
         slot->totalBounds.init();
         slot->frameTag.store(frameTag, std::memory_order_release);
         mLatestFrameTag.store(frameTag, std::memory_order_release);
@@ -256,11 +428,14 @@ namespace SceneUtil
             acquireTag(mLatestFrameTag.load(std::memory_order_acquire));
 
         const FrameSlot* activeSlot = readerGuard.slot;
-        if (!activeSlot || !activeSlot->snapshot || activeSlot->items.empty() || activeSlot->subRanges.empty())
+        if (!activeSlot || !activeSlot->snapshot || activeSlot->subRanges.empty())
+            return;
+        const bool useMerged = activeSlot->merged.enabled && activeSlot->merged.totalIndices > 0;
+        if (!useMerged && activeSlot->items.empty())
             return;
 
         const Snapshot& snap = *activeSlot->snapshot;
-        if (!snap.positions || !snap.indices || snap.subBatches.empty())
+        if (snap.subBatches.empty() || (!useMerged && (!snap.positions || !snap.indices)))
             return;
 
         const osg::Matrixd origMV = state.getModelViewMatrix();
@@ -275,7 +450,7 @@ namespace SceneUtil
         for (std::size_t i = 0; i < activeSlot->subRanges.size(); ++i)
         {
             const SubBatchRange& r = activeSlot->subRanges[i];
-            if (r.itemCount > 0 && BatchStateUtil::intersectsFrustum(r.bounds, frustum))
+            if ((r.itemCount > 0 || r.mergedIndexCount > 0) && BatchStateUtil::intersectsFrustum(r.bounds, frustum))
             {
                 firstVisibleRange = i;
                 break;
@@ -307,6 +482,132 @@ namespace SceneUtil
         osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
         if (!vas)
             return;
+
+        std::array<const osg::Texture*, kMaxTexUnits> boundTex{};
+        std::uint8_t touchedTexUnits = 0;
+        std::uint32_t currentMaterial = UINT32_MAX;
+        bool touchedUniforms = false;
+        const bool hasMaterials = !isOpaqueShadowPass && pcp && !snap.materials.empty();
+
+        if (useMerged)
+        {
+            const MergedStreamBinding& mb = activeSlot->merged;
+            vas->unbindVertexBufferObject();
+            vas->unbindElementBufferObject();
+
+            RigidStreamPool::PoolReadGuard poolGuard;
+            if (!RigidStreamPool::instance().acquireAndBind(mb.poolSlot, mb.poolTag, state, poolGuard))
+                return;
+
+            if (mb.hasTangents || (mb.uvMask & 0xEu) != 0)
+                vas->assignTexCoordArrayDispatcher(8);
+
+            vas->dirty();
+            vas->lazyDisablingOfVertexAttributes();
+            vas->disableVertexArray(state);
+            if (mb.hasNormals)
+                vas->disableNormalArray(state);
+            if (mb.hasColors)
+                vas->disableColorArray(state);
+            if (mb.hasTangents)
+                vas->disableTexCoordArray(state, 7);
+            for (unsigned int u = 0; u < 4; ++u)
+                if (mb.uvMask & (1u << u))
+                    vas->disableTexCoordArray(state, u);
+
+            vas->setVertexArray(state, 3, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(mb.posOffset));
+            if (mb.hasNormals)
+                vas->setNormalArray(state, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(mb.normOffset));
+            if (mb.hasColors)
+                vas->setColorArray(state, 4, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(mb.colorOffset), GL_FALSE);
+            if (mb.hasTangents)
+                vas->setTexCoordArray(state, 7, 4, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(mb.tangOffset));
+            for (unsigned int u = 0; u < 4; ++u)
+                if (mb.uvMask & (1u << u))
+                    vas->setTexCoordArray(state, u, 2, GL_FLOAT, 0, reinterpret_cast<const GLvoid*>(mb.uvOffsets[u]));
+
+            vas->applyDisablingOfVertexAttributes(state);
+
+            const std::uintptr_t eboBaseOffset = static_cast<std::uintptr_t>(mb.indexBaseOffset) * sizeof(GLuint);
+            if (isOpaqueShadowPass)
+            {
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mb.totalIndices), GL_UNSIGNED_INT,
+                    reinterpret_cast<const GLvoid*>(eboBaseOffset));
+            }
+            else
+            {
+                for (std::size_t ri = firstVisibleRange; ri < activeSlot->subRanges.size(); ++ri)
+                {
+                    const SubBatchRange& r = activeSlot->subRanges[ri];
+                    if (r.mergedIndexCount == 0 || r.subBatchIndex >= snap.subBatches.size())
+                        continue;
+                    if (ri != firstVisibleRange && !BatchStateUtil::intersectsFrustum(r.bounds, frustum))
+                        continue;
+
+                    const SubBatchInfo& sub = snap.subBatches[r.subBatchIndex];
+                    const std::uint8_t subTexMask = sub.texUnitMask & activeTexUnitMask;
+                    if (subTexMask != 0)
+                    {
+                        for (unsigned int u = 0; u < kMaxTexUnits; ++u)
+                        {
+                            if ((subTexMask & (1u << u)) == 0)
+                                continue;
+                            const osg::Texture* tex = sub.textures[u].get();
+                            if (tex && tex != boundTex[u])
+                            {
+                                state.setActiveTextureUnit(u);
+                                tex->apply(state);
+                                boundTex[u] = tex;
+                                touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                            }
+                        }
+                    }
+
+                    if (hasMaterials && sub.materialIndex != currentMaterial && sub.materialIndex < snap.materials.size())
+                    {
+                        for (const auto& u : snap.materials[sub.materialIndex].uniforms)
+                        {
+                            if (u)
+                                pcp->apply(*u);
+                        }
+                        currentMaterial = sub.materialIndex;
+                        touchedUniforms = true;
+                    }
+
+                    const GLvoid* offsetPtr = reinterpret_cast<const GLvoid*>(
+                        eboBaseOffset + static_cast<std::uintptr_t>(r.mergedIndexOffset) * sizeof(GLuint));
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(r.mergedIndexCount), GL_UNSIGNED_INT, offsetPtr);
+                }
+            }
+
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>())
+            {
+                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+            }
+            vas->dirty();
+            state.dirtyAllVertexArrays();
+
+            if (touchedTexUnits != 0)
+            {
+                for (unsigned int u = 0; u < kMaxTexUnits; ++u)
+                {
+                    if (touchedTexUnits & (1u << u))
+                        state.haveAppliedTextureAttribute(u, boundTex[u]);
+                }
+                state.setActiveTextureUnit(0);
+            }
+
+            if (touchedUniforms && pcp)
+            {
+                for (const auto& u : snap.baseUniforms)
+                {
+                    if (u)
+                        pcp->apply(*u);
+                }
+            }
+            return;
+        }
 
         if (snap.tangents || snap.uvs[1] || snap.uvs[2] || snap.uvs[3])
             vas->assignTexCoordArrayDispatcher(8);
@@ -359,12 +660,7 @@ namespace SceneUtil
             }
         };
 
-        std::array<const osg::Texture*, kMaxTexUnits> boundTex{};
-        std::uint8_t touchedTexUnits = 0;
-        std::uint32_t currentMaterial = UINT32_MAX;
-        bool touchedUniforms = false;
         bool touchedMV = false;
-        const bool hasMaterials = !isOpaqueShadowPass && pcp && !snap.materials.empty();
 
         if (isOpaqueShadowPass)
         {
@@ -491,7 +787,6 @@ namespace SceneUtil
                 if (u)
                     pcp->apply(*u);
             }
-            const_cast<osg::Program::PerContextProgram*>(pcp)->resetAppliedUniforms();
         }
     }
 }

@@ -91,8 +91,45 @@ namespace SceneUtil
             std::uint32_t subBatchIndex = 0;
             std::uint32_t firstItem = 0;
             std::uint32_t itemCount = 0;
+            std::uint32_t mergedIndexOffset = 0;
+            std::uint32_t mergedIndexCount = 0;
             osg::BoundingBoxf bounds;
         };
+
+        struct MergedStreamBinding
+        {
+            bool enabled = false;
+            unsigned int poolSlot = 0;
+            std::uint64_t poolTag = 0;
+            std::uintptr_t posOffset = 0;
+            std::uintptr_t normOffset = 0;
+            std::uintptr_t tangOffset = 0;
+            std::uintptr_t colorOffset = 0;
+            std::array<std::uintptr_t, 4> uvOffsets{};
+            std::uint8_t uvMask = 0;
+            bool hasNormals = false;
+            bool hasTangents = false;
+            bool hasColors = false;
+            std::uint32_t indexBaseOffset = 0;
+            std::uint32_t totalIndices = 0;
+        };
+
+        /// Shared 4-frame streaming VBO/EBO pool for merged world-space dynamic rigid batches.
+        /// MainThread writes disjoint slices into a free ring slot before renderingTraversals();
+        /// DrawThread uploads once per frame per GL context and reuses across main, shadow,
+        /// water reflection, and refraction passes.
+        struct StreamPoolReservation
+        {
+            unsigned int slotIndex = 0;
+            std::uint64_t tag = 0;
+            std::uint8_t* vertexBase = nullptr;
+            std::uint32_t* indexBase = nullptr;
+            bool valid = false;
+        };
+
+        static StreamPoolReservation beginStreamFrame(
+            std::uint64_t frameTag, std::size_t totalVertexBytes, std::size_t totalIndexCount);
+        static void commitStreamFrame(const StreamPoolReservation& res);
 
         DynamicRigidBatchDrawable();
         explicit DynamicRigidBatchDrawable(osg::StateSet* stateSet, osg::Node::NodeMask mask);
@@ -106,6 +143,7 @@ namespace SceneUtil
             std::shared_ptr<const Snapshot> snapshot;
             std::vector<DrawItem> items;
             std::vector<SubBatchRange> subRanges;
+            MergedStreamBinding merged;
             osg::BoundingBoxf totalBounds;
             std::atomic<std::uint64_t> frameTag{ 0 };
             mutable std::atomic<std::uint32_t> activeReaders{ 0 };

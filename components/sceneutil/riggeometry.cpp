@@ -1700,7 +1700,6 @@ namespace SceneUtil
                 {
                     for (const auto& u : snap->baseUniforms)
                         pcp->apply(*u);
-                    pcp->resetAppliedUniforms();
                 }
             }
 

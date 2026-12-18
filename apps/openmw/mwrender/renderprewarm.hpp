@@ -39,6 +39,8 @@ namespace MWRender
 
             void drawImplementation(osg::RenderInfo& info, const osg::Drawable* drawable) const override
             {
+                if (mCompletion->drawn.load(std::memory_order_acquire))
+                    return;
                 auto* state = info.getState();
                 if (!state)
                     return;
@@ -116,9 +118,31 @@ namespace MWRender
                 return {};
             result->mRoot = new osg::Group;
             result->mRoot->setName("Brutal Invisible Pipeline Prewarm");
-            result->mRoot->setNodeMask(Mask_Effect);
+            result->mRoot->setNodeMask(Mask_Effect | Mask_UpdateVisitor);
             result->mRoot->setCullingActive(false);
             result->mRoot->addChild(exactPreview);
+            struct AutoHideCallback final : osg::NodeCallback
+            {
+                std::vector<std::shared_ptr<Completion>> completions;
+                unsigned updates = 0;
+                explicit AutoHideCallback(std::vector<std::shared_ptr<Completion>> c)
+                    : completions(std::move(c))
+                {
+                }
+                void operator()(osg::Node* node, osg::NodeVisitor* nv) override
+                {
+                    const bool allDrawn = !completions.empty()
+                        && std::all_of(completions.begin(), completions.end(),
+                            [](const auto& v) { return v->drawn.load(std::memory_order_acquire); });
+                    if (allDrawn || ++updates >= 120)
+                    {
+                        node->setNodeMask(0);
+                        return;
+                    }
+                    traverse(node, nv);
+                }
+            };
+            result->mRoot->addUpdateCallback(new AutoHideCallback(result->mCompletions));
             parent->addChild(result->mRoot);
             return result;
         }

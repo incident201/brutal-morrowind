@@ -3482,11 +3482,26 @@ namespace MWRender
         if (game.mBrutalEnabled && game.mBrutalRagdoll && game.mBrutalDismemberment
             && !mDecapitation && !mLimbSevering && prewarmDecapitationMaterial())
         {
-            // Compile the actual split exterior/cap layouts and material paths during
-            // scene/equipment setup; preparation performs no visible scene mutation.
-            const int failure=mDecapitationFailure;
-            rebuildStandaloneHead(true);
-            mDecapitationFailure=failure;
+            // Deduplicate GPU decapitation pipeline prewarm by visible head/hair/neck/cuirass
+            // mesh signature so spawning many identical NPCs (e.g. guards or PlaceRagdoll)
+            // warms the shader/material path once instead of N times.
+            std::string prewarmKey;
+            prewarmKey.reserve(128);
+            for (int p : { ESM::PRT_Head, ESM::PRT_Hair, ESM::PRT_Neck, ESM::PRT_Cuirass })
+            {
+                prewarmKey.append(mPartModels[p]);
+                prewarmKey.push_back('|');
+            }
+            static std::unordered_set<std::string> sWarmedDecapSignatures;
+            if (!sWarmedDecapSignatures.contains(prewarmKey))
+            {
+                // Compile the actual split exterior/cap layouts and material paths during
+                // scene/equipment setup; preparation performs no visible scene mutation.
+                const int failure = mDecapitationFailure;
+                if (rebuildStandaloneHead(true))
+                    sWarmedDecapSignatures.insert(std::move(prewarmKey));
+                mDecapitationFailure = failure;
+            }
         }
         // Removing a helmet or cuirass can uncover a skin which crosses
         // the saved seam. Partition that skin instead of relocating the

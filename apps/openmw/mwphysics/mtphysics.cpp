@@ -951,9 +951,11 @@ namespace MWPhysics
 
         // Decouple active Jolt dynamics to 120Hz (half of the 60Hz actor step) so
         // high-FPS frames run one short Jolt step each instead of stalling every 2-3
-        // frames with a multi-substep 16.67ms burst. At <=60 FPS, a full step still
-        // executes in a single call with zero extra overhead.
-        const float dynamicsTargetDt = std::min(mDefaultPhysicsDt, 1.f / 120.f);
+        // frames with a multi-substep 16.67ms burst. Under heavy crowd load (>120 active
+        // bodies), keep 60Hz and coalesce multi-step frames into a single Jolt update.
+        const bool heavyDynamics
+            = mActivationTracker->activeRagdolls() + mActivationTracker->activeProps() > 120;
+        const float dynamicsTargetDt = heavyDynamics ? mDefaultPhysicsDt : std::min(mDefaultPhysicsDt, 1.f / 120.f);
         const bool activeDynamics = hasActiveDynamics();
         if (activeDynamics || mHasUnsettledHistory)
             mDynamicsTimeAccum = std::min(mDynamicsTimeAccum + frameDt, preStepTimeAccum);
@@ -1020,16 +1022,34 @@ namespace MWPhysics
                 }
                 else if (numSteps > 1)
                 {
-                    // Multi-step catch-up: consume ONLY the remaining dynamics time needed
-                    // to align with the actor clock without double-counting any prior
-                    // intermediate 120Hz half-step.
-                    const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
-                    const float reservedForLater = static_cast<float>(stepsLeft - 1) * dt;
-                    dynDt = std::clamp(totalToConsume - reservedForLater, 0.f, dt);
-                    if (dynDt > 1e-4f)
-                        mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
+                    if (heavyDynamics && !slidingPlayer && pushes.motors().empty())
+                    {
+                        // Heavy crowd catch-up: run ONE coalesced Jolt step on the final
+                        // actor tick instead of 2-4 full Jolt updates in the same frame.
+                        if (stepsLeft == 1)
+                        {
+                            const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
+                            dynDt = std::clamp(totalToConsume, dt, mDefaultPhysicsDt * 2.5f);
+                            mDynamicsTimeAccum = timeAccum;
+                        }
+                        else
+                        {
+                            dynDt = 0.f;
+                        }
+                    }
                     else
-                        dynDt = 0.f;
+                    {
+                        // Multi-step catch-up: consume ONLY the remaining dynamics time needed
+                        // to align with the actor clock without double-counting any prior
+                        // intermediate 120Hz half-step.
+                        const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
+                        const float reservedForLater = static_cast<float>(stepsLeft - 1) * dt;
+                        dynDt = std::clamp(totalToConsume - reservedForLater, 0.f, dt);
+                        if (dynDt > 1e-4f)
+                            mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
+                        else
+                            dynDt = 0.f;
+                    }
                 }
                 else if (slidingPlayer || !pushes.motors().empty())
                 {
@@ -1166,13 +1186,19 @@ namespace MWPhysics
             && mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0
             && mSuperKicks.empty() && mFlyingObjects.empty())
         {
-            if (mHeavyPileSleep)
+            if (mHeavySolverSteps || mHeavyPileSleep)
             {
                 auto settings = mWorld.GetPhysicsSettings();
+                settings.mNumVelocitySteps = 10;
+                settings.mNumPositionSteps = 4;
                 settings.mPointVelocitySleepThreshold = 6.5f;
                 mWorld.SetPhysicsSettings(settings);
+                mHeavySolverSteps = false;
                 mHeavyPileSleep = false;
             }
+            mCrowdCalmTime = 0.f;
+            if (mCrowdSleepCooldown > 0.f)
+                mCrowdSleepCooldown = std::max(0.f, mCrowdSleepCooldown - dt);
             mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
             const auto t0 = Misc::FrameClock::now();
             for (auto* action : mRagdollActions)
@@ -1207,23 +1233,26 @@ namespace MWPhysics
         }
         mHasUnsettledHistory = true;
 
+        const bool heavyLoad = activeRagdollBodies + activePropBodies > 120;
         const bool heavyPile = activeRagdollBodies > 160;
-        if (heavyPile != mHeavyPileSleep)
+        if (heavyLoad != mHeavySolverSteps || heavyPile != mHeavyPileSleep)
         {
             auto settings = mWorld.GetPhysicsSettings();
+            settings.mNumVelocitySteps = heavyLoad ? 8 : 10;
+            settings.mNumPositionSteps = heavyLoad ? 3 : 4;
             settings.mPointVelocitySleepThreshold = heavyPile ? 12.f : 6.5f;
             mWorld.SetPhysicsSettings(settings);
+            mHeavySolverSteps = heavyLoad;
             mHeavyPileSleep = heavyPile;
         }
         mContacts->mCrowdIsolation = mRagdollTransforms.size() > 160;
 
         const auto tSub0 = Misc::FrameClock::now();
         // Use Jolt's native collisionSteps inside a single Update() for normal fixed steps.
-        // Only split outer motor steps when dt significantly exceeds the physics step or
-        // high-velocity ragdolls/superkicks need finer motor updates. Under a massive active
-        // ragdoll pile, cap catch-up outer steps to avoid a low-FPS simulation death spiral.
-        const int maxOuterSteps = (activeRagdollBodies == 0 && mSuperKicks.empty()) ? 1
-            : (dt > mDefaultPhysicsDt * 1.5f ? (activeRagdollBodies > 300 ? 2 : 4) : 1);
+        // Under heavy crowd load (>120 active bodies), keep a single outer step and skip
+        // global rotating-link substep escalation so 100-ragdoll falls stay fast.
+        const int maxOuterSteps = (heavyLoad || (activeRagdollBodies == 0 && mSuperKicks.empty())) ? 1
+            : (dt > mDefaultPhysicsDt * 1.5f ? 4 : 1);
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / mDefaultPhysicsDt)), 1, maxOuterSteps);
         const float subDt = dt / steps;
         const bool parallelActions = activeRagdollBodies > 0 && mRagdollActions.size() >= 8;
@@ -1253,12 +1282,13 @@ namespace MWPhysics
                         mContacts->mFlyingBodyIds.push_back(part->GetID());
             const auto tDec0 = Misc::FrameClock::now();
             tel.contactProcessMs += msSince(tPre0, tDec0);
-            // Let Jolt run 1 collision step per 60Hz tick by default; escalate only
-            // for genuinely long delta steps (with 15% slack to prevent 1% frame-time
-            // jitter above 16.67ms from doubling substeps), fast rotating compound limbs,
-            // or fast props.
-            int collisionSteps = subDt > mDefaultPhysicsDt * 1.15f ? 2 : 1;
-            if (activeRagdollBodies > 0 && subDt > rotatingLinkStep && collisionSteps < 2)
+            // Let Jolt run 1 collision step per 60Hz tick by default; under heavy crowd
+            // load skip global rotating-link substep escalation (30Hz threshold = 1 step
+            // up to 33.3ms), while keeping full prop substep protection for fast props.
+            int collisionSteps = heavyLoad
+                ? std::clamp(static_cast<int>(std::ceil(subDt * 30.f)), 1, 2)
+                : (subDt > mDefaultPhysicsDt * 1.15f ? 2 : 1);
+            if (!heavyLoad && activeRagdollBodies > 0 && subDt > rotatingLinkStep && collisionSteps < 2)
             {
                 const bool rotatingLink = std::any_of(mRagdollTransforms.begin(), mRagdollTransforms.end(),
                     [subDt](const auto& entry) { return needsRotationSubstep(*entry.first, subDt); });
@@ -1295,6 +1325,58 @@ namespace MWPhysics
             else
                 for (auto* action : mRagdollActions)
                     action->afterStep(&mWorld, subDt);
+            if (mCrowdSleepCooldown > 0.f)
+                mCrowdSleepCooldown = std::max(0.f, mCrowdSleepCooldown - subDt);
+            if (mContacts->mCrowdIsolation && activeRagdollBodies > 160)
+            {
+                std::size_t activeNow = 0;
+                std::size_t calmNow = 0;
+                float maxLinSq = 0.f;
+                float minVelZ = 0.f;
+                for (const auto& [body, _] : mRagdollTransforms)
+                {
+                    if (!body->IsActive() || !body->IsDynamic())
+                        continue;
+                    ++activeNow;
+                    const auto v = body->GetLinearVelocity();
+                    const float lsq = v.LengthSq();
+                    maxLinSq = std::max(maxLinSq, lsq);
+                    minVelZ = std::min(minVelZ, v.GetZ());
+                    if (lsq < 10.f * 10.f)
+                        ++calmNow;
+                }
+                if (activeNow > 160 && maxLinSq < 28.f * 28.f && minVelZ > -18.f
+                    && calmNow * 10 >= activeNow * 9)
+                {
+                    mCrowdCalmTime += subDt;
+                    if (mCrowdCalmTime >= 0.75f && mCrowdSleepCooldown <= 0.f)
+                    {
+                        std::vector<JPH::BodyID> toSleep;
+                        toSleep.reserve(activeNow);
+                        auto& iface = mWorld.GetBodyInterfaceNoLock();
+                        for (const auto& [body, _] : mRagdollTransforms)
+                        {
+                            if (!body->IsActive() || !body->IsDynamic())
+                                continue;
+                            iface.SetLinearAndAngularVelocity(
+                                body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                            toSleep.push_back(body->GetID());
+                        }
+                        if (!toSleep.empty())
+                            iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
+                        mCrowdCalmTime = 0.f;
+                        mCrowdSleepCooldown = 2.0f;
+                    }
+                }
+                else
+                {
+                    mCrowdCalmTime = 0.f;
+                }
+            }
+            else
+            {
+                mCrowdCalmTime = 0.f;
+            }
             const auto tPost0 = Misc::FrameClock::now();
             tel.ragdollHooksMs += msSince(tJolt1, tPost0);
             // Also handle items first woken by another body during this substep.
@@ -1326,6 +1408,8 @@ namespace MWPhysics
         mBudget.reset(mDefaultPhysicsDt);
         mDynamicsTimeAccum = 0.f;
         mLastDynamicsStepDt = mDefaultPhysicsDt;
+        mCrowdCalmTime = 0.f;
+        mCrowdSleepCooldown = 0.f;
         mLOSCache.clear();
         for (const auto& [_, actor] : actors)
         {
