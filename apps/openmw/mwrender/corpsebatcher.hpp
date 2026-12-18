@@ -6,6 +6,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <osg/Array>
@@ -29,6 +30,7 @@ namespace MWWorld
 
 namespace SceneUtil
 {
+    class StaticBatchDrawable;
     class UnrefQueue;
 }
 
@@ -82,7 +84,6 @@ namespace MWRender
         struct BakedPiece
         {
             osg::ref_ptr<const osg::StateSet> stateSet;
-            std::string canonicalStateKey;
             std::vector<osg::Vec3d> positions;
             std::vector<osg::Vec3f> normals;
             std::vector<osg::Vec4f> tangents;
@@ -114,7 +115,6 @@ namespace MWRender
         {
             std::vector<osg::observer_ptr<const osg::StateSet>> inputs;
             osg::ref_ptr<const osg::StateSet> merged;
-            std::string canonicalKey;
         };
 
         using MergedStateCache = std::unordered_map<StateStackKey, CachedMergedState, StateStackHash>;
@@ -161,12 +161,23 @@ namespace MWRender
             bool needsIndexPatch = false;
         };
 
+        struct StaticBatchGroup
+        {
+            osg::ref_ptr<SceneUtil::StaticBatchDrawable> drawable;
+            std::unordered_set<std::uint64_t> owners;
+            std::unordered_set<std::uint64_t> excludedOwners;
+            std::size_t initialIndices = 0;
+            std::size_t liveIndices = 0;
+            bool needsIndexPatch = false;
+        };
+
         struct Bucket
         {
             std::uint64_t id = 0;
             BucketKey key;
             std::vector<const MWWorld::LiveCellRefBase*> members;
             osg::ref_ptr<osg::Group> node;
+            std::vector<StaticBatchGroup> staticBatches;
             std::vector<BucketGroup> groups;
             // Keep replaced geometries alive until the whole bucket is dropped so no
             // BufferData on the shared bucket VBO/EBO is ever unreffed concurrently
