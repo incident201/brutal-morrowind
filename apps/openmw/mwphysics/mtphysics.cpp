@@ -770,6 +770,7 @@ namespace MWPhysics
         : mTrees(mLayers, mPairs)
         , mContacts(std::make_unique<ContactEvents>())
         , mAllocator(std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(32 * 1024 * 1024))
+        , mLastDynamicsStepDt(physicsDt)
         , mDefaultPhysicsDt(physicsDt)
         , mLOSCacheExpiry(Settings::physics().mLineofsightKeepInactiveCache)
         , mBudget(physicsDt)
@@ -915,8 +916,17 @@ namespace MWPhysics
         return std::make_tuple(numSteps, actualDelta);
     }
 
-    void PhysicsTaskScheduler::applyQueuedMovements(float& timeAccum, std::vector<Simulation>& simulations,
-        Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats)
+    bool PhysicsTaskScheduler::hasActiveDynamics() const
+    {
+        return hasTrackedDynamics()
+            && (mActivationTracker->activeRagdolls() > 0 || mActivationTracker->activeProps() > 0
+                || mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) > 0
+                || !mSuperKicks.empty() || !mFlyingObjects.empty());
+    }
+
+    void PhysicsTaskScheduler::applyQueuedMovements(float frameDt, float& timeAccum,
+        std::vector<Simulation>& simulations, Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber,
+        Misc::FrameStats& stats)
     {
         const auto start = Misc::FrameClock::now();
         auto& tel = mFrameTelemetry;
@@ -934,14 +944,28 @@ namespace MWPhysics
         tel.joltUpdateCalls = 0;
         tel.joltCollisionSteps = 0;
 
+        const float preStepTimeAccum = timeAccum;
         auto [numSteps, dt] = calculateStepConfig(timeAccum);
         tel.outerSteps = numSteps;
         timeAccum -= numSteps * dt;
+
+        // Decouple active Jolt dynamics to 120Hz (half of the 60Hz actor step) so
+        // high-FPS frames run one short Jolt step each instead of stalling every 2-3
+        // frames with a multi-substep 16.67ms burst. At <=60 FPS, a full step still
+        // executes in a single call with zero extra overhead.
+        const float dynamicsTargetDt = std::min(mDefaultPhysicsDt, 1.f / 120.f);
+        const bool activeDynamics = hasActiveDynamics();
+        if (activeDynamics || mHasUnsettledHistory)
+            mDynamicsTimeAccum = std::min(mDynamicsTimeAccum + frameDt, preStepTimeAccum);
+        else
+            mDynamicsTimeAccum = preStepTimeAccum;
+
         const auto tInit0 = Misc::FrameClock::now();
         for (auto& sim : simulations)
             std::visit(Visitors::InitPosition{ &mWorld, numSteps != 0 }, sim);
         tel.stepPrepMs += msSince(tInit0, Misc::FrameClock::now());
 
+        bool dynamicsStepped = false;
         if (numSteps)
         {
             const WorldFrameData worldData;
@@ -964,7 +988,66 @@ namespace MWPhysics
                     pushDynamicPropsForActors(mWorld, simulations, mFlyingObjects);
                 const auto tDyn0 = Misc::FrameClock::now();
                 tel.actorMoveMs += msSince(tActor0, tDyn0);
-                simulateDynamics(dt);
+
+                // Check whether any actor activated MoveKinematic so dynamic prop
+                // pushing always sees an immediate Jolt step on this actor tick.
+                bool anyKinematicActorActive = false;
+                if (kinematicDt > 0.f)
+                {
+                    for (auto& sim : simulations)
+                    {
+                        if (auto* actorSim = std::get_if<ActorSimulation>(&sim))
+                        {
+                            if (const auto locked = actorSim->lock())
+                            {
+                                if (const auto* body = locked->first->getCollisionObject(); body && body->IsActive())
+                                {
+                                    anyKinematicActorActive = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                float dynDt = 0.f;
+                if (!activeDynamics && !mHasUnsettledHistory)
+                {
+                    // Sleeping fast-path: keep cooldowns/hooks on the normal 60Hz tick.
+                    dynDt = dt;
+                    mDynamicsTimeAccum = timeAccum;
+                }
+                else if (numSteps > 1 || slidingPlayer || !pushes.motors().empty())
+                {
+                    // Multi-step catch-up or active slide/body-push: run full actor step.
+                    dynDt = dt;
+                    mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dt);
+                }
+                else if (mDynamicsTimeAccum >= dt * 0.95f)
+                {
+                    // Slow frame (<=60 FPS): execute full 16.67ms in one call.
+                    dynDt = dt;
+                    mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
+                }
+                else if (mDynamicsTimeAccum >= dynamicsTargetDt)
+                {
+                    // High-FPS frame after an intermediate half-step: run one 8.33ms half-step.
+                    dynDt = dynamicsTargetDt;
+                    mDynamicsTimeAccum -= dynDt;
+                }
+                else if (anyKinematicActorActive && mDynamicsTimeAccum > 1e-4f)
+                {
+                    // Player/NPC actively pushing dynamic props via MoveKinematic: flush remainder.
+                    dynDt = mDynamicsTimeAccum;
+                    mDynamicsTimeAccum = 0.f;
+                }
+
+                if (dynDt > 0.f)
+                {
+                    mLastDynamicsStepDt = dynDt;
+                    simulateDynamics(dynDt);
+                    dynamicsStepped = true;
+                }
                 const auto tDyn1 = Misc::FrameClock::now();
                 tel.dynamicsTotalMs += msSince(tDyn0, tDyn1);
                 if (kinematicDt > 0.f)
@@ -985,6 +1068,22 @@ namespace MWPhysics
                 }
                 tel.actorMoveMs += msSince(tDyn1, Misc::FrameClock::now());
             }
+            if (numSteps > 1 || (!hasActiveDynamics() && !mHasUnsettledHistory))
+                mDynamicsTimeAccum = std::min(mDynamicsTimeAccum, timeAccum);
+        }
+        else if ((activeDynamics || mHasUnsettledHistory) && mDynamicsTimeAccum >= dynamicsTargetDt)
+        {
+            const auto tDyn0 = Misc::FrameClock::now();
+            const float dynDt = dynamicsTargetDt;
+            mDynamicsTimeAccum -= dynDt;
+            mLastDynamicsStepDt = dynDt;
+            simulateDynamics(dynDt);
+            dynamicsStepped = true;
+            tel.dynamicsTotalMs += msSince(tDyn0, Misc::FrameClock::now());
+        }
+
+        if (dynamicsStepped)
+        {
             const auto tHist0 = Misc::FrameClock::now();
             for (const auto& [body, prop] : mDynamicTransforms)
                 if (!prop.publishedSleep)
@@ -993,7 +1092,13 @@ namespace MWPhysics
         }
 
         const auto tSync0 = Misc::FrameClock::now();
-        mRagdollInterpolation = std::clamp(timeAccum / dt, 0.f, 1.f);
+        if (!hasActiveDynamics() && !mHasUnsettledHistory)
+        {
+            mDynamicsTimeAccum = timeAccum;
+            mLastDynamicsStepDt = dt;
+        }
+        mRagdollInterpolation
+            = std::clamp(mDynamicsTimeAccum / std::max(mLastDynamicsStepDt, 1e-4f), 0.f, 1.f);
         for (auto& sim : simulations)
             std::visit(Visitors::Sync{ numSteps != 0, timeAccum, dt, this }, sim);
         simulations.clear();
@@ -1084,7 +1189,10 @@ namespace MWPhysics
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / mDefaultPhysicsDt)), 1, maxOuterSteps);
         const float subDt = dt / steps;
         const bool parallelActions = activeRagdollBodies > 0 && mRagdollActions.size() >= 8;
-        const int propStepCap = 4;
+        // Cap collision substeps by target contact period (mDefaultPhysicsDt / 4 = 240Hz)
+        // rather than a fixed multiplier, so a 120Hz half-step (8.33ms) caps at 2
+        // substeps (240Hz) instead of escalating to 4 (480Hz).
+        const int propStepCap = std::clamp(static_cast<int>(std::ceil(subDt / (mDefaultPhysicsDt * 0.25f))), 1, 4);
         tel.substepDecisionMs += msSince(tSub0, Misc::FrameClock::now());
         tel.dynamicsSteps += static_cast<std::uint32_t>(steps);
         for (int step = 0; step < steps; ++step)
@@ -1176,6 +1284,8 @@ namespace MWPhysics
     void PhysicsTaskScheduler::resetSimulation(const ActorMap& actors)
     {
         mBudget.reset(mDefaultPhysicsDt);
+        mDynamicsTimeAccum = 0.f;
+        mLastDynamicsStepDt = mDefaultPhysicsDt;
         mLOSCache.clear();
         for (const auto& [_, actor] : actors)
         {

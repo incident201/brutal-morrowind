@@ -1043,7 +1043,7 @@ namespace MWPhysics
             prepareSimulation(mTimeAccum >= mPhysicsDt, mSimulations);
             tel.stepPrepMs += Misc::secondsBetween(tStep0, Misc::FrameClock::now()) * 1000.0;
             // modifies mTimeAccum
-            mTaskScheduler->applyQueuedMovements(mTimeAccum, mSimulations, statsEpoch, frameNumber, stats);
+            mTaskScheduler->applyQueuedMovements(dt, mTimeAccum, mSimulations, statsEpoch, frameNumber, stats);
         }
         tel.stepSimulationMs = Misc::secondsBetween(tStep0, Misc::FrameClock::now()) * 1000.0;
     }

@@ -50,7 +50,7 @@ namespace MWPhysics
         /// @param timeAccum accumulated time from previous run to interpolate movements
         /// @param actorsData per actor data needed to compute new positions
         /// @return new position of each actor
-        void applyQueuedMovements(float& timeAccum, std::vector<Simulation>& simulations,
+        void applyQueuedMovements(float frameDt, float& timeAccum, std::vector<Simulation>& simulations,
             Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats);
         void simulateDynamics(float dt);
 
@@ -333,6 +333,9 @@ namespace MWPhysics
         void afterSuperKickStep(float duration);
         void forgetSuperKickObject(const JPH::Body* object);
         float mRagdollInterpolation = 1.f;
+        float mDynamicsTimeAccum = 0.f;
+        float mLastDynamicsStepDt = 1.f / 60.f;
+        bool hasActiveDynamics() const;
         // Separate registry: loose items must not alter ragdoll substep policy.
         struct DynamicProp
         {
