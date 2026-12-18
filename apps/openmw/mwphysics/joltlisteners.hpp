@@ -292,10 +292,10 @@ namespace MWPhysics
             // The kinematic hull stops rising links at first contact. Once
             // a step has put it inside a link, leave the downward load to
             // the force-limited feet so it cannot crush a limb into the floor.
-            if ((a.GetObjectLayer() == Layers::ACTOR && b.GetObjectLayer() == Layers::RAGDOLL)
-                || (b.GetObjectLayer() == Layers::ACTOR && a.GetObjectLayer() == Layers::RAGDOLL))
+            if ((a.GetObjectLayer() == ObjectLayers::ACTOR && b.GetObjectLayer() == ObjectLayers::RAGDOLL)
+                || (b.GetObjectLayer() == ObjectLayers::ACTOR && a.GetObjectLayer() == ObjectLayers::RAGDOLL))
             {
-                const auto& actor = a.GetObjectLayer() == Layers::ACTOR ? a : b;
+                const auto& actor = a.GetObjectLayer() == ObjectLayers::ACTOR ? a : b;
                 const auto towardsActor = &actor == &a ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
                 const auto point = manifold.GetWorldSpaceContactPointOn1(0);
                 const auto& link = &actor == &a ? b : a;
@@ -310,10 +310,10 @@ namespace MWPhysics
                     settings.mIsSensor |= (underfoot && deep)
                         || link.GetPointVelocity(point).Dot(towardsActor) <= 0.f;
             }
-            if ((a.GetObjectLayer() == Layers::ACTOR && Layers::group(b.GetObjectLayer()) == Layers::PROP)
-                || (b.GetObjectLayer() == Layers::ACTOR && Layers::group(a.GetObjectLayer()) == Layers::PROP))
+            if ((a.GetObjectLayer() == ObjectLayers::ACTOR && Layers::group(b.GetObjectLayer()) == Layers::PROP)
+                || (b.GetObjectLayer() == ObjectLayers::ACTOR && Layers::group(a.GetObjectLayer()) == Layers::PROP))
             {
-                const auto& actor = a.GetObjectLayer() == Layers::ACTOR ? a : b;
+                const auto& actor = a.GetObjectLayer() == ObjectLayers::ACTOR ? a : b;
                 const auto towardsProp = &actor == &a ? manifold.mWorldSpaceNormal : -manifold.mWorldSpaceNormal;
                 const auto point = manifold.GetWorldSpaceContactPointOn1(0);
                 // Keep props from sticking flat on top of an actor's bounding box crown.
@@ -323,17 +323,20 @@ namespace MWPhysics
                     settings.mCombinedRestitution = std::max(settings.mCombinedRestitution, 0.2f);
                 }
             }
-            const bool foot = ((a.GetObjectLayer() | b.GetObjectLayer()) & Layers::FOOT) != 0;
-            if (foot && (!added || (a.GetObjectLayer() != Layers::RAGDOLL && b.GetObjectLayer() != Layers::RAGDOLL)))
+            const bool foot = ObjectLayers::isFoot(a.GetObjectLayer()) || ObjectLayers::isFoot(b.GetObjectLayer());
+            if (foot
+                && (!added
+                    || (a.GetObjectLayer() != ObjectLayers::RAGDOLL && b.GetObjectLayer() != ObjectLayers::RAGDOLL)))
                 return;
             // Capture the incoming speed before the solver bounces a falling
             // object off the kinematic actor. Do not enqueue ordinary leg or
             // floor contacts from a pile of resting ragdolls.
-            const bool actorFirst = a.GetObjectLayer() == Layers::ACTOR;
+            const bool actorFirst = a.GetObjectLayer() == ObjectLayers::ACTOR;
             const auto& source = actorFirst ? b : a;
             const auto layer = source.GetObjectLayer();
-            const bool overhead = (actorFirst || b.GetObjectLayer() == Layers::ACTOR) && !settings.mIsSensor
-                && (layer == Layers::RAGDOLL || Layers::group(layer) == Layers::PROP) && !(layer & Layers::HELD)
+            const bool overhead = (actorFirst || b.GetObjectLayer() == ObjectLayers::ACTOR) && !settings.mIsSensor
+                && (layer == ObjectLayers::RAGDOLL || Layers::group(layer) == Layers::PROP)
+                && !ObjectLayers::isHeld(layer)
                 && source.IsDynamic() && source.GetLinearVelocity().GetZ() <= -FallingImpact::MinimumSpeed;
             const bool isFlying = !mFlyingBodyIds.empty() && (isFlyingBody(a.GetID()) || isFlyingBody(b.GetID()));
             const bool ordinary = foot || isFlying || Layers::group(a.GetObjectLayer()) == Layers::PROP

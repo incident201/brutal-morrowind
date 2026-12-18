@@ -15,8 +15,8 @@ namespace MWPhysics
     {
         bool ShouldCollide(JPH::ObjectLayer layer) const override
         {
-            return layer == Layers::RIGID_SURFACE || layer == Layers::WORLD
-                || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
+            return layer == ObjectLayers::RIGID_SURFACE || layer == ObjectLayers::WORLD
+                || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::DOOR;
         }
     };
 
@@ -24,11 +24,9 @@ namespace MWPhysics
     {
     public:
         explicit MaskedBroadPhaseLayerFilter(int mask, int group = 0)
-            : mWorld((mask & (Layers::WORLD | Layers::HEIGHTMAP | Layers::CAMERA_ONLY | Layers::MOVEMENT_HULL
-                         | Layers::RIGID_SURFACE))
-                  != 0)
-            , mMoving((mask & (Layers::DYNAMIC_WORLD | Layers::ACTOR | Layers::DOOR | Layers::FOOT)) != 0
-                  || (group == Layers::ACTOR && (mask & Layers::ACTOR) != 0))
+            : mWorld((mask & (Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::CAMERA_ONLY)) != 0)
+            , mMoving((mask & Layers::ACTOR) != 0
+                  || (group != Layers::CAMERA_ONLY && (mask & (Layers::WORLD | Layers::DYNAMIC_WORLD)) != 0))
             , mQueryOnly((mask & (Layers::PROJECTILE | Layers::WATER | Layers::VISUAL_ONLY)) != 0)
         {
         }
@@ -63,25 +61,25 @@ namespace MWPhysics
             // A carried item or fragment follows the first-person grip and is
             // swept separately. It must not hide a door or wall from a world
             // query directed through the player's hands.
-            if (layer & Layers::HELD)
+            if (ObjectLayers::isHeld(layer))
                 return false;
-            if (mGroup == Layers::ACTOR && layer == Layers::RAGDOLL)
+            if (mGroup == Layers::ACTOR && layer == ObjectLayers::RAGDOLL)
                 return mStepOnBodies;
             // A movement sweep sees the authored hull. Physical bodies
             // and world / projectile queries see the detailed surface.
-            if (layer == Layers::MOVEMENT_HULL && mGroup != Layers::ACTOR)
+            if (layer == ObjectLayers::MOVEMENT_HULL && mGroup != Layers::ACTOR)
                 return false;
-            if (layer == Layers::RIGID_SURFACE && mGroup == Layers::ACTOR)
+            if (layer == ObjectLayers::RIGID_SURFACE && mGroup == Layers::ACTOR)
                 return false;
             // The camera's floor and head anchor follow fixed scenery.
             // A dropped item is only an obstacle at the actual eye.
-            if (mGroup == Layers::CAMERA_ONLY && (layer & Layers::DYNAMIC_WORLD))
+            if (mGroup == Layers::CAMERA_ONLY && ObjectLayers::isDynamicWorld(layer))
                 return false;
-            if (layer == Layers::FURNITURE)
+            if (layer == ObjectLayers::FURNITURE)
                 return (mMask & Layers::PROP) != 0;
             if (!(mMask & Layers::group(layer)))
                 return false;
-            if (mGroup == Layers::ACTOR && (layer & Layers::DYNAMIC_WORLD) && !(mMask & Layers::ACTOR))
+            if (mGroup == Layers::ACTOR && ObjectLayers::isDynamicWorld(layer) && !(mMask & Layers::ACTOR))
                 return false;
             return true;
         }

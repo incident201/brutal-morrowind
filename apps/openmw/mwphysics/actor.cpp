@@ -50,8 +50,8 @@ namespace MWPhysics
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                const int g = Layers::group(layer);
-                return (g == Layers::RAGDOLL || g == Layers::PROP) && !(layer & Layers::HELD);
+                return layer == ObjectLayers::RAGDOLL || layer == ObjectLayers::PROP
+                    || layer == ObjectLayers::FURNITURE;
             }
         };
         bodies.ActivateBodiesInAABox(
@@ -84,7 +84,7 @@ namespace MWPhysics
 
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                if (Layers::group(layer) == Layers::PROP && layer != Layers::FURNITURE)
+                if (Layers::group(layer) == Layers::PROP && layer != ObjectLayers::FURNITURE)
                     return false;
                 return mBase.ShouldCollide(layer);
             }
@@ -161,7 +161,7 @@ namespace MWPhysics
 
         JPH::BodyCreationSettings settings(mStandingShape,
             Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition),
-            Misc::Convert::toJolt(mRotation), JPH::EMotionType::Kinematic, Layers::ACTOR);
+            Misc::Convert::toJolt(mRotation), JPH::EMotionType::Kinematic, ObjectLayers::ACTOR);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
         mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);
         mTaskScheduler->addCollisionObject(mPhysicsBody);
@@ -221,7 +221,7 @@ namespace MWPhysics
                 if (!shape)
                     shape = new JPH::BoxShape(JPH::Vec3(3.f, 2.f, 2.f));
                 JPH::BodyCreationSettings settings(shape, Misc::Convert::toJolt<JPH::RVec3>(position),
-                    Misc::Convert::toJolt(rotation), JPH::EMotionType::Dynamic, Layers::LOOSE_MESH);
+                    Misc::Convert::toJolt(rotation), JPH::EMotionType::Dynamic, ObjectLayers::LOOSE_MESH);
                 configureDynamicBody(settings, .65f);
                 settings.mFriction = .8f;
                 if (!resume)
@@ -256,7 +256,7 @@ namespace MWPhysics
         for (auto* body : mHands)
             mTaskScheduler->destroyCollisionObject(body);
         const bool wasActiveActor = mPhysicsBody && mPhysicsBody->IsInBroadPhase()
-            && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
+            && mPhysicsBody->GetObjectLayer() == ObjectLayers::ACTOR;
         const JPH::AABox oldBounds = wasActiveActor ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
         if (wasActiveActor)
@@ -279,9 +279,10 @@ namespace MWPhysics
 
     void Actor::updateCollisionMask()
     {
-        const JPH::ObjectLayer nextLayer = mRagdoll || !mExternalCollisionMode ? Layers::INACTIVE : Layers::ACTOR;
-        const bool losingSupport = nextLayer == Layers::INACTIVE && mPhysicsBody->IsInBroadPhase()
-            && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
+        const JPH::ObjectLayer nextLayer
+            = mRagdoll || !mExternalCollisionMode ? ObjectLayers::INACTIVE : ObjectLayers::ACTOR;
+        const bool losingSupport = nextLayer == ObjectLayers::INACTIVE && mPhysicsBody->IsInBroadPhase()
+            && mPhysicsBody->GetObjectLayer() == ObjectLayers::ACTOR;
         const JPH::AABox oldBounds = losingSupport ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();
         auto& bodies = mTaskScheduler->bodies();
         bodies.SetObjectLayer(getPhysicsBody(), nextLayer);
@@ -400,7 +401,7 @@ namespace MWPhysics
         const JPH::Shape* shape = mSlideCollisionLow ? mSlideShape : mStandingShape;
         auto& bodies = mTaskScheduler->bodies();
         const bool wasActiveActor
-            = mPhysicsBody->IsInBroadPhase() && mPhysicsBody->GetObjectLayer() == Layers::ACTOR;
+            = mPhysicsBody->IsInBroadPhase() && mPhysicsBody->GetObjectLayer() == ObjectLayers::ACTOR;
         const JPH::AABox oldBounds = wasActiveActor ? mPhysicsBody->GetWorldSpaceBounds() : JPH::AABox();
         const JPH::RVec3 oldPos = wasActiveActor ? mPhysicsBody->GetPosition() : JPH::RVec3::sZero();
         const bool shapeChanged = mPhysicsBody->GetShape() != shape;

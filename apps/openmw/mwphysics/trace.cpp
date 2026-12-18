@@ -138,7 +138,7 @@ namespace MWPhysics
             mFraction = 1.0f;
             mHitPoint = end;
             mHitObject = nullptr;
-            mHitObjectLayer = 0;
+            mHitObjectLayer = ObjectLayers::INACTIVE;
         }
         if (notifyProjectiles)
             traceCallback.dispatchProjectileHits(mFraction);
@@ -146,7 +146,7 @@ namespace MWPhysics
 
     bool ActorTracer::clearsSlidePath(const osg::Vec3f& horizontalNormal, float approachSpeed) const
     {
-        if (mHitObjectLayer != Layers::RAGDOLL || !mHitObject || !mHitObject->IsDynamic() || !mHitObject->IsActive())
+        if (mHitObjectLayer != ObjectLayers::RAGDOLL || !mHitObject || !mHitObject->IsDynamic() || !mHitObject->IsActive())
             return false;
         // A struck limb can pass sideways across the slide for just one
         // physics step. Use Jolt's contact velocity, including rotation.

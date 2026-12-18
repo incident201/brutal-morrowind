@@ -39,7 +39,7 @@ namespace MWPhysics
     static bool isActor(const JPH::Body* obj)
     {
         assert(obj);
-        return obj->GetObjectLayer() == Layers::ACTOR;
+        return obj->GetObjectLayer() == ObjectLayers::ACTOR;
     }
 
     namespace
@@ -355,7 +355,7 @@ namespace MWPhysics
             // slide. Its elevated trace can block on a different link and
             // consume the rest of the step even though both are moving out.
             bool clearing = false;
-            if (actor.mBrutalSlideFrictionBlend > 0.f && tracer.mHitObjectLayer == Layers::RAGDOLL)
+            if (actor.mBrutalSlideFrictionBlend > 0.f && tracer.mHitObjectLayer == ObjectLayers::RAGDOLL)
             {
                 osg::Vec3f normal(tracer.mPlaneNormal.x(), tracer.mPlaneNormal.y(), 0.f);
                 if (normal.normalize() > .001f)
@@ -414,7 +414,7 @@ namespace MWPhysics
                 // pretend that its collision normal is pointing horizontally
                 // (fixes snagging on slightly downward-facing walls, and crawling up the bases of very steep walls
                 // because of the collision margin)
-                const bool bodyInWay = tracer.mHitObjectLayer == Layers::RAGDOLL && !actor.mFlying
+                const bool bodyInWay = tracer.mHitObjectLayer == ObjectLayers::RAGDOLL && !actor.mFlying
                     && !underwater && actor.mInertia.z() <= 0.f && actor.mIsOnGround;
                 if ((bodyInWay || (seenGround && !isWalkableSlope(planeNormal))) && planeNormal.z() != 0)
                 {
@@ -604,14 +604,14 @@ namespace MWPhysics
                     if (!actor.mFlying)
                         actor.mStandingOn = tracer.mHitObject;
 
-                    if (tracer.mHitObjectLayer == Layers::WATER)
+                    if (tracer.mHitObjectLayer == ObjectLayers::WATER)
                         actor.mWalkingOnWater = true;
                     if (!actor.mFlying && !isOnSlope)
                     {
                         // Save this before the clearance trace overwrites the ground hit.
                         groundNormal = tracer.mPlaneNormal;
                         groundPoint = tracer.mHitPoint;
-                        const bool onBody = tracer.mHitObjectLayer == Layers::RAGDOLL;
+                        const bool onBody = tracer.mHitObjectLayer == ObjectLayers::RAGDOLL;
                         const auto support = tracer.mEndPos;
                         closeSlideSupport = tracer.mFraction * dropDistance <= 2.f * sGroundOffset;
                         continuousWalkableGround = actor.mIsOnGround && !actor.mIsOnSlope;
@@ -734,7 +734,7 @@ namespace MWPhysics
         frame.mPosition += offset;
         frame.mSimulationVelocity += offset / push.slideStep;
         frame.mStandingOn = support.mHitObject;
-        frame.mWalkingOnWater = support.mHitObjectLayer == Layers::WATER;
+        frame.mWalkingOnWater = support.mHitObjectLayer == ObjectLayers::WATER;
         frame.mBrutalSlideGroundPoint = support.mHitPoint;
         frame.mBrutalSlideGroundNormal = support.mPlaneNormal;
         frame.mBrutalSlideDownhill

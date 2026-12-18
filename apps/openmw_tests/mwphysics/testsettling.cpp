@@ -521,11 +521,11 @@ namespace
 
         JPH::Body* add(const JPH::Shape* shape, RVec3 position, JPH::ObjectLayer layer)
         {
-            const bool dynamic = (layer & Layers::DYNAMIC_WORLD) != 0;
+            const bool dynamic = ObjectLayers::isDynamicWorld(layer);
             const auto motion = dynamic ? JPH::EMotionType::Dynamic
-                : layer == Layers::ACTOR ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static;
+                : layer == ObjectLayers::ACTOR ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static;
             JPH::BodyCreationSettings settings(shape, position, Quat::sIdentity(), motion, layer);
-            if (layer == Layers::PROP)
+            if (layer == ObjectLayers::PROP)
                 configureProp(settings, 2.f, false);
             else if (dynamic)
                 configureDynamicBody(settings, 1.f);
@@ -541,7 +541,7 @@ namespace
             for (float z : { chest, hand })
             {
                 JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(0, 0, z), Quat::sIdentity(),
-                    JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                    JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
                 configureDynamicBody(settings, 1.f);
                 auto* body = mScheduler.createPhysicsBody(settings);
                 mBodies.push_back(body);
@@ -575,21 +575,21 @@ namespace
     TEST_F(JoltWorld, LooseAnimatedMeshSettlesOnSceneryWithoutSupportingTheCorpse)
     {
         const JoltObjectLayerPairFilter pairs;
-        EXPECT_EQ(Layers::group(Layers::LOOSE_MESH), 0);
-        for (const auto other : { Layers::WORLD, Layers::RIGID_SURFACE, Layers::HEIGHTMAP, Layers::DOOR })
+        EXPECT_EQ(Layers::group(ObjectLayers::LOOSE_MESH), 0);
+        for (const auto other : { ObjectLayers::WORLD, ObjectLayers::RIGID_SURFACE, ObjectLayers::HEIGHTMAP, ObjectLayers::DOOR })
         {
-            EXPECT_TRUE(pairs.ShouldCollide(Layers::LOOSE_MESH, other));
-            EXPECT_TRUE(pairs.ShouldCollide(other, Layers::LOOSE_MESH));
+            EXPECT_TRUE(pairs.ShouldCollide(ObjectLayers::LOOSE_MESH, other));
+            EXPECT_TRUE(pairs.ShouldCollide(other, ObjectLayers::LOOSE_MESH));
         }
-        for (const auto other : { Layers::ACTOR, Layers::FOOT, Layers::SLIDING_FOOT, Layers::PROP, Layers::RAGDOLL,
-                 Layers::LOOSE_MESH, Layers::PROJECTILE, Layers::MOVEMENT_HULL, Layers::WATER })
+        for (const auto other : { ObjectLayers::ACTOR, ObjectLayers::FOOT, ObjectLayers::SLIDING_FOOT, ObjectLayers::PROP, ObjectLayers::RAGDOLL,
+                 ObjectLayers::LOOSE_MESH, ObjectLayers::PROJECTILE, ObjectLayers::MOVEMENT_HULL, ObjectLayers::WATER })
         {
-            EXPECT_FALSE(pairs.ShouldCollide(Layers::LOOSE_MESH, other));
-            EXPECT_FALSE(pairs.ShouldCollide(other, Layers::LOOSE_MESH));
+            EXPECT_FALSE(pairs.ShouldCollide(ObjectLayers::LOOSE_MESH, other));
+            EXPECT_FALSE(pairs.ShouldCollide(other, ObjectLayers::LOOSE_MESH));
         }
-        add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        auto* prop = add(new JPH::BoxShape(Vec3(32, 1, 1)), RVec3(0, 0, 12), Layers::LOOSE_MESH);
-        auto* torso = add(new JPH::BoxShape(Vec3(6, 6, 4)), RVec3(0, 0, 30), Layers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        auto* prop = add(new JPH::BoxShape(Vec3(32, 1, 1)), RVec3(0, 0, 12), ObjectLayers::LOOSE_MESH);
+        auto* torso = add(new JPH::BoxShape(Vec3(6, 6, 4)), RVec3(0, 0, 30), ObjectLayers::RAGDOLL);
         step(240);
         EXPECT_NEAR(prop->GetPosition().GetZ(), 1.f, .3f);
         EXPECT_NEAR(torso->GetPosition().GetZ(), 4.f, .3f);
@@ -663,8 +663,8 @@ namespace
             parts.AddShape(Vec3(x, 0, 0), Quat::sIdentity(), new JPH::SphereShape(2));
         const auto shape = parts.Create();
         ASSERT_FALSE(shape.HasError());
-        auto* grip = add(shape.Get(), RVec3(0, 0, 0), Layers::RAGDOLL);
-        auto* item = add(new JPH::BoxShape(Vec3(6, 2, 1)), RVec3(0, 3, 2.65), Layers::PROP);
+        auto* grip = add(shape.Get(), RVec3(0, 0, 0), ObjectLayers::RAGDOLL);
+        auto* item = add(new JPH::BoxShape(Vec3(6, 2, 1)), RVec3(0, 3, 2.65), ObjectLayers::PROP);
         mWorld.SetGravity(Vec3::sZero());
         auto& events = static_cast<ContactEvents&>(*mWorld.GetContactListener());
         // Each lobe touches the edge of the box. Both hits are delayed
@@ -711,7 +711,7 @@ namespace
                     vertices.emplace_back(x, y, z);
         mScheduler.addReleasedObject(object, vertices, 3.f);
         mWorld.SetGravity(Vec3::sZero());
-        auto* actor = add(new JPH::BoxShape(Vec3(6, 6, 30)), RVec3(14, 0, 0), Layers::ACTOR);
+        auto* actor = add(new JPH::BoxShape(Vec3(6, 6, 30)), RVec3(14, 0, 0), ObjectLayers::ACTOR);
 
         // A slide can continue across a loose weapon, while the reverse
         // motion must stop the weapon at the actor's near side.
@@ -727,10 +727,10 @@ namespace
 
     TEST_F(JoltWorld, ReleasedItemCcdSkipsOnlyItsOwnerAndStopsAtTheNextActor)
     {
-        auto* owner = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3::sZero(), Layers::ACTOR);
-        auto* next = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3(6, 0, 0), Layers::ACTOR);
+        auto* owner = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3::sZero(), ObjectLayers::ACTOR);
+        auto* next = add(new JPH::BoxShape(Vec3(.5f, 4, 4)), RVec3(6, 0, 0), ObjectLayers::ACTOR);
         const RVec3 start(-8, 0, 0);
-        auto* item = add(new JPH::SphereShape(1), start, Layers::PROP);
+        auto* item = add(new JPH::SphereShape(1), start, ObjectLayers::PROP);
         mWorld.SetGravity(Vec3::sZero());
         auto& events = static_cast<ContactEvents&>(*mWorld.GetContactListener());
         events.exclude(mWorld, *item, *owner, .1f);
@@ -750,7 +750,7 @@ namespace
 
     TEST_F(JoltWorld, InitialTangentialContactDoesNotBlockWalkingOrRecoil)
     {
-        const auto* surface = add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        const auto* surface = add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
         const auto blocks = [&](Vec3 normal, Vec3 motion, float fraction = 0.f) {
             ActorConvexCallback callback(JPH::BodyID(), &mWorld, RVec3::sZero(), RVec3::sZero(), 0.f, motion);
             callback.AddHit(JPH::ShapeCastResult(fraction, Vec3::sZero(), Vec3::sZero(), -normal, false,
@@ -773,8 +773,8 @@ namespace
 
     TEST_F(JoltWorld, DynamicPropsDoNotBlockActorJumpOrMovementSweep)
     {
-        const auto* ceiling = add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, 140), Layers::WORLD);
-        const auto* goblet = add(new JPH::BoxShape(Vec3(4, 4, 6)), RVec3(0, 0, 138), Layers::PROP);
+        const auto* ceiling = add(new JPH::BoxShape(Vec3(128, 128, 5)), RVec3(0, 0, 140), ObjectLayers::WORLD);
+        const auto* goblet = add(new JPH::BoxShape(Vec3(4, 4, 6)), RVec3(0, 0, 138), ObjectLayers::PROP);
 
         // Upward jump sweep into a dynamic prop overhead must not block.
         ActorConvexCallback propCallback(JPH::BodyID(), &mWorld, RVec3(0, 0, 66.5f), RVec3(0, 0, 66.5f), 0.f,
@@ -793,8 +793,8 @@ namespace
 
     TEST_F(JoltWorld, APhysicalBodyRestsOnOnlyTheDetailedSurface)
     {
-        add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 0), Layers::RIGID_SURFACE);
-        add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 25), Layers::MOVEMENT_HULL);
+        add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 0), ObjectLayers::RIGID_SURFACE);
+        add(new JPH::BoxShape(Vec3(50, 50, 5)), RVec3(0, 0, 25), ObjectLayers::MOVEMENT_HULL);
         const auto surface = [&](int group) {
             JPH::RRayCast ray(RVec3(0, 0, 110), Vec3(0, 0, -150));
             JPH::RayCastResult result;
@@ -806,8 +806,8 @@ namespace
         EXPECT_NEAR(surface(Layers::PROJECTILE), 5.f, .01f);
         EXPECT_NEAR(surface(Layers::RAGDOLL), 5.f, .01f);
         EXPECT_NEAR(surface(Layers::PROP), 5.f, .01f);
-        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 75), Layers::RAGDOLL);
-        auto* item = add(new JPH::SphereShape(5.f), RVec3(25, 0, 66), Layers::PROP);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 75), ObjectLayers::RAGDOLL);
+        auto* item = add(new JPH::SphereShape(5.f), RVec3(25, 0, 66), ObjectLayers::PROP);
         step(240);
         EXPECT_NEAR(limb->GetPosition().GetZ(), 13.f, .2f);
         EXPECT_NEAR(item->GetPosition().GetZ(), 10.f, .2f);
@@ -815,29 +815,29 @@ namespace
 
     TEST_F(JoltWorld, HeldPropsAndFragmentsDoNotOccludeTheGripObstacle)
     {
-        const auto* obstacle = add(new JPH::BoxShape(Vec3(50, 2, 50)), RVec3(0, 76, 0), Layers::WORLD);
-        const auto* item = add(new JPH::BoxShape(Vec3(6, 3, 10)), RVec3(0, 40, 0), Layers::PROP);
-        const auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 20, 0), Layers::RAGDOLL);
+        const auto* obstacle = add(new JPH::BoxShape(Vec3(50, 2, 50)), RVec3(0, 76, 0), ObjectLayers::WORLD);
+        const auto* item = add(new JPH::BoxShape(Vec3(6, 3, 10)), RVec3(0, 40, 0), ObjectLayers::PROP);
+        const auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 20, 0), ObjectLayers::RAGDOLL);
         const auto hit = [&](int mask) {
             JPH::RRayCast ray(RVec3::sZero(), Vec3(0, 100, 0));
             JPH::RayCastResult result;
             mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {}, MaskedObjectLayerFilter(mask));
             return result.mBodyID;
         };
-        mScheduler.bodies().SetObjectLayer(item->GetID(), Layers::PROP | Layers::HELD);
-        mScheduler.bodies().SetObjectLayer(limb->GetID(), Layers::RAGDOLL | Layers::HELD);
+        mScheduler.bodies().SetObjectLayer(item->GetID(), ObjectLayers::HELD_PROP);
+        mScheduler.bodies().SetObjectLayer(limb->GetID(), ObjectLayers::HELD_RAGDOLL);
         EXPECT_EQ(hit(Layers::WORLD), obstacle->GetID());
         EXPECT_EQ(hit(Layers::WORLD | Layers::DYNAMIC_WORLD), obstacle->GetID());
-        mScheduler.bodies().SetObjectLayer(item->GetID(), Layers::PROP);
-        mScheduler.bodies().SetObjectLayer(limb->GetID(), Layers::RAGDOLL);
+        mScheduler.bodies().SetObjectLayer(item->GetID(), ObjectLayers::PROP);
+        mScheduler.bodies().SetObjectLayer(limb->GetID(), ObjectLayers::RAGDOLL);
         EXPECT_EQ(hit(Layers::WORLD), item->GetID());
         EXPECT_EQ(hit(Layers::WORLD | Layers::DYNAMIC_WORLD), limb->GetID());
     }
 
     TEST_F(JoltWorld, AReleasedItemAboveTheEyeDoesNotRaiseTheCameraFloor)
     {
-        const auto* floor = add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), Layers::RIGID_SURFACE);
-        const auto* item = add(new JPH::SphereShape(2.f), RVec3(0, 0, 7), Layers::PROP);
+        const auto* floor = add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), ObjectLayers::RIGID_SURFACE);
+        const auto* item = add(new JPH::SphereShape(2.f), RVec3(0, 0, 7), ObjectLayers::PROP);
         const JPH::RRayCast ray(RVec3(0, 0, 16), Vec3(0, 0, -25));
         JPH::RayCastResult result;
         ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(ray, result, {},
@@ -850,10 +850,10 @@ namespace
 
     TEST_F(JoltWorld, WalkingOverAPinnedBodyCannotPressItThroughTheFloor)
     {
-        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(5, 100, 50)), RVec3(20, 0, 50), Layers::WORLD);
-        auto* limb = add(new JPH::SphereShape(8.f), RVec3(7, 0, 8), Layers::RAGDOLL);
-        auto* actor = add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(-60, 0, 68), Layers::ACTOR);
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(5, 100, 50)), RVec3(20, 0, 50), ObjectLayers::WORLD);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(7, 0, 8), ObjectLayers::RAGDOLL);
+        auto* actor = add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(-60, 0, 68), ObjectLayers::ACTOR);
         step(120);
         WalkingFeet feet;
         for (int i = 0; i < 50; ++i)
@@ -871,8 +871,8 @@ namespace
 
     TEST_F(JoltWorld, ARisingRagdollLinkMeetsTheUndersideOfTheStandingHull)
     {
-        add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(0, 0, 84), Layers::ACTOR);
-        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 7.8f), Layers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(0, 0, 84), ObjectLayers::ACTOR);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 7.8f), ObjectLayers::RAGDOLL);
         mWorld.GetBodyInterface().SetLinearVelocity(limb->GetID(), Vec3(0, 0, 120));
         step();
         EXPECT_LE(limb->GetPosition().GetZ(), 8.1f);
@@ -882,9 +882,9 @@ namespace
 
     TEST_F(JoltWorld, ADescendingWalkerCannotCrushARisingPinnedLink)
     {
-        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 8), Layers::RAGDOLL);
-        auto* actor = add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(0, 0, 90), Layers::ACTOR);
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        auto* limb = add(new JPH::SphereShape(8.f), RVec3(0, 0, 8), ObjectLayers::RAGDOLL);
+        auto* actor = add(new JPH::BoxShape(Vec3(20, 20, 68)), RVec3(0, 0, 90), ObjectLayers::ACTOR);
         for (int i = 0; i < 10; ++i)
         {
             mScheduler.bodies().SetPosition(actor->GetID(), RVec3(0, 0, 90 - i * 2), JPH::EActivation::DontActivate);
@@ -896,10 +896,10 @@ namespace
 
     TEST_F(JoltWorld, StandingShoulderToShoulderCannotHideTheFloor)
     {
-        auto* floor = add(new JPH::BoxShape(Vec3(210, 210, 5)), RVec3(0, 0, -5), Layers::WORLD);
+        auto* floor = add(new JPH::BoxShape(Vec3(210, 210, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
         const Vec3 size(29.279995f, 28.479998f, 66.5f);
-        auto* actor = add(new JPH::BoxShape(size, .001f), RVec3(102, 0, 67.5), Layers::ACTOR);
-        auto* neighbour = add(new JPH::BoxShape(size, .001f), RVec3(52, 0, 67.5), Layers::ACTOR);
+        auto* actor = add(new JPH::BoxShape(size, .001f), RVec3(102, 0, 67.5), ObjectLayers::ACTOR);
+        auto* neighbour = add(new JPH::BoxShape(size, .001f), RVec3(52, 0, 67.5), ObjectLayers::ACTOR);
         const Stepper stepper(&mWorld, actor->GetID());
         const osg::Vec3f start(102, 0, 67.5f);
         // Move the neighbour out of an overlap so the broad phase still
@@ -953,7 +953,7 @@ namespace
         };
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        auto* world = add(shape.Get(), RVec3::sZero(), Layers::WORLD);
+        auto* world = add(shape.Get(), RVec3::sZero(), ObjectLayers::WORLD);
 
         const float radius = 29.f;
         const float halfHeight = 66.5f;
@@ -962,7 +962,7 @@ namespace
             new JPH::CylinderShape(halfHeight, radius, JPH::cDefaultConvexRadius));
         const JPH::ShapeRefC box = new JPH::BoxShape(Vec3(radius, radius, halfHeight), JPH::cDefaultConvexRadius);
 
-        auto* actor = add(cylinder, RVec3(0, 0, halfHeight), Layers::ACTOR);
+        auto* actor = add(cylinder, RVec3(0, 0, halfHeight), ObjectLayers::ACTOR);
         for (const JPH::ShapeRefC& actorShape : { cylinder, box })
         {
             mScheduler.bodies().SetShape(actor->GetID(), actorShape, false, JPH::EActivation::DontActivate);
@@ -1022,9 +1022,9 @@ namespace
 
     TEST_F(JoltWorld, ACaughtFootFindsTheFloorWithoutWalkingThroughTheLimb)
     {
-        auto* floor = add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42), .001f), RVec3(0, 0, 43), Layers::ACTOR);
-        auto* link = add(new JPH::BoxShape(Vec3(9, 5, .3f)), RVec3(16.95, 0, 8.55), Layers::RAGDOLL);
+        auto* floor = add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42), .001f), RVec3(0, 0, 43), ObjectLayers::ACTOR);
+        auto* link = add(new JPH::BoxShape(Vec3(9, 5, .3f)), RVec3(16.95, 0, 8.55), ObjectLayers::RAGDOLL);
         mScheduler.bodies().SetRotation(link->GetID(), Quat::sRotation(Vec3::sAxisY(), -1.17f), JPH::EActivation::Activate);
 
         ActorTracer sweep;
@@ -1051,9 +1051,9 @@ namespace
 
     TEST_F(JoltWorld, AForearmRollingUnderTheFootCanLiftTheWalkerWithinTheAvailableClearance)
     {
-        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, 0, 54), Layers::ACTOR);
-        auto* arm = add(new JPH::BoxShape(Vec3(12, 8, 8)), RVec3(0, 0, 8), Layers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, 0, 54), ObjectLayers::ACTOR);
+        auto* arm = add(new JPH::BoxShape(Vec3(12, 8, 8)), RVec3(0, 0, 8), ObjectLayers::RAGDOLL);
         Stepper stepper(&mWorld, actor->GetID());
         const osg::Vec3f position(0, 0, 54);
         const auto raised = stepper.findSupport(position, 64.f, CollisionMask_Default);
@@ -1062,7 +1062,7 @@ namespace
         EXPECT_EQ(raised.mFraction, 0.f);
 
         // A low ceiling and a pile higher than a step both prevent the lift.
-        auto* roof = add(new JPH::BoxShape(Vec3(60, 60, 5)), RVec3(0, 0, 103), Layers::WORLD);
+        auto* roof = add(new JPH::BoxShape(Vec3(60, 60, 5)), RVec3(0, 0, 103), ObjectLayers::WORLD);
         const auto blocked = stepper.findSupport(position, 64.f, CollisionMask_Default);
         EXPECT_LE(blocked.mEndPos.z(), 56.f);
         mScheduler.bodies().SetPosition(roof->GetID(), RVec3(0, 0, 200), JPH::EActivation::DontActivate);
@@ -1074,10 +1074,10 @@ namespace
 
     TEST_F(JoltWorld, OnlyTheUnderlyingFloorCountsTowardTheStepHeight)
     {
-        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), Layers::ACTOR);
-        add(new JPH::BoxShape(Vec3(12, 12, 10)), RVec3(0, 0, 10), Layers::RAGDOLL);
-        add(new JPH::BoxShape(Vec3(12, 12, 10)), RVec3(0, 0, 30), Layers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), ObjectLayers::ACTOR);
+        add(new JPH::BoxShape(Vec3(12, 12, 10)), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(12, 12, 10)), RVec3(0, 0, 30), ObjectLayers::RAGDOLL);
         Stepper stepper(&mWorld, actor->GetID());
         EXPECT_TRUE(stepper.withinStepOfGround({ 0, 0, 42 + 34 }, CollisionMask_Default));
         EXPECT_FALSE(stepper.withinStepOfGround({ 0, 0, 42 + 40 }, CollisionMask_Default));
@@ -1085,7 +1085,7 @@ namespace
 
     TEST_F(JoltWorld, GlancingContactBelowSleepSpeedDoesNotWakeAStationaryBody)
     {
-        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
+        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), ObjectLayers::RAGDOLL);
         mScheduler.bodies().DeactivateBody(body->GetID());
         BodyPushes pushes(mWorld);
         pushes.add(body->GetID(), body->GetCenterOfMassPosition(), Vec3::sAxisX(),
@@ -1097,7 +1097,7 @@ namespace
 
     TEST_F(JoltWorld, WalkingPushHasFiniteTractionAndNeverPulls)
     {
-        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
+        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), ObjectLayers::RAGDOLL);
         body->GetMotionProperties()->SetGravityFactor(0.f);
         body->GetMotionProperties()->SetLinearDamping(0.f);
         mScheduler.bodies().DeactivateBody(body->GetID());
@@ -1120,9 +1120,9 @@ namespace
 
     TEST_F(JoltWorld, ABodyPushMovesAnObstacleUntilItReachesTheWall)
     {
-        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(4, 100, 50)), RVec3(60, 0, 50), Layers::WORLD);
-        auto* body = add(new JPH::BoxShape(Vec3(10, 12, 12)), RVec3(0, 0, 12), Layers::RAGDOLL);
+        add(new JPH::BoxShape(Vec3(100, 100, 5)), RVec3(0, 0, -5), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(4, 100, 50)), RVec3(60, 0, 50), ObjectLayers::WORLD);
+        auto* body = add(new JPH::BoxShape(Vec3(10, 12, 12)), RVec3(0, 0, 12), ObjectLayers::RAGDOLL);
         step(120);
         for (int i = 0; i < 180; ++i)
         {
@@ -1137,8 +1137,8 @@ namespace
 
     TEST_F(JoltWorld, SlideRetainsMomentumOnlyAtAClearingContactAndStillStopsAtItsSurface)
     {
-        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 22)), RVec3(0, -80, 22), Layers::ACTOR);
-        auto* link = add(new JPH::SphereShape(15), RVec3(0, 0, 20), Layers::RAGDOLL);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 22)), RVec3(0, -80, 22), ObjectLayers::ACTOR);
+        auto* link = add(new JPH::SphereShape(15), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
         ActorTracer sweep;
         const auto clears = [&](Vec3 velocity) {
             mScheduler.bodies().SetLinearVelocity(link->GetID(), velocity);
@@ -1156,7 +1156,7 @@ namespace
         EXPECT_FALSE(clears(Vec3::sZero()));
         mScheduler.bodies().DeactivateBody(link->GetID());
         EXPECT_FALSE(sweep.clearsSlidePath({ 0, -1, 0 }, 278.f));
-        auto* wall = add(new JPH::BoxShape(Vec3(100, 5, 50)), RVec3(0, -35, 50), Layers::WORLD);
+        auto* wall = add(new JPH::BoxShape(Vec3(100, 5, 50)), RVec3(0, -35, 50), ObjectLayers::WORLD);
         sweep.doTrace(actor->GetID(), { 0, -80, 22 }, { 0, 80, 22 }, &mWorld, Layers::WORLD | Layers::ACTOR);
         ASSERT_EQ(sweep.mHitObject, wall);
         EXPECT_FALSE(sweep.clearsSlidePath({ 0, -1, 0 }, 278.f));
@@ -1164,7 +1164,7 @@ namespace
 
     TEST_F(JoltWorld, SlideTransfersAtMostOneStepOfClosingMomentumAndNeverPulls)
     {
-        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), Layers::RAGDOLL);
+        auto* body = add(new JPH::SphereShape(8.f), RVec3(0, 0, 50), ObjectLayers::RAGDOLL);
         body->GetMotionProperties()->SetGravityFactor(0.f);
         body->GetMotionProperties()->SetLinearDamping(0.f);
         const auto id = body->GetID();
@@ -1190,9 +1190,9 @@ namespace
 
     TEST_F(JoltWorld, SlideFollowsOnlyTheVacatedSpaceOnSupportedGround)
     {
-        const auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 22)), RVec3(0, 0, 23), Layers::ACTOR);
-        auto* link = add(new JPH::SphereShape(15), RVec3(0, 29, 23), Layers::RAGDOLL);
-        const auto* floor = add(new JPH::BoxShape(Vec3(100, 40, 4)), RVec3(0, -20, -4), Layers::WORLD);
+        const auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 22)), RVec3(0, 0, 23), ObjectLayers::ACTOR);
+        auto* link = add(new JPH::SphereShape(15), RVec3(0, 29, 23), ObjectLayers::RAGDOLL);
+        const auto* floor = add(new JPH::BoxShape(Vec3(100, 40, 4)), RVec3(0, -20, -4), ObjectLayers::WORLD);
         const Stepper stepper(&mWorld, actor->GetID());
         ActorTracer support;
         const auto follow = [&](float distance) {
@@ -1205,14 +1205,14 @@ namespace
         mScheduler.bodies().SetPosition(link->GetID(), RVec3(80, 32, 23), JPH::EActivation::Activate);
         EXPECT_FLOAT_EQ(follow(5.f), 5.f);
         EXPECT_FLOAT_EQ(follow(40.f), 0.f);
-        add(new JPH::BoxShape(Vec3(100, 3, 60)), RVec3(0, 19, 60), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(100, 3, 60)), RVec3(0, 19, 60), ObjectLayers::WORLD);
         EXPECT_NEAR(follow(5.f), 1.8f, .05f);
     }
 
     TEST_F(JoltWorld, WalkingSweepsBlockMovingLinksWithoutRidingRisingOrCarriedOnes)
     {
-        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), Layers::ACTOR);
-        auto* link = add(new JPH::SphereShape(40), RVec3(0, 0, 40), Layers::RAGDOLL);
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, -80, 42), ObjectLayers::ACTOR);
+        auto* link = add(new JPH::SphereShape(40), RVec3(0, 0, 40), ObjectLayers::RAGDOLL);
         ActorTracer sweep;
         const auto move = [&] {
             sweep.doTrace(actor->GetID(), { 0, -80, 42 }, { 0, 80, 42 }, &mWorld, Layers::WORLD | Layers::ACTOR);
@@ -1224,7 +1224,7 @@ namespace
         sweep.doTrace(actor->GetID(), { 0, 0, 160 }, { 0, 0, 42 }, &mWorld, Layers::WORLD | Layers::ACTOR);
         EXPECT_EQ(sweep.mHitObject, link);
         EXPECT_NEAR(sweep.mEndPos.z(), 122.f, .2f);
-        EXPECT_FALSE(MaskedObjectLayerFilter(Layers::WORLD, Layers::ACTOR).ShouldCollide(Layers::RAGDOLL));
+        EXPECT_FALSE(MaskedObjectLayerFilter(Layers::WORLD, Layers::ACTOR).ShouldCollide(ObjectLayers::RAGDOLL));
         mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3(0, -600, 0));
         EXPECT_EQ(move(), link);
         mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3(0, 105, 0));
@@ -1233,20 +1233,20 @@ namespace
         sweep.doTrace(actor->GetID(), { 0, 0, 160 }, { 0, 0, 42 }, &mWorld, Layers::WORLD | Layers::ACTOR);
         EXPECT_EQ(sweep.mHitObject, nullptr);
         mScheduler.bodies().SetLinearVelocity(link->GetID(), Vec3::sZero());
-        mScheduler.bodies().SetObjectLayer(link->GetID(), Layers::RAGDOLL | Layers::HELD);
+        mScheduler.bodies().SetObjectLayer(link->GetID(), ObjectLayers::HELD_RAGDOLL);
         EXPECT_EQ(move(), nullptr);
     }
 
     TEST_F(JoltWorld, ANewFootCanOnlyPlantOutsideARagdoll)
     {
-        auto* limb = add(new JPH::SphereShape(10.f), RVec3(0, 0, 10), Layers::RAGDOLL);
+        auto* limb = add(new JPH::SphereShape(10.f), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
         WalkingFeet feet;
         feet.track(mScheduler, 0, limb->GetPosition(), Vec3(200, 0, 0), 8.f, false);
         EXPECT_FALSE(feet.boots[0]);
         feet.track(mScheduler, 0, RVec3(20, 0, 10), Vec3(200, 0, 0), 8.f, false);
         ASSERT_TRUE(feet.boots[0]);
         EXPECT_TRUE(feet.boots[0]->body->IsDynamic());
-        EXPECT_EQ(feet.boots[0]->body->GetObjectLayer(), Layers::FOOT);
+        EXPECT_EQ(feet.boots[0]->body->GetObjectLayer(), ObjectLayers::FOOT);
     }
 
     TEST_F(JoltWorld, CreatureImpactReachesTheLastPhysicalLinkOnlyOnce)
@@ -1257,7 +1257,7 @@ namespace
         rig.mConfig.enabled = true;
         rig.mConfig.limbResponse = false;
         for (int i = 0; i < 19; ++i)
-            rig.mBodies.push_back(add(new JPH::SphereShape(2), RVec3(10 * i, 0, 20), Layers::RAGDOLL));
+            rig.mBodies.push_back(add(new JPH::SphereShape(2), RVec3(10 * i, 0, 20), ObjectLayers::RAGDOLL));
 
         auto* tip = rig.mBodies.back();
         const auto initial = Vec3(tip->GetCenterOfMassPosition());
@@ -1279,9 +1279,9 @@ namespace
 
     TEST_F(JoltWorld, AnimatedCreatureResolvesFoldedLimbsButRespectsBindAndRestoredOverlaps)
     {
-        auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);
-        auto* hand = add(new JPH::SphereShape(10), RVec3(14, 0, 20), Layers::RAGDOLL);
-        auto* shoulder = add(new JPH::SphereShape(10), RVec3(-14, 0, 20), Layers::RAGDOLL);
+        auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* hand = add(new JPH::SphereShape(10), RVec3(14, 0, 20), ObjectLayers::RAGDOLL);
+        auto* shoulder = add(new JPH::SphereShape(10), RVec3(-14, 0, 20), ObjectLayers::RAGDOLL);
         JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(3);
         anatomy->DisableCollision(0, 2);
         RagdollController rig;
@@ -1312,9 +1312,9 @@ namespace
 
     TEST_F(JoltWorld, IndependentLegsCollideAfterLeavingOverlappingBindPose)
     {
-        auto* hip = add(new JPH::SphereShape(3), RVec3(0, 0, 50), Layers::RAGDOLL);
-        auto* left = add(new JPH::SphereShape(5), RVec3(-7, 0, 20), Layers::RAGDOLL);
-        auto* right = add(new JPH::SphereShape(5), RVec3(7, 0, 20), Layers::RAGDOLL);
+        auto* hip = add(new JPH::SphereShape(3), RVec3(0, 0, 50), ObjectLayers::RAGDOLL);
+        auto* left = add(new JPH::SphereShape(5), RVec3(-7, 0, 20), ObjectLayers::RAGDOLL);
+        auto* right = add(new JPH::SphereShape(5), RVec3(7, 0, 20), ObjectLayers::RAGDOLL);
         JPH::Ref<JPH::GroupFilterTable> bind = new JPH::GroupFilterTable(3);
         bind->DisableCollision(0, 1);
         bind->DisableCollision(0, 2);
@@ -1343,10 +1343,10 @@ namespace
 
     TEST_F(JoltWorld, RestoredCreatureArmsShallowContactsOnlyOnItsFirstActiveStep)
     {
-        auto* anchor = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);
-        auto* near = add(new JPH::SphereShape(10), RVec3(19, 0, 20), Layers::RAGDOLL);
-        auto* deep = add(new JPH::SphereShape(10), RVec3(-10, 0, 20), Layers::RAGDOLL);
-        auto* adjacent = add(new JPH::SphereShape(10), RVec3(0, 40, 20), Layers::RAGDOLL);
+        auto* anchor = add(new JPH::SphereShape(10), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* near = add(new JPH::SphereShape(10), RVec3(19, 0, 20), ObjectLayers::RAGDOLL);
+        auto* deep = add(new JPH::SphereShape(10), RVec3(-10, 0, 20), ObjectLayers::RAGDOLL);
+        auto* adjacent = add(new JPH::SphereShape(10), RVec3(0, 40, 20), ObjectLayers::RAGDOLL);
         JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(4);
         anatomy->DisableCollision(0, 3);
         RagdollController rig;
@@ -1379,8 +1379,8 @@ namespace
 
     TEST_F(JoltWorld, AnInterlockedThinLimbWaitsForClearanceEvenBelowTheWorldLimit)
     {
-        auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), Layers::RAGDOLL);
-        auto* arm = add(new JPH::SphereShape(2), RVec3(9, 0, 20), Layers::RAGDOLL);
+        auto* chest = add(new JPH::SphereShape(10), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* arm = add(new JPH::SphereShape(2), RVec3(9, 0, 20), ObjectLayers::RAGDOLL);
         RagdollController rig;
         rig.mCreature = true;
         rig.mBodies = { chest, arm };
@@ -1399,9 +1399,9 @@ namespace
 
     TEST_F(JoltWorld, SeveringACreatureKeepsAnatomicalExclusionsOnTheSurvivingLinks)
     {
-        auto* root = add(new JPH::SphereShape(5), RVec3(0, 0, 20), Layers::RAGDOLL);
-        auto* tip = add(new JPH::SphereShape(5), RVec3(9, 0, 20), Layers::RAGDOLL);
-        auto* sibling = add(new JPH::SphereShape(5), RVec3(-9, 0, 20), Layers::RAGDOLL);
+        auto* root = add(new JPH::SphereShape(5), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* tip = add(new JPH::SphereShape(5), RVec3(9, 0, 20), ObjectLayers::RAGDOLL);
+        auto* sibling = add(new JPH::SphereShape(5), RVec3(-9, 0, 20), ObjectLayers::RAGDOLL);
         JPH::Ref<JPH::GroupFilterTable> anatomy = new JPH::GroupFilterTable(3);
         anatomy->DisableCollision(0, 2);
         RagdollController original;
@@ -1437,8 +1437,8 @@ namespace
 
     TEST_F(JoltWorld, ChangingTheJointProfilePreservesSolverOrderAndDisabledState)
     {
-        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
-        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::WORLD);
+        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), ObjectLayers::RAGDOLL);
         const auto a = JPH::Mat44::sIdentity();
         const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
         RagdollEnhancement::ConeTwist joint(*anchor, *child, a, b);
@@ -1455,8 +1455,8 @@ namespace
 
     TEST_F(JoltWorld, SwingTwistUsesJoltLimitsAndOnlyDrivesTheAxisInTheCushion)
     {
-        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
-        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::WORLD);
+        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), ObjectLayers::RAGDOLL);
         const auto parentFrame = JPH::Mat44::sIdentity();
         const auto childFrame = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
         RagdollEnhancement::ConeTwist joint(*anchor, *child, parentFrame, childFrame);
@@ -1487,8 +1487,8 @@ namespace
 
     TEST_F(JoltWorld, ResizingALimbPreservesTheElbowAcrossProfileChanges)
     {
-        auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::RAGDOLL);
-        auto* lower = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
+        auto* lower = add(new JPH::SphereShape(1), RVec3::sZero(), ObjectLayers::RAGDOLL);
         const auto a = JPH::Mat44::sIdentity();
         const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
         const Vec3 limits(.8f, .4f, .5f);
@@ -1532,8 +1532,8 @@ namespace
 
     TEST_F(JoltWorld, DetachedPawKeepsElbowStopsWithoutDrivingBackToTheStandingPose)
     {
-        auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::RAGDOLL);
-        auto* lower = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
+        auto* lower = add(new JPH::SphereShape(1), RVec3::sZero(), ObjectLayers::RAGDOLL);
         const auto a = JPH::Mat44::sIdentity();
         const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
         RagdollEnhancement::ConeTwist joint(*upper, *lower, a, b);
@@ -1571,7 +1571,7 @@ namespace
         const auto shape = parts.Create();
         ASSERT_FALSE(shape.HasError());
         auto* body = add(new JPH::OffsetCenterOfMassShape(shape.Get(), Vec3(-14, 0, 0)), RVec3(0, 0, 40),
-            Layers::RAGDOLL);
+            ObjectLayers::RAGDOLL);
         constexpr float dt = 1.f / 120;
         body->SetLinearVelocity(Vec3(0, 0, -600));
         EXPECT_FALSE(needsRotationSubstep(*body, dt)); // covered by LinearCast
@@ -1587,8 +1587,8 @@ namespace
     TEST_F(JoltWorld, ShaftContactResolvesIncomingMotionBeforeTheFirstAngularImpulse)
     {
         constexpr float dt = 1.f / 60;
-        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), Layers::WORLD);
-        auto* shaft = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 30), Layers::PROP);
+        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), ObjectLayers::WORLD);
+        auto* shaft = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 30), ObjectLayers::PROP);
         shaft->SetLinearVelocity(Vec3(0, 0, -780));
         EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1); // Free flight.
         mScheduler.bodies().SetPosition(shaft->GetID(), RVec3(0, 0, 1.4), JPH::EActivation::Activate);
@@ -1604,12 +1604,12 @@ namespace
     TEST_F(JoltWorld, RotationAboutAShaftOnlyAddsStepsWhenTheTipsCanReachSomething)
     {
         constexpr float dt = 1.f / 60;
-        auto* shaft = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 7), Layers::PROP);
+        auto* shaft = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 7), ObjectLayers::PROP);
         auto rotation = Quat::sRotation(Vec3::sAxisZ(), .8f);
         mScheduler.bodies().SetRotation(shaft->GetID(), rotation, JPH::EActivation::Activate);
         shaft->SetAngularVelocity(rotation * Vec3(35, 0, 0));
         EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1);
-        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), ObjectLayers::WORLD);
         EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), maxCollisionSteps);
         shaft->SetAngularVelocity(rotation * Vec3(0, 35, 0));
         EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1);
@@ -1617,7 +1617,7 @@ namespace
 
     TEST_F(JoltWorld, RotationalSpeedAndEnergyUsePhysicalLinkSizeAndPrincipalAxes)
     {
-        auto* body = add(new JPH::BoxShape(Vec3(1, 2, 8)), RVec3(0, 0, 10), Layers::RAGDOLL);
+        auto* body = add(new JPH::BoxShape(Vec3(1, 2, 8)), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
         RagdollController rig;
         rig.mBodies = { body };
         auto props = body->GetShape()->GetMassProperties();
@@ -1640,7 +1640,7 @@ namespace
     {
         for (float halfLength : { 3.f, 120.f })
         {
-            auto* body = add(new JPH::BoxShape(Vec3(1, 2, halfLength)), RVec3(0, 0, halfLength), Layers::RAGDOLL);
+            auto* body = add(new JPH::BoxShape(Vec3(1, 2, halfLength)), RVec3(0, 0, halfLength), ObjectLayers::RAGDOLL);
             auto& motion = *body->GetMotionProperties();
             auto props = body->GetShape()->GetMassProperties();
             props.ScaleToMass(12.f);
@@ -1667,7 +1667,7 @@ namespace
 
     TEST_F(JoltWorld, LinkStabilizationGivesRedistributedMassATransverseSection)
     {
-        auto* body = add(new JPH::BoxShape(Vec3(1, 1, 5)), RVec3::sZero(), Layers::RAGDOLL);
+        auto* body = add(new JPH::BoxShape(Vec3(1, 1, 5)), RVec3::sZero(), ObjectLayers::RAGDOLL);
         auto& motion = *body->GetMotionProperties();
         auto props = body->GetShape()->GetMassProperties();
         props.ScaleToMass(6.f);
@@ -1692,13 +1692,13 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
-        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        add(floor.Get(), RVec3::sZero(), ObjectLayers::WORLD);
         JPH::StaticCompoundShapeSettings parts;
         for (const float x : { -20.f, 20.f })
             parts.AddShape(Vec3(x, 0, 0), Quat::sIdentity(), new JPH::SphereShape(1));
         const auto shape = parts.Create();
         ASSERT_FALSE(shape.HasError());
-        auto* limb = add(shape.Get(), RVec3(0, 0, 2.1), Layers::RAGDOLL);
+        auto* limb = add(shape.Get(), RVec3(0, 0, 2.1), ObjectLayers::RAGDOLL);
         // The centre hardly moves. With just two collision steps, the tip
         // is already behind the one-sided triangle at the second query.
         limb->SetAngularVelocity(Vec3(0, 12, 0));
@@ -2111,8 +2111,8 @@ namespace
 
     TEST_F(JoltWorld, BentKneeRetainsLateralClearanceWithoutDrivingAgainstTheHardLimit)
     {
-        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
-        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), Layers::RAGDOLL);
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::WORLD);
+        auto* child = add(new JPH::SphereShape(1), RVec3::sZero(), ObjectLayers::RAGDOLL);
         const auto a = JPH::Mat44::sIdentity();
         const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
         const Vec3 spans(JPH::DegreesToRadians(70.f), JPH::DegreesToRadians(12.f), JPH::DegreesToRadians(12.f));
@@ -2146,8 +2146,8 @@ namespace
 
     TEST_F(JoltWorld, NativeMotorDampsAFreeNeckWithoutPullingItBackToTheBindPose)
     {
-        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), Layers::WORLD);
-        auto* head = add(new JPH::SphereShape(2), RVec3::sZero(), Layers::RAGDOLL);
+        auto* anchor = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::WORLD);
+        auto* head = add(new JPH::SphereShape(2), RVec3::sZero(), ObjectLayers::RAGDOLL);
         const auto parentFrame = JPH::Mat44::sIdentity();
         const auto childFrame = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
         RagdollEnhancement::ConeTwist joint(*anchor, *head, parentFrame, childFrame);
@@ -2172,12 +2172,12 @@ namespace
 
     TEST_F(JoltWorld, DroppedEquipmentCannotBlockPlacementAboveTheFloor)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         // A loose prop overhead is on the other side of the floor from
         // the submerged limb. Only fixed scenery can block its placement.
-        add(new JPH::BoxShape(Vec3(10, 10, 3)), RVec3(0, 0, 6), Layers::PROP);
+        add(new JPH::BoxShape(Vec3(10, 10, 3)), RVec3(0, 0, 6), ObjectLayers::PROP);
         JPH::BodyCreationSettings settings(new JPH::SphereShape(8), RVec3(0, 0, -30),
-            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2257,13 +2257,13 @@ namespace
 
     TEST_F(JoltWorld, PreplacedCorpseRestsOnItsLowestLinkWithoutFallingOrWaking)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(6, 6, 3)), RVec3(10, 0, 3), Layers::RIGID_SURFACE);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(6, 6, 3)), RVec3(10, 0, 3), ObjectLayers::RIGID_SURFACE);
         std::vector<JPH::Body*> links;
         for (const int x : { -10, 10 })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, 27),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2289,11 +2289,11 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
-        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
-        add(floor.Get(), RVec3(0, 0, 65), Layers::WORLD);
+        add(floor.Get(), RVec3::sZero(), ObjectLayers::WORLD);
+        add(floor.Get(), RVec3(0, 0, 65), ObjectLayers::WORLD);
         const auto link = [&](float z) {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(0, 0, z),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* part = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(part);
@@ -2319,13 +2319,13 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
-        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
-        add(floor.Get(), RVec3(0, 0, 64), Layers::WORLD);
+        add(floor.Get(), RVec3::sZero(), ObjectLayers::WORLD);
+        add(floor.Get(), RVec3(0, 0, 64), ObjectLayers::WORLD);
         std::vector<JPH::Body*> parts;
         for (float x : { 0.f, 24.f })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, 0, 68),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             parts.push_back(mScheduler.createPhysicsBody(settings));
             mBodies.push_back(parts.back());
@@ -2353,7 +2353,7 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
-        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        add(floor.Get(), RVec3::sZero(), ObjectLayers::WORLD);
 
         // A short lower link is entirely below the triangle. A sweep
         // down from this pose would stop on the link 40 units above it.
@@ -2363,7 +2363,7 @@ namespace
         const auto shape = parts.Create();
         ASSERT_FALSE(shape.HasError());
         JPH::BodyCreationSettings settings(shape.Get(), RVec3::sZero(), Quat::sIdentity(),
-            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2378,12 +2378,12 @@ namespace
 
     TEST_F(JoltWorld, ShortenedCreatureFindsItsSavedSupportWithoutPassingAnInterveningFloor)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(10, 10, 1)), RVec3(50, 0, 44), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(10, 10, 1)), RVec3(50, 0, 44), ObjectLayers::WORLD);
         for (const float x : { 0.f, 50.f })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, 146),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2395,13 +2395,13 @@ namespace
 
     TEST_F(JoltWorld, RestoredSkinContactsPreserveTheAnchorButBuriedLinksAreLifted)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         const float envelope = mWorld.GetPhysicsSettings().mSpeculativeContactDistance;
         for (const float overlap : { -.5f * envelope, .5f * envelope, 2.f * envelope })
         {
             const float height = 3.f - overlap;
             JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, height),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2416,11 +2416,11 @@ namespace
 
     TEST_F(JoltWorld, ANewCutClearsFloorPenetrationButKeepsAirborneMotion)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         for (float height : { 1.5f, 18.f })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, height),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2444,14 +2444,14 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
-        add(floor.Get(), RVec3::sZero(), Layers::WORLD);
+        add(floor.Get(), RVec3::sZero(), ObjectLayers::WORLD);
         // After fitting the skin the shape is centred below the floor.
         // Its old bottom was at zero. Keep the two links together.
         std::vector<JPH::Body*> parts;
         for (float height : { -2.f, 8.f })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, height),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2472,13 +2472,13 @@ namespace
         PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
-        add(floor.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        add(floor.Get(), RVec3::sZero(), ObjectLayers::RIGID_SURFACE);
 
         // A paw can start wholly below a thin floor after a shape change.
         // The upward correction encounters the added back face at a
         // positive fraction, even though the old shape rested above it.
         JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, -6), Quat::sIdentity(),
-            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2499,7 +2499,7 @@ namespace
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
         for (float height : { -60.f, 0.f, 49.f })
-            add(floor.Get(), RVec3(0, 0, height), Layers::RIGID_SURFACE);
+            add(floor.Get(), RVec3(0, 0, height), ObjectLayers::RIGID_SURFACE);
 
         // BSP1 only saves the chest anchor. With a different pose on load
         // the forearm can lie wholly below the floor. A sweep that lifts
@@ -2515,16 +2515,16 @@ namespace
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
         for (float height : { 0.f, 49.f })
-            add(floor.Get(), RVec3(0, 0, height), Layers::WORLD);
+            add(floor.Get(), RVec3(0, 0, height), ObjectLayers::WORLD);
         expectLegacyHalfLift(32.f, 8.f, 0.f);
     }
 
     TEST_F(JoltWorld, LegacyCreatureFragmentsSleepOnlyOnSupportAndCanWakeIndependently)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         const auto piece = [&](float x, float height) {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, height),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2550,12 +2550,12 @@ namespace
 
     TEST_F(JoltWorld, RestoredLinkAgainstANearlyVerticalWallFindsTheFloor)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         const auto side = Vec3(1, 0, .06f).Normalized();
-        add(new JPH::PlaneShape(JPH::Plane(side, 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(side, 0)), RVec3::sZero(), ObjectLayers::WORLD);
         const float x = (3.01f - 11 * side.GetZ()) / side.GetX();
         JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(x, 0, 11),
-            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2570,10 +2570,10 @@ namespace
 
     TEST_F(JoltWorld, PreplacedCorpseClearsTheStandingNeighbourWithoutSinkingOrClimbing)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(6, 6, 20)), RVec3(10, 0, 20), Layers::ACTOR);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(6, 6, 20)), RVec3(10, 0, 20), ObjectLayers::ACTOR);
         JPH::BodyCreationSettings settings(new JPH::SphereShape(6), RVec3(0, 0, 11),
-            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2588,10 +2588,10 @@ namespace
 
     TEST_F(JoltWorld, PlacedCorpseClearsTheFootprintOfAnActorEvenWhenTheContactNormalIsVertical)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(14, 33, 25)), RVec3(1, 0, 25), Layers::ACTOR);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(14, 33, 25)), RVec3(1, 0, 25), ObjectLayers::ACTOR);
         JPH::BodyCreationSettings settings(new JPH::SphereShape(3), RVec3(0, 0, 3),
-            Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2606,11 +2606,11 @@ namespace
 
     TEST_F(JoltWorld, AShorterRestoredLimbClearsThePlayerWhenItIsLoweredButStaysPutOnReload)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(20, 32, 54)), RVec3(1, 0, 54), Layers::ACTOR);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(20, 32, 54)), RVec3(1, 0, 54), ObjectLayers::ACTOR);
         const auto restore = [&](RVec3 position) {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(55), position, Quat::sIdentity(),
-                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2625,18 +2625,18 @@ namespace
         const auto placed = restore(RVec3(0, 0, 207));
         EXPECT_NEAR(placed.GetX(), -74. - mWorld.GetPhysicsSettings().mSpeculativeContactDistance, .02);
         EXPECT_NEAR(placed.GetZ(), 55., .02);
-        add(new JPH::BoxShape(Vec3(20, 32, 54)), RVec3(placed.GetX(), 0, 54), Layers::ACTOR);
+        add(new JPH::BoxShape(Vec3(20, 32, 54)), RVec3(placed.GetX(), 0, 54), ObjectLayers::ACTOR);
         EXPECT_NEAR((restore(placed) - placed).Length(), 0., .01);
     }
 
     TEST_F(JoltWorld, ImportedCorpseFindsTheNewSurfaceOnceWithoutFollowingTheStandingCollider)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(6, 6, 20)), RVec3(10, 0, 20), Layers::ACTOR);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(6, 6, 20)), RVec3(10, 0, 20), ObjectLayers::ACTOR);
         for (const double oldBottom : { -1.375, 3.125 })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(6), RVec3(0, 0, 6 + oldBottom),
-                Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -2653,9 +2653,9 @@ namespace
 
     TEST_F(JoltWorld, NewRigsClearLongTipsWhileSavedPosesKeepTheirOffsets)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         JPH::BodyCreationSettings settings(new JPH::CapsuleShape(118, 2), RVec3(0, 0, 100),
-            Quat::sRotation(Vec3::sAxisX(), JPH::JPH_PI / 2), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            Quat::sRotation(Vec3::sAxisX(), JPH::JPH_PI / 2), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         for (const auto placement : { RagdollStart::Active, RagdollStart::Placed, RagdollStart::Saved })
         {
@@ -2695,9 +2695,9 @@ namespace
             }
         const auto shape = hull.Create();
         ASSERT_FALSE(shape.HasError());
-        auto* floor = add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
+        auto* floor = add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
         floor->SetFriction(.75f);
-        auto* bottle = add(shape.Get(), RVec3(0, 0, 8), Layers::PROP);
+        auto* bottle = add(shape.Get(), RVec3(0, 0, 8), ObjectLayers::PROP);
         for (bool slope : { true, false })
         {
             const auto rotation = Quat::sRotation(Vec3::sAxisY(), slope ? .16f : 0.f);
@@ -2728,8 +2728,8 @@ namespace
 
     TEST_F(JoltWorld, DeepSceneryContactCannotLaunchAnOverlappingHull)
     {
-        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), Layers::WORLD);
-        auto* body = add(new JPH::BoxShape(Vec3::sReplicate(10)), RVec3::sZero(), Layers::RAGDOLL);
+        add(new JPH::PlaneShape(JPH::Plane(Vec3::sAxisZ(), 0)), RVec3::sZero(), ObjectLayers::WORLD);
+        auto* body = add(new JPH::BoxShape(Vec3::sReplicate(10)), RVec3::sZero(), ObjectLayers::RAGDOLL);
         // Position correction should not impart a large upward velocity, even
         // when an animation starts inside the floor on the first frame.
         for (const int hz : { 60, 120, 240 })
@@ -2748,10 +2748,10 @@ namespace
 
     TEST_F(JoltWorld, WedgedFragmentSleepsOnlyWithSupportAndWakesOnMotion)
     {
-        auto* body = add(new JPH::BoxShape(Vec3::sReplicate(2)), RVec3(0, 0, 1600), Layers::RAGDOLL);
+        auto* body = add(new JPH::BoxShape(Vec3::sReplicate(2)), RVec3(0, 0, 1600), ObjectLayers::RAGDOLL);
         for (const int sign : { -1, 1 })
-            add(new JPH::BoxShape(Vec3(1, 50, 1200)), RVec3(sign * 3, 0, 1000), Layers::WORLD)->SetFriction(0);
-        add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), Layers::WORLD);
+            add(new JPH::BoxShape(Vec3(1, 50, 1200)), RVec3(sign * 3, 0, 1000), ObjectLayers::WORLD)->SetFriction(0);
+        add(new JPH::BoxShape(Vec3(50, 50, 2)), RVec3(0, 0, -2), ObjectLayers::WORLD);
         step(180);
         EXPECT_TRUE(body->IsActive());
         EXPECT_LT(body->GetLinearVelocity().GetZ(), -500);
@@ -2766,8 +2766,8 @@ namespace
 
     TEST_F(JoltWorld, DynamicPropsSweepThinSceneryInTheMovingTree)
     {
-        auto* body = add(new JPH::BoxShape(Vec3(1, 2, 1)), RVec3(-10, 0, 2), Layers::PROP);
-        add(new JPH::BoxShape(Vec3(.2f, 20, 20)), RVec3(0, 0, 2), Layers::WORLD);
+        auto* body = add(new JPH::BoxShape(Vec3(1, 2, 1)), RVec3(-10, 0, 2), ObjectLayers::PROP);
+        add(new JPH::BoxShape(Vec3(.2f, 20, 20)), RVec3(0, 0, 2), ObjectLayers::WORLD);
         EXPECT_EQ(body->GetBroadPhaseLayer(), BroadPhaseLayers::MOVING);
         body->SetLinearVelocity(Vec3(1800, 0, 0));
         step(4, 1.f / 60);
@@ -2803,7 +2803,7 @@ namespace
         PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        add(shape.Get(), RVec3::sZero(), ObjectLayers::RIGID_SURFACE);
 
         // A calf rolling over the nose of a stair can touch the reverse of
         // the riser too. Projecting that contact along the riser's normal
@@ -2826,11 +2826,11 @@ namespace
         PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        add(shape.Get(), RVec3::sZero(), ObjectLayers::RIGID_SURFACE);
         for (float side : { -1.f, 1.f })
         {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(2), RVec3(-side * 6, 0, 10), Quat::sIdentity(),
-                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* limb = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(limb);
@@ -2859,9 +2859,9 @@ namespace
         PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        add(shape.Get(), RVec3::sZero(), ObjectLayers::RIGID_SURFACE);
         JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(0, 0, 3), Quat::sIdentity(),
-            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         configureDynamicBody(settings, 1.f);
         auto* body = mScheduler.createPhysicsBody(settings);
         mBodies.push_back(body);
@@ -2872,13 +2872,13 @@ namespace
 
     TEST_F(JoltWorld, APlacedBodyCanRestAgainstTheFloorAndUnderAnOverhang)
     {
-        add(new JPH::BoxShape(Vec3(80, 80, 5)), RVec3(-55, 0, -5), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(75, 80, 5)), RVec3(55, 0, 12), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(80, 80, 5)), RVec3(-55, 0, -5), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(75, 80, 5)), RVec3(55, 0, 12), ObjectLayers::WORLD);
         std::vector<JPH::Body*> parts;
         for (const auto& center : { RVec3(-55, 0, 2), RVec3(55, 0, 4) })
         {
             JPH::BodyCreationSettings settings(
-                new JPH::SphereShape(4), center, Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                new JPH::SphereShape(4), center, Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             parts.push_back(body);
@@ -2902,10 +2902,10 @@ namespace
         PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        add(shape.Get(), RVec3::sZero(), Layers::RIGID_SURFACE);
+        add(shape.Get(), RVec3::sZero(), ObjectLayers::RIGID_SURFACE);
         mWorld.SetGravity(Vec3::sZero());
         int lane = -70;
-        for (auto layer : { Layers::PROP, Layers::RAGDOLL })
+        for (auto layer : { ObjectLayers::PROP, ObjectLayers::RAGDOLL })
             for (float speed : { 50.f, 2160.f })
                 for (float side : { -1.f, 1.f })
                 {
@@ -2923,20 +2923,20 @@ namespace
         JPH::MeshShapeSettings mesh;
         mesh.mTriangleVertices = { { 0, -100, -100 }, { 0, 100, -100 }, { 0, 0, 100 } };
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
-        for (auto layer : { Layers::WORLD, Layers::RIGID_SURFACE })
+        for (auto layer : { ObjectLayers::WORLD, ObjectLayers::RIGID_SURFACE })
         {
-            if (layer == Layers::RIGID_SURFACE)
+            if (layer == ObjectLayers::RIGID_SURFACE)
             {
                 mesh.ClearCachedResult();
                 PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
             }
             const auto shape = mesh.Create();
             ASSERT_FALSE(shape.HasError());
-            const float x = layer == Layers::WORLD ? 10.f : 210.f;
+            const float x = layer == ObjectLayers::WORLD ? 10.f : 210.f;
             add(shape.Get(), RVec3(x, 0, 0), layer);
-            if (layer == Layers::RIGID_SURFACE)
-                add(shape.Get(), RVec3(x + .5f, 0, 0), Layers::MOVEMENT_HULL);
-            auto* book = add(new JPH::BoxShape(Vec3(2, 4, 6)), RVec3(x - 1, 0, 0), Layers::PROP);
+            if (layer == ObjectLayers::RIGID_SURFACE)
+                add(shape.Get(), RVec3(x + .5f, 0, 0), ObjectLayers::MOVEMENT_HULL);
+            auto* book = add(new JPH::BoxShape(Vec3(2, 4, 6)), RVec3(x - 1, 0, 0), ObjectLayers::PROP);
             const auto shift = authoredWallOffset(mWorld, *book, osg::Vec3f(x + 50, 0, 0));
             EXPECT_NEAR(shift.GetX(), 3.05f, .01f);
             EXPECT_NEAR(shift.GetY(), 0, .001f);
@@ -2959,13 +2959,13 @@ namespace
         const auto floor = mesh.Create();
         ASSERT_FALSE(floor.HasError());
 
-        auto* limb = add(new JPH::SphereShape(10), RVec3(3, -3, 8), Layers::RAGDOLL);
+        auto* limb = add(new JPH::SphereShape(10), RVec3(3, -3, 8), ObjectLayers::RAGDOLL);
         limb->SetEnhancedInternalEdgeRemoval(false);
         limb->SetLinearVelocity(Vec3(0, 0, -180));
-        for (auto layer : { Layers::WORLD, Layers::RIGID_SURFACE, Layers::HEIGHTMAP })
+        for (auto layer : { ObjectLayers::WORLD, ObjectLayers::RIGID_SURFACE, ObjectLayers::HEIGHTMAP })
         {
-            const bool held = layer == Layers::RIGID_SURFACE;
-            mScheduler.bodies().SetObjectLayer(limb->GetID(), held ? Layers::RAGDOLL | Layers::HELD : Layers::RAGDOLL);
+            const bool held = layer == ObjectLayers::RIGID_SURFACE;
+            mScheduler.bodies().SetObjectLayer(limb->GetID(), held ? ObjectLayers::HELD_RAGDOLL : ObjectLayers::RAGDOLL);
             for (const bool welded : { false, true })
             {
                 auto* surface = add(welded ? floor.Get() : ledge.Get(), RVec3::sZero(), layer);
@@ -2998,8 +2998,8 @@ namespace
         mesh.mIndexedTriangles.emplace_back(0, 1, 2);
         const auto shape = mesh.Create();
         ASSERT_FALSE(shape.HasError());
-        auto* floor = add(shape.Get(), RVec3::sZero(), Layers::WORLD);
-        auto* limb = add(new JPH::BoxShape(Vec3(5, 6, 8)), RVec3(0, 420, 8.12), Layers::RAGDOLL);
+        auto* floor = add(shape.Get(), RVec3::sZero(), ObjectLayers::WORLD);
+        auto* limb = add(new JPH::BoxShape(Vec3(5, 6, 8)), RVec3(0, 420, 8.12), ObjectLayers::RAGDOLL);
         JPH::RayCastResult ray;
         ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(
             JPH::RRayCast(limb->GetPosition(), Vec3(0, 0, -16)), ray, {}, MaskedObjectLayerFilter(Layers::WORLD)));
@@ -3052,10 +3052,10 @@ namespace
         const auto* plane = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
         ASSERT_NE(plane, nullptr);
         EXPECT_GT(plane->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction)).GetZ(), .99f);
-        auto* stone = add(new JPH::SphereShape(2), RVec3(0, 0, 30), Layers::PROP);
+        auto* stone = add(new JPH::SphereShape(2), RVec3(0, 0, 30), ObjectLayers::PROP);
         step(24);
         EXPECT_LT(stone->GetPosition().GetZ(), 24);
-        auto* wood = add(new JPH::SphereShape(2), RVec3(20, 0, 20), Layers::PROP);
+        auto* wood = add(new JPH::SphereShape(2), RVec3(20, 0, 20), ObjectLayers::PROP);
         applyWaterForces(*wood, 25.f, .5f, mWorld.GetGravity(), 1.f / 120);
         step();
         EXPECT_GT(wood->GetLinearVelocity().GetZ(), 0);
@@ -3066,10 +3066,10 @@ namespace
         const auto gravity = mWorld.GetGravity();
         const auto velocity = Vec3(150, 0, 0);
         const auto spin = Vec3(0, 0, 2);
-        auto* broad = add(new JPH::BoxShape(Vec3(1, 8, 4)), RVec3(0, 0, -20), Layers::PROP);
-        auto* narrow = add(new JPH::BoxShape(Vec3(8, 1, 4)), RVec3(40, 0, -20), Layers::PROP);
-        auto* dry = add(new JPH::BoxShape(Vec3(1, 8, 4)), RVec3(0, 0, 20), Layers::PROP);
-        auto* heavy = add(new JPH::SphereShape(2), RVec3(0, 40, -20), Layers::RAGDOLL);
+        auto* broad = add(new JPH::BoxShape(Vec3(1, 8, 4)), RVec3(0, 0, -20), ObjectLayers::PROP);
+        auto* narrow = add(new JPH::BoxShape(Vec3(8, 1, 4)), RVec3(40, 0, -20), ObjectLayers::PROP);
+        auto* dry = add(new JPH::BoxShape(Vec3(1, 8, 4)), RVec3(0, 0, 20), ObjectLayers::PROP);
+        auto* heavy = add(new JPH::SphereShape(2), RVec3(0, 40, -20), ObjectLayers::RAGDOLL);
         for (auto* body : { broad, narrow, dry, heavy })
         {
             body->SetLinearVelocity(velocity);
@@ -3093,17 +3093,17 @@ namespace
 
     TEST_F(JoltWorld, SweptLimbFindsTargetsInOrderButCannotReachThroughAWall)
     {
-        auto* limb = add(new JPH::CapsuleShape(6, 4), RVec3(180, 0, 64), Layers::RAGDOLL);
-        auto* first = add(new JPH::SphereShape(16), RVec3(50, 0, 64), Layers::ACTOR);
-        auto* second = add(new JPH::SphereShape(16), RVec3(140, 0, 64), Layers::ACTOR);
-        auto* aside = add(new JPH::SphereShape(16), RVec3(80, 35, 64), Layers::ACTOR);
+        auto* limb = add(new JPH::CapsuleShape(6, 4), RVec3(180, 0, 64), ObjectLayers::RAGDOLL);
+        auto* first = add(new JPH::SphereShape(16), RVec3(50, 0, 64), ObjectLayers::ACTOR);
+        auto* second = add(new JPH::SphereShape(16), RVec3(140, 0, 64), ObjectLayers::ACTOR);
+        auto* aside = add(new JPH::SphereShape(16), RVec3(80, 35, 64), ObjectLayers::ACTOR);
         const auto sweep = [&] {
             return SuperKick::trace(mWorld, *limb, JPH::RMat44::sTranslation(RVec3(0, 0, 64)),
                 limb->GetCenterOfMassTransform(), { first, second, aside });
         };
         auto trace = sweep();
         EXPECT_EQ(trace.hits.size(), 2);
-        add(new JPH::BoxShape(Vec3(.5f, 40, 100)), RVec3(99, 0, 64), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(.5f, 40, 100)), RVec3(99, 0, 64), ObjectLayers::WORLD);
         trace = sweep();
         EXPECT_EQ(trace.blocked, 1);
         ASSERT_EQ(trace.hits.size(), 1);
@@ -3115,10 +3115,10 @@ namespace
 
     TEST_F(JoltWorld, RestoringSleepingRagdollBesideSleepingNeighborDoesNotWakeNeighbor)
     {
-        add(new JPH::BoxShape(Vec3(128, 128, 4)), RVec3(0, 0, -4), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(128, 128, 4)), RVec3(0, 0, -4), ObjectLayers::WORLD);
         auto makeSaved = [&](float x) {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, 0, 4), Quat::sIdentity(),
-                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -3143,8 +3143,8 @@ namespace
     TEST_F(JoltWorld, FastSpinningPropDoesNotTunnelUnderHeavyRagdollLoad)
     {
         // Thin floor and thin vertical wall in the path of a fast spinning blade.
-        add(new JPH::BoxShape(Vec3(256, 256, .2f)), RVec3(0, 0, -.2f), Layers::WORLD);
-        add(new JPH::BoxShape(Vec3(.2f, 256, 256)), RVec3(0, 0, 128), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(256, 256, .2f)), RVec3(0, 0, -.2f), ObjectLayers::WORLD);
+        add(new JPH::BoxShape(Vec3(.2f, 256, 256)), RVec3(0, 0, 128), ObjectLayers::WORLD);
 
         // Exceed heavyLoad (> 120 active ragdoll bodies) elsewhere in the scene.
         std::vector<JPH::Body*> crowd;
@@ -3154,7 +3154,7 @@ namespace
             const float x = 500.f + static_cast<float>(i % 13) * 14.f;
             const float y = static_cast<float>(i / 13) * 14.f;
             JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, y, 60), Quat::sIdentity(),
-                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             auto* body = mScheduler.createPhysicsBody(settings);
             mBodies.push_back(body);
@@ -3198,11 +3198,11 @@ namespace
 
     TEST_F(JoltWorld, CrowdIsolationSuppressesGentleLateralWakeButPreservesFastImpactAndVerticalSupport)
     {
-        add(new JPH::BoxShape(Vec3(1024, 1024, 4)), RVec3(0, 0, -4), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(1024, 1024, 4)), RVec3(0, 0, -4), ObjectLayers::WORLD);
 
         auto makeRagdollSphere = [&](float x, float y, float z, JPH::CollisionGroup::GroupID group, bool startActive) {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(4), RVec3(x, y, z), Quat::sIdentity(),
-                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             settings.mCollisionGroup = JPH::CollisionGroup(nullptr, group, 0);
             auto* body = mScheduler.createPhysicsBody(settings);
@@ -3256,18 +3256,18 @@ namespace
 
     TEST_F(JoltWorld, WalkingActorWakesSleepingRagdollOnHeadWithoutWakingFloorCorpse)
     {
-        add(new JPH::BoxShape(Vec3(512, 512, 4)), RVec3(0, 0, -4), Layers::WORLD);
+        add(new JPH::BoxShape(Vec3(512, 512, 4)), RVec3(0, 0, -4), ObjectLayers::WORLD);
 
         // Create a live kinematic actor hull (height 128, top at z=128).
         JPH::BodyCreationSettings actorSettings(new JPH::BoxShape(Vec3(22, 22, 64)), RVec3(0, 0, 64),
-            Quat::sIdentity(), JPH::EMotionType::Kinematic, Layers::ACTOR);
+            Quat::sIdentity(), JPH::EMotionType::Kinematic, ObjectLayers::ACTOR);
         auto* actorBody = mScheduler.createPhysicsBody(actorSettings);
         mBodies.push_back(actorBody);
         mScheduler.addCollisionObject(actorBody, false);
 
         auto makeSleepingRagdoll = [&](float x, float y, float z, JPH::CollisionGroup::GroupID group) {
             JPH::BodyCreationSettings settings(new JPH::SphereShape(6), RVec3(x, y, z), Quat::sIdentity(),
-                JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
             configureDynamicBody(settings, 1.f);
             settings.mCollisionGroup = JPH::CollisionGroup(nullptr, group, 0);
             auto* body = mScheduler.createPhysicsBody(settings);
@@ -3300,5 +3300,80 @@ namespace
 
         mScheduler.removeRagdollBodies({ onHead }, {}, nullptr);
         mScheduler.removeRagdollBodies({ onFloor }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, StaticDoorsLiveInWorldBroadPhaseAndCollideWithDynamicsAndQueries)
+    {
+        auto* door = add(new JPH::BoxShape(Vec3(2, 32, 64)), RVec3(20, 0, 64), ObjectLayers::DOOR);
+        auto* prop = add(new JPH::BoxShape(Vec3(4, 4, 4)), RVec3(0, 0, 64), ObjectLayers::PROP);
+        EXPECT_EQ(door->GetBroadPhaseLayer(), BroadPhaseLayers::WORLD);
+        EXPECT_EQ(prop->GetBroadPhaseLayer(), BroadPhaseLayers::MOVING);
+        EXPECT_EQ(Layers::group(door->GetObjectLayer()), Layers::DOOR);
+
+        // Dynamic prop collides with the static door in BroadPhaseLayers::WORLD.
+        prop->SetLinearVelocity(Vec3(600, 0, 0));
+        step(10, 1.f / 60);
+        EXPECT_LT(prop->GetPosition().GetX(), 18.f);
+
+        // Door-only and scenery raycasts find the door via MaskedBroadPhaseLayerFilter.
+        const JPH::RRayCast ray(RVec3(0, 0, 64), Vec3(40, 0, 0));
+        for (int mask : { static_cast<int>(Layers::DOOR), static_cast<int>(Layers::SCENERY),
+                 static_cast<int>(CollisionMask_Default) })
+        {
+            JPH::RayCastResult hit;
+            ASSERT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(
+                ray, hit, MaskedBroadPhaseLayerFilter(mask), MaskedObjectLayerFilter(mask)));
+            EXPECT_EQ(hit.mBodyID, door->GetID());
+        }
+    }
+
+    TEST_F(JoltWorld, MaskedBroadPhaseAndObjectLayerFiltersAgreeAcrossAllLayers)
+    {
+        const JoltBPLayerInterface bp;
+        const JoltObjectLayerPairFilter pairs;
+        const JoltObjectVsBroadPhaseLayerFilter trees(bp, pairs);
+
+        for (JPH::ObjectLayer a = 0; a < ObjectLayers::Count; ++a)
+        {
+            for (JPH::ObjectLayer b = 0; b < ObjectLayers::Count; ++b)
+            {
+                if (pairs.ShouldCollide(a, b))
+                    EXPECT_TRUE(trees.ShouldCollide(a, bp.GetBroadPhaseLayer(b)));
+            }
+        }
+
+        const int masks[] = {
+            Layers::WORLD,
+            Layers::DOOR,
+            Layers::ACTOR,
+            Layers::HEIGHTMAP,
+            Layers::PROJECTILE,
+            Layers::WATER,
+            Layers::CAMERA_ONLY,
+            Layers::VISUAL_ONLY,
+            Layers::DYNAMIC_WORLD,
+            Layers::PROP,
+            Layers::SCENERY,
+            CollisionMask_Default,
+            CollisionMask_AnyPhysical,
+            Layers::SCENERY | Layers::CAMERA_ONLY,
+            Layers::WORLD | Layers::ACTOR,
+        };
+        const int groups[] = { 0, 0xffff, Layers::ACTOR, Layers::CAMERA_ONLY, Layers::PROJECTILE };
+        for (int mask : masks)
+        {
+            for (int group : groups)
+            {
+                const MaskedBroadPhaseLayerFilter bpFilter(mask, group);
+                const bool stepOnBodies = group == Layers::ACTOR && (mask & Layers::ACTOR) != 0;
+                const MaskedObjectLayerFilter objFilter(mask, group, stepOnBodies);
+                for (JPH::ObjectLayer layer = 0; layer < ObjectLayers::Count; ++layer)
+                {
+                    if (objFilter.ShouldCollide(layer))
+                        EXPECT_TRUE(bpFilter.ShouldCollide(bp.GetBroadPhaseLayer(layer)))
+                            << "mask=" << mask << " group=" << group << " layer=" << layer;
+                }
+            }
+        }
     }
 }

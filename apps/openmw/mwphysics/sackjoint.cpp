@@ -54,7 +54,7 @@ namespace MWPhysics
         // still simulate the intact hull and keeps the original reference.
         const float tipMass = mDynamicMass * (1.f - sections.baseFraction);
         JPH::BodyCreationSettings settings(
-            upper, pivot - tipRotation * hinge, tipRotation, JPH::EMotionType::Dynamic, Layers::FURNITURE);
+            upper, pivot - tipRotation * hinge, tipRotation, JPH::EMotionType::Dynamic, ObjectLayers::FURNITURE);
         configureFurnishing(settings, tipMass);
         settings.mFriction = .82f;
         settings.mRestitution = 0.f;

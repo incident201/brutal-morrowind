@@ -31,13 +31,13 @@ namespace MWPhysics
         // before the sleeping target has a velocity of its own.
         constexpr float supportTravel = 3.f;
         const auto displacement = body.GetLinearVelocity() * dt;
-        if (body.GetObjectLayer() == Layers::FURNITURE && -displacement.GetZ() > supportTravel * currentSteps)
+        if (body.GetObjectLayer() == ObjectLayers::FURNITURE && -displacement.GetZ() > supportTravel * currentSteps)
         {
             struct Supports final : JPH::ObjectLayerFilter
             {
                 bool ShouldCollide(JPH::ObjectLayer layer) const override
                 {
-                    return layer == Layers::RAGDOLL || layer == Layers::PROP;
+                    return layer == ObjectLayers::RAGDOLL || layer == ObjectLayers::PROP;
                 }
             };
             auto swept = body.GetWorldSpaceBounds();
@@ -112,7 +112,7 @@ namespace MWPhysics
             const bool inWater = body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight;
             if (inWater)
             {
-                if (body->GetObjectLayer() == Layers::FURNITURE)
+                if (body->GetObjectLayer() == ObjectLayers::FURNITURE)
                 {
                     applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
                     if (auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
@@ -196,7 +196,7 @@ namespace MWPhysics
             const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
             if (!leaf || leaf->GetSubType() != JPH::EShapeSubType::Mesh)
                 continue;
-            if (other->GetObjectLayer() == Layers::RIGID_SURFACE
+            if (other->GetObjectLayer() == ObjectLayers::RIGID_SURFACE
                 && PhysicsSystemHelpers::getSurfaceSide(static_cast<const JPH::MeshShape&>(*leaf), remainder)
                     == PhysicsSystemHelpers::SurfaceSide::Back)
                 continue;

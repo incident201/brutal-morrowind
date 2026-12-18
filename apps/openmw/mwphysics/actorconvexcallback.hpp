@@ -26,7 +26,7 @@ namespace MWPhysics
         ActorConvexCallback()
             : mClosestHitFraction(0.0f)
             , mMinCollisionDot(0.0f)
-            , mHitCollisionLayer(0)
+            , mHitCollisionLayer(ObjectLayers::INACTIVE)
             , mHitPointWorld(0.0f, 0.0f, 0.0f)
             , mHitNormalWorld(JPH::Vec3(0.0, 0.0, 0.0))
             , mMotion(JPH::Vec3(0.0, 0.0, 0.0))
@@ -40,7 +40,7 @@ namespace MWPhysics
             JPH::RVec3 selfCenterWorld, JPH::RVec3 origin, float minCollisionDot, JPH::Vec3 motion)
             : mMinCollisionDot(minCollisionDot)
             , mMe(actor)
-            , mHitCollisionLayer(0)
+            , mHitCollisionLayer(ObjectLayers::INACTIVE)
             , mHitPointWorld(0.0f, 0.0f, 0.0f)
             , mHitNormalWorld(JPH::Vec3(0.0f, 0.0f, 0.0f))
             , mMotion(motion)
@@ -67,11 +67,12 @@ namespace MWPhysics
             if (body->IsSensor())
                 return;
 
-            const JPH::ObjectLayer collisionGroup = Layers::group(body->GetObjectLayer());
+            const auto collisionGroup = Layers::group(body->GetObjectLayer());
 
             // Dynamic physical props (goblets, plates, books, etc.) must never
             // act as immovable walls, ceilings, or jump blockers for actors.
-            if (collisionGroup == Layers::PROP && body->IsDynamic() && body->GetObjectLayer() != Layers::FURNITURE)
+            if (collisionGroup == Layers::PROP && body->IsDynamic()
+                && body->GetObjectLayer() != ObjectLayers::FURNITURE)
                 return;
 
             // A fast-moving obstacle still blocks a horizontal sweep.
@@ -111,7 +112,7 @@ namespace MWPhysics
                     if (cylHit.mForceEarlyOut)
                     {
                         mHitCollisionObject = body;
-                        mHitCollisionLayer = collisionGroup;
+                        mHitCollisionLayer = body->GetObjectLayer();
                         mHitPointWorld = cylHit.mHitPoint;
                         mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
                         mClosestHitFraction = 0.0f;
@@ -123,7 +124,7 @@ namespace MWPhysics
                     {
                         UpdateEarlyOutFraction(cylHit.mFraction);
                         mHitCollisionObject = body;
-                        mHitCollisionLayer = collisionGroup;
+                        mHitCollisionLayer = body->GetObjectLayer();
                         mHitPointWorld = cylHit.mHitPoint;
                         mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
                         mClosestHitFraction = cylHit.mFraction;
@@ -150,7 +151,7 @@ namespace MWPhysics
                         {
                             // Get the contact properties
                             mHitCollisionObject = body;
-                            mHitCollisionLayer = collisionGroup;
+                            mHitCollisionLayer = body->GetObjectLayer();
                             mHitPointWorld = Misc::Convert::toOsg(mOrigin + inResult.mContactPointOn2);
                             mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(normal);
                             mClosestHitFraction = 0.0f;
@@ -192,7 +193,7 @@ namespace MWPhysics
 
                 // Get the contact properties
                 mHitCollisionObject = body;
-                mHitCollisionLayer = collisionGroup;
+                mHitCollisionLayer = body->GetObjectLayer();
                 mHitPointWorld = Misc::Convert::toOsg(mOrigin + inResult.mContactPointOn2);
                 mHitNormalWorld = hitNormalWorld;
                 mClosestHitFraction = inResult.mFraction;

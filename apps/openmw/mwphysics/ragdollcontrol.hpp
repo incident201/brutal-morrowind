@@ -271,6 +271,7 @@ namespace MWPhysics
 
         void activate(JPH::Body* body) const
         {
+            // May run inside parallelFor(mRagdollActions) via stepWallPinCarry — keep locking BodyInterface.
             if (body->IsInBroadPhase() && body->IsDynamic() && !body->IsActive())
                 mWorld->GetBodyInterface().ActivateBody(body->GetID());
         }
@@ -297,6 +298,7 @@ namespace MWPhysics
         {
             if (!world || mDirtyContacts.empty())
                 return;
+            // May run inside parallelFor(mRagdollActions) in beforeStep/afterStep — keep locking BodyInterface.
             for (std::size_t i = 0; i < mDirtyContacts.size(); ++i)
                 if (mDirtyContacts[i] && mBodies[i]->IsInBroadPhase())
                     world->GetBodyInterface().InvalidateContactCache(mBodies[i]->GetID());
@@ -318,6 +320,7 @@ namespace MWPhysics
             if (mDiscreteQuality[frag] == discrete)
                 return;
             mDiscreteQuality[frag] = discrete;
+            // May run inside parallelFor(mRagdollActions) in afterStep — keep locking BodyInterface.
             auto& iface = mWorld->GetBodyInterface();
             for (std::size_t i = 0; i < mBodies.size(); ++i)
                 if (fragmentIndex(i) == frag && mBodies[i]->IsDynamic())
@@ -417,7 +420,7 @@ namespace MWPhysics
                     auto* selected = config.enabled ? shape.enhanced : shape.baseline;
                     if (shape.body->GetShape() == selected)
                         continue;
-                    world->GetBodyInterface().SetShape(shape.body->GetID(), selected, false,
+                    world->GetBodyInterfaceNoLock().SetShape(shape.body->GetID(), selected, false,
                         JPH::EActivation::DontActivate);
                     auto properties = selected->GetMassProperties();
                     properties.ScaleToMass(shape.mass);
@@ -637,7 +640,7 @@ namespace MWPhysics
             mLastProceduralH = 0;
             mLastImpactScale = 1;
             if (mConfig.enabled) ++mImpactCount;
-            plan->apply(mWorld->GetBodyInterface());
+            plan->apply(mWorld->GetBodyInterfaceNoLock());
             setFragmentFootWake(fragmentIndex(part), false);
             mLastPrimaryAngularImpulse = plan->pointAngularImpulse;
             mLastKickMass = plan->mass;
@@ -1011,7 +1014,7 @@ namespace MWPhysics
             mFootWoken.fill(false);
             if (!mWorld)
                 return;
-            auto& iface = mWorld->GetBodyInterface();
+            auto& iface = mWorld->GetBodyInterfaceNoLock();
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 auto* b = mBodies[i];
@@ -1187,7 +1190,7 @@ namespace MWPhysics
             mDiscreteQuality.fill(false);
             if (world)
             {
-                auto& iface = world->GetBodyInterface();
+                auto& iface = world->GetBodyInterfaceNoLock();
                 for (auto* body : mBodies)
                     if (body->IsDynamic())
                         iface.SetMotionQuality(body->GetID(), JPH::EMotionQuality::LinearCast);

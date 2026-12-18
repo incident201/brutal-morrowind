@@ -35,7 +35,7 @@ namespace MWPhysics
             explicit RestingSurface(bool actors = false) : mActors(actors) {}
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return (mActors && layer == Layers::ACTOR) || layer == Layers::RAGDOLL
+                return (mActors && layer == ObjectLayers::ACTOR) || layer == ObjectLayers::RAGDOLL
                     || FixedScenery{}.ShouldCollide(layer);
             }
             bool mActors;
@@ -53,7 +53,7 @@ namespace MWPhysics
             }
             bool isSibling(const JPH::Body* other) const
             {
-                if (!mSeparateFragments || !mOwner || !other || other->GetObjectLayer() != Layers::RAGDOLL)
+                if (!mSeparateFragments || !mOwner || !other || other->GetObjectLayer() != ObjectLayers::RAGDOLL)
                     return false;
                 const auto* holder = mScheduler.getUserPointer(other);
                 return holder && holder->getPtr() == mOwner->getPtr();
@@ -61,9 +61,9 @@ namespace MWPhysics
 
             bool ShouldCollideLocked(const JPH::Body& other) const override
             {
-                if (mSeparateFragments && other.GetObjectLayer() == Layers::RAGDOLL)
+                if (mSeparateFragments && other.GetObjectLayer() == ObjectLayers::RAGDOLL)
                     return std::find(mParts.begin(), mParts.end(), &other) == mParts.end();
-                if (other.GetObjectLayer() != Layers::ACTOR && other.GetObjectLayer() != Layers::RAGDOLL)
+                if (other.GetObjectLayer() != ObjectLayers::ACTOR && other.GetObjectLayer() != ObjectLayers::RAGDOLL)
                     return true;
                 // A registered body without a scene reference can still
                 // appear in its own support sweep.
@@ -120,7 +120,7 @@ namespace MWPhysics
 
         PhysicsSystemHelpers::SurfaceSide surfaceSide(const JPH::Body& body, const JPH::SubShapeID& id)
         {
-            if (body.GetObjectLayer() == Layers::RIGID_SURFACE)
+            if (body.GetObjectLayer() == ObjectLayers::RIGID_SURFACE)
             {
                 JPH::SubShapeID remainder;
                 const auto* leaf = body.GetShape()->GetLeafShape(id, remainder);
@@ -364,7 +364,7 @@ namespace MWPhysics
                         if (hit.mPenetrationDepth <= sCollisionMargin)
                             continue;
                         const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
-                        if (other && other->GetObjectLayer() == Layers::ACTOR)
+                        if (other && other->GetObjectLayer() == ObjectLayers::ACTOR)
                         {
                             if (!actor && (clearActors || hit.mPenetrationDepth > settings.mMaxPenetrationDistance))
                             {
@@ -541,7 +541,7 @@ namespace MWPhysics
             }
             if (supported)
                 for (auto* body : parts)
-                    world.GetBodyInterface().SetPositionAndRotation(body->GetID(), correction * body->GetPosition(),
+                    world.GetBodyInterfaceNoLock().SetPositionAndRotation(body->GetID(), correction * body->GetPosition(),
                         (turn * body->GetRotation()).Normalized(), JPH::EActivation::DontActivate);
         }
 
@@ -594,7 +594,7 @@ namespace MWPhysics
         JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> collector;
         mWorld.GetBroadPhaseQuery().CollideAABox(box, collector,
             JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-            JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL));
+            JPH::SpecifiedObjectLayerFilter(ObjectLayers::RAGDOLL));
         return collector.HadHit();
     }
 
@@ -706,7 +706,7 @@ namespace MWPhysics
                 // knee is high above the hip. Report actual supports by
                 // physical link index. Ignore overlapping joint neighbours
                 // which the ragdoll collision filter excludes.
-                if (up > .5f && (scenery || (other->GetObjectLayer() == Layers::RAGDOLL
+                if (up > .5f && (scenery || (other->GetObjectLayer() == ObjectLayers::RAGDOLL
                         && body->GetCollisionGroup().CanCollide(other->GetCollisionGroup()))))
                     result[bodyKey + (scenery ? ".ground" : ".bodySupport")] = 1;
                 if (scenery)
@@ -734,7 +734,7 @@ namespace MWPhysics
                 if (hit.mPenetrationDepth <= 0.f
                     || other->GetCollisionGroup().GetGroupID() == body->GetCollisionGroup().GetGroupID())
                     continue;
-                if (other->GetObjectLayer() == Layers::ACTOR)
+                if (other->GetObjectLayer() == ObjectLayers::ACTOR)
                 {
                     actorPenetration = std::max(actorPenetration, static_cast<double>(hit.mPenetrationDepth));
                     continue;
@@ -852,7 +852,7 @@ namespace MWPhysics
                     pose.SetTranslation(pose.GetTranslation() + shift);
                     query.CollideShape(body->GetShape(), scale, pose, {}, anchor, deepest,
                         JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-                        JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL));
+                        JPH::SpecifiedObjectLayerFilter(ObjectLayers::RAGDOLL));
                 }
                 if (!deepest.HadHit() || deepest.mHit.mPenetrationDepth <= 1.f)
                     break;
@@ -898,7 +898,7 @@ namespace MWPhysics
                 reach -= toAnchor;
             if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
                 for (auto* body : bodies)
-                    mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + JPH::Vec3(0, 0, lift),
+                    mWorld.GetBodyInterfaceNoLock().SetPosition(body->GetID(), body->GetPosition() + JPH::Vec3(0, 0, lift),
                         JPH::EActivation::DontActivate);
         }
         if (placement == RagdollStart::Active || placement == RagdollStart::Placed)
@@ -914,7 +914,7 @@ namespace MWPhysics
                 placement == RagdollStart::RebuiltWhole, reach);
             if (!offset.IsNearZero())
                 for (auto* body : bodies)
-                    mWorld.GetBodyInterface().SetPosition(body->GetID(), body->GetPosition() + offset,
+                    mWorld.GetBodyInterfaceNoLock().SetPosition(body->GetID(), body->GetPosition() + offset,
                         JPH::EActivation::DontActivate);
             if (pinned)
                 fitUnderOverhang(mWorld, bodies, owner);
@@ -925,7 +925,7 @@ namespace MWPhysics
             mRagdollTransforms.try_emplace(body, body->GetCenterOfMassTransform());
         if (action)
             mRagdollActions.push_back(action);
-        auto& interface = mWorld.GetBodyInterface();
+        auto& interface = mWorld.GetBodyInterfaceNoLock();
         const auto count = static_cast<int>(ids.size());
         const auto state = interface.AddBodiesPrepare(ids.data(), count);
         interface.AddBodiesFinalize(ids.data(), count, state,
@@ -940,7 +940,7 @@ namespace MWPhysics
             return;
         const auto ids = bodyIds(bodies, true);
         if (!ids.empty())
-            mWorld.GetBodyInterface().DeactivateBodies(ids.data(), static_cast<int>(ids.size()));
+            mWorld.GetBodyInterfaceNoLock().DeactivateBodies(ids.data(), static_cast<int>(ids.size()));
         for (auto* body : bodies)
             mRagdollTransforms.at(body).reset(body->GetCenterOfMassTransform());
     }
@@ -954,7 +954,7 @@ namespace MWPhysics
             mWorld.RemoveConstraints(joints.data(), static_cast<int>(joints.size()));
         auto ids = bodyIds(bodies, true);
         if (!ids.empty())
-            mWorld.GetBodyInterface().RemoveBodies(ids.data(), static_cast<int>(ids.size()));
+            mWorld.GetBodyInterfaceNoLock().RemoveBodies(ids.data(), static_cast<int>(ids.size()));
         // Parts own the body IDs until their constraints have been released.
         for (auto* body : bodies)
             mRagdollTransforms.erase(body);
@@ -1089,7 +1089,7 @@ namespace MWPhysics
                         continue;
                     if (body == detachedBody)
                         body->SetLinearVelocityClamped(body->GetLinearVelocity() + cutVelocity);
-                    mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                    mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
                 }
             }
             else if (isCreature)
@@ -1138,7 +1138,7 @@ namespace MWPhysics
                         body->SetLinearVelocityClamped(cutVelocity * velShare + tipSpin.Cross(p - retCom));
                         body->SetAngularVelocityClamped(tipSpin);
                     }
-                    mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                    mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
                 }
             }
             else
@@ -1148,7 +1148,7 @@ namespace MWPhysics
                     if (!split.affected(i))
                         continue;
                     bodies[i]->SetLinearVelocityClamped(cutVelocity);
-                    mWorld.GetBodyInterface().ActivateBody(bodies[i]->GetID());
+                    mWorld.GetBodyInterfaceNoLock().ActivateBody(bodies[i]->GetID());
                 }
             }
             // User-requested separation: central impulse changes head velocity only,
@@ -1203,7 +1203,7 @@ namespace MWPhysics
                         auto* body = bodies[i];
                         body->SetLinearVelocityClamped(linear + spin.Cross(centerOfMass(*body) - origin - offset));
                         body->SetAngularVelocityClamped(spin);
-                        mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                        mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
                     }
             }
             else
@@ -1215,7 +1215,7 @@ namespace MWPhysics
                 detachedBody->AddAngularImpulse(headAngularImpulse);
             }
         }
-        mWorld.GetBodyInterface().ActivateBody(detachedBody->GetID());
+        mWorld.GetBodyInterfaceNoLock().ActivateBody(detachedBody->GetID());
         result.after = detachedBody->GetCenterOfMassTransform();
         result.linearAfter = detachedBody->GetLinearVelocity();
         result.angularAfter = detachedBody->GetAngularVelocity();
@@ -1409,7 +1409,7 @@ namespace MWPhysics
                 if (isCreature)
                     body->SetAngularVelocityClamped(desiredAngular);
             }
-            mWorld.GetBodyInterface().ActivateBody(body->GetID());
+            mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
             const auto& after = body->GetCenterOfMassTransform();
             result.errors[0] = std::max(result.errors[0], transformError(after, desiredTransform));
             result.errors[1] = std::max(result.errors[1], (body->GetLinearVelocity() - desiredLinear).Length());
@@ -1522,7 +1522,7 @@ namespace MWPhysics
             else if (separation.LengthSq() > 0 && split.detached(i))
                 body->SetLinearVelocityClamped(desiredLinear);
             if (body->IsInBroadPhase())
-                mWorld.GetBodyInterface().ActivateBody(body->GetID());
+                mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
             result.errors[0] = std::max(result.errors[0], transformError(body->GetCenterOfMassTransform(), desiredTransform));
             result.errors[1] = std::max(result.errors[1], (body->GetLinearVelocity() - desiredLinear).Length());
             result.errors[2] = std::max(result.errors[2], (body->GetAngularVelocity() - desiredAngular).Length());

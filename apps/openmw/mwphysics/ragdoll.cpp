@@ -2423,7 +2423,7 @@ namespace MWPhysics
             // which can be a long way from an animated mesh's pivot.
             prop->mRenderFromBody.setTrans(-Misc::Convert::toOsg(prop->mShape->GetCenterOfMass()));
             JPH::BodyCreationSettings settings(prop->mShape, Misc::Convert::toJolt<JPH::RVec3>(matrix->getTrans()),
-                JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::LOOSE_MESH);
+                JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::LOOSE_MESH);
             configureDynamicBody(settings, 1.f);
             settings.mFriction = .75f;
             if (placement == RagdollStart::Active)
@@ -2444,7 +2444,7 @@ namespace MWPhysics
         const auto* shape = Settings::game().mRagdollEnhancement && part.mEnhancedShape
             ? part.mEnhancedShape.GetPtr() : part.mShape.GetPtr();
         JPH::BodyCreationSettings settings(shape, bodyWorld.GetTranslation(), bodyWorld.GetQuaternion(),
-            JPH::EMotionType::Dynamic, Layers::RAGDOLL);
+            JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
         settings.mFriction = .8f;
         settings.mRestitution = .05f;
         configureDynamicBody(settings, mass);

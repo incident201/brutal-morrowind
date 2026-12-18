@@ -75,10 +75,10 @@ namespace MWPhysics
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                if (layer & Layers::HELD)
+                if (ObjectLayers::isHeld(layer))
                     return false;
                 return FixedScenery().ShouldCollide(layer)
-                    || Layers::group(layer) == Layers::PROP || layer == Layers::RAGDOLL;
+                    || Layers::group(layer) == Layers::PROP || layer == ObjectLayers::RAGDOLL;
             }
         };
 
@@ -413,7 +413,7 @@ namespace MWPhysics
                     }
                     if (hit.mPenetrationDepth <= 0.f)
                         continue;
-                    const bool terrain = other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.75f;
+                    const bool terrain = other->GetObjectLayer() == ObjectLayers::HEIGHTMAP && vertical < -.75f;
                     const float allow = terrain ? maxTerrainInset
                         : std::abs(vertical) < .85f ? std::min(1.25f, settle)
                                                     : settle;
@@ -423,7 +423,7 @@ namespace MWPhysics
                     const bool movable = isMovableOther(other);
                     JPH::Vec3 sepNormal = -axis;
                     float dist = hit.mPenetrationDepth;
-                    if (fixedLayer && !movable && other->GetObjectLayer() == Layers::RIGID_SURFACE)
+                    if (fixedLayer && !movable && other->GetObjectLayer() == ObjectLayers::RIGID_SURFACE)
                     {
                         JPH::SubShapeID remainder;
                         const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
@@ -543,11 +543,11 @@ namespace MWPhysics
                     if (!other)
                         continue;
                     const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
-                    const bool terrain = other->GetObjectLayer() == Layers::HEIGHTMAP && vertical < -.75f;
+                    const bool terrain = other->GetObjectLayer() == ObjectLayers::HEIGHTMAP && vertical < -.75f;
                     const bool movable = isMovableOther(other);
                     if (movable && hit.mPenetrationDepth <= std::min(8.5f, .45f * thickness))
                         continue;
-                    if (!movable && other->GetObjectLayer() == Layers::RIGID_SURFACE)
+                    if (!movable && other->GetObjectLayer() == ObjectLayers::RIGID_SURFACE)
                     {
                         JPH::SubShapeID remainder;
                         const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
@@ -694,7 +694,7 @@ namespace MWPhysics
             }
             bool ShouldCollideLocked(const JPH::Body& body) const override
             {
-                if (body.GetObjectLayer() != Layers::WORLD && body.GetObjectLayer() != Layers::RIGID_SURFACE)
+                if (body.GetObjectLayer() != ObjectLayers::WORLD && body.GetObjectLayer() != ObjectLayers::RIGID_SURFACE)
                     return false;
                 const auto* object = dynamic_cast<const Object*>(mScheduler.getUserPointer(&body));
                 return object && object->getScenery();
@@ -710,11 +710,12 @@ namespace MWPhysics
             if (!body || !body->IsDynamic())
                 continue;
             const auto layer = body->GetObjectLayer();
-            if (layer != Layers::PROP && layer != Layers::FURNITURE && layer != Layers::RAGDOLL)
+            if (layer != ObjectLayers::PROP && layer != ObjectLayers::FURNITURE && layer != ObjectLayers::RAGDOLL)
                 continue;
             const auto motion = body->GetLinearVelocity();
             const auto invMass = body->GetMotionProperties()->GetInverseMass();
-            if (motion.LengthSq() < JPH::Square(std::max(layer == Layers::RAGDOLL ? 115.f : 34.f, invMass * 120.f)))
+            if (motion.LengthSq()
+                < JPH::Square(std::max(layer == ObjectLayers::RAGDOLL ? 115.f : 34.f, invMass * 120.f)))
                 continue;
             JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
             const JPH::RShapeCast cast(

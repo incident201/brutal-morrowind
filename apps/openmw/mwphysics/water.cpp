@@ -17,7 +17,7 @@ namespace MWPhysics
         const auto waterPlane = JPH::Plane::sFromPointAndNormal(JPH::Vec3::sZero(), JPH::Vec3::sAxisZ());
         JPH::BodyCreationSettings bodyCreationSettings = PhysicsSystemHelpers::makePhysicsBodySettings(
             new JPH::PlaneShape(waterPlane, nullptr, waterPlaneHalfExtent), osg::Vec3f(0.f, 0.f, height),
-            osg::Quat(), Layers::WATER);
+            osg::Quat(), ObjectLayers::WATER);
 
         mPhysicsBody = mTaskScheduler->createPhysicsBody(bodyCreationSettings);
         mTaskScheduler->addCollisionObject(mPhysicsBody);

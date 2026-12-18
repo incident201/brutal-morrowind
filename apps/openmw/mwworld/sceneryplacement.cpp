@@ -39,7 +39,7 @@ namespace MWWorld
                     return true;
                 if (const auto* body = physics.getObject(ptr); body && body->isSolid() && ptr.getType() != ESM::REC_LIGH
                     && ptr.getType() != ESM::REC_ACTI
-                    && (body->getCollisionObject()->GetObjectLayer() & MWPhysics::Layers::WORLD))
+                    && (MWPhysics::Layers::group(body->getCollisionObject()->GetObjectLayer()) & MWPhysics::Layers::WORLD))
                     return true; // Covered by the actual Jolt shape overlap test.
                 if (physics.canHoldObject(ptr))
                     return true;

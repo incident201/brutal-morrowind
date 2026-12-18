@@ -20,8 +20,9 @@ namespace MWPhysics
         public:
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return layer == Layers::FURNITURE
-                    || (!(layer & Layers::DYNAMIC_WORLD) && (layer & (Layers::SCENERY | Layers::CAMERA_ONLY)));
+                return layer == ObjectLayers::FURNITURE || layer == ObjectLayers::WORLD
+                    || layer == ObjectLayers::RIGID_SURFACE || layer == ObjectLayers::DOOR
+                    || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::CAMERA_ONLY;
             }
         };
 
@@ -42,7 +43,7 @@ namespace MWPhysics
             mExcludedMask |= bloomBit(a.GetID()) | bloomBit(b.GetID());
             if (mExcluded.size() == 1)
                 world.SetSimShapeFilter(this);
-            auto& iface = world.GetBodyInterface();
+            auto& iface = world.GetBodyInterfaceNoLock();
             iface.InvalidateContactCache(a.GetID());
             iface.InvalidateContactCache(b.GetID());
         }
@@ -79,7 +80,7 @@ namespace MWPhysics
             if (bodiesOverlap(*pair.a, *pair.b, .05f))
                 return false;
             // A filtered pair may have a cached empty manifold on either body.
-            auto& iface = world.GetBodyInterface();
+            auto& iface = world.GetBodyInterfaceNoLock();
             iface.InvalidateContactCache(pair.a->GetID());
             iface.InvalidateContactCache(pair.b->GetID());
             return true;
@@ -103,7 +104,7 @@ namespace MWPhysics
     {
         wakePropsAbove(*body);
         const auto id = body->GetID();
-        bodies().SetObjectLayer(id, body->GetObjectLayer() | Layers::HELD);
+        bodies().SetObjectLayer(id, ObjectLayers::withHeld(body->GetObjectLayer()));
         bodies().SetMotionType(id, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
         body->ResetMotion();
         bodies().DeactivateBody(id);
@@ -248,7 +249,7 @@ namespace MWPhysics
         {
             const auto id = held.body->GetID();
             bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::DontActivate);
-            bodies().SetObjectLayer(id, held.body->GetObjectLayer() & ~Layers::HELD);
+            bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(held.body->GetObjectLayer()));
             bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
             bodies().DeactivateBody(id);
             if (object)
@@ -272,7 +273,7 @@ namespace MWPhysics
         const auto launch = [&](JPH::Body* body) {
             const auto id = body->GetID();
             bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
-            bodies().SetObjectLayer(id, body->GetObjectLayer() & ~Layers::HELD);
+            bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(body->GetObjectLayer()));
             bodies().SetLinearAndAngularVelocity(id,
                 velocity + angular.Cross(JPH::Vec3(body->GetCenterOfMassPosition() - root)), angular);
             bodies().InvalidateContactCache(id);
@@ -405,8 +406,7 @@ namespace MWPhysics
             const auto targetLayer = Layers::group(target->GetObjectLayer());
             const bool isActorTarget = targetLayer == Layers::ACTOR || targetLayer == Layers::RAGDOLL;
             const bool isWorldTarget = targetLayer == Layers::WORLD || targetLayer == Layers::HEIGHTMAP
-                || targetLayer == Layers::DOOR || targetLayer == Layers::RIGID_SURFACE
-                || targetLayer == Layers::PROP;
+                || targetLayer == Layers::DOOR || targetLayer == Layers::PROP;
             bool handledSpear = false;
             for (auto& flight : mFlyingObjects)
             {
@@ -464,20 +464,20 @@ namespace MWPhysics
         mContacts->consume([&](const auto& contact) {
             const auto first = contact.a->GetObjectLayer();
             const auto second = contact.b->GetObjectLayer();
-            if ((first | second) & Layers::FOOT)
+            if (ObjectLayers::isFoot(first) || ObjectLayers::isFoot(second))
             {
-                const auto it = mRagdollTransforms.find((first & Layers::FOOT) ? contact.b : contact.a);
+                const auto it = mRagdollTransforms.find(ObjectLayers::isFoot(first) ? contact.b : contact.a);
                 if (it != mRagdollTransforms.end())
                 {
                     ++it->second.steps;
-                    if (first == Layers::SLIDING_FOOT || second == Layers::SLIDING_FOOT)
+                    if (first == ObjectLayers::SLIDING_FOOT || second == ObjectLayers::SLIDING_FOOT)
                         ++it->second.slides;
                 }
                 return;
             }
             if (contact.fallingImpact)
             {
-                const bool firstActor = first == Layers::ACTOR;
+                const bool firstActor = first == ObjectLayers::ACTOR;
                 const auto* source = firstActor ? contact.b : contact.a;
                 const auto* actor = firstActor ? contact.a : contact.b;
                 const auto velocity = firstActor ? contact.velocityB : contact.velocityA;

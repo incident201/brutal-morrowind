@@ -90,15 +90,14 @@ namespace
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return MWPhysics::Layers::group(layer) == MWPhysics::Layers::PROP
-                    && !(layer & MWPhysics::Layers::HELD) && layer != MWPhysics::Layers::FURNITURE;
+                return layer == MWPhysics::ObjectLayers::PROP;
             }
         };
 
         const JPH::SpecifiedBroadPhaseLayerFilter movingFilter(MWPhysics::BroadPhaseLayers::MOVING);
         const PropLayerFilter propFilter;
-        auto& bodies = world.GetBodyInterface();
-        const auto& lockInterface = world.GetBodyLockInterface();
+        auto& bodies = world.GetBodyInterfaceNoLock();
+        const auto& lockInterface = world.GetBodyLockInterfaceNoLock();
         const auto& broadPhase = world.GetBroadPhaseQuery();
 
         for (auto& sim : simulations)
@@ -113,7 +112,7 @@ namespace
             const auto& frameData = frameDataRef.get();
             if (!actor || !actor->isActive() || actor->isRagdoll() || frameData.mInert
                 || frameData.mSkipCollisionDetection
-                || actor->getCollisionObject()->GetObjectLayer() != MWPhysics::Layers::ACTOR)
+                || actor->getCollisionObject()->GetObjectLayer() != MWPhysics::ObjectLayers::ACTOR)
                 continue;
 
             const osg::Vec3f pos = frameData.mPosition;
@@ -768,7 +767,8 @@ namespace MWPhysics
     }
 
     PhysicsTaskScheduler::PhysicsTaskScheduler(float physicsDt)
-        : mContacts(std::make_unique<ContactEvents>())
+        : mTrees(mLayers, mPairs)
+        , mContacts(std::make_unique<ContactEvents>())
         , mAllocator(std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(32 * 1024 * 1024))
         , mDefaultPhysicsDt(physicsDt)
         , mLOSCacheExpiry(Settings::physics().mLineofsightKeepInactiveCache)
@@ -1124,7 +1124,7 @@ namespace MWPhysics
                     if (collisionSteps >= propStepCap)
                         break;
                     collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps, propStepCap);
-                    if (body->IsActive() && body->GetObjectLayer() == Layers::FURNITURE)
+                    if (body->IsActive() && body->GetObjectLayer() == ObjectLayers::FURNITURE)
                         if (const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
                             collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps, propStepCap);
                 }
@@ -1407,12 +1407,12 @@ namespace MWPhysics
             if (mRagdollTransforms.contains(body))
                 d.kind = "ragdoll";
             else if (mDynamicTransforms.contains(const_cast<JPH::Body*>(body)))
-                d.kind = (body->GetObjectLayer() == Layers::FURNITURE) ? "furniture" : "prop";
-            else if (body->GetObjectLayer() == Layers::FURNITURE)
+                d.kind = (body->GetObjectLayer() == ObjectLayers::FURNITURE) ? "furniture" : "prop";
+            else if (body->GetObjectLayer() == ObjectLayers::FURNITURE)
                 d.kind = "sack_tip";
-            else if (body->GetObjectLayer() == Layers::LOOSE_MESH)
+            else if (body->GetObjectLayer() == ObjectLayers::LOOSE_MESH)
                 d.kind = "loose_mesh";
-            else if (body->GetObjectLayer() & Layers::FOOT)
+            else if (ObjectLayers::isFoot(body->GetObjectLayer()))
                 d.kind = "foot";
             else
                 d.kind = "other";

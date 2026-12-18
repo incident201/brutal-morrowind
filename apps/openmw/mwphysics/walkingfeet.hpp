@@ -32,7 +32,8 @@ namespace MWPhysics
                 , sliding(slide)
             {
                 JPH::BodyCreationSettings bodySettings(new JPH::SphereShape(radius), target,
-                    JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, sliding ? Layers::SLIDING_FOOT : Layers::FOOT);
+                    JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic,
+                    sliding ? ObjectLayers::SLIDING_FOOT : ObjectLayers::FOOT);
                 const float scale = radius / 8.f;
                 const float mass = (sliding ? 4.f : 1.25f) * scale * scale;
                 configureDynamicBody(bodySettings, mass);
@@ -100,7 +101,7 @@ namespace MWPhysics
                 tasks.world().GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1),
                     JPH::RMat44::sTranslation(spawnPos), {}, spawnPos, hits,
                     JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-                    JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL));
+                    JPH::SpecifiedObjectLayerFilter(ObjectLayers::RAGDOLL));
                 if (hits.HadHit())
                     return;
                 boot = std::make_unique<Boot>(tasks, spawnPos, velocity, radius, sliding);

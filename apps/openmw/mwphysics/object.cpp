@@ -33,7 +33,7 @@ namespace MWPhysics
         , mShapeInstance(std::move(shapeInstance))
         , mSolid(true)
         , mScale(ptr.getCellRef().getScale())
-        , mStaticLayer(static_cast<JPH::ObjectLayer>(collisionType))
+        , mStaticLayer(ObjectLayers::fromCollisionType(collisionType))
         , mPosition(ptr.getRefData().getPosition().asVec3())
         , mRotation(rotation)
         , mTaskScheduler(scheduler)
@@ -101,10 +101,10 @@ namespace MWPhysics
 
     void Object::createStatic()
     {
-        const bool detailed = mStaticLayer == Layers::WORLD && mShapeInstance->mRigidSurface
+        const bool detailed = mStaticLayer == ObjectLayers::WORLD && mShapeInstance->mRigidSurface
             && getPtr().getType() == ESM::REC_STAT;
         const auto create = [&](JPH::ObjectLayer layer) {
-            JPH::BodyCreationSettings settings(scaledShape(layer == Layers::MOVEMENT_HULL),
+            JPH::BodyCreationSettings settings(scaledShape(layer == ObjectLayers::MOVEMENT_HULL),
                 Misc::Convert::toJolt<JPH::RVec3>(mPosition), Misc::Convert::toJolt(mRotation).Normalized(),
                 JPH::EMotionType::Static, layer);
             settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
@@ -113,10 +113,10 @@ namespace MWPhysics
             return body;
         };
         if (detailed)
-            mMovementHull = create(Layers::MOVEMENT_HULL);
+            mMovementHull = create(ObjectLayers::MOVEMENT_HULL);
         try
         {
-            mPhysicsBody = create(detailed ? Layers::RIGID_SURFACE : mStaticLayer);
+            mPhysicsBody = create(detailed ? ObjectLayers::RIGID_SURFACE : mStaticLayer);
         }
         catch (...)
         {
@@ -221,7 +221,7 @@ namespace MWPhysics
         // interpolation, on the other hand, are defined at the center of mass.
         const auto rotation = mPhysicsBody->GetRotation();
         JPH::BodyCreationSettings settings(shape, mPhysicsBody->GetPosition(), rotation,
-            JPH::EMotionType::Dynamic, mScenery ? Layers::FURNITURE : Layers::PROP);
+            JPH::EMotionType::Dynamic, mScenery ? ObjectLayers::FURNITURE : ObjectLayers::PROP);
         settings.mAngularVelocity = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
         settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(frameLinearVelocity)
             + settings.mAngularVelocity.Cross(rotation * shape->GetCenterOfMass());

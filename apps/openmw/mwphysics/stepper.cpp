@@ -19,7 +19,7 @@ namespace MWPhysics
         if (stepper.mPlaneNormal.z() <= sMaxSlopeCos)
             return false;
 
-        return stepper.mHitObjectLayer != Layers::ACTOR;
+        return stepper.mHitObjectLayer != ObjectLayers::ACTOR;
     }
 
     Stepper::Stepper(const JPH::PhysicsSystem* colWorld, JPH::BodyID colObj)
@@ -43,7 +43,7 @@ namespace MWPhysics
         if (distance <= 0.f)
             return 0.f;
         support = findSupport(start + direction * distance, 2.f * sGroundOffset, collisionMask);
-        return canStepDown(support) && support.mHitObjectLayer != Layers::RAGDOLL ? distance : 0.f;
+        return canStepDown(support) && support.mHitObjectLayer != ObjectLayers::RAGDOLL ? distance : 0.f;
     }
 
     ActorTracer Stepper::findSupport(const osg::Vec3f& position, float distance, int collisionMask) const
@@ -51,7 +51,7 @@ namespace MWPhysics
         const auto end = position - osg::Vec3f(0, 0, distance);
         ActorTracer support;
         support.doTrace(mColObj, position, end, mColWorld, collisionMask);
-        if (support.mHitObjectLayer != Layers::RAGDOLL || support.mFraction != 0.f)
+        if (support.mHitObjectLayer != ObjectLayers::RAGDOLL || support.mFraction != 0.f)
             return support;
         if (!canStepDown(support))
         {
@@ -226,7 +226,7 @@ namespace MWPhysics
         // destination. Measuring from the last link allows walking up a
         // whole animal one joint at a time. This only limits stair climbing,
         // never the normal ground test after jumping or falling.
-        if (mDownStepper.mHitObjectLayer == Layers::RAGDOLL
+        if (mDownStepper.mHitObjectLayer == ObjectLayers::RAGDOLL
             && mDownStepper.mEndPos.z() > position.z() - sGroundOffset
             && !withinStepOfGround(mDownStepper.mEndPos, collisionMask))
             return false;
@@ -247,7 +247,7 @@ namespace MWPhysics
         if (mTracer.mHitObject)
         {
             auto planeNormal = mTracer.mPlaneNormal;
-            if ((mTracer.mHitObjectLayer == Layers::RAGDOLL || (onGround && !isWalkableSlope(planeNormal)))
+            if ((mTracer.mHitObjectLayer == ObjectLayers::RAGDOLL || (onGround && !isWalkableSlope(planeNormal)))
                 && planeNormal.z() != 0)
             {
                 planeNormal.z() = 0;
@@ -255,7 +255,7 @@ namespace MWPhysics
             }
             velocity = reject(velocity, planeNormal);
         }
-        if (mDownStepper.mHitObjectLayer != Layers::RAGDOLL)
+        if (mDownStepper.mHitObjectLayer != ObjectLayers::RAGDOLL)
             velocity = reject(velocity, mDownStepper.mPlaneNormal);
 
         position = newpos;

@@ -232,7 +232,7 @@ namespace MWPhysics
         // below is the only integration of this path in the collision world.
         JPH::BodyCreationSettings settings(new JPH::SphereShape(std::max(0.01f, radius)),
             Misc::Convert::toJolt<JPH::RVec3>(position), JPH::Quat::sIdentity(),
-            JPH::EMotionType::Kinematic, Layers::PROJECTILE);
+            JPH::EMotionType::Kinematic, ObjectLayers::PROJECTILE);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
         setCaster(caster);
         mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);

@@ -34,11 +34,11 @@ namespace MWPhysics
         void add(JPH::BodyID id, JPH::RVec3Arg point, JPH::Vec3Arg direction, float speed, float halfHeight,
             float slideStep = 0.f)
         {
-            JPH::BodyLockWrite lock(mWorld.GetBodyLockInterface(), id);
+            JPH::BodyLockWrite lock(mWorld.GetBodyLockInterfaceNoLock(), id);
             if (!lock.SucceededAndIsInBroadPhase())
                 return;
             auto& body = lock.GetBody();
-            if (!body.IsDynamic() || body.GetObjectLayer() != Layers::RAGDOLL)
+            if (!body.IsDynamic() || body.GetObjectLayer() != ObjectLayers::RAGDOLL)
                 return;
 
             // A glancing sweep can have a tiny closing velocity even when
@@ -71,7 +71,7 @@ namespace MWPhysics
             motor->SetMotorState(JPH::SixDOFConstraint::EAxis::TranslationX, JPH::EMotorState::Velocity);
             motor->SetTargetVelocityCS(JPH::Vec3(speed, 0.f, 0.f));
             lock.ReleaseLock();
-            mWorld.GetBodyInterface().ActivateBody(id);
+            mWorld.GetBodyInterfaceNoLock().ActivateBody(id);
             mWorld.AddConstraint(motor);
         }
 

@@ -42,7 +42,7 @@ namespace MWPhysics
         mSuperKickActorVelocities.clear();
         mSuperKickActorRefs.clear();
         for (const auto& [actor, velocity, refNum] : actors)
-            if (actor && actor->IsInBroadPhase() && actor->GetObjectLayer() == Layers::ACTOR)
+            if (actor && actor->IsInBroadPhase() && actor->GetObjectLayer() == ObjectLayers::ACTOR)
             {
                 mSuperKickActors.insert(actor);
                 mSuperKickActorVelocities.emplace(actor, Misc::Convert::toJolt<JPH::Vec3>(velocity));
@@ -86,7 +86,7 @@ namespace MWPhysics
             auto* body = bodies[i];
             const auto linear = projectile.velocity * (shares[i] * norm)
                 + spin.Cross(centerOfMass(*body) - projectile.initialCenter);
-            mWorld.GetBodyInterface().SetLinearAndAngularVelocity(body->GetID(), linear, spin);
+            mWorld.GetBodyInterfaceNoLock().SetLinearAndAngularVelocity(body->GetID(), linear, spin);
         }
     }
 
@@ -139,7 +139,7 @@ namespace MWPhysics
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
                 body->GetCenterOfMassTransform(), {}, body->GetCenterOfMassPosition(), hits,
                 JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING),
-                JPH::SpecifiedObjectLayerFilter(Layers::RAGDOLL), JPH::IgnoreSingleBodyFilter(body->GetID()));
+                JPH::SpecifiedObjectLayerFilter(ObjectLayers::RAGDOLL), JPH::IgnoreSingleBodyFilter(body->GetID()));
             for (const auto& hit : hits.mHits)
             {
                 auto* other = mWorld.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);

@@ -39,7 +39,7 @@ namespace MWPhysics
             throw std::runtime_error("Invalid terrain collision: " + std::string(shape.GetError().c_str()));
 
         JPH::BodyCreationSettings body(shape.Get(), JPH::RVec3(x * size, y * size, 0), JPH::Quat::sIdentity(),
-            JPH::EMotionType::Static, Layers::HEIGHTMAP);
+            JPH::EMotionType::Static, ObjectLayers::HEIGHTMAP);
         mPhysicsBody = mTaskScheduler->createPhysicsBody(body);
         mTaskScheduler->addCollisionObject(mPhysicsBody);
     }

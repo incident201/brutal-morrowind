@@ -360,7 +360,7 @@ namespace MWPhysics
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return Layers::group(layer) == Layers::RAGDOLL && !(layer & Layers::HELD);
+                return layer == ObjectLayers::RAGDOLL;
             }
         };
         const MWWorld::ConstPtr player = ignorePlayer ? MWMechanics::getPlayer() : MWWorld::ConstPtr();
@@ -536,7 +536,7 @@ namespace MWPhysics
             osg::BoundingBox bb;
             for (const JPH::Body* body : rag->second->getCollisionBodies())
             {
-                if (!body || !body->IsInBroadPhase() || (body->GetObjectLayer() & Layers::HELD))
+                if (!body || !body->IsInBroadPhase() || ObjectLayers::isHeld(body->GetObjectLayer()))
                     continue;
                 const auto& box = body->GetWorldSpaceBounds();
                 bb.expandBy(Misc::Convert::toOsg(box.mMin));
@@ -1984,7 +1984,7 @@ namespace MWPhysics
         {
             const auto* target = bodies.TryGetBody(hit.actor);
             const auto* source = bodies.TryGetBody(hit.source);
-            if (!target || target->GetObjectLayer() != Layers::ACTOR || !source)
+            if (!target || target->GetObjectLayer() != ObjectLayers::ACTOR || !source)
                 continue;
             const auto* holder = mTaskScheduler->getUserPointer(target);
             if (!holder)
@@ -2002,7 +2002,7 @@ namespace MWPhysics
                 continue;
 
             const Ragdoll* ragdoll = nullptr;
-            if (source->GetObjectLayer() == Layers::RAGDOLL)
+            if (source->GetObjectLayer() == ObjectLayers::RAGDOLL)
             {
                 const auto* part = mTaskScheduler->getUserPointer(source);
                 if (!part)
@@ -3033,7 +3033,7 @@ namespace MWPhysics
         for (const auto& [ref, actor] : mActors)
         {
             if (!actor || !actor->isActive() || actor->isRagdoll()
-                || actor->getCollisionObject()->GetObjectLayer() != Layers::ACTOR)
+                || actor->getCollisionObject()->GetObjectLayer() != ObjectLayers::ACTOR)
                 continue;
             const auto velocity = actor->getSimulationVelocity();
             const osg::Vec3f forward(velocity.x(), velocity.y(), 0.f);
@@ -3161,8 +3161,8 @@ namespace MWPhysics
         {
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return layer == Layers::WORLD || layer == Layers::MOVEMENT_HULL
-                    || layer == Layers::HEIGHTMAP || layer == Layers::DOOR;
+                return layer == ObjectLayers::WORLD || layer == ObjectLayers::MOVEMENT_HULL
+                    || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::DOOR;
             }
         };
 
@@ -4778,7 +4778,7 @@ namespace MWPhysics
         if (dir.normalize() < 1e-4f || maxRange <= 0.f)
             return out;
 
-        const int mask = Layers::WORLD | Layers::DOOR | Layers::HEIGHTMAP | Layers::RIGID_SURFACE;
+        const int mask = Layers::SCENERY;
         const auto tryProbe = [&](const osg::Vec3f& origin, const osg::Vec3f& probeDir, float range,
                                   bool allowHorizontalFloor) -> bool {
             const osg::Vec3f start = origin - probeDir * 8.f;

@@ -268,7 +268,8 @@ namespace MWPhysics
         std::vector<FallingHit> takeFallingHits() { return std::exchange(mFallingHits, {}); }
 
         JPH::PhysicsSystem& world() { return mWorld; }
-        JPH::BodyInterface& bodies() { return mWorld.GetBodyInterface(); }
+        // All scheduler entry points run on the main thread outside Update() and parallelFor().
+        JPH::BodyInterface& bodies() { return mWorld.GetBodyInterfaceNoLock(); }
         JPH::Body* createPhysicsBody(const JPH::BodyCreationSettings& settings);
         void addCollisionObject(JPH::Body* body, bool activate = false);
         void destroyCollisionObject(JPH::Body* body);
@@ -290,8 +291,8 @@ namespace MWPhysics
         std::tuple<unsigned, float> calculateStepConfig(float timeAccum) const;
         void forgetBody(JPH::Body* body);
         JoltBPLayerInterface mLayers;
-        JoltObjectVsBroadPhaseLayerFilter mTrees;
         JoltObjectLayerPairFilter mPairs;
+        JoltObjectVsBroadPhaseLayerFilter mTrees;
         std::unique_ptr<ContactEvents> mContacts;
         std::unique_ptr<BodyActivationTracker> mActivationTracker;
         std::unique_ptr<DynamicsStepListener> mStepListener;

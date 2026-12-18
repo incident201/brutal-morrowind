@@ -66,7 +66,7 @@ namespace MWPhysics::SuperKick
             if (!other || other->IsSensor())
                 return;
             const auto normal = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-            if (other->GetObjectLayer() != Layers::ACTOR)
+            if (other->GetObjectLayer() != ObjectLayers::ACTOR)
             {
                 if (overlap && normal.GetZ() > .5f)
                     result.supported = true;
