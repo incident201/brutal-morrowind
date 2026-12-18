@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 
@@ -33,7 +34,18 @@ def fetch(name, entry, root):
     target.mkdir(parents=True)
     git = ['git', '-C', str(target)]
     subprocess.run(git + ['init', '--quiet'], check=True)
-    subprocess.run(git + ['fetch', '--quiet', '--depth', '1', entry['url'], entry['commit']], check=True)
+    # A runner can briefly lose connectivity mid-build. Retry only the
+    # network operation, always requesting the same pinned revision.
+    for attempt in range(4):
+        try:
+            subprocess.run(git + ['fetch', '--quiet', '--depth', '1', entry['url'], entry['commit']], check=True)
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 3:
+                raise
+            delay = 2 ** (attempt + 1)
+            print(f'{name}: git fetch failed, retrying in {delay}s', file=sys.stderr, flush=True)
+            time.sleep(delay)
     subprocess.run(git + ['checkout', '--quiet', 'FETCH_HEAD'], check=True)
     actual = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
     if actual != entry['commit']:
