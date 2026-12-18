@@ -2142,9 +2142,10 @@ namespace SceneUtil
                     cv->pushModelViewMatrix(mv.get(), osg::Transform::RELATIVE_RF);
                     pushedMV = true;
                 }
-                cv->pushOntoNodePath(drw.get());
-                cv->apply(*drw);
-                cv->popFromNodePath();
+                // Use accept(*cv) rather than cv->apply(*drw) so custom drawables
+                // such as SceneUtil::MorphGeometry (NPC faces) execute their own
+                // accept() -> cull() path and push their StateSet/NodePath properly.
+                drw->accept(*cv);
                 if (pushedMV)
                     cv->popModelViewMatrix();
             }
