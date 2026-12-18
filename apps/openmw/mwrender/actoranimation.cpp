@@ -640,6 +640,7 @@ namespace MWRender
 
     void ActorAnimation::removeFromSceneImpl()
     {
+        clearHitPose();
         clearDetachedVisibility();
         clearCutBloodFlow();
         mDecapitation.reset();
@@ -651,12 +652,14 @@ namespace MWRender
 
     osg::Vec3f ActorAnimation::runAnimation(float duration)
     {
-        updateDismembermentState(duration);
+        updateActorPose(duration);
         return Animation::runAnimation(duration);
     }
 
-    void ActorAnimation::updateDismembermentState(float dt)
+    void ActorAnimation::updateActorPose(float dt)
     {
+        if (mHitPose)
+            updateHitPose(dt);
         updateCutBloodFlow(dt);
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const bool allowed = Settings::game().mBrutalDismemberment && Settings::game().mBrutalRagdoll

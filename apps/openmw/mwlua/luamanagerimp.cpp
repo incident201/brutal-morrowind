@@ -945,7 +945,7 @@ namespace MWLua
         const osg::Vec3f& hitPos, bool successful, MWMechanics::DamageSourceType sourceType, uint64_t brutalAttackId,
         bool brutalPowered, bool brutalBlocked, int contactPart, bool brutalGroundFinisher,
         const osg::Vec3f* contactNormal, bool brutalCharged, bool brutalOnStrikeMagic, bool brutalNativeImpactSound,
-        const MWMechanics::WeaponGuardContact* guard)
+        const MWMechanics::WeaponGuardContact* guard, const osg::Vec3f* flightDirection)
     {
         const bool redBloodVictim = !victim.isEmpty()
             && ((victim.getClass().isNpc() && victim.get<ESM::NPC>()->mBase->mBloodType == 0)
@@ -1082,6 +1082,8 @@ namespace MWLua
                 }
             }
             data["brutalContactPart"] = contactPart;
+            if (flightDirection)
+                data["brutalFlightDirection"] = *flightDirection;
             if (rangedContact)
             {
                 data["brutalContactNormal"] = *contactNormal;

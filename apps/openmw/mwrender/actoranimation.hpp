@@ -64,6 +64,8 @@ namespace MWRender
 
         osg::Vec3f runAnimation(float duration) override;
         void removeFromScene() override;
+        void restoreTransientPose() override;
+        void addHitImpulse(const osg::Vec3f& point, const osg::Vec3f& direction, int part, float force);
 
         virtual bool canSeverLegs() const;
         void clearCuts();
@@ -129,7 +131,11 @@ namespace MWRender
         void updateCutBloodFlow(float dt);
         void emitCutBloodFlow(osg::NodeVisitor& visitor);
         void clearCutBloodFlow();
-        void updateDismembermentState(float dt);
+        struct HitPose;
+        std::shared_ptr<HitPose> mHitPose;
+        void updateHitPose(float dt);
+        void clearHitPose();
+        void updateActorPose(float dt);
 
         std::optional<osg::Matrixf> mRestoredHeadInNeck;
         std::unique_ptr<DecapitationGeometry> mDecapitation;

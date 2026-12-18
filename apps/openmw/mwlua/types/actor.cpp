@@ -49,6 +49,28 @@ namespace MWLua
     using Equipment = std::map<int, EquipmentItem>;
     static constexpr int sAnySlot = -1;
 
+    // Keep the aim ray distinct from the authored lateral travel of a blade.
+    static osg::Vec3f strikeDirection(const MWWorld::Ptr& attacker, const osg::Vec3f& point,
+        MWRender::BrutalBlood::Impact impact, osg::Vec3f direction, bool slashRight)
+    {
+        using Impact = MWRender::BrutalBlood::Impact;
+        if (impact == Impact::Puncture && direction.normalize() > .001f)
+            return direction;
+        const auto [origin, aim] = MWMechanics::getMeleeAim(attacker);
+        osg::Vec3f stroke = point - origin;
+        if (stroke.normalize() < .001f)
+            stroke = aim;
+        if (impact == Impact::Slash)
+        {
+            if (direction.normalize() < .001f)
+                direction = (aim ^ osg::Z_AXIS) * (slashRight ? -1.f : 1.f);
+            return direction * .90f + stroke * .43f;
+        }
+        if (impact == Impact::Chop)
+            return stroke * .72f - osg::Z_AXIS * .69f;
+        return stroke;
+    }
+
     static std::pair<MWWorld::ContainerStoreIterator, bool> findInInventory(
         MWWorld::ContainerStore& store, const EquipmentItem& item, int slot, bool isInventoryStore)
     {
@@ -1882,9 +1904,15 @@ namespace MWLua
             using Impact = MWRender::BrutalBlood::Impact;
             const Impact impact = sourceType == MWMechanics::DamageSourceType::Ranged || kind == "thrust"
                 ? Impact::Puncture : kind == "slash" ? Impact::Slash : Impact::Chop;
-            osg::Vec3f impactDirection;
+            osg::Vec3f impactDirection, stroke;
+            if (const auto flight = options.get<sol::optional<Misc::FiniteVec3f>>("brutalFlightDirection"))
+                stroke = *flight;
             if (const auto value = options.get<sol::optional<Misc::FiniteVec3f>>("brutalImpactDirection"))
+            {
                 impactDirection = *value;
+                if (impact == Impact::Slash)
+                    stroke = impactDirection;
+            }
             else if (const auto aim = options.get<sol::optional<Misc::FiniteVec3f>>("brutalAimDirection"))
                 impactDirection = *aim;
             std::string_view ammoId = options.get_or<std::string_view>("ammo", {});
@@ -1940,6 +1968,8 @@ namespace MWLua
                     attacker = options.get<sol::optional<Object>>("attacker"), weaponId,
                     successful = options.get<bool>("successful"), sourceType = sourceType, lethalVelocity, lethalPoint,
                     worldBlood = physical && !options.get_or("brutalBlocked", false), impact, impactDirection,
+                    part = options.get_or("brutalContactPart", -1), strength = options.get_or("strength", 0.f),
+                    stroke, slashRight = options.get_or("brutalSlashRight", false),
                     powered = options.get_or("brutalPowered", false),
                     blocked = options.get_or("brutalBlocked", false),
                     wristChance = options.get_or("brutalWristChance", 0.f),
@@ -2085,6 +2115,24 @@ namespace MWLua
                         // direction can hand a surviving NPC to the kick's physical fall.
                         MWBase::Environment::get().getWorld()->applyNpcMeleeLedgePush(
                             target, *lethalVelocity, attackerPtr);
+                    }
+                    // This is a render impulse, independent of the interrupt/poise gate above.
+                    // Use the loss actually applied, including unarmed blows to fatigue.
+                    const float loss = physicalHealthDamage
+                        + .35f * std::max(0.f, fatigueBefore - stats.getFatigue().getCurrent());
+                    if (physical && successful && !blocked && aliveBefore && !stats.isDead() && loss > 0.f
+                        && Settings::game().mBrutalEnabled && !specialMelee && !brutalSlide && !brutalSuperKick
+                        && !groundFinisher && !cutWrists && target != MWMechanics::getPlayer() && lethalPoint
+                        && !attackerPtr.isEmpty() && attackerPtr != target && attackerPtr.getClass().isActor())
+                    {
+                        const auto world = MWBase::Environment::get().getWorld();
+                        if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(target)))
+                        {
+                            const auto direction = strikeDirection(attackerPtr, *lethalPoint, impact, stroke, slashRight);
+                            const float power = .34f + .27f * std::clamp(strength, 0.f, 1.f)
+                                + .42f * std::min(loss / 36.f, 1.f) + (powered ? .35f : charged ? .20f : 0.f);
+                            animation->addHitImpulse(*lethalPoint, direction, part, power * (weak ? .50f : 1.f));
+                        }
                     }
                     if (worldBlood && successful && aliveBefore && physicalHealthDamage > 0.f)
                     {

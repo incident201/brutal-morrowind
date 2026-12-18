@@ -148,6 +148,7 @@ namespace MWRender
 
     void NpcAnimation::restoreTransientPose()
     {
+        ActorAnimation::restoreTransientPose();
         const auto restoreArmPitch = [this] {
             bool restored = mShieldElbowController && mShieldElbowController->restoreTransientPose();
             for (const auto& controller : mFirstPersonArmPitchControllers)

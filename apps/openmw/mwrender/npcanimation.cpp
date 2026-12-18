@@ -5272,7 +5272,7 @@ namespace MWRender
     osg::Vec3f NpcAnimation::runAnimation(float timepassed)
     {
         restoreTransientPose();
-        updateDismembermentState(timepassed);
+        updateActorPose(timepassed);
         updateWeaponBlood(timepassed);
         if(mDecapitationRenderPrewarm)
         {

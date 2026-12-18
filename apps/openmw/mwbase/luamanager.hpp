@@ -108,7 +108,7 @@ namespace MWBase
             bool brutalPowered = false, bool brutalBlocked = false, int contactPart = -1,
             bool brutalGroundFinisher = false, const osg::Vec3f* contactNormal = nullptr, bool brutalCharged = false,
             bool brutalOnStrikeMagic = false, bool brutalNativeImpactSound = false,
-            const MWMechanics::WeaponGuardContact* guard = nullptr) = 0;
+            const MWMechanics::WeaponGuardContact* guard = nullptr, const osg::Vec3f* flightDirection = nullptr) = 0;
         virtual void meleeResolved(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon,
             uint64_t attackId, const std::string& token, bool powered, bool successful, bool blocked,
             float damage, float strength, const osg::Vec3f& hitPos) = 0;
