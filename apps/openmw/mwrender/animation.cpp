@@ -3,7 +3,10 @@
 
 #include <components/sceneutil/templateref.hpp>
 
+#include <atomic>
 #include <cctype>
+#include <future>
+#include <thread>
 
 #include <algorithm>
 #include <limits>
@@ -1105,6 +1108,74 @@ namespace MWRender
         float mAlpha;
     };
 
+    namespace
+    {
+        struct PairedClip
+        {
+            VFS::Path::NormalizedView mName;
+            std::shared_ptr<const SceneUtil::KeyframeHolder> mKeyframes;
+            std::shared_ptr<const SceneUtil::AnimBlendRules> mRules;
+        };
+
+        // Only immutable resources can be loaded in parallel. The actor, scene graph
+        // and animation priority order are all handled by the calling thread.
+        void loadPairedClips(Resource::ResourceSystem& resources, std::vector<PairedClip>& clips)
+        {
+            auto* keyframes = resources.getKeyframeManager();
+            auto* rules = resources.getAnimBlendRulesManager();
+            size_t missing = 0;
+            for (auto& clip : clips)
+            {
+                clip.mKeyframes = keyframes->getIfCached(clip.mName);
+                if (!clip.mKeyframes)
+                    ++missing;
+            }
+
+            const auto load = [&](PairedClip& clip, SceneUtil::AnimBlendRules::ParseCache& parsed) {
+                if (!clip.mKeyframes)
+                    clip.mKeyframes = keyframes->get(clip.mName);
+                if (clip.mKeyframes->mTextKeys.empty() || clip.mKeyframes->mKeyframeControllers.empty())
+                    return;
+                VFS::Path::Normalized config(clip.mName);
+                config.changeExtension(VFS::Path::ExtensionView("yaml"));
+                // These clips have their own rules. Applying the same file as an
+                // override just duplicates the rule list for every actor.
+                clip.mRules = rules->loadRules(config, &parsed);
+            };
+
+            // Subsequent actors normally hit the cache. Avoid launching tasks
+            // for them or for a few extra clips supplied by a mod.
+            constexpr size_t minFilesPerThread = 16;
+            const size_t threads = missing < 2 * minFilesPerThread ? 1
+                : std::min<size_t>({ missing / minFilesPerThread, 4, std::thread::hardware_concurrency() });
+            if (threads < 2)
+            {
+                SceneUtil::AnimBlendRules::ParseCache parsed;
+                for (auto& clip : clips)
+                    load(clip, parsed);
+                return;
+            }
+
+            std::atomic_size_t next = 0;
+            const auto run = [&] {
+                SceneUtil::AnimBlendRules::ParseCache parsed;
+                for (;;)
+                {
+                    const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= clips.size())
+                        return;
+                    load(clips[index], parsed);
+                }
+            };
+            std::vector<std::future<void>> tasks;
+            for (size_t i = 1; i < threads; ++i)
+                tasks.emplace_back(std::async(std::launch::async | std::launch::deferred, run));
+            run();
+            for (auto& task : tasks)
+                task.get();
+        }
+    }
+
     // One directory on one skeleton. Mounts and even the skeleton itself can change
     // between loads, so never reuse a binding across calls to loadAdditionalAnimations.
     struct Animation::AnimSourceBatch
@@ -1117,6 +1188,7 @@ namespace MWRender
         // Keys refer to tracks held by the registered sources.
         std::unordered_map<std::string_view, Binding> mBindings;
         bool mAssignedSources = false;
+        PairedClip* mPrepared = nullptr;
     };
 
     struct Animation::AnimSource
@@ -1463,9 +1535,27 @@ namespace MWRender
 
         AnimSourceBatch batch;
         constexpr VFS::Path::ExtensionView kf("kf");
+        const bool pairedNpc = path.starts_with("animations/brutal_paired/") && !mCreatureMelee
+            && mPtr.getClass().isNpc() && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr();
+        std::vector<PairedClip> clips;
         for (const VFS::Path::Normalized& name : mResourceSystem->getVFS()->getRecursiveDirectoryIterator(path))
-            if (name.extension() == kf && !skipAdditionalAnimation(name))
+        {
+            if (name.extension() != kf || skipAdditionalAnimation(name))
+                continue;
+            if (pairedNpc)
+                clips.push_back({ name, {}, {} });
+            else
                 addSingleAnimSource(name, baseModel, false, &batch);
+        }
+        if (clips.empty())
+            return;
+
+        loadPairedClips(*mResourceSystem, clips);
+        for (auto& clip : clips)
+        {
+            batch.mPrepared = &clip;
+            addSingleAnimSource(clip.mName, baseModel, false, &batch);
+        }
     }
 
     void Animation::addAnimSource(std::string_view model, const std::string& baseModel)
@@ -1514,10 +1604,11 @@ namespace MWRender
     std::shared_ptr<Animation::AnimSource> Animation::addSingleAnimSource(
         VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly, AnimSourceBatch* batch)
     {
-        if (!mResourceSystem->getVFS()->exists(kfname))
+        PairedClip* const prepared = batch ? batch->mPrepared : nullptr;
+        if (!prepared && !mResourceSystem->getVFS()->exists(kfname))
             return nullptr;
 
-        std::shared_ptr<const SceneUtil::KeyframeHolder> keyframes = mResourceSystem->getKeyframeManager()->get(kfname);
+        auto keyframes = prepared ? std::move(prepared->mKeyframes) : mResourceSystem->getKeyframeManager()->get(kfname);
 
         if (!keyframes || keyframes->mTextKeys.empty()
             || (!bodySyncOnly && keyframes->mKeyframeControllers.empty()))
@@ -1703,7 +1794,12 @@ namespace MWRender
             || kfname.value() == "animations/brutal_fp_thrown/throwweapon.kf"
             || kfname.value() == "animations/brutal_npc/throwweapon.kf"
             || kfname.value() == "animations/brutal_npc/crossbow.kf";
-        if (Settings::game().mSmoothAnimTransitions || importedNpc || importedFamily)
+        if (prepared)
+        {
+            animsrc->mAnimBlendRules = std::move(prepared->mRules);
+            animsrc->mImportedNpcBlending = animsrc->mAnimBlendRules != nullptr;
+        }
+        else if (Settings::game().mSmoothAnimTransitions || importedNpc || importedFamily)
         {
             constexpr VFS::Path::ExtensionView yaml("yaml");
 

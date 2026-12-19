@@ -47,7 +47,7 @@ namespace SceneUtil
     }
 
     std::shared_ptr<AnimBlendRules> AnimBlendRules::fromFile(
-        const VFS::Manager* vfs, VFS::Path::NormalizedView configPath)
+        const VFS::Manager* vfs, VFS::Path::NormalizedView configPath, ParseCache* parsed)
     {
         Log(Debug::Debug) << "Attempting to load animation blending config '" << configPath << "'";
 
@@ -56,6 +56,14 @@ namespace SceneUtil
 
         // Retrieving and parsing animation rules
         std::string rawYaml(std::istreambuf_iterator<char>(*vfs->get(configPath)), {});
+
+        if (parsed)
+        {
+            // Keep independent ownership for each resource path. A shared cache
+            // entry would look permanently in use to the resource expiry check.
+            if (const auto it = parsed->find(rawYaml); it != parsed->end())
+                return std::make_shared<AnimBlendRules>(*it->second);
+        }
 
         std::vector<BlendRule> rules;
 
@@ -107,7 +115,11 @@ namespace SceneUtil
         if (rules.empty())
             return nullptr;
 
-        return std::make_shared<AnimBlendRules>(std::move(rules));
+        auto result = std::make_shared<AnimBlendRules>(std::move(rules));
+        // Preserve per-file diagnostics if any rule was skipped.
+        if (parsed && result->mRules.size() == root["blending_rules"].size())
+            parsed->emplace(std::move(rawYaml), result);
+        return result;
     }
 
     void AnimBlendRules::addOverrideRules(const AnimBlendRules& overrideRules)

@@ -207,9 +207,14 @@ namespace Resource
     {
     }
 
+    std::shared_ptr<const SceneUtil::KeyframeHolder> KeyframeManager::getIfCached(VFS::Path::NormalizedView name)
+    {
+        return mCache->getRefFromObjectCache(name);
+    }
+
     std::shared_ptr<const SceneUtil::KeyframeHolder> KeyframeManager::get(VFS::Path::NormalizedView name)
     {
-        if (std::shared_ptr<const SceneUtil::KeyframeHolder> cached = mCache->getRefFromObjectCache(name))
+        if (auto cached = getIfCached(name))
             return cached;
 
         auto loaded = std::make_shared<SceneUtil::KeyframeHolder>();

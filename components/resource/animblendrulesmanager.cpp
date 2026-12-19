@@ -59,12 +59,13 @@ namespace Resource
         return std::shared_ptr<const AnimBlendRules>(merged, &merged->mRules);
     }
 
-    std::shared_ptr<const AnimBlendRules> AnimBlendRulesManager::loadRules(VFS::Path::NormalizedView path)
+    std::shared_ptr<const AnimBlendRules> AnimBlendRulesManager::loadRules(
+        VFS::Path::NormalizedView path, AnimBlendRules::ParseCache* parsed)
     {
         if (std::optional<std::shared_ptr<const AnimBlendRules>> cached = mCache->getRefFromObjectCacheOrNone(path))
             return *cached;
 
-        std::shared_ptr<AnimBlendRules> blendRules = AnimBlendRules::fromFile(mVFS, path);
+        std::shared_ptr<AnimBlendRules> blendRules = AnimBlendRules::fromFile(mVFS, path, parsed);
         mCache->addEntryToObjectCache(path.value(), blendRules);
         return blendRules;
     }

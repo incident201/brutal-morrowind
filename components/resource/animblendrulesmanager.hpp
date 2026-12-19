@@ -25,8 +25,9 @@ namespace Resource
 
         void reportStats(unsigned int frameNumber, osg::Stats* stats) const override;
 
-    private:
-        std::shared_ptr<const SceneUtil::AnimBlendRules> loadRules(VFS::Path::NormalizedView path);
+        /// Load standalone rules without applying overrides. A parse cache is local to one batch and thread.
+        std::shared_ptr<const SceneUtil::AnimBlendRules> loadRules(
+            VFS::Path::NormalizedView path, SceneUtil::AnimBlendRules::ParseCache* parsed = nullptr);
     };
 
 }

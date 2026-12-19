@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <components/vfs/manager.hpp>
@@ -35,7 +36,10 @@ namespace SceneUtil
 
         const std::vector<BlendRule>& getRules() const { return mRules; }
 
-        static std::shared_ptr<AnimBlendRules> fromFile(const VFS::Manager* vfs, VFS::Path::NormalizedView yamlpath);
+        // Optional scratch space for a single thread reading a batch of files with identical rules.
+        using ParseCache = std::unordered_map<std::string, std::shared_ptr<const AnimBlendRules>>;
+        static std::shared_ptr<AnimBlendRules> fromFile(
+            const VFS::Manager* vfs, VFS::Path::NormalizedView yamlpath, ParseCache* parsed = nullptr);
 
     private:
         std::vector<BlendRule> mRules;

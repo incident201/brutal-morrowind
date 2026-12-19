@@ -59,6 +59,9 @@ namespace Resource
         /// @note Throws an exception if the resource is not found.
         std::shared_ptr<const SceneUtil::KeyframeHolder> get(VFS::Path::NormalizedView name);
 
+        /// Query the cache without opening the file on a miss.
+        std::shared_ptr<const SceneUtil::KeyframeHolder> getIfCached(VFS::Path::NormalizedView name);
+
         void reportStats(unsigned int frameNumber, osg::Stats* stats) const override;
 
     private:
