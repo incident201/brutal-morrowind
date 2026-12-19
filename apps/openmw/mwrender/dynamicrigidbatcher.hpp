@@ -261,6 +261,10 @@ namespace MWRender
         std::vector<std::uint32_t> mScratchCounts;
         std::vector<std::uint32_t> mScratchCursor;
         std::vector<std::uint32_t> mScratchRangeSlot;
+        std::vector<std::uint32_t> mScratchSubVertCounts;
+        std::vector<std::uint32_t> mScratchSubIdxCounts;
+        std::vector<std::uint32_t> mScratchSubVertCursor;
+        std::vector<std::uint32_t> mScratchSubIdxCursor;
     };
 }
 

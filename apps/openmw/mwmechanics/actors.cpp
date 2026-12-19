@@ -680,12 +680,12 @@ namespace MWMechanics
     void Actors::engageCombat(
         const MWWorld::Ptr& actor1, const MWWorld::Ptr& actor2, SidingCache& cachedAllies, bool againstPlayer) const
     {
-        CreatureStats& creatureStats1 = actor1.getClass().getCreatureStats(actor1);
-        if (creatureStats1.isDead() || creatureStats1.getAiSequence().isInCombat(actor2))
-            return;
-
         const CreatureStats& creatureStats2 = actor2.getClass().getCreatureStats(actor2);
         if (creatureStats2.isDead())
+            return;
+
+        CreatureStats& creatureStats1 = actor1.getClass().getCreatureStats(actor1);
+        if (creatureStats1.isDead() || creatureStats1.getAiSequence().isInCombat(actor2))
             return;
 
         const osg::Vec3f actor1Pos(actor1.getRefData().getPosition().asVec3());
@@ -1486,7 +1486,8 @@ namespace MWMechanics
         updateVisibility(ptr, it->getCharacterController());
     }
 
-    void Actors::updateVisibility(const MWWorld::Ptr& ptr, CharacterController& ctrl) const
+    void Actors::updateVisibility(const MWWorld::Ptr& ptr, CharacterController& ctrl,
+        MWRender::Animation* cachedAnim) const
     {
         MWWorld::Ptr player = MWMechanics::getPlayer();
         if (ptr == player)
@@ -1495,11 +1496,28 @@ namespace MWMechanics
         const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
         const float torsoDist = (playerPos - ptr.getRefData().getPosition().asVec3()).length();
         const int actorsProcessingRange = Settings::game().mActorsProcessingRange;
+        MWRender::Animation* anim = cachedAnim ? cachedAnim : MWBase::Environment::get().getWorld()->getAnimation(ptr);
+        if (anim && anim->isBakedInCorpseBatch())
+        {
+            if (torsoDist > actorsProcessingRange)
+            {
+                anim->setRagdollSleeping(false);
+                ptr.getRefData().getBaseNode()->setNodeMask(0);
+                return;
+            }
+            const float fade = MWWorld::actorFade(torsoDist, actorsProcessingRange);
+            if (fade < 0.999f)
+            {
+                anim->setRagdollSleeping(false);
+                ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+                ctrl.setVisibility(fade);
+            }
+            return;
+        }
         const auto fragmentDistances
             = MWBase::Environment::get().getWorld()->getDetachedFragmentDistances(ptr, playerPos);
         if (fragmentDistances.empty())
         {
-            auto* anim = MWBase::Environment::get().getWorld()->getAnimation(ptr);
             if (torsoDist > actorsProcessingRange)
             {
                 if (anim && anim->isBakedInCorpseBatch())
@@ -2346,10 +2364,11 @@ namespace MWMechanics
                     continue;
                 }
 
-                if (auto* anim = world->getAnimation(actor.getPtr()); !anim || !anim->isBakedInCorpseBatch())
+                MWRender::Animation* anim = world->getAnimation(actor.getPtr());
+                if (!anim || !anim->isBakedInCorpseBatch())
                     actor.getPtr().getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
-                world->setActorCollisionMode(actor.getPtr(), true,
-                    !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).isDeathAnimationFinished());
+                if (!anim || !anim->isBakedInCorpseBatch() || !isDead || !stats.isDeathAnimationFinished())
+                    world->setActorCollisionMode(actor.getPtr(), true, !stats.isDeathAnimationFinished());
 
                 if (!actor.getPositionAdjusted())
                 {
@@ -2358,10 +2377,10 @@ namespace MWMechanics
                 }
 
                 ctrl.update(duration);
-                if (deferCombatFatigue)
+                if (deferCombatFatigue && !isDead)
                     updateFatigue(actor.getPtr(), duration, false);
 
-                updateVisibility(actor.getPtr(), ctrl);
+                updateVisibility(actor.getPtr(), ctrl, anim);
             }
 
             if (playerCharacter)
@@ -2441,6 +2460,10 @@ namespace MWMechanics
             CreatureStats& stats = cls.getCreatureStats(actor.getPtr());
 
             if (!stats.isDead())
+                continue;
+
+            if (stats.isDeathAnimationFinished() && stats.mBrutalDeferredDeathVoiceTicks == 0
+                && actor.getCharacterController().isDead())
                 continue;
 
             if (stats.mBrutalDeferredDeathVoiceTicks > 0)

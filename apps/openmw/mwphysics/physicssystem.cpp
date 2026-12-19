@@ -2777,7 +2777,6 @@ namespace MWPhysics
         {
             MWWorld::Ptr ptr;
             std::optional<osg::Vec3f> position;
-            std::vector<std::pair<std::string, osg::Matrixf>> poses;
             bool diedWhileDown;
         };
         std::vector<Update> updates;
@@ -2927,7 +2926,7 @@ namespace MWPhysics
             }
             // Reanchoring the scene root still needs the cached world-space
             // skeleton even when the physical parts themselves did not move.
-            updates.push_back({ ptr, position, poses.empty() ? ragdoll->getLastBonePoses() : poses, diedWhileDown });
+            updates.push_back({ ptr, position, diedWhileDown });
         }
         for (const auto& ptr : cancel)
             stopNpcRagdoll(ptr);
@@ -2937,15 +2936,17 @@ namespace MWPhysics
             if (update.position)
                 ++tel.ragdollMoveObjectCalls;
             const auto ptr = update.position ? world->moveObject(update.ptr, *update.position, false, false) : update.ptr;
-            if (!mRagdolls.contains(ptr.mRef))
+            const auto found = mRagdolls.find(ptr.mRef);
+            if (found == mRagdolls.end())
                 continue;
             if (auto* animation = world->getAnimation(ptr); animation && animation->isRagdollPose())
             {
-                if (!update.poses.empty())
+                const auto& cachedPoses = found->second->getLastBonePosesRef();
+                if (!cachedPoses.empty())
                 {
                     ++tel.ragdollPoseSyncs;
-                    animation->setRagdollBoneWorldMatrices(update.poses);
-                    tel.ragdollBoneWrites += static_cast<std::uint32_t>(update.poses.size());
+                    animation->setRagdollBoneWorldMatrices(cachedPoses);
+                    tel.ragdollBoneWrites += static_cast<std::uint32_t>(cachedPoses.size());
                 }
             }
             if (update.diedWhileDown)

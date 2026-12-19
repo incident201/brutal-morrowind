@@ -103,7 +103,12 @@ namespace SceneUtil
     void Skeleton::updateBoneMatrices(unsigned int traversalNumber)
     {
         if (traversalNumber != mLastFrameNumber)
-            mNeedToUpdateBoneMatrices = true;
+        {
+            // Inactive skeletons (e.g. sleeping ragdolls) only dirty bone matrices
+            // via bumpPoseVersion() / markDirty() / forceUpdateBoneMatrices().
+            if (mActive != Inactive)
+                mNeedToUpdateBoneMatrices = true;
+        }
 
         mLastFrameNumber = traversalNumber;
 
@@ -141,6 +146,8 @@ namespace SceneUtil
 
     void Skeleton::setActive(ActiveType active)
     {
+        if (mActive == Inactive && active != Inactive)
+            mNeedToUpdateBoneMatrices = true;
         mActive = active;
     }
 

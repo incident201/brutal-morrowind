@@ -32,6 +32,7 @@ namespace MWRender
         }
 
         virtual bool pose(osg::Geometry* buffer, unsigned frame) const = 0;
+        virtual bool isPoseUnchanged(unsigned frame) const { return false; }
 
     private:
         friend class CutRim;
@@ -41,6 +42,8 @@ namespace MWRender
         mutable std::mutex mMutex;
         std::array<osg::ref_ptr<osg::Geometry>, 3> mDraw;
         unsigned mLastTraversal = sQuery;
+        std::size_t mLastBufferIndex = 3;
+        std::uint64_t mPoseRevision = 0;
         mutable osg::ref_ptr<osg::Geometry> mPick;
     };
 
@@ -62,10 +65,12 @@ namespace MWRender
 
     private:
         bool pose(osg::Geometry* buffer, unsigned frame) const override;
+        bool isPoseUnchanged(unsigned frame) const override;
         struct Patch
         {
             osg::ref_ptr<osg::Geometry> skin;
             std::vector<unsigned> corners;
+            mutable std::uint64_t lastPoseRevision = 0;
         };
         std::vector<Patch> mPatches;
     };

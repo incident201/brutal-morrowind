@@ -1006,6 +1006,45 @@ namespace MWPhysics
                 mWallPinCarry = {};
         }
 
+        void collectCalmBodies(std::vector<JPH::Body*>& outSleep) const override
+        {
+            if (mSimulatedAge < 2.5 || mWallPinned || mWallPinCarry.status == WallPinCarryStatus::Carrying
+                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+                return;
+            // Only deactivate an entire articulated fragment once every active body in it
+            // has been calm for >= 0.75s, so a single moving ragdoll in a large pile does
+            // not hold the whole Jolt island awake indefinitely.
+            std::array<bool, 7> fragHasActive{};
+            std::array<bool, 7> fragCalm{};
+            for (unsigned f = 0; f < mCalmTime.size(); ++f)
+                fragCalm[f] = (mCalmTime[f] >= .75f && !mFootWoken[f]);
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+            {
+                const auto* body = mBodies[i];
+                if (!body || !body->IsActive() || !body->IsDynamic())
+                    continue;
+                const unsigned f = fragmentIndex(i);
+                if (f >= fragCalm.size())
+                    continue;
+                fragHasActive[f] = true;
+                if (!fragCalm[f])
+                    continue;
+                const auto lv = body->GetLinearVelocity();
+                const auto av = body->GetAngularVelocity();
+                if (lv.LengthSq() >= 16.f || av.LengthSq() >= .64f || lv.GetZ() <= -6.f)
+                    fragCalm[f] = false;
+            }
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+            {
+                auto* body = mBodies[i];
+                if (!body || !body->IsActive() || !body->IsDynamic())
+                    continue;
+                const unsigned f = fragmentIndex(i);
+                if (f < fragCalm.size() && fragHasActive[f] && fragCalm[f])
+                    outSleep.push_back(body);
+            }
+        }
+
         void wakeAllForUnpin(const JPH::Vec3& nudge) override
         {
             mWallPinned = false;

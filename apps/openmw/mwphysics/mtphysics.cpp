@@ -1398,6 +1398,31 @@ namespace MWPhysics
                 else
                 {
                     mCrowdCalmTime = 0.f;
+                    // Per-fragment calm sleep inside large piles: even while 1-5 corpses or
+                    // severed limbs are still moving under hits/kicks/footsteps, put calm
+                    // neighbours (>= 0.75s at rest) back to sleep so they return to CorpseBatcher
+                    // instead of holding a 1000-body Jolt island awake.
+                    std::vector<JPH::Body*> calmBodies;
+                    for (const auto* action : mRagdollActions)
+                        action->collectCalmBodies(calmBodies);
+                    if (calmBodies.size() >= 11)
+                    {
+                        std::vector<JPH::BodyID> toSleep;
+                        toSleep.reserve(calmBodies.size());
+                        auto& iface = mWorld.GetBodyInterfaceNoLock();
+                        for (JPH::Body* body : calmBodies)
+                        {
+                            if (!body || !body->IsActive() || !body->IsDynamic())
+                                continue;
+                            if (const auto* holder = getUserPointer(body); holder && holder->isLivingRagdoll())
+                                continue;
+                            iface.SetLinearAndAngularVelocity(
+                                body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                            toSleep.push_back(body->GetID());
+                        }
+                        if (!toSleep.empty())
+                            iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
+                    }
                 }
             }
             else

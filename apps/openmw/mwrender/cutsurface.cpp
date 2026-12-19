@@ -45,12 +45,14 @@ namespace MWRender
                 buffer->getTexCoordArray(7)->setVertexBufferObject(vbo);
         }
         mLastTraversal = sQuery;
+        mLastBufferIndex = mDraw.size();
     }
 
     void CutSurface::invalidatePose()
     {
         std::lock_guard lock(mMutex);
         mLastTraversal = sQuery;
+        mLastBufferIndex = mDraw.size();
     }
 
     osg::Geometry* CutSurface::pickBuffer() const
@@ -94,10 +96,26 @@ namespace MWRender
 
     osg::Geometry* CutSurface::drawBuffer(unsigned frame)
     {
-        auto& buffer = mDraw[frame % mDraw.size()];
-        if (buffer && mLastTraversal != frame && pose(buffer.get(), frame))
+        if (mLastBufferIndex < mDraw.size() && mDraw[mLastBufferIndex])
+        {
+            if (mLastTraversal == frame || isPoseUnchanged(frame))
+            {
+                mLastTraversal = frame;
+                return mDraw[mLastBufferIndex].get();
+            }
+        }
+        const std::size_t slot = mLastBufferIndex < mDraw.size()
+            ? (mLastBufferIndex + 1) % mDraw.size()
+            : frame % mDraw.size();
+        auto& buffer = mDraw[slot];
+        if (buffer && pose(buffer.get(), frame))
+        {
             mLastTraversal = frame;
-        return buffer.get();
+            mLastBufferIndex = slot;
+            ++mPoseRevision;
+            return buffer.get();
+        }
+        return mLastBufferIndex < mDraw.size() ? mDraw[mLastBufferIndex].get() : buffer.get();
     }
 
     void CutSurface::accept(osg::PrimitiveFunctor& functor) const
@@ -209,6 +227,24 @@ namespace MWRender
             CutSurface::accept(visitor);
     }
 
+    bool CutRim::isPoseUnchanged(unsigned frame) const
+    {
+        if (mPatches.empty())
+            return true;
+        for (const auto& patch : mPatches)
+        {
+            auto* surface = dynamic_cast<CutSurface*>(patch.skin.get());
+            if (!surface)
+                return false;
+            std::unique_lock<std::mutex> lock(surface->mMutex);
+            if (!surface->drawBuffer(frame))
+                return false;
+            if (surface->mPoseRevision == 0 || surface->mPoseRevision != patch.lastPoseRevision)
+                return false;
+        }
+        return true;
+    }
+
     bool CutRim::pose(osg::Geometry* buffer, unsigned frame) const
     {
         auto* output = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
@@ -221,6 +257,7 @@ namespace MWRender
             {
                 lock = std::unique_lock(surface->mMutex);
                 mesh = surface->drawBuffer(frame);
+                patch.lastPoseRevision = surface->mPoseRevision;
             }
             if (!mesh)
                 return false;

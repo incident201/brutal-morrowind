@@ -26,6 +26,11 @@ namespace Loading
     class Listener;
 }
 
+namespace MWRender
+{
+    class Animation;
+}
+
 namespace MWWorld
 {
     class Ptr;
@@ -229,7 +234,8 @@ namespace MWMechanics
         float mSneakTimer = 0; // Times update of sneak icon
         float mSneakSkillTimer = 0; // Times sneak skill progress from "avoid notice"
 
-        void updateVisibility(const MWWorld::Ptr& ptr, CharacterController& ctrl) const;
+        void updateVisibility(const MWWorld::Ptr& ptr, CharacterController& ctrl,
+            MWRender::Animation* cachedAnim = nullptr) const;
 
         void adjustMagicEffects(const MWWorld::Ptr& creature, float duration) const;
 

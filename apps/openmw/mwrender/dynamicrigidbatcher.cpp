@@ -188,6 +188,48 @@ namespace MWRender
 
             if (normSrc && normDst)
             {
+                // Fast path for rigid / uniformly-scaled transforms (99.9% of ragdoll bones & props):
+                // pre-scale the 3x3 basis once per instance so inner loop needs no per-vertex sqrt().
+                const float r0Len2 = m00 * m00 + m01 * m01 + m02 * m02;
+                const float r1Len2 = m10 * m10 + m11 * m11 + m12 * m12;
+                const float r2Len2 = m20 * m20 + m21 * m21 + m22 * m22;
+                const float d01 = m00 * m10 + m01 * m11 + m02 * m12;
+                const float d02 = m00 * m20 + m01 * m21 + m02 * m22;
+                const float d12 = m10 * m20 + m11 * m21 + m12 * m22;
+                const float tol = 1e-3f * std::max(1.f, r0Len2);
+                const bool uniformOrtho = r0Len2 > 1e-12f
+                    && std::abs(r0Len2 - r1Len2) <= tol && std::abs(r0Len2 - r2Len2) <= tol
+                    && std::abs(d01) <= tol && std::abs(d02) <= tol && std::abs(d12) <= tol;
+
+                if (uniformOrtho)
+                {
+                    const float invScale = 1.f / std::sqrt(r0Len2);
+                    const float n00 = m00 * invScale, n01 = m01 * invScale, n02 = m02 * invScale;
+                    const float n10 = m10 * invScale, n11 = m11 * invScale, n12 = m12 * invScale;
+                    const float n20 = m20 * invScale, n21 = m21 * invScale, n22 = m22 * invScale;
+                    for (std::size_t i = 0; i < count; ++i)
+                    {
+                        const float nx = normSrc[i].x(), ny = normSrc[i].y(), nz = normSrc[i].z();
+                        normDst[i].set(
+                            nx * n00 + ny * n10 + nz * n20,
+                            nx * n01 + ny * n11 + nz * n21,
+                            nx * n02 + ny * n12 + nz * n22);
+                    }
+                    if (tangSrc && tangDst)
+                    {
+                        for (std::size_t i = 0; i < count; ++i)
+                        {
+                            const float tx = tangSrc[i].x(), ty = tangSrc[i].y(), tz = tangSrc[i].z();
+                            tangDst[i].set(
+                                tx * n00 + ty * n10 + tz * n20,
+                                tx * n01 + ty * n11 + tz * n21,
+                                tx * n02 + ty * n12 + tz * n22,
+                                tangSrc[i].w());
+                        }
+                    }
+                    return;
+                }
+
                 // Cofactor matrix of upper-left 3x3 handles non-uniform scale accurately;
                 // since det > 0 is enforced upstream, normalizing gives the exact unit normal.
                 const float n00 = m11 * m22 - m12 * m21;
@@ -1829,7 +1871,10 @@ namespace MWRender
                     {
                         auto geom = piece.sourceGeom.get();
                         auto parent = piece.directParent.get();
-                        if (!geom || geom->getNumParents() == 0 || (parent && !parent->containsNode(geom)))
+                        if (!geom || geom->getNumParents() == 0
+                            || (parent
+                                && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
+                                                               : !parent->containsNode(geom))))
                         {
                             dirty = true;
                             break;
@@ -2236,10 +2281,10 @@ namespace MWRender
                     totalJobs += p.part->pending.size();
                 std::vector<MergedInstanceJob> jobs;
                 jobs.reserve(totalJobs);
-                std::vector<std::uint32_t> subVertCounts;
-                std::vector<std::uint32_t> subIdxCounts;
-                std::vector<std::uint32_t> subVertCursor;
-                std::vector<std::uint32_t> subIdxCursor;
+                auto& subVertCounts = mScratchSubVertCounts;
+                auto& subIdxCounts = mScratchSubIdxCounts;
+                auto& subVertCursor = mScratchSubVertCursor;
+                auto& subIdxCursor = mScratchSubIdxCursor;
 
                 for (std::size_t piIdx = 0; piIdx < mergedPlans.size(); ++piIdx)
                 {

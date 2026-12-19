@@ -11,6 +11,7 @@
 
 namespace JPH
 {
+    class Body;
     class PhysicsSystem;
 }
 
@@ -92,6 +93,7 @@ namespace MWPhysics
             JPH::RVec3& outWallPos, JPH::Vec3& outWallNormal, JPH::BodyID& outSurfaceId) const = 0;
         virtual void clearWallPinCarry() = 0;
         virtual void setWallPinned(bool pinned) = 0;
+        virtual void collectCalmBodies(std::vector<JPH::Body*>& /*outSleep*/) const {}
         virtual void wakeAllForUnpin(const JPH::Vec3& nudge) = 0;
         virtual void inherit(const RagdollStepAction& previous, RagdollEnhancement::ConeTwist* removed,
             JPH::PhysicsSystem* world = nullptr) = 0;

@@ -220,9 +220,11 @@ namespace SceneUtil
                 if (ctx.uploadedTag != expectedTag)
                 {
                     if (s.usedBytes > ctx.capacity)
+                    {
                         ctx.capacity = std::max<std::size_t>(256u * 1024u, std::max(s.usedBytes, ctx.capacity * 2));
-                    ext->glBufferData(
-                        GL_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.capacity), nullptr, GL_STREAM_DRAW_ARB);
+                        ext->glBufferData(
+                            GL_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.capacity), nullptr, GL_STREAM_DRAW_ARB);
+                    }
                     ext->glBufferSubData(
                         GL_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(s.usedBytes), s.staging.data());
                     ctx.uploadedTag = expectedTag;
@@ -242,10 +244,12 @@ namespace SceneUtil
                     {
                         const std::size_t idxBytes = s.usedIndices * sizeof(std::uint32_t);
                         if (idxBytes > ctx.eboCapacity)
+                        {
                             ctx.eboCapacity
                                 = std::max<std::size_t>(128u * 1024u, std::max(idxBytes, ctx.eboCapacity * 2));
-                        ext->glBufferData(GL_ELEMENT_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.eboCapacity),
-                            nullptr, GL_STREAM_DRAW_ARB);
+                            ext->glBufferData(GL_ELEMENT_ARRAY_BUFFER_ARB, static_cast<std::ptrdiff_t>(ctx.eboCapacity),
+                                nullptr, GL_STREAM_DRAW_ARB);
+                        }
                         ext->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER_ARB, 0, static_cast<std::ptrdiff_t>(idxBytes),
                             s.indexStaging.data());
                         ctx.uploadedEboTag = expectedTag;

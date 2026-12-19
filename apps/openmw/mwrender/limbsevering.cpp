@@ -7,6 +7,7 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadarmo.hpp>
 #include <osg/ValueObject>
+#include <cstring>
 #include <limits>
 
 namespace MWRender
@@ -92,6 +93,10 @@ namespace MWRender
         std::vector<osg::Matrixd> initialInverse, toLocal;
         std::vector<osg::ref_ptr<osg::Geometry>> sampled;
         std::vector<unsigned> traversal;
+        std::vector<std::uint64_t> poseRevision;
+        std::vector<unsigned> checkedFrame;
+        std::vector<bool> checkedUnchanged;
+        std::vector<std::vector<osg::Matrixf>> cachedMatrices;
         std::vector<unsigned> targets, distal, owners;
         std::vector<unsigned> islandRegions;
         unsigned skinnedRims = 0;
@@ -134,6 +139,81 @@ namespace MWRender
             return {};
         }
 
+        bool captureRegionMatrices(unsigned region, const BoneWorld& skeleton, std::vector<osg::Matrixf>& out) const
+        {
+            out.clear();
+            const auto anchor = skeleton(anchors[region]);
+            if (!anchor)
+                return false;
+            out.push_back(*anchor);
+            if (rig)
+            {
+                for (const auto& [name, bone] : bonePoses)
+                {
+                    if (bone.region == region)
+                    {
+                        if (const auto m = skeleton(name))
+                            out.push_back(*m);
+                        else
+                            return false;
+                    }
+                }
+            }
+            else
+            {
+                if (const auto cur = pose(rigidAnchor, region, skeleton))
+                    out.push_back(*cur);
+                else
+                    return false;
+            }
+            for (const auto& cut : cuts)
+            {
+                if (const auto p = skeleton(cut.parent))
+                    out.push_back(*p);
+                else
+                    return false;
+                if (const auto c = skeleton(cut.child))
+                    out.push_back(*c);
+                else
+                    return false;
+            }
+            return true;
+        }
+
+        bool isPoseUnchanged(unsigned region, unsigned frame, const BoneWorld& skeleton)
+        {
+            if (frame == CutSurface::sQuery || region >= sampled.size() || !sampled[region])
+                return false;
+            if (region < checkedFrame.size() && checkedFrame[region] == frame)
+                return checkedUnchanged[region];
+            if (checkedFrame.size() <= region)
+            {
+                checkedFrame.resize(region + 1, CutSurface::sQuery);
+                checkedUnchanged.resize(region + 1, false);
+                cachedMatrices.resize(region + 1);
+                poseRevision.resize(region + 1, 0);
+            }
+            checkedFrame[region] = frame;
+            if (cachedMatrices[region].empty())
+            {
+                checkedUnchanged[region] = false;
+                return false;
+            }
+            std::vector<osg::Matrixf> current;
+            current.reserve(cachedMatrices[region].size());
+            if (!captureRegionMatrices(region, skeleton, current) || current.size() != cachedMatrices[region].size())
+            {
+                checkedUnchanged[region] = false;
+                return false;
+            }
+            const bool same = std::memcmp(
+                current.data(), cachedMatrices[region].data(), current.size() * sizeof(osg::Matrixf)) == 0;
+            checkedUnchanged[region] = same;
+            if (same)
+                traversal[region] = frame;
+            return same;
+        }
+
         osg::Geometry* sample(unsigned region, unsigned frame, const BoneWorld& skeleton,
             const std::optional<osg::Vec3d>& origin = {})
         {
@@ -170,6 +250,21 @@ namespace MWRender
                 if (auto* tangents = dynamic_cast<osg::Vec4Array*>(sampled[region]->getTexCoordArray(7)))
                     for (auto& t : *tangents) t = osg::Vec4f(osg::Matrixd::transform3x3(
                         osg::Vec3f(t.x(), t.y(), t.z()), correction), t.w());
+            }
+            if (frame != CutSurface::sQuery && sampled[region])
+            {
+                if (poseRevision.size() <= region)
+                {
+                    poseRevision.resize(region + 1, 0);
+                    checkedFrame.resize(region + 1, CutSurface::sQuery);
+                    checkedUnchanged.resize(region + 1, false);
+                    cachedMatrices.resize(region + 1);
+                }
+                ++poseRevision[region];
+                if (!captureRegionMatrices(region, skeleton, cachedMatrices[region]))
+                    cachedMatrices[region].clear();
+                checkedFrame[region] = frame;
+                checkedUnchanged[region] = false;
             }
             return sampled[region];
         }
@@ -321,6 +416,17 @@ namespace MWRender
         std::vector<BoundVertex> vertices;
         unsigned side = 0;
         bool decal = false;
+        mutable std::uint64_t lastSourceRevision = 0;
+
+        bool isPoseUnchanged(unsigned frame) const override
+        {
+            std::lock_guard sourceLock(source->mutex);
+            if (!source->isPoseUnchanged(side, frame, source->bones))
+                return false;
+            return side < source->poseRevision.size()
+                && source->poseRevision[side] != 0
+                && source->poseRevision[side] == lastSourceRevision;
+        }
 
         bool pose(osg::Geometry* buffer, unsigned frame) const override
         {
@@ -382,6 +488,8 @@ namespace MWRender
                 if (outT)
                     outT->dirty();
                 buffer->dirtyBound();
+                if (frame != CutSurface::sQuery && side < source->poseRevision.size())
+                    lastSourceRevision = source->poseRevision[side];
                 return true;
             }
             return false;
@@ -427,6 +535,9 @@ namespace MWRender
             std::vector<Derived> mDerived;
             std::string mAnchor;
             unsigned mRegion = 0;
+            mutable std::vector<std::uint64_t> mLastSourceRevisions;
+            mutable osg::Matrixf mLastAnchorMatrix;
+            mutable bool mHasCachedAnchor = false;
 
             SkinCap() = default;
             SkinCap(const SkinCap& copy, const osg::CopyOp& op)
@@ -434,6 +545,27 @@ namespace MWRender
             {
             }
             META_Object(MWRender, SkinCap)
+
+            bool isPoseUnchanged(unsigned frame) const override
+            {
+                if (!mHasCachedAnchor || mLinks.empty() || mLastSourceRevisions.size() != mLinks.size())
+                    return false;
+                const auto bone = mLinks.begin()->first->bones(mAnchor);
+                if (!bone || std::memcmp(bone->ptr(), mLastAnchorMatrix.ptr(), sizeof(osg::Matrixf)) != 0)
+                    return false;
+                std::size_t idx = 0;
+                for (const auto& [source, _] : mLinks)
+                {
+                    std::lock_guard lock(source->mutex);
+                    if (!source->isPoseUnchanged(mRegion, frame, source->bones))
+                        return false;
+                    if (mRegion >= source->poseRevision.size() || source->poseRevision[mRegion] == 0
+                        || source->poseRevision[mRegion] != mLastSourceRevisions[idx])
+                        return false;
+                    ++idx;
+                }
+                return true;
+            }
 
             bool pose(osg::Geometry* buffer, unsigned frame) const override
             {
@@ -443,12 +575,17 @@ namespace MWRender
                 if (!bone || !points || !normals)
                     return false;
                 const auto inverse = osg::Matrixd::inverse(*bone);
+                std::vector<std::uint64_t> revs;
+                if (frame != CutSurface::sQuery)
+                    revs.reserve(mLinks.size());
                 for (const auto& [source, links] : mLinks)
                 {
                     std::lock_guard lock(source->mutex);
                     const auto* sampled = source->sample(mRegion, frame, source->bones);
                     if (!sampled)
                         return false;
+                    if (frame != CutSurface::sQuery)
+                        revs.push_back(mRegion < source->poseRevision.size() ? source->poseRevision[mRegion] : 0);
                     const auto& skin = *static_cast<const osg::Vec3Array*>(sampled->getVertexArray());
                     for (const auto& link : links)
                         (*points)[link.output] = interpolate(skin, link) * inverse;
@@ -469,6 +606,12 @@ namespace MWRender
                 points->dirty();
                 normals->dirty();
                 buffer->dirtyBound();
+                if (frame != CutSurface::sQuery)
+                {
+                    mLastAnchorMatrix = *bone;
+                    mHasCachedAnchor = true;
+                    mLastSourceRevisions = std::move(revs);
+                }
                 return true;
             }
         };

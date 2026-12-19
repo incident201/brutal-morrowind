@@ -30,8 +30,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -532,17 +534,27 @@ namespace MWPhysics
         JPH::ShapeRefC makeHeadShape(float radius)
         {
             // A sphere rolls almost indefinitely on a level floor after a
-            // cut. Use a faceted skull with a narrower jaw and rounded edges.
-            // Keep the neck attachment and the saved bone frame unchanged.
+            // cut. Use a compact faceted skull with a narrower jaw and rounded
+            // edges (20 vertices instead of 62) cached by radius.
+            const int key = static_cast<int>(std::lround(radius * 100.f));
+            static std::mutex sCacheMutex;
+            static std::unordered_map<int, JPH::ShapeRefC> sCache;
+            std::lock_guard lock(sCacheMutex);
+            auto& cached = sCache[key];
+            if (cached)
+                return cached;
+
             JPH::Array<JPH::Vec3> points;
-            constexpr int segments = 12;
-            for (int ring = -2; ring <= 2; ++ring)
+            constexpr int segments = 6;
+            points.reserve(3 * segments + 2);
+            for (int ring = -1; ring <= 1; ++ring)
             {
-                const float latitude = ring * (JPH::JPH_PI / 6);
-                const float width = radius * std::cos(latitude) * (ring == -2 ? .82f : 1.f);
+                const float latitude = ring * (JPH::JPH_PI / 4);
+                const float width = radius * std::cos(latitude) * (ring == -1 ? .82f : 1.f);
+                const float phase = (ring & 1) ? (JPH::JPH_PI / segments) : 0.f;
                 for (int j = 0; j < segments; ++j)
                 {
-                    const float angle = j * (2 * JPH::JPH_PI / segments);
+                    const float angle = j * (2 * JPH::JPH_PI / segments) + phase;
                     points.emplace_back(width * std::cos(angle), radius * std::sin(latitude),
                         width * std::sin(angle));
                 }
@@ -552,7 +564,8 @@ namespace MWPhysics
             const auto shape = JPH::ConvexHullShapeSettings(points, .3f).Create();
             if (shape.HasError())
                 throw std::runtime_error("Invalid head collision shape");
-            return alignWithBone(shape.Get());
+            cached = alignWithBone(shape.Get());
+            return cached;
         }
 
         // A cut creates rigid triangles in head-bone space. They already
@@ -592,32 +605,35 @@ namespace MWPhysics
                     return {};
                 local.push_back(vertex);
             }
+            // Use a compact single-hull circumscribing polytope for the two outer
+            // hemispheres of the capsule (74 vertices instead of 228): keeps one
+            // ConvexHullShape (no overlapping compound subshape contacts, clean pile
+            // settling, bounded self-collision clearance) while cutting hull points ~3x.
             JPH::Array<JPH::Vec3> points;
-            points.reserve(local.size() + 228);
-            constexpr int longitudes = 16, latitudes = 8;
-            // A nearest grid vertex has directional support at least
-            // cos(pi/longitudes)*cos(pi/(2*latitudes)). Inflating by its inverse
-            // makes the polytope contain the sphere, rather than cut into it.
-            // Translating its copies to both cap centres also contains the full
-            // original capsule. At radii 4/5 the excess is at most .159/.198 units.
+            constexpr int longitudes = 12, latitudes = 6;
+            points.reserve(local.size() + 2 * (1 + (latitudes / 2) * longitudes));
             const float radius = capsule.GetRadius()
                 / (std::cos(JPH::JPH_PI / longitudes) * std::cos(JPH::JPH_PI / (2 * latitudes)));
             for (int endpoint : { -1, 1 })
-                for (int latitude = 0; latitude <= latitudes; ++latitude)
+            {
+                const int latBegin = endpoint > 0 ? 0 : latitudes / 2;
+                const int latEnd = endpoint > 0 ? latitudes / 2 : latitudes;
+                for (int latitude = latBegin; latitude <= latEnd; ++latitude)
                 {
                     const float angle = JPH::JPH_PI * latitude / latitudes;
-                    const float y = latitude == 0 ? float(1)
-                        : latitude == latitudes ? float(-1) : std::cos(angle);
-                    const float ring = latitude == 0 || latitude == latitudes ? float(0) : std::sin(angle);
-                    const int count = ring == 0 ? 1 : longitudes;
+                    const float y = latitude == 0 ? 1.f
+                        : latitude == latitudes ? -1.f : std::cos(angle);
+                    const float ring = (latitude == 0 || latitude == latitudes) ? 0.f : std::sin(angle);
+                    const int count = ring == 0.f ? 1 : longitudes;
                     for (int longitude = 0; longitude < count; ++longitude)
                     {
-                        const float around = (2 * JPH::JPH_PI) * longitude / longitudes;
+                        const float around = (2.f * JPH::JPH_PI) * longitude / longitudes;
                         points.emplace_back(radius * ring * std::cos(around),
                             endpoint * capsule.GetHalfHeightOfCylinder() + radius * y,
                             radius * ring * std::sin(around));
                     }
                 }
+            }
             points.insert(points.end(), local.begin(), local.end());
             auto hull = JPH::ConvexHullShapeSettings(points, .15f).Create();
             if (hull.HasError())
