@@ -1,5 +1,6 @@
 #include "animation.hpp"
 #include "corpsebatcher.hpp"
+#include "npcweaponpreload.hpp"
 
 #include <components/sceneutil/templateref.hpp>
 
@@ -1110,19 +1111,11 @@ namespace MWRender
 
     namespace
     {
-        struct PairedClip
-        {
-            VFS::Path::NormalizedView mName;
-            std::shared_ptr<const SceneUtil::KeyframeHolder> mKeyframes;
-            std::shared_ptr<const SceneUtil::AnimBlendRules> mRules;
-        };
-
         // Only immutable resources can be loaded in parallel. The actor, scene graph
         // and animation priority order are all handled by the calling thread.
         void loadPairedClips(Resource::ResourceSystem& resources, std::vector<PairedClip>& clips)
         {
             auto* keyframes = resources.getKeyframeManager();
-            auto* rules = resources.getAnimBlendRulesManager();
             size_t missing = 0;
             for (auto& clip : clips)
             {
@@ -1130,18 +1123,6 @@ namespace MWRender
                 if (!clip.mKeyframes)
                     ++missing;
             }
-
-            const auto load = [&](PairedClip& clip, SceneUtil::AnimBlendRules::ParseCache& parsed) {
-                if (!clip.mKeyframes)
-                    clip.mKeyframes = keyframes->get(clip.mName);
-                if (clip.mKeyframes->mTextKeys.empty() || clip.mKeyframes->mKeyframeControllers.empty())
-                    return;
-                VFS::Path::Normalized config(clip.mName);
-                config.changeExtension(VFS::Path::ExtensionView("yaml"));
-                // These clips have their own rules. Applying the same file as an
-                // override just duplicates the rule list for every actor.
-                clip.mRules = rules->loadRules(config, &parsed);
-            };
 
             // Subsequent actors normally hit the cache. Avoid launching tasks
             // for them or for a few extra clips supplied by a mod.
@@ -1152,7 +1133,7 @@ namespace MWRender
             {
                 SceneUtil::AnimBlendRules::ParseCache parsed;
                 for (auto& clip : clips)
-                    load(clip, parsed);
+                    clip.load(resources, parsed);
                 return;
             }
 
@@ -1164,7 +1145,7 @@ namespace MWRender
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= clips.size())
                         return;
-                    load(clips[index], parsed);
+                    clips[index].load(resources, parsed);
                 }
             };
             std::vector<std::future<void>> tasks;

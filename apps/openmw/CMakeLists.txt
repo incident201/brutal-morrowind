@@ -18,7 +18,7 @@ set(OPENMW_HEADERS
 source_group(apps/openmw FILES main.cpp androidmain.cpp ${OPENMW_SOURCES} ${OPENMW_HEADERS} ${OPENMW_RESOURCES})
 
 add_openmw_dir (mwrender
-    actors objects sceneryrepair sackskin corpsebatcher dynamicrigidbatcher renderingmanager animation rotatecontroller sky skyutil npcanimation playerviewcollision clinchpose npcguardpose npcguardtwopose swordwallcontact objectgrip npcblood brutalblood cutsurface limbsevering esm4npcanimation vismask
+    actors objects npcweaponpreload sceneryrepair sackskin corpsebatcher dynamicrigidbatcher renderingmanager animation rotatecontroller sky skyutil npcanimation playerviewcollision clinchpose npcguardpose npcguardtwopose swordwallcontact objectgrip npcblood brutalblood cutsurface limbsevering esm4npcanimation vismask
     creatureanimation effectmanager util renderinginterface pathgrid rendermode weaponanimation weaponactoranimation
     projectilemodel screenshotmanager
     joltdebugdraw globalmap characterpreview camera localmap water terrainstorage ripplesimulation

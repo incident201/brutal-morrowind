@@ -21,6 +21,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwrender/testcutsurface.cpp
     mwrender/testlimbsevering.cpp
     mwrender/testplayerview.cpp
+    mwrender/testnpcweaponpreload.cpp
     mwrender/testreleasedequipment.cpp
 
     mwphysics/testpeacefulpass.cpp

@@ -19,6 +19,7 @@
 #include "dynamicrigidbatcher.hpp"
 #include "esm4npcanimation.hpp"
 #include "npcanimation.hpp"
+#include "npcweaponpreload.hpp"
 #include "sceneryrepair.hpp"
 #include "vismask.hpp"
 
@@ -26,12 +27,13 @@ namespace MWRender
 {
 
     Objects::Objects(Resource::ResourceSystem* resourceSystem, const osg::ref_ptr<osg::Group>& rootNode,
-        SceneUtil::UnrefQueue& unrefQueue)
+        SceneUtil::UnrefQueue& unrefQueue, SceneUtil::WorkQueue& workQueue)
         : mRootNode(rootNode)
         , mResourceSystem(resourceSystem)
         , mUnrefQueue(unrefQueue)
         , mCorpseBatcher(std::make_unique<CorpseBatcher>(rootNode, unrefQueue))
         , mDynamicRigidBatcher(std::make_unique<DynamicRigidBatcher>(rootNode, unrefQueue))
+        , mWeaponPreloader(std::make_shared<NpcWeaponPreloader>(*resourceSystem, workQueue))
     {
         mCorpseBatcher->setDynamicRigidBatcher(mDynamicRigidBatcher.get());
     }
@@ -175,6 +177,11 @@ namespace MWRender
         }
     }
 
+    void Objects::updateWeaponPreloads()
+    {
+        mWeaponPreloader->update();
+    }
+
     void Objects::insertNPC(const MWWorld::Ptr& ptr)
     {
         insertBegin(ptr);
@@ -191,6 +198,7 @@ namespace MWRender
             osg::ref_ptr<NpcAnimation> anim = new NpcAnimation(
                 ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), mResourceSystem);
 
+            anim->setWeaponPreloader(mWeaponPreloader);
             NpcAnimation* listener = anim.get();
             anim->setCorpseBatcher(mCorpseBatcher.get());
             if (mObjects.emplace(ptr.mRef, std::move(anim)).second)

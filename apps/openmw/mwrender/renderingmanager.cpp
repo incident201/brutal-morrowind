@@ -347,7 +347,7 @@ namespace MWRender
         mRecastMesh = std::make_unique<RecastMesh>(mRootNode, Settings::navigator().mEnableRecastMeshRender);
         mPathgrid = std::make_unique<Pathgrid>(mRootNode);
 
-        mObjects = std::make_unique<Objects>(mResourceSystem, sceneRoot, unrefQueue);
+        mObjects = std::make_unique<Objects>(mResourceSystem, sceneRoot, unrefQueue, *mWorkQueue);
         SceneUtil::RigGeometry::setWorldSkinRoot(sceneRoot, Mask_Actor);
 
         if (getenv("OPENMW_DONT_PRECOMPILE") == nullptr)
@@ -857,8 +857,11 @@ namespace MWRender
         }
 
         if (mObjects)
+        {
+            mObjects->updateWeaponPreloads();
             if (auto* batcher = mObjects->getCorpseBatcher())
                 batcher->update();
+        }
 
         updateNavMesh();
         updateRecastMesh();

@@ -27,6 +27,7 @@ namespace MWWorld
 namespace SceneUtil
 {
     class UnrefQueue;
+    class WorkQueue;
 }
 
 namespace MWRender
@@ -35,6 +36,7 @@ namespace MWRender
     class Animation;
     class CorpseBatcher;
     class DynamicRigidBatcher;
+    class NpcWeaponPreloader;
 
     class Objects
     {
@@ -54,19 +56,21 @@ namespace MWRender
         SceneUtil::UnrefQueue& mUnrefQueue;
         std::unique_ptr<CorpseBatcher> mCorpseBatcher;
         std::unique_ptr<DynamicRigidBatcher> mDynamicRigidBatcher;
+        std::shared_ptr<NpcWeaponPreloader> mWeaponPreloader;
 
         CellNodeGroup& getOrCreateCellGroup(const MWWorld::CellStore* cell);
         void insertBegin(const MWWorld::Ptr& ptr);
 
     public:
         Objects(Resource::ResourceSystem* resourceSystem, const osg::ref_ptr<osg::Group>& rootNode,
-            SceneUtil::UnrefQueue& unrefQueue);
+            SceneUtil::UnrefQueue& unrefQueue, SceneUtil::WorkQueue& workQueue);
         ~Objects();
 
         /// @param allowLight If false, no lights will be created, and particles systems will be removed.
         void insertModel(const MWWorld::Ptr& ptr, const std::string& model, bool allowLight = true);
 
         void insertNPC(const MWWorld::Ptr& ptr);
+        void updateWeaponPreloads();
         void insertCreature(const MWWorld::Ptr& ptr, const std::string& model, bool weaponsShields);
 
         Animation* getAnimation(const MWWorld::Ptr& ptr);

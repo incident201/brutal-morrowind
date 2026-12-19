@@ -1,4 +1,5 @@
 #include "npcanimation.hpp"
+#include "npcweaponpreload.hpp"
 #include "projectilemodel.hpp"
 #include "griparms.hpp"
 #include "npcblood.hpp"
@@ -1775,6 +1776,7 @@ namespace MWRender
             && mPtr == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson();
         mViewmodelSet = brutalPlayerArms ? brutalViewmodelSet() : BrutalViewmodel_Default;
         mNpcPairedModel.clear();
+        mWeaponPreloads.clear();
         mArrowMount.reset();
         mNpcBowEquipped = false;
         mStandUpArmLowering = 0.f;
@@ -1928,6 +1930,7 @@ namespace MWRender
             {
                 mNpcPairedModel = smodel;
                 updateNpcPairedFamily();
+                refreshWeaponPreloads();
             }
         }
         else if (!isWerewolf && mPtr == MWMechanics::getPlayer() && mViewMode == VM_Normal
@@ -1943,6 +1946,64 @@ namespace MWRender
         mWeaponAnimationTime->updateStartTime();
     }
 
+    void NpcAnimation::setWeaponPreloader(const std::shared_ptr<NpcWeaponPreloader>& preloader)
+    {
+        mWeaponPreloader = preloader;
+        refreshWeaponPreloads();
+    }
+
+    void NpcAnimation::removeFromScene()
+    {
+        // Release requests before the deferred destruction of this animation.
+        mWeaponPreloads.clear();
+        mWeaponPreloader.reset();
+        ActorAnimation::removeFromScene();
+    }
+
+    void NpcAnimation::refreshWeaponPreloads()
+    {
+        if (mNpcPairedModel.empty() || mWeaponPreloader.expired())
+            return;
+        const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+        for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Weapon); it != inventory.end(); ++it)
+            preloadWeapon(*it);
+    }
+
+    void NpcAnimation::preloadWeapon(const MWWorld::ConstPtr& item)
+    {
+        // The equipped family is already bound. Family names are string
+        // literals. No inventory or actor reference goes to the worker.
+        const auto family = MWMechanics::NpcPairedCombat::family(item.get<ESM::Weapon>()->mBase->mData.mType);
+        if (family.empty() || family == getNpcPairedFamily() || mWeaponPreloads.contains(family)
+            || mPtr.getClass().getNpcStats(mPtr).isDead())
+            return;
+        if (auto preloader = mWeaponPreloader.lock())
+            mWeaponPreloads.emplace(family, preloader->request(family, mBeastRace));
+    }
+
+    void NpcAnimation::itemAdded(const MWWorld::ConstPtr& item, int count)
+    {
+        ActorAnimation::itemAdded(item, count);
+        if (!mNpcPairedModel.empty() && item.getType() == ESM::Weapon::sRecordId && count > 0)
+            preloadWeapon(item);
+    }
+
+    void NpcAnimation::itemRemoved(const MWWorld::ConstPtr& item, int count)
+    {
+        ActorAnimation::itemRemoved(item, count);
+        if (mWeaponPreloads.empty() || item.getType() != ESM::Weapon::sRecordId || item.getCellRef().getCount())
+            return;
+        const auto family = MWMechanics::NpcPairedCombat::family(item.get<ESM::Weapon>()->mBase->mData.mType);
+        const auto request = mWeaponPreloads.find(family);
+        if (request == mWeaponPreloads.end())
+            return;
+        const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+        for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Weapon); it != inventory.end(); ++it)
+            if (MWMechanics::NpcPairedCombat::family(it->get<ESM::Weapon>()->mBase->mData.mType) == family)
+                return;
+        mWeaponPreloads.erase(request);
+    }
+
     bool NpcAnimation::skipAdditionalAnimation(const VFS::Path::Normalized& kf) const
     {
         // The player loads this reaction explicitly on the full-body rig.
@@ -1954,14 +2015,7 @@ namespace MWRender
         // A wounded beast likewise keeps its stance and walk and fights with the wounded attacks.
         const std::string_view path = kf.value();
         if (path.starts_with("animations/brutal_paired/"))
-        {
-            // Keep the planted feet and tail of the beast skeleton.
-            if (path.find("/beast/") != std::string_view::npos)
-                return !mBeastRace;
-            if (path.find("/human/") != std::string_view::npos)
-                return mBeastRace;
-            return false;
-        }
+            return !PairedClip::matchesSkeleton(path, mBeastRace);
         if (!mBeastRace)
             return false;
         if (path.starts_with("animations/brutal_npc_bow/walk") || path.starts_with("animations/brutal_npc_bow/run"))

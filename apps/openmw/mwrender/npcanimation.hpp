@@ -54,11 +54,17 @@ namespace MWRender
     struct DecapitationGeometry;
     struct LimbSeveringGeometry;
     class ClippedRenderPrewarm;
+    class NpcWeaponPreloader;
+    struct PreloadedWeaponClips;
 
     class NpcAnimation : public WeaponActorAnimation, public MWWorld::InventoryStoreListener
     {
     public:
         void equipmentChanged() override;
+        void setWeaponPreloader(const std::shared_ptr<NpcWeaponPreloader>& preloader);
+        void itemAdded(const MWWorld::ConstPtr& item, int count) override;
+        void itemRemoved(const MWWorld::ConstPtr& item, int count) override;
+        void removeFromScene() override;
 
     public:
         typedef std::map<ESM::PartReferenceType, std::string> PartBoneMap;
@@ -270,6 +276,10 @@ namespace MWRender
         bool mBodyAwareness = false;
         bool mShadowOnly = false;
         bool mBeastRace = false; // Khajiit/Argonian anatomy: keeps the Morrowind gait.
+        std::weak_ptr<NpcWeaponPreloader> mWeaponPreloader;
+        std::map<std::string_view, std::shared_ptr<const PreloadedWeaponClips>> mWeaponPreloads;
+        void refreshWeaponPreloads();
+        void preloadWeapon(const MWWorld::ConstPtr& item);
         bool skipAdditionalAnimation(const VFS::Path::Normalized& kf) const override;
         bool mBodyAwarenessHiddenForClinch = false;
         void updateBodyAwarenessClinchVisibility();
