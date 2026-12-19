@@ -53,6 +53,42 @@ namespace MWRender
             }
         };
 
+        // After the initial jolt a heavy hit shifts the upper body's balance.
+        // Track the displaced pose, then release it without restarting on light hits.
+        struct Lean
+        {
+            Vec angle, velocity, target;
+            float hold = 0.f;
+
+            void push(Vec tilt)
+            {
+                target = limit(tilt, 42.f);
+                hold = .32f;
+            }
+
+            void approach(const Vec& goal, float rate, float dt)
+            {
+                // Exact critically damped step, preserving velocity on a second hit.
+                const Vec delta = angle - goal;
+                const Vec step = (velocity + delta * rate) * dt;
+                const float decay = std::exp(-rate * dt);
+                angle = goal + (delta + step) * decay;
+                velocity = (velocity - step * rate) * decay;
+            }
+
+            void advance(float dt)
+            {
+                const float held = std::min(dt, hold);
+                if (held > 0.f)
+                {
+                    approach(target, 38.f, held);
+                    hold -= held;
+                }
+                if (dt > held)
+                    approach(Vec(), 24.f, dt - held);
+            }
+        };
+
         bool canReact(const MWMechanics::CreatureStats& stats)
         {
             return Settings::game().mBrutalEnabled && !stats.isDead() && !stats.getKnockedDown() && !stats.isParalyzed()
@@ -159,7 +195,8 @@ namespace MWRender
             Count
         };
         std::array<Bone, Count> bones;
-        Spring torso, head, headLag, followThrough;
+        Spring torso, head, headLag;
+        Lean lean;
         std::array<Spring, 2> arm, leg;
         float age = 0.f;
         bool applied = false;
@@ -287,13 +324,15 @@ namespace MWRender
             torso.impulse(response * force);
             if (heavySource)
             {
-                // A heavy swing carries the shoulders past the initial recoil. Use the
-                // approach side even when the contact lies close to the spine axis.
+                // Carry the shoulders along the swing. A lateral slash bends the
+                // spine sideways, while a thrust retains its forward direction.
                 Vec reach = *heavySource - *waist;
                 reach.z() = 0.f;
                 reach.normalize();
-                const Vec twist = spine * ((reach ^ direction) * up);
-                followThrough.impulse((response + twist * 10.f) * (force * (low ? .6f : 1.f)));
+                const Vec tangent = up ^ reach;
+                const Vec sweep = (spine ^ tangent) * (tangent * direction);
+                const Vec tilt = low ? response * .6f : response + sweep * leverage + bend * 5.f;
+                lean.push(tilt * force);
             }
             if (headHit)
                 head.impulse((bend * 16.f + torque * 19.f) * force);
@@ -304,8 +343,8 @@ namespace MWRender
         void apply(ActorAnimation& actor)
         {
             const Vec initial = limit(torso.angle, 18.f);
-            const Vec body = limit(initial + followThrough.angle, 30.f);
-            const Vec nod = limit(head.angle + headLag.angle - initial * .33f, 21.f);
+            const Vec body = limit(initial + lean.angle, 48.f);
+            const Vec nod = limit(head.angle + headLag.angle - initial * .33f - lean.angle * .18f, 21.f);
             applied = true;
             // A blow can get past a raised shield. Leave both hands and their
             // common ancestors to guard IK until it releases the weapon.
@@ -406,8 +445,7 @@ namespace MWRender
         // Do not suddenly transfer residual rotation back to the hands on release.
         pose.braced |= stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
         pose.torso.advance(10.f * dt);
-        // Peak at 160 ms, then return to neutral at the end of the pose (650 ms).
-        pose.followThrough.advance(4.85f * dt);
+        pose.lean.advance(dt);
         pose.head.advance(15.f * dt);
         pose.headLag.advance(8.f * dt);
         for (auto& arm : pose.arm)
