@@ -10581,6 +10581,10 @@ namespace MWMechanics
 
         if (!mHeadTrackTarget.isEmpty())
         {
+            // Solve the gaze from the underlying pose. Feeding last frame's hit
+            // recoil into the smoothed yaw pulls the head back against the blow.
+            if (auto* actor = dynamic_cast<MWRender::ActorAnimation*>(mAnimation))
+                actor->ActorAnimation::restoreTransientPose();
             const osg::Vec3f headPos = mAnimation->getNodeWorldTransform("Bip01 Head")->getTrans();
 
             osg::Vec3f direction;

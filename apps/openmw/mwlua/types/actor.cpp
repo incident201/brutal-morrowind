@@ -2131,7 +2131,14 @@ namespace MWLua
                             const auto direction = strikeDirection(attackerPtr, *lethalPoint, impact, stroke, slashRight);
                             const float power = .34f + .27f * std::clamp(strength, 0.f, 1.f)
                                 + .42f * std::min(loss / 36.f, 1.f) + (powered ? .35f : charged ? .20f : 0.f);
-                            animation->addHitImpulse(*lethalPoint, direction, part, power * (weak ? .50f : 1.f));
+                            const bool melee = sourceType == MWMechanics::DamageSourceType::Melee && !weak;
+                            std::optional<osg::Vec3f> heavySource;
+                            if (melee && (charged || powered))
+                                heavySource = attackerPtr.getRefData().getPosition().asVec3();
+                            // Keep the lateral recoil visible through the stock backward flinch.
+                            const float scale = melee ? 1.45f : stats.getHitRecovery() ? .75f : 1.f;
+                            animation->addHitImpulse(
+                                *lethalPoint, direction, part, power * scale * (weak ? .50f : 1.f), heavySource);
                         }
                     }
                     if (worldBlood && successful && aliveBefore && physicalHealthDamage > 0.f)

@@ -65,7 +65,8 @@ namespace MWRender
         osg::Vec3f runAnimation(float duration) override;
         void removeFromScene() override;
         void restoreTransientPose() override;
-        void addHitImpulse(const osg::Vec3f& point, const osg::Vec3f& direction, int part, float force);
+        void addHitImpulse(const osg::Vec3f& point, const osg::Vec3f& direction, int part, float force,
+            const std::optional<osg::Vec3f>& heavySource);
 
         virtual bool canSeverLegs() const;
         void clearCuts();

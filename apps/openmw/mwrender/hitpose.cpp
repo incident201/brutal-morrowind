@@ -159,7 +159,7 @@ namespace MWRender
             Count
         };
         std::array<Bone, Count> bones;
-        Spring torso, head, follow;
+        Spring torso, head, headLag, followThrough;
         std::array<Spring, 2> arm, leg;
         float age = 0.f;
         bool applied = false;
@@ -192,7 +192,8 @@ namespace MWRender
                     bones[Neck].node = it->second.get();
         }
 
-        void strike(const ActorAnimation& actor, const Vec& point, const Vec& direction, int part, float force)
+        void strike(const ActorAnimation& actor, const Vec& point, const Vec& direction, int part, float force,
+            const std::optional<Vec>& heavySource)
         {
             const auto neck = bones[Neck].position();
             const auto waist = bones[Waist].position();
@@ -284,16 +285,27 @@ namespace MWRender
                 head.impulse(curl * (force * 10.f));
             }
             torso.impulse(response * force);
+            if (heavySource)
+            {
+                // A heavy swing carries the shoulders past the initial recoil. Use the
+                // approach side even when the contact lies close to the spine axis.
+                Vec reach = *heavySource - *waist;
+                reach.z() = 0.f;
+                reach.normalize();
+                const Vec twist = spine * ((reach ^ direction) * up);
+                followThrough.impulse((response + twist * 10.f) * (force * (low ? .6f : 1.f)));
+            }
             if (headHit)
                 head.impulse((bend * 16.f + torque * 19.f) * force);
             // Slower secondary motion lets the head lag behind the ribs.
-            follow.impulse(response * (force * .45f));
+            headLag.impulse(response * (force * .45f));
         }
 
         void apply(ActorAnimation& actor)
         {
-            const Vec body = limit(torso.angle, 18.f);
-            const Vec nod = limit(head.angle + follow.angle - body * .33f, 21.f);
+            const Vec initial = limit(torso.angle, 18.f);
+            const Vec body = limit(initial + followThrough.angle, 30.f);
+            const Vec nod = limit(head.angle + headLag.angle - initial * .33f, 21.f);
             applied = true;
             // A blow can get past a raised shield. Leave both hands and their
             // common ancestors to guard IK until it releases the weapon.
@@ -353,7 +365,8 @@ namespace MWRender
         mHitPose.reset();
     }
 
-    void ActorAnimation::addHitImpulse(const Vec& point, const Vec& direction, int part, float force)
+    void ActorAnimation::addHitImpulse(const Vec& point, const Vec& direction, int part, float force,
+        const std::optional<Vec>& heavySource)
     {
         Vec stroke = direction;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
@@ -375,7 +388,7 @@ namespace MWRender
         mHitPose->age = 0.f;
         mHitPose->paired = pairedGrip(mPtr);
         mHitPose->braced = stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
-        mHitPose->strike(*this, point, stroke, part, force * (stats.getHitRecovery() ? .75f : 1.f));
+        mHitPose->strike(*this, point, stroke, part, force, heavySource);
     }
 
     void ActorAnimation::updateHitPose(float dt)
@@ -393,8 +406,10 @@ namespace MWRender
         // Do not suddenly transfer residual rotation back to the hands on release.
         pose.braced |= stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
         pose.torso.advance(10.f * dt);
+        // Peak at 160 ms, then return to neutral at the end of the pose (650 ms).
+        pose.followThrough.advance(4.85f * dt);
         pose.head.advance(15.f * dt);
-        pose.follow.advance(8.f * dt);
+        pose.headLag.advance(8.f * dt);
         for (auto& arm : pose.arm)
             arm.advance(13.f * dt);
         for (auto& leg : pose.leg)
