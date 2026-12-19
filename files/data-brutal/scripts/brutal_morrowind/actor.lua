@@ -82,6 +82,17 @@ return {
         onLoad = function() reaction = nil end,
     },
     eventHandlers = {BrutalImpulse = begin, BrutalNativeImpact = nativeImpact,
+        BrutalKickImpactTrack = function(data)
+            if not settings.get('enabled') then return end
+            if types.Actor.isDead(self) or not data.attacker or not data.attacker:isValid() then return end
+            reaction = {expiresAt = core.getSimulationTime() + 1, attacker = data.attacker,
+                cell = self.cell, speed = data.speed or C.pushSpeed}
+            if not watchingReaction then
+                watchingReaction = true
+                async:newUnsavableSimulationTimer(0.05, pollReaction)
+            end
+            nativePushes = nativePushes + 1
+        end,
         BrutalLegacyNpcKick=function(data)
             if not settings.get('enabled') then return end
             if types.Actor.isDead(self) then return end

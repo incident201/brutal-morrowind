@@ -769,6 +769,16 @@ namespace MWMechanics
         mActors.cancelPlayerAttackForKick(getPlayer());
     }
 
+    void MechanicsManager::armBrutalPlayerKick(const BrutalPlayerKickConfig& config)
+    {
+        mActors.armBrutalPlayerKick(getPlayer(), config);
+    }
+
+    void MechanicsManager::cancelBrutalPlayerKick()
+    {
+        mActors.cancelBrutalPlayerKick(getPlayer());
+    }
+
     void MechanicsManager::forceStateUpdate(const MWWorld::Ptr& ptr)
     {
         if (ptr.getClass().isActor())

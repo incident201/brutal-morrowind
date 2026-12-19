@@ -143,6 +143,8 @@ namespace MWMechanics
         void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason) override;
         bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) override;
         void cancelPlayerAttackForKick() override;
+        void armBrutalPlayerKick(const BrutalPlayerKickConfig& config) override;
+        void cancelBrutalPlayerKick() override;
 
         /// Attempt to play an animation group
         /// @return Success or error

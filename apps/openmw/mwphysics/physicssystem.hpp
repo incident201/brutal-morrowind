@@ -467,9 +467,11 @@ namespace MWPhysics
         void sampleNpcRagdollAnimation(float duration);
         bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity);
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker, bool continuing = false,
-            bool knockDown = false, bool slideTrip = false);
+            bool knockDown = false, bool slideTrip = false,
+            const std::optional<osg::Vec3f>& impactPoint = std::nullopt);
         bool applyNpcSuperKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
-            const MWWorld::Ptr& attacker, std::uint64_t kickId);
+            const MWWorld::Ptr& attacker, std::uint64_t kickId,
+            const std::optional<osg::Vec3f>& impactPoint = std::nullopt);
         bool applyNpcMeleeLedgePush(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
             const MWWorld::Ptr& attacker);
         std::map<std::string, double> getNpcSuperKickState(const MWWorld::Ptr& ptr) const;
@@ -491,6 +493,12 @@ namespace MWPhysics
         // or an empty Ptr; headHit reports a severed head.
         MWWorld::Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
             float minimumDot, const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart);
+        float sweepKickItem(const MWWorld::Ptr& item, const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+            osg::Vec3f& point) const;
+        float sweepKickRagdoll(const osg::Vec3f& hip, const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+            MWWorld::Ptr& outCorpse, std::size_t& outPart, osg::Vec3f& outPoint, bool& outHeadHit) const;
+        bool applyNpcRagdollKickPart(const MWWorld::Ptr& ptr, std::size_t part,
+            const osg::Vec3f& velocity, const osg::Vec3f& point);
         void debugDraw();
 
         std::vector<MWWorld::Ptr> getCollisions(const MWWorld::ConstPtr& ptr, int collisionGroup,

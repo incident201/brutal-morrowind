@@ -203,6 +203,7 @@ namespace MWRender
             if (update)
             {
                 owner->fitSprintStride();
+                owner->fitProceduralKickPose();
                 owner->fitSwordClinchPose(*visitor);
                 owner->fitPlayerGrabPose();
                 owner->fitBackstabPose(*visitor);

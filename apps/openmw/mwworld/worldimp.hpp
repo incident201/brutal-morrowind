@@ -504,9 +504,11 @@ namespace MWWorld
         MWWorld::RagdollStatus getNpcRagdollStatus(const Ptr& ptr) const override;
         bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity) override;
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
-            bool knockDown = false, bool slideTrip = false) override;
+            bool knockDown = false, bool slideTrip = false,
+            const std::optional<osg::Vec3f>& impactPoint = std::nullopt) override;
         bool applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker,
-            std::uint64_t kickId) override;
+            std::uint64_t kickId, const std::optional<osg::Vec3f>& impactPoint = std::nullopt) override;
+        bool executePlayerKickBootSweep(const PlayerKickSweepInput& input) override;
         bool applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker) override;
         std::map<std::string, double> getNpcSuperKickState(const Ptr& ptr) const override;
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const override;

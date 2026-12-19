@@ -14,6 +14,8 @@ local settings = require('scripts.brutal_morrowind.settings')
 local C = require('scripts.brutal_morrowind.config')
 local cooldown, windup = 0, nil
 local activeKick, activeKickSpeed
+local nativeKickSweep = type(types.Actor.armBrutalPlayerKick) == 'function'
+local lastKickContact, lastKickDirection = nil, nil
 
 -- Bullet time: during the finisher's slow motion the kick keeps real-time speed,
 -- so its blow lands within the two real seconds. Returns the world time scale.
@@ -414,17 +416,25 @@ local function tryKick()
         return false, lastResult
     end
     spendActionStamina(C.kickStaminaNpc)
-    cooldown, windup, lastResult = C.cooldown, C.windup, 'windup'
+    cooldown, lastResult = C.cooldown, 'windup'
+    if nativeKickSweep then
+        windup = nil
+    else
+        windup = C.windup
+    end
     kickVisualTarget = nil
     pendingKickProps = nil
-    kickVisualSeq = kickVisualSeq + 1
-    local visualSeq = kickVisualSeq
-    local visualEye, visualForward = propAimVectors()
-    nearby.asyncCastRenderingRay(async:callback(function(hit)
-        if visualSeq == kickVisualSeq and windup and hit and hit.hit and isKickableItem(hit.hitObject) then
-            kickVisualTarget = hit.hitObject
-        end
-    end), visualEye, visualEye + visualForward * (C.reach + 35), {ignore = self})
+    lastKickContact, lastKickDirection = nil, nil
+    if not nativeKickSweep then
+        kickVisualSeq = kickVisualSeq + 1
+        local visualSeq = kickVisualSeq
+        local visualEye, visualForward = propAimVectors()
+        nearby.asyncCastRenderingRay(async:callback(function(hit)
+            if visualSeq == kickVisualSeq and windup and hit and hit.hit and isKickableItem(hit.hitObject) then
+                kickVisualTarget = hit.hitObject
+            end
+        end), visualEye, visualEye + visualForward * (C.reach + 35), {ignore = self})
+    end
     self:sendEvent('BreakInvisibility', {})
     local kickGroup = 'brutal_kick'
     local kickMask = animation.BLEND_MASK.All
@@ -443,16 +453,40 @@ local function tryKick()
         kickGroup='brutal_kick1h'
         kickMask=animation.BLEND_MASK.LowerBody + animation.BLEND_MASK.Torso
     end
-    -- Dark Messiah has two kick heights: medium, and low when the view is pitched down.
-    if kickGroup=='brutal_kick1h' and camera.getPitch() >= C.lowKickPitch
-        and animation.hasGroup(self,'brutal_kick1h_low') then kickGroup='brutal_kick1h_low' end
-    if kickGroup=='brutal_kick1h_low' and C.lowWindup then windup = C.lowWindup end
+    if not nativeKickSweep then
+        -- Legacy fallback when running on an older engine without procedural pitch steering.
+        if kickGroup=='brutal_kick1h' and camera.getPitch() >= C.lowKickPitch
+            and animation.hasGroup(self,'brutal_kick1h_low') then kickGroup='brutal_kick1h_low' end
+        if kickGroup=='brutal_kick1h_low' and C.lowWindup then windup = C.lowWindup end
+    end
     if animation.hasGroup(self, kickGroup) then
         activeKick, activeKickSpeed = kickGroup, 1 / kickTimeScale()
         I.AnimationController.playBlendedAnimation(kickGroup, {
             priority = animation.PRIORITY.Scripted, blendMask = kickMask,
             startPoint = 0, speed = activeKickSpeed, autoDisable = true, loops = 0,
         })
+        if nativeKickSweep then
+            local superKickId = 0
+            if superKickAvailable and settings.get('superKickEnabled') and settings.get('adrenalineEnabled')
+                and settings.get('ragdollEnabled') and I.BrutalAdrenaline
+                and I.BrutalAdrenaline.status().ready then
+                superKickSerial = superKickSerial + 1
+                superKickId = math.floor(core.getRealTime() * 1000) * 256 + superKickSerial % 256
+            end
+            types.Actor.armBrutalPlayerKick(self, {
+                pushSpeed = C.pushSpeed,
+                superKickSpeed = settings.get('superKickSpeed'),
+                ragdollKickSpeed = C.ragdollKickSpeed,
+                healthDamage = C.healthDamage,
+                superKickHealthDamage = C.superKickHealthDamage,
+                fatigueDamage = C.fatigueDamage,
+                superKickId = superKickId,
+                ragdollEnabled = settings.get('ragdollEnabled') == true,
+                dynamicProps = physicsAvailable and settings.get('dynamicProps') == true,
+                combatSounds = settings.get('combatSounds') == true,
+                kickAlwaysRagdoll = settings.get('kickAlwaysRagdoll') == true,
+            })
+        end
     end
     -- The engine plays Dark Messiah's Leg_Swoosh at its own sound-script level.
     if settings.get('combatSounds') then core.sound.playSound3d('Swish', self) end
@@ -623,7 +657,10 @@ local function update(dt)
     local werewolf = types.NPC.isWerewolf(self)
     if not settings.get('kickEnabled') or werewolf then
         windup, kickVisualTarget, pendingKickProps, bootStrike = nil, nil, nil, nil
-        if activeKick then animation.cancel(self,activeKick);activeKick,activeKickSpeed=nil,nil end
+        if activeKick then
+            animation.cancel(self,activeKick);activeKick,activeKickSpeed=nil,nil
+            if nativeKickSweep then types.Actor.cancelBrutalPlayerKick(self) end
+        end
     end
     if not settings.get('shieldBashEnabled') or werewolf then
         if bash then animation.cancel(self,'brutal_shieldbash') end
@@ -632,6 +669,7 @@ local function update(dt)
     if pairedAction()then
         -- A queued local hit must not leak into the paired action after its
         -- animation was rejected by native ownership.
+        if activeKick and nativeKickSweep then types.Actor.cancelBrutalPlayerKick(self) end
         windup,bash,bashWindup,activeKick,activeKickSpeed,bashVisualTarget=nil,nil,nil,nil,nil,nil
         pendingKickProps, bootStrike = nil, nil
     end
@@ -756,11 +794,27 @@ return {
         end,
         status = function() return {cooldown = cooldown, result = lastResult, strikes = strikes,
             physicsAvailable = physicsAvailable, superKickAvailable = superKickAvailable,
-            kicking = windup ~= nil or activeKick ~= nil, bashing = bash ~= nil, bashes = bashes, ragdollHits = ragdollHits} end,
+            kicking = windup ~= nil or activeKick ~= nil, bashing = bash ~= nil, bashes = bashes, ragdollHits = ragdollHits,
+            lastContact = lastKickContact, lastDirection = lastKickDirection} end,
     },
     eventHandlers = {
         BrutalPhysicsAvailable = function(data)
             physicsAvailable, superKickAvailable = data.available, data.superKick == true
+        end,
+        BrutalPlayerKickResolved = function(data)
+            if not settings.get('kickEnabled') then return end
+            lastResult = data.result or 'miss'
+            strikes = strikes + 1
+            lastKickContact = data.hitPos
+            lastKickDirection = data.direction
+            if data.superKickId and data.superKickId > 0 and I.BrutalAdrenaline then
+                if I.BrutalAdrenaline.reserveSuperKick(data.superKickId) then
+                    self:sendEvent('BrutalSuperKickResolved', {
+                        kickId = data.superKickId,
+                        accepted = data.superKickAccepted == true,
+                    })
+                end
+            end
         end,
         -- The engine confirmed that this kick struck a ragdoll corpse or severed head.
         BrutalRagdollKickLanded = function(data)
@@ -797,9 +851,11 @@ return {
         onSave = function() return {cooldown = cooldown} end,
         onLoad = function(data)
             core.sendGlobalEvent('BrutalPhysicsQuery', {player = self})
+            if nativeKickSweep then types.Actor.cancelBrutalPlayerKick(self) end
             cooldown = data and math.min(C.cooldown, math.max(0, data.cooldown or 0)) or 0
             windup, lastResult, pendingKickProps = nil, 'ready', nil
             bash, bashWindup = nil, nil
+            lastKickContact, lastKickDirection = nil, nil
         end,
     },
 }

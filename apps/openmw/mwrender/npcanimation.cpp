@@ -4826,6 +4826,583 @@ namespace MWRender
         }
     }
 
+    namespace
+    {
+        float kickSmoothstep(float x)
+        {
+            x = std::clamp(x, 0.f, 1.f);
+            return x * x * (3.f - 2.f * x);
+        }
+
+        float lowKickWeight(float elevation)
+        {
+            return kickSmoothstep((osg::DegreesToRadians(9.3f) - elevation) / osg::DegreesToRadians(22.f));
+        }
+
+        float computeKickElevationFromPitch(float camPitch)
+        {
+            constexpr float kLevelElev = 0.1623156f; // +9.3 deg (authored brutal_kick1h peak)
+            if (camPitch <= 0.f)
+            {
+                const float u = kickSmoothstep(-camPitch / osg::DegreesToRadians(35.f));
+                return kLevelElev + u * osg::DegreesToRadians(16.7f);
+            }
+            // Linearly and predictably steer the leg downward from chest height (+9.3 deg)
+            // through waist/table/crate/knee angles all the way into a steep floor stomp (-72 deg).
+            const float elev = kLevelElev - camPitch * 1.12f;
+            return std::clamp(elev, osg::DegreesToRadians(-72.f), osg::DegreesToRadians(26.f));
+        }
+
+        struct KickPosePlan
+        {
+            bool valid = false;
+            float pelvisYawFix = 0.f;
+            osg::Vec3f pelvisShift{ 0.f, 0.f, 0.f };
+            float pelvisDrop = 0.f;
+            float spineLean = 0.f;
+            float footPitch = 0.f;
+            float stomp = 0.f;
+            float straighten = 0.f;
+            osg::Vec3f hip1{ 0.f, 0.f, 0.f };
+            osg::Vec3f knee1{ 0.f, 0.f, 0.f };
+            osg::Vec3f foot1{ 0.f, 0.f, 0.f };
+            osg::Vec3f newKnee{ 0.f, 0.f, 0.f };
+            osg::Vec3f newFoot{ 0.f, 0.f, 0.f };
+            osg::Matrixf thighRot;
+            osg::Matrixf calfRot;
+            osg::Vec3f bootLocal{ 0.f, 0.f, 0.f };
+        };
+
+        // Build row-vector rotation matrix mapping orthonormal frame (u0, n0, v0) -> (u1, n1, v1).
+        osg::Matrixf makeFrameAlignMatrix(const osg::Vec3f& u0, const osg::Vec3f& n0,
+            const osg::Vec3f& u1, const osg::Vec3f& n1)
+        {
+            osg::Vec3f v0 = n0 ^ u0;
+            osg::Vec3f v1 = n1 ^ u1;
+            if (v0.normalize() < 1e-4f || v1.normalize() < 1e-4f)
+                return osg::Matrixf::identity();
+            // For row vectors: r_new = r_old * (F0^T * F1) where rows of F0 are u0, n0, v0.
+            // So entry (i, j) = u0[i]*u1[j] + n0[i]*n1[j] + v0[i]*v1[j].
+            osg::Matrixf m = osg::Matrixf::identity();
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    m(i, j) = u0[i] * u1[j] + n0[i] * n1[j] + v0[i] * v1[j];
+            return m;
+        }
+
+        KickPosePlan computeKickPosePlan(std::string_view group, float kickTime, float currentElevRad,
+            const osg::Vec3f& pelvis, const osg::Vec3f& lHip,
+            const osg::Vec3f& rHip, const osg::Vec3f& rKnee, const osg::Vec3f& rFoot,
+            const std::optional<osg::Vec3f>& rToe, float heightScale)
+        {
+            KickPosePlan out;
+            if (group != "brutal_kick1h" && group != "brutal_kick")
+                return out;
+
+            const float peakBaseElev = (group == "brutal_kick")
+                ? osg::DegreesToRadians(19.5f)
+                : osg::DegreesToRadians(9.3f);
+            const float restFootElev = osg::DegreesToRadians(-92.f);
+            const float footSpan = std::max(peakBaseElev - restFootElev, 0.1f);
+            const float sFoot = std::clamp((currentElevRad - restFootElev) / footSpan, 0.10f, 1.25f);
+            const float stomp = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(40.f)) / osg::DegreesToRadians(20.f));
+            // Smoothly straighten pelvis twist & crooked roundhouse chamber as the kick aims downward.
+            const float straighten = lowKickWeight(currentElevRad)
+                * kickSmoothstep(kickTime / 0.12f) * (1.f - kickSmoothstep((kickTime - 0.64f) / 0.19f));
+            out.stomp = stomp;
+            out.straighten = straighten;
+
+            const float dropEnv = kickSmoothstep((kickTime - 0.06f) / 0.16f)
+                * (1.f - kickSmoothstep((kickTime - 0.48f) / 0.24f));
+            out.pelvisDrop = (kickSmoothstep((0.68f - sFoot) / 0.45f) * 4.5f + stomp * 3.5f) * heightScale * dropEnv;
+            const float pelvisBack = stomp * (5.0f * heightScale) * dropEnv;
+            out.pelvisShift = osg::Vec3f(0.f, -pelvisBack, -out.pelvisDrop);
+
+            // Counter-rotate authored pelvis yaw twist on low kicks & stomps so hips stay squarely forward.
+            const osg::Vec3f hipLR = rHip - lHip;
+            const float pelYaw = std::atan2(hipLR.y(), std::max(1.f, hipLR.x()));
+            out.pelvisYawFix = -pelYaw * 0.85f * straighten;
+
+            const osg::Quat qPel(out.pelvisYawFix, osg::Z_AXIS);
+            const auto xformPel = [&](const osg::Vec3f& p) {
+                return pelvis + out.pelvisShift + qPel * (p - pelvis);
+            };
+            const osg::Vec3f hip1 = xformPel(rHip);
+            const osg::Vec3f knee1 = xformPel(rKnee);
+            const osg::Vec3f foot1 = xformPel(rFoot);
+            out.hip1 = hip1;
+            out.knee1 = knee1;
+            out.foot1 = foot1;
+
+            const float L1 = (knee1 - hip1).length();
+            const float L2 = (foot1 - knee1).length();
+            if (L1 < 1.f || L2 < 1.f)
+                return out;
+
+            const osg::Vec3f fv = foot1 - hip1;
+            const float D = fv.length();
+            const float baseFootElev = std::atan2(fv.z(), fv.y());
+            const float swing = std::max(0.f, baseFootElev - restFootElev);
+
+            // For steep downward floor stomps, cock the knee cleanly upward before driving straight down.
+            const float cock = stomp * kickSmoothstep((kickTime - 0.07f) / 0.11f)
+                * (1.f - kickSmoothstep((kickTime - 0.25f) / 0.09f));
+            const float sT = sFoot + cock * std::max(0.f, 0.50f - sFoot);
+            const float targetFootElev = restFootElev + sT * swing;
+
+            float dUse = D * (1.f - 0.08f * cock);
+            dUse = std::clamp(dUse, std::abs(L1 - L2) + 2.f, L1 + L2 - 0.5f);
+
+            // Extend from the right hip with a small natural outward stance. Use the
+            // skeleton's hip width so this stays independent of the camera and target.
+            const float hipWidth = hipLR.length();
+            const float wantX = hip1.x() + hipWidth * 0.20f;
+            const float footX = foot1.x() + (wantX - foot1.x()) * straighten;
+            const float dx = footX - hip1.x();
+            const float remYZ = std::sqrt(std::max(1.f, dUse * dUse - dx * dx));
+            float footY = hip1.y() + remYZ * std::cos(targetFootElev);
+            float footZ = hip1.z() + remYZ * std::sin(targetFootElev);
+
+            // Enforce floor clearance for both ankle and toe so the boot never sinks below ground.
+            const float toeMargin = rToe ? std::max(0.f, foot1.z() - xformPel(*rToe).z()) : 0.f;
+            const float minAnkleZ = (5.5f + std::min(toeMargin, 2.5f)) * heightScale;
+            if (footZ < minAnkleZ)
+            {
+                footZ = minAnkleZ;
+                const float dz = footZ - hip1.z();
+                const float dy = std::sqrt(std::max(1.f, remYZ * remYZ - dz * dz));
+                footY = hip1.y() + (std::cos(targetFootElev) >= 0.f ? dy : -dy);
+            }
+
+            // At full stomp the sole comes straight down. Let the knee absorb
+            // the remaining extension instead of sliding the boot along the floor.
+            const float plant = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(54.f))
+                / osg::DegreesToRadians(14.f)) * kickSmoothstep((kickTime - 0.18f) / 0.09f)
+                * (1.f - kickSmoothstep((kickTime - 0.38f) / 0.14f));
+            footY += (0.38f * (L1 + L2) - footY) * plant;
+
+            const osg::Vec3f wantFoot(footX, footY, footZ);
+            osg::Vec3f axis = wantFoot - hip1;
+            float dist = axis.normalize();
+            dist = std::clamp(dist, std::abs(L1 - L2) + 1.f, L1 + L2 - 0.2f);
+
+            // Bend forward. Keep the knee over the hip as the shin unfolds.
+            osg::Vec3f sagBend(-0.085f, -axis.z(), axis.y());
+            sagBend -= axis * (sagBend * axis);
+            if (sagBend.normalize() < 1e-3f)
+                return out;
+
+            osg::Vec3f authAxis = foot1 - hip1;
+            osg::Vec3f authBend = sagBend;
+            if (authAxis.normalize() > 1e-3f)
+            {
+                osg::Vec3f ab = (knee1 - hip1) - authAxis * ((knee1 - hip1) * authAxis);
+                if (ab.normalize() > 0.05f)
+                    authBend = ab;
+            }
+            osg::Vec3f useBend = authBend * (1.f - straighten) + sagBend * straighten;
+            useBend = useBend - axis * (useBend * axis);
+            if (useBend.normalize() < 1e-3f)
+                useBend = sagBend;
+
+            const float along = 0.5f * (dist + (L1 * L1 - L2 * L2) / dist);
+            const float h = std::sqrt(std::max(0.f, L1 * L1 - along * along));
+            out.newKnee = hip1 + axis * along + useBend * h;
+            out.newFoot = hip1 + axis * dist;
+
+            // Compute exact frame-aligned thigh & calf rotations (removing axial roll tilt as straighten -> 1).
+            osg::Vec3f oldA = knee1 - hip1;
+            osg::Vec3f oldB = foot1 - knee1;
+            osg::Vec3f newA = out.newKnee - hip1;
+            osg::Vec3f newB = out.newFoot - out.newKnee;
+            oldA.normalize();
+            oldB.normalize();
+            newA.normalize();
+            newB.normalize();
+
+            osg::Vec3f oldN = oldA ^ oldB;
+            osg::Vec3f newN = newA ^ newB;
+            if (oldN.normalize() > 0.05f && newN.normalize() > 0.05f)
+            {
+                if (oldN * newN < 0.f)
+                    newN = -newN;
+                out.thighRot = makeFrameAlignMatrix(oldA, oldN, newA, newN);
+                out.calfRot = makeFrameAlignMatrix(oldB, oldN, newB, newN);
+            }
+            else
+            {
+                osg::Quat qT, qC;
+                qT.makeRotate(oldA, newA);
+                qC.makeRotate(oldB, newB);
+                out.thighRot = osg::Matrixf::rotate(qT);
+                out.calfRot = osg::Matrixf::rotate(qC);
+            }
+
+            const float liftFrac = std::clamp(swing / footSpan, 0.f, 1.f);
+            out.spineLean = std::clamp((currentElevRad - peakBaseElev) * 0.14f,
+                0.f, osg::DegreesToRadians(6.f)) * liftFrac;
+
+            const float strikeEnv = kickSmoothstep((kickTime - 0.16f) / 0.10f)
+                * (1.f - kickSmoothstep((kickTime - 0.44f) / 0.18f));
+            out.footPitch = stomp * osg::DegreesToRadians(26.f) * strikeEnv;
+
+            // Exact boot center (midpoint of ankle & toe) matching fitProceduralKickPose().
+            out.bootLocal = out.newFoot;
+            if (rToe)
+            {
+                const osg::Vec3f toe1 = xformPel(*rToe);
+                const osg::Vec3f relToe = (toe1 - foot1) * out.calfRot;
+                const osg::Vec3f newToe = out.newFoot + osg::Quat(out.footPitch, osg::X_AXIS) * relToe;
+                out.bootLocal = (out.newFoot + newToe) * 0.5f;
+            }
+            out.valid = true;
+            return out;
+        }
+    }
+
+    void NpcAnimation::updateProceduralKickState(float duration)
+    {
+        if (mBodyAwareness || mShadowOnly || mPtr != MWMechanics::getPlayer())
+        {
+            mKickPose.active = false;
+            return;
+        }
+        std::string activeGroup;
+        if (isPlaying("brutal_kick1h"))
+            activeGroup = "brutal_kick1h";
+        else if (isPlaying("brutal_kick"))
+            activeGroup = "brutal_kick";
+        else if (isPlaying("brutal_kick1h_low"))
+            activeGroup = "brutal_kick1h_low";
+
+        if (activeGroup.empty())
+        {
+            mKickPose.active = false;
+            mKickPose.locked = false;
+            mKickPose.hasStartFoot = false;
+            mKickPose.group.clear();
+            return;
+        }
+
+        const bool justStarted = !mKickPose.active || mKickPose.group != activeGroup;
+        const float startTime = getStartTime(activeGroup);
+        const float curTime = getCurrentTime(activeGroup);
+        const float elapsed = (startTime >= 0.f && curTime >= startTime) ? (curTime - startTime) : 0.f;
+        const float camPitch = mPtr.getRefData().getPosition().rot[0];
+
+        if (justStarted)
+        {
+            mKickPose.active = true;
+            mKickPose.locked = false;
+            mKickPose.group = activeGroup;
+            mKickPose.hasStartFoot = false;
+            const NpcAnimation* body = (mViewMode == VM_FirstPerson && mBodyAwarenessAnimation)
+                ? mBodyAwarenessAnimation.get() : this;
+            if (body)
+            {
+                if (const auto foot = body->getBoneWorldMatrix("Bip01 R Foot"))
+                {
+                    const auto rootPaths = body->mObjectRoot->getParentalNodePaths();
+                    if (!rootPaths.empty())
+                    {
+                        const osg::Matrixf rootWorld = SceneUtil::computeLocalToWorldUnmasked(rootPaths.front());
+                        const osg::Vec3f footWorld = foot->getTrans();
+                        osg::Vec3f bootWorld = footWorld;
+                        if (const auto toe = body->getBoneWorldMatrix("Bip01 R Toe0"))
+                            bootWorld = (footWorld + osg::Vec3f(toe->getTrans())) * 0.5f;
+                        mKickPose.startFootLocal = bootWorld * osg::Matrixf::inverse(rootWorld);
+                        mKickPose.hasStartFoot = true;
+                    }
+                }
+            }
+        }
+
+        mKickPose.kickTime = elapsed;
+
+        // The look angle alone sets the height. Crossing a target edge during
+        // the windup must not redirect either the visible leg or its sweep.
+        const float wantElev = activeGroup == "brutal_kick1h_low"
+            ? osg::DegreesToRadians(-45.f) : computeKickElevationFromPitch(camPitch);
+        if (justStarted)
+            mKickPose.currentElevRad = wantElev;
+        else if (!mKickPose.locked && elapsed < 0.34f)
+        {
+            const float dt = std::clamp(duration, 0.f, 0.1f);
+            const float alpha = 1.f - std::exp(-22.f * dt);
+            mKickPose.currentElevRad += (wantElev - mKickPose.currentElevRad) * alpha;
+        }
+        if (elapsed >= 0.34f)
+            mKickPose.locked = true;
+    }
+
+    void NpcAnimation::notifyKickContact()
+    {
+        if (mKickPose.active)
+            mKickPose.locked = true;
+    }
+
+    void NpcAnimation::fitProceduralKickPose()
+    {
+        if (!mKickPose.active || mKickPose.group == "brutal_kick1h_low")
+            return;
+
+        const auto* baseNode = mPtr.getRefData().getBaseNode();
+        const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
+
+        std::array<NpcAnimation*, 3> bodies{};
+        if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson())
+            bodies = { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get(), nullptr };
+        else
+            bodies = { this, nullptr, nullptr };
+
+        for (auto* body : bodies)
+        {
+            if (!body || !body->mObjectRoot)
+                continue;
+            const auto group = body->getActiveGroup(BoneGroup_LowerBody);
+            if (group != "brutal_kick1h" && group != "brutal_kick")
+                continue;
+            const auto& nodes = body->getNodeMap();
+            const auto findNode = [&](const char* name) -> osg::MatrixTransform* {
+                const auto it = nodes.find(name);
+                return it != nodes.end() ? it->second.get() : nullptr;
+            };
+            auto* foot = findNode("Bip01 R Foot");
+            auto* calf = findNode("Bip01 R Calf");
+            auto* thigh = findNode("Bip01 R Thigh");
+            if (!foot || !calf || !thigh)
+                continue;
+            auto* toe = findNode("Bip01 R Toe0");
+            auto* pelvis = findNode("Bip01 Pelvis");
+            auto* spine1 = findNode("Bip01 Spine1");
+            auto* lFoot = findNode("Bip01 L Foot");
+            auto* lCalf = findNode("Bip01 L Calf");
+            auto* lThigh = findNode("Bip01 L Thigh");
+
+            const auto modelMat = [&](osg::MatrixTransform* node) -> std::optional<osg::Matrixf> {
+                auto paths = node->getParentalNodePaths(body->mObjectRoot.get());
+                if (paths.empty())
+                    return std::nullopt;
+                return osg::computeLocalToWorld(paths.front());
+            };
+            const auto parentMat = [&](osg::MatrixTransform* node) -> std::optional<osg::Matrixf> {
+                auto paths = node->getParentalNodePaths(body->mObjectRoot.get());
+                if (paths.empty() || paths.front().size() < 2)
+                    return std::nullopt;
+                auto p = paths.front();
+                p.pop_back();
+                return osg::computeLocalToWorld(p);
+            };
+
+            const auto thighM = modelMat(thigh);
+            const auto calfM = modelMat(calf);
+            const auto footM = modelMat(foot);
+            if (!thighM || !calfM || !footM)
+                continue;
+            const auto pelvisM = pelvis ? modelMat(pelvis) : std::nullopt;
+            const auto lThighM = lThigh ? modelMat(lThigh) : std::nullopt;
+            const osg::Vec3f pelPos = pelvisM ? pelvisM->getTrans() : thighM->getTrans();
+            const osg::Vec3f lHipPos = lThighM
+                ? lThighM->getTrans()
+                : (thighM->getTrans() - osg::Vec3f(13.f * heightScale, 0.f, 0.f));
+            std::optional<osg::Vec3f> toePos;
+            if (toe)
+                if (const auto toeM = modelMat(toe))
+                    toePos = toeM->getTrans();
+
+            const KickPosePlan plan = computeKickPosePlan(group, mKickPose.kickTime, mKickPose.currentElevRad,
+                pelPos, lHipPos, thighM->getTrans(), calfM->getTrans(), footM->getTrans(), toePos, heightScale);
+            if (!plan.valid)
+                continue;
+
+            const bool hasPelvisAdj = pelvis
+                && (plan.pelvisShift.length2() > 1e-5f || std::abs(plan.pelvisYawFix) > 1e-4f);
+            const bool hasLegAdj = (plan.newKnee - plan.knee1).length2() > 1e-4f
+                || (plan.newFoot - plan.foot1).length2() > 1e-4f || plan.straighten > 1e-3f;
+            if (!hasPelvisAdj && !hasLegAdj && std::abs(plan.spineLean) < 1e-4f && std::abs(plan.footPitch) < 1e-4f)
+                continue;
+
+            const auto recordAndSet = [&](osg::MatrixTransform* node, const osg::Matrixf& local) {
+                mKickSourcePose.emplace_back(node, node->getMatrix());
+                node->setMatrix(local);
+            };
+
+            // 1. Pelvis un-twist + drop/back shift on low/stomp kicks + 2-bone IK to keep the left support foot planted.
+            if (hasPelvisAdj)
+            {
+                std::optional<osg::Vec3f> lAnkleTarget;
+                if (lFoot && lCalf && lThigh)
+                    if (const auto lfM = modelMat(lFoot))
+                        lAnkleTarget = lfM->getTrans();
+
+                if (const auto pParent = parentMat(pelvis); pParent)
+                {
+                    const osg::Matrixf pModel = osg::Matrixf(pelvis->getMatrix()) * (*pParent);
+                    const osg::Vec3f pOrigin = pModel.getTrans();
+                    osg::Matrixf shifted = pModel
+                        * osg::Matrixf::translate(-pOrigin)
+                        * osg::Matrixf::rotate(osg::Quat(plan.pelvisYawFix, osg::Z_AXIS))
+                        * osg::Matrixf::translate(pOrigin + plan.pelvisShift);
+                    recordAndSet(pelvis, shifted * osg::Matrixf::inverse(*pParent));
+
+                    if (lAnkleTarget)
+                    {
+                        const auto ltParent = parentMat(lThigh);
+                        const auto ltM = modelMat(lThigh);
+                        const auto lcM = modelMat(lCalf);
+                        const auto lfM = modelMat(lFoot);
+                        if (ltParent && ltM && lcM && lfM)
+                        {
+                            const osg::Vec3f a = lcM->getTrans() - ltM->getTrans();
+                            const osg::Vec3f b = lfM->getTrans() - lcM->getTrans();
+                            osg::Vec3f curAxis = a + b;
+                            osg::Vec3f wantAxis = *lAnkleTarget - ltM->getTrans();
+                            const float curLen = curAxis.normalize();
+                            const float wantLen = std::clamp(wantAxis.normalize(),
+                                std::abs(a.length() - b.length()) + 0.5f, a.length() + b.length() - 0.1f);
+                            osg::Vec3f bend = a - curAxis * (a * curAxis);
+                            if (curLen > 0.1f && a.length() > 0.1f && b.length() > 0.1f && bend.normalize() > 0.01f)
+                            {
+                                const float along = 0.5f * (wantLen + (a.length2() - b.length2()) / wantLen);
+                                const float h = std::sqrt(std::max(0.f, a.length2() - along * along));
+                                osg::Quat swing, hipTurn, kneeTurn;
+                                swing.makeRotate(curAxis, wantAxis);
+                                const osg::Vec3f newKnee = wantAxis * along + (swing * bend) * h;
+                                hipTurn.makeRotate(a, newKnee);
+                                kneeTurn.makeRotate(b, wantAxis * wantLen - newKnee);
+                                osg::Matrixf newUpper = (*ltM) * osg::Matrixf::rotate(hipTurn);
+                                newUpper.setTrans(ltM->getTrans());
+                                osg::Matrixf newLower = (*lcM) * osg::Matrixf::rotate(kneeTurn);
+                                newLower.setTrans(ltM->getTrans() + newKnee);
+                                osg::Matrixf uLocal = newUpper * osg::Matrixf::inverse(*ltParent);
+                                uLocal.setTrans(lThigh->getMatrix().getTrans());
+                                osg::Matrixf lLocal = newLower * osg::Matrixf::inverse(newUpper);
+                                lLocal.setTrans(lCalf->getMatrix().getTrans());
+                                osg::Matrixf fLocal = (*lfM) * osg::Matrixf::inverse(newLower);
+                                fLocal.setTrans(lFoot->getMatrix().getTrans());
+                                recordAndSet(lThigh, uLocal);
+                                recordAndSet(lCalf, lLocal);
+                                recordAndSet(lFoot, fLocal);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Subtle backward spine counter-lean on high kicks only.
+            if (spine1 && std::abs(plan.spineLean) > 1e-4f)
+            {
+                if (const auto sParent = parentMat(spine1); sParent)
+                {
+                    const osg::Matrixf sModel = osg::Matrixf(spine1->getMatrix()) * (*sParent);
+                    osg::Matrixf newSpine = sModel * osg::Matrixf::rotate(osg::Quat(plan.spineLean, osg::X_AXIS));
+                    newSpine.setTrans(sModel.getTrans());
+                    osg::Matrixf sLocal = newSpine * osg::Matrixf::inverse(*sParent);
+                    sLocal.setTrans(spine1->getMatrix().getTrans());
+                    recordAndSet(spine1, sLocal);
+                }
+            }
+
+            // 3. Exact 2-bone sagittal-plane right-leg IK (straight forward knee & foot, zero leftward crook).
+            if (hasLegAdj)
+            {
+                const auto tParent = parentMat(thigh);
+                const auto curUpperM = modelMat(thigh);
+                const auto curLowerM = modelMat(calf);
+                if (tParent && curUpperM && curLowerM)
+                {
+                    osg::Matrixf newUpper = (*curUpperM) * plan.thighRot;
+                    newUpper.setTrans(curUpperM->getTrans());
+                    osg::Matrixf newLower = (*curLowerM) * plan.calfRot;
+                    newLower.setTrans(plan.newKnee);
+
+                    osg::Matrixf uLocal = newUpper * osg::Matrixf::inverse(*tParent);
+                    uLocal.setTrans(thigh->getMatrix().getTrans());
+                    osg::Matrixf lLocal = newLower * osg::Matrixf::inverse(newUpper);
+                    lLocal.setTrans(calf->getMatrix().getTrans());
+                    recordAndSet(thigh, uLocal);
+                    recordAndSet(calf, lLocal);
+                }
+            }
+
+            // 4. Stomp sole alignment (dorsiflex foot slightly so the flat sole strikes the floor).
+            if (std::abs(plan.footPitch) > 1e-4f)
+            {
+                if (const auto fParent = parentMat(foot); fParent)
+                {
+                    const osg::Matrixf curFoot = osg::Matrixf(foot->getMatrix()) * (*fParent);
+                    osg::Matrixf newFoot = curFoot * osg::Matrixf::rotate(osg::Quat(plan.footPitch, osg::X_AXIS));
+                    newFoot.setTrans(curFoot.getTrans());
+                    osg::Matrixf fLocal = newFoot * osg::Matrixf::inverse(*fParent);
+                    fLocal.setTrans(foot->getMatrix().getTrans());
+                    recordAndSet(foot, fLocal);
+                }
+            }
+
+            if (body->mSkeleton)
+                body->mSkeleton->markDirty();
+        }
+    }
+
+    bool NpcAnimation::sampleProceduralKickBoot(
+        osg::Vec3f& outBootWorld, osg::Vec3f& outHipWorld, float& outKickTime, float& outElevRad) const
+    {
+        if (!mKickPose.active || mKickPose.group.empty())
+            return false;
+        const NpcAnimation* body = (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && mBodyAwarenessAnimation)
+            ? mBodyAwarenessAnimation.get() : this;
+        if (!body || !body->mObjectRoot)
+            return false;
+        const auto rootPaths = body->mObjectRoot->getParentalNodePaths();
+        if (rootPaths.empty())
+            return false;
+        const osg::Matrixf rootWorld = SceneUtil::computeLocalToWorldUnmasked(rootPaths.front());
+
+        const std::string& group = mKickPose.group;
+        const float time = body->getCurrentTime(group);
+        if (time < 0.f)
+            return false;
+
+        const auto thighM = body->sampleBoneInModelSpace(group, "Bip01 R Thigh", time);
+        const auto calfM = body->sampleBoneInModelSpace(group, "Bip01 R Calf", time);
+        const auto footM = body->sampleBoneInModelSpace(group, "Bip01 R Foot", time);
+        if (!thighM || !calfM || !footM)
+            return false;
+        std::optional<osg::Vec3f> toePos;
+        if (const auto toeM = body->sampleBoneInModelSpace(group, "Bip01 R Toe0", time))
+            toePos = toeM->getTrans();
+
+        const auto* baseNode = mPtr.getRefData().getBaseNode();
+        const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
+        const osg::Vec3f hip = thighM->getTrans();
+        const osg::Vec3f knee = calfM->getTrans();
+        const osg::Vec3f foot = footM->getTrans();
+        const auto pelvisM = body->sampleBoneInModelSpace(group, "Bip01 Pelvis", time);
+        const auto lThighM = body->sampleBoneInModelSpace(group, "Bip01 L Thigh", time);
+        const osg::Vec3f pelPos = pelvisM ? osg::Vec3f(pelvisM->getTrans()) : hip;
+        const osg::Vec3f lHipPos = lThighM ? osg::Vec3f(lThighM->getTrans()) : (hip - osg::Vec3f(13.f * heightScale, 0.f, 0.f));
+
+        const KickPosePlan plan = computeKickPosePlan(
+            group, mKickPose.kickTime, mKickPose.currentElevRad, pelPos, lHipPos, hip, knee, foot, toePos, heightScale);
+
+        const osg::Vec3f hipLocal = plan.valid ? plan.hip1 : hip;
+        osg::Vec3f bootLocal = plan.valid ? plan.bootLocal : (toePos ? (foot + *toePos) * 0.5f : foot);
+
+        // Match the 0.25s sineOut animation entry blend when smooth transitions are enabled.
+        if (Settings::game().mSmoothAnimTransitions && mKickPose.hasStartFoot && mKickPose.kickTime < 0.25f)
+        {
+            const float u = std::clamp(mKickPose.kickTime / 0.25f, 0.f, 1.f);
+            const float w = std::sin(u * osg::PI_2f);
+            bootLocal = mKickPose.startFootLocal * (1.f - w) + bootLocal * w;
+        }
+
+        outHipWorld = hipLocal * rootWorld;
+        outBootWorld = bootLocal * rootWorld;
+        outKickTime = mKickPose.kickTime;
+        outElevRad = mKickPose.currentElevRad;
+        return true;
+    }
+
     void NpcAnimation::updateDmBodyMechanics(float duration)
     {
         mDmBody.stepAdvanced = false;
@@ -5474,6 +6051,7 @@ namespace MWRender
         if (!mBodyAwareness || mShadowOnly)
             WeaponAnimation::configureControllers(mPtr.getRefData().getPosition().rot[0] + getBodyPitchRadians());
         syncBodyAwareness(timepassed);
+        updateProceduralKickState(timepassed);
         if (mFirstPersonNeckController)
         {
             // The eye and the arms move together with the visible torso.
@@ -7059,7 +7637,26 @@ namespace MWRender
                 {
                     osg::MatrixTransform* node = found->second.get();
                     mFirstPersonNeckController = new RotateController(mObjectRoot.get());
-                    mFirstPersonNeckController->setOffsetProvider([this] { return liveBodyEyeOffset(); });
+                    mFirstPersonNeckController->setOffsetProvider([this] {
+                        osg::Vec3f offset = liveBodyEyeOffset();
+                        // The high kick leans over the support leg. That sideways eye
+                        // travel makes a low, straight shin appear to swing inward.
+                        // Read the animated ancestor here so the arms and eye stay in sync.
+                        if (mKickPose.active && mKickPose.group == "brutal_kick1h" && !useStableCrossbowCamera())
+                        {
+                            const auto* carrier = dynamic_cast<const osg::MatrixTransform*>(
+                                getNode("Brutal Camera Carrier"));
+                            if (carrier)
+                            {
+                                const osg::Vec3f travel = carrier->getMatrix().getTrans();
+                                const float low = lowKickWeight(mKickPose.currentElevRad);
+                                offset.x() -= travel.x() * low;
+                                // A deep backward lean hides a stomp behind the torso.
+                                offset.y() -= travel.y() * (0.8f * low);
+                            }
+                        }
+                        return offset;
+                    });
                     const bool dmFirstPerson = mNpcType != Type_Werewolf && MWMechanics::brutalDmFirstPerson();
                     if (dmFirstPerson)
                         mFirstPersonNeckController->setRotationCarrier(

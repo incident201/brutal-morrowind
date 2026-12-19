@@ -168,6 +168,16 @@ namespace MWRender
                 if (body && body->mSkeleton)
                     body->mSkeleton->markDirty();
         }
+        if (!mKickSourcePose.empty())
+        {
+            for (const auto& [node, source] : mKickSourcePose | std::views::reverse)
+                if (node.valid())
+                    node->setMatrix(source);
+            mKickSourcePose.clear();
+            for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get(), this })
+                if (body && body->mSkeleton)
+                    body->mSkeleton->markDirty();
+        }
         const bool wipeFitted = !mSwordWipeSourcePose.empty();
         for (const auto& [node, source] : mSwordWipeSourcePose)
             if (node.valid())

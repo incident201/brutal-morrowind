@@ -1241,6 +1241,78 @@ namespace MWLua
         });
     }
 
+    void LuaManager::playerKickActorHit(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+        const osg::Vec3f& hitPos, const osg::Vec3f& velocity, float healthDamage, float fatigueDamage,
+        bool superKick, bool alreadyRagdolled)
+    {
+        if (player.isEmpty() || target.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table hit = view.newTable();
+            hit["attacker"] = LObject(player);
+            hit["successful"] = true;
+            hit["sourceType"] = "melee";
+            hit["strength"] = 1.f;
+            hit["brutalKick"] = true;
+            hit["brutalSlide"] = false;
+            hit["brutalSuperKick"] = superKick;
+            if (!superKick && !alreadyRagdolled)
+                hit["brutalRagdollVelocity"] = velocity;
+            sol::table dmg = view.newTable();
+            dmg["health"] = healthDamage;
+            dmg["fatigue"] = fatigueDamage;
+            hit["damage"] = dmg;
+            hit["hitPos"] = hitPos;
+            sendLocalEvent(target, "Hit", hit);
+
+            if (!superKick && !alreadyRagdolled)
+            {
+                sol::table track = view.newTable();
+                track["attacker"] = LObject(player);
+                track["speed"] = std::max(1.f, osg::Vec2f(velocity.x(), velocity.y()).length());
+                sendLocalEvent(target, "BrutalKickImpactTrack", track);
+            }
+        });
+    }
+
+    void LuaManager::playerKickRagdollHit(const MWWorld::Ptr& corpse, bool head, const osg::Vec3f& hitPos,
+        const osg::Vec3f& direction, std::size_t part)
+    {
+        if (corpse.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["head"] = head;
+            data["position"] = hitPos;
+            data["direction"] = direction;
+            data["part"] = part;
+            sendLocalEvent(corpse, "BrutalRagdollKicked", data);
+        });
+    }
+
+    void LuaManager::playerKickResolved(const MWWorld::Ptr& player, std::string_view result,
+        const MWWorld::Ptr& target, const osg::Vec3f& hitPos, const osg::Vec3f& direction,
+        std::uint64_t superKickId, bool superKickAccepted, bool head)
+    {
+        if (player.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["result"] = std::string(result);
+            if (!target.isEmpty())
+                data["target"] = LObject(target);
+            data["hitPos"] = hitPos;
+            data["direction"] = direction;
+            if (superKickId != 0)
+            {
+                data["superKickId"] = static_cast<double>(superKickId);
+                data["superKickAccepted"] = superKickAccepted;
+            }
+            data["head"] = head;
+            sendLocalEvent(player, "BrutalPlayerKickResolved", data);
+        });
+    }
+
     void LuaManager::corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
         const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
         std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction)

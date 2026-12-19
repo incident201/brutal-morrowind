@@ -141,6 +141,10 @@ namespace MWPhysics
         // current physical pose. Returns its distance, or a negative value.
         float findKickPart(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot,
             std::size_t& part, osg::Vec3f& point) const;
+        // True 3D sphere sweep of the kicking boot (from -> to, radius) against all active ragdoll parts.
+        // Returns earliest sweep fraction in [0, 1] or a negative value if missed.
+        float sweepKickBoot(const osg::Vec3f& hip, const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+            std::size_t& part, osg::Vec3f& point) const;
         bool isDetachedHeadPart(std::size_t part) const;
         unsigned fragmentIndex(std::size_t part) const;
         static constexpr unsigned HeadFragment = 16;

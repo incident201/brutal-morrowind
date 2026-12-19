@@ -128,6 +128,14 @@ namespace MWLua
         void actorExternalImpact(const MWWorld::Ptr& actor, const MWWorld::Ptr& hitObject,
             const osg::Vec3f& position, const osg::Vec3f& normal, float speed) override;
         void npcKickRagdoll(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target) override;
+        void playerKickActorHit(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+            const osg::Vec3f& hitPos, const osg::Vec3f& velocity, float healthDamage, float fatigueDamage,
+            bool superKick, bool alreadyRagdolled) override;
+        void playerKickRagdollHit(const MWWorld::Ptr& corpse, bool head, const osg::Vec3f& hitPos,
+            const osg::Vec3f& direction, std::size_t part) override;
+        void playerKickResolved(const MWWorld::Ptr& player, std::string_view result,
+            const MWWorld::Ptr& target, const osg::Vec3f& hitPos, const osg::Vec3f& direction,
+            std::uint64_t superKickId, bool superKickAccepted, bool head) override;
         void corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
             const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
             std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction) override;

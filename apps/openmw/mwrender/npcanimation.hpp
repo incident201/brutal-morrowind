@@ -180,6 +180,19 @@ namespace MWRender
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mClinchSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSprintSourcePose;
+        std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mKickSourcePose;
+        struct ProceduralKickState
+        {
+            bool active = false;
+            bool locked = false;
+            float currentElevRad = 0.1623f;
+            float kickTime = 0.f;
+            bool hasStartFoot = false;
+            osg::Vec3f startFootLocal;
+            std::string group;
+        };
+        ProceduralKickState mKickPose;
+        void updateProceduralKickState(float duration);
         std::optional<float> mGroundFinisherPitch;
         float mGroundFinisherLowering = 0.f;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSwordWipeSourcePose;
@@ -595,6 +608,11 @@ namespace MWRender
         SwordClinchGeometry mSwordClinchGeometry;
         void restoreTransientPose() override;
         void fitSprintStride();
+        void fitProceduralKickPose();
+        void notifyKickContact();
+        bool sampleProceduralKickBoot(osg::Vec3f& outBootWorld, osg::Vec3f& outHipWorld,
+            float& outKickTime, float& outElevRad) const;
+        float getProceduralKickElevation() const { return mKickPose.currentElevRad; }
         void fitPlayerGrabPose();
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);

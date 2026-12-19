@@ -79,6 +79,7 @@
 
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/aiavoiddoor.hpp" //Used to tell actors to avoid doors
+#include "../mwmechanics/brutaloptions.hpp"
 #include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/levelledlist.hpp"
@@ -2140,11 +2141,12 @@ namespace MWWorld
         return mPhysics->throwPlayer(attacker, velocity);
     }
 
-    bool World::applyNpcKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, bool knockDown, bool slideTrip)
+    bool World::applyNpcKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, bool knockDown,
+        bool slideTrip, const std::optional<osg::Vec3f>& impactPoint)
     {
         if (MWMechanics::isPairedHitProtected(ptr))
             return false;
-        return mPhysics->applyNpcKick(ptr,kick,attacker,false,knockDown,slideTrip);
+        return mPhysics->applyNpcKick(ptr, kick, attacker, false, knockDown, slideTrip, impactPoint);
     }
     bool World::applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker)
     {
@@ -2153,11 +2155,428 @@ namespace MWWorld
         return mPhysics->applyNpcMeleeLedgePush(ptr, velocity, attacker);
     }
 
-    bool World::applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, std::uint64_t kickId)
+    bool World::applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, std::uint64_t kickId,
+        const std::optional<osg::Vec3f>& impactPoint)
     {
         if (MWMechanics::isPairedHitProtected(ptr))
             return false;
-        return mPhysics->applyNpcSuperKick(ptr,kick,attacker,kickId);
+        return mPhysics->applyNpcSuperKick(ptr, kick, attacker, kickId, impactPoint);
+    }
+
+    bool World::executePlayerKickBootSweep(const PlayerKickSweepInput& input)
+    {
+        const Ptr player = getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell() || !mPhysics)
+            return false;
+
+        const osg::Vec3f rawDelta = input.mCurrBoot - input.mPrevBoot;
+        const float yaw = player.getRefData().getPosition().rot[2];
+        const osg::Vec3f aimHoriz(std::sin(yaw), std::cos(yaw), 0.f);
+        const float along = rawDelta * aimHoriz;
+        const float vert = rawDelta.z();
+        const float dt = std::max(input.mDt, 1e-4f);
+        const float speedAlong = along / dt;
+        const float speedVert = vert / dt;
+
+        // Only register contact during the active outgoing thrust or downward stomp,
+        // never during initial chamber lift or leg retraction.
+        const bool low = input.mKickElevRad < osg::DegreesToRadians(-40.f);
+        const bool forwardStrike = speedAlong >= 35.f && (!low || speedVert <= 0.f);
+        const bool stompStrike = low && speedVert <= -35.f && input.mKickTime >= 0.20f;
+        if (!forwardStrike && !stompStrike)
+            return false;
+
+        // Derive the physical 3D strike direction in the player's aim yaw plane:
+        // - Steep downward stomps use the actual downward boot velocity vector.
+        // - Forward kicks follow the aimed leg thrust elevation rather than the
+        //   upward chamber lift velocity when contacting a close target early.
+        osg::Vec3f kickDir;
+        if (stompStrike)
+        {
+            kickDir = aimHoriz * std::max(along, 0.f) + osg::Vec3f(0.f, 0.f, vert);
+            if (kickDir.normalize() < 1e-3f)
+                kickDir = aimHoriz * std::cos(input.mKickElevRad)
+                    + osg::Vec3f(0.f, 0.f, std::sin(input.mKickElevRad));
+        }
+        else
+        {
+            float pitchRad = input.mKickElevRad;
+            if (input.mKickTime >= 0.25f && along > 0.f)
+            {
+                const float velPitch = std::atan2(vert, along);
+                pitchRad = std::clamp(velPitch,
+                    input.mKickElevRad - osg::DegreesToRadians(10.f),
+                    input.mKickElevRad + osg::DegreesToRadians(10.f));
+            }
+            kickDir = aimHoriz * std::cos(pitchRad) + osg::Vec3f(0.f, 0.f, std::sin(pitchRad));
+            kickDir.normalize();
+        }
+
+        const auto* baseNode = player.getRefData().getBaseNode();
+        const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
+        const float bootRadius = 8.5f * heightScale;
+
+        const osg::Vec3f sweepFrom = input.mPrevBoot;
+        const auto fractionAlong = [&](const MWPhysics::RayCastingResult& hit) {
+            // Jolt reports the point on the target. Reconstruct the centre of
+            // the sphere at impact to compare it with the other sweeps.
+            const osg::Vec3f center = hit.mHitPos + hit.mHitNormal * bootRadius;
+            return std::clamp(((center - sweepFrom) * rawDelta) / std::max(rawDelta.length2(), 1e-8f), 0.f, 1.f);
+        };
+
+        const auto hasStaticLos = [&](const osg::Vec3f& targetPt, const Ptr& targetObj) {
+            const osg::Vec3f delta = targetPt - input.mHipWorld;
+            const float dist = delta.length();
+            if (dist <= 3.f)
+                return true;
+            const osg::Vec3f dest = input.mHipWorld + delta * ((dist - std::min(dist * 0.12f, 2.5f)) / dist);
+            const auto hit = mPhysics->castRay(input.mHipWorld, dest, { player, targetObj }, {},
+                MWPhysics::Layers::SCENERY);
+            if (!hit.mHit || hit.mHitObject == targetObj)
+                return true;
+            if (!hit.mHitObject.isEmpty() && mPhysics->canHoldObject(hit.mHitObject)
+                && !hit.mHitObject.getClass().isActor() && getSceneryMass(hit.mHitObject) == 0.f)
+                return true;
+            return false;
+        };
+
+        const Ptr held = mPhysics->getHeldObject();
+        const std::array<MWWorld::ConstPtr, 1> ignorePlayer{ player };
+
+        // 1. Living actors along the boot's physical 3D path.
+        bool hasActor = false;
+        float fracActor = 2.f;
+        Ptr actorTarget;
+        osg::Vec3f actorContact;
+        {
+            const auto hit = mPhysics->castSphere(sweepFrom, input.mCurrBoot, bootRadius,
+                MWPhysics::Layers::ACTOR, 0xff, ignorePlayer);
+            if (hit.mHit && !hit.mHitObject.isEmpty() && hit.mHitObject != player
+                && hit.mHitObject.getClass().isActor()
+                && !hit.mHitObject.getClass().getCreatureStats(hit.mHitObject).isDead()
+                && !MWMechanics::isPairedHitProtected(hit.mHitObject)
+                && hasStaticLos(hit.mHitPos, hit.mHitObject))
+            {
+                hasActor = true;
+                actorTarget = hit.mHitObject;
+                actorContact = hit.mHitPos;
+                fracActor = fractionAlong(hit);
+            }
+        }
+
+        // 2. Ragdolls (corpses, severed heads, living ragdolls) via true 3D Jolt sphere sweep.
+        bool hasRagdoll = false;
+        float fracRagdoll = 2.f;
+        Ptr ragdollTarget;
+        std::size_t ragdollPart = 0;
+        osg::Vec3f ragdollContact;
+        bool ragdollHead = false;
+        if (input.mRagdollEnabled)
+        {
+            const float frac = mPhysics->sweepKickRagdoll(input.mHipWorld, sweepFrom, input.mCurrBoot, bootRadius,
+                ragdollTarget, ragdollPart, ragdollContact, ragdollHead);
+            if (frac >= 0.f && !ragdollTarget.isEmpty())
+            {
+                hasRagdoll = true;
+                fracRagdoll = frac;
+            }
+        }
+
+        // 3. Jolt world, movable scenery, already-dynamic props, doors, walls, and floor.
+        bool hasSceneryProp = false;
+        float fracSceneryProp = 2.f;
+        Ptr sceneryPropTarget;
+        osg::Vec3f sceneryPropContact;
+        bool sceneryPropIsFurniture = false;
+
+        bool hasWall = false;
+        float fracWall = 2.f;
+        osg::Vec3f wallContact;
+
+        bool hasFloorStomp = false;
+        osg::Vec3f floorContact;
+
+        {
+            const auto hit = mPhysics->castSphere(sweepFrom, input.mCurrBoot, bootRadius,
+                MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD, 0xff, ignorePlayer);
+            if (hit.mHit)
+            {
+                const float frac = fractionAlong(hit);
+                const Ptr obj = hit.mHitObject;
+                const bool isDynamicItem = !obj.isEmpty() && obj != held && input.mDynamicProps
+                    && obj.getClass().isItem(obj) && mPhysics->canHoldObject(obj);
+                const bool isMovableScenery = !obj.isEmpty() && obj != held && input.mDynamicProps
+                    && !isDynamicItem && getSceneryMass(obj) > 0.f;
+                if (isDynamicItem || isMovableScenery)
+                {
+                    hasSceneryProp = true;
+                    fracSceneryProp = frac;
+                    sceneryPropTarget = obj;
+                    sceneryPropContact = hit.mHitPos;
+                    sceneryPropIsFurniture = isMovableScenery;
+                }
+                else
+                {
+                    const bool isDoorOrCont = !obj.isEmpty()
+                        && (obj.getType() == ESM::REC_DOOR || obj.getType() == ESM::REC_CONT);
+                    if (isDoorOrCont || hit.mHitNormal.z() < 0.75f)
+                    {
+                        hasWall = true;
+                        fracWall = frac;
+                        wallContact = hit.mHitPos;
+                    }
+                    else if (kickDir.z() < -0.35f && input.mKickTime >= 0.24f)
+                    {
+                        hasFloorStomp = true;
+                        floorContact = hit.mHitPos;
+                    }
+                }
+            }
+        }
+
+        // 4. Untouched active-cell loose inventory items (no Jolt body until first impulse).
+        bool hasLoose = hasSceneryProp && !sceneryPropIsFurniture;
+        float fracLoose = hasLoose ? fracSceneryProp : 2.f;
+        Ptr looseTarget = hasLoose ? sceneryPropTarget : Ptr();
+        osg::Vec3f looseContact = hasLoose ? sceneryPropContact : osg::Vec3f();
+        if (input.mDynamicProps)
+        {
+            const osg::Vec3f seg = input.mCurrBoot - sweepFrom;
+            const osg::Vec3f pad(bootRadius, bootRadius, bootRadius);
+            const auto testItem = [&](const Ptr& item) {
+                if (item == held || item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled()
+                    || !item.getRefData().getBaseNode() || !mPhysics->canHoldObject(item))
+                    return true;
+                if (item.getType() == ESM::REC_LIGH)
+                {
+                    const auto* light = item.get<ESM::Light>()->mBase;
+                    if (!light || !(light->mData.mFlags & ESM::Light::Carry))
+                        return true;
+                }
+                const osg::Vec3f approx = item.getRefData().getPosition().asVec3();
+                if ((approx - input.mCurrBoot).length2() > 115.f * 115.f)
+                    return true;
+                const auto bounds = mRendering->getCullSafeBoundingBox(item);
+                if (!bounds.valid())
+                    return true;
+                const osg::Vec3f bmin = bounds._min - pad;
+                const osg::Vec3f bmax = bounds._max + pad;
+                float tMin = 0.f, tMax = 1.f;
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    const float d = seg[axis];
+                    if (std::abs(d) < 1e-6f)
+                    {
+                        if (sweepFrom[axis] < bmin[axis] || sweepFrom[axis] > bmax[axis])
+                            return true;
+                    }
+                    else
+                    {
+                        float t1 = (bmin[axis] - sweepFrom[axis]) / d;
+                        float t2 = (bmax[axis] - sweepFrom[axis]) / d;
+                        if (t1 > t2)
+                            std::swap(t1, t2);
+                        tMin = std::max(tMin, t1);
+                        tMax = std::min(tMax, t2);
+                        if (tMin > tMax)
+                            return true;
+                    }
+                }
+                // Empty corners of the broad-phase box (e.g. at the neck of
+                // a bottle) cannot receive an impulse. Active bodies have
+                // already been swept in the world query.
+                if (tMin >= fracLoose || mPhysics->getDynamicMass(item) > 0.f)
+                    return true;
+                osg::Vec3f contact;
+                const float fraction = mPhysics->sweepKickItem(item, sweepFrom, input.mCurrBoot, bootRadius, contact);
+                if (fraction < 0.f || fraction >= fracLoose || !hasStaticLos(contact, item))
+                    return true;
+                hasLoose = true;
+                looseTarget = item;
+                looseContact = contact;
+                fracLoose = fraction;
+                return true;
+            };
+            for (CellStore* cell : mWorldScene->getActiveCells())
+            {
+                cell->forEachType<ESM::Book>(testItem);
+                cell->forEachType<ESM::Miscellaneous>(testItem);
+                cell->forEachType<ESM::Potion>(testItem);
+                cell->forEachType<ESM::Ingredient>(testItem);
+                cell->forEachType<ESM::Apparatus>(testItem);
+                cell->forEachType<ESM::Clothing>(testItem);
+                cell->forEachType<ESM::Armor>(testItem);
+                cell->forEachType<ESM::Weapon>(testItem);
+                cell->forEachType<ESM::Lockpick>(testItem);
+                cell->forEachType<ESM::Probe>(testItem);
+                cell->forEachType<ESM::Repair>(testItem);
+                cell->forEachType<ESM::Light>(testItem);
+            }
+        }
+
+        const bool hasFurniture = hasSceneryProp && sceneryPropIsFurniture;
+        const float fracFurniture = hasFurniture ? fracSceneryProp : 2.f;
+
+        // Pick earliest dynamic target (tie-break within 0.05 fraction: Actor > Ragdoll > LooseItem > Furniture).
+        enum class Winner { None, Actor, Ragdoll, Loose, Furniture };
+        Winner winner = Winner::None;
+        float bestFrac = 2.f;
+        auto consider = [&](Winner kind, bool valid, float frac, float bias) {
+            if (!valid)
+                return;
+            if (winner == Winner::None || frac + bias < bestFrac)
+            {
+                winner = kind;
+                bestFrac = frac;
+            }
+        };
+        consider(Winner::Actor, hasActor, fracActor, -0.05f);
+        consider(Winner::Ragdoll, hasRagdoll, fracRagdoll, -0.03f);
+        consider(Winner::Loose, hasLoose, fracLoose, -0.01f);
+        consider(Winner::Furniture, hasFurniture, fracFurniture, 0.f);
+
+        MWBase::LuaManager* lua = MWBase::Environment::get().getLuaManager();
+        MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
+
+        // A solid wall strictly ahead of any dynamic target stops the boot.
+        if (hasWall && (winner == Winner::None || fracWall + 0.02f < bestFrac))
+        {
+            if (input.mCombatSounds && sndMgr)
+                sndMgr->playSound3D(wallContact, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
+            if (lua)
+                lua->playerKickResolved(player, "wall", Ptr(), wallContact, kickDir, 0, false, false);
+            return true;
+        }
+
+        if (winner == Winner::Actor)
+        {
+            osg::Vec3f horizDir(kickDir.x(), kickDir.y(), 0.f);
+            const float horizLen = horizDir.normalize();
+            if (horizLen < 0.01f)
+                horizDir = aimHoriz;
+
+            bool superAccepted = false;
+            if (input.mSuperKickId != 0)
+            {
+                const float hSpeed = std::max(120.f, input.mSuperKickSpeed * std::max(0.55f, horizLen));
+                const float vSpeed = input.mSuperKickSpeed * std::clamp(kickDir.z(), -0.55f, 0.55f);
+                const osg::Vec3f superVel = horizDir * hSpeed + osg::Vec3f(0.f, 0.f, vSpeed);
+                superAccepted = applyNpcSuperKick(actorTarget, superVel, player, input.mSuperKickId, actorContact);
+                if (superAccepted)
+                {
+                    if (lua)
+                    {
+                        lua->playerKickActorHit(player, actorTarget, actorContact, superVel,
+                            input.mSuperKickHealthDamage, input.mFatigueDamage, true, true);
+                        lua->playerKickResolved(player, "hit", actorTarget, actorContact, kickDir,
+                            input.mSuperKickId, true, false);
+                    }
+                    return true;
+                }
+            }
+
+            const auto& stats = actorTarget.getClass().getCreatureStats(actorTarget);
+            bool fall = input.mKickAlwaysRagdoll
+                || (stats.mBrutalNpcLeapDrop && !isOnGround(actorTarget));
+            if (!fall && MWMechanics::isBrutalWoundedNpc(actorTarget))
+                fall = Misc::Rng::rollClosedProbability(getPrng()) < 0.3f;
+
+            const float hScale = std::max(0.45f, horizLen);
+            const osg::Vec3f kickVel = horizDir * (input.mPushSpeed * hScale)
+                + osg::Vec3f(0.f, 0.f, input.mPushSpeed * std::clamp(kickDir.z(), -0.65f, 0.55f));
+            const bool ragdolled = applyNpcKick(actorTarget, kickVel, player, fall, false, actorContact);
+            if (!ragdolled)
+            {
+                if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(actorTarget)))
+                    anim->addHitImpulse(actorContact, kickDir, -1, 1.35f, player.getRefData().getPosition().asVec3());
+            }
+            if (lua)
+            {
+                lua->playerKickActorHit(player, actorTarget, actorContact, kickVel,
+                    input.mHealthDamage, input.mFatigueDamage, false, ragdolled);
+                lua->playerKickResolved(player, "hit", actorTarget, actorContact, kickDir,
+                    input.mSuperKickId, false, false);
+            }
+            return true;
+        }
+
+        if (winner == Winner::Ragdoll)
+        {
+            osg::Vec3f impulseDir = kickDir;
+            // On a low forward kick along the ground (not a vertical stomp), add minimal
+            // grazing clearance so floor friction does not stall the corpse/head immediately.
+            if (impulseDir.z() > -0.45f && impulseDir.z() < 0.10f)
+            {
+                impulseDir.z() = 0.10f;
+                impulseDir.normalize();
+            }
+            const osg::Vec3f vel = impulseDir * input.mRagdollKickSpeed;
+            if (!mPhysics->applyNpcRagdollKickPart(ragdollTarget, ragdollPart, vel, ragdollContact))
+                return false;
+            if (lua)
+            {
+                lua->playerKickRagdollHit(ragdollTarget, ragdollHead, ragdollContact, kickDir, ragdollPart);
+                lua->playerKickResolved(player, ragdollHead ? "ragdoll-head" : "ragdoll", ragdollTarget,
+                    ragdollContact, kickDir, 0, false, ragdollHead);
+            }
+            return true;
+        }
+
+        if (winner == Winner::Furniture)
+        {
+            const float sceneryMass = getSceneryMass(sceneryPropTarget);
+            if (sceneryMass > 0.f)
+            {
+                const float push = std::min(sceneryMass * 345.f, 3600.f);
+                try
+                {
+                    applyObjectImpulse(sceneryPropTarget, kickDir * push, sceneryMass, sceneryPropContact);
+                }
+                catch (const std::exception&)
+                {
+                    return false;
+                }
+                if (input.mCombatSounds && sndMgr)
+                    sndMgr->playSound3D(sceneryPropContact, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
+                if (lua)
+                    lua->playerKickResolved(player, "prop", sceneryPropTarget, sceneryPropContact, kickDir, 0, false, false);
+                return true;
+            }
+        }
+
+        if (winner == Winner::Loose)
+        {
+            // Only transfer momentum at the first contact. The solver
+            // handles the support reaction and collisions with nearby items.
+            const float weight = std::max(0.f, looseTarget.getClass().getWeight(looseTarget));
+            const float existingMass = mPhysics->getDynamicMass(looseTarget);
+            const float mass = existingMass > 0.f ? existingMass : std::clamp(weight * 0.5f, 0.25f, 50.f);
+            const float speed = std::clamp(500.f / std::sqrt(1.f + weight / 12.f), 220.f, 500.f);
+            try
+            {
+                applyObjectImpulse(looseTarget, kickDir * (speed * mass), mass, looseContact);
+            }
+            catch (const std::exception&)
+            {
+                return false;
+            }
+            if (input.mCombatSounds && sndMgr)
+                sndMgr->playSound3D(looseContact, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
+            if (lua)
+                lua->playerKickResolved(player, "prop", looseTarget, looseContact, kickDir, 0, false, false);
+            return true;
+        }
+
+        if (hasFloorStomp)
+        {
+            if (input.mCombatSounds && sndMgr)
+                sndMgr->playSound3D(floorContact, ESM::RefId::stringRefId("Brutal Kick Hit"), 0.85f, 0.88f);
+            if (lua)
+                lua->playerKickResolved(player, "floor", Ptr(), floorContact, kickDir, 0, false, false);
+            return true;
+        }
+
+        return false;
     }
     std::map<std::string, double> World::getNpcSuperKickState(const Ptr& ptr) const
     { return mPhysics->getNpcSuperKickState(ptr); }

@@ -2728,6 +2728,21 @@ namespace MWMechanics
             iter->second->getCharacterController().cancelAttackForKick();
     }
 
+    void Actors::armBrutalPlayerKick(const MWWorld::Ptr& player,
+        const MWBase::MechanicsManager::BrutalPlayerKickConfig& config) const
+    {
+        const auto iter = mIndex.find(player.mRef);
+        if (iter != mIndex.end())
+            iter->second->getCharacterController().armBrutalPlayerKick(config);
+    }
+
+    void Actors::cancelBrutalPlayerKick(const MWWorld::Ptr& player) const
+    {
+        const auto iter = mIndex.find(player.mRef);
+        if (iter != mIndex.end())
+            iter->second->getCharacterController().cancelBrutalPlayerKick();
+    }
+
     void Actors::cancelBrutalActionsForFormChange(const MWWorld::Ptr& ptr) const
     {
         const auto iter = mIndex.find(ptr.mRef);

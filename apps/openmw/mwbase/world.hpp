@@ -357,10 +357,34 @@ namespace MWBase
         // slideTrip: the sliding boot enters at the shins; other knockdowns use the chest.
         virtual bool applyNpcKick(
             const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,
-            bool knockDown = false, bool slideTrip = false)
+            bool knockDown = false, bool slideTrip = false,
+            const std::optional<osg::Vec3f>& impactPoint = std::nullopt)
             = 0;
         virtual bool applyNpcSuperKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick,
-            const MWWorld::Ptr& attacker, std::uint64_t kickId) = 0;
+            const MWWorld::Ptr& attacker, std::uint64_t kickId,
+            const std::optional<osg::Vec3f>& impactPoint = std::nullopt) = 0;
+
+        struct PlayerKickSweepInput
+        {
+            osg::Vec3f mHipWorld;
+            osg::Vec3f mPrevBoot;
+            osg::Vec3f mCurrBoot;
+            float mDt = 0.f;
+            float mKickTime = 0.f;
+            float mKickElevRad = 0.f;
+            float mPushSpeed = 460.f;
+            float mSuperKickSpeed = 460.f;
+            float mRagdollKickSpeed = 420.f;
+            float mHealthDamage = 6.f;
+            float mSuperKickHealthDamage = 12.f;
+            float mFatigueDamage = 35.f;
+            std::uint64_t mSuperKickId = 0;
+            bool mRagdollEnabled = true;
+            bool mDynamicProps = true;
+            bool mCombatSounds = true;
+            bool mKickAlwaysRagdoll = false;
+        };
+        virtual bool executePlayerKickBootSweep(const PlayerKickSweepInput& input) { return false; }
         // A surviving charged melee hit only falls over a ledge, never over furniture.
         virtual bool applyNpcMeleeLedgePush(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
             const MWWorld::Ptr& attacker) = 0;

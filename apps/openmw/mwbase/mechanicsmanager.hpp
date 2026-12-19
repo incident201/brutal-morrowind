@@ -179,6 +179,22 @@ namespace MWBase
 
         /// Abandon the player's current weapon action so a kick can take over at once.
         virtual void cancelPlayerAttackForKick() = 0;
+        struct BrutalPlayerKickConfig
+        {
+            float mPushSpeed = 460.f;
+            float mSuperKickSpeed = 460.f;
+            float mRagdollKickSpeed = 420.f;
+            float mHealthDamage = 6.f;
+            float mSuperKickHealthDamage = 12.f;
+            float mFatigueDamage = 35.f;
+            std::uint64_t mSuperKickId = 0;
+            bool mRagdollEnabled = true;
+            bool mDynamicProps = true;
+            bool mCombatSounds = true;
+            bool mKickAlwaysRagdoll = false;
+        };
+        virtual void armBrutalPlayerKick(const BrutalPlayerKickConfig& config) {}
+        virtual void cancelBrutalPlayerKick() {}
         ///< Forces an object to refresh its animation state.
 
         virtual bool playAnimationGroup(

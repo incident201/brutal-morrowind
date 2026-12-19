@@ -120,6 +120,14 @@ namespace MWBase
             const osg::Vec3f& position, const osg::Vec3f& normal, float speed) = 0;
         // A kick sent a living NPC over a ledge into a ragdoll; the kicker receives BrutalKickRagdoll.
         virtual void npcKickRagdoll(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target) = 0;
+        virtual void playerKickActorHit(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+            const osg::Vec3f& hitPos, const osg::Vec3f& velocity, float healthDamage, float fatigueDamage,
+            bool superKick, bool alreadyRagdolled) {}
+        virtual void playerKickRagdollHit(const MWWorld::Ptr& corpse, bool head, const osg::Vec3f& hitPos,
+            const osg::Vec3f& direction, std::size_t part) {}
+        virtual void playerKickResolved(const MWWorld::Ptr& player, std::string_view result,
+            const MWWorld::Ptr& target, const osg::Vec3f& hitPos, const osg::Vec3f& direction,
+            std::uint64_t superKickId, bool superKickAccepted, bool head) {}
         virtual void corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
             const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
             std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction) = 0;

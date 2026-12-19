@@ -1257,7 +1257,18 @@ namespace MWPhysics
         // step it before its initial velocity/point impulse has been captured.
         // NPC death hands off to the ragdoll directly, with or without enhanced
         // drives. Keep the actor's translation continuous in both cases.
-        const osg::Vec3f inherited = fromSave ? osg::Vec3f() : actor->getSimulationVelocity();
+        osg::Vec3f inherited = fromSave ? osg::Vec3f() : actor->getSimulationVelocity();
+        if (!fromSave && kick.length2() > 1.f)
+        {
+            // If a synchronous boot kick already pushed this actor on the preceding frame,
+            // transfer its motion through effectiveKick without doubling horizontal momentum.
+            if (const auto watch = mKickWatches.find(ptr.mRef); watch != mKickWatches.end() && watch->second.age < 0.08f)
+            {
+                inherited.x() = 0.f;
+                inherited.y() = 0.f;
+                mKickWatches.erase(watch);
+            }
+        }
         const osg::Vec3f effectiveKick = fromSave ? osg::Vec3f() : kick;
         const auto effectiveContact = fromSave ? std::nullopt : contact;
         const auto sample = mRagdollAnimation.find(ptr.mRef);
@@ -1480,7 +1491,7 @@ namespace MWPhysics
         // Dark Messiah's kick reactions (ACT_PUSH_*): the side the kick came from, head or
         // body by where the kicker aims, and a random strength among small/medium/long.
         std::string chooseKickReaction(const MWWorld::Ptr& ptr, const MWWorld::Ptr& attacker,
-            const osg::Vec3f& direction, float height)
+            const osg::Vec3f& direction, float height, const osg::Vec3f* impactPoint = nullptr)
         {
             const float yaw = ptr.getRefData().getPosition().rot[2];
             const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f), right(std::cos(yaw), -std::sin(yaw), 0.f);
@@ -1495,7 +1506,12 @@ namespace MWPhysics
             if (roll >= 60)
                 return std::string("brutal_push_") + from + "_medium";
             bool head = false;
-            if (!attacker.isEmpty())
+            if (impactPoint)
+            {
+                const float targetZ = ptr.getRefData().getPosition().pos[2];
+                head = impactPoint->z() > targetZ + std::max(height, 110.f) * 0.72f;
+            }
+            else if (!attacker.isEmpty())
             {
                 // DM picks the kick height from the kicker's view pitch. The player's eye is at
                 // a Morrowind NPC's head height, so a level view kicks the body; looking up
@@ -1528,9 +1544,10 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker, bool continuing,
-        bool knockDown, bool slideTrip)
+        bool knockDown, bool slideTrip, const std::optional<osg::Vec3f>& impactPoint)
     {
-        return applyNpcKickImpl(ptr, kick, attacker, continuing, knockDown, false, slideTrip, {}, nullptr);
+        return applyNpcKickImpl(
+            ptr, kick, attacker, continuing, knockDown, false, slideTrip, {}, impactPoint ? &*impactPoint : nullptr);
     }
 
     bool PhysicsSystem::applyNpcMeleeLedgePush(
@@ -1586,8 +1603,16 @@ namespace MWPhysics
         osg::Vec3f direction=immobile ? osg::Vec3f(kick.x(),kick.y(),0.f) : push;
         if (direction.normalize()<.01f)
         {
-            if (!superKick) return false;
-            direction = osg::Vec3f(0, 1, 0); // A spent projectile can still knock a witnessed victim down.
+            if (!attacker.isEmpty())
+            {
+                direction = ptr.getRefData().getPosition().asVec3() - attacker.getRefData().getPosition().asVec3();
+                direction.z() = 0.f;
+            }
+            if (direction.normalize() < .01f)
+            {
+                if (!superKick) return false;
+                direction = osg::Vec3f(0, 1, 0); // A spent projectile can still knock a witnessed victim down.
+            }
         }
         const auto position=ptr.getRefData().getPosition().asVec3();
         const auto half=actor->getRenderingHalfExtents();
@@ -1689,11 +1714,11 @@ namespace MWPhysics
                     const std::string reaction = isCreature
                         ? std::string()
                         : (!reactionOverride.empty() ? std::string(reactionOverride)
-                                                     : chooseKickReaction(ptr, attacker, direction, 2.f * half.z()));
+                                                     : chooseKickReaction(ptr, attacker, direction, 2.f * half.z(), impactPointOverride));
                     MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr, reaction);
                 }
                 // Source rechecks support throughout a push, not only at contact.
-                if (!isCreature || (rig && !immobile))
+                if ((!isCreature || (rig && !immobile)) && push.length() > 1.f)
                     mKickWatches[ptr.mRef]={ptr,attacker,direction,0.f,kick.z()*weight/push.length()};
             }
             return false;
@@ -1704,8 +1729,11 @@ namespace MWPhysics
         bool clear=false;
         const auto pending=actor->consumeExternalVelocity(clear);
         constexpr float throwLead = .085f;
+        const bool recentFreshKick = !continuing && knockDown && !superKick && !slideTrip
+            && mKickWatches.contains(ptr.mRef) && mKickWatches.at(ptr.mRef).age < 0.08f;
         const auto inherited = playerThrow ? kick * (1.f - throwLead)
-            : (clear ? osg::Vec3f() : actor->getSimulationVelocity()) + pending - (continuing ? push : osg::Vec3f());
+            : (clear ? osg::Vec3f() : actor->getSimulationVelocity()) + pending
+                - ((continuing || recentFreshKick) ? push : osg::Vec3f());
         const bool lowTrip = slideTrip && knockDown && !superKick && !continuing;
         // The sliding boot removes support at the posed shins. Ordinary kicks
         // and continuing ledge pushes still enter through the chest.
@@ -1845,7 +1873,7 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::applyNpcSuperKick(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
-        const MWWorld::Ptr& attacker, std::uint64_t kickId)
+        const MWWorld::Ptr& attacker, std::uint64_t kickId, const std::optional<osg::Vec3f>& impactPoint)
     {
         if (!Settings::game().mBrutalRagdoll || ptr.isEmpty() || (ptr.getType() != ESM::REC_NPC_ && !findCreatureRig(ptr)) || ptr == MWMechanics::getPlayer()
             || !kickId || kickId > 9007199254740991ULL || mSuperKickIds.contains(kickId)
@@ -1861,7 +1889,9 @@ namespace MWPhysics
         {
             if (!ptr.getClass().getCreatureStats(ptr).isDead())
             {
-                if (!applyNpcKickImpl(ptr, velocity, attacker, false, true, true)) return false;
+                if (!applyNpcKickImpl(ptr, velocity, attacker, false, true, true, false, {},
+                        impactPoint ? &*impactPoint : nullptr))
+                    return false;
             }
             else
             {
@@ -2219,6 +2249,46 @@ namespace MWPhysics
         if (!best->applyKick(bestPart, velocity, hitPoint)) return {};
         hitPart = bestPart;
         return best->getPtr();
+    }
+
+    float PhysicsSystem::sweepKickRagdoll(const osg::Vec3f& hip, const osg::Vec3f& from, const osg::Vec3f& to,
+        float radius, MWWorld::Ptr& outCorpse, std::size_t& outPart, osg::Vec3f& outPoint, bool& outHeadHit) const
+    {
+        float bestFraction = -1.f;
+        const Ragdoll* best = nullptr;
+        std::size_t bestPart = 0;
+        osg::Vec3f bestPoint;
+        for (const auto& [ref, ragdoll] : mRagdolls)
+        {
+            if (!ragdoll)
+                continue;
+            std::size_t part = 0;
+            osg::Vec3f point;
+            const float frac = ragdoll->sweepKickBoot(hip, from, to, radius, part, point);
+            if (frac >= 0.f && (bestFraction < 0.f || frac < bestFraction))
+            {
+                bestFraction = frac;
+                best = ragdoll.get();
+                bestPart = part;
+                bestPoint = point;
+            }
+        }
+        if (!best)
+            return -1.f;
+        outCorpse = best->getPtr();
+        outPart = bestPart;
+        outPoint = bestPoint;
+        outHeadHit = best->isDetachedHeadPart(bestPart);
+        return bestFraction;
+    }
+
+    bool PhysicsSystem::applyNpcRagdollKickPart(const MWWorld::Ptr& ptr, std::size_t part,
+        const osg::Vec3f& velocity, const osg::Vec3f& point)
+    {
+        const auto found = mRagdolls.find(ptr.mRef);
+        if (found == mRagdolls.end() || !found->second)
+            return false;
+        return found->second->applyKick(part, velocity, point);
     }
 
     std::vector<osg::Vec3f> PhysicsSystem::getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const
@@ -3741,6 +3811,61 @@ namespace MWPhysics
         }
     }
 
+    namespace
+    {
+        // Use the same scaled hull that will be created on the first impulse.
+        // Querying it must not activate items that the boot passes beside.
+        JPH::ShapeRefC inventoryHull(const MWWorld::Ptr& item, const std::vector<osg::Vec3f>& vertices)
+        {
+            JPH::AABox bounds;
+            JPH::ShapeRefC hull = Object::itemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            if (!hull)
+            {
+                if (!bounds.IsValid())
+                    return {};
+                const auto extent = JPH::Vec3::sClamp(bounds.GetExtent(), JPH::Vec3::sReplicate(0.5f),
+                    JPH::Vec3::sReplicate(256.f));
+                hull = new JPH::RotatedTranslatedShape(bounds.GetCenter(), JPH::Quat::sIdentity(),
+                    new JPH::BoxShape(extent, 0.05f));
+            }
+            return hull;
+        }
+
+        JPH::TransformedShape inventoryPose(const MWWorld::Ptr& item, const JPH::Shape* hull)
+        {
+            const auto origin = Misc::Convert::toJolt<JPH::RVec3>(item.getRefData().getPosition().asVec3());
+            const auto rotation = Misc::Convert::toJolt(item.getRefData().getBaseNode()->getAttitude()).Normalized();
+            return JPH::TransformedShape(origin + rotation * hull->GetCenterOfMass(), rotation, hull, {});
+        }
+    }
+
+    float PhysicsSystem::sweepKickItem(const MWWorld::Ptr& item, const osg::Vec3f& from,
+        const osg::Vec3f& to, float radius, osg::Vec3f& point) const
+    {
+        const auto* node = item.getRefData().getBaseNode();
+        if (!node)
+            return -1.f;
+        const auto vertices = collectObjectVertices(node);
+        if (vertices.size() < 4 || vertices.size() > 262144)
+            return -1.f;
+        const auto hull = inventoryHull(item, vertices);
+        if (!hull)
+            return -1.f;
+        JPH::SphereShape boot(radius);
+        boot.SetEmbedded();
+        const auto start = Misc::Convert::toJolt<JPH::RVec3>(from);
+        const JPH::RShapeCast cast(&boot, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(start),
+            Misc::Convert::toJolt<JPH::Vec3>(to - from));
+        JPH::ShapeCastSettings settings;
+        settings.mReturnDeepestPoint = true;
+        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
+        inventoryPose(item, hull).CastShape(cast, settings, start, hits);
+        if (!hits.HadHit())
+            return -1.f;
+        point = from + Misc::Convert::toOsg(hits.mHit.mContactPointOn2);
+        return hits.mHit.mFraction;
+    }
+
     bool PhysicsSystem::overlapsScenery(const Object& support, const MWWorld::Ptr& item) const
     {
         // Inventory items can be drawn without any collision body. Check
@@ -3757,20 +3882,10 @@ namespace MWPhysics
             const auto vertices = collectObjectVertices(node);
             if (!node || vertices.size() < 4 || vertices.size() > 262144)
                 return true;
-            JPH::AABox bounds;
-            JPH::ShapeRefC hull = Object::itemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            const auto hull = inventoryHull(item, vertices);
             if (!hull)
-            {
-                if (!bounds.IsValid())
-                    return false;
-                const auto extent = JPH::Vec3::sClamp(bounds.GetExtent(), JPH::Vec3::sReplicate(0.5f),
-                    JPH::Vec3::sReplicate(256.f));
-                hull = new JPH::RotatedTranslatedShape(bounds.GetCenter(), JPH::Quat::sIdentity(),
-                    new JPH::BoxShape(extent, 0.05f));
-            }
-            const auto origin = Misc::Convert::toJolt<JPH::RVec3>(item.getRefData().getPosition().asVec3());
-            const auto rotation = Misc::Convert::toJolt(node->getAttitude()).Normalized();
-            cargo = JPH::TransformedShape(origin + rotation * hull->GetCenterOfMass(), rotation, hull, {});
+                return false;
+            cargo = inventoryPose(item, hull);
         }
         const auto shape = support.sceneryShape();
         const auto transform = support.getCollisionObject()->GetWorldTransform()

@@ -35,6 +35,7 @@
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
@@ -3759,6 +3760,53 @@ namespace MWPhysics
             point = Misc::Convert::toOsg(contact);
         }
         return best;
+    }
+
+    float Ragdoll::sweepKickBoot(const osg::Vec3f& hip, const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+        std::size_t& part, osg::Vec3f& point) const
+    {
+        float bestFraction = -1.f;
+        const auto jFrom = Misc::Convert::toJolt<JPH::RVec3>(from);
+        const auto jTo = Misc::Convert::toJolt<JPH::RVec3>(to);
+        const auto jHip = Misc::Convert::toJolt<JPH::RVec3>(hip);
+        const JPH::Vec3 disp(jTo - jFrom);
+        const float r = std::max(radius, 0.5f);
+        JPH::SphereShape sphere(r);
+        sphere.SetEmbedded();
+        JPH::ShapeCastSettings castSettings;
+        castSettings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        castSettings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
+        castSettings.mReturnDeepestPoint = true;
+        const JPH::RShapeCast shapeCast(&sphere, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(jFrom), disp);
+        const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
+
+        for (std::size_t i = 0; i < mParts.size() && i < mBodies.size(); ++i)
+        {
+            if (!mBodies[i] || !mBodies[i]->IsInBroadPhase())
+                continue;
+            const auto& body = *mBodies[i];
+            JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
+            body.GetTransformedShape().CastShape(shapeCast, castSettings, jFrom, hits);
+            if (!hits.HadHit())
+                continue;
+            const float frac = hits.mHit.mFraction;
+            if (bestFraction >= 0.f && frac >= bestFraction)
+                continue;
+            const JPH::RVec3 contact = jFrom + hits.mHit.mContactPointOn2;
+            const JPH::Vec3 toContact(contact - jHip);
+            if (toContact.LengthSq() > 1.f)
+            {
+                JPH::RayCastResult obstruction;
+                if (query.CastRay(JPH::RRayCast(jHip, toContact), obstruction, {},
+                        MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
+                    && obstruction.mFraction < 0.995f)
+                    continue;
+            }
+            bestFraction = frac;
+            part = i;
+            point = Misc::Convert::toOsg(contact);
+        }
+        return bestFraction;
     }
 
     bool Ragdoll::isDetachedHeadPart(std::size_t part) const

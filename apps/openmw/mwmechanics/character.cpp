@@ -860,6 +860,7 @@ namespace MWMechanics
         cancelBrutalCombo();
         cancelBrutalWeaponWipe();
         cancelBrutalNpcAction();
+        cancelBrutalPlayerKick();
         cancelAttackForKick();
         if (mAnimation)
         {
@@ -6571,7 +6572,10 @@ namespace MWMechanics
         if (!mSkipAnim && duration > 0.f && rushFrom >= 0.f)
             updateBrutalRushMotion(rushFrom, mAnimation->getCurrentTime("brutal_rush"));
         if (isPlayer && !cls.getCreatureStats(mPtr).isDead())
+        {
             updateBrutalPlayerSteps(duration, brutalPlayerStepMove, brutalPlayerStepGrounded, groundMotion.mCadence);
+            updateBrutalPlayerKick(duration);
+        }
 
         if (mPtr.getClass().isActor() && !isScriptedAnimPlaying())
         {
@@ -7534,6 +7538,104 @@ namespace MWMechanics
             return false;
         return mAnimation->isPlaying("brutal_kick") || mAnimation->isPlaying("brutal_kick1h")
             || mAnimation->isPlaying("brutal_kick1h_low");
+    }
+
+    void CharacterController::armBrutalPlayerKick(const MWBase::MechanicsManager::BrutalPlayerKickConfig& config)
+    {
+        mBrutalPlayerKick = {};
+        mBrutalPlayerKick.mArmed = true;
+        mBrutalPlayerKick.mConfig = config;
+    }
+
+    void CharacterController::cancelBrutalPlayerKick()
+    {
+        mBrutalPlayerKick = {};
+    }
+
+    void CharacterController::updateBrutalPlayerKick(float duration)
+    {
+        if (!mBrutalPlayerKick.mArmed)
+            return;
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
+            || stats.mBrutalClinchActive || stats.mBrutalCarryingObject
+            || world->isSwimming(mPtr))
+        {
+            cancelBrutalPlayerKick();
+            return;
+        }
+        if (!isBrutalPlayerKicking())
+        {
+            if (!mBrutalPlayerKick.mStruck)
+                MWBase::Environment::get().getLuaManager()->playerKickResolved(
+                    mPtr, "miss", MWWorld::Ptr(), osg::Vec3f(), osg::Vec3f(), 0, false, false);
+            cancelBrutalPlayerKick();
+            return;
+        }
+        if (mBrutalPlayerKick.mStruck)
+            return;
+
+        auto* npcAnim = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
+        if (!npcAnim)
+            return;
+
+        osg::Vec3f currBoot, hipWorld;
+        float kickTime = 0.f;
+        float kickElev = 0.f;
+        if (!npcAnim->sampleProceduralKickBoot(currBoot, hipWorld, kickTime, kickElev))
+            return;
+
+        if (kickTime > 0.46f)
+        {
+            mBrutalPlayerKick.mStruck = true;
+            MWBase::Environment::get().getLuaManager()->playerKickResolved(
+                mPtr, "miss", MWWorld::Ptr(), osg::Vec3f(), osg::Vec3f(), 0, false, false);
+            return;
+        }
+
+        if (!mBrutalPlayerKick.mHasPrevBoot)
+        {
+            mBrutalPlayerKick.mPrevBoot = kickTime >= 0.13f
+                ? (hipWorld + (currBoot - hipWorld) * 0.4f)
+                : currBoot;
+            mBrutalPlayerKick.mPrevKickTime = std::max(0.f, kickTime - std::max(duration, 0.016f));
+            mBrutalPlayerKick.mHasPrevBoot = true;
+            if (kickTime < 0.13f)
+                return;
+        }
+
+        if (kickTime >= 0.13f)
+        {
+            const float stepDt = std::max(kickTime - mBrutalPlayerKick.mPrevKickTime, std::max(duration, 1e-4f));
+            MWBase::World::PlayerKickSweepInput input;
+            input.mHipWorld = hipWorld;
+            input.mPrevBoot = mBrutalPlayerKick.mPrevBoot;
+            input.mCurrBoot = currBoot;
+            input.mDt = stepDt;
+            input.mKickTime = kickTime;
+            input.mKickElevRad = kickElev;
+            input.mPushSpeed = mBrutalPlayerKick.mConfig.mPushSpeed;
+            input.mSuperKickSpeed = mBrutalPlayerKick.mConfig.mSuperKickSpeed;
+            input.mRagdollKickSpeed = mBrutalPlayerKick.mConfig.mRagdollKickSpeed;
+            input.mHealthDamage = mBrutalPlayerKick.mConfig.mHealthDamage;
+            input.mSuperKickHealthDamage = mBrutalPlayerKick.mConfig.mSuperKickHealthDamage;
+            input.mFatigueDamage = mBrutalPlayerKick.mConfig.mFatigueDamage;
+            input.mSuperKickId = mBrutalPlayerKick.mConfig.mSuperKickId;
+            input.mRagdollEnabled = mBrutalPlayerKick.mConfig.mRagdollEnabled;
+            input.mDynamicProps = mBrutalPlayerKick.mConfig.mDynamicProps;
+            input.mCombatSounds = mBrutalPlayerKick.mConfig.mCombatSounds;
+            input.mKickAlwaysRagdoll = mBrutalPlayerKick.mConfig.mKickAlwaysRagdoll;
+            if (world->executePlayerKickBootSweep(input))
+            {
+                mBrutalPlayerKick.mStruck = true;
+                npcAnim->notifyKickContact();
+                return;
+            }
+        }
+
+        mBrutalPlayerKick.mPrevBoot = currBoot;
+        mBrutalPlayerKick.mPrevKickTime = kickTime;
     }
 
     bool CharacterController::isBrutalPlayerBashing() const

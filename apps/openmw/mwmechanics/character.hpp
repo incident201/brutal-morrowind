@@ -9,6 +9,7 @@
 
 #include "../mwworld/ptr.hpp"
 
+#include "../mwbase/mechanicsmanager.hpp"
 #include "../mwrender/animation.hpp"
 #include "brutalnpccombat.hpp"
 #include "npcapproach.hpp"
@@ -316,6 +317,16 @@ namespace MWMechanics
         unsigned mBrutalFastQueued{ 0 };
         bool mBrutalStrokeInterrupted{ false };
         bool mBrutalWasKicking{ false };
+        struct BrutalPlayerKickState
+        {
+            bool mArmed = false;
+            bool mStruck = false;
+            bool mHasPrevBoot = false;
+            osg::Vec3f mPrevBoot;
+            float mPrevKickTime = 0.f;
+            MWBase::MechanicsManager::BrutalPlayerKickConfig mConfig;
+        };
+        BrutalPlayerKickState mBrutalPlayerKick;
         bool mBrutalFastButton{ false };
         float mBrutalFastHeld{ 0.f };
         // Adapted input tolerance: authored recovery may play while the next
@@ -602,6 +613,9 @@ namespace MWMechanics
         bool updatePairedAnimation(float duration);
 
         void cancelAttackForKick();
+        void armBrutalPlayerKick(const MWBase::MechanicsManager::BrutalPlayerKickConfig& config);
+        void cancelBrutalPlayerKick();
+        void updateBrutalPlayerKick(float duration);
         void cancelBrutalActionsForFormChange();
         void hitBrutalBowKick();
         void updateBrutalNpcAction();

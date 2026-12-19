@@ -766,12 +766,16 @@ namespace MWLua
                 MWBase::Environment::get().getWorld()->getAnimation(self.ptr()));
             if (!actorAnim)
                 return sol::nullopt;
+            osg::Vec3f bootWorld, hipWorld;
+            float kickTime = 0.f, elevRad = 0.f;
+            if (actorAnim->sampleProceduralKickBoot(bootWorld, hipWorld, kickTime, elevRad))
+                return bootWorld;
             const auto* body = MWBase::Environment::get().getWorld()->isFirstPerson()
                 ? actorAnim->getBodyAwarenessAnimation() : actorAnim;
             if (!body)
                 return sol::nullopt;
             const auto group = body->getActiveGroup(MWRender::BoneGroup_LowerBody);
-            if (group != "brutal_kick1h" && group != "brutal_kick1h_low")
+            if (group != "brutal_kick1h" && group != "brutal_kick1h_low" && group != "brutal_kick")
                 return sol::nullopt;
             // Both authored kicks plant the left foot. Sample the boot on
             // the displayed skeleton, including race and equipment scaling.
@@ -781,6 +785,43 @@ namespace MWLua
             if (const auto toe = body->getBoneWorldMatrix("Bip01 R Toe0"))
                 return osg::Vec3f((foot->getTrans() + toe->getTrans()) * .5f);
             return osg::Vec3f(foot->getTrans());
+        };
+        actor["getKickElevation"] = [](const SelfObject& self) -> sol::optional<float> {
+            if (self.ptr() != MWMechanics::getPlayer())
+                return sol::nullopt;
+            const auto* actorAnim = dynamic_cast<const MWRender::NpcAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(self.ptr()));
+            if (!actorAnim)
+                return sol::nullopt;
+            return actorAnim->getProceduralKickElevation();
+        };
+        actor["armBrutalPlayerKick"] = [context](const SelfObject& self, sol::table opts) {
+            if (self.ptr() != MWMechanics::getPlayer())
+                throw std::runtime_error("armBrutalPlayerKick requires player SELF");
+            MWBase::MechanicsManager::BrutalPlayerKickConfig cfg;
+            cfg.mPushSpeed = std::clamp(opts.get_or("pushSpeed", 460.f), 1.f, 1000.f);
+            cfg.mSuperKickSpeed = std::clamp(opts.get_or("superKickSpeed", 460.f), 1.f, 1000.f);
+            cfg.mRagdollKickSpeed = std::clamp(opts.get_or("ragdollKickSpeed", 420.f), 1.f, 1500.f);
+            cfg.mHealthDamage = std::max(0.f, opts.get_or("healthDamage", 6.f));
+            cfg.mSuperKickHealthDamage = std::max(0.f, opts.get_or("superKickHealthDamage", 12.f));
+            cfg.mFatigueDamage = std::max(0.f, opts.get_or("fatigueDamage", 35.f));
+            const double kickId = opts.get_or("superKickId", 0.0);
+            if (std::isfinite(kickId) && kickId >= 1.0 && kickId <= 9007199254740991.0 && std::floor(kickId) == kickId)
+                cfg.mSuperKickId = static_cast<std::uint64_t>(kickId);
+            cfg.mRagdollEnabled = opts.get_or("ragdollEnabled", true);
+            cfg.mDynamicProps = opts.get_or("dynamicProps", true);
+            cfg.mCombatSounds = opts.get_or("combatSounds", true);
+            cfg.mKickAlwaysRagdoll = opts.get_or("kickAlwaysRagdoll", false);
+            context.mLuaManager->addAction([cfg] {
+                MWBase::Environment::get().getMechanicsManager()->armBrutalPlayerKick(cfg);
+            }, "ArmBrutalPlayerKick");
+        };
+        actor["cancelBrutalPlayerKick"] = [context](const SelfObject& self) {
+            if (self.ptr() != MWMechanics::getPlayer())
+                return;
+            context.mLuaManager->addAction([] {
+                MWBase::Environment::get().getMechanicsManager()->cancelBrutalPlayerKick();
+            }, "CancelBrutalPlayerKick");
         };
         actor["getSceneryMass"] = [](const Object& object) {
             const auto ptr = object.ptrOrEmpty();
