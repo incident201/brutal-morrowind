@@ -64,6 +64,8 @@ namespace MWClass
         // TODO: add option somewhere to enable collision for placeable objects
         if (ptr.getRefData().getReleasedEquipment())
             physics.addReleasedEquipment(ptr);
+        else if (ptr.getRefData().getReleasedMotion() && isItem(ptr))
+            physics.promoteSleepingProp(ptr);
         else if ((ptr.get<ESM::Light>()->mBase->mData.mFlags & ESM::Light::Carry) == 0)
             physics.addObject(ptr, VFS::Path::toNormalized(model), rotation, MWPhysics::Layers::WORLD);
     }

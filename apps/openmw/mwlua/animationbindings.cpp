@@ -217,7 +217,7 @@ namespace MWLua
                     ptr, groupname, std::numeric_limits<int>::max(), 1, "start", "stop", false);
             });
 
-        api["playBlended"] = [](const SelfObject& object, std::string_view groupName, const sol::table& options) {
+        api["playBlended"] = [context](const SelfObject& object, std::string_view groupName, const sol::table& options) {
             uint32_t loops = options.get_or("loops", 0u);
             MWRender::Animation::AnimPriority priority = getPriorityArgument(options);
             BlendMask blendMask = options.get_or("blendMask", BlendMask::BlendMask_All);
@@ -231,13 +231,17 @@ namespace MWLua
             const std::string lowerGroup = Misc::StringUtils::lowerCase(groupName);
 
             auto animation = getMutableAnimationOrThrow(object);
-            // A player kick interrupts any sword phase. Replacing only the visible pose
-            // would leave the sword's pending hit alive underneath, so cancel it first.
+            // A player kick interrupts any sword phase. Queue cancellation on the
+            // main thread so scene-graph visibility changes never race OSG Cull/Draw.
             if ((lowerGroup == "brutal_kick" || lowerGroup == "brutal_kick1h" || lowerGroup == "brutal_kick1h_low")
                 && object.ptr() == MWBase::Environment::get().getWorld()->getPlayerPtr()
                 && (animation->getInfo("weapononehand") || animation->getInfo("brutal_fallattack")
                     || animation->getInfo("brutal_rush")))
-                MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
+            {
+                context.mLuaManager->addAction([] {
+                    MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
+                }, "CancelPlayerAttackForKick");
+            }
 
             animation->play(lowerGroup, priority, blendMask, autoDisable, speed, start, stop, startPoint, loops,
                 forceLoop || animation->isLoopingAnimation(lowerGroup));

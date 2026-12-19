@@ -609,7 +609,7 @@ namespace MWMechanics
         mBrutalFleeUntil = 0.0;
         mBrutalBackstabTarget = {};
         mBrutalBackstabPhase = 0;
-        mBrutalBackstabVictim = mBrutalSilentBackstab = false;
+        mBrutalBackstabVictim = mBrutalSilentBackstab = mBrutalSuppressDeathCry = false;
         mBrutalGroundFinisherVictim = false;
         mBrutalRushing = false;
         mBrutalRushJumpSpeedCap = -1.f;

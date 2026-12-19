@@ -4110,6 +4110,9 @@ namespace MWPhysics
             if (!ragdoll.canGrabDetachedFragment(fragment, &fragMass, &fragMaxExtent))
                 return false;
             auto bodies = ragdoll.detachedBodies(fragment);
+            if (JPH::Body* pinBody = found->second->wallPinBody();
+                pinBody && std::find(bodies.begin(), bodies.end(), pinBody) != bodies.end())
+                found->second->releaseWallPin(true);
             const bool arm = fragment == 4u || fragment == 8u;
             // Grip the forearm, retaining the elbow's relative pose. The upper-arm
             // capsule can end at a broad clothing/cut surface that is not a handle.
@@ -4813,8 +4816,8 @@ namespace MWPhysics
         if (found == mObjects.end())
             return false;
         auto& object = *found->second;
+        object.setPosition(position);
         object.setRotation(rotation);
-        object.updatePosition();
         object.commitPositionChange();
         object.makeStatic();
         return true;
@@ -5078,6 +5081,12 @@ namespace MWPhysics
         if (found == mRagdolls.end())
             return false;
         return found->second->releaseWallPin(wakeAndNudge);
+    }
+
+    bool PhysicsSystem::isRagdollWallPinned(const MWWorld::Ptr& victim) const
+    {
+        const auto found = mRagdolls.find(victim.mRef);
+        return found != mRagdolls.end() && found->second->isWallPinned();
     }
 
     std::pair<osg::Vec3f, osg::Quat> PhysicsSystem::getHeldBodyPose() const

@@ -443,7 +443,7 @@ namespace MWMechanics
     void Actors::updateActor(const MWWorld::Ptr& ptr, float duration, bool deferFatigue) const
     {
         auto& stats = ptr.getClass().getCreatureStats(ptr);
-        if (!stats.isDead() && stats.mBrutalDeferredOnStrikeKill)
+        if (!stats.isDead() && stats.mBrutalDeferredOnStrikeKill && !stats.mBrutalAdrenalineFinisherVictim)
         {
             // Allow one full frame for Lua HitAction to consume the deferred
             // instant on-strike kill before finalizing it as a safety net.
@@ -1630,7 +1630,9 @@ namespace MWMechanics
 
     void Actors::dropActors(const MWWorld::CellStore* cellStore, const MWWorld::Ptr& ignore)
     {
-        if (mPlayerGrab && (mPlayerGrab->player.getCell() == cellStore || mPlayerGrab->attacker.getCell() == cellStore))
+        if (mPlayerGrab
+            && ((mPlayerGrab->player.isInCell() && mPlayerGrab->player.getCell() == cellStore)
+                || (mPlayerGrab->attacker.isInCell() && mPlayerGrab->attacker.getCell() == cellStore)))
             finishPlayerGrab();
         if (mSwordClinch && ((mSwordClinch->player.isInCell() && mSwordClinch->player.getCell() == cellStore)
                 || (mSwordClinch->opponent.isInCell() && mSwordClinch->opponent.getCell() == cellStore)))
@@ -2212,7 +2214,8 @@ namespace MWMechanics
                         {
                             CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
                             if (isConscious(actor.getPtr()) && !stats.inPairedAnimation()
-                                && !stats.mBrutalGroundFinisherVictim && !stats.mBrutalAdrenalineFinisherVictim)
+                                && !stats.mBrutalBackstabVictim && !stats.mBrutalGroundFinisherVictim
+                                && !stats.mBrutalAdrenalineFinisherVictim)
                             {
                                 if (!(luaControls && luaControls->mDisableAI))
                                 {
@@ -2232,7 +2235,9 @@ namespace MWMechanics
                     }
                     else if (aiActive && !isPlayer && isConscious(actor.getPtr())
                         && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).inPairedAnimation()
+                        && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalBackstabVictim
                         && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalGroundFinisherVictim
+                        && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalAdrenalineFinisherVictim
                         && !(luaControls && luaControls->mDisableAI))
                     {
                         CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
@@ -2458,7 +2463,7 @@ namespace MWMechanics
                 // Play dying words
                 // Note: It's not known whether the soundgen tags scream, roar, and moan are reliable
                 // for NPCs since some of the npc death animation files are missing them.
-                if (!stats.mBrutalSilentBackstab)
+                if (!stats.mBrutalSilentBackstab && !stats.mBrutalSuppressDeathCry)
                 {
                     const bool deferForDecap = interruptVoice && actor.getPtr().getClass().isNpc()
                         && actor.getPtr() != getPlayer() && Settings::game().mBrutalDismemberment
@@ -2472,6 +2477,7 @@ namespace MWMechanics
                 else
                 {
                     stats.mBrutalSilentBackstab = false;
+                    stats.mBrutalSuppressDeathCry = false;
                     stats.mBrutalBackstabTarget = {};
                     stats.mBrutalDeferredDeathVoiceTicks = 0;
                 }
@@ -2743,8 +2749,10 @@ namespace MWMechanics
             iter->second->getCharacterController().cancelBrutalPlayerKick();
     }
 
-    void Actors::cancelBrutalActionsForFormChange(const MWWorld::Ptr& ptr) const
+    void Actors::cancelBrutalActionsForFormChange(const MWWorld::Ptr& ptr)
     {
+        if (mPlayerGrab && (mPlayerGrab->player == ptr || mPlayerGrab->attacker == ptr))
+            dropHeldPlayer();
         const auto iter = mIndex.find(ptr.mRef);
         if (iter != mIndex.end())
             iter->second->getCharacterController().cancelBrutalActionsForFormChange();

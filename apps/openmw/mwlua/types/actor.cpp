@@ -578,15 +578,17 @@ namespace MWLua
         actor["setBrutalRagdollWeaponDrop"] = [context](const SelfObject& self, float chance) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("Brutal options require player SELF");
+            const float clamped = std::isfinite(chance) ? std::clamp(chance, 0.f, 1.f) : 0.f;
             context.mLuaManager->addAction(
-                [chance] { Settings::game().mBrutalRagdollWeaponDrop.set(std::clamp(chance, 0.f, 1.f)); });
+                [clamped] { Settings::game().mBrutalRagdollWeaponDrop.set(clamped); });
         };
         actor["getBrutalRagdollWeaponDrop"] = [] { return Settings::game().mBrutalRagdollWeaponDrop.get(); };
         actor["setBrutalGroundFinisherHealth"] = [context](const SelfObject& self, int percentage) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("Brutal options require player SELF");
+            const int clamped = std::clamp(percentage, 0, 100);
             context.mLuaManager->addAction(
-                [percentage] { Settings::game().mBrutalGroundFinisherHealth.set(percentage); });
+                [clamped] { Settings::game().mBrutalGroundFinisherHealth.set(clamped); });
         };
         actor["setBrutalStaminaJump"] = [context](const SelfObject& self, int mode) {
             if (self.ptr() != MWMechanics::getPlayer())
@@ -798,13 +800,14 @@ namespace MWLua
         actor["armBrutalPlayerKick"] = [context](const SelfObject& self, sol::table opts) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("armBrutalPlayerKick requires player SELF");
+            const auto finiteOr = [](float v, float fallback) { return std::isfinite(v) ? v : fallback; };
             MWBase::MechanicsManager::BrutalPlayerKickConfig cfg;
-            cfg.mPushSpeed = std::clamp(opts.get_or("pushSpeed", 460.f), 1.f, 1000.f);
-            cfg.mSuperKickSpeed = std::clamp(opts.get_or("superKickSpeed", 460.f), 1.f, 1000.f);
-            cfg.mRagdollKickSpeed = std::clamp(opts.get_or("ragdollKickSpeed", 420.f), 1.f, 1500.f);
-            cfg.mHealthDamage = std::max(0.f, opts.get_or("healthDamage", 6.f));
-            cfg.mSuperKickHealthDamage = std::max(0.f, opts.get_or("superKickHealthDamage", 12.f));
-            cfg.mFatigueDamage = std::max(0.f, opts.get_or("fatigueDamage", 35.f));
+            cfg.mPushSpeed = std::clamp(finiteOr(opts.get_or("pushSpeed", 460.f), 460.f), 1.f, 1000.f);
+            cfg.mSuperKickSpeed = std::clamp(finiteOr(opts.get_or("superKickSpeed", 460.f), 460.f), 1.f, 1000.f);
+            cfg.mRagdollKickSpeed = std::clamp(finiteOr(opts.get_or("ragdollKickSpeed", 420.f), 420.f), 1.f, 1500.f);
+            cfg.mHealthDamage = std::max(0.f, finiteOr(opts.get_or("healthDamage", 6.f), 6.f));
+            cfg.mSuperKickHealthDamage = std::max(0.f, finiteOr(opts.get_or("superKickHealthDamage", 12.f), 12.f));
+            cfg.mFatigueDamage = std::max(0.f, finiteOr(opts.get_or("fatigueDamage", 35.f), 35.f));
             const double kickId = opts.get_or("superKickId", 0.0);
             if (std::isfinite(kickId) && kickId >= 1.0 && kickId <= 9007199254740991.0 && std::floor(kickId) == kickId)
                 cfg.mSuperKickId = static_cast<std::uint64_t>(kickId);
@@ -995,7 +998,10 @@ namespace MWLua
             result["group"] = stats.mBrutalClinchPhase == 3 ? "brutal_clinch_win"
                 : stats.mBrutalClinchPhase == 4 ? "brutal_clinch_lose"
                 : stats.mBrutalClinchActive ? "brutal_clinch" : "";
-            if (!stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()) result["opponent"] = LObject(stats.mBrutalClinchOpponent.ptrOrEmpty());
+            if (const auto opp = stats.mBrutalClinchOpponent.ptrOrEmpty(); !opp.isEmpty())
+                result["opponent"] = object.isGObject()
+                    ? sol::make_object(lua->unsafeState(), GObject(opp))
+                    : sol::make_object(lua->unsafeState(), LObject(opp));
             result["lastResultId"] = stats.mBrutalClinchLastResultId;
             result["lastResult"] = stats.mBrutalClinchLastResult;
             result["lastReason"] = stats.mBrutalClinchLastReason;
@@ -1204,9 +1210,13 @@ namespace MWLua
                 return sol::nil;
             sol::table result(lua->unsafeState(), sol::create);
             result["data"] = data;
-            result["weapon"] = LObject(weapon);
+            result["weapon"] = object.isGObject()
+                ? sol::make_object(lua->unsafeState(), GObject(weapon))
+                : sol::make_object(lua->unsafeState(), LObject(weapon));
             if (!surface.isEmpty())
-                result["surface"] = LObject(surface);
+                result["surface"] = object.isGObject()
+                    ? sol::make_object(lua->unsafeState(), GObject(surface))
+                    : sol::make_object(lua->unsafeState(), LObject(surface));
             return result;
         };
         actor["isTorsoSevered"] = [](const Object& object) {
@@ -2009,11 +2019,13 @@ namespace MWLua
                     attacker = options.get<sol::optional<Object>>("attacker"), weaponId,
                     successful = options.get<bool>("successful"), sourceType = sourceType, lethalVelocity, lethalPoint,
                     worldBlood = physical && !options.get_or("brutalBlocked", false), impact, impactDirection,
-                    part = options.get_or("brutalContactPart", -1), strength = options.get_or("strength", 0.f),
+                    part = options.get_or("brutalContactPart", -1),
+                    strength = [](float v) { return std::isfinite(v) ? v : 0.f; }(options.get_or("strength", 0.f)),
                     stroke, slashRight = options.get_or("brutalSlashRight", false),
                     powered = options.get_or("brutalPowered", false),
                     blocked = options.get_or("brutalBlocked", false),
-                    wristChance = options.get_or("brutalWristChance", 0.f),
+                    wristChance = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 100.f) : 0.f; }(
+                        options.get_or("brutalWristChance", 0.f)),
                     onStrikeMagic = options.get_or("brutalOnStrikeMagic", false),
                     brutalSlide = options.get_or("brutalSlide", false),
                     brutalSuperKick = options.get_or("brutalSuperKick", false),

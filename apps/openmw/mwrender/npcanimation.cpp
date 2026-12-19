@@ -505,6 +505,8 @@ namespace MWRender
         std::unique_ptr<SceneUtil::HemCoverage> hem;
         std::vector<Knee> knees;
         double gain = 0.;
+        double lastEvaluatedGain = -1.;
+        bool asleepEvaluated = false;
         unsigned lastTraversal = ~0u, lastFrame = ~0u;
 
         ~GarmentCoverage()
@@ -963,8 +965,12 @@ namespace MWRender
         auto& coverage = *mGarmentCoverage;
         const unsigned frame = visitor.getFrameStamp() ? visitor.getFrameStamp()->getFrameNumber() : ~0u;
         if (coverage.lastTraversal == visitor.getTraversalNumber() && coverage.lastFrame == frame) return;
+        if (mRagdollAsleep && coverage.asleepEvaluated && std::abs(coverage.gain - coverage.lastEvaluatedGain) < 1e-4)
+            return;
         coverage.lastTraversal = visitor.getTraversalNumber();
         coverage.lastFrame = frame;
+        coverage.asleepEvaluated = mRagdollAsleep;
+        coverage.lastEvaluatedGain = coverage.gain;
         for (auto& knee : coverage.knees)
         {
             knee.evaluation = {};
@@ -1680,6 +1686,19 @@ namespace MWRender
         mHeldGripPocketStowDone = false;
         clearNpcGuardPose();
         clearNpcTwoHandGuardPose();
+        clearHitPose();
+        const bool hadDetachedVis = hasDetachedVisibility();
+        float savedTorsoAlpha = 1.f;
+        MWWorld::DetachedFragmentValues savedFragmentAlphas;
+        if (hadDetachedVis)
+        {
+            savedTorsoAlpha = getTorsoVisibilityAlpha();
+            const auto prevAlphas = getDetachedVisibilityAlphas();
+            savedFragmentAlphas.reserve(prevAlphas.size());
+            for (const auto& [fragment, alpha] : prevAlphas)
+                savedFragmentAlphas.push_back({ fragment, alpha });
+            clearDetachedVisibility();
+        }
         clearRagdollGarmentCoverage();
         resetBodyAwareness();
         resetPlayerShadow();
@@ -1725,6 +1744,8 @@ namespace MWRender
 
         mBeastRace = (race->mData.mFlags & ESM::Race::Beast) && !isWerewolf;
         loadNpcAnimations(true);
+        if (hadDetachedVis)
+            setDetachedVisibility(savedTorsoAlpha, savedFragmentAlphas);
         updateBodyAwareness();
         updatePlayerShadow();
     }
@@ -5274,10 +5295,14 @@ namespace MWRender
                             osg::Vec3f curAxis = a + b;
                             osg::Vec3f wantAxis = *lAnkleTarget - ltM->getTrans();
                             const float curLen = curAxis.normalize();
-                            const float wantLen = std::clamp(wantAxis.normalize(),
-                                std::abs(a.length() - b.length()) + 0.5f, a.length() + b.length() - 0.1f);
+                            const float aLen = a.length();
+                            const float bLen = b.length();
+                            const float minWant = std::abs(aLen - bLen) + 0.5f;
+                            const float maxWant = aLen + bLen - 0.1f;
+                            const float rawWant = wantAxis.normalize();
+                            const float wantLen = maxWant > minWant ? std::clamp(rawWant, minWant, maxWant) : maxWant;
                             osg::Vec3f bend = a - curAxis * (a * curAxis);
-                            if (curLen > 0.1f && a.length() > 0.1f && b.length() > 0.1f && bend.normalize() > 0.01f)
+                            if (maxWant > minWant && curLen > 0.1f && aLen > 0.1f && bLen > 0.1f && bend.normalize() > 0.01f)
                             {
                                 const float along = 0.5f * (wantLen + (a.length2() - b.length2()) / wantLen);
                                 const float h = std::sqrt(std::max(0.f, a.length2() - along * along));
@@ -8103,7 +8128,9 @@ namespace MWRender
             if (mNpcBowEquipped && mAmmunition && time >= pullStart && stroke > pullStart)
             {
                 const float release = getTextKeyTime("bowandarrow: shoot release");
-                const float draw = std::clamp((time - pullStart) / (maxAttack - pullStart), .06f, 1.f);
+                const float draw = maxAttack > pullStart
+                    ? std::clamp((time - pullStart) / (maxAttack - pullStart), .06f, 1.f)
+                    : 1.f;
                 const float hold = std::clamp((release - time) / std::max(.01f, release - stroke), 0.f, 1.f);
                 geom->getMorphTarget(1).setWeight(draw * hold);
                 geom->dirty();

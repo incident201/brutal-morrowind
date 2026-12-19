@@ -301,15 +301,23 @@ namespace MWRender
                 { geometry = rig->snapshotWorldGeometry(path, bones, false, false, referenceOrigin); world = true; }
                 else if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable))
                 {
+                    if (!morph->getSourceGeometry()) { failed = true; return; }
                     geometry = new osg::Geometry(*morph->getSourceGeometry(), osg::CopyOp::DEEP_COPY_ALL);
                     auto* v = dynamic_cast<osg::Vec3Array*>(geometry->getVertexArray());
                     const auto& targets = morph->getMorphTargetList();
                     if (v && !targets.empty())
                     {
-                        *v = *targets.front().getOffsets();
+                        const auto* baseOffsets = targets.front().getOffsets();
+                        if (!baseOffsets || baseOffsets->size() != v->size()) { failed = true; return; }
+                        *v = *baseOffsets;
                         for (std::size_t t=1; t<targets.size(); ++t)
+                        {
+                            const auto* offsets = targets[t].getOffsets();
+                            if (!offsets || offsets->size() != v->size()) { failed = true; return; }
+                            const float weight = targets[t].getWeight();
                             for (std::size_t i=0; i<v->size(); ++i)
-                                (*v)[i] += (*targets[t].getOffsets())[i] * targets[t].getWeight();
+                                (*v)[i] += (*offsets)[i] * weight;
+                        }
                     }
                 }
                 else if (auto* plain = drawable.asGeometry())

@@ -317,7 +317,7 @@ namespace MWRender
                 arms[side].bones[joint]->setMatrix(arms[side].result[joint]);
             }
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
         osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
         bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
         bounds.setTraversalNumber(frameStamp.getFrameNumber());

@@ -224,7 +224,7 @@ namespace SceneUtil
         osg::Matrixf mSkinTransform;
         std::vector<const osg::Transform*> mCachedSkinChain;
         std::vector<const osg::Transform*> mRigToSkeletonChain;
-        std::vector<const osg::StateSet*> mBatchAncestorStateSets;
+        std::vector<osg::observer_ptr<const osg::StateSet>> mBatchAncestorStateSets;
         const osg::Node* mCachedSkinParent{ nullptr };
         std::size_t mCachedSkinPathSize{ 0 };
         std::size_t mCachedSkinSkeletonIndex{ 0 };

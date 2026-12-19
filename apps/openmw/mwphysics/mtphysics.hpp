@@ -68,7 +68,10 @@ namespace MWPhysics
         bool applyRagdollKick(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& velocity, std::uint64_t id);
         bool hasRagdollInBox(const JPH::AABox& box) const;
-        bool hasTrackedDynamics() const { return !mRagdollTransforms.empty() || !mDynamicTransforms.empty(); }
+        bool hasTrackedDynamics() const
+        {
+            return !mRagdollTransforms.empty() || !mDynamicTransforms.empty() || mTrackedLooseBodies > 0;
+        }
         bool applyRagdollCorpseImpulse(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee);
         bool applyRagdollCorpseImpulseAtPoint(RagdollStepAction* action, const JPH::Vec3& point,
@@ -307,6 +310,7 @@ namespace MWPhysics
             unsigned pushes = 0;
         };
         std::unordered_map<const JPH::Body*, RagdollBodyState> mRagdollTransforms;
+        std::size_t mTrackedLooseBodies = 0;
         std::vector<RagdollStepAction*> mRagdollActions;
         struct SuperKickProjectile
         {

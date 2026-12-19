@@ -158,6 +158,7 @@ namespace MWWorld
             bool mModelFacesBackward = false;
             bool mThrown = false;
             bool mTouchedWater = false;
+            bool mNeedsInitialWaterCheck = false;
             bool mDropPending = false;
             std::uint64_t mFinisherAttackId = 0;
             std::optional<Finisher> mFinisher;

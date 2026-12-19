@@ -392,17 +392,23 @@ end
 -- When none of the known external combat .omwscripts content files are active,
 -- omit the per-frame onUpdate engine handler entirely (true zero per-frame cost),
 -- while still probing once after activation in case a user renamed a mod file.
-local function runFallbackTick()
-    if not fallbackActive then
-        return
-    end
-    local now = core.getSimulationTime()
-    local dt = fallbackLastTime and math.max(0, now - fallbackLastTime) or 0.016
-    fallbackLastTime = now
-    if dt > 0 then
-        onUpdate(dt)
-    end
-    async:newUnsavableSimulationTimer(0.016, runFallbackTick)
+local fallbackTimerGen = 0
+
+local function scheduleFallbackTick(gen)
+    async:newUnsavableSimulationTimer(0.016, function()
+        if not fallbackActive or gen ~= fallbackTimerGen then
+            return
+        end
+        local now = core.getSimulationTime()
+        local dt = fallbackLastTime and math.max(0, now - fallbackLastTime) or 0.016
+        fallbackLastTime = now
+        if dt > 0 then
+            onUpdate(dt)
+        end
+        if fallbackActive and gen == fallbackTimerGen then
+            scheduleFallbackTick(gen)
+        end
+    end)
 end
 
 local function probeRenamedMods()
@@ -413,8 +419,12 @@ local function probeRenamedMods()
     if mercy or I.MercyCAO or I.TakeCover or I.FairCare or I.NGardeFencer then
         fallbackActive = true
         fallbackLastTime = core.getSimulationTime()
+        fallbackTimerGen = fallbackTimerGen + 1
+        local gen = fallbackTimerGen
         onUpdate(0.016)
-        async:newUnsavableSimulationTimer(0.016, runFallbackTick)
+        if fallbackActive and gen == fallbackTimerGen then
+            scheduleFallbackTick(gen)
+        end
     end
 end
 
@@ -443,12 +453,16 @@ local engineHandlers = {
         ngardeStopped = false
         fallbackActive = false
         fallbackLastTime = nil
+        fallbackTimerGen = fallbackTimerGen + 1
     end,
     onLoad = function()
         restoreRange()
         mercyChecked = false
         mercy = nil
         ngardeStopped = false
+        fallbackActive = false
+        fallbackLastTime = nil
+        fallbackTimerGen = fallbackTimerGen + 1
         lastSuppress = nil
         lastManaged = nil
         lastBlockNative = nil

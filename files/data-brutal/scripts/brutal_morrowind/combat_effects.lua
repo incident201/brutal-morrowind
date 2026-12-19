@@ -11,7 +11,7 @@ local available, requestAvailability = false, true
 local currentAttack, selectedArmor
 local pendingLethalBlood = nil
 local bloodRequests, sparkRequests = 0, 0
-local bloodDecalData, restoreBloodDecals = '', false
+local bloodDecalData, restoreBloodDecals, bloodRestoreAttempts = '', false, 0
 local bloodRestoreWait = 0
 local bloodRestoreSerial, bloodRestoreRequest = 0, nil
 local decapitation = require('scripts.brutal_morrowind.decapitation')
@@ -406,7 +406,7 @@ return {
         BrutalBloodDecalsStored = function(data)
             if not data.restored or type(data.data) ~= 'string' then return end
             if bloodRestoreRequest and data.requestId == bloodRestoreRequest then
-                bloodDecalData, restoreBloodDecals, bloodRestoreRequest = data.data, false, nil
+                bloodDecalData, restoreBloodDecals, bloodRestoreRequest, bloodRestoreAttempts = data.data, false, nil, 0
             elseif restoreBloodDecals then
                 -- A projectile can mark the new animation before the saved wounds have been restored.
                 bloodDecalData = types.Actor._mergeBloodDecalData(bloodDecalData, data.data)
@@ -630,11 +630,16 @@ return {
             if restoreBloodDecals then
                 bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
                 if settings.get('bloodDecals') and bloodRestoreWait == 0 then
-                    bloodRestoreSerial = bloodRestoreSerial + 1
-                    bloodRestoreRequest = bloodRestoreSerial
-                    core.sendGlobalEvent('BrutalRestoreBloodDecals', {actor=self, data=bloodDecalData,
-                        requestId=bloodRestoreRequest})
-                    bloodRestoreWait = 1
+                    if bloodRestoreAttempts >= 5 then
+                        restoreBloodDecals, bloodRestoreRequest, bloodRestoreAttempts = false, nil, 0
+                    else
+                        bloodRestoreAttempts = bloodRestoreAttempts + 1
+                        bloodRestoreSerial = bloodRestoreSerial + 1
+                        bloodRestoreRequest = bloodRestoreSerial
+                        core.sendGlobalEvent('BrutalRestoreBloodDecals', {actor=self, data=bloodDecalData,
+                            requestId=bloodRestoreRequest})
+                        bloodRestoreWait = 1
+                    end
                 end
             end
             if torsoSelected and not dead then
@@ -709,7 +714,7 @@ return {
         end,
         onLoad = function(data)
             bloodDecalData = data and type(data.bloodDecals) == 'string' and data.bloodDecals or ''
-            restoreBloodDecals, bloodRestoreWait = bloodDecalData ~= '', 0
+            restoreBloodDecals, bloodRestoreWait, bloodRestoreAttempts = bloodDecalData ~= '', 0, 0
             bloodRestoreSerial, bloodRestoreRequest = data and data.bloodRestoreSerial or 0, nil
             available, requestAvailability = false, true
             decapSelected = data and data.headSevered == true or false
@@ -739,7 +744,7 @@ return {
             restoreLimbs = confirmedLimbMask~=0
             restoreDecapitation = decapSelected and headDone
             restoreBisection = torsoSelected and torsoDone
-            restoreBloodDecals, bloodRestoreWait = bloodDecalData ~= '', 0
+            restoreBloodDecals, bloodRestoreWait, bloodRestoreAttempts = bloodDecalData ~= '', 0, 0
             bloodRestoreRequest = nil
         end,
     },

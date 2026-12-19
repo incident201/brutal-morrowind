@@ -41,11 +41,38 @@ namespace SceneUtil
 
             std::array<RingSlot, kPoolSlots> slots;
             std::uint64_t nextTag = 1;
+            std::uint64_t latestCommittedTag = 0;
 
             static RigidStreamPool& instance()
             {
                 static RigidStreamPool sPool;
                 return sPool;
+            }
+
+            void releaseGLObjects(osg::State* state)
+            {
+                osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : nullptr;
+                for (RingSlot& s : slots)
+                {
+                    if (state)
+                    {
+                        const unsigned int ctxId = state->getContextID();
+                        GLContextSlot& ctx = s.glSlots[ctxId];
+                        if (ext && ext->glDeleteBuffers)
+                        {
+                            if (ctx.vbo != 0)
+                                ext->glDeleteBuffers(1, &ctx.vbo);
+                            if (ctx.ebo != 0)
+                                ext->glDeleteBuffers(1, &ctx.ebo);
+                        }
+                        ctx = GLContextSlot{};
+                    }
+                    else
+                    {
+                        for (unsigned int i = 0; i < s.glSlots.size(); ++i)
+                            s.glSlots[i] = GLContextSlot{};
+                    }
+                }
             }
 
             DynamicRigidBatchDrawable::StreamPoolReservation beginFrame(
@@ -61,6 +88,9 @@ namespace SceneUtil
                     RingSlot& s = slots[idx];
                     if (s.activeReaders.load(std::memory_order_acquire) != 0)
                         return false;
+                    const std::uint64_t prevTag = s.publishedTag.load(std::memory_order_relaxed);
+                    if (prevTag != 0 && prevTag == latestCommittedTag)
+                        return false;
                     s.publishedTag.store(0, std::memory_order_seq_cst);
                     if (s.activeReaders.load(std::memory_order_seq_cst) == 0)
                     {
@@ -68,12 +98,22 @@ namespace SceneUtil
                         target = &s;
                         return true;
                     }
+                    // Restore previous tag if a reader entered before our store(0).
+                    s.publishedTag.store(prevTag, std::memory_order_release);
                     return false;
                 };
 
                 if (!tryClaim(chosen))
                 {
+                    // Fall back to oldest published slot first so we never steal an active frame.
+                    std::array<unsigned int, kPoolSlots> order{};
                     for (unsigned int i = 0; i < kPoolSlots; ++i)
+                        order[i] = i;
+                    std::sort(order.begin(), order.end(), [&](unsigned int a, unsigned int b) {
+                        return slots[a].publishedTag.load(std::memory_order_relaxed)
+                            < slots[b].publishedTag.load(std::memory_order_relaxed);
+                    });
+                    for (unsigned int i : order)
                     {
                         if (i != chosen && tryClaim(i))
                             break;
@@ -104,6 +144,7 @@ namespace SceneUtil
             {
                 if (!res.valid || res.slotIndex >= kPoolSlots)
                     return;
+                latestCommittedTag = res.tag;
                 slots[res.slotIndex].publishedTag.store(res.tag, std::memory_order_release);
             }
 
@@ -185,7 +226,8 @@ namespace SceneUtil
     {
         setUseDisplayList(false);
         setUseVertexBufferObjects(true);
-        // Uses a 3-frame lock-free ring buffer with per-slot immutable Snapshot ownership,
+        setUseVertexArrayObject(false);
+        // Uses a 4-frame lock-free ring buffer with per-slot immutable Snapshot ownership,
         // so DrawThreadPerContext never races with MainThread updates and MainThread does not
         // need to stall on endDynamicDrawBlock.
         setDataVariance(osg::Object::STATIC);
@@ -206,39 +248,42 @@ namespace SceneUtil
     {
         setUseDisplayList(false);
         setUseVertexBufferObjects(true);
+        setUseVertexArrayObject(false);
         setDataVariance(osg::Object::STATIC);
     }
 
     DynamicRigidBatchDrawable::FrameSlot* DynamicRigidBatchDrawable::acquireWriteSlot(std::uint64_t frameTag)
     {
-        FrameSlot& preferred = mFrames[frameTag % kRingSize];
-        if (preferred.activeReaders.load(std::memory_order_acquire) == 0)
-        {
+        const std::uint64_t latest = mLatestFrameTag.load(std::memory_order_relaxed);
+        auto tryClaimSlot = [&](FrameSlot& cand) -> bool {
+            if (cand.activeReaders.load(std::memory_order_acquire) != 0)
+                return false;
+            const std::uint64_t prevTag = cand.frameTag.load(std::memory_order_relaxed);
+            if (prevTag != 0 && prevTag == latest)
+                return false;
             // Dekker seq_cst pair with ReaderGuard::tryAcquire guarantees neither
             // x86 store buffers nor ARM64 reordering can let writer and reader overlap.
-            preferred.frameTag.store(0, std::memory_order_seq_cst);
-            if (preferred.activeReaders.load(std::memory_order_seq_cst) == 0)
-                return &preferred;
-        }
+            cand.frameTag.store(0, std::memory_order_seq_cst);
+            if (cand.activeReaders.load(std::memory_order_seq_cst) == 0)
+                return true;
+            cand.frameTag.store(prevTag, std::memory_order_release);
+            return false;
+        };
 
-        FrameSlot* oldestFree = nullptr;
-        std::uint64_t oldestTag = UINT64_MAX;
-        for (FrameSlot& cand : mFrames)
+        FrameSlot& preferred = mFrames[frameTag % kRingSize];
+        if (tryClaimSlot(preferred))
+            return &preferred;
+
+        std::array<FrameSlot*, kRingSize> order{};
+        for (std::size_t i = 0; i < kRingSize; ++i)
+            order[i] = &mFrames[i];
+        std::sort(order.begin(), order.end(), [](const FrameSlot* a, const FrameSlot* b) {
+            return a->frameTag.load(std::memory_order_relaxed) < b->frameTag.load(std::memory_order_relaxed);
+        });
+        for (FrameSlot* cand : order)
         {
-            if (cand.activeReaders.load(std::memory_order_acquire) != 0)
-                continue;
-            const std::uint64_t t = cand.frameTag.load(std::memory_order_acquire);
-            if (!oldestFree || t < oldestTag)
-            {
-                oldestFree = &cand;
-                oldestTag = t;
-            }
-        }
-        if (oldestFree)
-        {
-            oldestFree->frameTag.store(0, std::memory_order_seq_cst);
-            if (oldestFree->activeReaders.load(std::memory_order_seq_cst) == 0)
-                return oldestFree;
+            if (cand != &preferred && tryClaimSlot(*cand))
+                return cand;
         }
         return nullptr;
     }
@@ -335,11 +380,34 @@ namespace SceneUtil
         const std::uint64_t latest = mLatestFrameTag.load(std::memory_order_acquire);
         if (latest == 0)
             return;
-        const FrameSlot& slot = mFrames[latest % kRingSize];
-        if (slot.frameTag.load(std::memory_order_acquire) != latest || !slot.snapshot)
+        const FrameSlot* lockedSlot = nullptr;
+        auto tryLock = [&](const FrameSlot& cand) -> bool {
+            cand.activeReaders.fetch_add(1, std::memory_order_seq_cst);
+            if (cand.frameTag.load(std::memory_order_seq_cst) == latest)
+            {
+                lockedSlot = &cand;
+                return true;
+            }
+            cand.activeReaders.fetch_sub(1, std::memory_order_release);
+            return false;
+        };
+        if (!tryLock(mFrames[latest % kRingSize]))
+        {
+            for (const FrameSlot& cand : mFrames)
+                if (tryLock(cand))
+                    break;
+        }
+        if (!lockedSlot)
+            return;
+        struct UnlockGuard
+        {
+            const FrameSlot* slot;
+            ~UnlockGuard() { slot->activeReaders.fetch_sub(1, std::memory_order_release); }
+        } guard{ lockedSlot };
+        if (!lockedSlot->snapshot)
             return;
 
-        const Snapshot& snap = *slot.snapshot;
+        const Snapshot& snap = *lockedSlot->snapshot;
         osg::State& state = *renderInfo.getState();
         const unsigned int contextID = state.getContextID();
         if (snap.vbo)
@@ -368,6 +436,7 @@ namespace SceneUtil
     void DynamicRigidBatchDrawable::releaseGLObjects(osg::State* state) const
     {
         osg::Drawable::releaseGLObjects(state);
+        RigidStreamPool::instance().releaseGLObjects(state);
         for (const FrameSlot& slot : mFrames)
         {
             if (const auto& snap = slot.snapshot)
@@ -555,10 +624,12 @@ namespace SceneUtil
                             const osg::Texture* tex = sub.textures[u].get();
                             if (tex && tex != boundTex[u])
                             {
-                                state.setActiveTextureUnit(u);
-                                tex->apply(state);
-                                boundTex[u] = tex;
-                                touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                                if (state.setActiveTextureUnit(u))
+                                {
+                                    tex->apply(state);
+                                    boundTex[u] = tex;
+                                    touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                                }
                             }
                         }
                     }
@@ -593,7 +664,7 @@ namespace SceneUtil
                 for (unsigned int u = 0; u < kMaxTexUnits; ++u)
                 {
                     if (touchedTexUnits & (1u << u))
-                        state.haveAppliedTextureAttribute(u, boundTex[u]);
+                        state.haveAppliedTextureAttribute(u, osg::StateAttribute::TEXTURE);
                 }
                 state.setActiveTextureUnit(0);
             }
@@ -719,10 +790,12 @@ namespace SceneUtil
                         const osg::Texture* tex = sub.textures[u].get();
                         if (tex && tex != boundTex[u])
                         {
-                            state.setActiveTextureUnit(u);
-                            tex->apply(state);
-                            boundTex[u] = tex;
-                            touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                            if (state.setActiveTextureUnit(u))
+                            {
+                                tex->apply(state);
+                                boundTex[u] = tex;
+                                touchedTexUnits |= static_cast<std::uint8_t>(1u << u);
+                            }
                         }
                     }
                 }
@@ -775,7 +848,7 @@ namespace SceneUtil
             for (unsigned int u = 0; u < kMaxTexUnits; ++u)
             {
                 if (touchedTexUnits & (1u << u))
-                    state.haveAppliedTextureAttribute(u, boundTex[u]);
+                    state.haveAppliedTextureAttribute(u, osg::StateAttribute::TEXTURE);
             }
             state.setActiveTextureUnit(0);
         }

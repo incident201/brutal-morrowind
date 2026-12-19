@@ -3653,7 +3653,7 @@ namespace MWMechanics
         victimStats.mBrutalAdrenalineFinisherVictim = true;
         victimStats.mBrutalAdrenalineFinisherVictimKind = static_cast<int>(kind);
         victimStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(mPtr);
-        victimStats.mBrutalSilentBackstab = true;
+        victimStats.mBrutalSuppressDeathCry = true;
         mSmoothedSpeed = osg::Vec2f();
         world->queueMovement(mPtr, {});
         world->clearActorExternalVelocity(mPtr);
@@ -3695,7 +3695,7 @@ namespace MWMechanics
         if (!victimStats.isDead())
         {
             victimStats.mBrutalAdrenalineFinisherTarget = {};
-            victimStats.mBrutalSilentBackstab = false;
+            victimStats.mBrutalSuppressDeathCry = false;
         }
         if (auto* victimAnim = MWBase::Environment::get().getWorld()->getAnimation(victim))
         {
@@ -3807,19 +3807,22 @@ namespace MWMechanics
             const auto& skill = weapon.getClass().getEquipmentSkill(weapon);
             if (!skill.empty())
                 mPtr.getClass().skillUsageSucceeded(mPtr, skill, ESM::Skill::Weapon_SuccessfulHit);
-            MWMechanics::applyOnStrikeEnchantment(mPtr, victim, weapon, contact);
+            MWMechanics::applyOnStrikeEnchantment(mPtr, victim, weapon, contact, false, true);
         }
 
-        const float hp = victimStats.getHealth().getCurrent();
-        float chunk = mAdrenalineFinisher.mTotalDamage * .35f;
-        if (hp - chunk <= 1.f)
-            chunk = std::max(0.f, hp - 1.f);
-        if (chunk > 0.f)
+        if (!victimStats.isDead())
         {
-            const ESM::RefId weaponId = weapon.isEmpty() ? ESM::RefId() : weapon.getCellRef().getRefId();
-            mAdrenalineFinisher.mDealtDamage += chunk;
-            victim.getClass().onHit(
-                victim, { { "health", chunk } }, weaponId, mPtr, true, MWMechanics::DamageSourceType::Melee);
+            const float hp = victimStats.getHealth().getCurrent();
+            float chunk = mAdrenalineFinisher.mTotalDamage * .35f;
+            if (hp - chunk <= 1.f)
+                chunk = std::max(0.f, hp - 1.f);
+            if (chunk > 0.f)
+            {
+                const ESM::RefId weaponId = weapon.isEmpty() ? ESM::RefId() : weapon.getCellRef().getRefId();
+                mAdrenalineFinisher.mDealtDamage += chunk;
+                victim.getClass().onHit(
+                    victim, { { "health", chunk } }, weaponId, mPtr, true, MWMechanics::DamageSourceType::Melee);
+            }
         }
     }
 
@@ -4021,7 +4024,20 @@ namespace MWMechanics
         if (!weapon.isEmpty())
         {
             mPtr.getClass().skillUsageSucceeded(mPtr, ESM::Skill::ShortBlade, ESM::Skill::Weapon_SuccessfulHit);
-            MWMechanics::applyOnStrikeEnchantment(mPtr, victim, weapon, contact);
+            MWMechanics::applyOnStrikeEnchantment(mPtr, victim, weapon, contact, false, true);
+        }
+
+        const osg::Vec3f flatDir(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
+        if (victimStats.isDead())
+        {
+            ++mPtr.getClass().getCreatureStats(mPtr).mBrutalAdrenalineFinisherKills;
+            victimStats.mBrutalAdrenalineFinisherVictim = false;
+            victimStats.mBrutalAdrenalineFinisherVictimKind = 0;
+            victimStats.mBrutalAdrenalineFinisherVictimDamage = 0.f;
+            victimStats.mBrutalAdrenalineFinisherVictimLethal = false;
+            victimStats.mBrutalAdrenalineFinisherVictimWeapon = {};
+            world->startNpcRagdoll(victim, flatDir * 22.f + osg::Vec3f(0.f, 0.f, -15.f), std::nullopt);
+            return;
         }
 
         const float hp = victimStats.getHealth().getCurrent();
@@ -4038,7 +4054,6 @@ namespace MWMechanics
 
         // Hand off lethal finish to the victim's independent throat-clutch animation.
         // Gentle backward/downward slump matching the end of @die_daggers_front (no neck kick).
-        const osg::Vec3f flatDir(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
         victimStats.mBrutalAdrenalineFinisherVictim = true;
         victimStats.mBrutalAdrenalineFinisherVictimKind = static_cast<int>(BrutalAdrenalineFinisherKind::DaggerThrow);
         victimStats.mBrutalAdrenalineFinisherVictimDamage
@@ -4259,8 +4274,8 @@ namespace MWMechanics
             const float aligned = backstabBlend(time / throwTime);
             if (!mAdrenalineFinisher.mDaggerHit)
             {
-                if (victim.isEmpty() || !victim.isInCell() || !victim.getRefData().isEnabled()
-                    || victim.getClass().getCreatureStats(victim).isDead())
+                if (victim.isEmpty() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+                    || !victim.getRefData().isEnabled() || victim.getClass().getCreatureStats(victim).isDead())
                 {
                     cancelAdrenalineFinisher();
                     return false;
@@ -5617,6 +5632,13 @@ namespace MWMechanics
         if (cls.isActor())
         {
             auto& stats = cls.getCreatureStats(mPtr);
+            if (stats.isParalyzed() || stats.wasTeleported())
+            {
+                if (mBackstab.mPhase != BrutalBackstabPhase::None)
+                    cancelBackstab(false);
+                if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None)
+                    cancelAdrenalineFinisher();
+            }
             stats.mBrutalClinchBlendOut = std::max(0.f, stats.mBrutalClinchBlendOut - std::max(duration, 0.f));
         }
         // A living falling ragdoll owns all body motion, without a canned fall
@@ -10185,6 +10207,8 @@ namespace MWMechanics
                     }
                     if (!physical && (mPtr == getPlayer() || !mPtr.getClass().isNpc()))
                     {
+                        if (playerAnimation)
+                            playerAnimation->restorePlayerDeathView();
                         // A player or creature with an unsupported rig can still use the normal death animation.
                         playRandomDeath();
                         resetCurrentIdleState();

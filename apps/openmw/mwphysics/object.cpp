@@ -440,6 +440,13 @@ namespace MWPhysics
         mScaleUpdatePending = true;
     }
 
+    void Object::setPosition(const osg::Vec3f& position)
+    {
+        std::unique_lock<std::mutex> lock(mPositionMutex);
+        mPosition = position;
+        mTransformUpdatePending = true;
+    }
+
     void Object::setRotation(osg::Quat quat)
     {
         std::unique_lock<std::mutex> lock(mPositionMutex);

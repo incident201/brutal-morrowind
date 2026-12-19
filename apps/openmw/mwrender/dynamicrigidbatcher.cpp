@@ -526,8 +526,8 @@ namespace MWRender
                     return;
                 }
                 auto* geom = drawable.asGeometry();
-                if (!geom || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
-                    || geom->getDrawCallback())
+                if (!geom || typeid(*geom) != typeid(osg::Geometry) || geom->getUpdateCallback()
+                    || geom->getEventCallback() || geom->getCullCallback() || geom->getDrawCallback())
                 {
                     hadIneligible = true;
                     return;
@@ -646,7 +646,7 @@ namespace MWRender
                 SceneUtil::Bone* matchedBone = nullptr;
                 if (auto* mt = xform.asMatrixTransform(); mt && !mt->getName().empty())
                 {
-                    if (SceneUtil::Bone* b = skeleton->getBone(mt->getName()); b && b->mNode == mt)
+                    if (SceneUtil::Bone* b = skeleton->getBone(mt->getName()); b && b->mNode.get() == mt)
                         matchedBone = b;
                 }
 
@@ -743,8 +743,8 @@ namespace MWRender
                 }
 
                 auto* geom = drawable.asGeometry();
-                if (!geom || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
-                    || geom->getDrawCallback())
+                if (!geom || typeid(*geom) != typeid(osg::Geometry) || geom->getUpdateCallback()
+                    || geom->getEventCallback() || geom->getCullCallback() || geom->getDrawCallback())
                     return;
 
                 // Require a valid Bone or skeleton-space static attachment without non-bone animated ancestors.
@@ -957,13 +957,17 @@ namespace MWRender
 
         // Deduplicate identical prototypes across cloned NIF instances (which share vertex/index arrays).
         std::string protoKey;
-        protoKey.reserve(160 + subKey.size());
+        protoKey.reserve(224 + subKey.size());
         appendBytes(protoKey, geom.getVertexArray());
         appendBytes(protoKey, geom.getNormalArray());
         appendBytes(protoKey, geom.getColorArray());
-        appendBytes(protoKey, geom.getNumTexCoordArrays() > 0 ? geom.getTexCoordArray(0) : static_cast<const osg::Array*>(nullptr));
-        appendBytes(protoKey, geom.getNumPrimitiveSets());
-        appendBytes(protoKey, geom.getNumPrimitiveSets() > 0 ? geom.getPrimitiveSet(0) : static_cast<const osg::PrimitiveSet*>(nullptr));
+        for (unsigned int u = 0; u < 4; ++u)
+            appendBytes(protoKey, geom.getNumTexCoordArrays() > u ? geom.getTexCoordArray(u) : static_cast<const osg::Array*>(nullptr));
+        appendBytes(protoKey, geom.getNumTexCoordArrays() > 7 ? geom.getTexCoordArray(7) : static_cast<const osg::Array*>(nullptr));
+        const unsigned int numPrims = geom.getNumPrimitiveSets();
+        appendBytes(protoKey, numPrims);
+        for (unsigned int pi = 0; pi < numPrims; ++pi)
+            appendBytes(protoKey, geom.getPrimitiveSet(pi));
         appendBytes(protoKey, static_cast<std::uint8_t>(flipWinding ? 1 : 0));
         for (int r = 0; r < 4; ++r)
             for (int c = 0; c < 4; ++c)
@@ -1194,19 +1198,34 @@ namespace MWRender
         if (collector.pieces.empty())
             return false;
 
-        entry.pieces.reserve(collector.pieces.size());
-        entry.hiddenNodes.reserve(collector.pieces.size());
-
-        // Count how many batched pieces live directly under each directParent so we can safely hide
-        // a per-actor Geode/Group when Geometry leaves are shared across multiple actors/player.
+        struct BuiltPiece
+        {
+            const ActorRigidCollector::RawPiece* raw = nullptr;
+            std::shared_ptr<const ProtoGeometry> proto;
+        };
+        std::vector<BuiltPiece> builtPieces;
+        builtPieces.reserve(collector.pieces.size());
         std::unordered_map<osg::Group*, std::size_t> batchedCountByParent;
         for (const auto& rp : collector.pieces)
+        {
+            auto proto = getOrBuildProto(*rp.geom, rp.localToBone, rp.effectiveSS, rp.flipWinding);
+            if (!proto)
+                continue;
             if (rp.directParent)
                 ++batchedCountByParent[rp.directParent];
+            builtPieces.push_back(BuiltPiece{ &rp, std::move(proto) });
+        }
+
+        if (builtPieces.empty())
+            return false;
+
+        entry.pieces.reserve(builtPieces.size());
+        entry.hiddenNodes.reserve(builtPieces.size());
 
         std::unordered_map<osg::Node*, bool> hiddenAdded;
-        for (const auto& rp : collector.pieces)
+        for (auto& bp : builtPieces)
         {
+            const auto& rp = *bp.raw;
             osg::Node* leafNode = rp.hideNode ? rp.hideNode : static_cast<osg::Node*>(rp.geom);
             osg::Node* hideTarget = nullptr;
             if (leafNode->getNumParents() == 1)
@@ -1222,10 +1241,7 @@ namespace MWRender
             if (!hideTarget)
                 continue;
 
-            auto proto = getOrBuildProto(*rp.geom, rp.localToBone, rp.effectiveSS, rp.flipWinding);
-            if (!proto)
-                continue;
-            entry.pieces.push_back(ActorPiece{ std::move(proto), rp.bone, rp.geom, rp.directParent, rp.morphNode });
+            entry.pieces.push_back(ActorPiece{ std::move(bp.proto), rp.bone, rp.geom, rp.directParent, rp.morphNode });
             if (hiddenAdded.emplace(hideTarget, true).second)
                 entry.hiddenNodes.push_back(HiddenNodeRecord{ hideTarget, hideTarget->getNodeMask() });
         }
@@ -1352,6 +1368,7 @@ namespace MWRender
             else
                 ++it;
         }
+        std::erase_if(mProtoCache, [](const auto& kv) { return kv.second.expired(); });
     }
 
     void DynamicRigidBatcher::updatePtr(const MWWorld::LiveCellRefBase* oldRef, const MWWorld::Ptr& cur)
@@ -1481,6 +1498,8 @@ namespace MWRender
         const std::uint8_t uvMask = sample.uvMask;
 
         auto partState = SceneUtil::BatchStateUtil::buildPartitionStateSet(sample.stateSet.get(), subStateSets);
+        if (osg::ref_ptr<const osg::StateSet> prevSS = part.drawable->getStateSet())
+            mDeferredDrops[mDeferredDropSlot].push_back(std::move(prevSS));
         part.drawable->setStateSet(partState.partitionStateSet.get());
 
         auto snap = std::make_shared<SceneUtil::DynamicRigidBatchDrawable::Snapshot>();
@@ -1629,6 +1648,8 @@ namespace MWRender
         std::uint32_t debugRebuilds = 0;
 
         const std::uint64_t frameTag = frameNumber != 0 ? static_cast<std::uint64_t>(frameNumber) : ++mFrameCounter;
+        mDeferredDropSlot = (mDeferredDropSlot + 1) % mDeferredDrops.size();
+        mDeferredDrops[mDeferredDropSlot].clear();
 
         // Clear per-frame pending instance buffers without deallocating.
         for (auto& [tk, tile] : mTiles)
@@ -1689,6 +1710,7 @@ namespace MWRender
             SpatialTile* tilePtr = nullptr;
 
             bool propOverflow = false;
+            mScratchRollbackParts.clear();
             for (PropPiece& piece : entry.pieces)
             {
                 PartitionBucket* part = nullptr;
@@ -1721,9 +1743,15 @@ namespace MWRender
                 inst.worldMatrix = worldMat;
                 inst.worldBounds = SceneUtil::BatchStateUtil::transformBoundingBox(piece.proto->localBounds, worldMat);
                 part->pending.push_back(inst);
+                mScratchRollbackParts.push_back(part);
             }
             if (propOverflow)
+            {
+                for (auto rit = mScratchRollbackParts.rbegin(); rit != mScratchRollbackParts.rend(); ++rit)
+                    if (!(*rit)->pending.empty())
+                        (*rit)->pending.pop_back();
                 applyHiddenState(entry, false);
+            }
         }
 
         // 2. Gather active non-skinned rigid actor bone parts.
@@ -1780,13 +1808,28 @@ namespace MWRender
                     }
                 }
             }
-            if (!dirty && entry.collectedAsDead)
+            if (!dirty)
             {
                 for (const ActorPiece& piece : entry.pieces)
                 {
                     if (auto morph = piece.morphNode.get())
                     {
+                        if (morph->getNumParents() == 0)
+                        {
+                            dirty = true;
+                            break;
+                        }
                         if (const auto* decals = morph->getSurfaceDecals(); decals && decals->patchCount() > 0)
+                        {
+                            dirty = true;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        auto geom = piece.sourceGeom.get();
+                        auto parent = piece.directParent.get();
+                        if (!geom || geom->getNumParents() == 0 || (parent && !parent->containsNode(geom)))
                         {
                             dirty = true;
                             break;
@@ -1828,6 +1871,7 @@ namespace MWRender
             SpatialTile* tilePtr = nullptr;
 
             bool hadNegDetBone = false;
+            mScratchRollbackParts.clear();
             for (ActorPiece& piece : entry.pieces)
             {
                 osg::Matrixd worldMat = piece.bone
@@ -1870,10 +1914,16 @@ namespace MWRender
                 inst.worldMatrix = worldMat;
                 inst.worldBounds = SceneUtil::BatchStateUtil::transformBoundingBox(piece.proto->localBounds, worldMat);
                 part->pending.push_back(inst);
+                mScratchRollbackParts.push_back(part);
             }
 
             if (hadNegDetBone)
+            {
+                for (auto rit = mScratchRollbackParts.rbegin(); rit != mScratchRollbackParts.rend(); ++rit)
+                    if (!(*rit)->pending.empty())
+                        (*rit)->pending.pop_back();
                 applyHiddenState(entry, false);
+            }
         }
 
         // 3. Rebuild any dirty partition snapshots, plan single-upload merged streaming slices,

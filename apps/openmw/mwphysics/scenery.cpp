@@ -112,9 +112,12 @@ namespace MWPhysics
 
     JPH::ShapeRefC Object::sceneryShape() const
     {
-        if (mScale == 1.f)
+        if (!mScenery || !mScenery->shape || !std::isfinite(mScale) || mScale <= 1e-4f || mScale == 1.f)
+            return mScenery ? mScenery->shape : JPH::ShapeRefC{};
+        const JPH::Vec3 s = JPH::Vec3::sReplicate(mScale);
+        if (!mScenery->shape->IsValidScale(s))
             return mScenery->shape;
-        return new JPH::ScaledShape(mScenery->shape, JPH::Vec3::sReplicate(mScale));
+        return new JPH::ScaledShape(mScenery->shape, s);
     }
 
     Object::SceneryLoad Object::sceneryLoad() const
@@ -716,18 +719,57 @@ namespace MWPhysics
         if (mStaticSceneryRefs.empty() || !mTaskScheduler->hasTrackedDynamics())
             return {};
 
-        // Collect live unpromoted static scenery bodies and their world AABBs once so
-        // fast-moving bodies in open space skip NarrowPhaseQuery::CastShape completely.
+        // Only a body on an actual collision course can convert a fixed
+        // furnishing. An AABB overlap alone wakes neighbouring shelves through
+        // walls and makes idle clutter consume simulation time.
+        const auto& world = mTaskScheduler->world();
+        JPH::BodyIDVector active;
+        world.GetActiveBodies(JPH::EBodyType::RigidBody, active);
+        if (active.empty())
+            return {};
+
+        const float dt = std::clamp(duration, 1.f / 60.f, .08f);
+        struct FastBodyEntry
+        {
+            const JPH::Body* body;
+            JPH::Vec3 motion;
+            JPH::Vec3 disp;
+            JPH::AABox swept;
+        };
+        std::vector<FastBodyEntry> fastBodies;
+        JPH::AABox activeUnion;
+        for (const auto& id : active)
+        {
+            const auto* body = world.GetBodyLockInterfaceNoLock().TryGetBody(id);
+            if (!body || !body->IsDynamic())
+                continue;
+            const auto layer = body->GetObjectLayer();
+            if (layer != ObjectLayers::PROP && layer != ObjectLayers::FURNITURE && layer != ObjectLayers::RAGDOLL)
+                continue;
+            const auto motion = body->GetLinearVelocity();
+            const auto invMass = body->GetMotionProperties()->GetInverseMass();
+            if (motion.LengthSq()
+                < JPH::Square(std::max(layer == ObjectLayers::RAGDOLL ? 115.f : 34.f, invMass * 120.f)))
+                continue;
+            const JPH::Vec3 disp = motion * dt;
+            JPH::AABox swept = body->GetWorldSpaceBounds();
+            JPH::AABox endBox = swept;
+            endBox.Translate(disp);
+            swept.Encapsulate(endBox);
+            activeUnion.Encapsulate(swept);
+            fastBodies.push_back({ body, motion, disp, swept });
+        }
+        if (fastBodies.empty())
+            return {};
+
+        // Collect live unpromoted static scenery bodies overlapping fast bodies' union AABB.
         struct StaticSceneryEntry
         {
             JPH::BodyID id;
             JPH::AABox bounds;
         };
         std::vector<StaticSceneryEntry> staticScenery;
-        staticScenery.reserve(mStaticSceneryRefs.size());
         std::unordered_set<JPH::BodyID> staticIds;
-        staticIds.reserve(mStaticSceneryRefs.size());
-        JPH::AABox unionBounds;
         for (const MWWorld::LiveCellRefBase* ref : mStaticSceneryRefs)
         {
             const auto found = mObjects.find(ref);
@@ -743,19 +785,14 @@ namespace MWPhysics
             if (layer != ObjectLayers::WORLD && layer != ObjectLayers::RIGID_SURFACE)
                 continue;
             const JPH::AABox bounds = body->GetWorldSpaceBounds();
+            if (!bounds.Overlaps(activeUnion))
+                continue;
             staticScenery.push_back({ body->GetID(), bounds });
             staticIds.insert(body->GetID());
-            unionBounds.Encapsulate(bounds);
         }
         if (staticScenery.empty())
             return {};
 
-        // Only a body on an actual collision course can convert a fixed
-        // furnishing. An AABB overlap alone wakes neighbouring shelves through
-        // walls and makes idle clutter consume simulation time.
-        const auto& world = mTaskScheduler->world();
-        JPH::BodyIDVector active;
-        world.GetActiveBodies(JPH::EBodyType::RigidBody, active);
         std::vector<MWWorld::Ptr> result;
         struct Candidates final : JPH::BodyFilter
         {
@@ -777,32 +814,15 @@ namespace MWPhysics
         const Candidates filter(staticIds);
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
-        const float dt = std::clamp(duration, 1.f / 60.f, .08f);
-        for (const auto& id : active)
+        for (const auto& fb : fastBodies)
         {
-            const auto* body = world.GetBodyLockInterfaceNoLock().TryGetBody(id);
-            if (!body || !body->IsDynamic())
-                continue;
-            const auto layer = body->GetObjectLayer();
-            if (layer != ObjectLayers::PROP && layer != ObjectLayers::FURNITURE && layer != ObjectLayers::RAGDOLL)
-                continue;
-            const auto motion = body->GetLinearVelocity();
-            const auto invMass = body->GetMotionProperties()->GetInverseMass();
-            if (motion.LengthSq()
-                < JPH::Square(std::max(layer == ObjectLayers::RAGDOLL ? 115.f : 34.f, invMass * 120.f)))
-                continue;
-
-            const JPH::Vec3 disp = motion * dt;
-            JPH::AABox swept = body->GetWorldSpaceBounds();
-            JPH::AABox endBox = swept;
-            endBox.Translate(disp);
-            swept.Encapsulate(endBox);
-            if (!swept.Overlaps(unionBounds))
-                continue;
+            const auto* body = fb.body;
+            const JPH::Vec3 motion = fb.motion;
+            const JPH::Vec3 disp = fb.disp;
             bool overlapsAny = false;
             for (const auto& sc : staticScenery)
             {
-                if (swept.Overlaps(sc.bounds))
+                if (fb.swept.Overlaps(sc.bounds))
                 {
                     overlapsAny = true;
                     break;

@@ -196,6 +196,10 @@ namespace MWPhysics
         bool isWallPinned() const { return mWallPinned; }
         bool isWallPinCarrying() const;
         std::size_t wallPinPart() const { return mWallPinPart; }
+        JPH::Body* wallPinBody() const
+        {
+            return (mWallPinned && mWallPinPart < mBodies.size()) ? mBodies[mWallPinPart] : nullptr;
+        }
         const osg::Vec3f& wallPinPos() const { return mWallPinPos; }
         const osg::Vec3f& wallPinDir() const { return mWallPinDir; }
         const osg::Vec3f& wallPinNormal() const { return mWallPinNormal; }

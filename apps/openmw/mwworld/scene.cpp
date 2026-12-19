@@ -539,6 +539,7 @@ namespace MWWorld
         assert(mActiveCells.empty());
         mCurrentCell = nullptr;
         mLowestPoint = std::numeric_limits<float>::max();
+        mPhysics->disableWater();
 
         mPreloader->clear();
     }

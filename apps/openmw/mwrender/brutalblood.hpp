@@ -251,6 +251,8 @@ namespace MWRender
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mProceduralLooks;
         osg::ref_ptr<osg::Group> mSplatBatches;
         bool mSplatBatchesDirty = false;
+        std::array<std::vector<osg::ref_ptr<osg::Object>>, 3> mDeferredDrops;
+        std::size_t mDeferredDropSlot = 0;
         std::map<std::uint32_t, Built> mBuilt;
         std::map<std::uint32_t, float> mRetryAt;
         std::uint32_t mNextId = 1;

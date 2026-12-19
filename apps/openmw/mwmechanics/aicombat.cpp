@@ -902,7 +902,8 @@ namespace MWMechanics
 
         // Paired animations own movement, stance and actions until they release this actor.
         if (actorStats.inPairedAnimation() || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
-            || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim)
+            || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim
+            || actorStats.mBrutalAdrenalineFinisherVictim)
         {
             clearDefence();
             storage.stopAttack();
@@ -1192,7 +1193,8 @@ namespace MWMechanics
 
         // Paired animations always own movement, facing and attacks regardless of external AI state.
         if (actorStats.inPairedAnimation() || !actorStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
-            || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim)
+            || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim
+            || actorStats.mBrutalAdrenalineFinisherVictim)
         {
             clearDefence();
             cancelBrutalPickup(actor, storage);
@@ -2418,7 +2420,8 @@ namespace MWMechanics
     {
         actorMovementSettings.mRotation[axis] = 0;
         bool isRangedCombat = false;
-        storage.mCurrentAction->getCombatRange(isRangedCombat);
+        if (storage.mCurrentAction)
+            storage.mCurrentAction->getCombatRange(isRangedCombat);
         float eps = isRangedCombat ? osg::DegreesToRadians(0.5f) : osg::DegreesToRadians(3.f);
         // Half a degree spans an entire body at the edge of bow range.
         if (isRangedCombat && storage.mArcher.mLastAim >= 0.)
@@ -2725,7 +2728,7 @@ namespace MWMechanics
         // fatigue episode or grant another priority counter after redrawing.
         const bool targetExhausted = isBrutalMeleeExhausted(target);
         const bool counterAble = able && hasMeleeDrawn(target) && !stats.getHitRecovery() && !stats.mBrutalBackstabVictim
-            && !stats.mBrutalGroundFinisherVictim;
+            && !stats.mBrutalGroundFinisherVictim && !stats.mBrutalAdrenalineFinisherVictim;
         const bool hasReserve
             = BrutalCounter::hasReserve(stats.getFatigue().getCurrent(), stats.getFatigue().getBase());
         const bool actualAttack = characterController.isBrutalMeleeAttackActive();
@@ -3818,10 +3821,12 @@ namespace
         // get projectile speed (depending on weapon type)
         const bool missile = !weapType.empty();
         const bool thrown = missile && MWMechanics::getWeaponType(weapType)->mWeaponClass == ESM::WeaponType::Thrown;
+        const float effectiveStrength
+            = (weapType == ESM::WeaponType::MarksmanCrossbow || strength <= 0.f) ? 1.f : strength;
         if (thrown)
-            projSpeed = MWMechanics::getProjectileLaunchSpeed(true, strength);
+            projSpeed = MWMechanics::getProjectileLaunchSpeed(true, effectiveStrength);
         else if (missile)
-            projSpeed = MWMechanics::getProjectileLaunchSpeed(false, strength);
+            projSpeed = MWMechanics::getProjectileLaunchSpeed(false, effectiveStrength);
         else // weapType is empty ==> it's a target spell projectile
         {
             projSpeed = gmst.find("fTargetSpellMaxSpeed")->mValue.getFloat();

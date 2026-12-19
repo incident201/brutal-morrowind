@@ -799,13 +799,16 @@ namespace MWRender
         };
 
         osg::StateSet* getOrUpdateFadeStateSet(std::mutex& mutex,
-            std::map<osgUtil::CullVisitor*, osg::ref_ptr<osg::StateSet>>& cache, osgUtil::CullVisitor* cv, float alpha)
+            std::map<osgUtil::CullVisitor*, std::array<osg::ref_ptr<osg::StateSet>, 3>>& cache,
+            osgUtil::CullVisitor* cv, float alpha)
         {
             std::lock_guard lock(mutex);
-            auto& ss = cache[cv];
+            const unsigned int slot = cv->getTraversalNumber() % 3;
+            auto& ss = cache[cv][slot];
             if (!ss)
             {
                 ss = new osg::StateSet;
+                ss->setDataVariance(osg::Object::STATIC);
                 osg::BlendFunc* blendfunc = new osg::BlendFunc;
                 ss->setAttributeAndModes(blendfunc, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
                 ss->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
@@ -827,13 +830,13 @@ namespace MWRender
             float alpha = 1.f;
             osg::observer_ptr<osg::Node> node;
             osg::ref_ptr<DetachedFragmentCullGuard> guard;
-            std::map<osgUtil::CullVisitor*, osg::ref_ptr<osg::StateSet>> fadeStates;
+            std::map<osgUtil::CullVisitor*, std::array<osg::ref_ptr<osg::StateSet>, 3>> fadeStates;
         };
 
         float mTorsoAlpha = 1.f;
         std::map<unsigned, float> mFragmentAlphas;
         std::vector<Entry> mEntries;
-        std::map<osgUtil::CullVisitor*, osg::ref_ptr<osg::StateSet>> mTorsoFadeStates;
+        std::map<osgUtil::CullVisitor*, std::array<osg::ref_ptr<osg::StateSet>, 3>> mTorsoFadeStates;
         std::mutex mFadeMutex;
 
         void clearGuards()

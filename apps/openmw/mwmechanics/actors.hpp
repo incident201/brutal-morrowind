@@ -121,7 +121,7 @@ namespace MWMechanics
         void armBrutalPlayerKick(const MWWorld::Ptr& player,
             const MWBase::MechanicsManager::BrutalPlayerKickConfig& config) const;
         void cancelBrutalPlayerKick(const MWWorld::Ptr& player) const;
-        void cancelBrutalActionsForFormChange(const MWWorld::Ptr& ptr) const;
+        void cancelBrutalActionsForFormChange(const MWWorld::Ptr& ptr);
 
         bool playAnimationGroup(const MWWorld::Ptr& ptr, std::string_view groupName, int mode, uint32_t number,
             bool scripted = false) const;

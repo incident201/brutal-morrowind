@@ -1,6 +1,7 @@
 #ifndef OPENMW_COMPONENTS_PHYSICSHELPERS_RUNTIME_H
 #define OPENMW_COMPONENTS_PHYSICSHELPERS_RUNTIME_H
 
+#include <functional>
 #include <string>
 
 namespace PhysicsSystemHelpers
@@ -16,6 +17,9 @@ namespace PhysicsSystemHelpers
 
         Runtime(const Runtime&) = delete;
         Runtime& operator=(const Runtime&) = delete;
+
+        // Register a cleanup callback run immediately before JPH::UnregisterTypes().
+        static void addShutdownHook(std::function<void()> hook);
     };
 }
 

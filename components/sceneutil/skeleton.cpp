@@ -84,7 +84,7 @@ namespace SceneUtil
         for (osg::MatrixTransform* matrixTransform : found->second)
         {
             const auto it = std::find_if(bone->mChildren.begin(), bone->mChildren.end(),
-                [&](const auto& v) { return v->mNode == matrixTransform; });
+                [&](const auto& v) { return v->mNode.get() == matrixTransform; });
 
             if (it == bone->mChildren.end())
             {
@@ -222,15 +222,13 @@ namespace SceneUtil
 
     void Bone::update(const osg::Matrixf* parentMatrixInSkeletonSpace)
     {
-        if (!mNode)
-        {
-            Log(Debug::Error) << "Error: Bone without node";
+        osg::MatrixTransform* node = mNode.get();
+        if (!node)
             return;
-        }
         if (parentMatrixInSkeletonSpace)
-            mMatrixInSkeletonSpace = mNode->getMatrix() * (*parentMatrixInSkeletonSpace);
+            mMatrixInSkeletonSpace = node->getMatrix() * (*parentMatrixInSkeletonSpace);
         else
-            mMatrixInSkeletonSpace = mNode->getMatrix();
+            mMatrixInSkeletonSpace = node->getMatrix();
 
         for (const auto& child : mChildren)
             child->update(&mMatrixInSkeletonSpace);

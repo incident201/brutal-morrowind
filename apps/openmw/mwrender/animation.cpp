@@ -2976,16 +2976,19 @@ namespace MWRender
                     ? npcFallbackPoseRules(npcLocomotion, blendMask == 0 && stateData.mGroupname.starts_with("weapon"))
                     : npcAdaptiveGuardRaise ? npcGuardRaiseBlendRules()
                     : animsrc->mAnimBlendRules;
+                const bool useSmoothAnims = (Settings::game().mSmoothAnimTransitions
+                    || animsrc->mImportedNpcBlending || npcFallbackHistory)
+                    && !(player && animsrc->mImportedFamilyArms && !playerArm);
+                std::shared_ptr<const SceneUtil::AnimBlendRules> cachedBaseBlendRules;
+                bool cachedBaseBlendRulesReady = false;
+                std::shared_ptr<const SceneUtil::AnimBlendRules> cachedPrimaryCamRules;
+                std::shared_ptr<const SceneUtil::AnimBlendRules> cachedPrimaryArmRules;
 
                 for (AnimSource::ControllerMap::iterator it = animsrc->mControllerMap[blendMask].begin();
                      it != animsrc->mControllerMap[blendMask].end(); ++it)
                 {
                     osg::ref_ptr<osg::Node> node = getNodeMap().at(
                         it->first); // this should not throw, we already checked for the node existing in addAnimSource
-
-                    const bool useSmoothAnims = (Settings::game().mSmoothAnimTransitions
-                        || animsrc->mImportedNpcBlending || npcFallbackHistory)
-                        && !(player && animsrc->mImportedFamilyArms && !playerArm);
 
                     osg::Callback* callback = it->second->getAsCallback();
                     // Keep a newly created item callback alive until the node
@@ -3070,13 +3073,24 @@ namespace MWRender
                             && mRagdollRecoveryControllers.empty()
                             && (useSmoothAnims || slideArmState || clinchArmState || familyArmState || bodyCrouchState || primaryCrouchNode))
                         {
-                            auto rules = bodyCrouchState ? bodyCrouchBlendRules(useSmoothAnims ? animsrc->mAnimBlendRules : nullptr) : clinchArmState ? (animsrc->mImportedFarArms ? familyClinchArmBlendRules() : clinchArmBlendRules())
-                                : slideArmState ? slideArmBlendRules(stateData.mGroupname, stateData.mStartKey)
-                                : useSmoothAnims ? poseRules
-                                : familyArmState ? animsrc->mAnimBlendRules : nullptr;
+                            if (!cachedBaseBlendRulesReady)
+                            {
+                                cachedBaseBlendRules = bodyCrouchState ? bodyCrouchBlendRules(useSmoothAnims ? animsrc->mAnimBlendRules : nullptr)
+                                    : clinchArmState ? (animsrc->mImportedFarArms ? familyClinchArmBlendRules() : clinchArmBlendRules())
+                                    : slideArmState ? slideArmBlendRules(stateData.mGroupname, stateData.mStartKey)
+                                    : useSmoothAnims ? poseRules
+                                    : familyArmState ? animsrc->mAnimBlendRules : nullptr;
+                                cachedBaseBlendRulesReady = true;
+                            }
+                            auto rules = cachedBaseBlendRules;
                             if (primaryCrouchNode)
-                                rules = primaryCrouchBlendRules(
-                                    rules, primaryCameraAncestor, playerArm && animsrc->mImportedPairedArms);
+                            {
+                                auto& slot = primaryCameraAncestor ? cachedPrimaryCamRules : cachedPrimaryArmRules;
+                                if (!slot)
+                                    slot = primaryCrouchBlendRules(
+                                        rules, primaryCameraAncestor, playerArm && animsrc->mImportedPairedArms);
+                                rules = slot;
+                            }
                             callback = handleBlendTransform<NifAnimBlendController>(node, it->second,
                                 mAnimBlendControllers, stateData, rules, active->second);
                         }
@@ -3393,9 +3407,12 @@ namespace MWRender
             float closest = std::numeric_limits<float>::max();
             for (const auto& [name, node] : getNodeMap())
             {
-                if (aboveBody.count(node.get()) != 0 || name.find("weapon") != std::string::npos
-                    || name.find("shield") != std::string::npos || name.find("arrow") != std::string::npos
-                    || name.find("quiver") != std::string::npos || name.find("camera") != std::string::npos)
+                if (aboveBody.count(node.get()) != 0)
+                    continue;
+                const std::string lower = Misc::StringUtils::lowerCase(name);
+                if (lower.find("weapon") != std::string::npos || lower.find("shield") != std::string::npos
+                    || lower.find("arrow") != std::string::npos || lower.find("quiver") != std::string::npos
+                    || lower.find("camera") != std::string::npos)
                     continue;
                 const osg::NodePathList paths = node->getParentalNodePaths();
                 if (paths.empty())
@@ -3470,7 +3487,13 @@ namespace MWRender
             modelForward.z(), 0.f, up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f);
         const osg::Matrixf projectileToWorld = rotation * osg::Matrixf::translate(tipPosition - modelForward * tip);
 
-        const osg::Matrixf local = projectileToWorld * osg::Matrixf::inverse(parentToWorld);
+        osg::Matrixf invParent;
+        if (!invParent.invert(parentToWorld))
+            return ProjectileAttachment::NoSurface;
+        const osg::Matrixf local = projectileToWorld * invParent;
+        for (std::size_t i = 0; i < 16; ++i)
+            if (!std::isfinite(local.ptr()[i]))
+                return ProjectileAttachment::NoSurface;
         mountProjectile(*projectile, parent, local, item, bone, tip);
         if (!bone.empty())
             saveBodyProjectiles();
@@ -3483,12 +3506,28 @@ namespace MWRender
         saved.clear();
         for (const auto& stuck : mStuckProjectiles)
         {
-            if (stuck.mBone.empty() || stuck.mItem.empty())
+            if (saved.size() >= ESM::AnimationState::MaxStuckProjectiles)
+                break;
+            if (stuck.mBone.empty() || stuck.mItem.empty() || !stuck.mNode)
+                continue;
+            osg::ref_ptr<osg::Group> anchor;
+            if (!stuck.mParent.lock(anchor) || !anchor->containsNode(stuck.mNode))
+                continue;
+            const osg::Matrixf matrix(stuck.mNode->getMatrix());
+            bool finite = true;
+            for (std::size_t i = 0; i < 16; ++i)
+            {
+                if (!std::isfinite(matrix.ptr()[i]))
+                {
+                    finite = false;
+                    break;
+                }
+            }
+            if (!finite)
                 continue;
             auto& entry = saved.emplace_back();
             entry.mBone = stuck.mBone;
             entry.mItem = stuck.mItem;
-            const osg::Matrixf matrix(stuck.mNode->getMatrix());
             std::copy_n(matrix.ptr(), entry.mTransform.size(), entry.mTransform.begin());
         }
     }
@@ -3876,6 +3915,10 @@ namespace MWRender
         // A rebuilt skeleton must not retain snapshots of detached nodes.
         // World resumes ownership if the actor still has an active ragdoll.
         endRagdollPose();
+        for (const auto& [node, callback] : mRagdollRecoveryControllers)
+            node->removeUpdateCallback(callback);
+        mRagdollRecoveryControllers.clear();
+        mRagdollRecoveryProgress.reset();
         removeStuckProjectiles();
         osg::ref_ptr<osg::StateSet> previousStateset;
         if (mObjectRoot)

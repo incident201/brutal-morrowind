@@ -66,16 +66,22 @@ namespace MWRender
                 buffer.geometry->setNodeMask(Mask_ParticleSystem);
                 buffer.geometry->setUseDisplayList(false);
                 buffer.geometry->setUseVertexBufferObjects(true);
+                osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
+                vbo->setUsage(GL_STREAM_DRAW_ARB);
                 buffer.geometry->setStateSet(mState);
                 buffer.positions = new osg::Vec3Array;
                 buffer.uvs = new osg::Vec2Array;
                 buffer.colors = new osg::Vec4Array;
+                buffer.positions->setVertexBufferObject(vbo);
+                buffer.uvs->setVertexBufferObject(vbo);
+                buffer.colors->setVertexBufferObject(vbo);
                 buffer.geometry->setVertexArray(buffer.positions);
                 buffer.geometry->setTexCoordArray(0, buffer.uvs, osg::Array::BIND_PER_VERTEX);
                 buffer.geometry->setColorArray(buffer.colors, osg::Array::BIND_PER_VERTEX);
                 if (mLit)
                 {
                     buffer.normals = new osg::Vec3Array(1);
+                    buffer.normals->setVertexBufferObject(vbo);
                     buffer.geometry->setNormalArray(buffer.normals, osg::Array::BIND_OVERALL);
                 }
                 buffer.draw = new osg::DrawArrays(GL_TRIANGLES);
@@ -154,6 +160,15 @@ namespace MWRender
             buffer.draw->setCount(buffer.positions->size());
             buffer.geometry->dirtyBound();
             buffer.geometry->accept(visitor);
+        }
+
+        void releaseGLObjects(osg::State* state = nullptr) const override
+        {
+            osg::Group::releaseGLObjects(state);
+            for (const auto& [_, view] : mBuffers)
+                for (const auto& buffer : view.frames)
+                    if (buffer.geometry)
+                        buffer.geometry->releaseGLObjects(state);
         }
 
     private:

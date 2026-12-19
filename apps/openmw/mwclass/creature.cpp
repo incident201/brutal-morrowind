@@ -914,6 +914,7 @@ namespace MWClass
                 MWBase::Environment::get().getWorld()->removeContainerScripts(ptr);
                 MWBase::Environment::get().getWindowManager()->onDeleteCustomData(ptr);
                 ptr.getRefData().setCustomData(nullptr);
+                ptr.getRefData().getAnimationState().mBodyProjectiles.clear();
 
                 // Reset to original position
                 MWBase::Environment::get().getWorld()->moveObject(

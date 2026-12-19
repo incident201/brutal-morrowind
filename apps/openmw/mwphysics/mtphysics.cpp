@@ -834,6 +834,8 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::addCollisionObject(JPH::Body* body, bool activate)
     {
+        if (body && body->GetObjectLayer() == ObjectLayers::LOOSE_MESH && body->IsDynamic())
+            ++mTrackedLooseBodies;
         bodies().AddBody(body->GetID(), activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
     }
 
@@ -847,6 +849,8 @@ namespace MWPhysics
     {
         if (!body)
             return;
+        if (body->GetObjectLayer() == ObjectLayers::LOOSE_MESH && body->IsDynamic() && mTrackedLooseBodies > 0)
+            --mTrackedLooseBodies;
         forgetBody(body);
         const auto id = body->GetID();
         if (body->IsInBroadPhase())
@@ -1022,7 +1026,7 @@ namespace MWPhysics
                 }
                 else if (numSteps > 1)
                 {
-                    if (heavyDynamics && !slidingPlayer && pushes.motors().empty())
+                    if (heavyDynamics && !slidingPlayer && pushes.motors().empty() && !anyKinematicActorActive)
                     {
                         // Heavy crowd catch-up: run ONE coalesced Jolt step on the final
                         // actor tick instead of 2-4 full Jolt updates in the same frame.
@@ -1083,6 +1087,28 @@ namespace MWPhysics
 
                 if (dynDt > 0.f)
                 {
+                    if (kinematicDt > 0.f && anyKinematicActorActive && std::abs(dynDt - kinematicDt) > 1e-5f)
+                    {
+                        const float velScale = kinematicDt / dynDt;
+                        auto& bi = mWorld.GetBodyInterfaceNoLock();
+                        for (auto& sim : simulations)
+                        {
+                            if (auto* actorSim = std::get_if<ActorSimulation>(&sim))
+                            {
+                                if (const auto locked = actorSim->lock())
+                                {
+                                    if (const auto* body = locked->first->getCollisionObject(); body && body->IsActive())
+                                    {
+                                        bi.SetLinearAndAngularVelocity(body->GetID(),
+                                            body->GetLinearVelocity() * velScale,
+                                            body->GetAngularVelocity() * velScale);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!pushes.motors().empty() && std::abs(dynDt - dt) > 1e-5f)
+                        pushes.rescaleSlideForces(dt / dynDt);
                     mLastDynamicsStepDt = dynDt;
                     simulateDynamics(dynDt);
                     dynamicsStepped = true;

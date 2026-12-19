@@ -465,7 +465,8 @@ local function onUpdate(dt)
         local relT = textKeyDuration(tg, 'start', 'release', dualGrip and 0.2667 or 0.1333)
         local recT = textKeyDuration(tg, 'start', 'recover', dualGrip and 0.96 or 0.72)
         if not throwRequested and stateTime >= relT then requestThrow() end
-        if releaseFired and stateTime >= recT then restoreStance() end
+        if releaseFired and stateTime >= recT then restoreStance()
+        elseif not releaseFired and stateTime >= math.max(recT + 1.5, 2.5) then restoreStance() end
         return
     end
 
@@ -659,7 +660,8 @@ return {
                 playSection(grabGroup(), 'pickup start', 'hold stop', 100000, false)
             end
         end,
-        BrutalObjectHoldFailed = function()
+        BrutalObjectHoldFailed = function(data)
+            if data and data.object and requestedItem and data.object ~= requestedItem then return end
             if state == 'picking' then
                 stats.rejected = stats.rejected + 1
                 restoreStance()

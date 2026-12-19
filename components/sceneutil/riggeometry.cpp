@@ -81,12 +81,24 @@ namespace SceneUtil
                 std::size_t usedBytes = 0;
                 std::vector<std::uint32_t> indexStaging;
                 std::size_t usedIndices = 0;
-                std::uint64_t frameTag = 0;
-                osg::buffered_object<GLContextSlot> glSlots;
+                std::atomic<std::uint64_t> publishedTag{ 0 };
+                mutable std::atomic<std::uint32_t> activeReaders{ 0 };
+                mutable osg::buffered_object<GLContextSlot> glSlots;
+            };
+
+            struct PoolReadGuard
+            {
+                const RingSlot* slot = nullptr;
+                ~PoolReadGuard()
+                {
+                    if (slot)
+                        slot->activeReaders.fetch_sub(1, std::memory_order_release);
+                }
             };
 
             std::array<RingSlot, kSkinStreamRingCount> slots;
             std::uint64_t nextFrameTag = 1;
+            std::uint64_t latestCommittedTag = 0;
 
             static RigSkinStreamPool& instance()
             {
@@ -94,29 +106,105 @@ namespace SceneUtil
                 return sPool;
             }
 
-            std::uint64_t beginFrame(unsigned int slotIdx, std::size_t totalBytes, std::size_t totalIndices = 0)
+            void releaseGLObjects(osg::State* state)
             {
+                osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : nullptr;
+                for (RingSlot& s : slots)
+                {
+                    if (state)
+                    {
+                        const unsigned int ctxId = state->getContextID();
+                        GLContextSlot& ctx = s.glSlots[ctxId];
+                        if (ext && ext->glDeleteBuffers)
+                        {
+                            if (ctx.vbo != 0)
+                                ext->glDeleteBuffers(1, &ctx.vbo);
+                            if (ctx.ebo != 0)
+                                ext->glDeleteBuffers(1, &ctx.ebo);
+                        }
+                        ctx = GLContextSlot{};
+                    }
+                    else
+                    {
+                        for (unsigned int i = 0; i < s.glSlots.size(); ++i)
+                            s.glSlots[i] = GLContextSlot{};
+                    }
+                }
+            }
+
+            std::uint64_t beginFrame(unsigned int& slotIdx, std::size_t totalBytes, std::size_t totalIndices = 0)
+            {
+                auto tryClaim = [&](unsigned int idx) -> bool {
+                    RingSlot& s = slots[idx];
+                    if (s.activeReaders.load(std::memory_order_acquire) != 0)
+                        return false;
+                    const std::uint64_t prevTag = s.publishedTag.load(std::memory_order_relaxed);
+                    if (prevTag != 0 && prevTag == latestCommittedTag)
+                        return false;
+                    s.publishedTag.store(0, std::memory_order_seq_cst);
+                    if (s.activeReaders.load(std::memory_order_seq_cst) == 0)
+                    {
+                        slotIdx = idx;
+                        return true;
+                    }
+                    s.publishedTag.store(prevTag, std::memory_order_release);
+                    return false;
+                };
+
+                bool claimed = tryClaim(slotIdx);
+                if (!claimed)
+                {
+                    std::array<unsigned int, kSkinStreamRingCount> order{};
+                    for (unsigned int i = 0; i < kSkinStreamRingCount; ++i)
+                        order[i] = i;
+                    std::sort(order.begin(), order.end(), [&](unsigned int a, unsigned int b) {
+                        return slots[a].publishedTag.load(std::memory_order_relaxed)
+                            < slots[b].publishedTag.load(std::memory_order_relaxed);
+                    });
+                    for (unsigned int i : order)
+                    {
+                        if (i != slotIdx && tryClaim(i))
+                        {
+                            claimed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!claimed)
+                    return 0;
+
                 RingSlot& s = slots[slotIdx];
-                s.frameTag = nextFrameTag++;
                 s.usedBytes = totalBytes;
                 s.usedIndices = totalIndices;
                 if (s.staging.size() < totalBytes)
                     s.staging.resize(std::max<std::size_t>(totalBytes, s.staging.size() * 2));
                 if (s.indexStaging.size() < totalIndices)
                     s.indexStaging.resize(std::max<std::size_t>(totalIndices, s.indexStaging.size() * 2));
-                return s.frameTag;
+                return nextFrameTag++;
             }
 
-            GLuint ensureUploaded(
-                unsigned int slotIdx, std::uint64_t expectedTag, osg::State& state, bool bindEbo = false)
+            void commitFrame(unsigned int slotIdx, std::uint64_t tag)
+            {
+                if (slotIdx >= kSkinStreamRingCount || tag == 0)
+                    return;
+                latestCommittedTag = tag;
+                slots[slotIdx].publishedTag.store(tag, std::memory_order_release);
+            }
+
+            GLuint ensureUploaded(unsigned int slotIdx, std::uint64_t expectedTag, osg::State& state,
+                PoolReadGuard& guard, bool bindEbo = false) const
             {
                 if (slotIdx >= kSkinStreamRingCount || expectedTag == 0)
                     return 0;
-                RingSlot& s = slots[slotIdx];
-                if (s.frameTag != expectedTag || s.usedBytes == 0)
+                const RingSlot& s = slots[slotIdx];
+                s.activeReaders.fetch_add(1, std::memory_order_seq_cst);
+                if (s.publishedTag.load(std::memory_order_seq_cst) != expectedTag || s.usedBytes == 0
+                    || (bindEbo && s.usedIndices == 0))
+                {
+                    s.activeReaders.fetch_sub(1, std::memory_order_release);
                     return 0;
-                if (bindEbo && s.usedIndices == 0)
-                    return 0;
+                }
+                guard.slot = &s;
                 osg::GLExtensions* ext = state.get<osg::GLExtensions>();
                 if (!ext || !ext->glGenBuffers || !ext->glBindBuffer || !ext->glBufferData
                     || !ext->glBufferSubData)
@@ -145,7 +233,10 @@ namespace SceneUtil
                     if (ctx.ebo == 0)
                         ext->glGenBuffers(1, &ctx.ebo);
                     if (ctx.ebo == 0)
+                    {
+                        ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
                         return 0;
+                    }
                     ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, ctx.ebo);
                     if (ctx.uploadedEboTag != expectedTag)
                     {
@@ -205,7 +296,7 @@ namespace SceneUtil
 
         struct ParallelSkinPool
         {
-            std::vector<RigGeometry*> pending;
+            std::vector<osg::observer_ptr<RigGeometry>> pending;
             std::vector<SkinTask> tasks;
             std::vector<WorldSubIndexCopy> worldSubCopies;
             std::vector<std::thread> workers;
@@ -784,7 +875,7 @@ namespace SceneUtil
         if (mStreamedView.frameTag != 0 && mStreamedView.slot < kSkinStreamRingCount && mStreamedView.vertCount > 0)
         {
             const auto& s = RigSkinStreamPool::instance().slots[mStreamedView.slot];
-            if (s.frameTag == mStreamedView.frameTag
+            if (s.publishedTag.load(std::memory_order_acquire) == mStreamedView.frameTag
                 && mStreamedView.posByteOffset + mStreamedView.vertCount * sizeof(osg::Vec3f) <= s.staging.size())
             {
                 const auto* skelPos
@@ -1504,8 +1595,11 @@ namespace SceneUtil
         }
 
         osg::ref_ptr<const osg::StateSet> mergeRigStateSetStack(
-            const std::vector<const osg::StateSet*>& ancestors, const osg::StateSet* rigSS, const osg::StateSet* geomSS)
+            const std::vector<osg::observer_ptr<const osg::StateSet>>& ancestors, const osg::StateSet* rigSS,
+            const osg::StateSet* geomSS)
         {
+            std::vector<osg::ref_ptr<const osg::StateSet>> keepAlive;
+            keepAlive.reserve(ancestors.size());
             std::vector<const osg::StateSet*> stack;
             stack.reserve(ancestors.size() + 2);
             auto pushIfNonEmpty = [&](const osg::StateSet* ss) {
@@ -1518,8 +1612,15 @@ namespace SceneUtil
                     return;
                 stack.push_back(ss);
             };
-            for (const osg::StateSet* ss : ancestors)
-                pushIfNonEmpty(ss);
+            for (const auto& weakSS : ancestors)
+            {
+                osg::ref_ptr<const osg::StateSet> ss;
+                if (weakSS.lock(ss))
+                {
+                    pushIfNonEmpty(ss.get());
+                    keepAlive.push_back(std::move(ss));
+                }
+            }
             pushIfNonEmpty(rigSS);
             pushIfNonEmpty(geomSS);
             if (stack.empty())
@@ -1566,6 +1667,7 @@ namespace SceneUtil
             struct FrameBinding
             {
                 std::uint64_t frameTag = 0;
+                unsigned int poolSlot = 0;
                 std::uintptr_t posOffset = 0;
                 std::uintptr_t normOffset = 0;
                 std::uintptr_t tangOffset = 0;
@@ -1594,15 +1696,16 @@ namespace SceneUtil
 
             META_Object(SceneUtil, DynamicSkinDrawable)
 
-            void setFrameBinding(unsigned int slot, const FrameBinding& fb)
+            void setFrameBinding(unsigned int frameSlot, const FrameBinding& fb)
             {
-                mFrames[slot % kSkinStreamRingCount] = fb;
-                mLastSlot.store(slot % kSkinStreamRingCount, std::memory_order_relaxed);
+                mFrames[frameSlot % kSkinStreamRingCount] = fb;
+                mLastSlot.store(frameSlot % kSkinStreamRingCount, std::memory_order_release);
             }
 
             void releaseGLObjects(osg::State* state = nullptr) const override
             {
                 osg::Drawable::releaseGLObjects(state);
+                RigSkinStreamPool::instance().releaseGLObjects(state);
                 const auto snap = mSnapshot;
                 if (!snap)
                     return;
@@ -1623,7 +1726,7 @@ namespace SceneUtil
                 const unsigned int contextID = state.getContextID();
                 const unsigned int slotIdx = state.getFrameStamp()
                     ? (state.getFrameStamp()->getFrameNumber() % kSkinStreamRingCount)
-                    : mLastSlot.load(std::memory_order_relaxed);
+                    : mLastSlot.load(std::memory_order_acquire);
                 const FrameBinding fb = mFrames[slotIdx];
                 if (fb.frameTag == 0)
                     return;
@@ -1634,7 +1737,9 @@ namespace SceneUtil
 
                 // Ensure OSG's cached VBO binding is cleared before we bind the streaming VBO.
                 vas->unbindVertexBufferObject();
-                const GLuint streamVbo = RigSkinStreamPool::instance().ensureUploaded(slotIdx, fb.frameTag, state);
+                RigSkinStreamPool::PoolReadGuard poolGuard;
+                const GLuint streamVbo
+                    = RigSkinStreamPool::instance().ensureUploaded(fb.poolSlot, fb.frameTag, state, poolGuard);
                 if (streamVbo == 0)
                     return;
 
@@ -1860,33 +1965,42 @@ namespace SceneUtil
 
             FrameSlot* acquireWriteSlot(std::uint64_t frameTag)
             {
-                FrameSlot& preferred = mFrames[frameTag % kSkinStreamRingCount];
-                if (preferred.activeReaders.load(std::memory_order_acquire) == 0)
-                {
-                    preferred.frameTag.store(0, std::memory_order_seq_cst);
-                    if (preferred.activeReaders.load(std::memory_order_seq_cst) == 0)
-                        return &preferred;
-                }
-                FrameSlot* oldestFree = nullptr;
-                std::uint64_t oldestTag = UINT64_MAX;
-                for (FrameSlot& cand : mFrames)
-                {
+                const std::uint64_t latest = mLatestFrameTag.load(std::memory_order_relaxed);
+                auto tryClaim = [&](FrameSlot& cand) -> bool {
                     if (cand.activeReaders.load(std::memory_order_acquire) != 0)
-                        continue;
-                    const std::uint64_t t = cand.frameTag.load(std::memory_order_acquire);
-                    if (!oldestFree || t < oldestTag)
-                    {
-                        oldestFree = &cand;
-                        oldestTag = t;
-                    }
-                }
-                if (oldestFree)
+                        return false;
+                    const std::uint64_t prevTag = cand.frameTag.load(std::memory_order_relaxed);
+                    if (prevTag != 0 && prevTag == latest)
+                        return false;
+                    cand.frameTag.store(0, std::memory_order_seq_cst);
+                    if (cand.activeReaders.load(std::memory_order_seq_cst) == 0)
+                        return true;
+                    cand.frameTag.store(prevTag, std::memory_order_release);
+                    return false;
+                };
+
+                FrameSlot& preferred = mFrames[frameTag % kSkinStreamRingCount];
+                if (tryClaim(preferred))
+                    return &preferred;
+
+                std::array<FrameSlot*, kSkinStreamRingCount> order{};
+                for (std::size_t i = 0; i < kSkinStreamRingCount; ++i)
+                    order[i] = &mFrames[i];
+                std::sort(order.begin(), order.end(), [](const FrameSlot* a, const FrameSlot* b) {
+                    return a->frameTag.load(std::memory_order_relaxed) < b->frameTag.load(std::memory_order_relaxed);
+                });
+                for (FrameSlot* cand : order)
                 {
-                    oldestFree->frameTag.store(0, std::memory_order_seq_cst);
-                    if (oldestFree->activeReaders.load(std::memory_order_seq_cst) == 0)
-                        return oldestFree;
+                    if (cand != &preferred && tryClaim(*cand))
+                        return cand;
                 }
                 return nullptr;
+            }
+
+            void releaseGLObjects(osg::State* state = nullptr) const override
+            {
+                osg::Drawable::releaseGLObjects(state);
+                RigSkinStreamPool::instance().releaseGLObjects(state);
             }
 
             void commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag, const osg::BoundingBoxf& totalBounds)
@@ -1976,8 +2090,9 @@ namespace SceneUtil
 
                 vas->unbindVertexBufferObject();
                 vas->unbindElementBufferObject();
+                RigSkinStreamPool::PoolReadGuard poolGuard;
                 const GLuint streamVbo
-                    = RigSkinStreamPool::instance().ensureUploaded(slot.poolSlot, slot.poolTag, state, true);
+                    = RigSkinStreamPool::instance().ensureUploaded(slot.poolSlot, slot.poolTag, state, poolGuard, true);
                 if (streamVbo == 0)
                     return;
 
@@ -3029,6 +3144,8 @@ namespace SceneUtil
         if (!batch->updateFastPathValid)
             return false;
 
+        // Pre-validate all batched rigs and updateable drawables before executing any
+        // callbacks so a bailout to osg::Group::traverse never double-runs callbacks.
         for (const auto& obs : batch->updateCallbackDrawables)
         {
             osg::ref_ptr<osg::Drawable> drw;
@@ -3037,7 +3154,23 @@ namespace SceneUtil
                 batch->updateFastPathBuilt = false;
                 return false;
             }
-            if (drw->getNodeMask() == 0)
+        }
+        for (const auto& part : batch->partitions)
+        {
+            for (const auto& rs : part.rigs)
+            {
+                osg::ref_ptr<RigGeometry> r;
+                if (!rs.rig.lock(r) || r->mSkeleton != &skeleton || !r->mCachedSkinValid || !r->mData)
+                    return false;
+                if (!isRigVisibleInSkeleton(*r, &skeleton))
+                    return false;
+            }
+        }
+
+        for (const auto& obs : batch->updateCallbackDrawables)
+        {
+            osg::ref_ptr<osg::Drawable> drw;
+            if (!obs.lock(drw) || drw->getNodeMask() == 0)
                 continue;
             if (osg::Callback* cb = drw->getUpdateCallback())
                 cb->run(drw.get(), nv);
@@ -3055,10 +3188,8 @@ namespace SceneUtil
             for (const auto& rs : part.rigs)
             {
                 osg::ref_ptr<RigGeometry> r;
-                if (!rs.rig.lock(r) || r->mSkeleton != &skeleton || !r->mCachedSkinValid || !r->mData)
-                    return false;
-                if (!isRigVisibleInSkeleton(*r, &skeleton))
-                    return false;
+                if (!rs.rig.lock(r))
+                    continue;
                 if (r->mSourceGeometry.get() != rs.sourceGeom || r->getStateSet() != rs.rigStateSet
                     || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask || r->mSurfaceDecals
                     || r->mBatchHasAncestorCullCallback)
@@ -3211,9 +3342,12 @@ namespace SceneUtil
         std::vector<Skeleton*> uniqueSkeletons;
         std::unordered_map<Skeleton*, std::vector<RigGeometry*>> rigsBySkeleton;
         uniqueSkeletons.reserve(32);
-        for (RigGeometry* rig : pool.pending)
+        std::vector<osg::ref_ptr<RigGeometry>> livePending;
+        livePending.reserve(pool.pending.size());
+        for (const auto& weakRig : pool.pending)
         {
-            if (!rig || !rig->mSkeleton)
+            osg::ref_ptr<RigGeometry> rig;
+            if (!weakRig.lock(rig) || !rig->mSkeleton)
                 continue;
             auto& list = rigsBySkeleton[rig->mSkeleton];
             if (list.empty())
@@ -3225,7 +3359,8 @@ namespace SceneUtil
                     rig->mSkeleton->forceUpdateBoneMatrices();
                 }
             }
-            list.push_back(rig);
+            list.push_back(rig.get());
+            livePending.push_back(std::move(rig));
         }
 
         // Helper to build a Skeleton's DynamicSkinBatch partitions from all currently eligible rigs.
@@ -3536,9 +3671,37 @@ namespace SceneUtil
                 part.rigs.reserve(acc.candidates.size());
 
                 // Build canonical world-batch partition key: identical keys guarantee identical
-                // Partition StateSet, baseUniforms, and varyingUniformNames order.
+                // Partition StateSet (including constant material uniforms), baseUniforms, and varyingUniformNames.
                 part.worldPartitionKey = pkey;
                 part.worldPartitionKey.push_back('\x1f');
+                if (partState.partitionStateSet)
+                {
+                    const auto& ulist = partState.partitionStateSet->getUniformList();
+                    const std::uint32_t constUniformCount = static_cast<std::uint32_t>(ulist.size());
+                    part.worldPartitionKey.append(
+                        reinterpret_cast<const char*>(&constUniformCount), sizeof(constUniformCount));
+                    for (const auto& [uname, uval] : ulist)
+                    {
+                        part.worldPartitionKey.append(uname);
+                        part.worldPartitionKey.push_back('\0');
+                        const std::uint32_t flags = static_cast<std::uint32_t>(uval.second);
+                        part.worldPartitionKey.append(reinterpret_cast<const char*>(&flags), sizeof(flags));
+                        if (const osg::Uniform* u = dynamic_cast<const osg::Uniform*>(uval.first.get()))
+                        {
+                            const auto type = static_cast<std::uint32_t>(u->getType());
+                            part.worldPartitionKey.append(reinterpret_cast<const char*>(&type), sizeof(type));
+                            if (const osg::FloatArray* fa = u->getFloatArray())
+                                part.worldPartitionKey.append(
+                                    reinterpret_cast<const char*>(fa->asVector().data()), fa->getTotalDataSize());
+                            else if (const osg::IntArray* ia = u->getIntArray())
+                                part.worldPartitionKey.append(
+                                    reinterpret_cast<const char*>(ia->asVector().data()), ia->getTotalDataSize());
+                            else if (const osg::UIntArray* ua = u->getUIntArray())
+                                part.worldPartitionKey.append(
+                                    reinterpret_cast<const char*>(ua->asVector().data()), ua->getTotalDataSize());
+                        }
+                    }
+                }
                 const std::uint32_t baseUniformCount = static_cast<std::uint32_t>(snap->baseUniforms.size());
                 part.worldPartitionKey.append(reinterpret_cast<const char*>(&baseUniformCount), sizeof(baseUniformCount));
                 for (const auto& u : snap->baseUniforms)
@@ -3894,6 +4057,8 @@ namespace SceneUtil
 
             if (plan.totalVerts == 0 || plan.totalIndices == 0 || mergedSubs.empty())
             {
+                if (plan.drawable)
+                    plan.drawable->publishEmpty(frameNumber);
                 for (const WorldCandidate& wc : plan.entries)
                     soloParts.push_back(wc.part);
                 continue;
@@ -4024,7 +4189,7 @@ namespace SceneUtil
         pool.tasks.clear();
         pool.tasks.reserve(pool.pending.size() + worldPlans.size() * 16 + 32);
 
-        const unsigned int slotIdx = frameNumber % kSkinStreamRingCount;
+        unsigned int slotIdx = frameNumber % kSkinStreamRingCount;
         std::uint64_t frameTag = 0;
         std::uint8_t* stagingBase = nullptr;
         std::uint32_t* indexStagingBase = nullptr;
@@ -4032,9 +4197,25 @@ namespace SceneUtil
         {
             auto& streamPool = RigSkinStreamPool::instance();
             frameTag = streamPool.beginFrame(slotIdx, totalStreamBytes, totalWorldIndices);
-            stagingBase = streamPool.slots[slotIdx].staging.data();
-            if (totalWorldIndices > 0)
-                indexStagingBase = streamPool.slots[slotIdx].indexStaging.data();
+            if (frameTag != 0)
+            {
+                stagingBase = streamPool.slots[slotIdx].staging.data();
+                if (totalWorldIndices > 0)
+                    indexStagingBase = streamPool.slots[slotIdx].indexStaging.data();
+            }
+            else
+            {
+                // All ring slots busy with DrawThread readers: demote batched parts to solo for this frame.
+                for (WorldBucketPlan& plan : worldPlans)
+                {
+                    if (plan.drawable)
+                        plan.drawable->publishEmpty(frameNumber);
+                    for (WorldCandidate& wc : plan.entries)
+                        wc.part->worldBatchedFrame = 0;
+                }
+                worldPlans.clear();
+                activeParts.clear();
+            }
         }
 
         // Build tasks for WorldSkinBatcher buckets (skinning directly to world space + static UV/color/index copies).
@@ -4124,15 +4305,19 @@ namespace SceneUtil
             }
         }
 
-        // Build tasks for solo per-skeleton DynamicSkinDrawables.
+        // Build tasks for solo per-skeleton DynamicSkinDrawables (frame bindings are committed
+        // AFTER parallel skinning workers finish so DrawThread never reads partially written staging memory).
+        std::vector<std::pair<DynamicSkinDrawable*, DynamicSkinDrawable::FrameBinding>> pendingSoloBindings;
+        pendingSoloBindings.reserve(activeParts.size());
         for (const ActivePartLayout& lay : activeParts)
         {
             DynamicSkinDrawable::FrameBinding fb;
             fb.frameTag = frameTag;
+            fb.poolSlot = slotIdx;
             fb.posOffset = lay.posOffset;
             fb.normOffset = lay.normOffset;
             fb.tangOffset = lay.tangOffset;
-            lay.part->drawable->setFrameBinding(slotIdx, fb);
+            pendingSoloBindings.emplace_back(lay.part->drawable.get(), fb);
 
             auto* partPos = reinterpret_cast<osg::Vec3f*>(stagingBase + lay.posOffset);
             auto* partNorm = lay.part->hasNormals ? reinterpret_cast<osg::Vec3f*>(stagingBase + lay.normOffset) : nullptr;
@@ -4290,7 +4475,12 @@ namespace SceneUtil
             }
         }
 
-        // Publish WorldSkinDrawable slots ONLY after parallel workers have finished writing staging buffers.
+        // Publish streaming pool slot, solo DynamicSkinDrawable bindings, and WorldSkinDrawable
+        // slots ONLY after parallel workers have finished writing staging buffers.
+        if (frameTag != 0)
+            RigSkinStreamPool::instance().commitFrame(slotIdx, frameTag);
+        for (const auto& [drw, fb] : pendingSoloBindings)
+            drw->setFrameBinding(frameNumber % kSkinStreamRingCount, fb);
         for (WorldBucketPlan& plan : worldPlans)
             plan.drawable->commitWriteSlot(plan.slot, frameNumber, plan.totalBounds);
         worldMgr.publishEmptyStale(frameNumber);

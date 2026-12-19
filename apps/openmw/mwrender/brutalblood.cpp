@@ -1532,7 +1532,15 @@ namespace MWRender
         if (found != mBuilt.end())
         {
             if (found->second.growth)
-                mSplatRoot->removeChild(found->second.node);
+            {
+                if (found->second.node)
+                {
+                    if (osg::StateSet* prev = found->second.node->getStateSet())
+                        mDeferredDrops[mDeferredDropSlot].emplace_back(prev);
+                    mDeferredDrops[mDeferredDropSlot].emplace_back(found->second.node);
+                    mSplatRoot->removeChild(found->second.node);
+                }
+            }
             else
                 mSplatBatchesDirty = true;
             mBuilt.erase(found);
@@ -1542,6 +1550,15 @@ namespace MWRender
 
     void BrutalBlood::unloadSplats()
     {
+        for (const auto& [_, built] : mBuilt)
+        {
+            if (built.growth && built.node)
+            {
+                if (osg::StateSet* prev = built.node->getStateSet())
+                    mDeferredDrops[mDeferredDropSlot].emplace_back(prev);
+                mDeferredDrops[mDeferredDropSlot].emplace_back(built.node);
+            }
+        }
         mSplatRoot->removeChildren(0, mSplatRoot->getNumChildren());
         mSplatBatches = nullptr;
         mSplatBatchesDirty = false;
@@ -1572,6 +1589,9 @@ namespace MWRender
         const float scale = poolScale(splat, hour);
         if (scale >= 1.f)
         {
+            if (osg::StateSet* prev = built.node->getStateSet())
+                mDeferredDrops[mDeferredDropSlot].emplace_back(prev);
+            mDeferredDrops[mDeferredDropSlot].emplace_back(built.node);
             mSplatRoot->removeChild(built.node);
             built.node->setStateSet(built.look);
             built.growth = nullptr;
@@ -1582,6 +1602,8 @@ namespace MWRender
         built.growth->get(prevScale);
         if (std::abs(scale - prevScale) >= 0.01f)
         {
+            if (osg::StateSet* prev = built.node->getStateSet())
+                mDeferredDrops[mDeferredDropSlot].emplace_back(prev);
             osg::ref_ptr<osg::Uniform> nextUniform = new osg::Uniform("bloodScale", scale);
             nextUniform->setDataVariance(osg::Object::STATIC);
             osg::ref_ptr<osg::StateSet> nextState = new osg::StateSet(*built.look, osg::CopyOp::SHALLOW_COPY);
@@ -1596,6 +1618,8 @@ namespace MWRender
     void BrutalBlood::update(
         float dt, const osg::Vec3f& player, const std::string& worldspace, bool exterior, bool raining)
     {
+        mDeferredDropSlot = (mDeferredDropSlot + 1) % mDeferredDrops.size();
+        mDeferredDrops[mDeferredDropSlot].clear();
         mRealTime += dt;
         const double hour = now();
         const double elapsed = mLastHour < 0 ? 0. : std::clamp(hour - mLastHour, 0., 24. * 30.);

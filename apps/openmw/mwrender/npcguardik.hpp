@@ -714,7 +714,9 @@ namespace MWRender::NpcGuardIk
         const float minimum = std::sqrt(std::max(0.f,
             source.upperLength * source.upperLength + source.foreLength * source.foreLength
                 + 2.f * source.upperLength * source.foreLength * std::cos(osg::DegreesToRadians(145.f))));
-        const float reach = std::clamp(distance, minimum, source.upperLength + source.foreLength - .01f);
+        const float maxReach = std::max(1e-4f, source.upperLength + source.foreLength - .01f);
+        const float minReach = std::min(minimum, maxReach);
+        const float reach = std::max(1e-4f, std::clamp(distance, minReach, maxReach));
         const auto wrist = shoulder + axis * reach;
         hand.setTrans(wrist);
         const float along

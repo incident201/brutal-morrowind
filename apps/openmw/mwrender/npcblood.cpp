@@ -114,6 +114,10 @@ namespace MWRender
                 if (!plain)
                     return nullptr;
                 osg::ref_ptr<BloodMarkedGeometry> replacement = new BloodMarkedGeometry(*plain);
+                if ((replacement->getNodeMask() & Mask_ActorPickOnly) != 0)
+                    replacement->setNodeMask((replacement->getNodeMask() & ~Mask_ActorPickOnly) | Mask_Actor);
+                if ((replacement->getNodeMask() & Mask_ObjectPickOnly) != 0)
+                    replacement->setNodeMask((replacement->getNodeMask() & ~Mask_ObjectPickOnly) | Mask_Object);
                 replacement->decals = new SceneUtil::SurfaceDecals;
                 auto* parent = path[path.size() - 2]->asGroup();
                 if (!parent->replaceChild(drawable, replacement))

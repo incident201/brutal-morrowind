@@ -397,6 +397,7 @@ namespace MWPhysics
         bool updateRagdollWallPinAnchor(const MWWorld::Ptr& victim, const osg::Vec3f& newPinWorldPos,
             const osg::Vec3f& newPinDir, const osg::Vec3f& newWallNormal);
         bool releaseRagdollWallPin(const MWWorld::Ptr& victim, bool wakeAndNudge = true);
+        bool isRagdollWallPinned(const MWWorld::Ptr& victim) const;
         std::pair<osg::Vec3f, osg::Quat> getHeldBodyPose() const;
         void clearHeldObject();
         bool hasHeldObject() const;

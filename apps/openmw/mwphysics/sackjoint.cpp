@@ -6,6 +6,10 @@
 #include "scenery.hpp"
 
 #include <components/misc/convert.hpp>
+#include <components/physicshelpers/runtime.hpp>
+
+#include <cmath>
+#include <mutex>
 
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
@@ -21,9 +25,31 @@ namespace MWPhysics
 
         JPH::ShapeRefC scaleShape(JPH::ShapeRefC shape, float scale)
         {
-            if (scale == 1.f)
+            if (!shape || !std::isfinite(scale) || scale <= 1e-4f || scale == 1.f)
                 return shape;
-            return new JPH::ScaledShape(shape, JPH::Vec3::sReplicate(scale));
+            const JPH::Vec3 s = JPH::Vec3::sReplicate(scale);
+            if (!shape->IsValidScale(s))
+                return shape;
+            return new JPH::ScaledShape(shape, s);
+        }
+
+        JPH::Ref<JPH::GroupFilterTable> getSharedSackFilter()
+        {
+            static std::mutex sMutex;
+            static JPH::Ref<JPH::GroupFilterTable> sFilter;
+            static bool sHooked = false;
+            std::lock_guard lock(sMutex);
+            if (!sHooked)
+            {
+                sHooked = true;
+                PhysicsSystemHelpers::Runtime::addShutdownHook([] {
+                    std::lock_guard guard(sMutex);
+                    sFilter = nullptr;
+                });
+            }
+            if (!sFilter)
+                sFilter = new JPH::GroupFilterTable(1);
+            return sFilter;
         }
     }
 
@@ -44,10 +70,7 @@ namespace MWPhysics
         const auto pivot = mPhysicsBody->GetWorldTransform() * hinge;
         auto& bodies = mTaskScheduler->bodies();
         const auto id = getPhysicsBody();
-        static const JPH::Ref<JPH::GroupFilterTable> sharedSackFilter = [] {
-            JPH::Ref<JPH::GroupFilterTable> filter = new JPH::GroupFilterTable(1);
-            return filter;
-        }();
+        const auto sharedSackFilter = getSharedSackFilter();
         const JPH::CollisionGroup group(sharedSackFilter, id.GetIndexAndSequenceNumber(), 0);
 
         // Allocate before changing the main body. An exhausted body pool can

@@ -715,6 +715,12 @@ namespace MWRender
         if (!mNpcTwoHandGuardPose)
             return;
         auto& pose = *mNpcTwoHandGuardPose;
+        if (!pose.referenceReady && !pose.enabled && !pose.releasing
+            && !mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
+        {
+            clearNpcTwoHandGuardPose();
+            return;
+        }
         pose.pendingDuration += std::clamp(duration, 0.f, .05f);
         pose.pendingElapsed += std::max(duration, 0.f);
         if (pose.root.get() != mObjectRoot.get())
@@ -742,7 +748,7 @@ namespace MWRender
             if (bone.valid())
                 bone->setMatrix(matrix);
         if (!mNpcTwoHandGuardPose->source.empty() && mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
         mNpcTwoHandGuardPose->source.clear();
     }
 
@@ -833,7 +839,7 @@ namespace MWRender
                         arm.bones[j]->setMatrix(arm.result[j]);
                     }
             if (mSkeleton)
-                mSkeleton->markDirty();
+                mSkeleton->bumpPoseVersion();
             return;
         }
         if (!pose.enabled && !pose.releasing)
@@ -1836,7 +1842,7 @@ namespace MWRender
                 original[side].bones[joint]->setMatrix(desired.arms[side].local[joint]);
             }
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
         osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
         bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
         bounds.setTraversalNumber(visitor.getTraversalNumber());

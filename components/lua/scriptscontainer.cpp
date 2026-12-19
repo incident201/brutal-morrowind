@@ -340,7 +340,7 @@ namespace LuaUtil
             pos--;
         }
         list[pos].mScriptId = scriptId;
-        list[pos].mFn = sol::main_protected_function(std::move(fn));
+        list[pos].mFn = sol::main_protected_function(fn);
     }
 
     void ScriptsContainer::removeHandler(std::vector<Handler>& list, int scriptId)

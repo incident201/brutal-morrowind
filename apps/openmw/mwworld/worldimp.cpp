@@ -1194,6 +1194,19 @@ namespace MWWorld
 
             MWBase::Environment::get().getWindowManager()->updateConsoleObjectPtr(ptr, newPtr);
             MWBase::Environment::get().getScriptManager()->getGlobalScripts().updatePtrs(ptr, newPtr);
+
+            if (!isPlayer && !newPtr.isEmpty() && newPtr.isInCell())
+            {
+                if (auto it = mSeparatedCorpses.find(newPtr.getCellRef().getRefNum()); it != mSeparatedCorpses.end())
+                {
+                    it->second.ownerCell = newCell->getCell()->getId();
+                    std::erase_if(it->second.destinations,
+                        [&](const auto& entry) { return entry.second == it->second.ownerCell; });
+                    if (it->second.destinations.empty())
+                        mSeparatedCorpses.erase(it);
+                    mFragmentCellsChanged = true;
+                }
+            }
         }
         if (haveToMove && newPtr.getRefData().getBaseNode())
         {
@@ -2349,7 +2362,10 @@ namespace MWWorld
             const osg::Vec3f pad(bootRadius, bootRadius, bootRadius);
             const auto testItem = [&](const Ptr& item) {
                 if (item == held || item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled()
-                    || !item.getRefData().getBaseNode() || !mPhysics->canHoldObject(item))
+                    || !item.getRefData().getBaseNode())
+                    return true;
+                const osg::Vec3f approx = item.getRefData().getPosition().asVec3();
+                if ((approx - input.mCurrBoot).length2() > 115.f * 115.f)
                     return true;
                 if (item.getType() == ESM::REC_LIGH)
                 {
@@ -2357,8 +2373,7 @@ namespace MWWorld
                     if (!light || !(light->mData.mFlags & ESM::Light::Carry))
                         return true;
                 }
-                const osg::Vec3f approx = item.getRefData().getPosition().asVec3();
-                if ((approx - input.mCurrBoot).length2() > 115.f * 115.f)
+                if (!mPhysics->canHoldObject(item))
                     return true;
                 const auto bounds = mRendering->getCullSafeBoundingBox(item);
                 if (!bounds.valid())
@@ -2424,14 +2439,17 @@ namespace MWWorld
         // Pick earliest dynamic target (tie-break within 0.05 fraction: Actor > Ragdoll > LooseItem > Furniture).
         enum class Winner { None, Actor, Ragdoll, Loose, Furniture };
         Winner winner = Winner::None;
-        float bestFrac = 2.f;
+        float bestScore = 2.f;
+        float bestRawFrac = 2.f;
         auto consider = [&](Winner kind, bool valid, float frac, float bias) {
             if (!valid)
                 return;
-            if (winner == Winner::None || frac + bias < bestFrac)
+            const float score = frac + bias;
+            if (winner == Winner::None || score < bestScore)
             {
                 winner = kind;
-                bestFrac = frac;
+                bestScore = score;
+                bestRawFrac = frac;
             }
         };
         consider(Winner::Actor, hasActor, fracActor, -0.05f);
@@ -2443,7 +2461,7 @@ namespace MWWorld
         MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
 
         // A solid wall strictly ahead of any dynamic target stops the boot.
-        if (hasWall && (winner == Winner::None || fracWall + 0.02f < bestFrac))
+        if (hasWall && (winner == Winner::None || fracWall + 0.02f < bestRawFrac))
         {
             if (input.mCombatSounds && sndMgr)
                 sndMgr->playSound3D(wallContact, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
@@ -3530,9 +3548,11 @@ namespace MWWorld
         const osg::Vec3f local = inverseView * (origin - osg::Vec3f(camera->getViewPosition()));
         const auto localRotation = attitude * inverseView;
         clearHeldVisual();
+        bool insertedSeparated = false;
         if (fragment)
         {
             auto [it, inserted] = mSeparatedCorpses.try_emplace(id);
+            insertedSeparated = inserted;
             if (!captureSeparatedCorpse(original, it->second))
             {
                 if (inserted)
@@ -3544,7 +3564,20 @@ namespace MWWorld
             // still exist. The gameplay grip remains active through loading.
             mPhysics->clearHeldObject();
         }
-        change();
+        try
+        {
+            change();
+        }
+        catch (...)
+        {
+            if (fragment)
+            {
+                if (auto it = mSeparatedCorpses.find(id);
+                    it != mSeparatedCorpses.end() && (insertedSeparated || it->second.destinations.empty()))
+                    mSeparatedCorpses.erase(it);
+            }
+            throw;
+        }
 
         const Ptr player = getPlayerPtr();
         Ptr item = held.ptrOrEmpty();
@@ -4258,6 +4291,11 @@ namespace MWWorld
             }
 
             // Locked pin: track movable surfaces (e.g. swinging doors) and release if the weapon is pulled out.
+            if (!mPhysics->isRagdollWallPinned(victim))
+            {
+                it = mWallPins.erase(it);
+                continue;
+            }
             if (rec.surface.id().isSet())
             {
                 const Ptr surfPtr = rec.surface.ptrOrEmpty();
@@ -4625,6 +4663,15 @@ namespace MWWorld
             return false;
         };
 
+        std::vector<ESM::RefNum> attachedShieldProjectiles;
+        const auto isAttachedShieldProjectile = [&](const Ptr& item) {
+            if (attachedShieldProjectiles.empty() || item.getType() != ESM::REC_WEAP)
+                return false;
+            const auto refNum = item.getCellRef().getRefNum();
+            return std::find(attachedShieldProjectiles.begin(), attachedShieldProjectiles.end(), refNum)
+                != attachedShieldProjectiles.end();
+        };
+
         const auto visit = [&](const Ptr& item) {
             if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
                 return true;
@@ -4644,11 +4691,18 @@ namespace MWWorld
             const float radius = bs.valid() ? std::min(bs.radius(), 110.f) : 16.f;
             // Moving furniture must not turn its own attachment back into
             // loose cargo. Deliberate pickup still releases it normally.
-            if (!intersectsAnyBox(center, radius) || isPinAttachment(item))
+            if (!intersectsAnyBox(center, radius) || isPinAttachment(item) || isAttachedShieldProjectile(item))
                 return true;
             if (mPhysics->promoteSleepingProp(item))
                 ++mPhysics->frameTelemetry().promotedPropsCount;
             return true;
+        };
+
+        const auto visitArmor = [&](const Ptr& item) {
+            const auto& links = item.getRefData().getAnimationState().mShieldProjectiles;
+            for (const auto& link : links)
+                attachedShieldProjectiles.push_back(link.mReference);
+            return visit(item);
         };
 
         for (CellStore* cell : mWorldScene->getActiveCells())
@@ -4669,7 +4723,7 @@ namespace MWWorld
             cell->forEachType<ESM::Ingredient>(visit);
             cell->forEachType<ESM::Apparatus>(visit);
             cell->forEachType<ESM::Clothing>(visit);
-            cell->forEachType<ESM::Armor>(visit);
+            cell->forEachType<ESM::Armor>(visitArmor);
             cell->forEachType<ESM::Weapon>(visit);
             cell->forEachType<ESM::Lockpick>(visit);
             cell->forEachType<ESM::Probe>(visit);

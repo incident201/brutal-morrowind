@@ -166,7 +166,7 @@ namespace MWRender
             mSprintSourcePose.clear();
             for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get() })
                 if (body && body->mSkeleton)
-                    body->mSkeleton->markDirty();
+                    body->mSkeleton->bumpPoseVersion();
         }
         if (!mKickSourcePose.empty())
         {
@@ -176,7 +176,7 @@ namespace MWRender
             mKickSourcePose.clear();
             for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get(), this })
                 if (body && body->mSkeleton)
-                    body->mSkeleton->markDirty();
+                    body->mSkeleton->bumpPoseVersion();
         }
         const bool wipeFitted = !mSwordWipeSourcePose.empty();
         for (const auto& [node, source] : mSwordWipeSourcePose)
@@ -192,7 +192,7 @@ namespace MWRender
             && mHeldGripSourcePose.empty() && mBackstabSourcePose.empty())
         {
             if (restoreArmPitch() && mSkeleton)
-                mSkeleton->markDirty();
+                mSkeleton->bumpPoseVersion();
             return;
         }
         for (const auto& [node, source] : mBackstabSourcePose | std::views::reverse)
@@ -216,7 +216,7 @@ namespace MWRender
         // that additive rotation back on a bone with no animation track.
         restoreArmPitch();
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
     }
 
     std::optional<osg::Vec3f> NpcAnimation::groundFinisherStrikeOffset(std::string_view group, float pitch)
@@ -305,7 +305,7 @@ namespace MWRender
                 attacker->setBoneWorldMatrix("Bip01 L UpperArm", *shoulder * osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(rise) * osg::Matrixf::translate(pivot));
                 if (attacker->mSkeleton)
-                    attacker->mSkeleton->markDirty();
+                    attacker->mSkeleton->bumpPoseVersion();
                 palm = pivot + desired;
             }
         }
@@ -314,7 +314,7 @@ namespace MWRender
         pelvis->setTrans(pelvis->getTrans() + (target - neck->getTrans()) * (t * t * (3.f - 2.f * t)));
         setBoneWorldMatrix("Bip01 Pelvis", *pelvis);
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
     }
 
     void NpcAnimation::fitSwordClinchPose(osg::NodeVisitor& visitor)
@@ -400,7 +400,8 @@ namespace MWRender
                 polearmExit = 1.f - smooth(static_cast<float>(now - mClinchExitTime) / .55f);
         }
         // Diagnostics only: compare the authored contest pose without any fit.
-        if (std::getenv("BRUTAL_CLINCH_FIT_DIAGNOSTICS_OFF"))
+        static const bool sFitDiagnosticsOff = std::getenv("BRUTAL_CLINCH_FIT_DIAGNOSTICS_OFF") != nullptr;
+        if (sFitDiagnosticsOff)
             correction = {};
         audit.correction = correction;
         const bool daggerShoulders = mViewmodelSet == BrutalViewmodel_Dagger && mBodyAwarenessAnimation;
@@ -412,7 +413,8 @@ namespace MWRender
             : shouldersActive ? (contest ? smooth(audit.sourceElapsed / blendTime) : 1.f)
                               : mClinchShoulderExitWeight * smooth(stats.mBrutalClinchBlendOut / blendTime);
         mClinchShoulderWeight = shoulderWeight;
-        if (std::getenv("BRUTAL_CLINCH_SHOULDER_AUDIT"))
+        static const bool sShoulderAudit = std::getenv("BRUTAL_CLINCH_SHOULDER_AUDIT") != nullptr;
+        if (sShoulderAudit)
             Log(Debug::Info) << "ClinchShoulders frame=" << audit.frame << " active=" << shouldersActive
                              << " source=" << audit.sourceElapsed << " weight=" << shoulderWeight
                              << " exitFrom=" << mClinchShoulderExitWeight
@@ -584,7 +586,7 @@ namespace MWRender
             }
         }
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
         // Refresh skin bounds with the fitted transforms but do not invoke any
         // keyframe/controller callbacks again. Actual skinning follows in CULL.
         osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);

@@ -9,6 +9,8 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <mutex>
+#include <vector>
 
 namespace PhysicsSystemHelpers
 {
@@ -32,12 +34,29 @@ namespace PhysicsSystemHelpers
             return true;
         }
 #endif
+        std::mutex& shutdownMutex()
+        {
+            static std::mutex sMutex;
+            return sMutex;
+        }
+
+        std::vector<std::function<void()>>& shutdownHooks()
+        {
+            static std::vector<std::function<void()>> sHooks;
+            return sHooks;
+        }
     }
 
     std::string getVersionDescription()
     {
         return "Jolt Physics " + std::to_string(JPH_VERSION_MAJOR) + "." + std::to_string(JPH_VERSION_MINOR) + "."
             + std::to_string(JPH_VERSION_PATCH);
+    }
+
+    void Runtime::addShutdownHook(std::function<void()> hook)
+    {
+        std::lock_guard lock(shutdownMutex());
+        shutdownHooks().push_back(std::move(hook));
     }
 
     Runtime::Runtime()
@@ -53,6 +72,14 @@ namespace PhysicsSystemHelpers
 
     Runtime::~Runtime()
     {
+        std::vector<std::function<void()>> hooks;
+        {
+            std::lock_guard lock(shutdownMutex());
+            hooks = shutdownHooks();
+        }
+        for (const auto& hook : hooks)
+            if (hook)
+                hook();
         JPH::UnregisterTypes();
         delete JPH::Factory::sInstance;
         JPH::Factory::sInstance = nullptr;

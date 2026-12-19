@@ -159,15 +159,21 @@ namespace MWRender
             {
                 if (!node || node->getNumParents() != 1)
                     return;
+                if (!std::isfinite(degrees.x()) || !std::isfinite(degrees.y()) || !std::isfinite(degrees.z()))
+                    return;
                 const float angle = degrees.normalize();
-                if (angle < .001f)
+                if (!std::isfinite(angle) || angle < .001f)
                     return;
                 const auto paths = node->getParent(0)->getParentalNodePaths();
                 if (paths.empty())
                     return;
                 const auto parent = SceneUtil::computeLocalToWorldUnmasked(paths.front());
-                Vec axis = osg::Matrixf::transform3x3(degrees, osg::Matrixf::inverse(parent));
-                if (axis.normalize() < .001f)
+                osg::Matrixf invParent;
+                if (!invParent.invert(parent))
+                    return;
+                Vec axis = osg::Matrixf::transform3x3(degrees, invParent);
+                if (!std::isfinite(axis.x()) || !std::isfinite(axis.y()) || !std::isfinite(axis.z())
+                    || axis.normalize() < .001f)
                     return;
                 source = node->getMatrix();
                 auto local = *source * osg::Matrixf::rotate(osg::DegreesToRadians(angle), axis);
@@ -383,7 +389,7 @@ namespace MWRender
                 bones[LeftFoot + i].rotate(-turn);
             }
             if (actor.mSkeleton)
-                actor.mSkeleton->markDirty();
+                actor.mSkeleton->bumpPoseVersion();
         }
     };
 
@@ -401,7 +407,7 @@ namespace MWRender
         for (auto& bone : mHitPose->bones)
             bone.restore();
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
     }
 
     void ActorAnimation::clearHitPose()
@@ -417,6 +423,11 @@ namespace MWRender
     void ActorAnimation::addHitImpulse(const Vec& point, const Vec& direction, int part, float force,
         const std::optional<Vec>& heavySource)
     {
+        const auto finiteVec = [](const Vec& v) {
+            return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z());
+        };
+        if (!finiteVec(point) || !finiteVec(direction) || (heavySource && !finiteVec(*heavySource)))
+            return;
         Vec stroke = direction;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (!mObjectRoot || isRagdollPose() || isRagdollRecovering() || !canReact(stats) || !std::isfinite(force)

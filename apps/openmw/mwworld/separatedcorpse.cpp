@@ -135,6 +135,7 @@ namespace MWWorld
             return false;
         record.layout = animation->getCutLayout();
         record.ownerCell = owner.getCell()->getCell()->getId();
+        std::erase_if(record.destinations, [&](const auto& entry) { return entry.second == record.ownerCell; });
         return true;
     }
 
@@ -257,7 +258,11 @@ namespace MWWorld
                 continue;
             const auto owner = mWorldModel.getPtr(id);
             if (!captureSeparatedCorpse(owner, record))
+            {
+                if (loading)
+                    removeFragmentDisplay(owner, record);
                 continue;
+            }
             if (ownerCell && mPhysics->getHeldObject() == owner)
             {
                 // A grid shift can unload the original torso while the
@@ -289,11 +294,24 @@ namespace MWWorld
                     return true;
             return false;
         };
-        for (auto& [id, record] : mSeparatedCorpses)
+        for (auto it = mSeparatedCorpses.begin(); it != mSeparatedCorpses.end();)
         {
+            const auto id = it->first;
+            auto& record = it->second;
             if (!mFragmentCellsChanged && !record.displayOnly)
+            {
+                ++it;
                 continue;
+            }
             auto owner = mWorldModel.getPtr(id);
+            if (!owner.isEmpty() && owner.getClass().isActor() && !owner.mRef->isDeleted()
+                && !owner.getClass().getCreatureStats(owner).isDead())
+            {
+                removeFragmentDisplay(owner, record);
+                it = mSeparatedCorpses.erase(it);
+                mFragmentCellsChanged = true;
+                continue;
+            }
             if (mFragmentCellsChanged)
             {
                 const bool present = activeCell(record.ownerCell);
@@ -308,6 +326,7 @@ namespace MWWorld
                 if (!present && absent == (limbBits | head))
                 {
                     removeFragmentDisplay(owner, record);
+                    ++it;
                     continue;
                 }
 
@@ -319,9 +338,18 @@ namespace MWWorld
                     mWorldModel.findCell(record.ownerCell);
                     owner = mWorldModel.getPtr(id);
                 }
+                if (!owner.isEmpty() && owner.getClass().isActor() && !owner.mRef->isDeleted()
+                    && !owner.getClass().getCreatureStats(owner).isDead())
+                {
+                    removeFragmentDisplay(owner, record);
+                    it = mSeparatedCorpses.erase(it);
+                    mFragmentCellsChanged = true;
+                    continue;
+                }
                 if (!isCorpse(owner) || !owner.getRefData().isEnabled())
                 {
                     removeFragmentDisplay(owner, record);
+                    ++it;
                     continue;
                 }
                 if (!present && !record.displayOnly)
@@ -338,6 +366,7 @@ namespace MWWorld
                     Log(Debug::Warning) << "Could not restore separated corpse " << id;
                     mPhysics->stopNpcRagdoll(owner);
                     removeFragmentDisplay(owner, record);
+                    ++it;
                     continue;
                 }
                 mPhysics->setResidentFragments(owner, present, absent, record, rebuilding);
@@ -362,10 +391,12 @@ namespace MWWorld
                         part.value = actorFade(part.value, Settings::game().mActorsProcessingRange);
                         visible |= part.value > 0.f;
                     }
-                    owner.getRefData().getBaseNode()->setNodeMask(visible ? MWRender::Mask_Actor : 0u);
+                    if (auto* baseNode = owner.getRefData().getBaseNode())
+                        baseNode->setNodeMask(visible ? MWRender::Mask_Actor : 0u);
                     animation->setDetachedVisibility(0.f, visibility);
                 }
             }
+            ++it;
         }
         mFragmentCellsChanged = false;
     }
@@ -376,6 +407,9 @@ namespace MWWorld
         {
             auto record = previous;
             captureSeparatedCorpse(mWorldModel.getPtr(id), record);
+            std::erase_if(record.destinations, [&](const auto& entry) { return entry.second == record.ownerCell; });
+            if (record.destinations.empty() || record.bodies.empty() || record.assemblyPose.empty())
+                continue;
             record.save(writer, id);
         }
     }

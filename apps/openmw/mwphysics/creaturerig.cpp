@@ -28,6 +28,7 @@
 #include <osg/TriangleIndexFunctor>
 
 #include <components/debug/debuglog.hpp>
+#include <components/physicshelpers/runtime.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/algorithm.hpp>
@@ -3588,8 +3589,17 @@ namespace MWPhysics
 
         static std::mutex rigMutex;
         static std::map<std::string, std::optional<CreatureRig>, std::less<>> rigCache;
+        static bool rigHooked = false;
         {
             std::lock_guard lock(rigMutex);
+            if (!rigHooked)
+            {
+                rigHooked = true;
+                PhysicsSystemHelpers::Runtime::addShutdownHook([] {
+                    std::lock_guard guard(rigMutex);
+                    rigCache.clear();
+                });
+            }
             if (const auto it = rigCache.find(key); it != rigCache.end())
                 return it->second ? &*it->second : nullptr;
         }

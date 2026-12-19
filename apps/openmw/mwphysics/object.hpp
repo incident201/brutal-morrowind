@@ -41,6 +41,7 @@ namespace MWPhysics
 
         const std::shared_ptr<Resource::PhysicsShapeInstance>& getShapeInstance() const;
         void setScale(float scale);
+        void setPosition(const osg::Vec3f& position);
         void setRotation(osg::Quat quat);
         void updatePosition();
         bool commitPositionChange();

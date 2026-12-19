@@ -2,6 +2,7 @@
 #define OPENMW_COMPONENTS_NIFOSG_SKELETON_H
 
 #include <osg/Group>
+#include <osg/observer_ptr>
 
 #include <memory>
 #include <unordered_map>
@@ -24,7 +25,7 @@ namespace SceneUtil
 
         osg::Matrixf mMatrixInSkeletonSpace;
 
-        osg::MatrixTransform* mNode;
+        osg::observer_ptr<osg::MatrixTransform> mNode;
 
         std::vector<std::unique_ptr<Bone>> mChildren;
 

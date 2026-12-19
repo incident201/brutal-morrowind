@@ -436,11 +436,11 @@ namespace MWMechanics
             if (wall.mHit)
                 goal = wall.mHitPos - osg::Vec3f(0, 0, 60) - session.forward * 30.f;
             const auto floor = rays->castRay(goal + osg::Vec3f(0, 0, 60), goal - osg::Vec3f(0, 0, 100), terrainMask);
-            if (floor.mHit && floor.mHitNormal.z() >= .7f && clinchGround(floor.mHitPos))
+            const float placedDist = floor.mHit ? (floor.mHitPos - session.lastPlayerPosition) * session.forward : 0.f;
+            if (floor.mHit && placedDist >= 45.f && floor.mHitNormal.z() >= .7f && clinchGround(floor.mHitPos))
             {
                 session.direction = session.forward;
-                session.distance = (floor.mHitPos - session.lastPlayerPosition)
-                    * session.forward;
+                session.distance = placedDist;
                 // The original teleports. Here the same placement is a short glide
                 // alongside the entry animation, so the opponent never visibly jumps.
                 session.placeFrom = session.lastOpponentPosition;

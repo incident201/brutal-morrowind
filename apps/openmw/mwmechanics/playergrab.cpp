@@ -451,7 +451,7 @@ namespace MWMechanics
         const float deltaYaw = angle(yaw - previousYaw);
         // Actors and doors can move after the initial plan. Only recheck the
         // small arc about to be traversed, never sweep through the obstruction.
-        if (held && std::abs(deltaYaw) > .0001f && !space.canTurn(previousYaw, deltaYaw))
+        if (g.holding && std::abs(deltaYaw) > .0001f && !space.canTurn(previousYaw, deltaYaw))
         {
             dropHeldPlayer();
             return;

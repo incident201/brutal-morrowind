@@ -354,7 +354,7 @@ namespace MWRender
                 bone->setMatrix(matrix);
         mNpcGuardPose->source.clear();
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
     }
 
     void WeaponActorAnimation::clearNpcGuardPose()
@@ -1556,7 +1556,7 @@ namespace MWRender
             }
         }
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
         osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
         bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
         bounds.setTraversalNumber(visitor.getTraversalNumber());

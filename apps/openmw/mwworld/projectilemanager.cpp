@@ -1421,6 +1421,12 @@ namespace MWWorld
             auto* projectile = mPhysics->getProjectile(projectileState.mProjectileId);
             if (!projectile->isActive())
                 continue;
+            if (projectileState.mNeedsInitialWaterCheck)
+            {
+                projectileState.mNeedsInitialWaterCheck = false;
+                if (waterHeight && projectileState.mLastPosition.z() < *waterHeight)
+                    projectileState.mTouchedWater = true;
+            }
             // Vanilla uses a tenth of gravity, since aerodynamics are not simulated; physical missiles
             // fall on a real arc and decelerate under quadratic drag when travelling through water.
             if (!guideFinisher(projectileState, duration))
@@ -1654,6 +1660,7 @@ namespace MWWorld
         for (auto& mMagicBolt : mMagicBolts)
             cleanupMagicBolt(mMagicBolt);
         mMagicBolts.clear();
+        mPhysics->setProjectileShields(nullptr);
     }
 
     void ProjectileManager::write(ESM::ESMWriter& writer, Loading::Listener& progress) const
@@ -1724,6 +1731,7 @@ namespace MWWorld
             const auto waterHeight = mPhysics->getWaterHeight();
             const bool loadedUnderwater = waterHeight && esm.mPosition.mValues[2] < *waterHeight;
             state.mTouchedWater = esm.mAirLaunchSpeed > 0.f || loadedUnderwater;
+            state.mNeedsInitialWaterCheck = !state.mTouchedWater;
             state.mAirLaunchSpeed
                 = esm.mAirLaunchSpeed > 0.f ? esm.mAirLaunchSpeed : osg::Vec3f(esm.mVelocity).length();
             state.mFinisherAttackId = esm.mFinisherAttackId;

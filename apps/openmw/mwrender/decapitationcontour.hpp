@@ -51,6 +51,8 @@ namespace MWRender
         for (const auto& [a, b] : segments)
         {
             const int x = weld(a), y = weld(b);
+            if (points.size() > 4096)
+                return 4;
             if (x != y)
                 edges.emplace(std::min(x, y), std::max(x, y));
         }

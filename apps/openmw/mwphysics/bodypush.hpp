@@ -68,6 +68,8 @@ namespace MWPhysics
             settings.mAxisY1 = settings.mAxisY2 = JPH::Vec3::sAxisZ();
             settings.mMotorSettings[0].SetForceLimits(0.f, force);
             auto& motor = mMotors.emplace_back(new JPH::SixDOFConstraint(JPH::Body::sFixedToWorld, body, settings));
+            if (slideStep > 0.f)
+                mSlideMotorIndices.push_back(mMotors.size() - 1);
             motor->SetMotorState(JPH::SixDOFConstraint::EAxis::TranslationX, JPH::EMotorState::Velocity);
             motor->SetTargetVelocityCS(JPH::Vec3(speed, 0.f, 0.f));
             lock.ReleaseLock();
@@ -75,11 +77,25 @@ namespace MWPhysics
             mWorld.AddConstraint(motor);
         }
 
+        void rescaleSlideForces(float factor)
+        {
+            if (factor <= 0.f || !std::isfinite(factor))
+                return;
+            for (const std::size_t idx : mSlideMotorIndices)
+            {
+                if (idx >= mMotors.size())
+                    continue;
+                auto& settings = mMotors[idx]->GetMotorSettings(JPH::SixDOFConstraint::EAxis::TranslationX);
+                settings.SetForceLimits(0.f, settings.mMaxForceLimit * factor);
+            }
+        }
+
         const auto& motors() const { return mMotors; }
 
     private:
         JPH::PhysicsSystem& mWorld;
         std::vector<JPH::Ref<JPH::SixDOFConstraint>> mMotors;
+        std::vector<std::size_t> mSlideMotorIndices;
     };
 }
 
