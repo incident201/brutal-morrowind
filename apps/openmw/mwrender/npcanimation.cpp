@@ -1681,6 +1681,7 @@ namespace MWRender
 
     void NpcAnimation::updateNpcBase()
     {
+        mAttachedOutfit.reset();
         mHeldGripDisplayPose.clear();
         mHeldGripSimulationTime = -1.;
         mHeldGripPocketStowed = false;
@@ -3443,8 +3444,30 @@ namespace MWRender
         mAmmunition.reset();
 
         const MWWorld::InventoryStore& inv = mPtr.getClass().getInventoryStore(mPtr);
+        // Changing a weapon or ammunition also notifies the equipment listener.
+        // Leave the existing clothing nodes on this skeleton when the *entire*
+        // outfit matches. A single change can uncover several lower-priority slots.
+        bool keepOutfit = false;
+        if (mViewMode == VM_Normal && mPtr != MWMechanics::getPlayer() && mNpcType != Type_Werewolf && !mBodyAwareness
+            && !mShadowOnly && !mDecapitation && !mLimbSevering && !hasDetachedVisibility())
+        {
+            Outfit outfit{};
+            for (std::size_t slot = 0; slot < outfit.size(); ++slot)
+            {
+                const auto item = inv.getSlot(static_cast<int>(slot));
+                if (item != inv.end())
+                    outfit[slot] = item->getCellRef().getRefId();
+            }
+            keepOutfit = mAttachedOutfit && *mAttachedOutfit == outfit;
+            mAttachedOutfit = std::move(outfit);
+        }
+        else
+            mAttachedOutfit.reset();
+
         for (size_t i = 0; i < slotlistsize && mViewMode != VM_HeadOnly; i++)
         {
+            if (keepOutfit && slotlist[i].mSlot <= MWWorld::InventoryStore::Slot_Robe)
+                continue;
             MWWorld::ConstContainerStoreIterator store = inv.getSlot(slotlist[i].mSlot);
 
             removePartGroup(slotlist[i].mSlot);
@@ -3456,8 +3479,15 @@ namespace MWRender
                 removeIndividualPart(ESM::PRT_Hair);
 
             int prio = 1;
-            bool enchantedGlow = !store->getClass().getEnchantment(*store).empty();
-            osg::Vec4f glowColor = store->getClass().getEnchantmentColor(*store);
+            const bool enchantedGlow = !store->getClass().getEnchantment(*store).empty();
+            osg::Vec4f glowColor;
+            if (enchantedGlow)
+            {
+                // A spell can temporarily change the active glow updater.
+                if (slotlist[i].mSlot <= MWWorld::InventoryStore::Slot_Robe)
+                    mAttachedOutfit.reset();
+                glowColor = store->getClass().getEnchantmentColor(*store);
+            }
             if (store->getType() == ESM::Clothing::sRecordId)
             {
                 prio = ((slotlist[i].mBasePriority + 1) << 1) + 0;
@@ -7575,6 +7605,7 @@ namespace MWRender
         }
         catch (std::exception& e)
         {
+            mAttachedOutfit.reset(); // Retry missing attachments on the next equipment update.
             Log(Debug::Error) << "Error adding NPC part: " << e.what();
             return false;
         }
@@ -7639,13 +7670,25 @@ namespace MWRender
         const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
         const MWWorld::Store<ESM::BodyPart>& partStore = store.get<ESM::BodyPart>();
 
-        const char* ext = (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson()) ? ".1st" : "";
+        const bool carried
+            = group == MWWorld::InventoryStore::Slot_CarriedLeft || group == MWWorld::InventoryStore::Slot_CarriedRight;
+        const bool firstPersonParts = mViewMode == VM_FirstPerson && !useFullBodyFirstPerson();
+        const auto findPart = [&](const ESM::RefId& id) {
+            if (firstPersonParts)
+                return partStore.search(ESM::RefId::stringRefId(id.getRefIdString() + ".1st"));
+            return partStore.search(id);
+        };
         for (const ESM::PartReference& part : parts)
         {
+            // Modded shields may also cover the torso, and garments can reserve
+            // a carried slot. Those outfits must be resolved together every time.
+            if (carried != (part.mPart == ESM::PRT_Shield || part.mPart == ESM::PRT_Weapon))
+                mAttachedOutfit.reset();
+
             const ESM::BodyPart* bodypart = nullptr;
             if (!mNpc->isMale() && !part.mFemale.empty())
             {
-                bodypart = partStore.search(ESM::RefId::stringRefId(part.mFemale.getRefIdString() + ext));
+                bodypart = findPart(part.mFemale);
                 if (!bodypart && mViewMode == VM_FirstPerson)
                 {
                     bodypart = partStore.search(part.mFemale);
@@ -7661,7 +7704,7 @@ namespace MWRender
             }
             if (!bodypart && !part.mMale.empty())
             {
-                bodypart = partStore.search(ESM::RefId::stringRefId(part.mMale.getRefIdString() + ext));
+                bodypart = findPart(part.mMale);
                 if (!bodypart && mViewMode == VM_FirstPerson)
                 {
                     bodypart = partStore.search(part.mMale);

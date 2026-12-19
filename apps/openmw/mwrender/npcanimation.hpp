@@ -158,6 +158,10 @@ namespace MWRender
         std::unique_ptr<ClippedRenderPrewarm> mDecapitationRenderPrewarm;
 
         // Bounded Parts
+        // Only worn clothing and armor, slots Helmet through Robe. Carried
+        // items and ammunition always use the normal attachment path.
+        using Outfit = std::array<ESM::RefId, MWWorld::InventoryStore::Slot_Robe + 1>;
+        std::optional<Outfit> mAttachedOutfit;
         PartHolderPtr mObjectParts[ESM::PRT_Count];
         std::array<std::string, ESM::PRT_Count> mPartModels;
         std::array<std::string, ESM::PRT_Count> mFirstPersonWristCoverage;

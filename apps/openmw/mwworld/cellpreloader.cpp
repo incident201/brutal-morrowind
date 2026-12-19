@@ -1,12 +1,18 @@
 #include "cellpreloader.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <limits>
+#include <set>
 #include <span>
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadarmo.hpp>
+#include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadcell.hpp>
+#include <components/esm3/loadclot.hpp>
+#include <components/esm3/loadnpc.hpp>
 #include <components/loadinglistener/reporter.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/framestats.hpp>
@@ -14,18 +20,20 @@
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/misc/strings/lower.hpp>
-#include <components/resource/physicsshapemanager.hpp>
 #include <components/resource/keyframemanager.hpp>
+#include <components/resource/physicsshapemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/terrain/view.hpp>
 #include <components/terrain/world.hpp>
 #include <components/vfs/manager.hpp>
 
+#include "../mwbase/environment.hpp"
 #include "../mwrender/landmanager.hpp"
 
 #include "cellstore.hpp"
 #include "class.hpp"
+#include "esmstore.hpp"
 
 namespace MWWorld
 {
@@ -47,6 +55,45 @@ namespace MWWorld
             const auto predicate = [&](const PositionCellGrid& v) { return contains(container, v, tolerance); };
             return std::ranges::all_of(contained, predicate);
         }
+
+        // Unvisited NPCs have no equipped slots yet. Only inspect explicit base
+        // records: creating an inventory here would roll leveled lists early.
+        void collectOutfitMeshes(const ESM::NPC& npc, std::set<VFS::Path::Normalized>& meshes)
+        {
+            const ESMStore& store = *MWBase::Environment::get().getESMStore();
+            const auto& bodyParts = store.get<ESM::BodyPart>();
+            // A merchant can carry far more than one outfit. Limit speculation
+            // to one model per body part and leave actual selection to autoEquip.
+            std::array<bool, ESM::PRT_Count> seen{};
+            for (const auto& item : npc.mInventory.mList)
+            {
+                if (item.mCount == 0)
+                    continue;
+                const ESM::PartReferenceList* parts;
+                if (const auto* clothing = store.get<ESM::Clothing>().search(item.mItem))
+                    parts = &clothing->mParts;
+                else if (const auto* armor = store.get<ESM::Armor>().search(item.mItem))
+                    parts = &armor->mParts;
+                else
+                    continue;
+
+                for (const auto& ref : parts->mParts)
+                {
+                    if (ref.mPart >= seen.size() || seen[ref.mPart])
+                        continue;
+                    const ESM::BodyPart* part = nullptr;
+                    if (!npc.isMale() && !ref.mFemale.empty())
+                        part = bodyParts.search(ref.mFemale);
+                    if (!part && !ref.mMale.empty())
+                        part = bodyParts.search(ref.mMale);
+                    if (part && !part->mModel.empty())
+                    {
+                        meshes.insert(Misc::ResourceHelpers::correctMeshPath(part->mModel.getNormalized()));
+                        seen[ref.mPart] = true;
+                    }
+                }
+            }
+        }
     }
 
     struct ListModelsVisitor
@@ -54,11 +101,14 @@ namespace MWWorld
         bool operator()(const MWWorld::ConstPtr& ptr)
         {
             ptr.getClass().getModelsToPreload(ptr, mOut);
+            if (ptr.getType() == ESM::NPC::sRecordId && !ptr.getRefData().getCustomData())
+                collectOutfitMeshes(*ptr.get<ESM::NPC>()->mBase, mOutfits);
 
             return true;
         }
 
         std::vector<VFS::Path::NormalizedView>& mOut;
+        std::set<VFS::Path::Normalized>& mOutfits;
     };
 
     /// Worker thread item: preload models in a cell.
@@ -82,7 +132,7 @@ namespace MWWorld
         {
             mTerrainView = mTerrain->createView();
 
-            ListModelsVisitor visitor{ mMeshes };
+            ListModelsVisitor visitor{ mMeshes, mOutfits };
             cell->forEachConst(visitor);
         }
 
@@ -101,6 +151,25 @@ namespace MWWorld
                 catch (const std::exception& e)
                 {
                     Log(Debug::Warning) << "Failed to cache terrain for exterior cell " << mCellLocation << ": "
+                                        << e.what();
+                }
+            }
+
+            // Clothing is attached to the actor, not a separate physics object.
+            // Keep only immutable render templates and let insertBoundedPart
+            // clone the selected parts on the main thread.
+            for (const auto& mesh : mOutfits)
+            {
+                if (mAbort)
+                    return;
+                try
+                {
+                    if (mSceneManager->getVFS()->exists(mesh))
+                        mPreloadedObjects.insert(mSceneManager->getTemplate(mesh));
+                }
+                catch (const std::exception& e)
+                {
+                    Log(Debug::Warning) << "Failed to preload outfit mesh " << mesh << " from cell " << mCellId << ": "
                                         << e.what();
                 }
             }
@@ -150,6 +219,7 @@ namespace MWWorld
         ESM::ExteriorCellLocation mCellLocation;
         ESM::RefId mCellId;
         std::vector<VFS::Path::NormalizedView> mMeshes;
+        std::set<VFS::Path::Normalized> mOutfits;
         Resource::SceneManager* mSceneManager;
         Resource::PhysicsShapeManager* mPhysicsShapeManager;
         Resource::KeyframeManager* mKeyframeManager;
