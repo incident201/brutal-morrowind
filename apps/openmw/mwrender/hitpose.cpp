@@ -53,40 +53,43 @@ namespace MWRender
             }
         };
 
-        // After the initial jolt a heavy hit shifts the upper body's balance.
-        // Track the displaced pose, then release it without restarting on light hits.
+        constexpr float poseDuration = .69f;
+
+        // A heavy blow carries the torso through one broad arc. The return
+        // starts during the initial bend and has no separate release trigger.
         struct Lean
         {
-            Vec angle, velocity, target;
-            float hold = 0.f;
+            Vec angle, velocity, peak, offset, slope;
+            float age = poseDuration;
 
             void push(Vec tilt)
             {
-                target = limit(tilt, 42.f);
-                hold = .32f;
-            }
-
-            void approach(const Vec& goal, float rate, float dt)
-            {
-                // Exact critically damped step, preserving velocity on a second hit.
-                const Vec delta = angle - goal;
-                const Vec step = (velocity + delta * rate) * dt;
-                const float decay = std::exp(-rate * dt);
-                angle = goal + (delta + step) * decay;
-                velocity = (velocity - step * rate) * decay;
+                // Start the next arc at the current displacement and velocity.
+                peak = limit(tilt, 48.f);
+                offset = angle - peak;
+                slope = velocity + offset * rate;
+                age = 0.f;
             }
 
             void advance(float dt)
             {
-                const float held = std::min(dt, hold);
-                if (held > 0.f)
-                {
-                    approach(target, 38.f, held);
-                    hold -= held;
-                }
-                if (dt > held)
-                    approach(Vec(), 24.f, dt - held);
+                if (age >= poseDuration)
+                    return;
+                age += dt;
+                const float t = std::min(age, poseDuration);
+                const float x = t / poseDuration;
+                // Multiply a critically damped rise by (1 - x^3)^3. This
+                // brings angle, speed and acceleration to zero at the end.
+                const float u = 1.f - x * x * x;
+                const float weight = u * u * u;
+                const float derivative = -9.f * x * x * u * u / poseDuration;
+                const float decay = std::exp(-rate * t);
+                const Vec delta = (offset + slope * t) * decay;
+                angle = (peak + delta) * weight;
+                velocity = (peak + delta) * derivative + (slope * decay - delta * rate) * weight;
             }
+
+            static constexpr float rate = 70.f;
         };
 
         bool canReact(const MWMechanics::CreatureStats& stats)
@@ -321,7 +324,6 @@ namespace MWRender
                 response += curl * 5.f;
                 head.impulse(curl * (force * 10.f));
             }
-            torso.impulse(response * force);
             if (heavySource)
             {
                 // Carry the shoulders along the swing. A lateral slash bends the
@@ -331,9 +333,11 @@ namespace MWRender
                 reach.normalize();
                 const Vec tangent = up ^ reach;
                 const Vec sweep = (spine ^ tangent) * (tangent * direction);
-                const Vec tilt = low ? response * .6f : response + sweep * leverage + bend * 5.f;
+                const Vec tilt = low ? response * 1.45f : response * 1.65f + sweep * leverage + bend * 5.f;
                 lean.push(tilt * force);
             }
+            else
+                torso.impulse(response * force);
             if (headHit)
                 head.impulse((bend * 16.f + torque * 19.f) * force);
             // Slower secondary motion lets the head lag behind the ribs.
@@ -436,7 +440,7 @@ namespace MWRender
         auto& pose = *mHitPose;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         pose.age += dt;
-        if (pose.age >= .65f || pose.root.get() != mObjectRoot.get() || isRagdollPose() || isRagdollRecovering()
+        if (pose.age >= poseDuration || pose.root.get() != mObjectRoot.get() || isRagdollPose() || isRagdollRecovering()
             || !canReact(stats))
         {
             clearHitPose();

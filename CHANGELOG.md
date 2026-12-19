@@ -7,7 +7,7 @@ Brutal Morrowind nextgen (unreleased)
     NPCs have distinct two-handed combat animations for swords, axes, warhammers, spears and staves. Argonians and Khajiit use their own footwork.
     Golden Saints, Dremora and other armed creatures with a matching humanoid skeleton use NPC melee attacks, blocks and tactics. They keep their own spells and ranged attacks. Goblins keep their original moves.
     NPCs raise each two-handed weapon into a distinct guard. Blocked blows turn one-handed and two-handed weapons aside, or push a raised shield back.
-    NPCs and humanoid creatures flinch where a blow lands while they keep moving and attacking. Ordinary strikes push the upper body in the direction of the blow. Charged swings bend the torso farther and keep it tilted briefly before it straightens. Other creatures with a suitable skeleton can recoil at the head and neck.
+    NPCs and humanoid creatures flinch where a blow lands while they keep moving and attacking. Ordinary strikes push the upper body in the direction of the blow. Charged swings bend the torso farther, with a slower, continuous return to the fighting stance. Other creatures with a suitable skeleton can recoil at the head and neck.
     A metal weapon striking a metal guard throws bright sparks from the point of contact. Hitting a wooden shaft leaves it dark.
     Two-handed opponents can counter after blocking, strike with the haft, chain attacks or thrust while retreating. These moves work with Mercy combat AI.
     Short blades, claymores, battle axes and warhammers have distinct first-person attacks. The resting shield moves aside when looking down.
