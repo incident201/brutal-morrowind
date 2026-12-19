@@ -37,9 +37,9 @@ namespace Resource
         if (!tmpl)
             return nullptr;
 
-        // Cached rules are immutable, so callers without overrides can share them. Only a ruleset with overrides
-        // applied needs its own copy.
-        if (overridePath.value().empty())
+        // Applying a file to itself repeats the entire list without changing
+        // the last matching rule. Share the immutable resource in both cases.
+        if (overridePath.value().empty() || path == overridePath)
             return tmpl;
 
         auto blendRuleOverrides = loadRules(overridePath);

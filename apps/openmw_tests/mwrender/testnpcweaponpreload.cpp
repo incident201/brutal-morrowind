@@ -76,12 +76,12 @@ namespace
 
     TEST(NpcWeaponPreload, filtersGaitBySkeletonIncludingWoundedVariants)
     {
-        using MWRender::PairedClip;
-        EXPECT_TRUE(PairedClip::matchesSkeleton("axe/wounded/beast/walk.kf", true));
-        EXPECT_FALSE(PairedClip::matchesSkeleton("axe/wounded/beast/walk.kf", false));
-        EXPECT_FALSE(PairedClip::matchesSkeleton("axe/human/run.kf", true));
-        EXPECT_TRUE(PairedClip::matchesSkeleton("axe/human/run.kf", false));
-        EXPECT_TRUE(PairedClip::matchesSkeleton("axe/attack.kf", false));
-        EXPECT_TRUE(PairedClip::matchesSkeleton("axe/attack.kf", true));
+        using MWRender::NpcAnimationClip;
+        EXPECT_TRUE(NpcAnimationClip::matchesPairedSkeleton("axe/wounded/beast/walk.kf", true));
+        EXPECT_FALSE(NpcAnimationClip::matchesPairedSkeleton("axe/wounded/beast/walk.kf", false));
+        EXPECT_FALSE(NpcAnimationClip::matchesPairedSkeleton("axe/human/run.kf", true));
+        EXPECT_TRUE(NpcAnimationClip::matchesPairedSkeleton("axe/human/run.kf", false));
+        EXPECT_TRUE(NpcAnimationClip::matchesPairedSkeleton("axe/attack.kf", false));
+        EXPECT_TRUE(NpcAnimationClip::matchesPairedSkeleton("axe/attack.kf", true));
     }
 }

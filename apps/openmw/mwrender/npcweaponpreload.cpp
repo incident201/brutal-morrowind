@@ -12,14 +12,14 @@
 
 namespace MWRender
 {
-    bool PairedClip::matchesSkeleton(std::string_view path, bool beast)
+    bool NpcAnimationClip::matchesPairedSkeleton(std::string_view path, bool beast)
     {
         if (path.find("/beast/") != std::string_view::npos)
             return beast;
         return !beast || path.find("/human/") == std::string_view::npos;
     }
 
-    void PairedClip::load(Resource::ResourceSystem& resources, SceneUtil::AnimBlendRules::ParseCache& parsed)
+    void NpcAnimationClip::load(Resource::ResourceSystem& resources, SceneUtil::AnimBlendRules::ParseCache& parsed)
     {
         if (!mKeyframes)
             mKeyframes = resources.getKeyframeManager()->get(mName);
@@ -36,7 +36,7 @@ namespace MWRender
     // the resource managers, even if an equip races an unfinished preload.
     struct PreloadedWeaponClips
     {
-        std::vector<PairedClip> mClips;
+        std::vector<NpcAnimationClip> mClips;
     };
 
     namespace
@@ -61,13 +61,13 @@ namespace MWRender
                     constexpr VFS::Path::ExtensionView kf("kf");
                     for (const auto& name : mResources.getVFS()->getRecursiveDirectoryIterator(mPath))
                     {
-                        if (name.extension() != kf || !PairedClip::matchesSkeleton(name.value(), mBeast))
+                        if (name.extension() != kf || !NpcAnimationClip::matchesPairedSkeleton(name.value(), mBeast))
                             continue;
                         // Never keep a departed actor's request alive across files.
                         const auto result = mResult.lock();
                         if (!result)
                             return;
-                        PairedClip clip{ name, {}, {} };
+                        NpcAnimationClip clip{ name, {}, {} };
                         clip.load(mResources, parsed);
                         result->mClips.push_back(std::move(clip));
                     }

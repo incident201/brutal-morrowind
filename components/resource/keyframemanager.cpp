@@ -225,6 +225,23 @@ namespace Resource
             Nif::Reader reader(*file, mEncoder);
             reader.parse(mVFS->get(name));
             NifOsg::Loader::loadKf(*file, *loaded);
+
+            // Length prefixes keep arbitrary modded names unambiguous. Comparing
+            // this key avoids revisiting every controller on each NPC skeleton.
+            if (name.value().starts_with("animations/"))
+            {
+                auto& key = loaded->mControllerLayout;
+                const auto append = [&](const std::string& value) {
+                    key += std::to_string(value.size());
+                    key += ':';
+                    key += value;
+                };
+                for (const auto& [bone, controller] : loaded->mKeyframeControllers)
+                {
+                    append(bone);
+                    append(controller->getName());
+                }
+            }
         }
         else
         {

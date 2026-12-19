@@ -1111,9 +1111,17 @@ namespace MWRender
 
     namespace
     {
+        bool isImportedNpcAnimation(std::string_view path)
+        {
+            return path.starts_with("animations/brutal_paired/") || path.starts_with("animations/brutal_npc/")
+                || path.starts_with("animations/brutal_npc_bow/") || path.starts_with("animations/brutal_npc_bow_orc/")
+                || path.starts_with("animations/brutal_npc_beast/")
+                || path.starts_with("animations/brutal_npc_wounded/");
+        }
+
         // Only immutable resources can be loaded in parallel. The actor, scene graph
         // and animation priority order are all handled by the calling thread.
-        void loadPairedClips(Resource::ResourceSystem& resources, std::vector<PairedClip>& clips)
+        void loadNpcAnimationClips(Resource::ResourceSystem& resources, std::vector<NpcAnimationClip>& clips)
         {
             auto* keyframes = resources.getKeyframeManager();
             size_t missing = 0;
@@ -1163,13 +1171,20 @@ namespace MWRender
     {
         struct Binding
         {
-            std::string mControllerName;
+            std::string mBone;
             size_t mMask;
         };
-        // Keys refer to tracks held by the registered sources.
-        std::unordered_map<std::string_view, Binding> mBindings;
+        struct Layout
+        {
+            // Indexed in the immutable controller map's iteration order.
+            std::vector<Binding> mTracks;
+            std::vector<Binding> mRoots;
+            std::vector<std::string> mMissing;
+        };
+        // Keys refer to the immutable keyframes held by the registered sources.
+        std::unordered_map<std::string_view, std::shared_ptr<const Layout>> mLayouts;
         bool mAssignedSources = false;
-        PairedClip* mPrepared = nullptr;
+        NpcAnimationClip* mPrepared = nullptr;
     };
 
     struct Animation::AnimSource
@@ -1183,12 +1198,7 @@ namespace MWRender
         // The immutable tracks belong to mKeyframes. Only a selected clip needs
         // per-actor controller copies and clocks for its non-root tracks.
         using Track = SceneUtil::KeyframeHolder::KeyframeControllerMap::value_type;
-        struct PendingTrack
-        {
-            const Track* mTrack;
-            size_t mMask;
-        };
-        std::vector<PendingTrack> mPendingTracks;
+        std::shared_ptr<const AnimSourceBatch::Layout> mPendingTracks;
 
         void bindTrack(const Animation& owner, const Track& track, const std::string& bone, size_t mask)
         {
@@ -1200,11 +1210,16 @@ namespace MWRender
 
         void bindPendingTracks(const Animation& owner)
         {
-            if (mPendingTracks.empty())
+            if (!mPendingTracks)
                 return;
-            for (const auto& [track, mask] : mPendingTracks)
-                bindTrack(owner, *track, Misc::StringUtils::lowerCase(track->first), mask);
-            std::vector<PendingTrack>().swap(mPendingTracks);
+            auto track = mKeyframes->mKeyframeControllers.begin();
+            for (const auto& binding : mPendingTracks->mTracks)
+            {
+                if (binding.mMask != sNumBlendMasks)
+                    bindTrack(owner, *track, binding.mBone, binding.mMask);
+                ++track;
+            }
+            mPendingTracks.reset();
         }
 
         // Optional view-only controller in a player attack KF. Owned by mKeyframes.
@@ -1516,14 +1531,14 @@ namespace MWRender
 
         AnimSourceBatch batch;
         constexpr VFS::Path::ExtensionView kf("kf");
-        const bool pairedNpc = path.starts_with("animations/brutal_paired/") && !mCreatureMelee
-            && mPtr.getClass().isNpc() && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr();
-        std::vector<PairedClip> clips;
+        const bool prepareNpc = isImportedNpcAnimation(path) && !mCreatureMelee && mPtr.getClass().isNpc()
+            && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr();
+        std::vector<NpcAnimationClip> clips;
         for (const VFS::Path::Normalized& name : mResourceSystem->getVFS()->getRecursiveDirectoryIterator(path))
         {
             if (name.extension() != kf || skipAdditionalAnimation(name))
                 continue;
-            if (pairedNpc)
+            if (prepareNpc)
                 clips.push_back({ name, {}, {} });
             else
                 addSingleAnimSource(name, baseModel, false, &batch);
@@ -1531,7 +1546,7 @@ namespace MWRender
         if (clips.empty())
             return;
 
-        loadPairedClips(*mResourceSystem, clips);
+        loadNpcAnimationClips(*mResourceSystem, clips);
         for (auto& clip : clips)
         {
             batch.mPrepared = &clip;
@@ -1549,7 +1564,10 @@ namespace MWRender
         if (kfname.extension() == nif)
             kfname.changeExtension(kf);
 
-        addSingleAnimSource(kfname, baseModel);
+        // The base and custom NPC skeleton KFs also defer non-root controllers.
+        // Keep their binding separate from additional animation directories.
+        AnimSourceBatch batch;
+        addSingleAnimSource(kfname, baseModel, false, kfname.extension() == kf ? &batch : nullptr);
 
         if (Settings::game().mUseAdditionalAnimSources)
             loadAdditionalAnimations(kfname, baseModel);
@@ -1585,7 +1603,7 @@ namespace MWRender
     std::shared_ptr<Animation::AnimSource> Animation::addSingleAnimSource(
         VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly, AnimSourceBatch* batch)
     {
-        PairedClip* const prepared = batch ? batch->mPrepared : nullptr;
+        NpcAnimationClip* const prepared = batch ? batch->mPrepared : nullptr;
         if (!prepared && !mResourceSystem->getVFS()->exists(kfname))
             return nullptr;
 
@@ -1602,35 +1620,62 @@ namespace MWRender
         const bool strikes = kfname.value().starts_with("animations/brutal_strikes/");
 
         const bool pairedNpc = kfname.value().starts_with("animations/brutal_paired/");
-        const bool importedNpc = !bodySyncOnly && (mPtr.getClass().isNpc() || mCreatureMelee)
-            && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr()
-            && (pairedNpc || kfname.value().starts_with("animations/brutal_npc/")
-                || kfname.value().starts_with("animations/brutal_npc_bow/")
-                || kfname.value().starts_with("animations/brutal_npc_bow_orc/")
-                || kfname.value().starts_with("animations/brutal_npc_beast/")
-                || kfname.value().starts_with("animations/brutal_npc_wounded/"));
-        AnimSourceBatch* const npcBatch = importedNpc && !mCreatureMelee ? batch : nullptr;
+        const bool npc = !bodySyncOnly && !mPtr.isEmpty() && (mPtr.getClass().isNpc() || mCreatureMelee)
+            && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr();
+        const bool importedNpc = npc && isImportedNpcAnimation(kfname.value());
+        AnimSourceBatch* const npcBatch = npc && !mCreatureMelee && !strikes ? batch : nullptr;
         const NodeMap& nodeMap = getNodeMap();
         const auto& controllerMap = animsrc->mKeyframes->mKeyframeControllers;
         // getVelocity can query either accumulation root before the clip plays.
         static constexpr std::array<std::string_view, 2> accumRootNames{ "bip01", "root bone" };
-        if (!bodySyncOnly)
+        const auto warnMissing = [&](const std::string& bone) {
+            Log(Debug::Warning) << "Warning: addAnimSource: can't find bone '" << bone << "' in " << baseModel
+                                << " (referenced by " << kfname << ")";
+        };
+        if (npcBatch)
         {
-            if (npcBatch)
-                animsrc->mPendingTracks.reserve(controllerMap.size());
+            // Bind once per distinct layout on this skeleton. A matching layout
+            // shares names and masks only, never keyframes or controller state.
+            const auto& key = animsrc->mKeyframes->mControllerLayout;
+            std::shared_ptr<const AnimSourceBatch::Layout> standalone;
+            auto& layout = key.empty() ? standalone : npcBatch->mLayouts[key];
+            if (!layout)
+            {
+                auto bindings = std::make_shared<AnimSourceBatch::Layout>();
+                bindings->mTracks.reserve(controllerMap.size());
+                for (const auto& [name, controller] : controllerMap)
+                {
+                    auto bone = Misc::StringUtils::lowerCase(name);
+                    const auto found = nodeMap.find(bone);
+                    size_t mask = sNumBlendMasks;
+                    if (found == nodeMap.end())
+                        bindings->mMissing.push_back(bone);
+                    else
+                    {
+                        mask = detectBlendMask(found->second, controller->getName());
+                        if (std::ranges::find(accumRootNames, bone) != accumRootNames.end())
+                        {
+                            bindings->mRoots.push_back({ name, mask });
+                            mask = sNumBlendMasks;
+                        }
+                    }
+                    bindings->mTracks.push_back({ std::move(bone), mask });
+                }
+                layout = std::move(bindings);
+            }
+            for (const auto& bone : layout->mMissing)
+                warnMissing(bone);
+            animsrc->mPendingTracks = layout;
+            // Velocity queries may run before the first playback.
+            for (const auto& root : layout->mRoots)
+                animsrc->bindTrack(
+                    *this, *controllerMap.find(root.mBone), Misc::StringUtils::lowerCase(root.mBone), root.mMask);
+        }
+        else if (!bodySyncOnly)
+        {
             for (const auto& track : controllerMap)
             {
                 const auto& [name, controller] = track;
-                if (npcBatch)
-                {
-                    const auto cached = npcBatch->mBindings.find(name);
-                    if (cached != npcBatch->mBindings.end() && cached->second.mControllerName == controller->getName())
-                    {
-                        animsrc->mPendingTracks.push_back({ &track, cached->second.mMask });
-                        continue;
-                    }
-                }
-
                 const std::string bonename = Misc::StringUtils::lowerCase(name);
                 if (strikes && bonename == "brutal attack view")
                 {
@@ -1639,22 +1684,13 @@ namespace MWRender
                     animsrc->mAttackView = dynamic_cast<const NifOsg::KeyframeController*>(controller.get());
                     continue;
                 }
-                NodeMap::const_iterator found = nodeMap.find(bonename);
+                const auto found = nodeMap.find(bonename);
                 if (found == nodeMap.end())
                 {
-                    Log(Debug::Warning) << "Warning: addAnimSource: can't find bone '" + bonename << "' in "
-                                        << baseModel << " (referenced by " << kfname << ")";
+                    warnMissing(bonename);
                     continue;
                 }
-
-                const size_t mask = detectBlendMask(found->second, controller->getName());
-                if (npcBatch && std::ranges::find(accumRootNames, bonename) == accumRootNames.end())
-                {
-                    npcBatch->mBindings.insert_or_assign(name, AnimSourceBatch::Binding{ controller->getName(), mask });
-                    animsrc->mPendingTracks.push_back({ &track, mask });
-                }
-                else
-                    animsrc->bindTrack(*this, track, bonename, mask);
+                animsrc->bindTrack(*this, track, bonename, detectBlendMask(found->second, controller->getName()));
             }
         }
 
@@ -2386,9 +2422,10 @@ namespace MWRender
         {
             if (!src)
                 continue;
-            for (const auto& pending : src->mPendingTracks)
-                if (Misc::StringUtils::ciEqual(pending.mTrack->first, lower))
-                    return true;
+            if (src->mPendingTracks)
+                for (const auto& pending : src->mPendingTracks->mTracks)
+                    if (pending.mMask != sNumBlendMasks && pending.mBone == lower)
+                        return true;
             for (const auto& arm : src->mControllerMap)
                 if (arm.contains(lower))
                     return true;

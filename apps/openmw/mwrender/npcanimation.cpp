@@ -2015,7 +2015,7 @@ namespace MWRender
         // A wounded beast likewise keeps its stance and walk and fights with the wounded attacks.
         const std::string_view path = kf.value();
         if (path.starts_with("animations/brutal_paired/"))
-            return !PairedClip::matchesSkeleton(path, mBeastRace);
+            return !NpcAnimationClip::matchesPairedSkeleton(path, mBeastRace);
         if (!mBeastRace)
             return false;
         if (path.starts_with("animations/brutal_npc_bow/walk") || path.starts_with("animations/brutal_npc_bow/run"))

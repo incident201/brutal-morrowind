@@ -24,13 +24,13 @@ namespace SceneUtil
 
 namespace MWRender
 {
-    struct PairedClip
+    struct NpcAnimationClip
     {
         VFS::Path::NormalizedView mName;
         std::shared_ptr<const SceneUtil::KeyframeHolder> mKeyframes;
         std::shared_ptr<const SceneUtil::AnimBlendRules> mRules;
 
-        static bool matchesSkeleton(std::string_view path, bool beast);
+        static bool matchesPairedSkeleton(std::string_view path, bool beast);
         void load(Resource::ResourceSystem& resources, SceneUtil::AnimBlendRules::ParseCache& parsed);
     };
 

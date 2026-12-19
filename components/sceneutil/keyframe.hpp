@@ -3,6 +3,7 @@
 
 #include <map>
 #include <optional>
+#include <string>
 
 #include <osg/Object>
 
@@ -47,6 +48,10 @@ namespace SceneUtil
         /// Controllers mapped to node name.
         using KeyframeControllerMap = std::map<std::string, osg::ref_ptr<const KeyframeController>>;
         KeyframeControllerMap mKeyframeControllers;
+
+        // Exact ordered track names and controller names, independent of any
+        // actor or skeleton. Populated once before publishing a KF resource.
+        std::string mControllerLayout;
     };
 
 }

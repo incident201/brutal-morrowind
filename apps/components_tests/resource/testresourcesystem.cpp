@@ -52,6 +52,25 @@ namespace
         EXPECT_FALSE(overridden->mAnimationTime);
     }
 
+    TEST(ResourceAnimBlendRules, applying_same_file_keeps_one_immutable_rule_list)
+    {
+        constexpr VFS::Path::NormalizedView path("animations/idle.yaml");
+        TestingOpenMW::VFSTestFile rules(
+            "blending_rules:\n"
+            "  - {from: '*', to: '*', duration: 0.5, easing: linear}\n"
+            "  - {from: idle, to: attack, duration: 0.125, easing: sineInOut, clock: animation}\n");
+        const auto vfs = TestingOpenMW::createTestVFS({ { path, &rules } });
+        Resource::AnimBlendRulesManager manager(vfs.get(), 1.0);
+        const auto result = manager.getRules(path, path);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result, manager.loadRules(path));
+        EXPECT_EQ(result->getRules().size(), 2u);
+        const auto match = result->findBlendingRule("idle", "", "attack", "");
+        ASSERT_TRUE(match);
+        EXPECT_FLOAT_EQ(match->mDuration, 0.125f);
+        EXPECT_TRUE(match->mAnimationTime);
+    }
+
     TEST(ResourceAnimBlendRules, identical_files_expire_independently)
     {
         constexpr VFS::Path::NormalizedView first("animations/a.yaml");
