@@ -2181,17 +2181,21 @@ namespace MWWorld
         // Only register contact during the active outgoing thrust or downward stomp,
         // never during initial chamber lift or leg retraction.
         const bool low = input.mKickElevRad < osg::DegreesToRadians(-40.f);
-        const bool forwardStrike = speedAlong >= 35.f && (!low || speedVert <= 0.f);
+        // The toe can rise slightly as the ankle unrolls at full extension.
+        // A sign change there must not skip the first frame of contact.
+        const bool extendingLow = speedVert <= 0.f
+            || (input.mKickTime >= 0.25f && speedVert <= 0.1f * speedAlong);
+        const bool forwardStrike = speedAlong >= 35.f && (!low || extendingLow);
         const bool stompStrike = low && speedVert <= -35.f && input.mKickTime >= 0.20f;
         if (!forwardStrike && !stompStrike)
             return false;
 
         // Derive the physical 3D strike direction in the player's aim yaw plane:
-        // - Steep downward stomps use the actual downward boot velocity vector.
-        // - Forward kicks follow the aimed leg thrust elevation rather than the
-        //   upward chamber lift velocity when contacting a close target early.
+        // - Both low kicks and stomps follow the boot through contact, even
+        //   when the boot has levelled out at the bottom of its travel.
+        // - Higher kicks follow the aimed elevation during the initial lift.
         osg::Vec3f kickDir;
-        if (stompStrike)
+        if (low)
         {
             kickDir = aimHoriz * std::max(along, 0.f) + osg::Vec3f(0.f, 0.f, vert);
             if (kickDir.normalize() < 1e-3f)
@@ -2502,15 +2506,7 @@ namespace MWWorld
 
         if (winner == Winner::Ragdoll)
         {
-            osg::Vec3f impulseDir = kickDir;
-            // On a low forward kick along the ground (not a vertical stomp), add minimal
-            // grazing clearance so floor friction does not stall the corpse/head immediately.
-            if (impulseDir.z() > -0.45f && impulseDir.z() < 0.10f)
-            {
-                impulseDir.z() = 0.10f;
-                impulseDir.normalize();
-            }
-            const osg::Vec3f vel = impulseDir * input.mRagdollKickSpeed;
+            const osg::Vec3f vel = kickDir * input.mRagdollKickSpeed;
             if (!mPhysics->applyNpcRagdollKickPart(ragdollTarget, ragdollPart, vel, ragdollContact))
                 return false;
             if (lua)

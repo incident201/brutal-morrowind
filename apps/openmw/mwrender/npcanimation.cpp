@@ -4974,6 +4974,22 @@ namespace MWRender
                 footY = hip1.y() + (std::cos(targetFootElev) >= 0.f ? dy : -dy);
             }
 
+            // A low thrust has to come down *before* it extends. Otherwise the
+            // ankle is already over the target when the boot reaches shin
+            // height and the only remaining motion is into the ground.
+            const float skim = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(40.f))
+                / osg::DegreesToRadians(13.f))
+                * (1.f - kickSmoothstep((-currentElevRad - osg::DegreesToRadians(60.f))
+                    / osg::DegreesToRadians(8.f)));
+            const float chamber = kickSmoothstep((kickTime - 0.12f) / 0.115f)
+                * (1.f - kickSmoothstep((kickTime - 0.24f) / 0.095f));
+            footY -= (L1 + L2) * 0.24f * skim * chamber;
+            const float descend = kickSmoothstep((kickTime - 0.17f) / 0.115f)
+                * (1.f - kickSmoothstep((kickTime - 0.315f) / 0.04f));
+            const float lowZ = std::max(minAnkleZ + 3.f * heightScale,
+                hip1.z() + (L1 + L2) * std::sin(currentElevRad));
+            footZ += (lowZ - footZ) * skim * descend;
+
             // At full stomp the sole comes straight down. Let the knee absorb
             // the remaining extension instead of sliding the boot along the floor.
             const float plant = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(54.f))
