@@ -135,8 +135,8 @@ namespace MWRender
                     actor->ActorAnimation::restoreTransientPose();
                 traverse(node, visitor);
                 // Evaluate after the keyframes, blend and aim controllers, before skinning.
-                if (actor && actor->mHitPose && !actor->isRagdollPose())
-                    actor->mHitPose->apply(*actor);
+                if (actor)
+                    actor->applyHitPose();
             }
         };
 
@@ -386,6 +386,12 @@ namespace MWRender
                 actor.mSkeleton->markDirty();
         }
     };
+
+    void ActorAnimation::applyHitPose()
+    {
+        if (mHitPose && !mHitPose->applied && !isRagdollPose() && mHitPose->root.get() == mObjectRoot.get())
+            mHitPose->apply(*this);
+    }
 
     void ActorAnimation::restoreTransientPose()
     {

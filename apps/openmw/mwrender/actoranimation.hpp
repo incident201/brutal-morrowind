@@ -65,6 +65,7 @@ namespace MWRender
         osg::Vec3f runAnimation(float duration) override;
         void removeFromScene() override;
         void restoreTransientPose() override;
+        void applyHitPose();
         void addHitImpulse(const osg::Vec3f& point, const osg::Vec3f& direction, int part, float force,
             const std::optional<osg::Vec3f>& heavySource);
 

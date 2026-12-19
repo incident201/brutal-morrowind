@@ -3064,7 +3064,14 @@ namespace MWMechanics
                     if (other != actor && !other.getClass().getCreatureStats(other).isDead())
                     {
                         if (isInMeleeReach(actor, other, reach))
+                        {
+                            // Controllers remove recoil before updating the base pose. The player
+                            // strikes before the render traversal puts it back. Use the same bent
+                            // skeleton for the surface query and the ensuing wound classification.
+                            if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(other)))
+                                animation->applyHitPose();
                             candidates.push_back(other);
+                        }
                         guardInRange = guardInRange || hasAdaptiveGuardMesh(other);
                     }
                 if (candidates.empty() && !guardInRange)
