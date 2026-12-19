@@ -1105,6 +1105,20 @@ namespace MWRender
         float mAlpha;
     };
 
+    // One directory on one skeleton. Mounts and even the skeleton itself can change
+    // between loads, so never reuse a binding across calls to loadAdditionalAnimations.
+    struct Animation::AnimSourceBatch
+    {
+        struct Binding
+        {
+            std::string mControllerName;
+            size_t mMask;
+        };
+        // Keys refer to tracks held by the registered sources.
+        std::unordered_map<std::string_view, Binding> mBindings;
+        bool mAssignedSources = false;
+    };
+
     struct Animation::AnimSource
     {
         std::shared_ptr<const SceneUtil::KeyframeHolder> mKeyframes;
@@ -1112,6 +1126,34 @@ namespace MWRender
         typedef std::map<std::string, osg::ref_ptr<SceneUtil::KeyframeController>> ControllerMap;
 
         ControllerMap mControllerMap[sNumBlendMasks];
+
+        // The immutable tracks belong to mKeyframes. Only a selected clip needs
+        // per-actor controller copies and clocks for its non-root tracks.
+        using Track = SceneUtil::KeyframeHolder::KeyframeControllerMap::value_type;
+        struct PendingTrack
+        {
+            const Track* mTrack;
+            size_t mMask;
+        };
+        std::vector<PendingTrack> mPendingTracks;
+
+        void bindTrack(const Animation& owner, const Track& track, const std::string& bone, size_t mask)
+        {
+            osg::ref_ptr<SceneUtil::KeyframeController> cloned
+                = osg::clone(track.second.get(), osg::CopyOp::SHALLOW_COPY);
+            cloned->setSource(owner.mAnimationTimePtr[mask]);
+            mControllerMap[mask].emplace(bone, std::move(cloned));
+        }
+
+        void bindPendingTracks(const Animation& owner)
+        {
+            if (mPendingTracks.empty())
+                return;
+            for (const auto& [track, mask] : mPendingTracks)
+                bindTrack(owner, *track, Misc::StringUtils::lowerCase(track->first), mask);
+            std::vector<PendingTrack>().swap(mPendingTracks);
+        }
+
         // Optional view-only controller in a player attack KF. Owned by mKeyframes.
         const NifOsg::KeyframeController* mAttackView = nullptr;
 
@@ -1419,10 +1461,11 @@ namespace MWRender
 
         path.replace(extensionStart, path.size() - extensionStart, "/");
 
+        AnimSourceBatch batch;
         constexpr VFS::Path::ExtensionView kf("kf");
         for (const VFS::Path::Normalized& name : mResourceSystem->getVFS()->getRecursiveDirectoryIterator(path))
             if (name.extension() == kf && !skipAdditionalAnimation(name))
-                addSingleAnimSource(name, baseModel);
+                addSingleAnimSource(name, baseModel, false, &batch);
     }
 
     void Animation::addAnimSource(std::string_view model, const std::string& baseModel)
@@ -1469,7 +1512,7 @@ namespace MWRender
     }
 
     std::shared_ptr<Animation::AnimSource> Animation::addSingleAnimSource(
-        VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly)
+        VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly, AnimSourceBatch* batch)
     {
         if (!mResourceSystem->getVFS()->exists(kfname))
             return nullptr;
@@ -1486,19 +1529,42 @@ namespace MWRender
         animsrc->mBodySyncOnly = bodySyncOnly;
         const bool strikes = kfname.value().starts_with("animations/brutal_strikes/");
 
+        const bool pairedNpc = kfname.value().starts_with("animations/brutal_paired/");
+        const bool importedNpc = !bodySyncOnly && (mPtr.getClass().isNpc() || mCreatureMelee)
+            && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr()
+            && (pairedNpc || kfname.value().starts_with("animations/brutal_npc/")
+                || kfname.value().starts_with("animations/brutal_npc_bow/")
+                || kfname.value().starts_with("animations/brutal_npc_bow_orc/")
+                || kfname.value().starts_with("animations/brutal_npc_beast/")
+                || kfname.value().starts_with("animations/brutal_npc_wounded/"));
+        AnimSourceBatch* const npcBatch = importedNpc && !mCreatureMelee ? batch : nullptr;
         const NodeMap& nodeMap = getNodeMap();
         const auto& controllerMap = animsrc->mKeyframes->mKeyframeControllers;
+        // getVelocity can query either accumulation root before the clip plays.
+        static constexpr std::array<std::string_view, 2> accumRootNames{ "bip01", "root bone" };
         if (!bodySyncOnly)
         {
-            for (SceneUtil::KeyframeHolder::KeyframeControllerMap::const_iterator it = controllerMap.begin();
-                 it != controllerMap.end(); ++it)
+            if (npcBatch)
+                animsrc->mPendingTracks.reserve(controllerMap.size());
+            for (const auto& track : controllerMap)
             {
-                std::string bonename = Misc::StringUtils::lowerCase(it->first);
+                const auto& [name, controller] = track;
+                if (npcBatch)
+                {
+                    const auto cached = npcBatch->mBindings.find(name);
+                    if (cached != npcBatch->mBindings.end() && cached->second.mControllerName == controller->getName())
+                    {
+                        animsrc->mPendingTracks.push_back({ &track, cached->second.mMask });
+                        continue;
+                    }
+                }
+
+                const std::string bonename = Misc::StringUtils::lowerCase(name);
                 if (strikes && bonename == "brutal attack view")
                 {
                     // The view track is sampled by the camera mixer. It must not turn a bone,
                     // steer the actor or add the Blender preview camera's translation to movement.
-                    animsrc->mAttackView = dynamic_cast<const NifOsg::KeyframeController*>(it->second.get());
+                    animsrc->mAttackView = dynamic_cast<const NifOsg::KeyframeController*>(controller.get());
                     continue;
                 }
                 NodeMap::const_iterator found = nodeMap.find(bonename);
@@ -1509,23 +1575,20 @@ namespace MWRender
                     continue;
                 }
 
-                osg::Node* node = found->second;
-
-                size_t blendMask = detectBlendMask(node, it->second->getName());
-
-                // clone the controller, because each Animation needs its own ControllerSource
-                osg::ref_ptr<SceneUtil::KeyframeController> cloned
-                    = osg::clone(it->second.get(), osg::CopyOp::SHALLOW_COPY);
-                cloned->setSource(mAnimationTimePtr[blendMask]);
-
-                animsrc->mControllerMap[blendMask].insert(std::make_pair(bonename, cloned));
+                const size_t mask = detectBlendMask(found->second, controller->getName());
+                if (npcBatch && std::ranges::find(accumRootNames, bonename) == accumRootNames.end())
+                {
+                    npcBatch->mBindings.insert_or_assign(name, AnimSourceBatch::Binding{ controller->getName(), mask });
+                    animsrc->mPendingTracks.push_back({ &track, mask });
+                }
+                else
+                    animsrc->bindTrack(*this, track, bonename, mask);
             }
         }
 
         mAnimSources.push_back(animsrc);
 
         mSupportedDirections.clear();
-        const bool pairedNpc = kfname.value().starts_with("animations/brutal_paired/");
         if (!pairedNpc && !(mCreatureMelee && kfname.value().starts_with("animations/brutal_npc/")))
             for (const std::string& group : mAnimSources.back()->getTextKeys().getGroups())
                 mSupportedAnimations.insert(group);
@@ -1533,14 +1596,19 @@ namespace MWRender
         if (bodySyncOnly)
             return animsrc;
 
-        SceneUtil::AssignControllerSourcesVisitor assignVisitor(mAnimationTimePtr[0]);
-        mObjectRoot->accept(assignVisitor);
+        // Registering more KFs does not attach nodes or callbacks to this skeleton.
+        if (!npcBatch || !npcBatch->mAssignedSources)
+        {
+            SceneUtil::AssignControllerSourcesVisitor assignVisitor(mAnimationTimePtr[0]);
+            mObjectRoot->accept(assignVisitor);
+            if (npcBatch)
+                npcBatch->mAssignedSources = true;
+        }
 
         // Determine the movement accumulation bone if necessary
         if (!mAccumRoot)
         {
             // Priority matters! bip01 is preferred.
-            static const std::initializer_list<std::string_view> accumRootNames = { "bip01", "root bone" };
             NodeMap::const_iterator found = nodeMap.end();
             for (const std::string_view& name : accumRootNames)
             {
@@ -1563,13 +1631,6 @@ namespace MWRender
 
         // This private NPC import opts into its own authored transition rules.
         // Do not enable global vanilla/player smoothing or inherit global rules.
-        const bool importedNpc = (mPtr.getClass().isNpc() || mCreatureMelee)
-            && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr()
-            && (pairedNpc || kfname.value().starts_with("animations/brutal_npc/")
-                || kfname.value().starts_with("animations/brutal_npc_bow/")
-                || kfname.value().starts_with("animations/brutal_npc_bow_orc/")
-                || kfname.value().starts_with("animations/brutal_npc_beast/")
-                || kfname.value().starts_with("animations/brutal_npc_wounded/"));
         animsrc->mCreatureMeleeSource = importedNpc && mCreatureMelee;
         const auto filename = kfname.filename().value();
         animsrc->mNpcCombatWalk = importedNpc && filename.starts_with("walk");
@@ -2248,6 +2309,9 @@ namespace MWRender
         {
             if (!src)
                 continue;
+            for (const auto& pending : src->mPendingTracks)
+                if (Misc::StringUtils::ciEqual(pending.mTrack->first, lower))
+                    return true;
             for (const auto& arm : src->mControllerMap)
                 if (arm.contains(lower))
                     return true;
@@ -2267,6 +2331,7 @@ namespace MWRender
             return std::nullopt;
 
         osg::Matrixf result;
+        state->second.mSource->bindPendingTracks(*this);
         const auto& tracks = state->second.mSource->mControllerMap;
         for (const auto* node : paths.front())
         {
@@ -2934,6 +2999,7 @@ namespace MWRender
             if (active != mStates.end())
             {
                 std::shared_ptr<AnimSource> animsrc = active->second.mSource;
+                animsrc->bindPendingTracks(*this);
                 AnimBlendStateData stateData
                     = { .mGroupname = active->second.mGroupname, .mStartKey = active->second.mStartKey,
                           .mStartTime = active->second.mStartTime };

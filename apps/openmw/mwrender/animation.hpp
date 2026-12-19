@@ -417,8 +417,10 @@ namespace MWRender
          * @param baseModel The filename of the mObjectRoot, only used for error messages.
          */
         void addAnimSource(std::string_view model, const std::string& baseModel);
+        struct AnimSourceBatch;
         std::shared_ptr<AnimSource> addSingleAnimSource(
-            VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly = false);
+            VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly = false,
+            AnimSourceBatch* batch = nullptr);
         void useIdleShieldArm(const std::shared_ptr<AnimSource>& strikes);
 
         /** Adds an additional light to the given node using the specified ESM record. */
