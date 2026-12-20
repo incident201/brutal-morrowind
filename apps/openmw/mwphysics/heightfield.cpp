@@ -12,9 +12,7 @@
 
 namespace MWPhysics
 {
-    HeightField::HeightField(const float* heights, int x, int y, int size, int verts, float minH, float maxH,
-        PhysicsTaskScheduler* scheduler)
-        : mTaskScheduler(scheduler)
+    JPH::ShapeRefC HeightField::makeShape(const float* heights, int size, int verts, float minH, float maxH)
     {
         if (verts < 2 || size <= 0 || !heights)
             throw std::invalid_argument("Invalid terrain grid");
@@ -37,8 +35,13 @@ namespace MWPhysics
         const auto shape = settings.Create();
         if (shape.HasError())
             throw std::runtime_error("Invalid terrain collision: " + std::string(shape.GetError().c_str()));
+        return shape.Get();
+    }
 
-        JPH::BodyCreationSettings body(shape.Get(), JPH::RVec3(x * size, y * size, 0), JPH::Quat::sIdentity(),
+    HeightField::HeightField(const JPH::Shape& shape, int x, int y, int size, PhysicsTaskScheduler* scheduler)
+        : mTaskScheduler(scheduler)
+    {
+        JPH::BodyCreationSettings body(&shape, JPH::RVec3(x * size, y * size, 0), JPH::Quat::sIdentity(),
             JPH::EMotionType::Static, ObjectLayers::HEIGHTMAP);
         mPhysicsBody = mTaskScheduler->createPhysicsBody(body);
         mTaskScheduler->addCollisionObject(mPhysicsBody);

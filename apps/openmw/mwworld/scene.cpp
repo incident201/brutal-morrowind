@@ -446,14 +446,18 @@ namespace MWWorld
 
             if (data)
             {
-                mPhysics->addHeightField(data->getHeights().data(), cellX, cellY, worldsize, verts,
-                    data->getMinHeight(), data->getMaxHeight());
+                JPH::ShapeRefC shape = mPreloader->getHeightFieldShape(cell, *land);
+                if (!shape)
+                    shape = MWPhysics::HeightField::makeShape(
+                        data->getHeights().data(), worldsize, verts, data->getMinHeight(), data->getMaxHeight());
+                mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
             }
             else if (!ESM::isEsm4Ext(worldspace))
             {
                 static const std::vector<float> defaultHeight(verts * verts, ESM::Land::DEFAULT_HEIGHT);
-                mPhysics->addHeightField(defaultHeight.data(), cellX, cellY, worldsize, verts,
-                    ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
+                const auto shape = MWPhysics::HeightField::makeShape(
+                    defaultHeight.data(), worldsize, verts, ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
+                mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
             }
             if (mPhysics->getHeightField(cellX, cellY))
             {

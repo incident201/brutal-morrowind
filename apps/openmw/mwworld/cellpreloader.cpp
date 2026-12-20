@@ -8,6 +8,8 @@
 #include <span>
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm/esmterrain.hpp>
+#include <components/esm/util.hpp>
 #include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadbody.hpp>
 #include <components/esm3/loadcell.hpp>
@@ -29,6 +31,7 @@
 #include <components/vfs/manager.hpp>
 
 #include "../mwbase/environment.hpp"
+#include "../mwphysics/heightfield.hpp"
 #include "../mwrender/landmanager.hpp"
 
 #include "cellstore.hpp"
@@ -138,6 +141,14 @@ namespace MWWorld
 
         void abort() override { mAbort = true; }
 
+        const JPH::Shape* getHeightFieldShape(const ESMTerrain::LandObject& land) const
+        {
+            // isDone publishes the worker's results. A replacement LAND must use its own heights.
+            if (!isDone() || mLand.get() != &land)
+                return nullptr;
+            return mHeightFieldShape.GetPtr();
+        }
+
         /// Preload work to be called from the worker thread.
         void doWork() override
         {
@@ -146,7 +157,16 @@ namespace MWWorld
                 try
                 {
                     mTerrain->cacheCell(mTerrainView.get(), mCellLocation.mX, mCellLocation.mY);
-                    mPreloadedOwnedObjects.insert(mLandManager->getLand(mCellLocation));
+                    mLand = mLandManager->getLand(mCellLocation);
+                    if (mLand && !mAbort)
+                    {
+                        const ESM::LandData* data = mLand->getData(ESM::Land::DATA_VHGT);
+                        if (data && data->getMinHeight() != data->getMaxHeight())
+                            mHeightFieldShape = MWPhysics::HeightField::makeShape(data->getHeights().data(),
+                                ESM::getCellSize(mCellLocation.mWorldspace),
+                                ESM::getLandSize(mCellLocation.mWorldspace), data->getMinHeight(),
+                                data->getMaxHeight());
+                    }
                 }
                 catch (const std::exception& e)
                 {
@@ -225,6 +245,8 @@ namespace MWWorld
         Resource::KeyframeManager* mKeyframeManager;
         Terrain::World* mTerrain;
         MWRender::LandManager* mLandManager;
+        std::shared_ptr<const ESMTerrain::LandObject> mLand;
+        JPH::ShapeRefC mHeightFieldShape;
         bool mPreloadInstances;
 
         std::atomic<bool> mAbort;
@@ -360,6 +382,15 @@ namespace MWWorld
 
         mPreloadCells.emplace(&cell, PreloadEntry(timestamp, item));
         ++mAdded;
+    }
+
+    const JPH::Shape* CellPreloader::getHeightFieldShape(
+        const CellStore& cell, const ESMTerrain::LandObject& land) const
+    {
+        const auto it = mPreloadCells.find(&cell);
+        if (it == mPreloadCells.end())
+            return nullptr;
+        return it->second.mWorkItem->getHeightFieldShape(land);
     }
 
     void CellPreloader::notifyLoaded(CellStore* cell)

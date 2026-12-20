@@ -9,6 +9,16 @@
 #include <memory>
 #include <span>
 
+namespace ESMTerrain
+{
+    class LandObject;
+}
+
+namespace JPH
+{
+    class Shape;
+}
+
 namespace Misc
 {
     class FrameStats;
@@ -39,6 +49,7 @@ namespace Loading
 namespace MWWorld
 {
     class CellStore;
+    class PreloadItem;
     class TerrainPreloadItem;
 
     class CellPreloader
@@ -51,6 +62,9 @@ namespace MWWorld
         /// Ask a background thread to preload rendering meshes and collision shapes for objects in this cell.
         /// @note The cell itself must be in State_Loaded or State_Preloaded.
         void preload(MWWorld::CellStore& cell, double timestamp);
+
+        /// Borrow a completed terrain shape until notifyLoaded or cache eviction. Never waits for a worker.
+        const JPH::Shape* getHeightFieldShape(const CellStore& cell, const ESMTerrain::LandObject& land) const;
 
         void notifyLoaded(MWWorld::CellStore* cell);
 
@@ -103,7 +117,7 @@ namespace MWWorld
 
         struct PreloadEntry
         {
-            PreloadEntry(double timestamp, std::shared_ptr<SceneUtil::WorkItem> workItem)
+            PreloadEntry(double timestamp, std::shared_ptr<PreloadItem> workItem)
                 : mTimeStamp(timestamp)
                 , mWorkItem(std::move(workItem))
             {
@@ -114,7 +128,7 @@ namespace MWWorld
             }
 
             double mTimeStamp;
-            std::shared_ptr<SceneUtil::WorkItem> mWorkItem;
+            std::shared_ptr<PreloadItem> mWorkItem;
         };
         typedef std::map<const MWWorld::CellStore*, PreloadEntry> PreloadMap;
 

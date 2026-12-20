@@ -54,6 +54,7 @@ namespace Resource
 namespace JPH
 {
     class Body;
+    class Shape;
 }
 
 namespace ESMTerrain
@@ -408,7 +409,7 @@ namespace MWPhysics
         void updateRotation(const MWWorld::Ptr& ptr, osg::Quat rotate);
         void updatePosition(const MWWorld::Ptr& ptr);
 
-        void addHeightField(const float* heights, int x, int y, int size, int verts, float minH, float maxH);
+        void addHeightField(const JPH::Shape& shape, int x, int y, int size);
 
         void removeHeightField(int x, int y);
 
