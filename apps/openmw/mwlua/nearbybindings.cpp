@@ -4,6 +4,7 @@
 #include <components/detournavigator/navigatorutils.hpp>
 #include <components/lua/luastate.hpp>
 #include <components/misc/constants.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -11,12 +12,16 @@
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/cell.hpp"
 #include "../mwworld/cellstore.hpp"
+#include "../mwworld/class.hpp"
 #include "../mwworld/scene.hpp"
+#include "../mwworld/worldmodel.hpp"
 
 #include "context.hpp"
 #include "luamanagerimp.hpp"
 #include "objectlists.hpp"
 
+#include <cmath>
+#include <memory>
 #include <vector>
 
 namespace
@@ -50,6 +55,22 @@ namespace
         }
 
         return ignore;
+    }
+
+    bool mayOverlapSlide(const MWWorld::Ptr& ptr, const MWWorld::Scene& scene, const osg::Vec3f& origin, float extent)
+    {
+        // The mesh can be offset from the item's origin. Use its transformed sphere or leave it to the exact Lua test.
+        const auto* node = ptr.getRefData().getBaseNode();
+        if (!node || scene.isPagedRef(ptr) || !node->isCullingActive())
+            return true;
+
+        const auto& bounds = node->getBound();
+        if (!bounds.valid())
+            return true;
+
+        const float reach = extent + bounds.radius();
+        return std::abs(bounds.center().x() - origin.x()) <= reach
+            && std::abs(bounds.center().y() - origin.y()) <= reach;
     }
 }
 
@@ -199,6 +220,27 @@ namespace MWLua
         api["doors"] = LObjectList{ objectLists->getDoorsInScene() };
         api["items"] = LObjectList{ objectLists->getItemsInScene() };
         api["players"] = LObjectList{ objectLists->getPlayers() };
+
+        api["getSlidePropCandidates"]
+            = [objectLists, manager = context.mLuaManager](const osg::Vec3f& origin, float extent) {
+                  const auto items = objectLists->getItemsInScene();
+                  // getBound() can update the scene graph's cache. Outside the synchronized player callback, use all
+                  // items.
+                  if (!manager->isProcessingInputEvents())
+                      return LObjectList{ items };
+
+                  const auto model = MWBase::Environment::get().getWorldModel();
+                  const auto scene = MWBase::Environment::get().getWorldScene();
+                  auto candidates = std::make_shared<std::vector<ObjectId>>();
+                  for (const ObjectId& id : *items)
+                  {
+                      const MWWorld::Ptr ptr = model->getPtr(id);
+                      // nearby.items also includes non-carriable lights. Preserve the order of the remaining items.
+                      if (!ptr.isEmpty() && ptr.getClass().isItem(ptr) && mayOverlapSlide(ptr, *scene, origin, extent))
+                          candidates->push_back(id);
+                  }
+                  return LObjectList{ std::move(candidates) };
+              };
 
         api["NAVIGATOR_FLAGS"]
             = LuaUtil::makeStrictReadOnly(LuaUtil::tableFromPairs<std::string_view, DetourNavigator::Flag>(lua,

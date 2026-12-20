@@ -180,15 +180,19 @@ local function isSlidePropItem(item)
     return true
 end
 
-local function scatterSlideProps(prevPos)
+local PROP_REACH, PROP_HALF_WIDTH = 54, 44
+local PROP_RADIUS = math.sqrt(PROP_REACH * PROP_REACH + PROP_HALF_WIDTH * PROP_HALF_WIDTH)
+local getSlidePropCandidates = nearby.getSlidePropCandidates
+
+local function scatterSlideProps(prevPos, stepLen)
     if not settings.get('dynamicProps') or not direction then return end
     seenProps = seenProps or {}
-    local curPos = self.position
     local side = util.vector3(-direction.y, direction.x, 0)
-    local feetZ = curPos.z
-    local stepVec = util.vector3(curPos.x - prevPos.x, curPos.y - prevPos.y, 0)
-    local stepLen = stepVec:length()
-    for _, item in ipairs(nearby.items) do
+    local feetZ = self.position.z
+    -- The front corners are at most PROP_RADIUS from the end of the step, even on a diagonal.
+    local candidates = getSlidePropCandidates and getSlidePropCandidates(prevPos, stepLen + PROP_RADIUS)
+        or nearby.items
+    for _, item in ipairs(candidates) do
         if not seenProps[item.id] and isSlidePropItem(item) then
             local box = item:getBoundingBox()
             local center = box and box.center or item.position
@@ -197,7 +201,7 @@ local function scatterSlideProps(prevPos)
                 local rel = util.vector3(center.x - prevPos.x, center.y - prevPos.y, 0)
                 local fwd = rel:dot(direction)
                 local lat = rel:dot(side)
-                if fwd >= -24 and fwd <= stepLen + 54 and math.abs(lat) <= 44 then
+                if fwd >= -24 and fwd <= stepLen + PROP_REACH and math.abs(lat) <= PROP_HALF_WIDTH then
                     seenProps[item.id] = true
                     local latSign = lat >= 0 and 1 or -1
                     local fan = math.min(0.65, 0.25 + math.abs(lat) / 60)
@@ -251,7 +255,7 @@ local function update(dt)
     -- rising exit (phase 3) and stalled slides cannot trip.
     if not state.moving or (state.phase ~= 1 and state.phase ~= 2) then return end
     if contactSpeed >= 80 then
-        scatterSlideProps(prevPos)
+        scatterSlideProps(prevPos, stepLen)
     end
     local minTripSpeed = settings.get('movementEnabled') and C.slideMinTripSpeed
         or math.min(C.slideMinTripSpeed, types.Actor.getRunSpeed(self) * 0.75)
