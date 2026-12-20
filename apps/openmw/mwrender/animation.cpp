@@ -3061,12 +3061,13 @@ namespace MWRender
         if (mRagdollPose)
             mStates.clear();
         // remove all previous external controllers from the scene graph
+        const bool resetRotation = !mActiveControllers.empty() && !mRagdollPose && !mPtr.isEmpty()
+            && (mPtr.getClass().isNpc() || mCreatureMelee)
+            && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr();
         for (auto it = mActiveControllers.begin(); it != mActiveControllers.end(); ++it)
         {
             osg::Node* node = it->first;
-            if (!mRagdollPose && !mPtr.isEmpty()
-                && mPtr != MWBase::Environment::get().getWorld()->getPlayerPtr() && (mPtr.getClass().isNpc() || mCreatureMelee)
-                && dynamic_cast<RotateController*>(it->second.get()))
+            if (resetRotation && dynamic_cast<RotateController*>(it->second.get()))
                 if (auto* nif = dynamic_cast<NifOsg::MatrixTransform*>(node))
                     // Do not leave the last procedural rotation behind when
                     // the next animation has no controller for this bone.
@@ -3192,11 +3193,12 @@ namespace MWRender
                     {
                         // The neck already receives the crouch offset from its
                         // RotateController. The scoped camera fade covers the other ancestors.
-                        const bool primaryCameraAncestor = Misc::StringUtils::ciEqual(it->first, "Camera")
-                            || Misc::StringUtils::ciEqual(it->first, "Bip01 Pelvis")
-                            || Misc::StringUtils::ciEqual(it->first, "Bip01 Spine")
-                            || Misc::StringUtils::ciEqual(it->first, "Bip01 Spine1")
-                            || Misc::StringUtils::ciEqual(it->first, "Bip01 Spine2");
+                        const bool primaryCameraAncestor = primaryCrouchState
+                            && (Misc::StringUtils::ciEqual(it->first, "Camera")
+                                || Misc::StringUtils::ciEqual(it->first, "Bip01 Pelvis")
+                                || Misc::StringUtils::ciEqual(it->first, "Bip01 Spine")
+                                || Misc::StringUtils::ciEqual(it->first, "Bip01 Spine1")
+                                || Misc::StringUtils::ciEqual(it->first, "Bip01 Spine2"));
                         const bool primaryCrouchNode = primaryCrouchState && (playerArm || primaryCameraAncestor);
                         // A dagger's contest flip is its own authored motion: blending the item
                         // bone would turn it 180 degrees through the arm fade.
@@ -4486,11 +4488,20 @@ namespace MWRender
 
     std::optional<osg::Matrixf> Animation::getNodeWorldTransform(std::string_view name) const
     {
-        const osg::Node* node = getNode(name);
-        if (node == nullptr)
+        const auto& nodes = getNodeMap();
+        const auto found = nodes.find(name);
+        if (found == nodes.end())
             return std::nullopt;
-        // Never empty: a node without parents still yields the path to itself
-        return osg::computeLocalToWorld(node->getParentalNodePaths()[0]);
+
+        // Head tracking uses only the first parental path. OSG visits
+        // parents in order, including masked nodes. Follow that chain without
+        // allocating paths for the other cameras sharing the scene.
+        osg::NodePath path;
+        path.reserve(24);
+        for (osg::Node* node = found->second.get(); node; node = node->getNumParents() ? node->getParent(0) : nullptr)
+            path.push_back(node);
+        std::reverse(path.begin(), path.end());
+        return osg::computeLocalToWorld(path);
     }
 
     std::optional<osg::Matrixf> Animation::getHeadWorldTransform() const

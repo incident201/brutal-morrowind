@@ -27,6 +27,14 @@ namespace MWMechanics
             mIsStrafing = false;
         }
 
+        float getSpeed(float maxSpeed, bool kineticPlayer) const
+        {
+            float speed = maxSpeed * mSpeedFactor;
+            if (mIsStrafing && !kineticPlayer)
+                speed *= 0.75f;
+            return speed;
+        }
+
         osg::Vec3f asVec3() { return osg::Vec3f(mPosition[0], mPosition[1], mPosition[2]); }
     };
 }

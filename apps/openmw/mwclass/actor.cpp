@@ -335,11 +335,9 @@ namespace MWClass
     float Actor::getCurrentSpeed(const MWWorld::Ptr& ptr) const
     {
         const MWMechanics::Movement& movementSettings = ptr.getClass().getMovementSettings(ptr);
-        float moveSpeed = this->getMaxSpeed(ptr) * movementSettings.mSpeedFactor;
-        if (movementSettings.mIsStrafing
-            && !(ptr == MWMechanics::getPlayer() && Settings::game().mKineticPlayerMovement))
-            moveSpeed *= 0.75f;
-        return moveSpeed;
+        const bool kineticPlayer = movementSettings.mIsStrafing && ptr == MWMechanics::getPlayer()
+            && Settings::game().mKineticPlayerMovement;
+        return movementSettings.getSpeed(getMaxSpeed(ptr), kineticPlayer);
     }
 
     bool Actor::consume(const MWWorld::Ptr& consumable, const MWWorld::Ptr& actor) const

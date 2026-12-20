@@ -1,5 +1,7 @@
 #include "worker.hpp"
 
+#include <chrono>
+
 #include "luamanagerimp.hpp"
 
 #include "apps/openmw/profile.hpp"
@@ -12,8 +14,13 @@ namespace MWLua
     namespace
     {
         // Step size (roughly KBytes of GC work) per background-loop lua_gc call.
-        // Small enough that finishGc() never waits long for the step in flight.
+        // Individual steps may still include an indivisible Lua GC phase.
         constexpr int sGcStepSize = 10;
+
+        // Uncapped frames can have almost no idle time after rendering. Start
+        // collection while the renderer is busy, but don't spend the whole
+        // render traversal repeatedly scanning the Lua heap.
+        constexpr auto sRenderGcBudget = std::chrono::milliseconds(1);
     }
 
     Worker::Worker(LuaManager& manager)
@@ -67,7 +74,7 @@ namespace MWLua
         }
         {
             std::lock_guard<std::mutex> lk(mMutex);
-            mGcRequest = true;
+            mGcDeadline = Misc::FrameClock::time_point::max();
         }
         mCV.notify_one();
     }
@@ -77,7 +84,7 @@ namespace MWLua
         if (!mThread)
             return;
         std::unique_lock<std::mutex> lk(mMutex);
-        mGcRequest = false;
+        mGcDeadline.reset();
         mCV.wait(lk, [&] { return !mGcInProgress; });
     }
 
@@ -106,7 +113,7 @@ namespace MWLua
         while (true)
         {
             std::unique_lock<std::mutex> lk(mMutex);
-            mCV.wait(lk, [&] { return mUpdateRequest.has_value() || mGcRequest || mJoinRequest; });
+            mCV.wait(lk, [&] { return mUpdateRequest.has_value() || mGcDeadline.has_value() || mJoinRequest; });
             if (mJoinRequest)
                 break;
 
@@ -128,9 +135,9 @@ namespace MWLua
                 }
                 lk.lock();
                 mGcInProgress = false;
-                if (cycleFinished)
-                    mGcRequest = false;
-                if (!mGcRequest)
+                if (cycleFinished || (mGcDeadline && Misc::FrameClock::now() >= *mGcDeadline))
+                    mGcDeadline.reset();
+                if (!mGcDeadline)
                 {
                     lk.unlock();
                     mCV.notify_one();
@@ -147,6 +154,8 @@ namespace MWLua
                 Log(Debug::Error) << "Failed to update LuaManager: " << e.what();
             }
 
+            if (Settings::lua().mGcStepsPerFrame > 0)
+                mGcDeadline = Misc::FrameClock::now() + sRenderGcBudget;
             mUpdateRequest.reset();
             lk.unlock();
             mCV.notify_one();

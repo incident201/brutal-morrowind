@@ -23,8 +23,8 @@ namespace MWLua
 
         void finishUpdate(Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats);
 
-        // Starts incremental garbage collection on the Lua thread. Runs in small
-        // steps until finishGc() is called or a full collection cycle completes.
+        // Extends background collection beyond rendering until finishGc()
+        // is called or a full collection cycle completes.
         // Without a Lua thread, does the configured amount of GC synchronously
         // instead.
         void gc();
@@ -51,7 +51,8 @@ namespace MWLua
         std::mutex mMutex;
         std::condition_variable mCV;
         std::optional<UpdateRequest> mUpdateRequest;
-        bool mGcRequest = false;
+        // No deadline means no request. The frame tail uses time_point::max().
+        std::optional<Misc::FrameClock::time_point> mGcDeadline;
         bool mGcInProgress = false;
         bool mJoinRequest = false;
         std::optional<std::thread> mThread;

@@ -2164,14 +2164,15 @@ namespace MWMechanics
 
     void CharacterController::updateIdleStormState(bool inwater)
     {
-        if (!mAnimation->hasAnimation("idlestorm"))
+        const auto world = MWBase::Environment::get().getWorld();
+        const bool animPlaying = mAnimation->isPlaying("idlestorm");
+        const bool inStorm = world->isInStorm();
+        if ((!inStorm && !animPlaying) || !mAnimation->hasAnimation("idlestorm"))
         {
             mStormLoweringForWeapon = false;
             return;
         }
 
-        bool animPlaying = mAnimation->isPlaying("idlestorm");
-        const auto world = MWBase::Environment::get().getWorld();
         const bool isWerewolf = mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
         const bool brutalFpStorm = mPtr == getPlayer() && !isWerewolf && brutalDmFirstPerson()
             && world->isFirstPerson() && mAnimation->getNode("Brutal Camera Pivot") != nullptr;
@@ -2213,7 +2214,7 @@ namespace MWMechanics
             }
         }
 
-        if (!drawActive && world->isInStorm())
+        if (!drawActive && inStorm)
         {
             osg::Vec3f stormDirection = world->getStormDirection();
             osg::Vec3f characterDirection = mPtr.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
@@ -6051,7 +6052,8 @@ namespace MWMechanics
                         -osg::DegreesToRadians(35.f), osg::DegreesToRadians(35.f)));
             }
 
-            speed = kineticPlayer ? maxSpeed * movementSettings.mSpeedFactor : cls.getCurrentSpeed(mPtr);
+            // Turning changes the speed factor and strafing, but not the gait maximum.
+            speed = movementSettings.getSpeed(maxSpeed, kineticPlayer);
             if (kineticPlayer && !inwater && !flying && canMove)
             {
                 // Dark Messiah picks a speed per pressed direction (slow backpedal, no
@@ -6172,8 +6174,12 @@ namespace MWMechanics
 
             bool wasInJump = mInJump;
             mInJump = false;
-            const float jumpHeight = cls.getJump(mPtr);
-            if (jumpHeight <= 0.f || sneak || inwater || flying || !solid)
+            // Preserve buffered vertical input until physics consumes it. Most
+            // actors have neither a vertical component nor a pending jump.
+            const bool checkJump = !sneak && !inwater && !flying && solid
+                && (vec.z() != 0.f || movementSettings.mPosition[2] != 0.f);
+            const float jumpHeight = checkJump ? cls.getJump(mPtr) : 0.f;
+            if (jumpHeight <= 0.f)
             {
                 vec.z() = 0.f;
                 // Following code might assign some vertical movement regardless, need to reset this manually
@@ -6548,7 +6554,7 @@ namespace MWMechanics
 
         // Sample the weapon clock across this frame. A seek or an interrupted
         // attack must never move the player through a skipped section.
-        const bool spearStep = mPtr == getPlayer() && mWeaponTypeId == ESM::WeaponType::SpearTwoWide
+        const bool spearStep = isPlayer && mWeaponTypeId == ESM::WeaponType::SpearTwoWide
             && !mSkipAnim && duration > 0.f && world->isFirstPerson() && brutalDmFirstPerson()
             && (mBrutalFast == BrutalFast::Attack || mUpperBodyState == UpperBodyState::AttackRelease)
             && world->isOnGround(mPtr) && !world->isSwimming(mPtr) && !world->isFlying(mPtr)
@@ -6785,8 +6791,9 @@ namespace MWMechanics
 
         mSkipAnim = false;
 
-        updateBrutalWallSweep();
-        mAnimation->enableHeadAnimation(cls.isActor() && !cls.getCreatureStats(mPtr).isDead());
+        if (isPlayer)
+            updateBrutalWallSweep();
+        mAnimation->enableHeadAnimation(!cls.getCreatureStats(mPtr).isDead());
 
         // Werewolf running sound logic
         if (isPlayer)
@@ -9260,7 +9267,7 @@ namespace MWMechanics
     void CharacterController::updateBrutalWallSweep()
     {
         auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
-        if (mPtr != getPlayer() || !animation)
+        if (!animation)
             return;
         static constexpr std::string_view phases[] = { "none", "attack", "end", "transition", "transitionHold" };
         animation->recordWeaponCycleForAudit({ phases[static_cast<unsigned>(mBrutalFast)], mBrutalFastIndex,

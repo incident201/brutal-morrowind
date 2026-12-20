@@ -1209,7 +1209,9 @@ namespace MWRender
     public:
         bool skipTransform(osg::Transform& transform)
         {
-            if (mContainsPagedRefs && !mIgnoreMissileItems)
+            // Most melee rays have no exclusions. Avoid walking user data
+            // on every transform when no object can be filtered here.
+            if ((mContainsPagedRefs || mIgnoreList.empty()) && !mIgnoreMissileItems)
                 return false;
 
             if (const MWWorld::Ptr* p = SceneUtil::findUserData<MWWorld::Ptr>(transform))
