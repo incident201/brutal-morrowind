@@ -1519,51 +1519,88 @@ namespace MWRender
 
         RayResult result = getIntersectionResult(intersector, mIntersectionVisitor, ignoreList, melee);
         if (melee && !ignoreActors && Settings::game().mDarkMessiahNpcCombat)
+            intersectMeleeGuards(result, origin, dest, ignoreList);
+        return result;
+    }
+
+    void RenderingManager::intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
+        std::span<const MWWorld::Ptr> ignoreList)
+    {
+        const osg::Vec3f segment = dest - origin;
+        const float lengthSquared = segment.length2();
+        if (lengthSquared > 1e-6f)
         {
-            const osg::Vec3f segment = dest - origin;
-            const float lengthSquared = segment.length2();
-            if (lengthSquared > 1e-6f)
+            // Authored shield transforms can already have been restored for
+            // the next animation update. Insert the actual guard surfaces in
+            // front-to-back order, retaining their owner even if that owner's
+            // body is outside this ray and another actor stands behind it.
+            std::vector<MWWorld::Ptr> actors;
+            MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
+                origin, std::sqrt(lengthSquared) + 128.f, actors);
+            float closest = result.mHit ? result.mRatio : 1.f;
+            for (const auto& actor : actors)
             {
-                // Authored shield transforms can already have been restored for
-                // the next animation update. Insert the actual guard surfaces in
-                // front-to-back order, retaining their owner even if that owner's
-                // body is outside this ray and another actor stands behind it.
-                std::vector<MWWorld::Ptr> actors;
-                MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
-                    origin, std::sqrt(lengthSquared) + 128.f, actors);
-                float closest = result.mHit ? result.mRatio : 1.f;
-                for (const auto& actor : actors)
-                {
-                    if (actor == MWMechanics::getPlayer()
-                        || (!actor.getClass().isNpc() && (!actor.getClass().isBipedal(actor)
-                            || !actor.getClass().hasInventoryStore(actor)))
-                        || std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end())
-                        continue;
-                    const auto& stats = actor.getClass().getCreatureStats(actor);
-                    if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
-                            && !stats.mBrutalBlockAttackBracing))
-                        continue;
-                    const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
-                    if (!npc || !npc->hasNpcGuardMeshForCombat())
-                        continue;
-                    const auto guard = npc->traceNpcGuardMeshForCombat(origin, origin + segment * closest);
-                    if (!guard || !std::isfinite(guard->gap) || guard->gap > MWMechanics::sNpcGuardContactMargin)
-                        continue;
-                    const float ratio = (guard->point - origin) * segment / lengthSquared;
-                    if (!std::isfinite(ratio) || ratio < 0.f || ratio > closest)
-                        continue;
-                    RayResult contact;
-                    contact.mHit = true;
-                    contact.mHitObject = actor;
-                    contact.mHitPart = stats.mBrutalParry ? ESM::PRT_Weapon : ESM::PRT_Shield;
-                    contact.mHitPointWorld = guard->point;
-                    contact.mHitNormalWorld = -segment / std::sqrt(lengthSquared);
-                    contact.mRatio = ratio;
-                    result = contact;
-                    closest = ratio;
-                }
+                if (actor == MWMechanics::getPlayer()
+                    || (!actor.getClass().isNpc() && (!actor.getClass().isBipedal(actor)
+                        || !actor.getClass().hasInventoryStore(actor)))
+                    || std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end())
+                    continue;
+                const auto& stats = actor.getClass().getCreatureStats(actor);
+                if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                        && !stats.mBrutalBlockAttackBracing))
+                    continue;
+                const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
+                if (!npc || !npc->hasNpcGuardMeshForCombat())
+                    continue;
+                const auto guard = npc->traceNpcGuardMeshForCombat(origin, origin + segment * closest);
+                if (!guard || !std::isfinite(guard->gap) || guard->gap > MWMechanics::sNpcGuardContactMargin)
+                    continue;
+                const float ratio = (guard->point - origin) * segment / lengthSquared;
+                if (!std::isfinite(ratio) || ratio < 0.f || ratio > closest)
+                    continue;
+                RayResult contact;
+                contact.mHit = true;
+                contact.mHitObject = actor;
+                contact.mHitPart = stats.mBrutalParry ? ESM::PRT_Weapon : ESM::PRT_Shield;
+                contact.mHitPointWorld = guard->point;
+                contact.mHitNormalWorld = -segment / std::sqrt(lengthSquared);
+                contact.mRatio = ratio;
+                result = contact;
+                closest = ratio;
             }
         }
+    }
+
+    std::vector<RenderingManager::RayResult> RenderingManager::castPlayerMeleeRays(
+        const osg::Vec3f& origin, std::span<const osg::Vec3f> ends)
+    {
+        // Share the scene traversal, keeping each ray's full ordered intersections.
+        // A carried weapon can be skipped in favour of the body behind it.
+        using Ray = osgUtil::LineSegmentIntersector;
+        osg::ref_ptr<osgUtil::IntersectorGroup> group = new osgUtil::IntersectorGroup;
+        auto& rays = group->getIntersectors();
+        rays.reserve(ends.size());
+        for (const auto& end : ends)
+        {
+            osg::ref_ptr<Ray> ray = new Ray(Ray::MODEL, origin, end);
+            ray->setIntersectionLimit(Ray::NO_LIMIT);
+            group->addIntersector(ray);
+        }
+
+        auto visitor = getIntersectionVisitor(group, true, false);
+        mIntersectionVisitor->setSkipRagdolls(true);
+        intersectWorld(*mRootNode, *visitor, origin);
+
+        std::vector<RayResult> result;
+        result.reserve(ends.size());
+        for (std::size_t i = 0; i < ends.size(); ++i)
+        {
+            auto* ray = static_cast<Ray*>(rays[i].get());
+            result.push_back(getIntersectionResult(ray, visitor, {}, true));
+            if (Settings::game().mDarkMessiahNpcCombat)
+                intersectMeleeGuards(result.back(), origin, ends[i], {});
+        }
+        group->clear();
         return result;
     }
 

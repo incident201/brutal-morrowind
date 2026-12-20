@@ -209,6 +209,9 @@ namespace MWRender
             bool ignoreActors = false, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},
             bool melee = false, bool skipRagdolls = false);
 
+        /// Ordered player swing samples, excluding the player and ragdolls.
+        std::vector<RayResult> castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends);
+
         struct SurfaceResult
         {
             bool mHit = false;
@@ -366,6 +369,9 @@ namespace MWRender
         void updateRecastMesh();
 
         const bool mSkyBlending;
+
+        void intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
+            std::span<const MWWorld::Ptr> ignoreList);
 
         osg::ref_ptr<osgUtil::IntersectionVisitor> getIntersectionVisitor(osgUtil::Intersector* intersector,
             bool ignorePlayer, bool ignoreActors, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},
