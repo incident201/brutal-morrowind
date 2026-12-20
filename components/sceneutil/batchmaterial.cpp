@@ -64,31 +64,23 @@ namespace SceneUtil
             appendString(key, uni->getName());
             appendBytes(key, static_cast<int>(uni->getType()));
             appendBytes(key, uni->getNumElements());
+            // Use Array's virtual interface. Direct MixinVector calls can collide
+            // with instantiations exported by the OSG DLL on MSVC.
+            const auto appendArray = [&](std::uint8_t tag, const osg::Array& data) {
+                appendBytes(key, tag);
+                const auto count = static_cast<std::uint32_t>(data.getNumElements());
+                appendBytes(key, count);
+                if (count != 0)
+                    key.append(reinterpret_cast<const char*>(data.getDataPointer()), data.getTotalDataSize());
+            };
             if (const auto* fa = uni->getFloatArray())
-            {
-                appendBytes(key, static_cast<std::uint8_t>(1));
-                appendBytes(key, static_cast<std::uint32_t>(fa->size()));
-                if (!fa->empty())
-                    key.append(reinterpret_cast<const char*>(fa->getDataPointer()), fa->getTotalDataSize());
-            }
+                appendArray(1, *fa);
             else if (const auto* ia = uni->getIntArray())
-            {
-                appendBytes(key, static_cast<std::uint8_t>(2));
-                appendBytes(key, static_cast<std::uint32_t>(ia->size()));
-                if (!ia->empty())
-                    key.append(reinterpret_cast<const char*>(ia->getDataPointer()), ia->getTotalDataSize());
-            }
+                appendArray(2, *ia);
             else if (const auto* ua = uni->getUIntArray())
-            {
-                appendBytes(key, static_cast<std::uint8_t>(3));
-                appendBytes(key, static_cast<std::uint32_t>(ua->size()));
-                if (!ua->empty())
-                    key.append(reinterpret_cast<const char*>(ua->getDataPointer()), ua->getTotalDataSize());
-            }
+                appendArray(3, *ua);
             else
-            {
                 return {};
-            }
             return key;
         }
 
