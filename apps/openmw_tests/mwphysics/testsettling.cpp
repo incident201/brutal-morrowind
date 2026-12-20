@@ -1623,6 +1623,34 @@ namespace
         EXPECT_FALSE(sweep.recoverFloorCrossing(mWorld));
     }
 
+    TEST_F(JoltWorld, ThinPropFindsTheSupportingFaceOfADoubleSidedFloor)
+    {
+        // The two coincident triangles can be visited in either order. A lone
+        // downward-facing triangle, however, must never act as a floor.
+        for (const int winding : { -1, 1, 0 })
+        {
+            const bool doubleSided = winding != 0;
+            const float x = 100.f * winding;
+            JPH::MeshShapeSettings mesh;
+            mesh.mTriangleVertices = { { -40, -40, 0 }, { 40, -40, 0 }, { 0, 40, 0 } };
+            if (winding > 0)
+                mesh.mIndexedTriangles.emplace_back(0, 1, 2, 0);
+            else
+                mesh.mIndexedTriangles.emplace_back(0, 2, 1, 0);
+            if (doubleSided)
+                PhysicsSystemHelpers::addBackFacesToOpenComponents(mesh);
+            const auto shape = mesh.Create();
+            ASSERT_FALSE(shape.HasError());
+            add(shape.Get(), RVec3(x, 0, 0), ObjectLayers::RIGID_SURFACE);
+            auto* blade = add(new JPH::BoxShape(Vec3(1, 15, 1)), RVec3(x, 0, 4), ObjectLayers::PROP);
+            const ThinPropSweep sweep{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+            blade->SetLinearVelocity(Vec3(0, 0, -720));
+            EXPECT_EQ(propCollisionSteps(mWorld, *blade, 1.f / 60.f, 1) > 1, doubleSided);
+            mScheduler.bodies().SetPosition(blade->GetID(), RVec3(x, 0, -8), JPH::EActivation::Activate);
+            EXPECT_EQ(sweep.recoverFloorCrossing(mWorld), doubleSided);
+        }
+    }
+
     TEST_F(JoltWorld, ThinPropCanClearAnEdgeAndTravelUpThroughAnOpening)
     {
         add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), ObjectLayers::WORLD);

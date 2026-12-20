@@ -29,10 +29,17 @@ namespace MWPhysics
             if (travel.GetZ() >= 0.f)
                 return false;
             const JPH::RRayCast ray(from, travel);
-            JPH::RayCastResult hit;
-            if (!world.GetNarrowPhaseQuery().CastRay(
-                    ray, hit, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), FixedScenery{})
-                || hit.mFraction <= 0.f || hit.mFraction >= 1.f)
+            // Open scenery has coincident triangles of opposite winding. Reject
+            // back faces during the cast, before one can win a closest-hit tie.
+            JPH::RayCastSettings settings;
+            settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+            JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
+            world.GetNarrowPhaseQuery().CastRay(
+                ray, settings, collector, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), FixedScenery{});
+            if (!collector.HadHit())
+                return false;
+            const auto& hit = collector.mHit;
+            if (hit.mFraction <= 0.f || hit.mFraction >= 1.f)
                 return false;
             const auto* floor = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
             if (!floor || !floor->IsStatic() || floor->IsSensor() || floor->GetObjectLayer() == ObjectLayers::DOOR)
