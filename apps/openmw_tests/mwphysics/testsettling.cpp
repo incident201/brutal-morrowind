@@ -3023,7 +3023,8 @@ namespace
     TEST_F(JoltWorld, LandContactsFollowBothRenderedDiagonals)
     {
         constexpr std::array<float, 9> heights{ 0, 0, 0, 0, 16, 0, 0, 0, 0 };
-        HeightField field(heights.data(), -2, 1, 128, 3, 0, 16, &mScheduler);
+        const auto shape = HeightField::makeShape(heights.data(), 128, 3, 0, 16);
+        HeightField field(*shape, -2, 1, 128, &mScheduler);
         for (int y = 0; y < 2; ++y)
             for (int x = 0; x < 2; ++x)
                 for (float u : { .25f, .5f, .75f })
@@ -3194,6 +3195,48 @@ namespace
         }
 
         mScheduler.removeRagdollBodies(crowd, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, CalmRagdollMustSettleAgainAfterWakingInAPile)
+    {
+        RagdollController rig;
+        auto* body = add(new JPH::SphereShape(4), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        rig.mBodies = { body };
+        rig.mWorld = &mWorld;
+        constexpr float dt = 1.f / 60.f;
+        const auto candidatesAfter = [&](int steps) {
+            for (int i = 0; i < steps; ++i)
+            {
+                rig.beforeStep(dt);
+                rig.afterStep(&mWorld, dt);
+            }
+            std::vector<JPH::Body*> candidates;
+            rig.collectCalmBodies(candidates);
+            return candidates;
+        };
+        ASSERT_EQ(candidatesAfter(160), rig.mBodies);
+
+        auto& bodies = mWorld.GetBodyInterface();
+        bodies.DeactivateBody(body->GetID());
+        EXPECT_TRUE(candidatesAfter(60).empty());
+        bodies.ActivateBody(body->GetID());
+        EXPECT_EQ(candidatesAfter(60), rig.mBodies);
+
+        bodies.DeactivateBody(body->GetID());
+        EXPECT_TRUE(candidatesAfter(160).empty());
+        bodies.ActivateBody(body->GetID());
+        EXPECT_TRUE(candidatesAfter(60).empty());
+        ASSERT_EQ(candidatesAfter(100), rig.mBodies);
+
+        bodies.DeactivateBody(body->GetID());
+        rig.beforeStep(dt);
+        // Model a contact waking the body during Update. The fragment still has
+        // its previous calm time because afterStep never saw it asleep.
+        bodies.ActivateBody(body->GetID());
+        rig.afterStep(&mWorld, dt);
+        EXPECT_TRUE(candidatesAfter(0).empty());
+        EXPECT_TRUE(candidatesAfter(60).empty());
+        EXPECT_EQ(candidatesAfter(100), rig.mBodies);
     }
 
     TEST_F(JoltWorld, CrowdIsolationSuppressesGentleLateralWakeButPreservesFastImpactAndVerticalSupport)

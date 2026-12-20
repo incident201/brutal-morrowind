@@ -181,6 +181,9 @@ namespace MWPhysics
         std::array<float, 7> mCalmTime{};
         std::array<bool, 7> mDiscreteQuality{};
         float mActiveAge = 0.f;
+        static constexpr float sSettlingTime = 2.5f;
+        float mSleepingTime = 0.f;
+        bool mHasSettled = false;
         float mPendingCheckAccum = float(0.05);
         bool mFirstActiveStep = false;
         float mLastKickMass = 0, mLastKickLocalSpeed = 0;
@@ -508,8 +511,12 @@ namespace MWPhysics
             if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->IsActive(); }))
             {
                 mActiveAge = 0.f;
+                mSleepingTime += dt;
+                if (mSleepingTime >= sSettlingTime)
+                    mHasSettled = true;
                 return;
             }
+            mSleepingTime = 0.f;
             mActiveAge += dt;
             applyWater(dt);
             if (!mConfig.enabled) return;
@@ -1008,12 +1015,12 @@ namespace MWPhysics
 
         void collectCalmBodies(std::vector<JPH::Body*>& outSleep) const override
         {
-            if (mSimulatedAge < 2.5 || mWallPinned || mWallPinCarry.status == WallPinCarryStatus::Carrying
+            // Preserve initial settling. Once the ragdoll has slept, a neighbour can wake it
+            // during Update before afterStep clears its calm timer. Give it a fresh active interval.
+            if (mSimulatedAge < sSettlingTime || (mHasSettled && mActiveAge < sSettlingTime) || mWallPinned
+                || mWallPinCarry.status == WallPinCarryStatus::Carrying
                 || mWallPinCarry.status == WallPinCarryStatus::Arrived)
                 return;
-            // Only deactivate an entire articulated fragment once every active body in it
-            // has been calm for >= 0.75s, so a single moving ragdoll in a large pile does
-            // not hold the whole Jolt island awake indefinitely.
             std::array<bool, 7> fragHasActive{};
             std::array<bool, 7> fragCalm{};
             for (unsigned f = 0; f < mCalmTime.size(); ++f)
@@ -1218,6 +1225,7 @@ namespace MWPhysics
             mLastImpulse = old.mLastImpulse; mLastPrimaryAngularImpulse = old.mLastPrimaryAngularImpulse;
             mLastProceduralH = old.mLastProceduralH; mLastImpactScale = old.mLastImpactScale;
             mSimulatedAge = old.mSimulatedAge;
+            mHasSettled = old.mHasSettled;
             mWallPinned = old.mWallPinned;
             mWallPinCarry = old.mWallPinCarry;
             mFragmentKickCount = old.mFragmentKickCount;
