@@ -1601,6 +1601,95 @@ namespace
         EXPECT_EQ(propCollisionSteps(mWorld, *shaft, dt, 1), 1);
     }
 
+    TEST_F(JoltWorld, ThinPropRollsBackOnlyAnActualFloorCrossing)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, .25f)), RVec3(0, 0, -.25f), ObjectLayers::WORLD);
+        auto* blade = add(new JPH::BoxShape(Vec3(.6f, 16, 1)), RVec3(0, 0, 4), ObjectLayers::PROP);
+        ASSERT_TRUE(ThinPropSweep::applies(*blade));
+        auto& bodies = mScheduler.bodies();
+        const ThinPropSweep sweep{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+        const auto spin = Vec3(4, 0, 0);
+        const auto velocity = Vec3(2, 3, -1200);
+        bodies.SetPositionRotationAndVelocity(blade->GetID(), RVec3(0, 0, 1), Quat::sIdentity(), velocity, spin);
+        EXPECT_FALSE(sweep.recoverFloorCrossing(mWorld));
+        // Reproduce the pose after a missed CCD contact, including rotation.
+        bodies.SetPositionRotationAndVelocity(
+            blade->GetID(), RVec3(1, 0, -8), Quat::sRotation(Vec3::sAxisX(), .12f), velocity, spin);
+        ASSERT_TRUE(sweep.recoverFloorCrossing(mWorld));
+        EXPECT_TRUE(blade->GetCenterOfMassPosition().IsClose(sweep.center));
+        EXPECT_TRUE(blade->GetRotation().IsClose(sweep.rotation));
+        EXPECT_TRUE(blade->GetLinearVelocity().IsClose(Vec3(2, 3, 0)));
+        EXPECT_TRUE(blade->GetAngularVelocity().IsClose(spin));
+        EXPECT_FALSE(sweep.recoverFloorCrossing(mWorld));
+    }
+
+    TEST_F(JoltWorld, ThinPropCanClearAnEdgeAndTravelUpThroughAnOpening)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3(0, 0, -1), ObjectLayers::WORLD);
+        auto* blade = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(110, 0, 3), ObjectLayers::PROP);
+        auto& bodies = mScheduler.bodies();
+        const ThinPropSweep sweep{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+        blade->SetLinearVelocity(Vec3(0, 0, -1200));
+        EXPECT_EQ(propCollisionSteps(mWorld, *blade, 1.f / 60.f, 1), 1);
+        bodies.SetPosition(blade->GetID(), RVec3(110, 0, -10), JPH::EActivation::Activate);
+        EXPECT_FALSE(sweep.recoverFloorCrossing(mWorld));
+        const ThinPropSweep below{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+        bodies.SetPosition(blade->GetID(), RVec3(110, 0, 4), JPH::EActivation::Activate);
+        EXPECT_FALSE(below.recoverFloorCrossing(mWorld));
+        auto* box = add(new JPH::BoxShape(Vec3::sReplicate(4)), RVec3(0, 0, 20), ObjectLayers::PROP);
+        EXPECT_FALSE(ThinPropSweep::applies(*box));
+        bodies.DeactivateBody(blade->GetID());
+        EXPECT_FALSE(ThinPropSweep::applies(*blade));
+    }
+
+    TEST_F(JoltWorld, ThinPropIgnoresDoorsAndSensors)
+    {
+        add(new JPH::BoxShape(Vec3(20, 20, 1)), RVec3(0, 0, 0), ObjectLayers::DOOR);
+        auto* sensor = add(new JPH::BoxShape(Vec3(20, 20, 1)), RVec3(50, 0, 0), ObjectLayers::WORLD);
+        sensor->SetIsSensor(true);
+        for (const float x : { 0.f, 50.f })
+        {
+            auto* blade = add(new JPH::BoxShape(Vec3(1, 15, 1)), RVec3(x, 0, 5), ObjectLayers::PROP);
+            const ThinPropSweep sweep{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+            blade->SetLinearVelocity(Vec3(0, 0, -900));
+            EXPECT_EQ(propCollisionSteps(mWorld, *blade, 1.f / 60.f, 1), 1);
+            mScheduler.bodies().SetPosition(blade->GetID(), RVec3(x, 0, -5), JPH::EActivation::Activate);
+            EXPECT_FALSE(sweep.recoverFloorCrossing(mWorld));
+        }
+    }
+
+    TEST_F(JoltWorld, ThinPropRestoresTheOriginOfAnOffCentreShape)
+    {
+        add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3::sZero(), ObjectLayers::WORLD);
+        auto* shape = new JPH::BoxShape(Vec3(1, 25, 1));
+        const RVec3 origin(4, 3, 5);
+        auto* blade = add(new JPH::OffsetCenterOfMassShape(shape, Vec3(0, 7, 0)), origin, ObjectLayers::PROP);
+        auto& bodies = mScheduler.bodies();
+        bodies.SetRotation(blade->GetID(), Quat::sRotation(Vec3::sAxisZ(), .8f), JPH::EActivation::Activate);
+        const ThinPropSweep sweep{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+        ASSERT_FALSE(sweep.center.IsClose(origin));
+        bodies.SetPositionAndRotation(blade->GetID(), RVec3(3, 0, -5), Quat::sIdentity(), JPH::EActivation::Activate);
+        ASSERT_TRUE(sweep.recoverFloorCrossing(mWorld));
+        EXPECT_TRUE(blade->GetPosition().IsClose(origin));
+        EXPECT_TRUE(blade->GetCenterOfMassPosition().IsClose(sweep.center));
+    }
+
+    TEST_F(JoltWorld, ThinPropKeepsItsDownhillSpeedOnASlope)
+    {
+        auto* ramp = add(new JPH::BoxShape(Vec3(100, 100, 1)), RVec3::sZero(), ObjectLayers::WORLD);
+        const auto tilt = Quat::sRotation(Vec3::sAxisY(), .35f);
+        auto& bodies = mScheduler.bodies();
+        bodies.SetRotation(ramp->GetID(), tilt, JPH::EActivation::DontActivate);
+        auto* blade = add(new JPH::BoxShape(Vec3(1, 30, 1)), RVec3(0, 0, 4), ObjectLayers::PROP);
+        const ThinPropSweep sweep{ blade, blade->GetCenterOfMassPosition(), blade->GetRotation() };
+        blade->SetLinearVelocity(Vec3(0, 0, -1200));
+        EXPECT_EQ(propCollisionSteps(mWorld, *blade, 1.f / 60.f, 1, 4), 4);
+        bodies.SetPosition(blade->GetID(), RVec3(0, 0, -3), JPH::EActivation::Activate);
+        ASSERT_TRUE(sweep.recoverFloorCrossing(mWorld));
+        EXPECT_NEAR(blade->GetLinearVelocity().Dot(tilt * Vec3::sAxisZ()), 0.f, .001f);
+        EXPECT_GT(blade->GetLinearVelocity().GetX(), 0.f);
+    }
+
     TEST_F(JoltWorld, RotationAboutAShaftOnlyAddsStepsWhenTheTipsCanReachSomething)
     {
         constexpr float dt = 1.f / 60;

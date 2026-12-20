@@ -1289,6 +1289,7 @@ namespace MWPhysics
         const int propStepCap = std::clamp(static_cast<int>(std::ceil(subDt / (mDefaultPhysicsDt * 0.25f))), 1, 4);
         tel.substepDecisionMs += msSince(tSub0, Misc::FrameClock::now());
         tel.dynamicsSteps += static_cast<std::uint32_t>(steps);
+        std::vector<ThinPropSweep> thinProps;
         for (int step = 0; step < steps; ++step)
         {
             const auto tHook0 = Misc::FrameClock::now();
@@ -1322,12 +1323,15 @@ namespace MWPhysics
                 if (rotatingLink)
                     collisionSteps = 2;
             }
-            if (activePropBodies > 0 && collisionSteps < propStepCap)
+            thinProps.clear();
+            if (activePropBodies > 0)
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
+                    if (!prop.isSheet && ThinPropSweep::applies(*body))
+                        thinProps.push_back({ body, body->GetCenterOfMassPosition(), body->GetRotation() });
                     if (collisionSteps >= propStepCap)
-                        break;
+                        continue;
                     collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps, propStepCap);
                     if (body->IsActive() && body->GetObjectLayer() == ObjectLayers::FURNITURE)
                         if (const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
@@ -1431,6 +1435,8 @@ namespace MWPhysics
             }
             const auto tPost0 = Misc::FrameClock::now();
             tel.ragdollHooksMs += msSince(tJolt1, tPost0);
+            for (const auto& sweep : thinProps)
+                sweep.recoverFloorCrossing(mWorld);
             // Also handle items first woken by another body during this substep.
             for (auto& [body, prop] : mDynamicTransforms)
                 if (body->IsActive() && !prop.wallOffset.IsNearZero())

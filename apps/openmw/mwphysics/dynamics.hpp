@@ -44,6 +44,18 @@ namespace MWPhysics
     constexpr float rotatingLinkStep = 1.f / 240.f;
     constexpr int maxCollisionSteps = 8;
 
+    // Capture the actual pose at the start of a single Jolt update. Render history
+    // can span several updates and may include a teleport or a change of ownership.
+    struct ThinPropSweep
+    {
+        JPH::Body* body;
+        JPH::RVec3 center;
+        JPH::Quat rotation;
+
+        static bool applies(const JPH::Body& body);
+        bool recoverFloorCrossing(JPH::PhysicsSystem& world) const;
+    };
+
     int propCollisionSteps(const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps,
         int stepCap = maxCollisionSteps);
 

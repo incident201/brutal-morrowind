@@ -20,6 +20,57 @@
 
 namespace MWPhysics
 {
+    namespace
+    {
+        // Only a front-face crossing of a fixed supporting surface counts. A ray
+        // starting inside a solid is ambiguous, as is a hit against a moving door.
+        bool crossesFloor(const JPH::PhysicsSystem& world, JPH::RVec3Arg from, JPH::Vec3Arg travel, JPH::Vec3& normal)
+        {
+            if (travel.GetZ() >= 0.f)
+                return false;
+            const JPH::RRayCast ray(from, travel);
+            JPH::RayCastResult hit;
+            if (!world.GetNarrowPhaseQuery().CastRay(
+                    ray, hit, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), FixedScenery{})
+                || hit.mFraction <= 0.f || hit.mFraction >= 1.f)
+                return false;
+            const auto* floor = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
+            if (!floor || !floor->IsStatic() || floor->IsSensor() || floor->GetObjectLayer() == ObjectLayers::DOOR)
+                return false;
+            normal = floor->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction));
+            return normal.GetZ() >= .5f && normal.Dot(travel) < 0.f;
+        }
+    }
+
+    bool ThinPropSweep::applies(const JPH::Body& body)
+    {
+        if (body.GetObjectLayer() != ObjectLayers::PROP || !body.IsActive() || !body.IsDynamic())
+            return false;
+        const auto* shape = body.GetShape();
+        const float radius = shape->GetInnerRadius();
+        return radius > 0.f && radius <= 2.f && shape->GetLocalBounds().GetExtent().ReduceMax() >= 4.f * radius;
+    }
+
+    bool ThinPropSweep::recoverFloorCrossing(JPH::PhysicsSystem& world) const
+    {
+        // An impact can accelerate a stationary blade during the solver step.
+        // Check the actual displacement even if the predicted sweep was short.
+        const JPH::Vec3 travel(body->GetCenterOfMassPosition() - center);
+        JPH::Vec3 normal;
+        if (!crossesFloor(world, center, travel, normal))
+            return false;
+
+        // Roll back only this step. Keep the tangential motion and spin so the
+        // solver can settle the object on the next step, including on slopes.
+        const auto position = center - rotation * body->GetShape()->GetCenterOfMass();
+        const auto velocity = body->GetLinearVelocity();
+        auto& bodies = world.GetBodyInterfaceNoLock();
+        bodies.SetPositionRotationAndVelocity(body->GetID(), position, rotation,
+            velocity - normal * std::min(0.f, velocity.Dot(normal)), body->GetAngularVelocity());
+        bodies.InvalidateContactCache(body->GetID());
+        return true;
+    }
+
     int propCollisionSteps(
         const JPH::PhysicsSystem& world, const JPH::Body& body, float dt, int currentSteps, int stepCap)
     {
@@ -84,11 +135,23 @@ namespace MWPhysics
             }
         }
 
-        // Jolt rotates before LinearCast, whereas linear translation is already
-        // protected by LinearCast CCD. Only escalate world substeps when rotational
-        // tip arc exceeds an inner diameter near contact.
+        // A fast, slender prop can start spinning on first impact. Subdivide only
+        // when its centre would cross a floor in this step, respecting the world cap.
         const auto* shape = body.GetShape();
         const float diameter = 2.f * shape->GetInnerRadius();
+        if (-displacement.GetZ() > diameter * currentSteps && ThinPropSweep::applies(body))
+        {
+            JPH::Vec3 normal;
+            if (crossesFloor(world, body.GetCenterOfMassPosition(), displacement, normal))
+            {
+                const float travel = -normal.Dot(displacement);
+                if (travel >= diameter * stepCap)
+                    return stepCap;
+                currentSteps = std::max(currentSteps, static_cast<int>(std::ceil(travel / diameter)));
+            }
+        }
+
+        // LinearCast rotates first. Check the rotational reach of the tips separately.
         const float covered = diameter * currentSteps;
         const auto turn = body.GetAngularVelocity() * dt;
         const auto bounds = shape->GetLocalBounds();
