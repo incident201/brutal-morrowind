@@ -111,8 +111,10 @@ end
 local function processInput()
     if not available then return end
     local sneak = not I.UI.getMode() and input.getBooleanActionValue('Sneak')
-    if sneak and not previousSneak then start() end
+    local pressed = sneak and not previousSneak
+    if pressed then start() end
     previousSneak = sneak
+    return pressed
 end
 
 local function hasHandWeapon()
@@ -168,6 +170,7 @@ local function updateRunUp(dt)
         else
             runUp = 0
         end
+        return state
     end
 end
 
@@ -215,13 +218,13 @@ local function scatterSlideProps(prevPos, stepLen)
     end
 end
 
-local function update(dt)
+local function update(dt, state)
     if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) then
         previousPosition,seen,seenProps,previousPhase,impacted,slideStepTime,slideStepDistance,slideAge,slideDistance=nil,nil,nil,0,false,0,0,0,0
         return
     end
     if not available then return end
-    local state = query(self)
+    state = state or query(self)
     if state.phase ~= 0 and previousPhase == 0 then
         starts, result = starts + 1, 'sliding'
         previousPosition, seen, seenProps, impacted = self.position, {}, {}, false
@@ -236,7 +239,7 @@ local function update(dt)
     previousPhase = state.phase
     if state.phase == 0 then
         previousPosition, seen, seenProps, impacted, slideStepTime, slideStepDistance, slideAge, slideDistance = nil, nil, nil, false, 0, 0, 0, 0
-        return
+        return state
     end
     if dt <= 0 or I.UI.getMode() or not previousPosition then return end
     local prevPos = previousPosition
@@ -346,11 +349,13 @@ local function frame()
     local now=core.getSimulationTime()
     local dt=previousSimulationTime and math.max(0,now-previousSimulationTime) or 0
     previousSimulationTime=now
-    updateRunUp(dt)
-    processInput()
-    update(dt)
+    -- Reuse the native snapshot within this frame only. A new request
+    -- or an active slide hit can change the state before drawing the effect.
+    local state = updateRunUp(dt)
+    if processInput() then state = nil end
+    state = update(dt, state)
     if settings.get('slideEnabled') and settings.get('slideFxEnabled') and not types.NPC.isWerewolf(self) then
-        local state = available and query(self) or nil
+        if available and not state then state = query(self) end
         speedFx.draw(state, canSlideNow(state), currentSpeed)
     else speedFx.destroy() end
 end

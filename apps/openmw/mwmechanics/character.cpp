@@ -5602,10 +5602,21 @@ namespace MWMechanics
             mBrutalSprinting = false;
             return;
         }
+        const MWWorld::Class& cls = mPtr.getClass();
+        if (!cls.isActor())
+        {
+            // Objects still advance scripted animations, effects and container
+            // callbacks, including when a container is opened while paused.
+            updateAnimQueue();
+            mAnimation->runAnimation(mSkipAnim && !isScriptedAnimPlaying() ? 0.f : duration);
+            mSkipAnim = false;
+            mAnimation->enableHeadAnimation(false);
+            return;
+        }
+
         MWBase::World* world = MWBase::Environment::get().getWorld();
         MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
-        const MWWorld::Class& cls = mPtr.getClass();
-        if (mAnimation->isRagdollPose() && cls.isActor() && mPtr != getPlayer())
+        if (mAnimation->isRagdollPose() && mPtr != getPlayer())
         {
             const auto& stats = cls.getCreatureStats(mPtr);
             if (stats.isDead() && !mGroundFinisher && mBackstab.mPhase == BrutalBackstabPhase::None
@@ -5808,9 +5819,7 @@ namespace MWMechanics
             updateBrutalSlide(duration);
         }
 
-        if (!cls.isActor())
-            updateAnimQueue();
-        else if (!cls.getCreatureStats(mPtr).isDead())
+        if (!cls.getCreatureStats(mPtr).isDead())
         {
             bool onground = world->isOnGround(mPtr);
             bool inwater = world->isSwimming(mPtr);

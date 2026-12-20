@@ -1497,10 +1497,10 @@ namespace MWRender
         float loopStop = state.mStopTime;
         if (state.mSource)
         {
-            for (const auto& [time, text] : state.mSource->getTextKeys())
+            const auto& keys = state.mSource->getTextKeys();
+            for (auto it = keys.lowerBound(state.mStartTime); it != keys.end() && it->first <= state.mStopTime; ++it)
             {
-                if (time < state.mStartTime || time > state.mStopTime)
-                    continue;
+                const auto& [time, text] = *it;
                 if (equalsParts(text, state.mGroupname, ": loop start"))
                     loopStart = time;
                 else if (equalsParts(text, state.mGroupname, ": loop stop"))
@@ -2060,11 +2060,16 @@ namespace MWRender
 
     float Animation::getTextKeyTime(std::string_view textKey) const
     {
+        // Only a complete group prefix can rule out a source. Lua also
+        // queries partial keys and markers without a group.
+        const auto separator = textKey.find(": ");
         for (AnimSourceList::const_reverse_iterator iter(mAnimSources.rbegin()); iter != mAnimSources.rend(); ++iter)
         {
             if (!sourceInUse(**iter))
                 continue;
             const SceneUtil::TextKeyMap& keys = (*iter)->getTextKeys();
+            if (separator != std::string_view::npos && !keys.hasGroupStart(textKey.substr(0, separator)))
+                continue;
 
             for (auto iterKey = keys.begin(); iterKey != keys.end(); ++iterKey)
             {
@@ -2078,11 +2083,15 @@ namespace MWRender
 
     float Animation::getTextKeyTime(std::string_view group, std::string_view action) const
     {
+        const auto indexedGroup = group.substr(0, group.find(": "));
         for (auto iter = mAnimSources.rbegin(); iter != mAnimSources.rend(); ++iter)
         {
             if (!sourceInUse(**iter))
                 continue;
-            for (const auto& [time, key] : (*iter)->getTextKeys())
+            const auto& keys = (*iter)->getTextKeys();
+            if (!keys.hasGroupStart(indexedGroup))
+                continue;
+            for (const auto& [time, key] : keys)
                 if (key.starts_with(group) && std::string_view(key).substr(group.size()).starts_with(": ")
                     && std::string_view(key).substr(group.size() + 2).starts_with(action))
                     return time;
@@ -2268,13 +2277,15 @@ namespace MWRender
 
         /* Look in reverse; last-inserted source has priority. */
         AnimState state;
+        const auto indexedGroup = groupname.substr(0, groupname.find(": "));
         AnimSourceList::reverse_iterator iter(mAnimSources.rbegin());
         for (; iter != mAnimSources.rend(); ++iter)
         {
             if (!sourceInUse(**iter))
                 continue;
             const SceneUtil::TextKeyMap& textkeys = (*iter)->getTextKeys();
-            if (reset(state, textkeys, groupname, start, stop, startpoint, loopfallback))
+            if (textkeys.hasGroupStart(indexedGroup)
+                && reset(state, textkeys, groupname, start, stop, startpoint, loopfallback))
             {
                 state.mSource = *iter;
                 state.mSpeedMult = speedmult;

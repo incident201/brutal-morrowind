@@ -263,6 +263,16 @@ local function mix(a,b,w)
 end
 
 -- Movement layer: one weight per clip, faded towards the current target.
+-- The clip set is complete now. Keep its original iteration order when
+-- blending, without matching every weapon and finisher name each frame.
+local movementClips={}
+if data then
+    for name in pairs(data.clips) do
+        if name:find('^@walk_') or name:find('^@run_') or name:find('^@megasprint_') then
+            movementClips[#movementClips+1]=name
+        end
+    end
+end
 local weights,phases={},{}
 local landing,landingTime,airborne=nil,0,0
 local function movementTarget()
@@ -272,7 +282,7 @@ local function movementTarget()
     if types.Actor.getCurrentSpeed(self)<1 then return nil end
     local gait=I.BrutalStamina and I.BrutalStamina.status().gait
     if gait==3 and forward>.3 and math.abs(side)<=.3 and not self.controls.sneak then
-        local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+        local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
         local kind=weapon and types.Weapon.objectIsInstance(weapon) and types.Weapon.record(weapon).type
         if kind==types.Weapon.TYPE.SpearTwoWide or kind==types.Weapon.TYPE.BluntTwoWide then return '@megasprint_staff' end
         if kind==types.Weapon.TYPE.ShortBladeOneHand then return '@megasprint_daggers' end
@@ -292,14 +302,14 @@ local function movementSample(dt)
     -- Fortify effect lets a sprint cover more ground in each cycle.
     local cadence=types.Actor.getKineticCadence(self)
     local total,out=0,{0,0,0,0,0,0}
-    for name,clip in pairs(data.clips) do
-        if name:find('^@walk_') or name:find('^@run_') or name:find('^@megasprint_') then
-            local w=weights[name] or 0
+    for _,name in ipairs(movementClips) do
+        local w=weights[name] or 0
+        if name==target or w>0 then
             w=name==target and math.min(1,w+dt/FADE) or math.max(0,w-dt/FADE)
             weights[name]=w
             if w>0 then
                 phases[name]=(phases[name] or 0)+dt*cadence
-                local s=sample(clip,phases[name])
+                local s=sample(data.clips[name],phases[name])
                 for k=1,3 do out[k]=out[k]+s[k]*w end
                 total=total+w
             else phases[name]=0 end
@@ -335,15 +345,14 @@ local function weaponKind(weapon)
     return weapon and types.Weapon.objectIsInstance(weapon) and types.Weapon.record(weapon).type
 end
 local function folder(ground)
-    local equipment=types.Actor.getEquipment(self)
-    local left=equipment[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
-    local kind=weaponKind(equipment[types.Actor.EQUIPMENT_SLOT.CarriedRight])
+    local kind=weaponKind(types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight))
     local W=types.Weapon.TYPE
     local staff=kind==W.SpearTwoWide or kind==W.BluntTwoWide
     if kind==W.SpearTwoWide then return 'brutal_fp_spear' end
     if staff then return 'brutal_fp_staff' end
     if kind==W.LongBladeTwoHand then return 'brutal_fp_paired' end
     if kind==W.AxeTwoHand or kind==W.BluntTwoClose then return 'brutal_fp_paired_blunt' end
+    local left=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedLeft)
     if left and types.Armor.objectIsInstance(left) and types.Armor.record(left).type==types.Armor.TYPE.Shield then
         return 'brutal_fp_shield'
     end
@@ -413,12 +422,13 @@ local function actionSample()
     end
     for _,groups in ipairs({set,base}) do
         for group,parts in pairs(groups) do
-            local t=animation.getCurrentTime(self,group)
-            if t and (groups==set or not set[group]) then
+            local t=(groups==set or not set[group]) and animation.getCurrentTime(self,group)
+            if t then
                 local motion=groupSample(group,parts,t)
                 if motion then return motion,false end
             end
         end
+        if groups==base then break end
     end
     return nil
 end
