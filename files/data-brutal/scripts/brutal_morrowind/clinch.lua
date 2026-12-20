@@ -82,7 +82,9 @@ local function headMotion(state)
 end
 return {
     interfaceName='BrutalClinch',
-    interface={version=3,status=function()
+    interface={version=3,isActive=function()
+        return available and types.Actor._isSwordClinchActive(self)
+    end,status=function()
         local s=available and getState(self) or {active=false,phase='idle'}
         s.available=available;s.configured=configuredMode~=nil;s.mode=configuredMode
         s.wins=wins;s.losses=losses;s.cancels=cancels;s.lastReceipt=lastResult

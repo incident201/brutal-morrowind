@@ -270,6 +270,7 @@ namespace MWRender
             osg::Matrixf headCorrection;
             std::optional<osg::Vec3d> referenceOrigin;
             bool hair, helmet, failed = false;
+            bool positionsOnly = false;
             std::string headBone = "Bip01 Head";
             osg::Node* partRoot = nullptr;
             SnapshotVisitor(std::vector<Snapshot>& out,
@@ -289,6 +290,18 @@ namespace MWRender
                 root->accept(*this);
                 for(std::size_t i=0;i+1<path.size();++i)popFromNodePath();
             }
+            osg::ref_ptr<osg::Geometry> copyGeometry(const osg::Geometry& source) const
+            {
+                if (!positionsOnly)
+                    return new osg::Geometry(source, osg::CopyOp::DEEP_COPY_ALL);
+                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(source.getVertexArray());
+                if (!vertices)
+                    return {};
+                osg::ref_ptr<osg::Geometry> copy = new osg::Geometry;
+                copy->setUseVertexBufferObjects(false);
+                copy->setVertexArray(new osg::Vec3Array(vertices->begin(), vertices->end()));
+                return copy;
+            }
             void apply(osg::Drawable& drawable) override
             {
                 // Drawables can be shared between cached templates and many actor instances.
@@ -298,11 +311,12 @@ namespace MWRender
                 osg::ref_ptr<osg::Geometry> geometry;
                 bool world = false, plainGeometry = false;
                 if (auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(&drawable))
-                { geometry = rig->snapshotWorldGeometry(path, bones, false, false, referenceOrigin); world = true; }
+                { geometry = rig->snapshotWorldGeometry(path, bones, positionsOnly, false, referenceOrigin); world = true; }
                 else if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable))
                 {
                     if (!morph->getSourceGeometry()) { failed = true; return; }
-                    geometry = new osg::Geometry(*morph->getSourceGeometry(), osg::CopyOp::DEEP_COPY_ALL);
+                    geometry = copyGeometry(*morph->getSourceGeometry());
+                    if (!geometry) { failed = true; return; }
                     auto* v = dynamic_cast<osg::Vec3Array*>(geometry->getVertexArray());
                     const auto& targets = morph->getMorphTargetList();
                     if (v && !targets.empty())
@@ -322,7 +336,7 @@ namespace MWRender
                 }
                 else if (auto* plain = drawable.asGeometry())
                 {
-                    geometry = new osg::Geometry(*plain, osg::CopyOp::DEEP_COPY_ALL);
+                    geometry = copyGeometry(*plain);
                     plainGeometry=true;
                 }
                 if (!geometry) { failed = true; return; }
@@ -341,6 +355,11 @@ namespace MWRender
                     if (n) for (auto& p : *n) p = osg::Matrixd::transform3x3(p, matrix);
                     if(auto* tangents=dynamic_cast<osg::Vec4Array*>(geometry->getTexCoordArray(7)))
                         for(auto& t:*tangents){auto xyz=osg::Matrixd::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),matrix);t=osg::Vec4f(xyz,t.w());}
+                }
+                if (positionsOnly)
+                {
+                    output.push_back({ geometry, hair, helmet, {}, &drawable, {}, false, -1, {}, {}, {}, false });
+                    return;
                 }
                 Snapshot snapshot{ geometry, hair, helmet, {}, &drawable, path, false, -1, {}, {}, {}, false };
                 // Keep the actual local state stack, including shader AddedState metadata.

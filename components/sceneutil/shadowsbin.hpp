@@ -4,6 +4,7 @@
 #include <array>
 #include <osgUtil/RenderBin>
 #include <unordered_set>
+#include <vector>
 
 namespace osg
 {
@@ -66,7 +67,8 @@ namespace SceneUtil
         };
 
         osgUtil::StateGraph* cullStateGraph(osgUtil::StateGraph* sg, osgUtil::StateGraph* root,
-            std::unordered_set<osgUtil::StateGraph*>& uninteresting, bool cullFaceOverridden);
+            std::unordered_set<osgUtil::StateGraph*>& uninteresting, bool cullFaceOverridden,
+            std::vector<osgUtil::StateGraph*>& returnPath);
 
     private:
         ShadowsBin() {}

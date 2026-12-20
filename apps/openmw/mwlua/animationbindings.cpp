@@ -150,6 +150,14 @@ namespace MWLua
                 return *gaze;
             return sol::nullopt;
         };
+        api["_getGroupTimes"] = [context](const SelfObject& object) {
+            sol::table times = context.sol().create_table();
+            getConstAnimationOrThrow(object)->visitGroupTimes([&](const std::string& name, float time) {
+                if (time >= 0.f)
+                    times[name] = time;
+            });
+            return times;
+        };
         api["getCurrentTime"] = [](const LObject& object, std::string_view groupname) -> sol::optional<float> {
             float time = getConstAnimationOrThrow(object)->getCurrentTime(groupname);
             if (time >= 0.f)

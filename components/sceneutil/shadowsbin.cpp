@@ -67,9 +67,10 @@ namespace SceneUtil
     }
 
     StateGraph* ShadowsBin::cullStateGraph(
-        StateGraph* sg, StateGraph* root, std::unordered_set<StateGraph*>& uninterestingCache, bool cullFaceOverridden)
+        StateGraph* sg, StateGraph* root, std::unordered_set<StateGraph*>& uninterestingCache, bool cullFaceOverridden,
+        std::vector<StateGraph*>& returnPath)
     {
-        std::vector<StateGraph*> returnPath;
+        returnPath.clear();
         State state;
         StateGraph* sgNew = sg;
         do
@@ -187,8 +188,9 @@ namespace SceneUtil
         {
             root = root->_parent;
             const osg::StateSet* ss = root->getStateSet();
-            if (ss->getMode(GL_NORMALIZE) & osg::StateAttribute::ON // that is root stategraph of renderingmanager cpp
-                || ss->getAttribute(osg::StateAttribute::VIEWPORT)) // fallback to rendertarget's sg just in case
+            // The root of an OSG state graph may have no StateSet.
+            if (ss && ((ss->getMode(GL_NORMALIZE) & osg::StateAttribute::ON)
+                          || ss->getAttribute(osg::StateAttribute::VIEWPORT)))
                 break;
             if (!root->_parent)
                 return;
@@ -211,20 +213,20 @@ namespace SceneUtil
         }
 
         noTestRoot->_leaves.reserve(_stateGraphList.size());
-        StateGraphList newList;
+        // Reuse the traversal stack across the cascade and compact the graph list
+        // in place. cullStateGraph only moves leaves, never appends to this list.
+        std::vector<StateGraph*> returnPath;
         std::unordered_set<StateGraph*> uninterestingCache;
+        auto out = _stateGraphList.begin();
         for (StateGraph* graph : _stateGraphList)
         {
-            // Render leaves which shouldn't use the diffuse map for shadow alpha but do cast shadows become children of
-            // root, so graph is now empty. Don't add to newList. Graphs containing just render leaves which don't cast
-            // shadows are discarded. Don't add to newList. Graphs containing other leaves need to be in newList.
-            StateGraph* graphToAdd = cullStateGraph(graph, noTestRoot, uninterestingCache, cullFaceOverridden);
-            if (graphToAdd)
-                newList.push_back(graphToAdd);
+            if (StateGraph* retained
+                = cullStateGraph(graph, noTestRoot, uninterestingCache, cullFaceOverridden, returnPath))
+                *out++ = retained;
         }
+        _stateGraphList.erase(out, _stateGraphList.end());
         if (!noTestRoot->_leaves.empty())
-            newList.push_back(noTestRoot);
-        _stateGraphList = std::move(newList);
+            _stateGraphList.push_back(noTestRoot);
     }
 
 }

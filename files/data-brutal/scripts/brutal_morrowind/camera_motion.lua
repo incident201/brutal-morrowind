@@ -275,12 +275,17 @@ if data then
 end
 local weights,phases={},{}
 local landing,landingTime,airborne=nil,0,0
+local function currentGait()
+    local stamina=I.BrutalStamina
+    if not stamina then return nil end
+    if stamina.getGait then return stamina.getGait() end
+    return stamina.status().gait
+end
 local function movementTarget()
-    if not types.Actor.isOnGround(self) or types.Actor.isSwimming(self) then return nil end
     local forward,side=self.controls.movement,self.controls.sideMovement
     if math.abs(forward)<.1 and math.abs(side)<.1 then return nil end
     if types.Actor.getCurrentSpeed(self)<1 then return nil end
-    local gait=I.BrutalStamina and I.BrutalStamina.status().gait
+    local gait=currentGait()
     if gait==3 and forward>.3 and math.abs(side)<=.3 and not self.controls.sneak then
         local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
         local kind=weapon and types.Weapon.objectIsInstance(weapon) and types.Weapon.record(weapon).type
@@ -297,10 +302,13 @@ local function movementTarget()
     return (running and '@run_' or '@walk_')..DIRECTIONS[sector+1]
 end
 local function movementSample(dt)
-    local target=movementTarget()
+    local grounded=types.Actor.isOnGround(self)
+    local swimming=types.Actor.isSwimming(self)
+    local target
+    if grounded and not swimming then target=movementTarget() end
     -- The torso, hands and steps follow the animated stride, even when a
     -- Fortify effect lets a sprint cover more ground in each cycle.
-    local cadence=types.Actor.getKineticCadence(self)
+    local cadence
     local total,out=0,{0,0,0,0,0,0}
     for _,name in ipairs(movementClips) do
         local w=weights[name] or 0
@@ -308,6 +316,7 @@ local function movementSample(dt)
             w=name==target and math.min(1,w+dt/FADE) or math.max(0,w-dt/FADE)
             weights[name]=w
             if w>0 then
+                cadence=cadence or types.Actor.getKineticCadence(self)
                 phases[name]=(phases[name] or 0)+dt*cadence
                 local s=sample(data.clips[name],phases[name])
                 for k=1,3 do out[k]=out[k]+s[k]*w end
@@ -317,11 +326,11 @@ local function movementSample(dt)
     end
     if total>1 then for k=1,6 do out[k]=out[k]/total end end
     -- Landing after a real fall: jump_out_* tilts the view on its own clock.
-    local ground=types.Actor.isOnGround(self) or types.Actor.isSwimming(self)
+    local ground=grounded or swimming
     if not ground then airborne=airborne+dt
     else
         if airborne>=LAND_AIR then
-            local gait=I.BrutalStamina and I.BrutalStamina.status().gait
+            local gait=currentGait()
             local moving=target~=nil
             landing=(gait==3 and moving) and '@jump_out_sprint' or (moving and (target:find('^@run_') and '@jump_out_run' or '@jump_out_walk')) or '@jump_out_idle'
             landingTime=0
@@ -375,26 +384,40 @@ local function groupSample(group,parts,t)
     end
     return nil
 end
+local actionGroups={}
+for _,groups in pairs(data and data.sets or {}) do
+    for group in pairs(groups) do actionGroups[group]=true end
+end
+local function hasAction(times)
+    for group in pairs(times) do
+        if actionGroups[group] then return true end
+    end
+    return false
+end
 local function actionSample()
     -- Sample only the winning arm action. A charge underneath a jump, parry or
     -- kick must not add another turn, and the old sword head curves must stay out.
     local gaze=animation._getAttackView(self)
     if gaze then return {gaze.x,gaze.y,gaze.z,0,0,0},'attack' end
     local sets=data.sets or {}
-    local backstabTime=animation.getCurrentTime(self,BACKSTAB_OUT)
+    -- Query the current groups once per frame. Keep the existing clip priority
+    -- and text-key timing, including groups provided by replacement animations.
+    local times=animation._getGroupTimes(self)
+    if not hasAction(times) then return nil end
+    local backstabTime=times[BACKSTAB_OUT]
     if backstabTime then
         local daggerSet=sets.brutal_fp_dagger or {}
         local parts=daggerSet[BACKSTAB_OUT]
         if parts then return groupSample(BACKSTAB_OUT,parts,backstabTime),'backstab' end
     end
-    local daggerThrowTime=animation.getCurrentTime(self,DAGGER_THROW)
+    local daggerThrowTime=times[DAGGER_THROW]
     if daggerThrowTime then
         local daggerSet=sets.brutal_fp_dagger or {}
         local parts=daggerSet[DAGGER_THROW]
         if parts then return groupSample(DAGGER_THROW,parts,daggerThrowTime),'dagger_throw' end
     end
-    local impaleTime=animation.getCurrentTime(self,IMPALE_SWORD)
-    local groundTime=animation.getCurrentTime(self,GROUND_FINISHER)
+    local impaleTime=times[IMPALE_SWORD]
+    local groundTime=times[GROUND_FINISHER]
     local family=folder(groundTime~=nil)
     local set,base=sets[family] or {},sets.brutal_fp or {}
     if impaleTime then
@@ -422,7 +445,7 @@ local function actionSample()
     end
     for _,groups in ipairs({set,base}) do
         for group,parts in pairs(groups) do
-            local t=(groups==set or not set[group]) and animation.getCurrentTime(self,group)
+            local t=(groups==set or not set[group]) and times[group]
             if t then
                 local motion=groupSample(group,parts,t)
                 if motion then return motion,false end
@@ -487,7 +510,7 @@ return {
                 or types.Actor.isDead(self)
                 or werewolf or physical
                 or settings.get('firstPersonAnimations')~='darkMessiah'
-                or (I.BrutalClinch and I.BrutalClinch.status().active) then
+                or (I.BrutalClinch and I.BrutalClinch.isActive()) then
                 if werewolf or physical then
                     weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil
                 end

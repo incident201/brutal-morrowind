@@ -211,6 +211,9 @@ namespace MWPhysics
                 hull.mPoints.push_back(com + d);
                 hull.mPoints.push_back(com - d);
             }
+            // Jolt caches Create() even when mPoints changes. Retain the
+            // original shape if rebuilding with the padded points fails.
+            hull.ClearCachedResult();
             auto padded = hull.Create();
             if (padded.IsValid())
                 result = std::move(padded);
@@ -235,7 +238,7 @@ namespace MWPhysics
         else if (mScenery)
             shape = sceneryShape();
         else if (vertices.size() >= 4 && vertices.size() <= 262144)
-            shape = itemHull(vertices, mScale, false, bounds);
+            shape = mTaskScheduler->getItemHull(vertices, mScale, false, bounds);
         else
         {
             const auto* original = mPhysicsBody->GetShape();

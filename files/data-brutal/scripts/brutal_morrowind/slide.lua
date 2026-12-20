@@ -26,7 +26,10 @@ local starts, hits, tripRequests, result = 0, 0, 0, 'ready'
 
 local function sprinting()
     if settings.get('movementEnabled') then
-        return I.BrutalStamina and I.BrutalStamina.status().sprinting
+        local stamina = I.BrutalStamina
+        if not stamina then return false end
+        if stamina.isSprinting then return stamina.isSprinting() end
+        return stamina.status().sprinting
     end
     -- The stock controls already resolve Run versus AlwaysRun. Use that
     -- actual run state so either original running preference supports slides.
@@ -55,7 +58,9 @@ end
 
 local function canSlideNow(state)
     if not settings.get('slideEnabled') or not available then return false end
-    if isActionExhausted() then return false end
+    -- Keep the exhaustion latch current, but skip the movement and animation
+    -- queries while the required uninterrupted run-up is still incomplete.
+    if isActionExhausted() or runUp < C.slideRunUpTime then return false end
     local baseSpeed = state.sprintSpeed or types.Actor.getRunSpeed(self)
     local movingForward = self.controls.movement > .3
         or currentForwardSpeed >= baseSpeed * C.slideMinSpeedFraction * 0.85
@@ -68,7 +73,7 @@ local function canSlideNow(state)
         or not (animation.hasGroup(self,'brutal_slide') or types.Actor.getBrutalOption('classicFirstPerson')) then
         return false
     end
-    return runUp >= C.slideRunUpTime
+    return true
 end
 
 local function status()
@@ -157,9 +162,9 @@ local function updateRunUp(dt)
             samplePosition, sampleTime = pos, 0
         end
         local state = query(self)
-        if state.phase == 0 and not I.UI.getMode() and not types.Actor.isDead(self) and types.Actor.canMove(self)
+        if state.phase == 0 and sprinting() and not I.UI.getMode() and not types.Actor.isDead(self) and types.Actor.canMove(self)
             and types.Actor.isOnGround(self) and not types.Actor.isSwimming(self)
-            and sprinting() and animation.getCompletion(self,'brutal_rush') == nil then
+            and animation.getCompletion(self,'brutal_rush') == nil then
             local baseSpeed = state.sprintSpeed or types.Actor.getRunSpeed(self)
             if currentSpeed >= baseSpeed * C.slideMinSpeedFraction
                 and currentForwardSpeed >= baseSpeed * C.slideMinSpeedFraction * 0.85 then

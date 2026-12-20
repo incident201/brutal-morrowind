@@ -1277,14 +1277,15 @@ namespace MWPhysics
         const osg::Vec3f effectiveKick = fromSave ? osg::Vec3f() : kick;
         const auto effectiveContact = fromSave ? std::nullopt : contact;
         const auto sample = mRagdollAnimation.find(ptr.mRef);
-        const auto motion = !fromSave && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
-            ? sample->second.motion : Ragdoll::BoneMotion{};
-        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
+        const Ragdoll::BoneMotion noMotion;
+        const auto& motion = !fromSave && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+            ? sample->second.motion : noMotion;
+        const auto* rig = findCreatureRig(ptr);
+        const auto* animation = rig ? nullptr : MWBase::Environment::get().getWorld()->getAnimation(ptr);
         Ragdoll::UnsupportedExtremityBones unsupportedBones;
         const auto surfaceVertices = animation
             ? animation->getRagdollExtremityVertices(&unsupportedBones)
             : Ragdoll::ExtremityVertices{};
-        const auto* rig = findCreatureRig(ptr);
         const auto* baseNode = ptr.getRefData().getBaseNode();
         const bool startAsleep = fromSave && !(rig && spawn == RagdollSpawn::RejectedPose);
         auto placement = skipSanitize ? RagdollStart::Saved
@@ -1826,10 +1827,12 @@ namespace MWPhysics
         animation->beginRagdollPose();
         try {
             const auto sample = mRagdollAnimation.find(ptr.mRef);
-            const auto motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
-                ? sample->second.motion : Ragdoll::BoneMotion{};
+            const Ragdoll::BoneMotion noMotion;
+            const auto& motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+                ? sample->second.motion : noMotion;
             Ragdoll::UnsupportedExtremityBones unsupportedBones;
-            const auto surfaceVertices = animation->getRagdollExtremityVertices(&unsupportedBones);
+            const auto surfaceVertices = rig ? Ragdoll::ExtremityVertices{}
+                                             : animation->getRagdollExtremityVertices(&unsupportedBones);
             const auto profile = lowTrip ? Ragdoll::KickProfile::LowTrip : Ragdoll::KickProfile::Chest;
             auto body = rig
                 ? std::make_unique<Ragdoll>(ptr,*rig,bones,inherited,kick*weight,mTaskScheduler.get(),contact,motion,profile)
@@ -3821,10 +3824,11 @@ namespace MWPhysics
     {
         // Use the same scaled hull that will be created on the first impulse.
         // Querying it must not activate items that the boot passes beside.
-        JPH::ShapeRefC inventoryHull(const MWWorld::Ptr& item, const std::vector<osg::Vec3f>& vertices)
+        JPH::ShapeRefC inventoryHull(
+            PhysicsTaskScheduler& scheduler, const MWWorld::Ptr& item, const std::vector<osg::Vec3f>& vertices)
         {
             JPH::AABox bounds;
-            JPH::ShapeRefC hull = Object::itemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            JPH::ShapeRefC hull = scheduler.getItemHull(vertices, item.getCellRef().getScale(), false, bounds);
             if (!hull)
             {
                 if (!bounds.IsValid())
@@ -3854,7 +3858,7 @@ namespace MWPhysics
         const auto vertices = collectObjectVertices(node);
         if (vertices.size() < 4 || vertices.size() > 262144)
             return -1.f;
-        const auto hull = inventoryHull(item, vertices);
+        const auto hull = inventoryHull(*mTaskScheduler, item, vertices);
         if (!hull)
             return -1.f;
         JPH::SphereShape boot(radius);
@@ -3888,7 +3892,7 @@ namespace MWPhysics
             const auto vertices = collectObjectVertices(node);
             if (!node || vertices.size() < 4 || vertices.size() > 262144)
                 return true;
-            const auto hull = inventoryHull(item, vertices);
+            const auto hull = inventoryHull(*mTaskScheduler, item, vertices);
             if (!hull)
                 return false;
             cargo = inventoryPose(item, hull);

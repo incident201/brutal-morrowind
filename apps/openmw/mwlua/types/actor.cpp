@@ -998,6 +998,10 @@ namespace MWLua
                 },
                 "ConfigureSwordClinch");
         };
+        actor["_isSwordClinchActive"] = [](const SelfObject& object) {
+            const auto& ptr = object.ptr();
+            return ptr.getClass().isActor() && ptr.getClass().getCreatureStats(ptr).mBrutalClinchActive;
+        };
         actor["getSwordClinchState"] = [lua = context.mLua](const Object& object) {
             const auto& ptr = object.ptr();
             if (!ptr.getClass().isActor())

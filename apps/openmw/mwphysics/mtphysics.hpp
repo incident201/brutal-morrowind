@@ -56,6 +56,8 @@ namespace MWPhysics
         void simulateDynamics(float dt);
 
         void resetSimulation(const ActorMap& actors);
+        JPH::ShapeRefC getItemHull(
+            const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds);
         void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
             const std::vector<osg::Vec3f>& vertices = {});
@@ -307,6 +309,17 @@ namespace MWPhysics
         std::unique_ptr<JPH::TempAllocator> mAllocator;
         std::unique_ptr<JPH::JobSystem> mJobs;
         std::vector<std::weak_ptr<PendingEquipmentHull>> mPendingEquipmentHulls;
+        struct ItemHull
+        {
+            std::vector<osg::Vec3f> mVertices;
+            float mScale = 0.f;
+            bool mRelease = false;
+            JPH::AABox mBounds;
+            JPH::ShapeRefC mShape;
+        };
+        std::mutex mItemHullMutex;
+        std::array<ItemHull, 64> mItemHulls;
+        std::size_t mNextItemHull = 0;
         JPH::PhysicsSystem mWorld;
         struct RagdollBodyState : DynamicTransformHistory
         {

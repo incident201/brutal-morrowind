@@ -6641,6 +6641,9 @@ namespace MWRender
             }
             std::vector<DecapitationGeometry::Snapshot> snapshots;
             DecapitationGeometry::SnapshotVisitor visitor(snapshots, boneWorld, osg::Matrixf(), true);
+            // Extremity colliders consume only world positions. Keep the same
+            // bone, morph and attachment transforms as a visible snapshot.
+            visitor.positionsOnly = true;
             visitor.snapshot(mObjectParts[part]->getNode());
             if (visitor.failed || snapshots.empty())
                 continue;

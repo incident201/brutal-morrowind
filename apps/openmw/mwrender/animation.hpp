@@ -590,6 +590,15 @@ namespace MWRender
         /// the given group.
         float getCurrentTime(std::string_view groupname) const;
 
+        /// Same group names and clocks as getCurrentTime, including stopped groups
+        /// that hold their last pose until explicitly disabled.
+        template <class Visitor>
+        void visitGroupTimes(Visitor&& visit) const
+        {
+            for (const auto& [name, state] : mStates)
+                visit(name, state.getTime());
+        }
+
         /** Disables the specified animation group;
          * \param groupname Animation group to disable.
          */

@@ -1520,22 +1520,10 @@ namespace MWMechanics
         {
             if (torsoDist > actorsProcessingRange)
             {
-                if (anim && anim->isBakedInCorpseBatch())
-                    anim->setRagdollSleeping(false);
                 ptr.getRefData().getBaseNode()->setNodeMask(0);
                 return;
             }
             const float fade = MWWorld::actorFade(torsoDist, actorsProcessingRange);
-            if (anim && anim->isBakedInCorpseBatch())
-            {
-                if (fade < 0.999f)
-                {
-                    anim->setRagdollSleeping(false);
-                    ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
-                    ctrl.setVisibility(fade);
-                }
-                return;
-            }
             ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
             ctrl.setVisibility(fade);
             return;
@@ -2319,18 +2307,18 @@ namespace MWMechanics
                 if (actor.isInvalid())
                     continue;
                 const bool isPlayer = actor.getPtr() == player;
-                float dist = (playerPos - actor.getPtr().getRefData().getPosition().asVec3()).length();
-                if (!isPlayer)
-                    dist = std::min(dist, world->getMinDetachedFragmentDistance(actor.getPtr(), playerPos));
                 CreatureStats& stats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
-                // Actors with active AI should be able to move.
-                bool alwaysActive = false;
-                if (!isPlayer && isConscious(actor.getPtr()) && !stats.isParalyzed())
+                // A detached part or an always-active AI package can only extend
+                // the processing range. Most actors already qualify by position.
+                bool inRange = isPlayer
+                    || (playerPos - actor.getPtr().getRefData().getPosition().asVec3()).length() <= actorsProcessingRange;
+                if (!inRange)
+                    inRange = world->getMinDetachedFragmentDistance(actor.getPtr(), playerPos) <= actorsProcessingRange;
+                if (!inRange && !stats.isDead() && !stats.getKnockedDown() && !stats.isParalyzed())
                 {
                     MWMechanics::AiSequence& seq = stats.getAiSequence();
-                    alwaysActive = !seq.isEmpty() && seq.getActivePackage().alwaysActive();
+                    inRange = !seq.isEmpty() && seq.getActivePackage().alwaysActive();
                 }
-                const bool inRange = isPlayer || dist <= actorsProcessingRange || alwaysActive;
                 const int activeFlag = isPlayer ? 2 : 1; // Can be changed back to '2' to keep updating bounding boxes
                                                          // off screen (more accurate, but slower)
                 const int active = inRange ? activeFlag : 0;
@@ -2352,8 +2340,8 @@ namespace MWMechanics
 
                 world->setActorActive(actor.getPtr(), true);
 
-                const bool isDead = actor.getPtr().getClass().getCreatureStats(actor.getPtr()).isDead();
-                if (!isDead && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).isParalyzed())
+                const bool isDead = stats.isDead();
+                if (!isDead && stats.isParalyzed())
                     ctrl.skipAnim();
 
                 // Handle player last, in case a cell transition occurs by casting a teleportation spell

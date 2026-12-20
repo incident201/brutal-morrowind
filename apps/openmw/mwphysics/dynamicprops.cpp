@@ -360,9 +360,40 @@ namespace MWPhysics
             mSettlingMissiles.insert(body);
     }
 
+    JPH::ShapeRefC PhysicsTaskScheduler::getItemHull(
+        const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds)
+    {
+        // A shelf can be hit repeatedly while the items on it still block activation.
+        // Reuse only the immutable local shape. Poses, contacts and eligibility are
+        // checked again on every query. A record ID alone cannot identify modded meshes.
+        constexpr std::size_t maxCachedVertices = 4096;
+        if (vertices.size() > maxCachedVertices)
+            return Object::itemHull(vertices, scale, release, bounds);
+
+        {
+            std::lock_guard lock(mItemHullMutex);
+            for (const auto& entry : mItemHulls)
+                if (entry.mShape && entry.mScale == scale && entry.mRelease == release && entry.mVertices == vertices)
+                {
+                    bounds = entry.mBounds;
+                    return entry.mShape;
+                }
+        }
+
+        auto shape = Object::itemHull(vertices, scale, release, bounds);
+        if (shape)
+        {
+            std::lock_guard lock(mItemHullMutex);
+            mItemHulls[mNextItemHull] = { vertices, scale, release, bounds, shape };
+            mNextItemHull = (mNextItemHull + 1) % mItemHulls.size();
+        }
+        return shape;
+    }
+
     namespace
     {
-        Object::ReleasedHull buildReleasedHull(const ESM::ReleasedEquipmentState& release, float scale)
+        Object::ReleasedHull buildReleasedHull(
+            const ESM::ReleasedEquipmentState& release, float scale, PhysicsTaskScheduler* scheduler = nullptr)
         {
             std::size_t count = 0;
             for (const auto& drawable : release.mDrawables)
@@ -379,7 +410,9 @@ namespace MWPhysics
                     vertices.push_back(osg::Vec3f(value[0], value[1], value[2]) * residual);
             }
             Object::ReleasedHull hull;
-            hull.mShape = Object::itemHull(vertices, scale, true, hull.mBounds);
+            // Background jobs only own the snapshot and must not reference the scheduler.
+            hull.mShape = scheduler ? scheduler->getItemHull(vertices, scale, true, hull.mBounds)
+                                    : Object::itemHull(vertices, scale, true, hull.mBounds);
             return hull;
         }
     }
@@ -425,7 +458,8 @@ namespace MWPhysics
                 break;
             }
         }
-        object->makeReleasedDynamic(release.mMass, pending ? pending->mResult.get() : buildReleasedHull(release, scale));
+        object->makeReleasedDynamic(
+            release.mMass, pending ? pending->mResult.get() : buildReleasedHull(release, scale, this));
         auto* body = object->getCollisionObject();
         trackDynamicProp(*object, body);
         using State = ESM::ReleasedEquipmentMotion::State;

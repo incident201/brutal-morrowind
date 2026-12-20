@@ -115,7 +115,7 @@ local function update()
         shift, alt = input.getBooleanActionValue('BrutalSprint'), input.isAltPressed()
     end
     if types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
-        or (I.BrutalClinch and I.BrutalClinch.status().active) then
+        or (I.BrutalClinch and I.BrutalClinch.isActive()) then
         shift,alt=false,false
     end
     local fraction = fatigueFraction()
@@ -142,6 +142,8 @@ return {
     interfaceName = 'BrutalStamina',
     interface = {
         version = 2,
+        getGait = function() return gait end,
+        isSprinting = function() return sprinting end,
         status = function()
             return {
                 gait = gait,

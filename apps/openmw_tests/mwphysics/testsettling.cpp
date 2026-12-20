@@ -703,6 +703,49 @@ namespace
         return release;
     }
 
+    TEST_F(JoltWorld, ThinItemPaddingRebuildsTheHullWithoutLoweringTheRestingFace)
+    {
+        std::vector<osg::Vec3f> vertices;
+        for (float x : { -20.f, 20.f })
+            for (float y : { -3.f, 3.f })
+                for (float z : { 0.f, 0.1f })
+                    vertices.emplace_back(x, y, z);
+
+        for (bool released : { false, true })
+        {
+            JPH::AABox bounds;
+            const auto shape = mScheduler.getItemHull(vertices, 1.f, released, bounds);
+            ASSERT_NE(shape.GetPtr(), nullptr);
+            // Jolt reports local bounds relative to the center of mass.
+            auto box = shape->GetLocalBounds();
+            box.Translate(shape->GetCenterOfMass());
+            EXPECT_NEAR(box.mMin.GetZ(), 0.f, 0.001f);
+            EXPECT_NEAR(box.mMax.GetZ(), 2.f, 0.001f);
+        }
+    }
+
+    TEST_F(JoltWorld, ItemHullReuseRequiresMatchingVerticesScaleAndReleaseMode)
+    {
+        std::vector<osg::Vec3f> vertices{ { 0, 0, 0 }, { 10, 0, 0 }, { 0, 10, 0 }, { 0, 0, 10 } };
+        JPH::AABox bounds;
+        const auto first = mScheduler.getItemHull(vertices, 1.f, false, bounds);
+        ASSERT_NE(first.GetPtr(), nullptr);
+        const auto copy = vertices;
+        JPH::AABox restored;
+        EXPECT_EQ(mScheduler.getItemHull(copy, 1.f, false, restored).GetPtr(), first.GetPtr());
+        EXPECT_EQ(restored.mMin, bounds.mMin);
+        EXPECT_EQ(restored.mMax, bounds.mMax);
+        JPH::AABox scaled;
+        EXPECT_NE(mScheduler.getItemHull(vertices, 2.f, false, scaled).GetPtr(), first.GetPtr());
+        EXPECT_FLOAT_EQ(scaled.mMax.GetX(), 20.f);
+        JPH::AABox released;
+        EXPECT_NE(mScheduler.getItemHull(vertices, 1.f, true, released).GetPtr(), first.GetPtr());
+        vertices[1].x() = 12.f;
+        JPH::AABox changed;
+        EXPECT_NE(mScheduler.getItemHull(vertices, 1.f, false, changed).GetPtr(), first.GetPtr());
+        EXPECT_FLOAT_EQ(changed.mMax.GetX(), 12.f);
+    }
+
     TEST_F(JoltWorld, ReleasedHullMatchesOnlyTheCapturedPoseAndScale)
     {
         MWClass::Miscellaneous::registerSelf();
