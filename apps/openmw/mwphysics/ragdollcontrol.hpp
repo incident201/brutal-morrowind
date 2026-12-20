@@ -189,6 +189,7 @@ namespace MWPhysics
         float mLastKickMass = 0, mLastKickLocalSpeed = 0;
         JPH::Vec3 mLastKickVelocity{ 0, 0, 0 }, mLastKickPoint{ 0, 0, 0 };
         std::size_t mLastKickPart = 0;
+        std::vector<std::pair<std::size_t, unsigned>> mKickPositionOverrides;
         float mMaxSoftTorque = 0, mMaxToneTorque = 0, mMaxAddedAngularSpeed = 0;
         float mMaxSelfPenetration = 0, mCurrentSelfPenetration = 0;
         float mInitialAngularViolation = 0;
@@ -652,6 +653,19 @@ namespace MWPhysics
             mLastPrimaryAngularImpulse = plan->pointAngularImpulse;
             mLastKickMass = plan->mass;
             mLastKickLocalSpeed = plan->totalImpulse.Length() * inverseMass(*mBodies[part]);
+
+            // A point kick sized for the whole fragment can saturate a light limb's
+            // velocity. Give its island more position iterations for this update
+            // without reducing the kick or substepping the whole world.
+            constexpr unsigned kickPositionSteps = 12;
+            auto* motion = mBodies[part]->GetMotionProperties();
+            if (component.size() > 1 && mLastKickLocalSpeed > motion->GetMaxLinearVelocity()
+                && motion->GetNumPositionStepsOverride() < kickPositionSteps)
+            {
+                mKickPositionOverrides.emplace_back(part, motion->GetNumPositionStepsOverride());
+                motion->SetNumPositionStepsOverride(kickPositionSteps);
+            }
+
             mLastKickVelocity = velocity; mLastKickPoint = point; mLastKickPart = part;
             ++mFragmentKickCount;
             return true;
@@ -1246,6 +1260,7 @@ namespace MWPhysics
             mLastKickMass = old.mLastKickMass; mLastKickLocalSpeed = old.mLastKickLocalSpeed;
             mLastKickVelocity = old.mLastKickVelocity; mLastKickPoint = old.mLastKickPoint;
             mLastKickPart = old.mLastKickPart;
+            mKickPositionOverrides = old.mKickPositionOverrides;
             mFirstActiveStep = old.mFirstActiveStep;
             mAnatomy = old.mAnatomy;
             mDirtyContacts = old.mDirtyContacts;
@@ -1299,6 +1314,10 @@ namespace MWPhysics
 
         void afterStep(JPH::PhysicsSystem* world, float dt) override
         {
+            for (const auto& [part, steps] : mKickPositionOverrides)
+                mBodies[part]->GetMotionProperties()->SetNumPositionStepsOverride(steps);
+            mKickPositionOverrides.clear();
+
             unsigned active = 0;
             std::array<float, 7> peakVel{};
             std::array<float, 7> minVelZ{};

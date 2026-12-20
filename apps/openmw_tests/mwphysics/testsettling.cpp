@@ -1524,6 +1524,44 @@ namespace
         EXPECT_EQ(joint.constraint()->GetTwistMotorState(), JPH::EMotorState::Off);
     }
 
+    TEST_F(JoltWorld, SaturatedLimbKickOnlyRaisesPositionIterationsForOneUpdate)
+    {
+        auto* upper = add(new JPH::SphereShape(2), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* lower = add(new JPH::SphereShape(2), RVec3::sZero(), ObjectLayers::RAGDOLL);
+        auto* head = add(new JPH::SphereShape(2), RVec3(0, 0, 40), ObjectLayers::RAGDOLL);
+        const auto a = JPH::Mat44::sTranslation(Vec3(0, 0, -10));
+        const auto b = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        RagdollEnhancement::ConeTwist joint(*upper, *lower, a, b);
+        joint.configure(a, b, Vec3(.8f, .4f, .5f));
+        RagdollController rig;
+        rig.mWorld = &mWorld;
+        rig.mBodies = { upper, lower, head };
+        auto* motion = lower->GetMotionProperties();
+        motion->SetNumPositionStepsOverride(6);
+        const auto point = Vec3::sZero();
+        ASSERT_TRUE(rig.kick(1, point, Vec3(0, 0, -100), 1));
+        EXPECT_EQ(motion->GetNumPositionStepsOverride(), 6u);
+        ASSERT_TRUE(rig.kick(1, point, Vec3(0, 0, -1500), 2));
+        EXPECT_FLOAT_EQ(lower->GetLinearVelocity().GetZ(), -motion->GetMaxLinearVelocity());
+        EXPECT_TRUE(upper->GetLinearVelocity().IsNearZero());
+        EXPECT_GT(motion->GetNumPositionStepsOverride(), 6u);
+        EXPECT_EQ(upper->GetMotionProperties()->GetNumPositionStepsOverride(), 0u);
+        ASSERT_TRUE(rig.kick(1, point, Vec3(0, 0, -1500), 3));
+
+        // A cut can replace the controller between the kick and the next update.
+        RagdollController cut;
+        cut.mDetachedHead = head;
+        cut.inherit(rig, nullptr, &mWorld);
+        mWorld.AddConstraint(joint.constraint());
+        constexpr float dt = 1.f / 60;
+        step(1, dt);
+        cut.afterStep(&mWorld, dt);
+        mWorld.RemoveConstraint(joint.constraint());
+        EXPECT_EQ(motion->GetNumPositionStepsOverride(), 6u);
+        EXPECT_LT(((upper->GetCenterOfMassTransform() * a.GetTranslation())
+            - (lower->GetCenterOfMassTransform() * b.GetTranslation())).Length(), 1.f);
+    }
+
     TEST_F(JoltWorld, ResizingALimbPreservesTheElbowAcrossProfileChanges)
     {
         auto* upper = add(new JPH::SphereShape(1), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
