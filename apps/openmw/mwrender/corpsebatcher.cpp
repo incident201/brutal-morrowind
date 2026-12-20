@@ -270,6 +270,11 @@ namespace MWRender
                 const unsigned int mask = node.getNodeMask();
                 if (mask == 0 || node.getName() == "Brutal Invisible Pipeline Prewarm")
                     return false;
+                // NIFs may keep empty transforms for hidden shadow shapes. These
+                // have no renderable descendants. Keep checking nonempty hidden
+                // branches because a visibility controller may reveal them later.
+                if (mask == Mask_UpdateVisitor && node.asTransform() && !node.asTransform()->getNumChildren())
+                    return false;
                 if (SceneUtil::BatchStateUtil::hasDynamicCallbacks(node.getStateSet()))
                 {
                     mValid = false;
