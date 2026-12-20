@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <ctime>
+#include <exception>
 #include <thread>
 
 #include "components/debug/debuglog.hpp"
@@ -674,10 +675,10 @@ namespace MWPhysics
 
         // Use the same worker pool for independent casts and constraint islands.
         // Each phase has a barrier before changing bodies or publishing results.
-        template <class F>
+        template <std::size_t BatchSize = 4, class F>
         void parallelFor(JPH::JobSystem& jobs, std::size_t count, F&& f)
         {
-            const auto numJobs = std::min<std::size_t>(jobs.GetMaxConcurrency(), (count + 3) / 4);
+            const auto numJobs = std::min<std::size_t>(jobs.GetMaxConcurrency(), (count + BatchSize - 1) / BatchSize);
             if (numJobs < 2)
             {
                 for (std::size_t i = 0; i < count; ++i)
@@ -701,6 +702,28 @@ namespace MWPhysics
             jobs.WaitForJobs(barrier);
             jobs.DestroyBarrier(barrier);
         }
+    }
+
+    void PhysicsTaskScheduler::buildRagdollShapes(std::size_t count, const std::function<void(std::size_t)>& build)
+    {
+        // A single hand or foot hull already costs more than a batch of casts.
+        // Keep exceptions inside the barrier until all workers release the pose.
+        std::exception_ptr error;
+        std::mutex errorMutex;
+        parallelFor<1>(*mJobs, count, [&](std::size_t i) {
+            try
+            {
+                build(i);
+            }
+            catch (...)
+            {
+                std::lock_guard lock(errorMutex);
+                if (!error)
+                    error = std::current_exception();
+            }
+        });
+        if (error)
+            std::rethrow_exception(error);
     }
 
     void BodyActivationTracker::onActivated(const JPH::BodyID& id)

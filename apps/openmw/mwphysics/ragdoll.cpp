@@ -25,6 +25,7 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -1167,6 +1168,15 @@ namespace MWPhysics
         osg::Vec3f animatedMomentum;
         float totalAnimatedMass = 0.f;
 
+        struct Extremity
+        {
+            std::size_t mIndex;
+            const std::vector<osg::Vec3f>& mVertices;
+        };
+        std::vector<Extremity> extremities;
+        extremities.reserve(surfaceVertices.size());
+        std::array<JPH::RMat44, std::size(sPartDefs)> transforms;
+        mParts.reserve(std::size(sPartDefs));
         for (const PartDef& def : sPartDefs)
         {
             auto part = std::make_unique<Part>(actor, &mLivingRagdoll);
@@ -1194,14 +1204,30 @@ namespace MWPhysics
                     && !actor.getClass().getCreatureStats(actor).mWristWound.active())
                 || def.mBone == "Bip01 L Calf" || def.mBone == "Bip01 R Calf")
                 if (const auto found = surfaceVertices.find(def.mEnd); found != surfaceVertices.end())
-                    part->mEnhancedShape = makeExtremityShape(*static_cast<const JPH::CapsuleShape*>(part->mShape.GetPtr()),
-                        bodyWorld, found->second, part->mExtremityVertices);
+                    extremities.push_back({ mParts.size(), found->second });
             const osg::Matrixf bodyMatrix=osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.GetQuaternion()))
                 *osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.GetTranslation()));
             part->mRenderFromBody=bones.find(def.mBone)->second*osg::Matrixf::inverse(bodyMatrix);
 
             part->mRelativeDensity = def.mDensity;
-            makeBody(*part, bodyWorld, def.mMass);
+            transforms[mParts.size()] = bodyWorld;
+            mParts.push_back(std::move(part));
+        }
+
+        // Each hull reads the captured pose and writes only its own part. Keep
+        // scene access, body IDs and momentum accumulation in skeleton order.
+        mTaskScheduler->buildRagdollShapes(extremities.size(), [&](std::size_t i) {
+            const auto& [index, vertices] = extremities[i];
+            auto& part = *mParts[index];
+            part.mEnhancedShape = makeExtremityShape(*static_cast<const JPH::CapsuleShape*>(part.mShape.GetPtr()),
+                transforms[index], vertices, part.mExtremityVertices);
+        });
+
+        for (std::size_t i = 0; i < mParts.size(); ++i)
+        {
+            const PartDef& def = sPartDefs[i];
+            const auto& part = mParts[i];
+            makeBody(*part, transforms[i], def.mMass);
 
             // The first-person camera is anchored to this bone. Limit spin in
             // the solver so the view stays aligned with the actual body.
@@ -1222,8 +1248,6 @@ namespace MWPhysics
             else if (!contact && def.mBone == "Bip01 Pelvis")
                 partVelocity += Misc::Convert::toJolt<JPH::Vec3>(kick) * 0.6f;
             part->mBody->SetLinearVelocityClamped(partVelocity);
-
-            mParts.push_back(std::move(part));
         }
         mInheritedVelocity += animatedMomentum / totalAnimatedMass;
         if (contact)

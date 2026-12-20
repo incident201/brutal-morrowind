@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -106,6 +107,8 @@ namespace MWPhysics
         void guardSuperKickSpawn(const std::vector<JPH::Body*>& bodies);
         void setWater(bool enabled, float height);
 
+        // Wait for every independent shape before the caller registers any bodies.
+        void buildRagdollShapes(std::size_t count, const std::function<void(std::size_t)>& build);
         void addRagdollBodies(const std::vector<JPH::Body*>& bodies,
             const std::vector<RagdollEnhancement::ConeTwist*>& constraints, RagdollStepAction* action,
             JPH::Vec3Arg safeAnchor, RagdollStart placement, std::optional<float> savedBottom = std::nullopt,
