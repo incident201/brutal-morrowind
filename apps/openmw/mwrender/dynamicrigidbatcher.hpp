@@ -49,8 +49,8 @@ namespace MWRender
     ///   2. Non-skinned rigid parts attached to active Skeleton bones (Mask_Actor)
     ///
     /// Built on SceneUtil::BatchStateUtil and SceneUtil::DynamicRigidBatchDrawable:
-    ///   - Zero shader edits; 100% compatible with graphics mods (normal/parallax/PBR/glow/
-    ///     custom shaders/shadows/reflections/post-processing).
+    ///   - Reuses compatible StateSets and shaders. Eligibility depends on the inherited
+    ///     state, geometry layout and callbacks of each branch.
     ///   - Per-piece fallback: transparent, animated, MorphGeometry, RigGeometry, enchanted
     ///     glow, particle, light, SurfaceDecals, and callback-driven branches remain untouched
     ///     on the standard OSG scene graph.
@@ -231,6 +231,13 @@ namespace MWRender
             std::uint32_t emptyFrames = 0;
         };
 
+        struct MergedPlan;
+        void gatherProps();
+        std::uint32_t gatherActors(unsigned int frameNumber);
+        void publishMerged(std::uint64_t frameTag, const std::vector<MergedPlan>& plans,
+            std::size_t vertexBytes, std::size_t indexCount, std::size_t vertexCount);
+        osg::BoundingBoxf prepareInstances(
+            const PartitionBucket& part, SceneUtil::DynamicRigidBatchDrawable::FrameSlot& slot);
         void applyHiddenState(PropEntry& entry, bool hide);
         void applyHiddenState(ActorEntry& entry, bool hide);
         bool collectPropEntry(PropEntry& entry);

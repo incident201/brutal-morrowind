@@ -298,7 +298,9 @@ namespace MWRender
         mutable unsigned int mRagdollCacheStructureVersion = 0;
         bool mRagdollPose = false;
         bool mRagdollAsleep = false;
-        bool mBakedInCorpseBatch = false;
+        enum class CorpseBatchState { Unregistered, Pending, Published };
+        CorpseBatchState mCorpseBatchState = CorpseBatchState::Unregistered;
+        unsigned char mSnapshotRetryDelay = 0;
         unsigned mRagdollSleepFrames = 0;
         CorpseBatcher* mCorpseBatcher = nullptr;
         std::shared_ptr<float> mRagdollRecoveryProgress;
@@ -662,8 +664,9 @@ namespace MWRender
         void setCorpseBatcher(CorpseBatcher* batcher) { mCorpseBatcher = batcher; }
         bool isRagdollPose() const { return mRagdollPose; }
         bool isRagdollAsleep() const { return mRagdollAsleep; }
-        bool isBakedInCorpseBatch() const { return mBakedInCorpseBatch; }
-        void setBakedInCorpseBatch(bool baked) { mBakedInCorpseBatch = baked; }
+        bool isBakedInCorpseBatch() const { return mCorpseBatchState == CorpseBatchState::Published; }
+        bool hasCorpseRegistration() const { return mCorpseBatchState != CorpseBatchState::Unregistered; }
+        friend class CorpseBatcher;
         bool isRagdollRecovering() const { return mRagdollRecoveryProgress != nullptr; }
         // Current world-space hand/foot surfaces, including equipped gloves/boots.
         // Called once after beginRagdollPose freezes their descendant transforms.

@@ -2,6 +2,8 @@
 
 #include <osg/GraphicsContext>
 
+#include "batchstream.hpp"
+
 namespace SceneUtil
 {
     namespace
@@ -56,5 +58,6 @@ namespace SceneUtil
     {
         auto [itr, _] = sGLExtensions.emplace(graphicsContext->getState()->get<osg::GLExtensions>());
         (*itr)->addObserver(&GLExtensionsObserver::sInstance);
+        BatchStream::checkContext(*graphicsContext->getState());
     }
 }

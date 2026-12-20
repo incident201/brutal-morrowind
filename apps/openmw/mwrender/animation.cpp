@@ -1389,8 +1389,6 @@ namespace MWRender
 
     Animation::~Animation()
     {
-        if (mCorpseBatcher)
-            mCorpseBatcher->unbake(mPtr.mRef);
         removeStuckProjectiles();
         removeFromSceneImpl();
     }
@@ -1414,7 +1412,8 @@ namespace MWRender
         if (!sleeping)
         {
             mRagdollSleepFrames = 0;
-            if (mBakedInCorpseBatch && mCorpseBatcher)
+            mSnapshotRetryDelay = 0;
+            if (hasCorpseRegistration() && mCorpseBatcher)
                 mCorpseBatcher->unbake(mPtr.mRef);
             if (mRagdollAsleep)
             {
@@ -1429,9 +1428,14 @@ namespace MWRender
             return;
         if (mRagdollAsleep)
         {
+            if (mSnapshotRetryDelay)
+            {
+                --mSnapshotRetryDelay;
+                return;
+            }
             // Retry batching periodically once a corpse that slept off-screen has been skinned
             // or when registration was deferred by the per-frame CorpseBatcher budget.
-            if (!mBakedInCorpseBatch && (++mRagdollSleepFrames & 1u) == 0 && mCorpseBatcher
+            if (!hasCorpseRegistration() && (++mRagdollSleepFrames & 1u) == 0 && mCorpseBatcher
                 && mPtr.getRefData().getBaseNode() && mPtr.getRefData().getBaseNode()->getNodeMask() != 0)
                 mCorpseBatcher->registerSleeping(mPtr, this);
             return;
@@ -2575,7 +2579,7 @@ namespace MWRender
     {
         if (poses.empty())
             return;
-        if (mRagdollAsleep || mBakedInCorpseBatch)
+        if (mRagdollAsleep || hasCorpseRegistration())
             setRagdollSleeping(false);
         const unsigned int skelVer = mSkeleton ? mSkeleton->getStructureVersion() : 0;
         bool cacheValid = mRagdollBoneNodeCache.size() == poses.size()
@@ -2829,6 +2833,7 @@ namespace MWRender
     {
         if (!mRagdollPose)
             return;
+        setRagdollSleeping(false);
         ActiveControllersVector recovery;
         if (recoveryDuration>0.f)
         {
@@ -4690,13 +4695,14 @@ namespace MWRender
 
     void Animation::removeFromScene()
     {
+        // Only the scene owner may touch the batch registry. Destruction can run in UnrefQueue.
+        if (mCorpseBatcher)
+            mCorpseBatcher->unbake(mPtr.mRef);
         removeFromSceneImpl();
     }
 
     void Animation::removeFromSceneImpl()
     {
-        if (mCorpseBatcher)
-            mCorpseBatcher->unbake(mPtr.mRef);
         if (mGlowLight != nullptr)
             mInsert->removeChild(mGlowLight);
 

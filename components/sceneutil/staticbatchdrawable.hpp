@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_SCENEUTIL_STATICBATCHDRAWABLE_H
 #define OPENMW_COMPONENTS_SCENEUTIL_STATICBATCHDRAWABLE_H
 
+#include "batchmaterial.hpp"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -23,10 +25,6 @@
 
 namespace SceneUtil
 {
-    /// Interns an immutable osg::Uniform (no update/event callbacks) by (name, type, count, value bytes)
-    /// so identical uniforms across StateSets share a single pointer and avoid redundant glUniform* calls.
-    osg::ref_ptr<const osg::Uniform> internImmutableUniform(const osg::Uniform* src);
-
     /// Generic geometry input piece for StaticBatchBuilder.
     /// Positions/normals/tangents must already be transformed into batch-local coordinates.
     struct StaticBatchInput
@@ -66,12 +64,7 @@ namespace SceneUtil
     class StaticBatchDrawable : public osg::Drawable
     {
     public:
-        static constexpr std::size_t kMaxTexUnits = 8;
-
-        struct MaterialUniformSet
-        {
-            std::vector<osg::ref_ptr<const osg::Uniform>> uniforms;
-        };
+        static constexpr std::size_t kMaxTexUnits = BatchTextureUnits;
 
         struct Slice
         {
@@ -182,41 +175,6 @@ namespace SceneUtil
 
         StaticBatchBuildResult build(const std::vector<const StaticBatchInput*>& inputs) const;
     };
-
-    /// Reusable state-compatibility, partition-key, and partition-StateSet utilities shared across
-    /// StaticBatchDrawable (CorpseBatcher, static batching) and DynamicSkinBatch (active RigGeometry batching).
-    namespace BatchStateUtil
-    {
-        bool isEligibleForMultiDrawBatch(const osg::StateSet* ss);
-        std::string buildPartitionKey(const osg::StateSet* ss, bool hasNormals, bool hasTangents, bool hasColors,
-            std::uint8_t uvMask, std::uint32_t extraTag = 0);
-        std::string buildSubBatchKey(const osg::StateSet* ss);
-        const osg::ref_ptr<const osg::Uniform>& getKnownDefaultUniform(const std::string& name);
-        bool isKnownVaryingMaterialUniform(const std::string& name);
-
-        struct PartitionStateResult
-        {
-            osg::ref_ptr<osg::StateSet> partitionStateSet;
-            std::vector<std::string> varyingUniformNames;
-            std::vector<osg::ref_ptr<const osg::Uniform>> baseUniforms;
-            std::array<unsigned int, StaticBatchDrawable::kMaxTexUnits> samplerNameIDs{};
-            std::uint8_t usedTexUnitMask = 0;
-            bool hasAlphaTest = false;
-        };
-
-        PartitionStateResult buildPartitionStateSet(
-            const osg::StateSet* sampleStateSet, const std::vector<const osg::StateSet*>& subGroupStateSets);
-
-        struct LocalFrustum
-        {
-            osg::Vec4f planes[5];
-            int count = 4;
-        };
-
-        LocalFrustum extractLocalFrustum(const osg::Matrixd& mv, const osg::Matrixd& proj);
-        bool intersectsFrustum(const osg::BoundingBoxf& bb, const LocalFrustum& frustum);
-        osg::BoundingBoxf transformBoundingBox(const osg::BoundingBoxf& localBox, const osg::Matrixd& mat);
-    }
 }
 
 #endif

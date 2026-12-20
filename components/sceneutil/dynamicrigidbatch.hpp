@@ -17,7 +17,8 @@
 #include <osg/Texture>
 #include <osg/Uniform>
 
-#include <components/sceneutil/staticbatchdrawable.hpp>
+#include "batchstream.hpp"
+#include "batchmaterial.hpp"
 
 namespace SceneUtil
 {
@@ -27,11 +28,8 @@ namespace SceneUtil
     ///
     /// Architecture & mod-safety guarantees:
     ///   - Zero shader modifications: uses OpenMW's (or any graphics mod's) unmodified osg::Program.
-    ///   - Zero per-frame vertex transforms or VBO uploads: static prototype vertices/normals/
-    ///     tangents/colors/UVs/indices are packed once per unique prototype into an immutable
-    ///     static VBO/EBO; moving instances update only per-frame world matrices.
-    ///   - 3-frame lock-free ring buffer (each slot retains a shared_ptr<const Snapshot>) so
-    ///     MainThread updates and prototype rebuilds never race with DrawThreadPerContext.
+    ///   - Static prototype buffers for individual instances, CPU-transformed streaming
+    ///     buffers for groups of small meshes. Both publish immutable frames through BatchSlot.
     ///   - Per-subbatch and per-instance Gribb-Hartmann frustum culling preserves culling
     ///     granularity across main, shadow, reflection, and RTT cameras.
     ///   - Full OSG GL state cache restoration/invalidation on drawImplementation() exit
@@ -39,8 +37,8 @@ namespace SceneUtil
     class DynamicRigidBatchDrawable : public osg::Drawable
     {
     public:
-        static constexpr std::size_t kMaxTexUnits = StaticBatchDrawable::kMaxTexUnits;
-        static constexpr std::size_t kRingSize = 4;
+        static constexpr std::size_t kMaxTexUnits = BatchTextureUnits;
+        static constexpr std::size_t kRingSize = BatchRingSize;
 
         struct PrototypeSlice
         {
@@ -68,7 +66,7 @@ namespace SceneUtil
             std::array<osg::ref_ptr<osg::Vec2Array>, 4> uvs;
             osg::ref_ptr<osg::DrawElementsUInt> indices;
 
-            std::vector<StaticBatchDrawable::MaterialUniformSet> materials;
+            std::vector<MaterialUniformSet> materials;
             std::vector<osg::ref_ptr<const osg::Uniform>> baseUniforms;
             std::vector<SubBatchInfo> subBatches;
             std::vector<PrototypeSlice> prototypes;
@@ -114,23 +112,6 @@ namespace SceneUtil
             std::uint32_t totalIndices = 0;
         };
 
-        /// Shared 4-frame streaming VBO/EBO pool for merged world-space dynamic rigid batches.
-        /// MainThread writes disjoint slices into a free ring slot before renderingTraversals();
-        /// DrawThread uploads once per frame per GL context and reuses across main, shadow,
-        /// water reflection, and refraction passes.
-        struct StreamPoolReservation
-        {
-            unsigned int slotIndex = 0;
-            std::uint64_t tag = 0;
-            std::uint8_t* vertexBase = nullptr;
-            std::uint32_t* indexBase = nullptr;
-            bool valid = false;
-        };
-
-        static StreamPoolReservation beginStreamFrame(
-            std::uint64_t frameTag, std::size_t totalVertexBytes, std::size_t totalIndexCount);
-        static void commitStreamFrame(const StreamPoolReservation& res);
-
         DynamicRigidBatchDrawable();
         explicit DynamicRigidBatchDrawable(osg::StateSet* stateSet, osg::Node::NodeMask mask);
         DynamicRigidBatchDrawable(
@@ -138,15 +119,13 @@ namespace SceneUtil
 
         META_Object(SceneUtil, DynamicRigidBatchDrawable)
 
-        struct FrameSlot
+        struct FrameSlot : BatchSlot
         {
             std::shared_ptr<const Snapshot> snapshot;
             std::vector<DrawItem> items;
             std::vector<SubBatchRange> subRanges;
             MergedStreamBinding merged;
             osg::BoundingBoxf totalBounds;
-            std::atomic<std::uint64_t> frameTag{ 0 };
-            mutable std::atomic<std::uint32_t> activeReaders{ 0 };
         };
 
         /// Acquires a free ring slot for zero-allocation MainThread writing.
@@ -157,12 +136,6 @@ namespace SceneUtil
         void commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag,
             const std::shared_ptr<const Snapshot>& snapshot, const osg::BoundingBoxf& totalBounds);
 
-        /// Publishes a frame's visible rigid instances into the lock-free 4-frame ring buffer.
-        /// Must be called on MainThread before renderingTraversals().
-        void publishFrame(std::uint64_t frameTag, std::shared_ptr<const Snapshot> snapshot,
-            std::vector<DrawItem>&& items, std::vector<SubBatchRange>&& subRanges,
-            const osg::BoundingBoxf& totalBounds);
-
         /// Marks the batch empty for this frame without dropping allocated vectors.
         void publishEmpty(std::uint64_t frameTag);
 
@@ -172,7 +145,6 @@ namespace SceneUtil
         osg::BoundingBox computeBoundingBox() const override;
 
     private:
-        void updateBoundsHysteresis(const osg::BoundingBoxf& totalBounds);
 
         std::array<FrameSlot, kRingSize> mFrames;
         std::atomic<std::uint64_t> mLatestFrameTag{ 0 };

@@ -21,6 +21,7 @@ namespace osgUtil
 
 namespace SceneUtil
 {
+    class BatchReadGuard;
     class Skeleton;
     class Bone;
     struct DynamicSkinBatch;
@@ -199,7 +200,14 @@ namespace SceneUtil
         osg::Matrixf evaluateCachedSkinTransform() const;
         osg::Matrixf evaluateRigToSkeletonMatrix() const;
         bool getLastSkinnedRigLocalPositions(
-            const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch) const;
+            const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch,
+            BatchReadGuard& guard) const;
+        std::optional<EvaluatedSkin> evaluateSkin(const osg::Matrixf& xform,
+            const std::vector<osg::Matrixf>& boneMats, bool positionsOnly) const;
+        static std::shared_ptr<DynamicSkinBatch> rebuildSkeletonBatch(
+            Skeleton* skel, const std::vector<RigGeometry*>& queuedRigs);
+        void queueSkinning();
+        static void runSkinTasks(unsigned int frameNumber, bool prof);
 
         osg::ref_ptr<osg::Geometry> mGeometry[2];
         osg::Geometry* getGeometry(unsigned int frame) const;
@@ -243,6 +251,7 @@ namespace SceneUtil
             std::size_t posByteOffset = 0;
             std::size_t vertCount = 0;
             osg::Matrixf localToOut;
+            osg::Matrixf skinTransform;
             bool localToOutIsIdentity = true;
         };
         StreamedView mStreamedView;

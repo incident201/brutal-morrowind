@@ -30,6 +30,7 @@ namespace MWWorld
 
 namespace SceneUtil
 {
+    class Skeleton;
     class StaticBatchDrawable;
     class UnrefQueue;
 }
@@ -54,9 +55,6 @@ namespace MWRender
 
         CorpseBatcher(const osg::ref_ptr<osg::Group>& rootNode, SceneUtil::UnrefQueue& unrefQueue);
         ~CorpseBatcher();
-
-        /// Returns true if the corpse's skinned geometry is ready to snapshot.
-        bool canSnapshot(const MWWorld::Ptr& ptr, const Animation& anim) const;
 
         /// Snapshot a sleeping corpse into a spatial batch bucket.
         /// Returns true if accepted into a bucket (or already batched).
@@ -130,6 +128,9 @@ namespace MWRender
             Kind kind = Kind::Corpse;
             osg::observer_ptr<osg::Node> baseNode;
             osg::observer_ptr<Animation> animation;
+            osg::observer_ptr<SceneUtil::Skeleton> skeleton;
+            unsigned int structureVersion = 0;
+            unsigned int poseVersion = 0;
             osg::Node::NodeMask savedNodeMask = 0;
             bool hidden = false;
             osg::Vec3d anchor;
@@ -192,8 +193,7 @@ namespace MWRender
             bool urgentIndexPatch = false; // Lightweight index-only swap needed synchronously.
         };
 
-        bool snapshotCorpse(osg::Node& baseNode, std::vector<BakedPiece>& outPieces);
-        bool snapshotProp(osg::Node& baseNode, std::vector<BakedPiece>& outPieces);
+        bool snapshot(Kind kind, osg::Node& baseNode, std::vector<BakedPiece>& outPieces);
         std::uint64_t assignBucket(const MWWorld::CellStore* cell, Kind kind, const osg::Vec3f& pos);
         void rebuildBucket(Bucket& bucket);
         void patchBucketIndices(Bucket& bucket);

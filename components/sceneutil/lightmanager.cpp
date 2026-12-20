@@ -1,6 +1,6 @@
 #include "lightmanager.hpp"
 #include "renderprofiler.hpp"
-#include "staticbatchdrawable.hpp"
+#include "batchmaterial.hpp"
 
 #include <algorithm>
 #include <cstring>

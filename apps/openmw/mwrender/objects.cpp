@@ -6,6 +6,7 @@
 
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/algorithm.hpp>
+#include <components/sceneutil/batchsettings.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/unrefqueue.hpp>
 #include <components/sceneutil/userdata.hpp>
@@ -31,15 +32,22 @@ namespace MWRender
         : mRootNode(rootNode)
         , mResourceSystem(resourceSystem)
         , mUnrefQueue(unrefQueue)
-        , mCorpseBatcher(std::make_unique<CorpseBatcher>(rootNode, unrefQueue))
-        , mDynamicRigidBatcher(std::make_unique<DynamicRigidBatcher>(rootNode, unrefQueue))
         , mWeaponPreloader(std::make_shared<NpcWeaponPreloader>(*resourceSystem, workQueue))
     {
-        mCorpseBatcher->setDynamicRigidBatcher(mDynamicRigidBatcher.get());
+        const auto& modes = SceneUtil::BatchSettings::get();
+        if (modes.rigid)
+            mDynamicRigidBatcher = std::make_unique<DynamicRigidBatcher>(rootNode, unrefQueue);
+        if (modes.sleeping)
+        {
+            mCorpseBatcher = std::make_unique<CorpseBatcher>(rootNode, unrefQueue);
+            mCorpseBatcher->setDynamicRigidBatcher(mDynamicRigidBatcher.get());
+        }
     }
 
     Objects::~Objects()
     {
+        for (auto& [ref, animation] : mObjects)
+            animation->setCorpseBatcher(nullptr);
         if (mCorpseBatcher)
             mCorpseBatcher->setDynamicRigidBatcher(nullptr);
         mDynamicRigidBatcher.reset();
@@ -223,6 +231,7 @@ namespace MWRender
         const auto iter = mObjects.find(ptr.mRef);
         if (iter != mObjects.end())
         {
+            iter->second->setCorpseBatcher(nullptr);
             iter->second->removeFromScene();
             mUnrefQueue.push(std::make_shared<osg::ref_ptr<Animation>>(std::move(iter->second)));
             mObjects.erase(iter);
@@ -271,6 +280,7 @@ namespace MWRender
                     ptr.getClass().getContainerStore(ptr).setContListener(nullptr);
                 }
 
+                iter->second->setCorpseBatcher(nullptr);
                 iter->second->removeFromScene();
                 mUnrefQueue.push(std::make_shared<osg::ref_ptr<Animation>>(std::move(iter->second)));
                 iter = mObjects.erase(iter);

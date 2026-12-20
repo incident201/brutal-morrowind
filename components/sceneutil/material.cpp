@@ -1,5 +1,5 @@
 #include "material.hpp"
-#include "staticbatchdrawable.hpp"
+#include "batchmaterial.hpp"
 
 #include <algorithm>
 

@@ -144,7 +144,8 @@ add_component_dir (sceneutil
     lightmanager lightutil positionattitudetransform workqueue pathgridutil waterutil writescene serialize optimizer
     detourdebugdraw navmesh agentpath animblendrules shadow mwshadowtechnique recastmesh shadowsbin osgacontroller rtt
     screencapture depth color riggeometryosgaextension extradata unrefqueue lightcommon clearcolor
-    cullsafeboundsvisitor keyframe nodecallback templateref textkeymap userdata glextensions fog texmat material staticbatchdrawable dynamicrigidbatch
+    cullsafeboundsvisitor keyframe nodecallback templateref textkeymap userdata glextensions fog texmat material
+    batchsettings batchexecutor batchgeometry batchmaterial batchdrawstate batchstream staticbatchdrawable dynamicrigidbatch skinbatch skinbatchdrawables
     )
 
 add_component_dir (nif
