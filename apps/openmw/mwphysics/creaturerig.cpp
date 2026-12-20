@@ -3517,22 +3517,21 @@ namespace MWPhysics
         return buildPartHulls(groups, mRadius, thickness, false);
     }
 
-    std::vector<CreatureHull> CreatureRigPart::fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const
+    std::vector<CreatureRigPart::HullTransform> CreatureRigPart::captureHullPose(
+        const MWRender::Animation* animation) const
     {
-        if (!mHullFit)
+        if (!mHullFit || !animation)
             return {};
-        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(actor);
-        const auto* owner = animation ? animation->getNode(mBone) : nullptr;
+        const auto* owner = animation->getNode(mBone);
         if (!owner)
             return {};
 
         // Evaluate each welded child in its parent's local frame. Taking
         // the relative path avoids subtracting two large world positions
         // on the mainland. No live node or pose is kept in the model cache.
-        const auto& fit = *mHullFit;
-        std::vector<CreatureHullFit::Group> groups;
-        float movement2 = 0.f;
-        for (const auto& child : fit.mChildren)
+        std::vector<HullTransform> pose;
+        pose.reserve(mHullFit->mChildren.size());
+        for (const auto& child : mHullFit->mChildren)
         {
             const auto* node = animation->getNode(child.mBone);
             if (!node)
@@ -3545,10 +3544,22 @@ namespace MWPhysics
             if (it == path.end())
                 continue;
             const auto local = SceneUtil::computeLocalToWorldUnmasked(osg::NodePath(it + 1, path.end()));
-            const auto deform = child.mPartToBone * osg::Matrixf(local);
-            if (groups.empty())
-                groups = fit.mGroups;
-            for (auto& point : groups[child.mGroup].mPoints)
+            pose.push_back({ child.mGroup, child.mPartToBone * osg::Matrixf(local) });
+        }
+        return pose;
+    }
+
+    std::vector<CreatureHull> CreatureRigPart::fitAnimatedHulls(
+        std::span<const HullTransform> pose, osg::Vec3f& center) const
+    {
+        if (pose.empty() || !mHullFit)
+            return {};
+        const auto& fit = *mHullFit;
+        auto groups = fit.mGroups;
+        float movement2 = 0.f;
+        for (const auto& [group, deform] : pose)
+        {
+            for (auto& point : groups[group].mPoints)
             {
                 const osg::Vec3f posed = point * deform;
                 if (!isFiniteVec(posed))

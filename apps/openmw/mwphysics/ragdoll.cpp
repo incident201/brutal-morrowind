@@ -1643,24 +1643,39 @@ namespace MWPhysics
                 humanoidAnatomical = false;
         }
 
-        bool scattered = false;
-        osg::Vec3f animatedMomentum;
-        for (std::size_t partIdx = 0; partIdx < rig.mParts.size(); ++partIdx)
+        // Capture the welded children's transforms before dispatch. Workers only
+        // read the rig and bone snapshot, never the actor or its scene graph.
+        struct PartBuild
         {
+            std::vector<CreatureRigPart::HullTransform> mPose;
+            JPH::RMat44 mBodyWorld;
+            osg::Matrixf mRenderFromBody;
+            JPH::ShapeRefC mShape;
+            float mSize;
+            bool mScattered = false;
+        };
+        std::vector<PartBuild> builds(rig.mParts.size());
+        const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(actor);
+        for (std::size_t i = 0; i < builds.size(); ++i)
+            builds[i].mPose = rig.mParts[i].captureHullPose(animation);
+
+        mTaskScheduler->buildRagdollShapes(builds.size(), [&](std::size_t partIdx) {
             const auto& def = rig.mParts[partIdx];
+            auto& build = builds[partIdx];
             const osg::Matrixf& bone = boneAt(def);
             const osg::Vec3f scale = bone.getScale();
             const float size = (std::abs(scale.x()) + std::abs(scale.y()) + std::abs(scale.z())) / 3.f;
             if (!std::isfinite(size) || size <= 1e-3f)
                 throw std::runtime_error("Invalid creature bone scale: " + def.mBone);
+            build.mSize = size;
 
             auto localCenter = def.mCenter;
-            const auto posedHulls = def.fitAnimatedHulls(actor, localCenter);
+            const auto posedHulls = def.fitAnimatedHulls(build.mPose, localCenter);
             // Ordinary limb flexion leaves the torso near its pivot.
             // A disassembled death mesh can move it by more than its
             // entire length, invalidating the upright anatomical frame.
             if (def.mParent < 0 && placement != RagdollStart::Active && isBipedRig && !posedHulls.empty())
-                scattered = localCenter.length() > def.mCenter.length() + 2.f * (def.mRadius + def.mHalfLength);
+                build.mScattered = localCenter.length() > def.mCenter.length() + 2.f * (def.mRadius + def.mHalfLength);
             const osg::Vec3f center = localCenter * bone;
             osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, bone);
             for (int i = 0; i < 3; ++i)
@@ -1669,26 +1684,39 @@ namespace MWPhysics
             if (axisWorld.normalize() < 1e-6f)
                 axisWorld = osg::Vec3f(0, 0, 1);
 
-            auto part = std::make_unique<Part>(actor, &mLivingRagdoll);
-            part->mBone = def.mBone;
-            part->mParent = def.mParent;
-
-            const auto bodyWorld = JPH::RMat44::sRotationTranslation(JPH::Quat::sFromTo(JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld)),
+            build.mBodyWorld = JPH::RMat44::sRotationTranslation(
+                JPH::Quat::sFromTo(JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld)),
                 Misc::Convert::toJolt<JPH::RVec3>(center));
-            const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bodyWorld.GetQuaternion()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(bodyWorld.GetTranslation()));
-            part->mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
+            const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(build.mBodyWorld.GetQuaternion()))
+                * osg::Matrixf::translate(Misc::Convert::toOsg(build.mBodyWorld.GetTranslation()));
+            build.mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
 
             // Keep each fitted convex piece. Concave creature parts then
             // participate in sweeps, contacts and buoyancy with the same shape.
-            part->mShape = makeCreatureShape(posedHulls.empty() ? def.mHulls : posedHulls, part->mRenderFromBody);
-            if (!part->mShape)
-                part->mShape = new JPH::CapsuleShape(std::max(def.mHalfLength * size, .05f),
+            build.mShape = makeCreatureShape(posedHulls.empty() ? def.mHulls : posedHulls, build.mRenderFromBody);
+            if (!build.mShape)
+                build.mShape = new JPH::CapsuleShape(std::max(def.mHalfLength * size, .05f),
                     std::max(def.mRadius * size, 1.5f));
+        });
 
+        // Assign body IDs and accumulate mass in the original skeleton order.
+        bool scattered = false;
+        osg::Vec3f animatedMomentum;
+        mParts.reserve(builds.size());
+        for (std::size_t partIdx = 0; partIdx < builds.size(); ++partIdx)
+        {
+            const auto& def = rig.mParts[partIdx];
+            auto& build = builds[partIdx];
+            scattered |= build.mScattered;
+            auto part = std::make_unique<Part>(actor, &mLivingRagdoll);
+            part->mBone = def.mBone;
+            part->mParent = def.mParent;
+            part->mRenderFromBody = build.mRenderFromBody;
+            part->mShape = std::move(build.mShape);
+            const float size = build.mSize;
             const float mass = std::max(0.25f, def.mMass * std::pow(size, 2.25f));
             part->mRelativeDensity = density;
-            makeBody(*part, bodyWorld, mass);
+            makeBody(*part, build.mBodyWorld, mass);
             // Give long chains and wide wings a larger solver budget only
             // in the Jolt islands they touch. Ordinary props and NPCs keep
             // the cheaper profile.

@@ -80,7 +80,13 @@ namespace MWPhysics
         // their source points, shared by every instance of the model.
         std::shared_ptr<const CreatureHullFit> mHullFit;
         std::vector<CreatureHull> fitCutHulls(std::vector<osg::Vec3f> vertices) const;
-        std::vector<CreatureHull> fitAnimatedHulls(const MWWorld::Ptr& actor, osg::Vec3f& center) const;
+        struct HullTransform
+        {
+            std::size_t mGroup;
+            osg::Matrixf mDeform;
+        };
+        std::vector<HullTransform> captureHullPose(const MWRender::Animation* animation) const;
+        std::vector<CreatureHull> fitAnimatedHulls(std::span<const HullTransform> pose, osg::Vec3f& center) const;
     };
 
     struct CreatureRig
