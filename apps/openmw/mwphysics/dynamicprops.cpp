@@ -16,6 +16,7 @@
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <stdexcept>
 
 namespace MWPhysics
@@ -359,11 +360,72 @@ namespace MWPhysics
             mSettlingMissiles.insert(body);
     }
 
+    namespace
+    {
+        Object::ReleasedHull buildReleasedHull(const ESM::ReleasedEquipmentState& release, float scale)
+        {
+            std::size_t count = 0;
+            for (const auto& drawable : release.mDrawables)
+                count += drawable.mVertices.size();
+            if (count < 4 || count > ESM::ReleasedEquipmentState::MaxVertices)
+                throw std::runtime_error("Invalid released equipment geometry");
+
+            std::vector<osg::Vec3f> vertices;
+            vertices.reserve(count);
+            for (const auto& drawable : release.mDrawables)
+            {
+                const osg::Matrixf residual(drawable.mTransform.data());
+                for (const auto& value : drawable.mVertices)
+                    vertices.push_back(osg::Vec3f(value[0], value[1], value[2]) * residual);
+            }
+            Object::ReleasedHull hull;
+            hull.mShape = Object::itemHull(vertices, scale, true, hull.mBounds);
+            return hull;
+        }
+    }
+
+    struct PendingEquipmentHull
+    {
+        std::shared_ptr<const ESM::ReleasedEquipmentState> mSnapshot;
+        float mScale;
+        std::future<Object::ReleasedHull> mResult;
+    };
+
+    std::shared_ptr<PendingEquipmentHull> PhysicsTaskScheduler::prepareReleasedEquipment(
+        const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale)
+    {
+        if (mJobs->GetMaxConcurrency() < 2)
+            return {};
+
+        // Only immutable vertex data crosses the thread boundary. If preparation
+        // fails, get() rethrows at the normal scene insertion / rollback point.
+        auto task = std::make_shared<std::packaged_task<Object::ReleasedHull()>>(
+            [snapshot, scale] { return buildReleasedHull(*snapshot, scale); });
+        auto pending = std::make_shared<PendingEquipmentHull>(snapshot, scale, task->get_future());
+        std::erase_if(mPendingEquipmentHulls, [](const auto& entry) { return entry.expired(); });
+        mPendingEquipmentHulls.emplace_back(pending);
+        mJobs->CreateJob("Released equipment hull", JPH::Color::sBlue, [task] { (*task)(); });
+        return pending;
+    }
+
     void PhysicsTaskScheduler::addReleasedObject(
-        const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass)
+        const std::shared_ptr<Object>& object, const ESM::ReleasedEquipmentState& release)
     {
         object->commitPositionChange();
-        object->makeReleasedDynamic(mass, vertices, {}, {});
+        const float scale = object->getPtr().getCellRef().getScale();
+        // Loaded items and single-threaded worlds use the same builder inline.
+        // Match the exact captured pose, never just the weapon's record ID.
+        std::shared_ptr<PendingEquipmentHull> pending;
+        for (const auto& entry : mPendingEquipmentHulls)
+        {
+            auto job = entry.lock();
+            if (job && job->mSnapshot.get() == &release && job->mScale == scale && job->mResult.valid())
+            {
+                pending = std::move(job);
+                break;
+            }
+        }
+        object->makeReleasedDynamic(release.mMass, pending ? pending->mResult.get() : buildReleasedHull(release, scale));
         auto* body = object->getCollisionObject();
         trackDynamicProp(*object, body);
         using State = ESM::ReleasedEquipmentMotion::State;

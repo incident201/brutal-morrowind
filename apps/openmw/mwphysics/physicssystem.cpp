@@ -1110,6 +1110,12 @@ namespace MWPhysics
         mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin, vertices);
     }
 
+    std::shared_ptr<PendingEquipmentHull> PhysicsSystem::prepareReleasedEquipment(
+        const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale)
+    {
+        return mTaskScheduler->prepareReleasedEquipment(snapshot, scale);
+    }
+
     void PhysicsSystem::addReleasedEquipment(const MWWorld::Ptr& ptr)
     {
         if (!Settings::game().mBrutalEquipmentPhysics) return;
@@ -1118,15 +1124,6 @@ namespace MWPhysics
             throw std::runtime_error("Invalid released equipment descriptor");
         if (mObjects.contains(ptr.mRef))
             return;
-        std::vector<osg::Vec3f> vertices;
-        for (const auto& drawable : release->mDrawables)
-        {
-            const osg::Matrixf residual(drawable.mTransform.data());
-            for (const auto& value : drawable.mVertices)
-            {
-                vertices.push_back(osg::Vec3f(value[0], value[1], value[2]) * residual);
-            }
-        }
         auto shape = std::make_shared<Resource::PhysicsShape>();
         // createDynamic builds the physical hull once in the item's local frame.
         shape->mCollisionShape = new JPH::EmptyShape();
@@ -1138,7 +1135,7 @@ namespace MWPhysics
         auto instance = Resource::makeInstance(shape);
         auto object = std::make_shared<Object>(ptr, instance, ptr.getRefData().getBaseNode()->getAttitude(),
             Layers::WORLD, mTaskScheduler.get());
-        mTaskScheduler->addReleasedObject(object, vertices, release->mMass);
+        mTaskScheduler->addReleasedObject(object, *release);
         mObjects.emplace(ptr.mRef, std::move(object));
     }
 
@@ -1159,6 +1156,15 @@ namespace MWPhysics
     {
         const auto found = mRagdolls.find(actor.mRef);
         return found != mRagdolls.end() && found->second->getEquipmentFrame(left, frame, linear, angular);
+    }
+
+    std::pair<osg::Vec3f, osg::Vec3f> PhysicsSystem::getReleasedEquipmentVelocity(const MWWorld::Ptr& item) const
+    {
+        const auto found = mObjects.find(item.mRef);
+        if (found == mObjects.end() || !found->second->isDynamic())
+            return {};
+        const auto* body = found->second->getCollisionObject();
+        return { Misc::Convert::toOsg(body->GetLinearVelocity()), Misc::Convert::toOsg(body->GetAngularVelocity()) };
     }
 
     std::vector<osg::Vec3f> PhysicsSystem::getReleasedEquipmentState(const MWWorld::Ptr& item) const

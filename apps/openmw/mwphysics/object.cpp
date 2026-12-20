@@ -220,22 +220,24 @@ namespace MWPhysics
         return {};
     }
 
-    void Object::createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
-        const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release)
+    void Object::createDynamic(float mass, const std::vector<osg::Vec3f>& vertices, const ReleasedHull* release)
     {
         if (!std::isfinite(mass) || mass <= 0.f || mass > 500.f || (release && mass < 0.05f))
             throw std::runtime_error("Invalid dynamic item mass");
 
         JPH::ShapeRefC shape;
         JPH::AABox bounds;
-        if (mScenery)
+        if (release)
+        {
+            shape = release->mShape;
+            bounds = release->mBounds;
+        }
+        else if (mScenery)
             shape = sceneryShape();
         else if (vertices.size() >= 4 && vertices.size() <= 262144)
-            shape = itemHull(vertices, mScale, release, bounds);
+            shape = itemHull(vertices, mScale, false, bounds);
         else
         {
-            if (release)
-                throw std::runtime_error("Invalid released equipment geometry");
             const auto* original = mPhysicsBody->GetShape();
             bounds = original->GetLocalBounds();
             bounds.Translate(original->GetCenterOfMass());
@@ -258,13 +260,8 @@ namespace MWPhysics
         const auto rotation = mPhysicsBody->GetRotation();
         JPH::BodyCreationSettings settings(shape, mPhysicsBody->GetPosition(), rotation,
             JPH::EMotionType::Dynamic, mScenery ? ObjectLayers::FURNITURE : ObjectLayers::PROP);
-        settings.mAngularVelocity = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
-        settings.mLinearVelocity = Misc::Convert::toJolt<JPH::Vec3>(frameLinearVelocity)
-            + settings.mAngularVelocity.Cross(rotation * shape->GetCenterOfMass());
-        if (settings.mLinearVelocity.IsNaN() || settings.mAngularVelocity.IsNaN()
-            || settings.mLinearVelocity.LengthSq() > 2000.f * 2000.f
-            || settings.mAngularVelocity.LengthSq() > 200.f * 200.f)
-            throw std::runtime_error("Invalid dynamic item motion");
+        // Released motion is validated and applied by setReleasedObjectMotion
+        // after the world reference and its owner have both been resolved.
         const bool paper = !mScenery && !release && isPaperProp(getPtr());
         JPH::Vec3 sheetNormal = JPH::Vec3::sAxisZ();
         bool isSheet = false;
@@ -289,7 +286,7 @@ namespace MWPhysics
         if (mScenery)
             configureFurnishing(settings, mass);
         else
-            configureProp(settings, mass, release, isSheet);
+            configureProp(settings, mass, release != nullptr, isSheet);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
 
         JPH::Body* body = mTaskScheduler->createPhysicsBody(settings);
@@ -310,22 +307,21 @@ namespace MWPhysics
     void Object::makeDynamic(float mass)
     {
         if (!isDynamic())
-            createDynamic(mass, {}, {}, {}, false);
+            createDynamic(mass, {});
     }
 
-    void Object::makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
-        const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity)
+    void Object::makeReleasedDynamic(float mass, const ReleasedHull& hull)
     {
         if (isDynamic())
             throw std::runtime_error("Released equipment already has a rigid body");
-        createDynamic(mass, vertices, frameLinearVelocity, angularVelocity, true);
+        createDynamic(mass, {}, &hull);
     }
 
     void Object::makeGrabbableDynamic(float mass, const std::vector<osg::Vec3f>& vertices)
     {
         mass = std::clamp(mass, .03f, 500.f);
         if (!isDynamic())
-            createDynamic(mass, vertices, {}, {}, false);
+            createDynamic(mass, vertices);
         else
         {
             restoreDynamicProperties(mass);

@@ -73,8 +73,12 @@ namespace MWPhysics
         osg::Quat sackPose() const;
         void makeStatic();
         // Release-only geometry is already expressed in this item's rigid local frame.
-        void makeReleasedDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
-            const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity);
+        struct ReleasedHull
+        {
+            JPH::ShapeRefC mShape;
+            JPH::AABox mBounds;
+        };
+        void makeReleasedDynamic(float mass, const ReleasedHull& hull);
         void makeGrabbableDynamic(float mass, const std::vector<osg::Vec3f>& vertices);
         static JPH::ShapeRefC itemHull(
             const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds);
@@ -121,8 +125,7 @@ namespace MWPhysics
         std::shared_ptr<const SceneryShape> mScenery;
         std::unique_ptr<SackJoint> mSack;
         void createStatic();
-        void createDynamic(float mass, const std::vector<osg::Vec3f>& vertices,
-            const osg::Vec3f& frameLinearVelocity, const osg::Vec3f& angularVelocity, bool release);
+        void createDynamic(float mass, const std::vector<osg::Vec3f>& vertices, const ReleasedHull* release = nullptr);
         JPH::ShapeRefC scaledShape(bool movement = false) const;
         float mDynamicInitialScale = 1.f;
         float mDynamicMass = 0.f;

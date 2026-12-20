@@ -59,7 +59,9 @@ namespace MWPhysics
         void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
             const std::vector<osg::Vec3f>& vertices = {});
-        void addReleasedObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices, float mass);
+        std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(
+            const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale);
+        void addReleasedObject(const std::shared_ptr<Object>& object, const ESM::ReleasedEquipmentState& release);
         void setReleasedObjectMotion(const std::shared_ptr<Object>& object, const osg::Vec3f& linear,
             const osg::Vec3f& angular, const std::vector<JPH::Body*>& gripBodies);
         std::vector<osg::Vec3f> readReleasedObject(const std::shared_ptr<Object>& object) const;
@@ -304,6 +306,7 @@ namespace MWPhysics
         std::unique_ptr<DynamicsStepListener> mStepListener;
         std::unique_ptr<JPH::TempAllocator> mAllocator;
         std::unique_ptr<JPH::JobSystem> mJobs;
+        std::vector<std::weak_ptr<PendingEquipmentHull>> mPendingEquipmentHulls;
         JPH::PhysicsSystem mWorld;
         struct RagdollBodyState : DynamicTransformHistory
         {

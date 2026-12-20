@@ -2871,6 +2871,7 @@ namespace MWWorld
             bool allowGroundFallback = false;
             ESM::RefNum sourceObjectId;
             std::shared_ptr<const ESM::ReleasedEquipmentState> snapshot;
+            std::shared_ptr<MWPhysics::PendingEquipmentHull> hull;
             osg::Matrixf shieldProjectilesToDropped;
         };
         std::vector<Candidate> candidates;
@@ -2987,6 +2988,13 @@ namespace MWWorld
                 candidate.position = getGroundDropPosition(ptr);
                 candidate.error = 0.f;
             }
+            else if (dead && !player && !isCreature && !candidate.bound && !candidates.empty()
+                && candidates.front().snapshot && !candidates.front().bound)
+            {
+                // Build the first item inline. Later hulls can run while that
+                // item is inserted, without dispatching lone weapons.
+                candidate.hull = mPhysics->prepareReleasedEquipment(candidate.snapshot, item.getCellRef().getScale());
+            }
             candidates.push_back(std::move(candidate));
         }
         const auto release = [&](const Candidate& candidate, bool& retryOnGround) {
@@ -3054,7 +3062,7 @@ namespace MWWorld
                         throw std::runtime_error("Released equipment scene preparation failed");
                     if (candidate.snapshot)
                     {
-                        if (!getAnimation(dropped) || mPhysics->getReleasedEquipmentState(dropped).size() < 4)
+                        if (!getAnimation(dropped))
                             throw std::runtime_error("Released equipment physics preparation failed");
                         mPhysics->initializeReleasedEquipment(dropped, ptr, candidate.linear, candidate.angular);
                         retryOnGround = false;
@@ -3083,12 +3091,11 @@ namespace MWWorld
                 publish();
                 if (!dropped.isEmpty())
                 {
-                    const auto dynamics = candidate.snapshot ? mPhysics->getReleasedEquipmentState(dropped)
-                                                             : std::vector<osg::Vec3f>();
+                    const auto [linear, angular] = candidate.snapshot ? mPhysics->getReleasedEquipmentVelocity(dropped)
+                                                                     : std::pair<osg::Vec3f, osg::Vec3f>{};
                     auto& entries = mRagdollDroppedItems[ptr.getCellRef().getRefNum()];
                     entries.push_back({ SafePtr(dropped), candidate.item.getCellRef().getRefId(), candidate.slot,
-                        dynamics.size() > 2 ? dynamics[1] : osg::Vec3f(), dynamics.size() > 2 ? dynamics[2] : osg::Vec3f(),
-                        candidate.error,
+                        linear, angular, candidate.error,
                         float(candidate.item.getCellRef().getCharge()), float(dropped.getCellRef().getCharge()),
                         candidate.item.getCellRef().getEnchantmentCharge(), dropped.getCellRef().getEnchantmentCharge(), true,
                         candidate.sourceObjectId });

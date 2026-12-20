@@ -32,6 +32,7 @@
 #include <apps/openmw/mwworld/livecellref.hpp>
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadnpc.hpp>
+#include <components/esm3/releasedequipmentstate.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <components/resource/physicsshape.hpp>
 #include <components/terrain/landgrid.hpp>
@@ -690,6 +691,47 @@ namespace
         EXPECT_TRUE(mWorld.WereBodiesInContact(item->GetID(), grip->GetID()));
     }
 
+    std::shared_ptr<ESM::ReleasedEquipmentState> releasedWeapon()
+    {
+        auto release = std::make_shared<ESM::ReleasedEquipmentState>();
+        release->mMass = 3.f;
+        auto& drawable = release->mDrawables.emplace_back();
+        for (float x : { -1.f, 1.f })
+            for (float y : { -1.f, 1.f })
+                for (float z : { -12.f, 12.f })
+                    drawable.mVertices.push_back({ x, y, z });
+        return release;
+    }
+
+    TEST_F(JoltWorld, ReleasedHullMatchesOnlyTheCapturedPoseAndScale)
+    {
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("dropped_weapon");
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = item.mId;
+        MWWorld::LiveCellRef<ESM::Miscellaneous> live(ref, &item);
+        auto source = std::make_shared<Resource::PhysicsShape>();
+        source->mCollisionShape = new JPH::BoxShape(Vec3(1, 1, 12));
+        auto object = std::make_shared<Object>(
+            MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
+
+        auto invalid = releasedWeapon();
+        invalid->mDrawables.front().mVertices.clear();
+        const auto failed = mScheduler.prepareReleasedEquipment(invalid, 1.f);
+        auto release = releasedWeapon();
+        release->mDrawables.front().mTransform[12] = 5.f;
+        const auto differentScale = mScheduler.prepareReleasedEquipment(release, 2.f);
+        EXPECT_THROW(mScheduler.addReleasedObject(object, *invalid), std::runtime_error);
+        ASSERT_FALSE(object->isDynamic());
+        mScheduler.addReleasedObject(object, *release);
+        const auto* shape = object->getCollisionObject()->GetShape();
+        EXPECT_NEAR(shape->GetCenterOfMass().GetX(), 5.f, .01f);
+        EXPECT_NEAR(shape->GetLocalBounds().GetExtent().GetZ(), 12.f, .01f);
+    }
+
     TEST_F(JoltWorld, ReleasedWeaponHitsStandingActorWithoutStoppingMovement)
     {
         MWClass::Miscellaneous::registerSelf();
@@ -704,12 +746,9 @@ namespace
         source->mCollisionShape = new JPH::BoxShape(Vec3(1, 1, 12));
         auto object = std::make_shared<Object>(
             MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
-        std::vector<osg::Vec3f> vertices;
-        for (float x : { -1.f, 1.f })
-            for (float y : { -1.f, 1.f })
-                for (float z : { -12.f, 12.f })
-                    vertices.emplace_back(x, y, z);
-        mScheduler.addReleasedObject(object, vertices, 3.f);
+        const auto release = releasedWeapon();
+        const auto pending = mScheduler.prepareReleasedEquipment(release, 1.f);
+        mScheduler.addReleasedObject(object, *release);
         mWorld.SetGravity(Vec3::sZero());
         auto* actor = add(new JPH::BoxShape(Vec3(6, 6, 30)), RVec3(14, 0, 0), ObjectLayers::ACTOR);
 

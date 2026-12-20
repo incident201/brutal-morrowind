@@ -57,6 +57,11 @@ namespace JPH
     class Shape;
 }
 
+namespace ESM
+{
+    struct ReleasedEquipmentState;
+}
+
 namespace ESMTerrain
 {
     class LandObject;
@@ -69,6 +74,7 @@ namespace MWPhysics
     class Object;
     class Actor;
     class Ragdoll;
+    struct PendingEquipmentHull;
     struct WalkingFeet;
     struct SceneryShape;
     struct GripSurface;
@@ -427,11 +433,15 @@ namespace MWPhysics
         void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         float getDynamicMass(const MWWorld::ConstPtr& ptr) const;
+        // Keep the ticket alive until the item is inserted or the transfer is abandoned.
+        std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(
+            const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale);
         void addReleasedEquipment(const MWWorld::Ptr& ptr);
         void initializeReleasedEquipment(const MWWorld::Ptr& item, const MWWorld::Ptr& actor,
             const osg::Vec3f& linear, const osg::Vec3f& angular);
         bool getRagdollEquipmentFrame(const MWWorld::Ptr& actor, bool left,
             osg::Matrixf& frame, osg::Vec3f& linear, osg::Vec3f& angular) const;
+        std::pair<osg::Vec3f, osg::Vec3f> getReleasedEquipmentVelocity(const MWWorld::Ptr& item) const;
         std::vector<osg::Vec3f> getReleasedEquipmentState(const MWWorld::Ptr& item) const;
         void moveDynamicObjects();
         enum class RagdollSpawn { Death, SavedPose, LegacyPose, MissingPose, RejectedPose, Separated };
