@@ -69,6 +69,7 @@ namespace MWRender
 {
     class SkyManager;
     class Animation;
+    class NpcAnimation;
     class Camera;
     class PostProcessor;
 }
@@ -115,6 +116,15 @@ namespace MWWorld
         std::vector<int> mESMVersions; // the versions of esm files
 
         std::string mCurrentWorldSpace;
+
+        struct StrikeContact;
+        struct StrikeItems;
+        StrikeContact sweepPlayerStrike(const Ptr& player, const osg::Vec3f& origin, const osg::Vec3f& from,
+            const osg::Vec3f& to, float radius, bool ragdolls, bool props, bool floorStrike,
+            StrikeItems* sharedItems = nullptr) const;
+        void updatePlayerShieldBash(MWRender::NpcAnimation& animation);
+        bool resolvePlayerStrike(const Ptr& player, const StrikeContact& hit, const osg::Vec3f& direction,
+            const osg::Vec3f& aimHoriz, const PlayerKickSweepInput& input, bool bash);
 
         std::unique_ptr<MWWorld::Player> mPlayer;
         std::unique_ptr<MWPhysics::PhysicsSystem> mPhysics;

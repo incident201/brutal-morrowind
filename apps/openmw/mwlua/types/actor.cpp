@@ -34,6 +34,7 @@
 #include "apps/openmw/mwrender/npcanimation.hpp"
 #include "apps/openmw/mwrender/npcblood.hpp"
 #include "apps/openmw/mwworld/class.hpp"
+#include "apps/openmw/mwworld/player.hpp"
 #include "apps/openmw/mwworld/datetimemanager.hpp"
 #include "apps/openmw/mwworld/inventorystore.hpp"
 #include "apps/openmw/mwworld/worldmodel.hpp"
@@ -796,6 +797,25 @@ namespace MWLua
             if (!actorAnim)
                 return sol::nullopt;
             return actorAnim->getProceduralKickElevation();
+        };
+        actor["armBrutalShieldBash"] = [context](const SelfObject& self, const Object& shield, float speed,
+                                           bool props, bool ragdolls) {
+            if (self.ptr() != MWMechanics::getPlayer())
+                throw std::runtime_error("armBrutalShieldBash requires player SELF");
+            MWWorld::Player::ShieldBash bash;
+            bash.mShield = shield.ptr().getCellRef().getRefId();
+            bash.mPushSpeed = std::isfinite(speed) ? std::clamp(speed, 1.f, 1000.f) : 300.f;
+            bash.mDynamicProps = props;
+            bash.mRagdolls = ragdolls;
+            context.mLuaManager->addAction([bash] {
+                MWBase::Environment::get().getWorld()->getPlayer().mShieldBash = bash;
+            }, "ArmBrutalShieldBash");
+        };
+        actor["cancelBrutalShieldBash"] = [context](const SelfObject& self) {
+            if (self.ptr() == MWMechanics::getPlayer())
+                context.mLuaManager->addAction([] {
+                    MWBase::Environment::get().getWorld()->getPlayer().mShieldBash.reset();
+                }, "CancelBrutalShieldBash");
         };
         actor["armBrutalPlayerKick"] = [context](const SelfObject& self, sol::table opts) {
             if (self.ptr() != MWMechanics::getPlayer())

@@ -1,7 +1,9 @@
 #ifndef GAME_MWWORLD_PLAYER_H
 #define GAME_MWWORLD_PLAYER_H
 
+#include <array>
 #include <map>
+#include <optional>
 
 #include "../mwworld/livecellref.hpp"
 
@@ -54,6 +56,19 @@ namespace MWWorld
         std::map<ESM::RefId, float> mSaveAttributes;
 
     public:
+        // Transient, armed by the player script for a single shield thrust. Never serialized.
+        struct ShieldBash
+        {
+            ESM::RefId mShield;
+            float mPushSpeed = 300.f;
+            bool mDynamicProps = true;
+            bool mRagdolls = true;
+            float mPreviousTime = -1.f;
+            osg::Vec3f mPreviousPosition;
+            std::array<osg::Vec3f, 3> mPreviousPoints;
+        };
+        std::optional<ShieldBash> mShieldBash;
+
         enum class WeaponWipeRequest
         {
             None,

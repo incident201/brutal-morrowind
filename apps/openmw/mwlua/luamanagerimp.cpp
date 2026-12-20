@@ -1309,7 +1309,7 @@ namespace MWLua
                 data["superKickAccepted"] = superKickAccepted;
             }
             data["head"] = head;
-            sendLocalEvent(player, "BrutalPlayerKickResolved", data);
+            sendLocalEvent(player, result.starts_with("bash-") ? "BrutalPlayerBashResolved" : "BrutalPlayerKickResolved", data);
         });
     }
 

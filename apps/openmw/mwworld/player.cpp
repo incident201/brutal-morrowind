@@ -273,6 +273,7 @@ namespace MWWorld
 
     void Player::clear()
     {
+        mShieldBash.reset();
         ESM::CellRef cellRef;
         cellRef.blank();
         cellRef.mRefID = ESM::RefId::stringRefId("Player");

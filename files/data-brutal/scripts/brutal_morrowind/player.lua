@@ -15,6 +15,7 @@ local C = require('scripts.brutal_morrowind.config')
 local cooldown, windup = 0, nil
 local activeKick, activeKickSpeed
 local nativeKickSweep = type(types.Actor.armBrutalPlayerKick) == 'function'
+local nativeBashSweep = type(types.Actor.armBrutalShieldBash) == 'function'
 local lastKickContact, lastKickDirection = nil, nil
 
 -- Bullet time: during the finisher's slow motion the kick keeps real-time speed,
@@ -132,6 +133,7 @@ local function sceneryTarget(direction, bash, aimed)
     end
 end
 
+-- Older engines without native strike sweeps still need the Lua target selectors.
 local function choosePropTargets(direction)
     local eyePos, aimForward = propAimVectors()
     local physMask = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.Door + nearby.COLLISION_TYPE.HeightMap
@@ -160,8 +162,10 @@ local function choosePropTargets(direction)
                     flatDist = flatDist, aimDot = aimDot, aimed = aimed, floorKick = floorKick,
                 }
                 reachable[#reachable + 1] = entry
-                if (aimed or floorKick) and hasPropLos(eyePos, item, center, halfSize.z, radius, physMask, kickVisualTarget) then
-                    entry.hasLos = true
+                if aimed or floorKick then
+                    entry.hasLos = hasPropLos(eyePos, item, center, halfSize.z, radius, physMask, kickVisualTarget)
+                end
+                if entry.hasLos then
                     if aimed then
                         local score = (item == kickVisualTarget and 10 or 0) + aimDot - eyeDist * 0.0005
                         if score > aimScore then aimBest, aimScore = entry, score end
@@ -188,7 +192,12 @@ local function choosePropTargets(direction)
         if entry.item ~= primary.item then
             local d = (entry.center - primary.center):length()
             if d <= clusterRadius or (entry.aimed and entry.aimDot >= 0.86) or (entry.floorKick and d <= 60) then
-                if entry.hasLos or hasPropLos(eyePos, entry.item, entry.center, entry.halfZ, entry.radius, physMask, kickVisualTarget) then
+                -- A failed ray test is also conclusive within this strike.
+                if entry.hasLos == nil then
+                    entry.hasLos = hasPropLos(eyePos, entry.item, entry.center, entry.halfZ, entry.radius,
+                        physMask, kickVisualTarget)
+                end
+                if entry.hasLos then
                     cluster[#cluster + 1] = { item = entry.item, center = entry.center, dist = d }
                 end
             end
@@ -571,14 +580,20 @@ local function tryBash()
     -- kick, slide, and shield bash share uniform stamina and exhaustion rules.
     spendActionStamina(C.bashStaminaCost)
     bashVisualTarget = nil
-    bashVisualSeq = bashVisualSeq + 1
-    local visualSeq = bashVisualSeq
-    local visualEye, visualForward = propAimVectors()
-    nearby.asyncCastRenderingRay(async:callback(function(hit)
-        if visualSeq == bashVisualSeq and bashWindup and hit and hit.hit and isKickableItem(hit.hitObject) then
-            bashVisualTarget = hit.hitObject
-        end
-    end), visualEye, visualEye + visualForward * (math.min(C.reach, 130) + 30), {ignore = self})
+    if nativeBashSweep then
+        bashWindup = nil
+        types.Actor.armBrutalShieldBash(self, shield, C.bashPushSpeed,
+            physicsAvailable and settings.get('dynamicProps') == true, settings.get('ragdollEnabled') == true)
+    else
+        bashVisualSeq = bashVisualSeq + 1
+        local visualSeq = bashVisualSeq
+        local visualEye, visualForward = propAimVectors()
+        nearby.asyncCastRenderingRay(async:callback(function(hit)
+            if visualSeq == bashVisualSeq and bashWindup and hit and hit.hit and isKickableItem(hit.hitObject) then
+                bashVisualTarget = hit.hitObject
+            end
+        end), visualEye, visualEye + visualForward * (math.min(C.reach, 130) + 30), {ignore = self})
+    end
     I.AnimationController.playBlendedAnimation('brutal_shieldbash', {
         priority = animation.PRIORITY.Scripted, blendMask = animation.BLEND_MASK.UpperBody,
         startPoint = 0, speed = bash, autoDisable = true, loops = 0,
@@ -663,13 +678,17 @@ local function update(dt)
         end
     end
     if not settings.get('shieldBashEnabled') or werewolf then
-        if bash then animation.cancel(self,'brutal_shieldbash') end
+        if bash then
+            animation.cancel(self,'brutal_shieldbash')
+            if nativeBashSweep then types.Actor.cancelBrutalShieldBash(self) end
+        end
         bash,bashWindup,guardPress,bashVisualTarget=nil,nil,nil,nil
     end
     if pairedAction()then
         -- A queued local hit must not leak into the paired action after its
         -- animation was rejected by native ownership.
         if activeKick and nativeKickSweep then types.Actor.cancelBrutalPlayerKick(self) end
+        if bash and nativeBashSweep then types.Actor.cancelBrutalShieldBash(self) end
         windup,bash,bashWindup,activeKick,activeKickSpeed,bashVisualTarget=nil,nil,nil,nil,nil,nil
         pendingKickProps, bootStrike = nil, nil
     end
@@ -801,6 +820,25 @@ return {
         BrutalPhysicsAvailable = function(data)
             physicsAvailable, superKickAvailable = data.available, data.superKick == true
         end,
+        BrutalPlayerBashResolved = function(data)
+            if not settings.get('shieldBashEnabled') then return end
+            bashes = bashes + 1
+            lastResult = data.result
+            lastKickContact, lastKickDirection = data.hitPos, data.direction
+            local target = data.target
+            if data.result == 'bash-hit' and target and target:isValid() then
+                -- The engine has already applied the impulse at the shield contact.
+                target:sendEvent('Hit', {
+                    attacker = self, successful = true, sourceType = 'melee', strength = 1,
+                    brutalBash = shieldSound(),
+                    damage = {health = C.bashHealthDamage, fatigue = C.bashFatigueDamage},
+                    hitPos = data.hitPos,
+                })
+                target:sendEvent('BrutalKickImpactTrack', {attacker = self, speed = C.bashPushSpeed})
+            elseif data.result ~= 'bash-miss' and settings.get('combatSounds') then
+                core.sound.playSound3d(shieldSound() or 'Brutal Shield Wood', self)
+            end
+        end,
         BrutalPlayerKickResolved = function(data)
             if not settings.get('kickEnabled') then return end
             lastResult = data.result or 'miss'
@@ -852,6 +890,7 @@ return {
         onLoad = function(data)
             core.sendGlobalEvent('BrutalPhysicsQuery', {player = self})
             if nativeKickSweep then types.Actor.cancelBrutalPlayerKick(self) end
+            if nativeBashSweep then types.Actor.cancelBrutalShieldBash(self) end
             cooldown = data and math.min(C.cooldown, math.max(0, data.cooldown or 0)) or 0
             windup, lastResult, pendingKickProps = nil, 'ready', nil
             bash, bashWindup = nil, nil
