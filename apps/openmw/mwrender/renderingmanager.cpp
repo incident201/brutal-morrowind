@@ -1388,6 +1388,15 @@ namespace MWRender
 
     namespace
     {
+        // A traversal below the camera has no view matrix. Without a world-space eye,
+        // a terrain cache miss can synchronously build paged geometry around (0, 0, 0).
+        void intersectWorld(osg::Node& root, osgUtil::IntersectionVisitor& visitor, const osg::Vec3f& eye)
+        {
+            visitor.setReferenceEyePoint(eye);
+            visitor.setReferenceEyePointCoordinateFrame(osgUtil::Intersector::MODEL);
+            root.accept(visitor);
+        }
+
         // Only surfaces that never move keep blood: statics, merged static
         // chunks and terrain. Doors, containers, items and actors are skipped.
         constexpr unsigned BloodSurfaceMask = ~0u
@@ -1414,10 +1423,9 @@ namespace MWRender
         intersector->setPrimitiveMask(osgUtil::PolytopeIntersector::TRIANGLE_PRIMITIVES);
         intersector->setIntersectionLimit(osgUtil::Intersector::NO_LIMIT);
         auto visitor = getIntersectionVisitor(intersector, true, true);
-        // Terrain is sampled from its heights below: an intersection pass over the
-        // terrain quad tree would build a new set of terrain chunks for every point.
+        // Heights are sampled below, but paged statics still traverse the terrain tree.
         visitor->setTraversalMask(BloodSurfaceMask & ~Mask_Terrain);
-        mRootNode->accept(*visitor);
+        intersectWorld(*mRootNode, *visitor, center);
         const MWWorld::Ptr player = mPlayerAnimation->getPtr();
         if (player.isInCell() && (player.getCell()->getCell()->isExterior()))
         {
@@ -1505,9 +1513,7 @@ namespace MWRender
 
         auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList);
         static_cast<IntersectionVisitorWithIgnoreList*>(visitor.get())->setSkipRagdolls(skipRagdolls);
-        visitor->setReferenceEyePoint(origin);
-        visitor->setReferenceEyePointCoordinateFrame(osgUtil::Intersector::MODEL);
-        mRootNode->accept(*visitor);
+        intersectWorld(*mRootNode, *visitor, origin);
 
         RayResult result = getIntersectionResult(intersector, mIntersectionVisitor, ignoreList, melee);
         if (melee && !ignoreActors && Settings::game().mDarkMessiahNpcCombat)
@@ -1567,7 +1573,8 @@ namespace MWRender
         osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector(
             new osgUtil::LineSegmentIntersector(osgUtil::LineSegmentIntersector::MODEL, origin, dest));
         intersector->setIntersectionLimit(osgUtil::LineSegmentIntersector::LIMIT_NEAREST);
-        mRootNode->accept(*getIntersectionVisitor(intersector, true, true, false, {}, true));
+        auto visitor = getIntersectionVisitor(intersector, true, true, false, {}, true);
+        intersectWorld(*mRootNode, *visitor, origin);
 
         SurfaceResult result;
         if (!intersector->containsIntersections())
@@ -1609,8 +1616,12 @@ namespace MWRender
     std::vector<float> RenderingManager::findSegmentCandidates(
         std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets)
     {
+        if (segments.empty())
+            return {};
+
         osg::ref_ptr<SwordSegmentIntersector> intersector = new SwordSegmentIntersector(segments, buckets);
-        mRootNode->accept(*getIntersectionVisitor(intersector, true, true));
+        auto visitor = getIntersectionVisitor(intersector, true, true);
+        intersectWorld(*mRootNode, *visitor, segments.front().first);
         return intersector->ratios();
     }
 
