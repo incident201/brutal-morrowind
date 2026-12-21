@@ -49,7 +49,7 @@ namespace MWPhysics
 
     ActorConvexCallback sweepHelper(const JPH::BodyID actor, const JPH::RVec3& from, const JPH::RVec3& to,
         const JPH::PhysicsSystem* physicsSystem, bool actorFilter, const int collisionMask,
-        JPH::EBackFaceMode trianglesBackFaceMode)
+        JPH::EBackFaceMode trianglesBackFaceMode, float waterLevel = -std::numeric_limits<float>::max())
     {
         if (collisionMask == 0)
             return {};
@@ -94,8 +94,8 @@ namespace MWPhysics
             ActorSweepFilter bodyFilter(actor, shapeCast);
 
             const JPH::RVec3 castStart = shapeCast.mCenterOfMassStart.GetTranslation();
-            ActorConvexCallback collector(
-                actor, physicsSystem, castStart, castStart, 0.0, Misc::Convert::toJolt<JPH::Vec3>(correctMotion));
+            ActorConvexCallback collector(actor, physicsSystem, castStart, castStart, 0.0,
+                Misc::Convert::toJolt<JPH::Vec3>(correctMotion), waterLevel);
             lock.ReleaseLock();
             physicsSystem->GetNarrowPhaseQuery().CastShape(shapeCast, settings,
                 shapeCast.mCenterOfMassStart.GetTranslation(), collector,
@@ -112,13 +112,13 @@ namespace MWPhysics
     }
 
     void ActorTracer::doTrace(const JPH::BodyID actor, const osg::Vec3f& start, const osg::Vec3f& end,
-        const JPH::PhysicsSystem* physicsSystem, const int collisionMask, bool notifyProjectiles)
+        const JPH::PhysicsSystem* physicsSystem, const int collisionMask, bool notifyProjectiles, float waterLevel)
     {
         const JPH::RVec3 jphStart = Misc::Convert::toJolt<JPH::RVec3>(start);
         JPH::RVec3 jphEnd = Misc::Convert::toJolt<JPH::RVec3>(end);
 
         const auto traceCallback = sweepHelper(
-            actor, jphStart, jphEnd, physicsSystem, false, collisionMask, JPH::EBackFaceMode::IgnoreBackFaces);
+            actor, jphStart, jphEnd, physicsSystem, false, collisionMask, JPH::EBackFaceMode::IgnoreBackFaces, waterLevel);
 
         // Copy the hit data over to our trace results struct:
         if (traceCallback.hasHit())

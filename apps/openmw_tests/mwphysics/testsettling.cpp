@@ -3656,4 +3656,130 @@ namespace
             }
         }
     }
+
+    TEST_F(JoltWorld, WaterborneRagdollAndSeveredLimbFloatToSurfaceAndSettleWithinBound)
+    {
+        add(new JPH::BoxShape(Vec3(512, 512, 4)), RVec3(0, 0, -124), ObjectLayers::WORLD);
+        // Underwater roof to verify a trapped buoyant limb still sleeps cleanly.
+        add(new JPH::BoxShape(Vec3(40, 40, 2)), RVec3(120, 0, -40), ObjectLayers::WORLD);
+
+        auto makeWaterBody = [&](const JPH::Shape* shape, RVec3 pos, float mass, float density, Vec3 vel) {
+            JPH::BodyCreationSettings settings(shape, pos, Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
+            configureDynamicBody(settings, mass);
+            settings.mLinearDamping = -std::log1p(-.15f);
+            settings.mAngularDamping = -std::log1p(-.7f);
+            settings.mLinearVelocity = vel;
+            auto* body = mScheduler.createPhysicsBody(settings);
+            mScheduler.addCollisionObject(body, true);
+            mBodies.push_back(body);
+            return std::pair{ body, density };
+        };
+
+        auto [limb, limbDensity] = makeWaterBody(
+            new JPH::CapsuleShape(7.f, 4.5f), RVec3(0, 0, -25), 3.f, 0.94f, Vec3(0, 0, -150));
+        auto [sinker, sinkerDensity] = makeWaterBody(
+            new JPH::SphereShape(6.f), RVec3(60, 0, -20), 8.f, 1.05f, Vec3(0, 0, -30));
+        auto [trapped, trappedDensity] = makeWaterBody(
+            new JPH::CapsuleShape(7.f, 4.5f), RVec3(120, 0, -60), 3.f, 0.94f, Vec3(0, 0, 10));
+
+        RagdollController rig;
+        rig.mWorld = &mWorld;
+        rig.mBodies = { limb, sinker, trapped };
+        rig.mPartFragment = { 1, 2, 3 };
+        rig.mWaterBodies = { { limb, limbDensity }, { sinker, sinkerDensity }, { trapped, trappedDensity } };
+        rig.mConfig.waterEnabled = true;
+        rig.mConfig.waterHeight = 0.f;
+
+        constexpr float dt = 1.f / 60.f;
+        bool limbActiveAtOneSec = false;
+        for (int i = 0; i < 480; ++i)
+        {
+            rig.beforeStep(dt);
+            ASSERT_EQ(mWorld.Update(dt, 1, &mTemp, &mJobs), JPH::EPhysicsUpdateError::None);
+            rig.afterStep(&mWorld, dt);
+            if (i == 60)
+                limbActiveAtOneSec = limb->IsActive();
+        }
+
+        // Severed limb must reverse its plunge and float all the way to the surface,
+        // without freezing mid-water at 0.5s, and still sleep within the 8-second window.
+        EXPECT_TRUE(limbActiveAtOneSec);
+        EXPECT_GT(limb->GetWorldSpaceBounds().mMax.GetZ(), -1.f);
+        EXPECT_FALSE(limb->IsActive());
+
+        // Sinking body must reach the seabed (z = -120) and go to sleep cleanly.
+        EXPECT_LT(sinker->GetPosition().GetZ(), -110.f);
+        EXPECT_FALSE(sinker->IsActive());
+
+        // Trapped buoyant limb under a submerged ceiling must still sleep instead of staying active forever.
+        EXPECT_LT(trapped->GetPosition().GetZ(), -40.f);
+        EXPECT_FALSE(trapped->IsActive());
+    }
+
+    TEST_F(JoltWorld, WaterborneRagdollCannotSupportJumpingActorAndYieldsToDockFloor)
+    {
+        // Solid dock above water at x=120 (top at z=4).
+        add(new JPH::BoxShape(Vec3(30, 30, 2)), RVec3(120, 0, 2), ObjectLayers::WORLD);
+
+        auto* actor = add(new JPH::BoxShape(Vec3(14, 14, 42)), RVec3(0, 0, 60), ObjectLayers::ACTOR);
+        // Floating torso straddling waterLevel=0, plus an arm draped on top of it (above z=0, no floor beneath).
+        auto* floating = add(new JPH::SphereShape(10.f), RVec3(0, 0, -4), ObjectLayers::RAGDOLL);
+        auto* drapedArm = add(new JPH::SphereShape(5.f), RVec3(0, 0, 10), ObjectLayers::RAGDOLL);
+        // Submerged corpse resting deep underwater.
+        auto* submerged = add(new JPH::SphereShape(10.f), RVec3(0, 60, -80), ObjectLayers::RAGDOLL);
+        // Dry corpse resting on the solid dock above water.
+        auto* onDock = add(new JPH::SphereShape(8.f), RVec3(120, 0, 12), ObjectLayers::RAGDOLL);
+        (void)floating;
+        (void)drapedArm;
+        (void)submerged;
+
+        constexpr float waterLevel = 0.f;
+        const Stepper stepper(&mWorld, actor->GetID(), waterLevel);
+
+        // Jumping down onto a floating corpse or an arm draped on top of it must NOT find solid support.
+        const auto waterSupport = stepper.findSupport({ 0, 0, 60 }, 80.f, CollisionMask_Default);
+        EXPECT_EQ(waterSupport.mHitObject, nullptr);
+
+        // Swimming horizontally into a submerged ragdoll underwater must NOT brick-wall the actor.
+        ActorTracer swimTrace;
+        swimTrace.doTrace(actor->GetID(), { 0, 0, -80 }, { 0, 120, -80 }, &mWorld, CollisionMask_Default, false,
+            waterLevel);
+        EXPECT_EQ(swimTrace.mHitObject, nullptr);
+
+        // A corpse resting on a solid dock above water still behaves as a dry land ragdoll.
+        const auto dockSupport = stepper.findSupport({ 120, 0, 65 }, 40.f, CollisionMask_Default);
+        EXPECT_EQ(dockSupport.mHitObject, onDock);
+    }
+
+    TEST_F(JoltWorld, ThreeDimensionalBodyPushMovesSubmergedBodyWithoutCrushingThroughSeabed)
+    {
+        add(new JPH::BoxShape(Vec3(128, 128, 4)), RVec3(0, 0, -4), ObjectLayers::WORLD);
+        auto* openBody = add(new JPH::SphereShape(6.f), RVec3(0, 0, 60), ObjectLayers::RAGDOLL);
+        openBody->GetMotionProperties()->SetGravityFactor(0.f);
+        mScheduler.bodies().DeactivateBody(openBody->GetID());
+
+        {
+            BodyPushes pushes(mWorld);
+            pushes.add(openBody->GetID(), openBody->GetCenterOfMassPosition(), Vec3(0.f, 0.f, -1.f), 140.f, 64.f,
+                0.f, 0.55f);
+            EXPECT_TRUE(openBody->IsActive());
+            step(4, 1.f / 60.f);
+        }
+        EXPECT_LT(openBody->GetLinearVelocity().GetZ(), -30.f);
+        EXPECT_TRUE(std::isfinite(openBody->GetPosition().GetX()));
+        EXPECT_TRUE(std::isfinite(openBody->GetPosition().GetZ()));
+
+        // Pushing a seabed-resting ragdoll straight downward must not press it through the floor.
+        auto* seabedBody = add(new JPH::SphereShape(6.f), RVec3(40, 0, 6), ObjectLayers::RAGDOLL);
+        step(60, 1.f / 60.f);
+        for (int i = 0; i < 30; ++i)
+        {
+            BodyPushes pushes(mWorld);
+            pushes.add(seabedBody->GetID(), seabedBody->GetCenterOfMassPosition(), Vec3(0.f, 0.f, -1.f), 160.f, 64.f,
+                0.f, 0.55f);
+            step(1, 1.f / 60.f);
+            EXPECT_GT(seabedBody->GetPosition().GetZ(), 5.f);
+        }
+    }
 }

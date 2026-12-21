@@ -1,6 +1,7 @@
 #ifndef OENGINE_PHYSICS_ACTOR_TRACE_H
 #define OENGINE_PHYSICS_ACTOR_TRACE_H
 
+#include <limits>
 #include <osg/Vec3f>
 
 #include <Jolt/Jolt.h>
@@ -28,7 +29,8 @@ namespace MWPhysics
         float mFraction;
 
         void doTrace(const JPH::BodyID actor, const osg::Vec3f& start, const osg::Vec3f& end,
-            const JPH::PhysicsSystem* world, const int collisionMask, bool notifyProjectiles = false);
+            const JPH::PhysicsSystem* world, const int collisionMask, bool notifyProjectiles = false,
+            float waterLevel = -std::numeric_limits<float>::max());
         bool clearsSlidePath(const osg::Vec3f& horizontalNormal, float approachSpeed) const;
         void findGround(const Actor* actor, const osg::Vec3f& start, const osg::Vec3f& end,
             const JPH::PhysicsSystem* physicsSystem);

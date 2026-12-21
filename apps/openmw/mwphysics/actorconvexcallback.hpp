@@ -14,6 +14,7 @@
 #include <osg/Vec3f>
 
 #include "actor.hpp"
+#include "joltfilters.hpp"
 #include "joltlayers.hpp"
 #include "peacefulpass.hpp"
 #include "projectile.hpp"
@@ -37,7 +38,8 @@ namespace MWPhysics
         }
 
         ActorConvexCallback(const JPH::BodyID actor, const JPH::PhysicsSystem* inPhysicsSystem,
-            JPH::RVec3 selfCenterWorld, JPH::RVec3 origin, float minCollisionDot, JPH::Vec3 motion)
+            JPH::RVec3 selfCenterWorld, JPH::RVec3 origin, float minCollisionDot, JPH::Vec3 motion,
+            float waterLevel = -std::numeric_limits<float>::max())
             : mMinCollisionDot(minCollisionDot)
             , mMe(actor)
             , mHitCollisionLayer(ObjectLayers::INACTIVE)
@@ -47,6 +49,7 @@ namespace MWPhysics
             , mPhysicsSystem(inPhysicsSystem)
             , mSelfCenterWorld(selfCenterWorld)
             , mOrigin(origin)
+            , mWaterLevel(waterLevel)
         {
         }
 
@@ -73,6 +76,12 @@ namespace MWPhysics
             // act as immovable walls, ceilings, or jump blockers for actors.
             if (collisionGroup == Layers::PROP && body->IsDynamic()
                 && body->GetObjectLayer() != ObjectLayers::FURNITURE)
+                return;
+
+            // Waterborne ragdolls and severed parts yield in water and must never
+            // act as solid surfaces to jump/stand on or immovable underwater walls.
+            if (collisionGroup == Layers::RAGDOLL && mWaterLevel > -1e30f
+                && isWaterborneRagdoll(mPhysicsSystem->GetNarrowPhaseQuery(), *body, mWaterLevel))
                 return;
 
             // A fast-moving obstacle still blocks a horizontal sweep.
@@ -240,6 +249,7 @@ namespace MWPhysics
         const JPH::PhysicsSystem* mPhysicsSystem;
         JPH::RVec3 mSelfCenterWorld;
         JPH::RVec3 mOrigin;
+        float mWaterLevel = -std::numeric_limits<float>::max();
     };
 }
 

@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -179,6 +181,7 @@ namespace MWPhysics
         std::uint64_t mThrownCorpseHitCount = 0;
         std::array<bool, 7> mFootWoken{};
         std::array<float, 7> mCalmTime{};
+        std::array<float, 7> mFragActiveAge{};
         std::array<bool, 7> mDiscreteQuality{};
         float mActiveAge = 0.f;
         static constexpr float sSettlingTime = 2.5f;
@@ -336,6 +339,7 @@ namespace MWPhysics
             if (frag >= mCalmTime.size())
                 return;
             mCalmTime[frag] = 0.f;
+            mFragActiveAge[frag] = 0.f;
             mActiveAge = 0.f;
             if (restoreLinearCast)
                 setFragmentMotionQuality(frag, JPH::EMotionQuality::LinearCast);
@@ -363,6 +367,7 @@ namespace MWPhysics
         {
             mFootWoken.fill(false);
             mCalmTime.fill(0.f);
+            mFragActiveAge.fill(0.f);
             mActiveAge = 0.f;
         }
 
@@ -1071,6 +1076,7 @@ namespace MWPhysics
             mWallPinned = false;
             mWallPinCarry = {};
             mCalmTime.fill(0.f);
+            mFragActiveAge.fill(0.f);
             mFootWoken.fill(false);
             if (!mWorld)
                 return;
@@ -1322,6 +1328,16 @@ namespace MWPhysics
             std::array<float, 7> peakVel{};
             std::array<float, 7> minVelZ{};
             minVelZ.fill(0.f);
+            std::array<bool, 7> fragInWater{};
+            std::array<float, 7> fragMaxTopZ{};
+            std::array<float, 7> fragMaxVelZ{};
+            std::array<float, 7> fragMass{};
+            std::array<float, 7> fragDisplaced{};
+            if (mConfig.waterEnabled)
+            {
+                fragMaxTopZ.fill(-std::numeric_limits<float>::max());
+                fragMaxVelZ.fill(-std::numeric_limits<float>::max());
+            }
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 const auto* body = mBodies[i];
@@ -1337,24 +1353,80 @@ namespace MWPhysics
                         const float extent = std::min(body->GetShape()->GetLocalBounds().GetExtent().Length(), 20.f);
                         peakVel[f] = std::max(peakVel[f], lv.Length() + av * extent);
                         minVelZ[f] = std::min(minVelZ[f], lv.GetZ());
+                        if (mConfig.waterEnabled)
+                        {
+                            const auto bounds = body->GetWorldSpaceBounds();
+                            if (bounds.mMin.GetZ() < mConfig.waterHeight)
+                            {
+                                fragInWater[f] = true;
+                                fragMaxTopZ[f] = std::max(fragMaxTopZ[f], bounds.mMax.GetZ());
+                                fragMaxVelZ[f] = std::max(fragMaxVelZ[f], lv.GetZ());
+                                const float invM = body->GetMotionProperties()->GetInverseMass();
+                                const float mass = invM > 0.f ? 1.f / invM : 1.f;
+                                const float density = (i < mWaterBodies.size() && mWaterBodies[i].first == body
+                                                          && mWaterBodies[i].second > 0.f)
+                                    ? mWaterBodies[i].second
+                                    : 1.f;
+                                fragMass[f] += mass;
+                                fragDisplaced[f] += mass / density;
+                            }
+                        }
                     }
                 }
             }
+            const bool carryingWallPin = mWallPinCarry.status == WallPinCarryStatus::Carrying
+                || mWallPinCarry.status == WallPinCarryStatus::Arrived;
             for (unsigned i = 0; i < mFootWoken.size(); ++i)
             {
                 if (!(active & (1u << i)))
                 {
                     mFootWoken[i] = false;
                     mCalmTime[i] = 0.f;
+                    mFragActiveAge[i] = 0.f;
+                    continue;
+                }
+                mFragActiveAge[i] += dt;
+                if (mFootWoken[i] && mActiveAge >= 1.5f && peakVel[i] < 10.f && minVelZ[i] > -20.f)
+                    mFootWoken[i] = false;
+                if (fragInWater[i])
+                {
+                    if (peakVel[i] > 55.f)
+                    {
+                        mCalmTime[i] = 0.f;
+                        mFragActiveAge[i] = 0.f;
+                    }
+                    const float buoyancy = fragMass[i] > 0.f ? fragDisplaced[i] / fragMass[i] : 1.f;
+                    const bool rising = buoyancy > 1.01f && fragMaxTopZ[i] < mConfig.waterHeight - 0.5f
+                        && fragMaxVelZ[i] > 2.f;
+                    const bool sinking = buoyancy < 0.99f && minVelZ[i] < -4.f;
+                    if (rising || sinking)
+                    {
+                        mCalmTime[i] = 0.f;
+                    }
+                    else
+                    {
+                        const float waterCalmLimit = mFragActiveAge[i] >= 6.0f ? 14.f
+                            : (mFragActiveAge[i] >= 4.0f ? 10.f : 7.5f);
+                        if (!carryingWallPin && mFragActiveAge[i] >= 2.0f && mSimulatedAge >= 1.5
+                            && peakVel[i] < waterCalmLimit && minVelZ[i] > -12.f && !mFootWoken[i])
+                        {
+                            mCalmTime[i] += dt;
+                            if (mCalmTime[i] >= .75f)
+                                setFragmentMotionQuality(i, JPH::EMotionQuality::Discrete);
+                        }
+                        else if (peakVel[i] > waterCalmLimit + 4.f || minVelZ[i] <= -12.f)
+                        {
+                            mCalmTime[i] = 0.f;
+                            if (peakVel[i] > 80.f)
+                                setFragmentMotionQuality(i, JPH::EMotionQuality::LinearCast);
+                        }
+                    }
                 }
                 else
                 {
-                    if (mFootWoken[i] && mActiveAge >= 1.5f && peakVel[i] < 10.f && minVelZ[i] > -20.f)
-                        mFootWoken[i] = false;
                     const float calmLimit = mActiveAge >= 3.0f ? 20.f : 12.f;
-                    const bool carryingWallPin = mWallPinCarry.status == WallPinCarryStatus::Carrying
-                        || mWallPinCarry.status == WallPinCarryStatus::Arrived;
-                    if (!carryingWallPin && mSimulatedAge >= .5 && peakVel[i] < calmLimit && minVelZ[i] > -25.f && !mFootWoken[i])
+                    if (!carryingWallPin && mSimulatedAge >= .5 && peakVel[i] < calmLimit && minVelZ[i] > -25.f
+                        && !mFootWoken[i])
                     {
                         mCalmTime[i] += dt;
                         if (mCalmTime[i] >= .35f)
@@ -1373,6 +1445,8 @@ namespace MWPhysics
                 const float linDecay = std::exp(-8.f * dt);
                 const float angDecay = std::exp(-12.f * dt);
                 const float pinAngDecay = std::exp(-10.f * dt);
+                const float waterLinDecay = std::exp(-3.f * dt);
+                const float waterAngDecay = std::exp(-4.5f * dt);
                 for (std::size_t i = 0; i < mBodies.size(); ++i)
                 {
                     auto* body = mBodies[i];
@@ -1380,7 +1454,28 @@ namespace MWPhysics
                         continue;
                     const unsigned f = fragmentIndex(i);
                     auto* mp = body->GetMotionProperties();
-                    if (f < mCalmTime.size() && mCalmTime[f] >= .35f)
+                    if (f < fragInWater.size() && fragInWater[f])
+                    {
+                        if (mCalmTime[f] >= .75f)
+                        {
+                            if (mCalmTime[f] >= 1.5f && peakVel[f] < 4.5f)
+                            {
+                                mp->SetLinearVelocity(JPH::Vec3::sZero());
+                                mp->SetAngularVelocity(JPH::Vec3::sZero());
+                            }
+                            else
+                            {
+                                mp->SetLinearVelocity(mp->GetLinearVelocity() * waterLinDecay);
+                                mp->SetAngularVelocity(mp->GetAngularVelocity() * waterAngDecay);
+                            }
+                        }
+                        else if (mFragActiveAge[f] >= 5.0f && mp->GetLinearVelocity().LengthSq() < 36.f
+                            && mp->GetAngularVelocity().LengthSq() > .25f)
+                        {
+                            mp->SetAngularVelocity(mp->GetAngularVelocity() * waterAngDecay);
+                        }
+                    }
+                    else if (f < mCalmTime.size() && mCalmTime[f] >= .35f)
                     {
                         if (mCalmTime[f] >= .75f && peakVel[f] < 6.f)
                         {

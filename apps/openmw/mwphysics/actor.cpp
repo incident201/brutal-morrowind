@@ -600,7 +600,8 @@ namespace MWPhysics
         const osg::Vec3f startingPosition(actorPosition.x(), actorPosition.y(), actorPosition.z() + halfZ);
         const osg::Vec3f destinationPosition(actorPosition.x(), actorPosition.y(), waterlevel + halfZ);
         MWPhysics::ActorTracer tracer;
-        tracer.doTrace(getPhysicsBody(), startingPosition, destinationPosition, world, getCollisionMask());
+        tracer.doTrace(getPhysicsBody(), startingPosition, destinationPosition, world, getCollisionMask(), false,
+            waterlevel);
         return (tracer.mFraction >= 1.0f);
     }
 

@@ -256,6 +256,135 @@ namespace
         }
     }
 
+    void pushWaterRagdollsForActors(JPH::PhysicsSystem& world, float waterHeight,
+        std::vector<MWPhysics::Simulation>& simulations, MWPhysics::BodyPushes& pushes)
+    {
+        const JPH::SpecifiedBroadPhaseLayerFilter movingFilter(MWPhysics::BroadPhaseLayers::MOVING);
+        const JPH::SpecifiedObjectLayerFilter ragdollFilter(MWPhysics::ObjectLayers::RAGDOLL);
+        const auto& lockInterface = world.GetBodyLockInterfaceNoLock();
+        const auto& broadPhase = world.GetBroadPhaseQuery();
+        const auto& narrowPhase = world.GetNarrowPhaseQuery();
+
+        for (auto& sim : simulations)
+        {
+            auto* actorSim = std::get_if<MWPhysics::ActorSimulation>(&sim);
+            if (!actorSim)
+                continue;
+            auto locked = actorSim->lock();
+            if (!locked.has_value())
+                continue;
+            const auto& [actor, frameDataRef] = *locked;
+            const auto& frameData = frameDataRef.get();
+            if (!actor || !actor->isActive() || actor->isRagdoll() || frameData.mInert
+                || frameData.mSkipCollisionDetection
+                || actor->getCollisionObject()->GetObjectLayer() != MWPhysics::ObjectLayers::ACTOR)
+                continue;
+
+            const osg::Vec3f pos = frameData.mPosition;
+            const osg::Vec3f prevPos = actor->getPreviousPosition();
+            const osg::Vec3f half = actor->getHalfExtents();
+            const float halfXY = std::max(half.x(), half.y());
+            if (!pos.valid() || !prevPos.valid() || halfXY <= 0.f)
+                continue;
+
+            const float minFeetZ = std::min(pos.z(), prevPos.z());
+            if (minFeetZ > waterHeight + 24.f)
+                continue;
+
+            const osg::Vec3f simVel = frameData.mSimulationVelocity;
+            const float speedSq = simVel.length2();
+            if (!simVel.valid() || speedSq < 12.f * 12.f)
+                continue;
+
+            const float actorSpeed = std::sqrt(speedSq);
+            const JPH::Vec3 velDir(simVel.x() / actorSpeed, simVel.y() / actorSpeed, simVel.z() / actorSpeed);
+            const float maxTopZ = std::max(pos.z(), prevPos.z()) + 2.f * frameData.mHalfExtentsZ;
+            const float padXY = halfXY + 6.f;
+            const JPH::AABox sweepBox(
+                JPH::Vec3(std::min(prevPos.x(), pos.x()) - padXY, std::min(prevPos.y(), pos.y()) - padXY,
+                    minFeetZ - 6.f),
+                JPH::Vec3(std::max(prevPos.x(), pos.x()) + padXY, std::max(prevPos.y(), pos.y()) + padXY,
+                    std::min(maxTopZ + 6.f, waterHeight + 28.f)));
+
+            JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+            broadPhase.CollideAABox(sweepBox, hits, movingFilter, ragdollFilter);
+            if (hits.mHits.empty())
+                continue;
+
+            const float segDx = pos.x() - prevPos.x();
+            const float segDy = pos.y() - prevPos.y();
+            const float segLenSq = segDx * segDx + segDy * segDy;
+            const float feetZ = pos.z();
+            const float topZ = feetZ + 2.f * frameData.mHalfExtentsZ;
+
+            for (const JPH::BodyID& id : hits.mHits)
+            {
+                JPH::BodyLockRead bodyLock(lockInterface, id);
+                if (!bodyLock.SucceededAndIsInBroadPhase())
+                    continue;
+                const auto& body = bodyLock.GetBody();
+                if (!body.IsDynamic() || body.GetObjectLayer() != MWPhysics::ObjectLayers::RAGDOLL)
+                    continue;
+                if (!MWPhysics::isWaterborneRagdoll(narrowPhase, body, waterHeight))
+                    continue;
+
+                const JPH::AABox bounds = body.GetWorldSpaceBounds();
+                if (bounds.mMax.GetZ() < minFeetZ - 6.f || bounds.mMin.GetZ() > maxTopZ + 6.f)
+                    continue;
+
+                const JPH::Vec3 com = JPH::Vec3(body.GetCenterOfMassPosition());
+                float t = 1.f;
+                if (segLenSq > 1e-4f)
+                    t = std::clamp(
+                        ((com.GetX() - prevPos.x()) * segDx + (com.GetY() - prevPos.y()) * segDy) / segLenSq,
+                        0.f, 1.f);
+                const float closestX = prevPos.x() + segDx * t;
+                const float closestY = prevPos.y() + segDy * t;
+                const float clampedZ = std::clamp(com.GetZ(), feetZ, topZ);
+                const float dx = com.GetX() - closestX;
+                const float dy = com.GetY() - closestY;
+                const float bodyR = std::clamp(bounds.GetExtent().Length(), 3.f, 24.f);
+                if (dx * dx + dy * dy > JPH::Square(halfXY + bodyR + 4.f))
+                    continue;
+
+                const JPH::Vec3 toBody(dx, dy, com.GetZ() - clampedZ);
+                const float toBodyLenSq = toBody.LengthSq();
+                if (toBodyLenSq > 1.f && velDir.Dot(toBody / std::sqrt(toBodyLenSq)) < -0.25f)
+                    continue;
+
+                JPH::Vec3 outXY(dx, dy, 0.f);
+                if (outXY.LengthSq() > 1.f)
+                    outXY = outXY.Normalized();
+                else
+                {
+                    JPH::Vec3 side(-velDir.GetY(), velDir.GetX(), 0.f);
+                    if (side.LengthSq() > 1e-4f)
+                        side = side.Normalized();
+                    else
+                        side = JPH::Vec3::sAxisX();
+                    outXY = (id.GetIndex() & 1u) ? side : -side;
+                }
+
+                JPH::Vec3 outDir;
+                if (velDir.GetZ() < -0.35f && com.GetZ() <= feetZ + 16.f)
+                    outDir = (outXY * 0.55f + JPH::Vec3(0.f, 0.f, -0.835f)).Normalized();
+                else if (toBodyLenSq > 1.f)
+                    outDir = toBody / std::sqrt(toBodyLenSq);
+                else
+                    outDir = outXY;
+
+                const JPH::Vec3 pushDir = (velDir * 0.65f + outDir * 0.35f).NormalizedOr(velDir);
+                const float targetSpeed = std::clamp(actorSpeed * 1.15f, 45.f, 360.f);
+                const JPH::RVec3 contactPoint(
+                    std::clamp(closestX, bounds.mMin.GetX(), bounds.mMax.GetX()),
+                    std::clamp(closestY, bounds.mMin.GetY(), bounds.mMax.GetY()),
+                    std::clamp(clampedZ, bounds.mMin.GetZ(), bounds.mMax.GetZ()));
+                bodyLock.ReleaseLock();
+                pushes.add(id, contactPoint, pushDir, targetSpeed, frameData.mHalfExtentsZ, 0.f, 0.55f);
+            }
+        }
+    }
+
     namespace Visitors
     {
         template <class Impl>
@@ -1015,6 +1144,8 @@ namespace MWPhysics
                     std::visit(Visitors::WithLockedPtr{ update }, sim);
                 if (!mDynamicTransforms.empty())
                     pushDynamicPropsForActors(mWorld, simulations, mFlyingObjects);
+                if (mWaterEnabled && !mRagdollTransforms.empty())
+                    pushWaterRagdollsForActors(mWorld, mWaterHeight, simulations, pushes);
                 const auto tDyn0 = Misc::FrameClock::now();
                 tel.actorMoveMs += msSince(tActor0, tDyn0);
 
@@ -1152,7 +1283,10 @@ namespace MWPhysics
                 for (const auto& motor : pushes.motors())
                 {
                     if (motor->GetTotalLambdaMotorTranslation().GetX() > 0.f)
-                        ++mRagdollTransforms.at(motor->GetBody2()).pushes;
+                    {
+                        if (auto it = mRagdollTransforms.find(motor->GetBody2()); it != mRagdollTransforms.end())
+                            ++it->second.pushes;
+                    }
                 }
                 tel.actorMoveMs += msSince(tDyn1, Misc::FrameClock::now());
             }

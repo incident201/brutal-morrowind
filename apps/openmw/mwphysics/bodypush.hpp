@@ -5,6 +5,7 @@
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
+#include <cmath>
 #include <vector>
 
 #include "joltlayers.hpp"
@@ -32,7 +33,7 @@ namespace MWPhysics
         }
 
         void add(JPH::BodyID id, JPH::RVec3Arg point, JPH::Vec3Arg direction, float speed, float halfHeight,
-            float slideStep = 0.f)
+            float slideStep = 0.f, float forceScale = .65f)
         {
             JPH::BodyLockWrite lock(mWorld.GetBodyLockInterfaceNoLock(), id);
             if (!lock.SucceededAndIsInBroadPhase())
@@ -51,7 +52,7 @@ namespace MWPhysics
             // reference human rig weighs 64. Scale strength by area.
             const float scale = halfHeight / 64.f;
             const float mass = 64.f * scale * scale;
-            float force = .65f * mass * mWorld.GetGravity().Length();
+            float force = forceScale * mass * mWorld.GetGravity().Length();
             if (slideStep > 0.f)
             {
                 // A glancing impact transfers momentum, not walking thrust.
@@ -62,10 +63,13 @@ namespace MWPhysics
                     return;
                 force = mass * closing / slideStep;
             }
+            const JPH::Vec3 refAxis
+                = std::abs(direction.GetZ()) < .9f ? JPH::Vec3::sAxisZ() : JPH::Vec3::sAxisX();
+            const JPH::Vec3 axisY = refAxis.Cross(direction).Normalized();
             JPH::SixDOFConstraintSettings settings;
             settings.mPosition1 = settings.mPosition2 = point;
             settings.mAxisX1 = settings.mAxisX2 = direction;
-            settings.mAxisY1 = settings.mAxisY2 = JPH::Vec3::sAxisZ();
+            settings.mAxisY1 = settings.mAxisY2 = axisY;
             settings.mMotorSettings[0].SetForceLimits(0.f, force);
             auto& motor = mMotors.emplace_back(new JPH::SixDOFConstraint(JPH::Body::sFixedToWorld, body, settings));
             if (slideStep > 0.f)

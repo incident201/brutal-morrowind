@@ -22,9 +22,10 @@ namespace MWPhysics
         return stepper.mHitObjectLayer != ObjectLayers::ACTOR;
     }
 
-    Stepper::Stepper(const JPH::PhysicsSystem* colWorld, JPH::BodyID colObj)
+    Stepper::Stepper(const JPH::PhysicsSystem* colWorld, JPH::BodyID colObj, float waterLevel)
         : mColWorld(colWorld)
         , mColObj(colObj)
+        , mWaterLevel(waterLevel)
     {
     }
 
@@ -37,7 +38,7 @@ namespace MWPhysics
         if (distance <= sCollisionMargin)
             return 0.f;
         ActorTracer sweep;
-        sweep.doTrace(mColObj, start, start + direction * distance, mColWorld, collisionMask);
+        sweep.doTrace(mColObj, start, start + direction * distance, mColWorld, collisionMask, false, mWaterLevel);
         if (sweep.mHitObject)
             distance = distance * sweep.mFraction - sCollisionMargin;
         if (distance <= 0.f)
@@ -50,7 +51,7 @@ namespace MWPhysics
     {
         const auto end = position - osg::Vec3f(0, 0, distance);
         ActorTracer support;
-        support.doTrace(mColObj, position, end, mColWorld, collisionMask);
+        support.doTrace(mColObj, position, end, mColWorld, collisionMask, false, mWaterLevel);
         if (support.mHitObjectLayer != ObjectLayers::RAGDOLL || support.mFraction != 0.f)
             return support;
         if (!canStepDown(support))
@@ -61,7 +62,8 @@ namespace MWPhysics
             // Keep the link as a horizontal obstacle and require actual
             // walkable ground within the normal standing clearance.
             ActorTracer ground;
-            ground.doTrace(mColObj, position, end, mColWorld, collisionMask & ~(Layers::ACTOR | Layers::PROJECTILE));
+            ground.doTrace(
+                mColObj, position, end, mColWorld, collisionMask & ~(Layers::ACTOR | Layers::PROJECTILE), false, mWaterLevel);
             if (canStepDown(ground) && ground.mFraction * distance <= 2.f * sGroundOffset)
                 return ground;
             return support;
@@ -73,12 +75,13 @@ namespace MWPhysics
         // available headroom. Never turn a large body into a staircase.
         const int mask = collisionMask & ~Layers::PROJECTILE;
         ActorTracer up;
-        up.doTrace(mColObj, position, position + osg::Vec3f(0, 0, Constants::sStepSizeUp), mColWorld, mask);
+        up.doTrace(mColObj, position, position + osg::Vec3f(0, 0, Constants::sStepSizeUp), mColWorld, mask, false,
+            mWaterLevel);
         const auto start = up.mEndPos - osg::Vec3f(0, 0, sCollisionMargin);
         if (start.z() > position.z())
         {
             ActorTracer top;
-            top.doTrace(mColObj, start, position, mColWorld, mask);
+            top.doTrace(mColObj, start, position, mColWorld, mask, false, mWaterLevel);
             if (top.mHitObject == support.mHitObject && top.mFraction > 0.f && canStepDown(top)
                 && withinStepOfGround(top.mEndPos, mask))
             {
@@ -94,7 +97,7 @@ namespace MWPhysics
         ActorTracer ground;
         ground.doTrace(mColObj, top + osg::Vec3f(0, 0, sGroundOffset),
             top - osg::Vec3f(0, 0, Constants::sStepSizeUp + sCollisionMargin), mColWorld,
-            collisionMask & ~Layers::ACTOR);
+            collisionMask & ~Layers::ACTOR, false, mWaterLevel);
         return canStepDown(ground);
     }
 
@@ -108,7 +111,7 @@ namespace MWPhysics
         // ground. This algorithm has a couple of minor problems, but they don't cause problems for sane geometry, and
         // just prevent stepping on insane geometry.
         mUpStepper.doTrace(mColObj, position, position + osg::Vec3f(0.0f, 0.0f, Constants::sStepSizeUp), mColWorld,
-            collisionMask);
+            collisionMask, false, mWaterLevel);
 
         float upDistance = 0;
         if (!mUpStepper.mHitObject)
@@ -160,7 +163,7 @@ namespace MWPhysics
                 tracerDest = tracerPos + normalMove * sMinStep2;
             }
 
-            mTracer.doTrace(mColObj, tracerPos, tracerDest, mColWorld, collisionMask);
+            mTracer.doTrace(mColObj, tracerPos, tracerDest, mColWorld, collisionMask, false, mWaterLevel);
             if (mTracer.mHitObject)
             {
                 // map against what we hit, minus the safety margin
@@ -177,7 +180,7 @@ namespace MWPhysics
                 auto tempDest = tracerDest + mTracer.mPlaneNormal * sCollisionMargin * 2;
 
                 ActorTracer tempTracer;
-                tempTracer.doTrace(mColObj, tracerDest, tempDest, mColWorld, collisionMask);
+                tempTracer.doTrace(mColObj, tracerDest, tempDest, mColWorld, collisionMask, false, mWaterLevel);
 
                 if (tempTracer.mFraction > 0.5f) // distance to any object is greater than sCollisionMargin (we checked
                                                  // sCollisionMargin*2 distance)
@@ -192,7 +195,7 @@ namespace MWPhysics
             else
                 downStepSize = moveDistance + upDistance + sStepSizeDown;
             mDownStepper.doTrace(mColObj, tracerDest, tracerDest + osg::Vec3f(0.0f, 0.0f, -downStepSize), mColWorld,
-                collisionMask);
+                collisionMask, false, mWaterLevel);
 
             // can't step down onto air, non-walkable-slopes, or actors
             // NOTE: using a capsule causes isWalkableSlope (used in canStepDown) to fail on certain geometry that were

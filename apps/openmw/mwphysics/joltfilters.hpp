@@ -2,11 +2,14 @@
 #define OPENMW_MWPHYSICS_JOLTFILTERS_H
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 
+#include "dynamics.hpp"
 #include "joltlayers.hpp"
 
 namespace MWPhysics
@@ -19,6 +22,24 @@ namespace MWPhysics
                 || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::DOOR;
         }
     };
+
+    inline bool isWaterborneRagdoll(const JPH::NarrowPhaseQuery& query, const JPH::Body& body, float waterLevel)
+    {
+        if (isBodyInWater(body, waterLevel))
+            return true;
+        // A limb or severed part resting on top of a floating corpse can sit
+        // just above the water surface with no solid scenery underneath it.
+        const auto bounds = body.GetWorldSpaceBounds();
+        if (bounds.mMin.GetZ() >= waterLevel + 24.f)
+            return false;
+        const JPH::RVec3 origin = body.GetCenterOfMassPosition();
+        const float drop = static_cast<float>(origin.GetZ()) - (waterLevel - 2.f);
+        if (drop <= 0.f)
+            return true;
+        const JPH::RRayCast ray(origin, JPH::Vec3(0.f, 0.f, -drop));
+        JPH::RayCastResult hit;
+        return !query.CastRay(ray, hit, {}, FixedScenery{});
+    }
 
     class MaskedBroadPhaseLayerFilter final : public JPH::BroadPhaseLayerFilter
     {

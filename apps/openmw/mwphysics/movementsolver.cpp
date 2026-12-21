@@ -220,7 +220,8 @@ namespace MWPhysics
                 // a relocation. Never use the long stair-down probe to add gravity
                 // along a distant surface or retain a slide in the air.
                 tracer.doTrace(actor.mCollisionObject->GetID(), actor.mPosition,
-                    actor.mPosition - osg::Vec3f(0, 0, 2.f * sGroundOffset), collisionWorld, actor.mCollisionMask);
+                    actor.mPosition - osg::Vec3f(0, 0, 2.f * sGroundOffset), collisionWorld, actor.mCollisionMask, false,
+                    actor.mWaterlevel);
                 if (tracer.mFraction < 1.f && !isActor(tracer.mHitObject) && isWalkableSlope(tracer.mPlaneNormal))
                     slideSupportNormal = tracer.mPlaneNormal;
             }
@@ -294,7 +295,7 @@ namespace MWPhysics
             velocity *= 1.f + fStromWalkMult * angleCos;
         }
 
-        Stepper stepper(collisionWorld, actor.mCollisionObject->GetID());
+        Stepper stepper(collisionWorld, actor.mCollisionObject->GetID(), actor.mWaterlevel);
         osg::Vec3f origVelocity = velocity;
         osg::Vec3f newPosition = actor.mPosition;
         /*
@@ -328,7 +329,7 @@ namespace MWPhysics
             {
                 // trace to where character would go if there were no obstructions
                 tracer.doTrace(actor.mCollisionObject->GetID(), newPosition, nextpos, collisionWorld,
-                    actor.mCollisionMask, true);
+                    actor.mCollisionMask, true, actor.mWaterlevel);
 
                 // check for obstructions
                 if (tracer.mFraction >= 1.0f)
@@ -535,7 +536,8 @@ namespace MWPhysics
                             auto averageNormal = bestNormal + seamNormal;
                             averageNormal.normalize();
                             tracer.doTrace(actor.mCollisionObject->GetID(), newPosition,
-                                newPosition + averageNormal * (sCollisionMargin * 2.0), collisionWorld, actor.mCollisionMask);
+                                newPosition + averageNormal * (sCollisionMargin * 2.0), collisionWorld,
+                                actor.mCollisionMask, false, actor.mWaterlevel);
                             newPosition = (newPosition + tracer.mEndPos) / 2.0;
 
                             usedSeamLogic = true;
@@ -551,7 +553,8 @@ namespace MWPhysics
                 if (!usedSeamLogic)
                 {
                     tracer.doTrace(actor.mCollisionObject->GetID(), newPosition,
-                        newPosition + planeNormal * (sCollisionMargin * 2.0), collisionWorld, actor.mCollisionMask);
+                        newPosition + planeNormal * (sCollisionMargin * 2.0), collisionWorld, actor.mCollisionMask,
+                        false, actor.mWaterlevel);
                     newPosition = (newPosition + tracer.mEndPos) / 2.0;
                 }
 
@@ -621,7 +624,8 @@ namespace MWPhysics
                         {
                             newPosition.z() = tracer.mEndPos.z();
                             tracer.doTrace(actor.mCollisionObject->GetID(), newPosition,
-                                newPosition + osg::Vec3f(0, 0, 2 * sGroundOffset), collisionWorld, actor.mCollisionMask);
+                                newPosition + osg::Vec3f(0, 0, 2 * sGroundOffset), collisionWorld, actor.mCollisionMask,
+                                false, actor.mWaterlevel);
                             newPosition = (newPosition + tracer.mEndPos) / 2.0;
                         }
                         // On a rounded body the clearance correction alone can
@@ -725,7 +729,7 @@ namespace MWPhysics
         const float remaining = std::clamp(push.speed - frame.mSimulationVelocity * push.direction, 0.f, push.speed);
         const auto start = frame.mPosition + osg::Vec3f(0, 0, frame.mHalfExtentsZ);
         ActorTracer support;
-        const Stepper stepper(&world, frame.mCollisionObject->GetID());
+        const Stepper stepper(&world, frame.mCollisionObject->GetID(), frame.mWaterlevel);
         const float distance
             = stepper.followSlide(start, push.direction, remaining * push.slideStep, frame.mCollisionMask, support);
         if (distance <= 0.f)

@@ -257,25 +257,75 @@ namespace MWPhysics
         motion->SetLinearVelocityClamped(nextLinear);
     }
 
+    inline bool isBodyInWater(const JPH::Body& body, float waterLevel)
+    {
+        const auto bounds = body.GetWorldSpaceBounds();
+        if (bounds.mMin.GetZ() >= waterLevel)
+            return false;
+        const float submerged = waterLevel - bounds.mMin.GetZ();
+        const float height = bounds.mMax.GetZ() - bounds.mMin.GetZ();
+        return submerged > 2.f || height <= 0.f || submerged >= 0.25f * height;
+    }
+
     inline void applyWaterForces(JPH::Body& body, float height, float density, JPH::Vec3Arg gravity, float dt,
         float linearDrag = .5f, float angularDrag = .15f)
     {
-        if (!body.IsActive() || !body.IsDynamic() || body.GetWorldSpaceBounds().mMin.GetZ() >= height || density <= 0.f)
+        const auto bounds = body.GetWorldSpaceBounds();
+        if (!body.IsActive() || !body.IsDynamic() || bounds.mMin.GetZ() >= height || density <= 0.f)
             return;
+        float totalVolume = 0.f;
+        float submergedVolume = 0.f;
+        JPH::Vec3 centerOfBuoyancy;
+        body.GetSubmergedVolume(
+            JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), totalVolume, submergedVolume, centerOfBuoyancy);
+        if (submergedVolume <= 0.f)
+            return;
+
+        // Jolt's quadratic fluid drag vanishes near rest, letting floating bodies
+        // bob indefinitely. Apply gentle linear viscosity to the true pre-impulse
+        // velocity (never to ApplyBuoyancyImpulse's gravity-cancelling delta) so
+        // submerged bodies glide, rise, or sink naturally without freezing mid-water
+        // and still settle cleanly at the surface or seabed.
+        auto* motion = body.GetMotionProperties();
+        const bool atSurface = bounds.mMax.GetZ() > height;
+        auto linear = motion->GetLinearVelocity();
+        const float vzBefore = linear.GetZ();
+        const float horizSq = linear.GetX() * linear.GetX() + linear.GetY() * linear.GetY();
+        if (horizSq < 625.f)
+        {
+            const float hDecay = std::exp((atSurface ? -1.3f : -1.0f) * dt);
+            linear.SetX(linear.GetX() * hDecay);
+            linear.SetY(linear.GetY() * hDecay);
+        }
+        if (atSurface)
+        {
+            if (std::abs(vzBefore) < 30.f)
+                linear.SetZ(vzBefore * std::exp(-1.8f * dt));
+        }
+        else
+        {
+            const bool risingBuoyant = density < 0.995f && vzBefore >= 0.f;
+            const bool sinkingDense = density > 1.005f && vzBefore <= 0.f;
+            if (!risingBuoyant && !sinkingDense && std::abs(vzBefore) < 25.f)
+                linear.SetZ(vzBefore * std::exp(-1.0f * dt));
+        }
+        motion->SetLinearVelocityClamped(linear);
+        const auto angular = motion->GetAngularVelocity();
+        if (angular.LengthSq() < 6.25f)
+            motion->SetAngularVelocityClamped(angular * std::exp((atSurface ? -2.2f : -1.5f) * dt));
+
         // Jolt integrates the submerged shape. Its drag model accounts for
         // projected area, velocity at the centre of buoyancy and inertia.
-        if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0, 0, height), JPH::Vec3::sAxisZ(), 1.f / density,
-                linearDrag, angularDrag, JPH::Vec3::sZero(), gravity, dt))
-            return;
-        // Jolt's quadratic fluid drag vanishes near rest, letting submerged
-        // bodies bob indefinitely. Gently damp low-speed drift so they settle.
-        auto* motion = body.GetMotionProperties();
-        const auto linear = motion->GetLinearVelocity();
-        if (linear.LengthSq() < 400.f)
-            motion->SetLinearVelocityClamped(linear * std::exp(-4.f * dt));
-        const auto angular = motion->GetAngularVelocity();
-        if (angular.LengthSq() < 4.f)
-            motion->SetAngularVelocityClamped(angular * std::exp(-6.f * dt));
+        body.ApplyBuoyancyImpulse(totalVolume, submergedVolume, centerOfBuoyancy, 1.f / density,
+            linearDrag, angularDrag, JPH::Vec3::sZero(), gravity, dt);
+
+        // Jolt's sleep sphere test can prematurely sleep a submerged buoyant or
+        // dense body during a slow plunge turnaround or steady rise/sink in open
+        // water. Keep it awake while it is actively moving vertically underwater;
+        // bodies resting on the seabed or trapped under an underwater ceiling have
+        // |vzBefore| <= 2 and sleep cleanly.
+        if (!atSurface && (density < 0.99f || density > 1.01f) && std::abs(vzBefore) > 2.f)
+            body.ResetSleepTimer();
     }
 }
 #endif
