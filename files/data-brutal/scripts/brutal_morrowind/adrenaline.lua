@@ -46,6 +46,10 @@ local C={
     -- Weak targets (critters or enemies far below the player's level/health) fill less adrenaline.
     WEAK_HEALTH_FLOOR=40,WEAK_HEALTH_SHARE=.6,
     WEAK_LEVEL_GRACE=3,WEAK_LEVEL_STEP=.10,WEAK_MIN_FACTOR=.15,
+    -- Trivial wildlife/critters (e.g. cliff racers, rats, mudcrabs) scale down and suffer
+    -- diminishing returns so players cannot quickly farm a full boss-killing gauge on them.
+    CRITTER_MAX_HP=60,CRITTER_MAX_LEVEL=4,CRITTER_FACTOR=.45,
+    CRITTER_DR={1,.55,.30,.15},CRITTER_DR_RESET=35,
     -- Keep the reference duration/factor, but start on the exact lethal receipt.
     -- The user requested removing the late .2-second pause so the cut is readable.
     SLOW_DELAY=0,SLOW_DURATION=2,SLOW_FACTOR=.1,
@@ -59,6 +63,7 @@ local S={
     prevEffectiveHealth=nil,
     prevActiveHealed=nil,
     dmgLossTotal=0,healLossTotal=0,clinchLossTotal=0,lullLossTotal=0,
+    critterKills=0,critterLastKillAt=-1e9,
 }
 local meter,serial,gains,spent=0,0,0,0
 local targetHistory,targetOrder={},{}
@@ -151,7 +156,20 @@ local function clearTransientCombatState()
     S.wasInCombat=false
     S.prevEffectiveHealth=nil
     S.prevActiveHealed=nil
+    S.critterKills=0
+    S.critterLastKillAt=-1e9
     targetHistory,targetOrder={},{}
+end
+local function isWeakCritter(target,targetMaxHealth)
+    if not target or not target:isValid() or not types.Actor.objectIsInstance(target) then return false end
+    if types.NPC.objectIsInstance(target) then return false end
+    local maxHealth=targetMaxHealth
+    if type(maxHealth)~='number' or not (maxHealth>0) then
+        maxHealth=types.Actor.stats.dynamic.health(target).base
+    end
+    local targetLevel=types.Actor.stats.level(target).current
+    return type(maxHealth)=='number' and maxHealth<=C.CRITTER_MAX_HP
+        and type(targetLevel)=='number' and targetLevel<=C.CRITTER_MAX_LEVEL
 end
 local function weakTargetFactor(target,targetMaxHealth)
     if not target or not target:isValid() or not types.Actor.objectIsInstance(target) then return 1 end
@@ -175,7 +193,13 @@ local function weakTargetFactor(target,targetMaxHealth)
             if gap>0 then levelFactor=1-gap*C.WEAK_LEVEL_STEP end
         end
     end
-    return math.max(C.WEAK_MIN_FACTOR,math.min(1,healthFactor,levelFactor))
+    local factor=math.max(C.WEAK_MIN_FACTOR,math.min(1,healthFactor,levelFactor))
+    if isWeakCritter(target,maxHealth) then
+        local now=core.getSimulationTime()
+        if now-S.critterLastKillAt>C.CRITTER_DR_RESET then S.critterKills=0 end
+        factor=factor*C.CRITTER_FACTOR*drScale(C.CRITTER_DR,S.critterKills)
+    end
+    return factor
 end
 local available=pcall(function()
     arm=types.Actor.armPowerStrike
@@ -705,8 +729,15 @@ return {
                 if #killOrder>64 then seenKills[table.remove(killOrder,1)]=nil end
             end
             local bonus=e.groundFinisher==true and C.GROUND_FINISHER_KILL_BONUS or C.KILL_BONUS
-            add(bonus*weakTargetFactor(target)*gainRate())
-            S.lastHitLandedAt=core.getSimulationTime()
+            local wf=weakTargetFactor(target)
+            add(bonus*wf*gainRate())
+            local now=core.getSimulationTime()
+            if isWeakCritter(target) then
+                if now-S.critterLastKillAt>C.CRITTER_DR_RESET then S.critterKills=0 end
+                S.critterKills=S.critterKills+1
+                S.critterLastKillAt=now
+            end
+            S.lastHitLandedAt=now
             S.actionPauseElapsed=0
         end,
         BrutalPerfectShieldBlock=perfectBlock,

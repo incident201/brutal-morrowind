@@ -1846,6 +1846,7 @@ namespace MWPhysics
             mKickWatches.erase(ptr.mRef);
             auto& state=mPushRagdolls[ptr.mRef]; state.peakZ=state.previousZ=position.z(); state.attacker=attacker;
             state.knockDown=knockDown;
+            state.exhaustOnLanding=isPlayer && playerThrow;
             state.safeOrigin=position; state.hasSafeOrigin=true;
             if (isPlayer)
             {
@@ -2912,9 +2913,27 @@ namespace MWPhysics
                 // Rearm only after real unsupported flight. Rest contact jitter
                 // cannot consume or repeatedly charge the same landing.
                 if (push.unsupported>.05f) push.landed=false;
+                const auto applyThrowLandingExhaustion = [&]() {
+                    if (!push.exhaustOnLanding || ptr != MWMechanics::getPlayer() || stats.isDead()
+                        || MWBase::Environment::get().getWorld()->getGodModeState())
+                        return;
+                    push.exhaustOnLanding = false;
+                    auto fatigue = stats.getFatigue();
+                    if (fatigue.getCurrent() > 0.f)
+                    {
+                        fatigue.setCurrent(0.f);
+                        stats.setFatigue(fatigue);
+                    }
+                    const double now
+                        = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                    stats.mBrutalStamina.mRecoveryUntil = std::max(stats.mBrutalStamina.mRecoveryUntil, now + 1.25);
+                    MWMechanics::BrutalStamina::updateExhaustion(stats.mBrutalStamina, 0.f, fatigue.getBase());
+                    stats.mBrutalStamina.mGrabAttempted = true;
+                };
                 if (!push.landed && push.downSpeed>80.f && dynamics[1].z()>-30.f && supported)
                 {
                     push.landed=true;
+                    applyThrowLandingExhaustion();
                     const float height=std::max(0.f,push.peakZ-z);
                     const float damage=MWMechanics::calculateRagdollFallDamage(ptr,height);
                     ragdoll->recordLanding(height,damage);
@@ -2925,6 +2944,10 @@ namespace MWPhysics
                         if (push.attacker == MWMechanics::getPlayer() && ptr != push.attacker)
                             MWBase::Environment::get().getWindowManager()->setEnemy(ptr);
                     }
+                }
+                else if (push.exhaustOnLanding && supported && push.age >= 0.35f)
+                {
+                    applyThrowLandingExhaustion();
                 }
                 if (position) { position->x()=dynamics[0].x();position->y()=dynamics[0].y();position->z()=ragdoll->bottom(); }
                 const bool creatureSettled = ragdoll->isCreature()

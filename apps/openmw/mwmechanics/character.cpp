@@ -3600,15 +3600,40 @@ namespace MWMechanics
         const float victimHp = victimStats.getHealth().getCurrent();
         const float totalDamage = std::max(std::max(30.f, baseDmg) * 6.f + 160.f, victimHp + 5.f);
 
-        // Consume the armed adrenaline power-strike token immediately and send the
-        // native melee resolution receipt so adrenaline.lua spends the full gauge.
         const std::string token = playerStats.mPowerStrike.token;
-        playerStats.mLastConsumedPowerStrikeToken = token;
-        playerStats.mPowerStrike = {};
-        const uint64_t attackId = MWMechanics::nextCombatAttackId();
         osg::Vec3f outward = -forward;
         const osg::Vec3f reportPos = adrenalineFinisherContact(
             victim, kind == BrutalAdrenalineFinisherKind::DaggerThrow ? "Bip01 Neck" : "Bip01 Spine1", outward);
+        const auto counter
+            = MWMechanics::tryCounterBrutalAdrenalineMelee(mPtr, victim, rightWeapon, reportPos, true);
+        if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered)
+        {
+            playerStats.mLastConsumedPowerStrikeToken = token;
+            playerStats.mPowerStrike = {};
+            const uint64_t attackId = MWMechanics::nextCombatAttackId();
+            MWBase::Environment::get().getLuaManager()->meleeResolved(
+                mPtr, victim, rightWeapon, attackId, token, true, true, true, 0.f, 1.f, reportPos);
+            if (!mCurrentWeapon.empty())
+                mAnimation->disable(mCurrentWeapon);
+            mReadyToHit = false;
+            mBrutalChargedHold = false;
+            mUpperBodyState = UpperBodyState::WeaponEquipped;
+            return true;
+        }
+        if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted)
+        {
+            // Strong target resists the cutscene instant-kill (e.g. undetected stealth or
+            // external-AI suppression): fall through to an ordinary powered melee hit and
+            // preserve this roll so Actor::hit applies the empowered critical without re-rolling.
+            playerStats.mBrutalResistedPowerToken = token;
+            return false;
+        }
+
+        // Consume the armed adrenaline power-strike token immediately and send the
+        // native melee resolution receipt so adrenaline.lua spends the full gauge.
+        playerStats.mLastConsumedPowerStrikeToken = token;
+        playerStats.mPowerStrike = {};
+        const uint64_t attackId = MWMechanics::nextCombatAttackId();
         MWBase::Environment::get().getLuaManager()->meleeResolved(
             mPtr, victim, rightWeapon, attackId, token, true, true, false, totalDamage, 1.f, reportPos);
 
@@ -7880,17 +7905,19 @@ namespace MWMechanics
         if (kick && target == getPlayer()
             && target.getClass().getCreatureStats(target).mBrutalNpcCombat.kickInProgress(brutalSimulationTime()))
             return false;
+        const bool adrenalineCounter = intent == BrutalNpcCombat::Intent::AdrenalineCounter;
         const bool blockCounter = action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::WeaponCounter;
         if (action == BrutalNpcAction::WeaponCounter && intent != BrutalNpcCombat::Intent::Counter)
             return false;
         const bool dodge = action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
             || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium;
         const bool defensiveDodge = dodge && (intent == BrutalNpcCombat::Intent::KickDodge
-            || intent == BrutalNpcCombat::Intent::Recovery);
+            || intent == BrutalNpcCombat::Intent::Recovery || adrenalineCounter);
         const bool kickPushTail = defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
             && mHitState == CharState_Hit && mCurrentHit.starts_with("brutal_push_")
             && mAnimation->isPlaying(mCurrentHit) && mAnimation->getCurrentTime(mCurrentHit) >= 0.55f;
-        const bool minorRecovery = ((blockCounter || defensiveDodge) && isUpperBodyRecovery()) || kickPushTail;
+        const bool minorRecovery = ((blockCounter || defensiveDodge || adrenalineCounter) && isUpperBodyRecovery())
+            || kickPushTail;
         const bool earlyWindup = defensiveDodge
             && (mUpperBodyState == UpperBodyState::AttackWindUp || mUpperBodyState == UpperBodyState::AttackEnd)
             && readyToDodgeBrutalKick();
@@ -7905,7 +7932,7 @@ namespace MWMechanics
             || (mHitState != CharState_None && mHitState != CharState_Block && !minorRecovery)
             || (stats.getHitRecovery() && !minorRecovery)
             || stats.getDrawState() != DrawState::Weapon
-            || (mUpperBodyState != UpperBodyState::WeaponEquipped && !earlyWindup))
+            || (mUpperBodyState != UpperBodyState::WeaponEquipped && !earlyWindup && !adrenalineCounter))
             return false;
         const auto world = MWBase::Environment::get().getWorld();
         if (!world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr))
@@ -7967,10 +7994,11 @@ namespace MWMechanics
         }
         else if (approach && combatCosts)
             fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
-        if ((approach || (paired && !dodge)) && combatCosts && fatigue.getCurrent() < fatigueCost)
+        if (!adrenalineCounter && (approach || (paired && !dodge)) && combatCosts && fatigue.getCurrent() < fatigueCost)
             return false;
-        const bool lowReserveEscape = defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
-            && stats.mBrutalKicksTaken >= 2 && brutalSimulationTime() - stats.mBrutalLastKickTakenAt <= 20.;
+        const bool lowReserveEscape = adrenalineCounter
+            || (defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
+                && stats.mBrutalKicksTaken >= 2 && brutalSimulationTime() - stats.mBrutalLastKickTakenAt <= 20.);
         if (!lowReserveEscape && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
             && fatigue.getCurrent() < std::max(1.f, fatigueCost * 0.5f))
             return false;
@@ -8062,7 +8090,8 @@ namespace MWMechanics
             if (fatigue.getCurrent() < fatigue.getBase() * .15f)
                 stats.mBrutalNpcCombat.mLowReserveCounterUsed = true;
         }
-        if ((intent == BrutalNpcCombat::Intent::Counter || intent == BrutalNpcCombat::Intent::KickDodge) && !dodge)
+        if ((intent == BrutalNpcCombat::Intent::Counter || intent == BrutalNpcCombat::Intent::KickDodge
+                || adrenalineCounter) && !dodge)
         {
             const char* key = action == BrutalNpcAction::AttackFast ? ": hit1" : ": hit";
             const float contact = mAnimation->getTextKeyTime(std::string(group) + key)

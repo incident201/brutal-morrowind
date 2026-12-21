@@ -638,7 +638,7 @@ namespace MWPhysics
 
         using ObjectMap = std::unordered_map<const MWWorld::LiveCellRefBase*, std::shared_ptr<Object>>;
         struct PushRagdoll { float age=0.f, settled=0.f, peakZ=0.f, previousZ=0.f, downSpeed=0.f, unsupported=0.f;
-            bool landed=false, supported=false, knockDown=false, hasSafeOrigin=false;
+            bool landed=false, supported=false, knockDown=false, hasSafeOrigin=false, exhaustOnLanding=false;
             osg::Vec3f safeOrigin; MWWorld::Ptr attacker; };
         std::unordered_map<const MWWorld::LiveCellRefBase*, PushRagdoll> mPushRagdolls;
         struct SuperKickSource

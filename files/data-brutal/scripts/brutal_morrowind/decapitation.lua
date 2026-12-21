@@ -11,7 +11,8 @@ local MELEE = {}
 for _, name in ipairs({'ShortBladeOneHand', 'LongBladeOneHand', 'LongBladeTwoHand', 'BluntOneHand', 'BluntTwoClose',
     'BluntTwoWide', 'SpearTwoWide', 'AxeOneHand', 'AxeTwoHand'}) do MELEE[types.Weapon.TYPE[name]] = true end
 local function isPoweredFinisher(attack)
-    return attack.brutalPowered == true and settings.get('finisherEnabled') == true
+    return attack.brutalPowered == true and attack.brutalPoweredResisted ~= true
+        and settings.get('finisherEnabled') == true
 end
 local function isWerewolfAttack(attack)
     return attack and not attack.weapon
@@ -32,7 +33,7 @@ local function eligible(attack, aliveBefore, deadAfter, victimCanDismember, vict
     if not settings.get('dismemberment') or not types.Actor.getBrutalOption('dismemberment') then return false, 0 end
     local werewolf = isWerewolfAttack(attack)
     local powered = isPoweredFinisher(attack)
-    if attack.brutalPowered == true and not powered then return false, 0 end
+    if attack.brutalPowered == true and attack.brutalPoweredResisted ~= true and not powered then return false, 0 end
     if not aliveBefore or not deadAfter or not victimCanDismember or victimIsPlayer
         or not attack.successful or attack.brutalBlocked
         or attack.brutalShieldRush == true

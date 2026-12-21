@@ -2828,6 +2828,15 @@ namespace MWMechanics
         return iter != mIndex.end() && iter->second->getCharacterController().stagger(group);
     }
 
+    bool Actors::tryStartBrutalNpcCounterAction(
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action) const
+    {
+        const auto iter = mIndex.find(npc.mRef);
+        return iter != mIndex.end()
+            && iter->second->getCharacterController().startBrutalNpcAction(
+                action, target, BrutalNpcCombat::Intent::AdrenalineCounter);
+    }
+
     void Actors::cancelPlayerAttackForKick(const MWWorld::Ptr& player) const
     {
         const auto iter = mIndex.find(player.mRef);

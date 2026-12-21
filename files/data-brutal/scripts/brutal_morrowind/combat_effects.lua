@@ -304,7 +304,8 @@ interface.adjustDamageForDifficulty = function(attack, defendant)
     -- Apply lethal damage after armor and difficulty so the normal hit owns the
     -- kill, including attribution, ragdoll, and the equipment drop.
     local ground = attack.brutalGroundFinisher and settings.get('groundFinisherEnabled')
-    local powered = attack.brutalPowered and settings.get('finisherEnabled') and settings.get('adrenalineEnabled')
+    local powered = attack.brutalPowered and not attack.brutalPoweredResisted
+        and settings.get('finisherEnabled') and settings.get('adrenalineEnabled')
     local ranged = powered and attack.sourceType == 'ranged'
     if (ranged or ((ground or powered) and attack.sourceType == 'melee'))
         and attack.successful and not attack.brutalBlocked and attack.attacker and attack.attacker:isValid()

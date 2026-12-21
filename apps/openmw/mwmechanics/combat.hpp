@@ -91,6 +91,20 @@ namespace MWMechanics
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
         WeaponGuardContact& guard, bool brutalPowered = false);
 
+    enum class BrutalAdrenalineCounterOutcome
+    {
+        None,
+        Countered,
+        Resisted,
+    };
+
+    float getBrutalStrongEnemyTier(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
+    float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
+    BrutalAdrenalineCounterOutcome tryCounterBrutalAdrenalineMelee(const MWWorld::Ptr& attacker,
+        const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon, const osg::Vec3f& hitPosition, bool pairedFinisher);
+    bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
+        const osg::Vec3f& projectilePos, const osg::Vec3f& projectileDir);
+
     enum class GuardImpact { Shield, Kick, Haft, OpeningKick };
     void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
         const osg::Vec3f& pushDirection);
@@ -121,7 +135,8 @@ namespace MWMechanics
     ProjectileOutcome projectileHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, MWWorld::Ptr weapon,
         const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength, float attackWindUp,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight = nullptr, std::uint64_t attackId = 0, bool finisherHit = false,
-        const MWRender::ProjectileContact* contact = nullptr, bool shieldHit = false, float kineticEnergyScale = 1.f);
+        const MWRender::ProjectileContact* contact = nullptr, bool shieldHit = false, float kineticEnergyScale = 1.f,
+        bool finisherResisted = false, bool counterAlreadyChecked = false);
     bool canInterceptProjectileWithShield(const MWWorld::Ptr& blocker);
 
     /// Brutal physical missiles: falling arcs, contact hits, sticking and glancing.

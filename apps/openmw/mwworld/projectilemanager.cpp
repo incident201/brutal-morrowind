@@ -906,7 +906,8 @@ namespace MWWorld
     void ProjectileManager::landProjectile(const MWWorld::Ptr& caster, const MWWorld::Ptr& target,
         const MWWorld::Ptr& bow, const MWWorld::Ptr& projectile, osg::Vec3f hitPosition,
         osg::Vec3f hitNormal, const osg::Vec3f& velocity, float attackStrength, float attackWindUp, MWPhysics::ProjectileHitType hitType,
-        std::uint64_t finisherId, bool finisherHit, float kineticEnergyScale)
+        std::uint64_t finisherId, bool finisherHit, float kineticEnergyScale, bool finisherResisted,
+        bool counterAlreadyChecked)
     {
         using MWPhysics::ProjectileHitType;
         const bool hitWater = hitType == ProjectileHitType::Water;
@@ -963,13 +964,15 @@ namespace MWWorld
         MWMechanics::ProjectileOutcome outcome = MWMechanics::ProjectileOutcome::Body;
         if (!deadActorHit)
         {
-            if (finisherHit && target.getClass().isNpc() && (!contact || contact->mPart != ESM::PRT_Head))
+            if (finisherHit && !finisherResisted && target.getClass().isNpc()
+                && (!contact || contact->mPart != ESM::PRT_Head))
                 finisherHit = false;
             // A guided shot keeps its launch receipt even if it reaches a different body part.
             const std::uint64_t attackId = finisherId != 0 ? finisherId
                 : actorHit && caster != target && caster == MWMechanics::getPlayer() ? MWMechanics::nextCombatAttackId() : 0;
             outcome = MWMechanics::projectileHit(caster, target, bow, projectile, hitPosition, attackStrength, attackWindUp,
-                flightPath, attackId, finisherHit, contact ? &*contact : nullptr, shieldHit, kineticEnergyScale);
+                flightPath, attackId, finisherHit, contact ? &*contact : nullptr, shieldHit, kineticEnergyScale,
+                finisherResisted, counterAlreadyChecked);
         }
         const auto applyDynamicPropHit = [&](const MWWorld::Ptr& struck, const osg::Vec3f& contactPos,
                                              const osg::Vec3f& flightDir) -> bool {
@@ -1394,7 +1397,29 @@ namespace MWWorld
 
         // Probe once the head is close enough for the actor's collision bounds to enter the last stretch.
         const float leadDistance = finisher.mSpeed * sSlowMotionLead;
-        if (!finisher.mSlowMotionRequested && distance <= leadDistance + 128.f)
+        const float counterRange = std::max(leadDistance + 360.f, 450.f);
+        if (!finisher.mCounterChecked && distance <= counterRange && player == MWMechanics::getPlayer()
+            && target != player)
+        {
+            finisher.mCounterChecked = true;
+            state.mFinisherCounterChecked = true;
+            const float counterChance = MWMechanics::getBrutalAdrenalineCounterChance(target, player);
+            auto world = MWBase::Environment::get().getWorld();
+            if (counterChance > 0.f
+                && (counterChance >= 1.f || Misc::Rng::rollProbability(world->getPrng()) < counterChance))
+            {
+                state.mFinisherResisted = true;
+                state.mResistedTarget = finisher.mTarget;
+                if (MWMechanics::tryCounterBrutalAdrenalineRanged(player, target, position, direction))
+                {
+                    // Strong target raised a shield or dodged aside: break homing so the missile
+                    // continues straight instead of tracking their head through the evade.
+                    state.mFinisher.reset();
+                    return false;
+                }
+            }
+        }
+        if (!finisher.mSlowMotionRequested && !state.mFinisherResisted && distance <= leadDistance + 128.f)
         {
             const auto hit = mPhysics->castRay(
                 position, *head, { player }, {}, sProjectileCover, MWPhysics::Layers::PROJECTILE);
@@ -1548,10 +1573,16 @@ namespace MWWorld
                 const float headHeight = std::clamp(mPhysics->getHalfExtents(target).z() * .25f, 8.f, 32.f);
                 finisherHit = head && (target.getClass().isNpc() || std::abs(hitPosition.z() - head->z()) <= headHeight);
             }
+            else if (projectileState.mFinisherResisted && !target.isEmpty()
+                && projectile->getHitType() == MWPhysics::ProjectileHitType::World
+                && projectileState.mResistedTarget.ptrOrEmpty() == target && kineticEnergyScale >= 0.25f)
+            {
+                finisherHit = true;
+            }
             landProjectile(caster, target, bow, projectileRef.getPtr(), hitPosition,
                 projectile->getHitNormal(), projectileState.mVelocity,
                 projectileState.mAttackStrength, projectileState.mAttackWindUp, projectile->getHitType(), projectileState.mFinisherAttackId, finisherHit,
-                kineticEnergyScale);
+                kineticEnergyScale, projectileState.mFinisherResisted, projectileState.mFinisherCounterChecked);
             projectileState.mToDelete = true;
         }
 

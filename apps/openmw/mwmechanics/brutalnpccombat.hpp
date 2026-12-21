@@ -23,7 +23,7 @@ namespace MWMechanics::BrutalNpcCombat
     constexpr double RecoveryMaxDuration = 3.5;
     constexpr double RecoveryCooldown = 4.0;
 
-    enum class Intent { Ordinary, Counter, KickDodge, Recovery };
+    enum class Intent { Ordinary, Counter, KickDodge, Recovery, AdrenalineCounter };
 
     // Transient combat observations. Guard changes and hit reactions do not erase pressure.
     struct State

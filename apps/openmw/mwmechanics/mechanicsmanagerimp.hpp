@@ -142,6 +142,9 @@ namespace MWMechanics
         void swordClinchInput(bool pressed) override;
         void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason) override;
         bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) override;
+        bool tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player) override;
+        bool tryStartBrutalNpcCounterAction(
+            const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action) override;
         void cancelPlayerAttackForKick() override;
         void armBrutalPlayerKick(const BrutalPlayerKickConfig& config) override;
         void cancelBrutalPlayerKick() override;

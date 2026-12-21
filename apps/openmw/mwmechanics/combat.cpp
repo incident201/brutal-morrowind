@@ -49,6 +49,7 @@
 #include "../mwworld/worldmodel.hpp"
 
 #include "actorutil.hpp"
+#include "brutalgroupcombat.hpp"
 #include "difficultyscaling.hpp"
 #include "movement.hpp"
 #include "npcpairedcombat.hpp"
@@ -1683,6 +1684,359 @@ namespace MWMechanics
         }
     }
 
+    namespace
+    {
+        float clamp01(float value)
+        {
+            return std::clamp(value, 0.f, 1.f);
+        }
+
+        bool npcHasMeleeWeapon(const MWWorld::Ptr& actor)
+        {
+            if (!actor.getClass().hasInventoryStore(actor))
+                return false;
+            auto& inv = actor.getClass().getInventoryStore(actor);
+            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+            {
+                const auto* wt = getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType);
+                if (wt->mWeaponClass == ESM::WeaponType::Melee)
+                    return true;
+            }
+            for (auto it = inv.begin(MWWorld::ContainerStore::Type_Weapon); it != inv.end(); ++it)
+            {
+                if (it->getType() != ESM::Weapon::sRecordId)
+                    continue;
+                const auto* wt = getWeaponType(it->get<ESM::Weapon>()->mBase->mData.mType);
+                if (wt->mWeaponClass == ESM::WeaponType::Melee)
+                    return true;
+            }
+            return false;
+        }
+
+        bool externalAiSuppressed(const MWWorld::Ptr& actor)
+        {
+            const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
+            return controls && (controls->mBrutalExternalAiBlockNative || controls->mBrutalExternalAiSuppress);
+        }
+
+        bool actorAiDisabled(const MWWorld::Ptr& actor)
+        {
+            if (!MWBase::Environment::get().getMechanicsManager()->isAIActive())
+                return true;
+            const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
+            return controls && !controls->mBrutalExternalAiManaged && controls->mDisableAI;
+        }
+
+        bool isPlayerDetectedForCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
+        {
+            const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
+            const bool invisible = attackerStats.getMagicEffects()
+                .getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f;
+            if (invisible)
+                return false;
+            const auto& victimStats = victim.getClass().getCreatureStats(victim);
+            if (victimStats.getAiSequence().isInCombat())
+                return true;
+            auto mech = MWBase::Environment::get().getMechanicsManager();
+            return !mech->isSneaking(attacker) || mech->isActorDetected(attacker, victim);
+        }
+
+        void inspectVictimHands(const MWWorld::Ptr& victim, bool& carriesShield, bool& twoHanded)
+        {
+            carriesShield = false;
+            twoHanded = false;
+            if (!victim.getClass().hasInventoryStore(victim))
+                return;
+            const auto& inv = victim.getClass().getInventoryStore(victim);
+            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+            {
+                const auto* wt = getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType);
+                twoHanded = (wt->mFlags & ESM::WeaponType::TwoHanded) != 0;
+            }
+            carriesShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId && !twoHanded;
+        }
+    }
+
+    float getBrutalStrongEnemyTier(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker)
+    {
+        if (!Settings::game().mBrutalEnabled || target.isEmpty() || !target.getClass().isActor()
+            || target == getPlayer())
+            return 0.f;
+        const auto& stats = target.getClass().getCreatureStats(target);
+        if (stats.isDead())
+            return 0.f;
+
+        const float maxHP = stats.getHealth().getModified();
+        if (maxHP <= 1.f)
+            return 0.f;
+        const int targetLevel = stats.getLevel();
+        const int attackerLevel = (!attacker.isEmpty() && attacker.getClass().isActor())
+            ? attacker.getClass().getCreatureStats(attacker).getLevel()
+            : 1;
+
+        if (target.getClass().isNpc())
+        {
+            const float ar = target.getClass().getArmorRating(target, false);
+            const bool martial = npcHasMeleeWeapon(target) || ar >= 25.f
+                || target.getClass().getSkill(target, ESM::Skill::HandToHand) >= 55.f;
+            if (!martial && maxHP < 240.f)
+                return 0.f;
+            const float hpTier = clamp01((maxHP - 165.f) / 75.f);
+            const float arTier = clamp01((ar - 28.f) / 32.f) * clamp01((maxHP - 130.f) / 45.f);
+            const float lvTier = martial
+                ? clamp01((static_cast<float>(targetLevel) - 15.f) / 5.f) * clamp01((maxHP - 140.f) / 40.f)
+                : 0.f;
+            const float overTier = martial
+                ? clamp01((static_cast<float>(targetLevel - attackerLevel) - 5.f) / 5.f)
+                    * clamp01((maxHP - 120.f) / 50.f)
+                : 0.f;
+            return std::max({ hpTier, arTier, lvTier, overTier });
+        }
+
+        const float absTier = clamp01((maxHP - 150.f) / 100.f);
+        const float overTier = clamp01((static_cast<float>(targetLevel - attackerLevel) - 4.f) / 5.f)
+            * clamp01((maxHP - 110.f) / 50.f);
+        return std::max(absTier, overTier);
+    }
+
+    float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker)
+    {
+        const float tier = getBrutalStrongEnemyTier(target, attacker);
+        if (tier <= 0.f || actorAiDisabled(target))
+            return 0.f;
+
+        const auto& stats = target.getClass().getCreatureStats(target);
+        auto world = MWBase::Environment::get().getWorld();
+        const double now = world->getTimeManager()->getSimulationTime();
+        if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.inPairedAnimation()
+            || stats.mWristWound.active() || now < stats.mBrutalGuardBrokenUntil
+            || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+            return 0.f;
+        if (const auto* anim = world->getAnimation(target); anim && anim->isRagdollPose())
+            return 0.f;
+
+        const auto& hp = stats.getHealth();
+        const float maxHP = hp.getModified();
+        const float hpFrac = maxHP > 0.f ? clamp01(hp.getCurrent() / maxHP) : 0.f;
+        // 100% of tier at >= 95% HP, decaying linearly to 0% at <= 30% HP (wounded finisher threshold).
+        const float hpFactor = clamp01((hpFrac - 0.30f) / 0.65f);
+        if (hpFactor <= 0.f)
+            return 0.f;
+
+        const float fatigueMult = stats.getFatigue().getCurrent() <= 0.f ? 0.5f : 1.f;
+        return clamp01(tier * hpFactor * fatigueMult);
+    }
+
+    BrutalAdrenalineCounterOutcome tryCounterBrutalAdrenalineMelee(const MWWorld::Ptr& attacker,
+        const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon, const osg::Vec3f& hitPosition, bool pairedFinisher)
+    {
+        const float chance = getBrutalAdrenalineCounterChance(victim, attacker);
+        if (chance <= 0.f)
+            return BrutalAdrenalineCounterOutcome::None;
+        auto world = MWBase::Environment::get().getWorld();
+        if (chance < 1.f && Misc::Rng::rollProbability(world->getPrng()) >= chance)
+            return BrutalAdrenalineCounterOutcome::None;
+
+        const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
+        const bool detected = isPlayerDetectedForCounter(attacker, victim);
+        if (!detected || !usesNpcMelee(victim) || (wasInCombat && externalAiSuppressed(victim))
+            || !Settings::game().mDarkMessiahNpcCombat
+            || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
+            || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))
+        {
+            return BrutalAdrenalineCounterOutcome::Resisted;
+        }
+
+        auto mech = MWBase::Environment::get().getMechanicsManager();
+        auto& victimStats = victim.getClass().getCreatureStats(victim);
+        const bool wasHolstered = victimStats.getDrawState() != DrawState::Weapon;
+        if (!wasInCombat)
+            mech->actorAttacked(victim, attacker);
+
+        osg::Vec3f away = attacker.getRefData().getPosition().asVec3() - victim.getRefData().getPosition().asVec3();
+        away.z() = 0.f;
+        if (away.normalize() < 1e-4f)
+            away.set(0.f, 1.f, 0.f);
+        const float faceYaw = std::atan2(away.x(), away.y());
+
+        bool carriesShield = false;
+        bool twoHanded = false;
+        inspectVictimHands(victim, carriesShield, twoHanded);
+
+        bool startedGrabOrClinch = false;
+        bool startedAction = false;
+
+        if (wasHolstered)
+        {
+            startedGrabOrClinch = mech->tryStartAdrenalineCounterGrab(victim, attacker);
+            if (!startedGrabOrClinch)
+                victimStats.setDrawState(DrawState::Weapon);
+        }
+        else
+        {
+            const bool preferGrab = Misc::Rng::rollProbability(world->getPrng()) < 0.55f;
+            if (preferGrab)
+                startedGrabOrClinch = mech->tryStartAdrenalineCounterGrab(victim, attacker);
+
+            if (!startedGrabOrClinch)
+            {
+                world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+                std::array<BrutalNpcAction, 3> candidates{ BrutalNpcAction::None, BrutalNpcAction::None,
+                    BrutalNpcAction::None };
+                if (carriesShield)
+                    candidates = { BrutalNpcAction::ShieldBash, BrutalNpcAction::MeleeKick, BrutalNpcAction::None };
+                else if (twoHanded)
+                    candidates = { BrutalNpcAction::WeaponCheck, BrutalNpcAction::MeleeKick, BrutalNpcAction::None };
+                else
+                    candidates = { BrutalNpcAction::MeleeKick, BrutalNpcAction::None, BrutalNpcAction::None };
+
+                for (BrutalNpcAction act : candidates)
+                {
+                    if (act != BrutalNpcAction::None && mech->tryStartBrutalNpcCounterAction(victim, attacker, act))
+                    {
+                        startedAction = true;
+                        break;
+                    }
+                }
+                if (!startedAction && !pairedFinisher && !weapon.isEmpty())
+                    startedGrabOrClinch = mech->requestSwordClinch(attacker, victim);
+                if (!startedAction && !startedGrabOrClinch && !preferGrab)
+                    startedGrabOrClinch = mech->tryStartAdrenalineCounterGrab(victim, attacker);
+            }
+        }
+
+        auto sndMgr = MWBase::Environment::get().getSoundManager();
+        if (startedGrabOrClinch)
+        {
+            if (Settings::game().mBrutalCombatSounds)
+                sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.0f, 0.92f);
+            return BrutalAdrenalineCounterOutcome::Countered;
+        }
+
+        if (startedAction)
+        {
+            mech->cancelPlayerAttackForKick();
+            if (Settings::game().mBrutalCombatSounds)
+                sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.0f, 1.0f);
+            if (world->isOnGround(attacker))
+                world->addActorExternalVelocity(attacker, away * 180.f);
+            return BrutalAdrenalineCounterOutcome::Countered;
+        }
+
+        // Guaranteed physical deflection fallback (e.g. tight room, peaceful non-grabber drawing weapon):
+        // snap toward the player, knock the adrenaline blow aside, and stagger/shove the attacker back.
+        world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+        if (wasHolstered)
+            victimStats.setDrawState(DrawState::Weapon);
+        mech->cancelPlayerAttackForKick();
+        mech->staggerActor(attacker);
+        if (Settings::game().mBrutalCombatSounds)
+            sndMgr->playSound3D(hitPosition, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.0f, 0.95f);
+        else
+            sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.0f, 1.0f);
+        if (world->isOnGround(attacker))
+            world->addActorExternalVelocity(attacker, away * 360.f + osg::Vec3f(0.f, 0.f, 80.f));
+        return BrutalAdrenalineCounterOutcome::Countered;
+    }
+
+    bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
+        const osg::Vec3f& /*projectilePos*/, const osg::Vec3f& projectileDir)
+    {
+        auto world = MWBase::Environment::get().getWorld();
+        const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
+        if (!isPlayerDetectedForCounter(attacker, victim) || !usesNpcMelee(victim)
+            || (wasInCombat && externalAiSuppressed(victim))
+            || !Settings::game().mDarkMessiahNpcCombat
+            || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
+            || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))
+        {
+            return false;
+        }
+
+        auto mech = MWBase::Environment::get().getMechanicsManager();
+        auto& victimStats = victim.getClass().getCreatureStats(victim);
+        if (!victimStats.getAiSequence().isInCombat())
+            mech->actorAttacked(victim, attacker);
+
+        osg::Vec3f toShooter(-projectileDir.x(), -projectileDir.y(), 0.f);
+        if (toShooter.normalize() < 1e-4f)
+        {
+            toShooter = attacker.getRefData().getPosition().asVec3() - victim.getRefData().getPosition().asVec3();
+            toShooter.z() = 0.f;
+            if (toShooter.normalize() < 1e-4f)
+                toShooter.set(0.f, 1.f, 0.f);
+        }
+        const float faceYaw = std::atan2(toShooter.x(), toShooter.y());
+        world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+
+        bool carriesShield = false;
+        bool twoHanded = false;
+        inspectVictimHands(victim, carriesShield, twoHanded);
+
+        const double now = world->getTimeManager()->getSimulationTime();
+        if (carriesShield && victimStats.getDrawState() == DrawState::Weapon)
+        {
+            // Raise shield immediately to intercept the incoming adrenaline arrow.
+            victimStats.mBrutalNpcGuardRequested = true;
+            victimStats.mBrutalBlockRaised = true;
+            victimStats.mBrutalBlockRaisedAt = now;
+            victimStats.mBrutalGuardUntil = std::max(victimStats.mBrutalGuardUntil, now + 1.35);
+            victimStats.mBrutalParry = false;
+            return true;
+        }
+
+        // Shieldless strong fighter (e.g. Umbra): probe lateral clearance and sidestep out of the arrow's path.
+        const osg::Vec3f base = victim.getRefData().getPosition().asVec3();
+        const osg::Vec3f half = world->getHalfExtents(victim, true);
+        const float radius = std::clamp(half.x(), 14.f, 22.f);
+        const float halfHeight = std::max(36.f, half.z());
+        const auto* rays = world->getRayCasting();
+        const int wallMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR
+            | MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::ACTOR;
+        const int floorMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
+        const std::array<MWWorld::ConstPtr, 1> ignore{ victim };
+
+        const auto sideClear = [&](const osg::Vec3f& side) {
+            const osg::Vec3f from = base + osg::Vec3f(0.f, 0.f, halfHeight);
+            const osg::Vec3f to = from + side * 88.f;
+            if (rays->castSphere(from, to, radius, wallMask, 0xff, ignore).mHit)
+                return false;
+            const auto floor = rays->castRay(to, to - osg::Vec3f(0.f, 0.f, halfHeight + 96.f), floorMask);
+            return floor.mHit && floor.mHitNormal.z() >= 0.55f;
+        };
+
+        const osg::Vec3f leftDir(-toShooter.y(), toShooter.x(), 0.f);
+        const osg::Vec3f rightDir(toShooter.y(), -toShooter.x(), 0.f);
+        const bool leftOk = sideClear(leftDir);
+        const bool rightOk = sideClear(rightDir);
+        if (!leftOk && !rightOk)
+        {
+            if (victimStats.getDrawState() != DrawState::Weapon)
+                victimStats.setDrawState(DrawState::Weapon);
+            return false;
+        }
+
+        const bool pickLeft = leftOk && (!rightOk || Misc::Rng::rollProbability(world->getPrng()) < 0.5f);
+        const osg::Vec3f dodgeDir = pickLeft ? leftDir : rightDir;
+        if (victimStats.getDrawState() == DrawState::Weapon)
+        {
+            const BrutalNpcAction act = pickLeft ? BrutalNpcAction::DodgeLeft : BrutalNpcAction::DodgeRight;
+            if (!mech->tryStartBrutalNpcCounterAction(victim, attacker, act))
+                world->addActorExternalVelocity(victim, dodgeDir * 320.f + osg::Vec3f(0.f, 0.f, 45.f));
+            else
+                world->addActorExternalVelocity(victim, dodgeDir * 170.f);
+        }
+        else
+        {
+            victimStats.setDrawState(DrawState::Weapon);
+            world->addActorExternalVelocity(victim, dodgeDir * 350.f + osg::Vec3f(0.f, 0.f, 55.f));
+        }
+        return true;
+    }
+
     void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
         const osg::Vec3f& pushDirection)
     {
@@ -2091,7 +2445,8 @@ namespace MWMechanics
     ProjectileOutcome projectileHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, MWWorld::Ptr weapon,
         const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength, float attackWindUp,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight, std::uint64_t attackId, bool finisherHit,
-        const MWRender::ProjectileContact* contact, bool shieldHit, float kineticEnergyScale)
+        const MWRender::ProjectileContact* contact, bool shieldHit, float kineticEnergyScale, bool finisherResisted,
+        bool counterAlreadyChecked)
     {
         if (isPairedHitProtected(victim))
             return ProjectileOutcome::Missed;
@@ -2141,7 +2496,24 @@ namespace MWMechanics
             if (physicalProjectiles())
                 damage *= std::clamp(kineticEnergyScale, 0.f, 1.f);
 
-            if (const ProjectileOutcome blocked = blockProjectile(attacker, victim, projectile, damage, flight, shieldHit);
+            if (finisherHit && !finisherResisted && !counterAlreadyChecked && attacker == getPlayer()
+                && victim != getPlayer())
+            {
+                const float counterChance = getBrutalAdrenalineCounterChance(victim, attacker);
+                if (counterChance > 0.f
+                    && (counterChance >= 1.f || Misc::Rng::rollProbability(world->getPrng()) < counterChance))
+                {
+                    finisherResisted = true;
+                    const osg::Vec3f dir = flight ? (flight->second - flight->first)
+                                                  : (hitPosition - attacker.getRefData().getPosition().asVec3());
+                    tryCounterBrutalAdrenalineRanged(attacker, victim, hitPosition, dir);
+                }
+            }
+
+            const bool counterShieldBlock = finisherHit && finisherResisted
+                && canInterceptProjectileWithShield(victim) && isInFrontalGuard(attacker, victim);
+            if (const ProjectileOutcome blocked
+                = blockProjectile(attacker, victim, projectile, damage, flight, shieldHit || counterShieldBlock);
                 blocked != ProjectileOutcome::Body)
             {
                 reduceWeaponCondition(damage, true, weapon, attacker);
@@ -2212,12 +2584,15 @@ namespace MWMechanics
                 }
             }
 
+            if (finisherHit && finisherResisted)
+                damage *= 2.5f;
+
             const osg::Vec3f flightDirection = flight ? flight->second - flight->first : osg::Vec3f();
             const int part = contact && contact->mPart >= 0 ? contact->mPart : finisherHit ? ESM::PRT_Head : -1;
             MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0, attackStrength,
                 attackWindUp, damage, true, impactPosition, true, MWMechanics::DamageSourceType::Ranged, attackId, finisherHit,
                 false, part, false, contact ? &contact->mNormal : nullptr, false, appliedEnchantment, false, nullptr,
-                flight ? &flightDirection : nullptr);
+                flight ? &flightDirection : nullptr, finisherResisted);
             return ProjectileOutcome::Body;
         }
         return ProjectileOutcome::NoActor;

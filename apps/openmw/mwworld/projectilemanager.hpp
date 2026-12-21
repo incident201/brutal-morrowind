@@ -77,7 +77,8 @@ namespace MWWorld
         void landProjectile(const MWWorld::Ptr& caster, const MWWorld::Ptr& target, const MWWorld::Ptr& bow,
             const MWWorld::Ptr& projectile, osg::Vec3f hitPosition, osg::Vec3f hitNormal,
             const osg::Vec3f& velocity, float attackStrength, float attackWindUp, MWPhysics::ProjectileHitType hitType, std::uint64_t finisherId = 0,
-            bool finisherHit = false, float kineticEnergyScale = 1.f);
+            bool finisherHit = false, float kineticEnergyScale = 1.f,
+            bool finisherResisted = false, bool counterAlreadyChecked = false);
 
         void update(float dt);
 
@@ -145,6 +146,7 @@ namespace MWWorld
                 float mSpeed;
                 float mTimeLeft;
                 bool mSlowMotionRequested = false;
+                bool mCounterChecked = false;
             };
 
             // RefID of the bow or crossbow the actor was using when this projectile was fired (may be empty)
@@ -160,6 +162,9 @@ namespace MWWorld
             bool mTouchedWater = false;
             bool mNeedsInitialWaterCheck = false;
             bool mDropPending = false;
+            bool mFinisherResisted = false;
+            bool mFinisherCounterChecked = false;
+            MWWorld::SafePtr mResistedTarget;
             std::uint64_t mFinisherAttackId = 0;
             std::optional<Finisher> mFinisher;
         };

@@ -258,10 +258,39 @@ namespace MWClass
         if (brutalBlocked)
             damage = 0;
 
+        bool brutalPoweredResisted = false;
+        bool adrenalineCountered = false;
+        if (!groundFinisher && brutalPowered && !brutalBlocked && ptr == MWMechanics::getPlayer()
+            && victim != MWMechanics::getPlayer())
+        {
+            MWMechanics::BrutalAdrenalineCounterOutcome counter = MWMechanics::BrutalAdrenalineCounterOutcome::None;
+            auto& attackerStats = getCreatureStats(ptr);
+            if (!brutalToken.empty() && attackerStats.mBrutalResistedPowerToken == brutalToken)
+            {
+                attackerStats.mBrutalResistedPowerToken.clear();
+                counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
+            }
+            else
+            {
+                counter = MWMechanics::tryCounterBrutalAdrenalineMelee(ptr, victim, weapon, hitPosition, false);
+            }
+            if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered)
+            {
+                brutalBlocked = true;
+                adrenalineCountered = true;
+                damage = 0.f;
+            }
+            else if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted)
+            {
+                brutalPoweredResisted = true;
+                damage *= 2.5f;
+            }
+        }
+
         // Weapon parries and sword clinches deflect blade-to-blade before flesh/armor contact:
         // do not fire on-strike enchantments or elemental shields (vanilla shield blocks still trigger them).
         const bool bladeDeflected = brutalBlocked
-            && (hadWeaponParry || othercls.getCreatureStats(victim).mBrutalParry
+            && (adrenalineCountered || hadWeaponParry || othercls.getCreatureStats(victim).mBrutalParry
                 || MWMechanics::isPairedHitProtected(victim));
 
         // Apply "On hit" enchanted weapons
@@ -281,7 +310,8 @@ namespace MWClass
         MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
             attackWindUp, damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, brutalAttackId,
             brutalPowered, brutalBlocked, contactPart, groundFinisher, nullptr,
-            MWMechanics::isBrutalChargedAttack(ptr, attackStrength), appliedOnStrikeMagic, false, &guard);
+            MWMechanics::isBrutalChargedAttack(ptr, attackStrength), appliedOnStrikeMagic, false, &guard, nullptr,
+            brutalPoweredResisted);
     }
 
     void Actor::adjustPosition(const MWWorld::Ptr& ptr, bool force) const
