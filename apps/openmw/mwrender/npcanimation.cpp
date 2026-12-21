@@ -4978,6 +4978,9 @@ namespace MWRender
             return kickSmoothstep((osg::DegreesToRadians(9.3f) - elevation) / osg::DegreesToRadians(22.f));
         }
 
+        const float lowThrustElevation = osg::DegreesToRadians(-67.f);
+        const float stompElevation = osg::DegreesToRadians(-72.f);
+
         float computeKickElevationFromPitch(float camPitch)
         {
             // Start at chest height. Fade the lift before the shin-height
@@ -4988,9 +4991,14 @@ namespace MWRender
             // The camera is above the ankle even on a level strike. A
             // slight look down still targets a chest-high object up close.
             const float chest = level - camPitch * .25f;
-            const float low = osg::DegreesToRadians(9.3f) - camPitch * 1.12f;
+            const float low = std::max(lowThrustElevation, osg::DegreesToRadians(9.3f) - camPitch * 1.12f);
             const float blend = kickSmoothstep((camPitch - osg::DegreesToRadians(14.f)) / osg::DegreesToRadians(28.f));
-            return std::max(osg::DegreesToRadians(-72.f), chest + (low - chest) * blend);
+
+            // Once the heel reaches floor height, keep driving it forward.
+            // Reserve the planted stomp for looking almost straight down.
+            const float overhead = std::clamp((camPitch - osg::DegreesToRadians(82.f))
+                / osg::DegreesToRadians(6.f), 0.f, 1.f);
+            return std::lerp(std::lerp(chest, low, blend), stompElevation, overhead);
         }
 
         struct KickPosePlan
@@ -5134,8 +5142,8 @@ namespace MWRender
             // height and the only remaining motion is into the ground.
             const float skim = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(40.f))
                 / osg::DegreesToRadians(13.f))
-                * (1.f - kickSmoothstep((-currentElevRad - osg::DegreesToRadians(67.f))
-                    / osg::DegreesToRadians(2.f)));
+                * (1.f - kickSmoothstep((lowThrustElevation - currentElevRad)
+                    / (lowThrustElevation - stompElevation)));
             const float chamber = kickSmoothstep((kickTime - 0.12f) / 0.115f)
                 * (1.f - kickSmoothstep((kickTime - 0.24f) / 0.095f));
             const float descend = kickSmoothstep((kickTime - 0.15f) / 0.09f)
@@ -5172,8 +5180,10 @@ namespace MWRender
             float dist = axis.normalize();
             dist = std::clamp(dist, std::abs(L1 - L2) + 1.f, L1 + L2 - 0.2f);
 
-            // Bend forward. Keep the knee over the hip as the shin unfolds.
-            osg::Vec3f sagBend(-0.085f - 0.10f * chamberWeight, -axis.z(), axis.y());
+            // Tuck the raised knee a little closer to the body on deep kicks.
+            // Seen from above it is much nearer the eye than the ankle.
+            const float kneeTuck = 0.04f * kickSmoothstep((down - 60.f) / 12.f);
+            osg::Vec3f sagBend(-0.085f - 0.10f * chamberWeight - kneeTuck, -axis.z(), axis.y());
             sagBend -= axis * (sagBend * axis);
             if (sagBend.normalize() < 1e-3f)
                 return out;
