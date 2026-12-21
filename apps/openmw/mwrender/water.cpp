@@ -441,14 +441,18 @@ namespace MWRender
             if (trackOcclusion && ext && ext->glGenQueries && ext->glBeginQuery && ext->glEndQuery
                 && ext->glGetQueryObjectuiv)
             {
+                constexpr GLenum kAnySamplesPassed = 0x8C2F; // GL_ANY_SAMPLES_PASSED
+                constexpr GLenum kSamplesPassed = 0x8914; // GL_SAMPLES_PASSED
+                constexpr GLenum kQueryResult = 0x8866; // GL_QUERY_RESULT
+                constexpr GLenum kQueryResultAvailable = 0x8867; // GL_QUERY_RESULT_AVAILABLE
                 auto& ctx = mContexts[contextID];
                 if (!ctx.initialized)
                 {
                     ctx.initialized = true;
                     if (osg::isGLExtensionOrVersionSupported(contextID, "GL_ARB_occlusion_query2", 3.3f))
-                        ctx.target = 0x8C2F; // GL_ANY_SAMPLES_PASSED
+                        ctx.target = kAnySamplesPassed;
                     else if (ext->isARBOcclusionQuerySupported)
-                        ctx.target = GL_SAMPLES_PASSED;
+                        ctx.target = kSamplesPassed;
                     if (ctx.target != 0)
                     {
                         ext->glGenQueries(kRingSize, ctx.ids);
@@ -466,11 +470,11 @@ namespace MWRender
                         if (!ctx.inFlight[slot] || ctx.frames[slot] == frame)
                             continue;
                         GLuint available = 0;
-                        ext->glGetQueryObjectuiv(ctx.ids[slot], GL_QUERY_RESULT_AVAILABLE, &available);
+                        ext->glGetQueryObjectuiv(ctx.ids[slot], kQueryResultAvailable, &available);
                         if (!available)
                             continue;
                         GLuint passed = 1;
-                        ext->glGetQueryObjectuiv(ctx.ids[slot], GL_QUERY_RESULT, &passed);
+                        ext->glGetQueryObjectuiv(ctx.ids[slot], kQueryResult, &passed);
                         const unsigned int qFrame = ctx.frames[slot];
                         ctx.inFlight[slot] = false;
                         if (qFrame >= mOcclusion->lastResolvedFrame.load(std::memory_order_relaxed))
