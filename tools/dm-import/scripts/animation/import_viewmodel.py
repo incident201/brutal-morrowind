@@ -1058,6 +1058,34 @@ class Viewmodel:
                 frames[k][name] = M
         return frames
 
+    def _shield_arm(self, start, end, amount):
+        # Include the item mount. The final strap pass solves the arm from
+        # this shield trajectory and seats the fist on the same rigid grip.
+        arm = {name: value for name, value in end.items()
+               if name.startswith('Bip01 L ') or name == 'Shield Bone'}
+        return self.blend_pose(start, arm, amount)
+
+    def _shield_break(self, out, model, held, armed):
+        # The shield MDL shares the sword break's empty, opening left hand.
+        # Keep its sword and clock, but knock the braced arm out of guard
+        # as one unit, then let it settle back into shield idle.
+        times, poses, error = self.segment(model, 'anm_state_sword_parry_breaked',
+            start_pose=held, return_to=armed, runtime_entry=True)
+        for t, pose in zip(times, poses):
+            u = min(1., t / .32)
+            pose.update(self._shield_arm(held, armed[0], u*u*(3. - 2.*u)))
+            # Rotate about the shoulder in actor space, with a fast outward
+            # stroke and a slower recovery. Both endpoints have zero velocity.
+            phase = t / .24 if t < .24 else max(0., 1. - (t - .24) / .86)
+            angle = np.deg2rad(22.) * phase*phase*(3. - 2.*phase)
+            s = np.sin(angle * .5)
+            swing = quat_matrix([-.6*s, 0., .8*s, np.cos(angle * .5)])
+            clav = self.fk(pose)['Bip01 L Clavicle'][:3, :3]
+            rotation, offset = pose['Bip01 L UpperArm']
+            pose['Bip01 L UpperArm'] = (clav.T @ swing @ clav @ rotation, offset)
+        self.write(out, 'brutal_parrybreak', [(0, times, poses)], [(0, 'start'), (times[-1], 'stop')])
+        return error
+
     def block(self, out):
         model = 'first_animations_shield'
         roll_state = {}
@@ -1094,12 +1122,18 @@ class Viewmodel:
             times = np.linspace(0, natural, max(2, round(natural*FPS)+1))
             dm_frames = self._smooth_shield_return(model, clip, times) if v == 'B' else None
             times, poses, error = self.segment(model, clip, duration=natural, dm_frames=dm_frames)
+            # At native size the steel rim crosses the eye plane in A and
+            # covers the sight line in B/C. Limit the whole braced arm's
+            # excursion, retaining each hit's direction, timing and sword response.
+            for pose in poses:
+                pose.update(self._shield_arm(held[0], pose, .45))
             # Source attaches parry_sword_shield_{A,B,C} with AddLayeredSequence(blendIn=0, weight=1);
             # start/end already match held guard, while chained impacts crossfade cleanly.
             self.pending[-1].update(runtime_fade_in=.04, runtime_easing='sineOut', runtime_clock='simulation',
                                     extra_rules=[('brutal_block:start', 'start', 0., 'linear', 'simulation')])
             self.write(out, f'brutal_blockhit{i}', [(0, times, poses)], [(0, 'start'), (times[-1], 'stop')])
             err = max(err, error)
+        err = max(err, self._shield_break(out, model, held[0], armed))
         # Shield bash from the raised guard (layer_parry_sword_shield_bash): it returns to
         # the held guard. Its source hit event 2102 sits at cycle 0.2368.
         clip = 'anm_parry_sword_shield_bash'

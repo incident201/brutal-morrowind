@@ -4104,8 +4104,10 @@ namespace MWRender
                 // Clone strap vertex arrays onto fresh VBO-backed Vec3Arrays and replace the
                 // geometry inside THIS attached instance's direct parent (leaving cached NPC /
                 // world shield templates untouched).
-                // Forearm centerline passes through aligned Shield Y = -2.03 => raw Y = pHandRaw.y - 2.45.
+                // Keep the original arch and rivet positions. Only the upper
+                // shoulder of the loop needs extra clearance over the wrist.
                 const float yForeRaw = pHandRaw.y() - 2.45f;
+                const bool bracer = mPartslots[ESM::PRT_LWrist] == MWWorld::InventoryStore::Slot_LeftGauntlet;
                 for (const auto& entry : finder.straps)
                 {
                     auto* geom = entry.geom;
@@ -4132,15 +4134,19 @@ namespace MWRender
                         }
                         else if (p.x() > 0.f)
                         {
-                            // Forearm strap: form a smooth wide U-arch (1 - dy^4) centered over
-                            // the forearm centerline (yForeRaw) so both the top and side shoulders
-                            // clear bare forearms, sleeved robes, and bulky armored bracers/gauntlets
-                            // (iron, ebony, daedric) while keeping rivet ends pinned to the shield.
                             const float dy = std::abs(p.y() - yForeRaw) / 12.5f;
                             const float d2 = dy * dy;
                             const float bell = dy < 1.f ? (1.f - d2 * d2) : 0.f;
                             const float depth = std::clamp((3.2f - p.z()) / 3.0f, 0.f, 1.f);
+                            // Positive mesh Y is up after alignment. Round the inner
+                            // edge over the forearm while keeping the rivets (raw
+                            // Z >= 2.7) and the lower half of the loop in place.
+                            const float upper = std::clamp((p.y() - yForeRaw + 1.5f) / 5.f, 0.f, 1.f)
+                                * std::clamp(2.7f - p.z(), 0.f, 1.f);
                             p.z() -= 3.4f * bell * depth;
+                            const float inner = std::clamp(.6f * (p.z() + 7.3f), 0.f, 1.25f);
+                            p.y() += (bracer ? 3.4f : 2.5f) * upper;
+                            p.z() -= (inner + (bracer ? 1.45f : 0.f)) * upper;
                         }
                         v = p * fromRoot;
                     }

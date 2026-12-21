@@ -30,7 +30,7 @@ ANIMATION = ROOT / 'scripts/animation'
 CREATURES = ROOT / 'scripts/creatures'
 EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
-RECIPE_VERSION = 64  # Misc::DarkMessiahData::sRecipe in the engine must match.
+RECIPE_VERSION = 65  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
 TOTAL_STEPS = 52
 KEYFRAMES = ('.kf', '.yaml')
@@ -382,7 +382,7 @@ class Importer:
         """One set: dagger branch as the base, staff and sword files from their branches."""
         out = self.copy(dagger, self.stage(name))
         merged = json.loads((dagger / 'weapon-families-import.json').read_text())
-        parts = [(staff, ('brutal_fp_staff',), 27)] + ([(sword, ('brutal_fp', 'brutal_fp_shield'), 50)] if sword else [])
+        parts = [(staff, ('brutal_fp_staff',), 27)] + ([(sword, ('brutal_fp', 'brutal_fp_shield'), 51)] if sword else [])
         rows = []
         for source, folders, expected in parts:
             files = [path for folder in folders for path in sorted((source / 'Animations' / folder).glob('*.kf'))]
