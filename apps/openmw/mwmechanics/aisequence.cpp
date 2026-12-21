@@ -299,6 +299,9 @@ namespace MWMechanics
             osg::Vec3f vActorPos = actor.getRefData().getPosition().asVec3();
 
             float bestRating = 0.f;
+            // Only the leading combat packages compete for priority. A lone target
+            // needs no inventory and spell rating, even with other packages queued.
+            const bool compareTargets = mPackages.size() > 1 && mPackages[1]->getTypeId() == AiPackageTypeId::Combat;
 
             for (auto it = mPackages.begin(); it != mPackages.end();)
             {
@@ -315,7 +318,8 @@ namespace MWMechanics
                 else
                 {
                     float rating = 0.f;
-                    if (MWMechanics::canFight(actor, target))
+                    // Keep the awareness roll for magically hidden targets.
+                    if (MWMechanics::canFight(actor, target) && compareTargets)
                         rating = MWMechanics::getBestActionRating(actor, target);
 
                     const ESM::Position& targetPos = target.getRefData().getPosition();

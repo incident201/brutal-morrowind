@@ -359,6 +359,7 @@ namespace MWRender
         float mNpcWeaponButt = 0.f;
         void selectNpcMeleeFamily(std::string_view family, const std::string& model);
         bool sourceInUse(const AnimSource& source) const;
+        std::optional<float> findTextKeyTime(std::string_view prefix) const;
 
         osg::ref_ptr<SceneUtil::LightListCallback> mLightListCallback;
 

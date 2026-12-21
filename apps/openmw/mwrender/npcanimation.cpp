@@ -2989,6 +2989,7 @@ namespace MWRender
                 if (found == body.mStates.end() || found->second.mStartKey != source.mStartKey
                     || found->second.mStopKey != source.mStopKey)
                 {
+                    const auto previousSize = body.mStates.size();
                     // Secondary visuals must never send animationEnded events for the player.
                     // play() removes equal-priority states with notifications; remove those
                     // locally before invoking it, and leave the real controller authoritative.
@@ -2997,6 +2998,12 @@ namespace MWRender
                             it = body.mStates.erase(it);
                         else
                             ++it;
+                    // First-person attacks may have no matching start key on the body or shadow.
+                    // A failed play would rebind all controllers every frame. Keep normal playback
+                    // after removals and for "loop start", which can fall back to "start".
+                    if (body.mStates.size() == previousSize && source.mStartKey != "loop start"
+                        && !body.findTextKeyTime(group + ": " + source.mStartKey))
+                        continue;
                     body.play(group, source.mPriority, targetMask, false, 0.f,
                         source.mStartKey, source.mStopKey, 0.f, 0, false);
                     found = body.mStates.find(group);

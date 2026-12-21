@@ -9648,7 +9648,15 @@ namespace MWMechanics
             return;
         }
         auto world = MWBase::Environment::get().getWorld();
-        const auto [origin, aim] = getMeleeAim(opponent);
+        auto [origin, aim] = getMeleeAim(opponent);
+        // NPC melee hits target the torso even if the attacker is looking straight ahead.
+        // Match the guard to that same line. Keep the actual aim for the player and missiles.
+        if (opponent != getPlayer() && !mPtr.getClass().getCreatureStats(mPtr).mBrutalMissileGuard)
+        {
+            osg::Vec3f towardTorso = getMeleeTorsoPosition(mPtr) - origin;
+            if (towardTorso.normalize() > .01f)
+                aim = towardTorso;
+        }
         const auto base = mPtr.getRefData().getPosition().asVec3();
         const auto half = world->getHalfExtents(mPtr, true);
         osg::Vec3f outward = origin - base;

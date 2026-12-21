@@ -93,6 +93,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     sceneutil/osgacontroller.cpp
     sceneutil/riggeometry.cpp
+    sceneutil/textkeymap.cpp
     sceneutil/userdata.cpp
 
     bsa/testbsafile.cpp

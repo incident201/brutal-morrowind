@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -32,7 +33,27 @@ namespace SceneUtil
             if (separator != std::string::npos)
                 mGroups.emplace(textKey.substr(0, separator));
 
+            const auto [it, inserted] = mFirstTimeByKey.try_emplace(textKey, time);
+            if (!inserted)
+                it->second = std::min(it->second, time);
             mTextKeyByTime.emplace(time, std::move(textKey));
+        }
+
+        bool hasPrefix(std::string_view prefix) const
+        {
+            const auto it = mFirstTimeByKey.lower_bound(prefix);
+            return it != mFirstTimeByKey.end() && it->first.starts_with(prefix);
+        }
+
+        // Partial markers can match several names. Preserve the first match in playback order.
+        std::optional<float> firstTimeWithPrefix(std::string_view prefix) const
+        {
+            std::optional<float> result;
+            for (auto it = mFirstTimeByKey.lower_bound(prefix);
+                it != mFirstTimeByKey.end() && it->first.starts_with(prefix); ++it)
+                if (!result || it->second < *result)
+                    result = it->second;
+            return result;
         }
 
         bool empty() const noexcept { return mTextKeyByTime.empty(); }
@@ -58,6 +79,7 @@ namespace SceneUtil
         };
 
         std::set<std::string, std::less<>> mGroups;
+        std::map<std::string, float, std::less<>> mFirstTimeByKey;
         std::multimap<float, std::string> mTextKeyByTime;
     };
 }

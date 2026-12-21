@@ -2048,59 +2048,36 @@ namespace MWRender
         {
             if (!sourceInUse(**source))
                 continue;
-            bool ownerFound = false, keyFound = false;
-            for (const auto& [time, text] : (*source)->getTextKeys())
-            {
-                ownerFound = ownerFound || text.starts_with(owner);
-                keyFound = keyFound || text.starts_with(key);
-                if (ownerFound && keyFound)
-                    return true;
-            }
-            if (ownerFound)
-                return false;
+            const auto& keys = (*source)->getTextKeys();
+            if (keys.hasPrefix(owner))
+                return keys.hasPrefix(key);
         }
         return false;
     }
 
-    float Animation::getTextKeyTime(std::string_view textKey) const
+    std::optional<float> Animation::findTextKeyTime(std::string_view prefix) const
     {
-        // Only a complete group prefix can rule out a source. Lua also
-        // queries partial keys and markers without a group.
-        const auto separator = textKey.find(": ");
-        for (AnimSourceList::const_reverse_iterator iter(mAnimSources.rbegin()); iter != mAnimSources.rend(); ++iter)
-        {
-            if (!sourceInUse(**iter))
-                continue;
-            const SceneUtil::TextKeyMap& keys = (*iter)->getTextKeys();
-            if (separator != std::string_view::npos && !keys.hasGroupStart(textKey.substr(0, separator)))
-                continue;
-
-            for (auto iterKey = keys.begin(); iterKey != keys.end(); ++iterKey)
-            {
-                if (iterKey->second.starts_with(textKey))
-                    return iterKey->first;
-            }
-        }
-
-        return -1.f;
-    }
-
-    float Animation::getTextKeyTime(std::string_view group, std::string_view action) const
-    {
-        const auto indexedGroup = group.substr(0, group.find(": "));
         for (auto iter = mAnimSources.rbegin(); iter != mAnimSources.rend(); ++iter)
         {
             if (!sourceInUse(**iter))
                 continue;
-            const auto& keys = (*iter)->getTextKeys();
-            if (!keys.hasGroupStart(indexedGroup))
-                continue;
-            for (const auto& [time, key] : keys)
-                if (key.starts_with(group) && std::string_view(key).substr(group.size()).starts_with(": ")
-                    && std::string_view(key).substr(group.size() + 2).starts_with(action))
-                    return time;
+            if (const auto time = (*iter)->getTextKeys().firstTimeWithPrefix(prefix))
+                return time;
         }
-        return -1.f;
+        return std::nullopt;
+    }
+
+    float Animation::getTextKeyTime(std::string_view textKey) const
+    {
+        return findTextKeyTime(textKey).value_or(-1.f);
+    }
+
+    float Animation::getTextKeyTime(std::string_view group, std::string_view action) const
+    {
+        std::string prefix;
+        prefix.reserve(group.size() + 2 + action.size());
+        prefix.append(group).append(": ").append(action);
+        return getTextKeyTime(prefix);
     }
 
     float Animation::getNpcStrideStart(std::string_view from, std::string_view to) const
