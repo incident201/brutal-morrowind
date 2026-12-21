@@ -109,6 +109,7 @@ namespace MWMechanics
         float mDmKickDodgeCooldown = 0.f;
         float mDmChargeInterruptCooldown = 0.f;
         float mDmSpecialCooldown = 0.f;
+        float mDmBackstepCooldown = 0.f;
         bool mDmClosingForGuardBreak = false;
         bool mDmImmediateAttack = false;
         float mDmTargetAttackHoldTime = 0.f;

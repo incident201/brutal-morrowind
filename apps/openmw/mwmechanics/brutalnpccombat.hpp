@@ -17,9 +17,11 @@ namespace MWMechanics::BrutalNpcCombat
     constexpr double GuardBreakReaction = .85;
     constexpr double CounterPoise = .55;
     constexpr double HeavyReplyWindow = 1.05;
-    constexpr float RecoveryEnter = .55f;
-    constexpr float RecoveryExit = .75f;
-    constexpr float RecoveryCounterReserve = .35f;
+    constexpr float RecoveryEnter = .35f;
+    constexpr float RecoveryExit = .55f;
+    constexpr float RecoveryCounterReserve = .25f;
+    constexpr double RecoveryMaxDuration = 3.5;
+    constexpr double RecoveryCooldown = 4.0;
 
     enum class Intent { Ordinary, Counter, KickDodge, Recovery };
 
@@ -42,6 +44,9 @@ namespace MWMechanics::BrutalNpcCombat
         struct Loss { double time; float health; };
         std::vector<Loss> mLightLosses;
         bool mRecovering = false;
+        double mRecoveringSince = -1e9;
+        double mRecoveryCooldownUntil = 0.;
+        bool mRecoveryDodgeUsed = false;
         bool mWoundedEscapeUsed = false;
         bool mLowReserveCounterUsed = false;
         float mFreeIdle = 0.f;
@@ -74,12 +79,21 @@ namespace MWMechanics::BrutalNpcCombat
             return maximumHealth > 0.f && loss >= .14f * maximumHealth;
         }
 
-        void updateRecovery(float fraction, bool denseHeavy, bool enabled)
+        void updateRecovery(double now, float fraction, bool denseHeavy, bool enabled)
         {
-            if (!enabled || fraction >= RecoveryExit)
+            if (!enabled || fraction >= RecoveryExit
+                || (mRecovering && now - mRecoveringSince >= RecoveryMaxDuration))
+            {
+                if (mRecovering && fraction < RecoveryExit)
+                    mRecoveryCooldownUntil = now + RecoveryCooldown;
                 mRecovering = false;
-            else if (denseHeavy && fraction < RecoveryEnter)
+            }
+            else if (!mRecovering && denseHeavy && fraction < RecoveryEnter && now >= mRecoveryCooldownUntil)
+            {
                 mRecovering = true;
+                mRecoveringSince = now;
+                mRecoveryDodgeUsed = false;
+            }
         }
 
         bool observeKick(std::uint64_t attempt)
