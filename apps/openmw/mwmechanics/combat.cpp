@@ -3162,40 +3162,31 @@ namespace MWMechanics
                 return false;
             };
 
-            // Single-target strikes often finish in the first few samples. Trace
-            // those individually to avoid computing a whole group for an early hit.
-            // Live ragdolls always need the world ray's hidden Jolt body check.
-            constexpr std::size_t individualSamples = 8;
-            std::size_t next = 0;
-            while (next < fan.size())
+            if (!skipRagdollsInFan || fan.size() == 1)
             {
-                if (!skipRagdollsInFan || (!followThrough && next < individualSamples) || next + 1 == fan.size())
+                // A live ragdoll may only have a hidden Jolt body. Keep the world query for it.
+                for (const auto& offset : fan)
                 {
                     MWPhysics::RayCastingResult contact;
-                    if (world->castRenderingRay(contact, aimOrigin, rayEnd(fan[next++]), true, false, false, {}, true,
+                    if (world->castRenderingRay(contact, aimOrigin, rayEnd(offset), true, false, false, {}, true,
                             skipRagdollsInFan)
                         && accept(contact.mHitObject, contact.mHitPart, contact.mHitPos))
                         return firstContact;
-                    continue;
                 }
-
-                // Follow-through needs every sample. For a single hit, keep
-                // groups small near the centre and widen them towards the edge.
-                std::array<osg::Vec3f, 16> ends;
-                const std::size_t groupSize = followThrough ? ends.size() : (next < 16 ? 4 : 8);
-                const auto count = std::min(groupSize, fan.size() - next);
-                for (std::size_t i = 0; i < count; ++i)
-                    ends[i] = rayEnd(fan[next++]);
-                for (auto& hit : world->getRenderingManager()->castPlayerMeleeRays(
-                         aimOrigin, std::span(ends).first(count)))
-                {
-                    if (!hit.mHit)
-                        continue;
-                    if (hit.mHitObject.isEmpty() && hit.mHitRefnum.isSet())
-                        hit.mHitObject = MWBase::Environment::get().getWorldModel()->getPtr(hit.mHitRefnum);
-                    if (accept(hit.mHitObject, hit.mHitPart, hit.mHitPointWorld))
-                        return firstContact;
-                }
+            }
+            else
+            {
+                std::vector<osg::Vec3f> ends;
+                ends.reserve(fan.size());
+                for (const auto& offset : fan)
+                    ends.push_back(rayEnd(offset));
+                world->getRenderingManager()->castPlayerMeleeRays(
+                    aimOrigin, ends, followThrough != nullptr, [&](const MWRender::RenderingManager::RayResult& hit) {
+                        auto target = hit.mHitObject;
+                        if (target.isEmpty() && hit.mHitRefnum.isSet())
+                            target = MWBase::Environment::get().getWorldModel()->getPtr(hit.mHitRefnum);
+                        return accept(target, hit.mHitPart, hit.mHitPointWorld);
+                    });
             }
             if (!firstContact.first.isEmpty())
                 return firstContact;

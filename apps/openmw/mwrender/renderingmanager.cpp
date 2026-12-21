@@ -1207,6 +1207,66 @@ namespace MWRender
     class IntersectionVisitorWithIgnoreList : public osgUtil::IntersectionVisitor
     {
     public:
+        // A swing runs synchronously against one pose. Only cache indices in the
+        // engine's plain cell groups, in traversal order. Never cache a hit or a
+        // transformed bound across scene updates.
+        struct MeleeCandidates
+        {
+            osg::Vec3d mOrigin;
+            double mReach = 0;
+            std::unordered_map<const osg::Group*, std::vector<unsigned int>> mChildren;
+
+            MeleeCandidates(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends)
+                : mOrigin(origin)
+            {
+                // Include the actual rounded endpoints, also in distant exterior cells.
+                double maxLengthSquared = 0;
+                for (const auto& end : ends)
+                    maxLengthSquared = std::max(maxLengthSquared, (osg::Vec3d(end) - mOrigin).length2());
+                mReach = std::sqrt(maxLengthSquared) + 0.01;
+            }
+
+            bool outside(const osg::Node& node) const
+            {
+                // In particular, do not force a bound update on a skipped ragdoll.
+                if (node.getNodeMask() == Mask_Actor || node.getNodeMask() == Mask_ActorPickOnly)
+                {
+                    const auto* actor = dynamic_cast<const SceneUtil::PositionAttitudeTransform*>(&node);
+                    if (!actor || actor->isRagdollPose())
+                        return false;
+                }
+                if (!node.isCullingActive())
+                    return false;
+                const auto& bound = node.getBound();
+                const double distance = mReach + bound.radius();
+                return bound.valid() && (osg::Vec3d(bound.center()) - mOrigin).length2() > distance * distance;
+            }
+        };
+
+        void traverseCell(osg::Group& group)
+        {
+            if (!mMelee || getModelMatrix())
+            {
+                traverse(group);
+                return;
+            }
+            auto [it, inserted] = mMelee->mChildren.try_emplace(&group);
+            auto& indices = it->second;
+            if (inserted)
+            {
+                for (unsigned int i = 0; i < group.getNumChildren(); ++i)
+                {
+                    const auto& child = *group.getChild(i);
+                    if (validNodeMask(child) && !mMelee->outside(child))
+                        indices.push_back(i);
+                }
+            }
+            for (unsigned int i : indices)
+                group.getChild(i)->accept(*this);
+        }
+
+        std::optional<MeleeCandidates> mMelee;
+
         bool skipTransform(osg::Transform& transform)
         {
             // Most melee rays have no exclusions. Avoid walking user data
@@ -1248,12 +1308,29 @@ namespace MWRender
                 if (mSceneRoot && group.getNumParents() == 1 && typeid(group) == typeid(osg::Group))
                 {
                     const osg::Group* parent = group.getParent(0);
-                    if (parent == mSceneRoot
-                        || (parent && parent->getNumParents() == 1 && parent->getParent(0) == mSceneRoot
-                            && group.getName() == "Cell Dynamic"))
+                    if (parent == mSceneRoot)
                     {
                         traverse(group);
                         return;
+                    }
+                    if (parent && parent->getNumParents() == 1 && parent->getParent(0) == mSceneRoot)
+                    {
+                        if (group.getName() == "Cell Dynamic")
+                        {
+                            traverseCell(group);
+                            return;
+                        }
+                        if (mMelee && group.getName() == "Cell Static")
+                        {
+                            // Static groups normally go through IntersectionVisitor::apply.
+                            // Preserve its per-ray culling before visiting the shortlist.
+                            if (enter(group))
+                            {
+                                traverseCell(group);
+                                leave();
+                            }
+                            return;
+                        }
                     }
                 }
             }
@@ -1343,6 +1420,7 @@ namespace MWRender
         if (!mIntersectionVisitor)
             mIntersectionVisitor = new IntersectionVisitorWithIgnoreList;
 
+        mIntersectionVisitor->mMelee.reset();
         mIntersectionVisitor->setIgnoreList(ignoreList);
         mIntersectionVisitor->setContainsPagedRefs(false);
         mIntersectionVisitor->setIgnoreMissileItems(ignoreMissileItems);
@@ -1514,8 +1592,13 @@ namespace MWRender
             : osgUtil::LineSegmentIntersector::LIMIT_NEAREST);
 
         auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList);
-        static_cast<IntersectionVisitorWithIgnoreList*>(visitor.get())->setSkipRagdolls(skipRagdolls);
+        mIntersectionVisitor->setSkipRagdolls(skipRagdolls);
+        // NPC swings exclude the attacker. Cull distant cell objects before searching
+        // their user data for the excluded Ptr, even when there is only one ray.
+        if (melee && skipRagdolls && !ignoreList.empty())
+            mIntersectionVisitor->mMelee.emplace(origin, std::span(&dest, 1));
         intersectWorld(*mRootNode, *visitor, origin);
+        mIntersectionVisitor->mMelee.reset();
 
         RayResult result = getIntersectionResult(intersector, mIntersectionVisitor, ignoreList, melee);
         if (melee && !ignoreActors && Settings::game().mDarkMessiahNpcCombat)
@@ -1571,37 +1654,49 @@ namespace MWRender
         }
     }
 
-    std::vector<RenderingManager::RayResult> RenderingManager::castPlayerMeleeRays(
-        const osg::Vec3f& origin, std::span<const osg::Vec3f> ends)
+    void RenderingManager::castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends,
+        bool followThrough, const std::function<bool(const RayResult&)>& accept)
     {
-        // Share the scene traversal, keeping each ray's full ordered intersections.
-        // A carried weapon can be skipped in favour of the body behind it.
         using Ray = osgUtil::LineSegmentIntersector;
         osg::ref_ptr<osgUtil::IntersectorGroup> group = new osgUtil::IntersectorGroup;
         auto& rays = group->getIntersectors();
-        rays.reserve(ends.size());
-        for (const auto& end : ends)
-        {
-            osg::ref_ptr<Ray> ray = new Ray(Ray::MODEL, origin, end);
-            ray->setIntersectionLimit(Ray::NO_LIMIT);
-            group->addIntersector(ray);
-        }
-
+        rays.reserve(16);
         auto visitor = getIntersectionVisitor(group, true, false);
         mIntersectionVisitor->setSkipRagdolls(true);
-        intersectWorld(*mRootNode, *visitor, origin);
+        mIntersectionVisitor->mMelee.emplace(origin, ends);
 
-        std::vector<RayResult> result;
-        result.reserve(ends.size());
-        for (std::size_t i = 0; i < ends.size(); ++i)
+        bool done = false;
+        for (std::size_t next = 0; !done && next < ends.size();)
         {
-            auto* ray = static_cast<Ray*>(rays[i].get());
-            result.push_back(getIntersectionResult(ray, visitor, {}, true));
-            if (Settings::game().mDarkMessiahNpcCombat)
-                intersectMeleeGuards(result.back(), origin, ends[i], {});
+            // Trace the centre individually for early exits. Follow-through needs every sample.
+            const std::size_t singleTargetSize = next < 8 ? 1 : (next < 16 ? 4 : 8);
+            const std::size_t groupSize = followThrough ? 16 : singleTargetSize;
+            const auto samples = ends.subspan(next, std::min(groupSize, ends.size() - next));
+            for (const auto& end : samples)
+            {
+                // A carried weapon may precede the body. Keep all ordered intersections.
+                osg::ref_ptr<Ray> ray = new Ray(Ray::MODEL, origin, end);
+                ray->setIntersectionLimit(Ray::NO_LIMIT);
+                group->addIntersector(ray);
+            }
+            visitor->setIntersector(samples.size() == 1 ? rays.front().get() : group.get());
+            intersectWorld(*mRootNode, *visitor, origin);
+            for (std::size_t i = 0; i < samples.size(); ++i)
+            {
+                auto* ray = static_cast<Ray*>(rays[i].get());
+                auto hit = getIntersectionResult(ray, visitor, {}, true);
+                if (Settings::game().mDarkMessiahNpcCombat)
+                    intersectMeleeGuards(hit, origin, samples[i], {});
+                if (hit.mHit && accept(hit))
+                {
+                    done = true;
+                    break;
+                }
+            }
+            group->clear();
+            next += samples.size();
         }
-        group->clear();
-        return result;
+        mIntersectionVisitor->mMelee.reset();
     }
 
     // Derived from sunspotdark/morrowind-modern-physics

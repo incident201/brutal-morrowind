@@ -15,6 +15,7 @@
 
 #include <array>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -209,8 +210,9 @@ namespace MWRender
             bool ignoreActors = false, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},
             bool melee = false, bool skipRagdolls = false);
 
-        /// Ordered player swing samples, excluding the player and ragdolls.
-        std::vector<RayResult> castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends);
+        /// Visit player swing hits in sample order until the callback accepts one.
+        void castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends, bool followThrough,
+            const std::function<bool(const RayResult&)>& accept);
 
         struct SurfaceResult
         {
