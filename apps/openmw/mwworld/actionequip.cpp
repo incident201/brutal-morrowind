@@ -11,9 +11,10 @@
 
 namespace MWWorld
 {
-    ActionEquip::ActionEquip(const MWWorld::Ptr& object, bool force)
+    ActionEquip::ActionEquip(const MWWorld::Ptr& object, bool force, bool allowDualWield)
         : Action(false, object)
         , mForce(force)
+        , mAllowDualWield(allowDualWield)
     {
     }
 
@@ -70,8 +71,9 @@ namespace MWWorld
             && object.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand)
         {
             const auto right = invStore.getSlot(InventoryStore::Slot_CarriedRight);
-            const bool second = MWMechanics::brutalDualWield() && actor == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-                && right != invStore.end() && right != it && right->getType() == ESM::Weapon::sRecordId
+            const bool second = mAllowDualWield && MWMechanics::brutalDualWield() && actor == MWMechanics::getPlayer()
+                && MWMechanics::brutalDmFirstPerson() && right != invStore.end() && right != it
+                && right->getType() == ESM::Weapon::sRecordId
                 && right->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
             if (right == it || invStore.getSlot(InventoryStore::Slot_CarriedLeft) == it)
                 return;

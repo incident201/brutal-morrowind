@@ -190,7 +190,10 @@ namespace
             prevItems.emplace_back(candidate, prev != store.end() ? prev->getCellRef().getRefId() : ESM::RefId());
         }
 
-        MWWorld::ActionEquip action(boundPtr);
+        // Bound weapons always equip in the primary hand (Slot_CarriedRight) rather than
+        // auto-routing to the off-hand dual-wield slot; the player can still equip a second
+        // short blade manually in the left hand.
+        MWWorld::ActionEquip action(boundPtr, false, false);
         action.execute(actor);
 
         // Equip can fail because beast races cannot equip boots/helmets, or land in a secondary
