@@ -82,7 +82,7 @@ namespace MWRender
             if (mRotationCarrier.lock(carrier))
                 pivot += carrier->getMatrix().getTrans();
             postPivot = pivot + mPostPivotOffset;
-            if (mPivotTargetBlend > 0.f)
+            if (mPivotTargetBlend > 0.f || mPivotTargetFullBlend > 0.f)
             {
                 osg::ref_ptr<const osg::Node> target;
                 if (mPivotTarget.lock(target))
@@ -100,13 +100,18 @@ namespace MWRender
                     {
                         // Preserve the land pivot's natural forward/backward head lean (X/Y)
                         // while cancelling only the downward Z dip of the target (Camera)
-                        // so looking down on the water surface never dips the eye underwater
-                        // and entering water does not shift the chest into frame.
+                        // when swimming, or the full downward forward/vertical arc when
+                        // sliding so looking down does not carry the eye out over the pelvis.
                         const osg::Vec3f targetPos = (localToNode * worldMat).getTrans();
                         const osg::Vec3f rotatedPos = (targetPos - pivot) * osg::Matrixf::rotate(mRotate) + pivot;
-                        const float dz = rotatedPos.z() - targetPos.z();
-                        if (dz < 0.f)
-                            postPivot.z() += -dz * mPivotTargetBlend;
+                        const osg::Vec3f delta = rotatedPos - targetPos;
+                        if (mPivotTargetFullBlend > 0.f && delta.y() > 0.f)
+                            postPivot -= delta * mPivotTargetFullBlend;
+                        if (mPivotTargetBlend > 0.f && delta.z() < 0.f)
+                        {
+                            const float remaining = 1.f - (delta.y() > 0.f ? mPivotTargetFullBlend : 0.f);
+                            postPivot.z() -= delta.z() * mPivotTargetBlend * std::max(0.f, remaining);
+                        }
                     }
                 }
             }

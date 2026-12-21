@@ -370,6 +370,10 @@ namespace MWMechanics
         float mBrutalSlideTravelTime{ 0.f };
         bool mBrutalSlideStopped{ false };
         osg::Vec3f mBrutalSlideTravelStart;
+        float mBrutalSlidePitchLimit{ osg::PI_2f };
+        float mBrutalSlidePitchEntry{ osg::PI_2f };
+        float mBrutalSlidePitchExitStart{ osg::PI_2f };
+        int mBrutalSlidePitchPhase{ 0 };
         bool mResetIdleOnAttackEnd{ false };
         std::string mPairedGroup;
 

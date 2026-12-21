@@ -572,6 +572,7 @@ namespace MWRender
         float mShieldRestBlend = 0.f;
         float targetFirstPersonArmPitchFactor(float pitch, bool& restShield) const;
         float mSwimCameraPivotBlend = 0.f;
+        float mSlideCameraPivotBlend = 0.f;
 
         static bool isFemalePart(const ESM::BodyPart* bodypart);
         static NpcType getNpcType(const MWWorld::Ptr& ptr);

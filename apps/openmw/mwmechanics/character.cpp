@@ -6507,6 +6507,56 @@ namespace MWMechanics
 
             if (!mSkipAnim)
             {
+                if (isPlayer)
+                {
+                    // During a slide the body reclines along the floor. Smoothly cap
+                    // downward look pitch so the camera cannot pitch vertically down
+                    // onto the supine torso and detach from the body, while leaving
+                    // upward pitch, yaw and normal crouch/standing unrestricted.
+                    const float slideMaxDownPitch = osg::DegreesToRadians(28.f);
+                    const auto& slideStats = cls.getCreatureStats(mPtr);
+                    const bool slidePitchPose = brutalDmFirstPerson() && !slideStats.isDead()
+                        && slideStats.mBrutalSlideLow && slideStats.mBrutalSlidePhase != 0;
+                    const float curPitch = mPtr.getRefData().getPosition().rot[0];
+                    if (slidePitchPose)
+                    {
+                        const int phase = slideStats.mBrutalSlidePhase;
+                        if (mBrutalSlidePitchPhase == 0)
+                        {
+                            mBrutalSlidePitchEntry = std::clamp(curPitch, slideMaxDownPitch, osg::PI_2f);
+                            mBrutalSlidePitchLimit = mBrutalSlidePitchEntry;
+                        }
+                        if (phase == 3)
+                        {
+                            if (mBrutalSlidePitchPhase != 3)
+                                mBrutalSlidePitchExitStart = mBrutalSlidePitchLimit;
+                            const float u = std::clamp(mBrutalSlideExitAge / 0.36666667f, 0.f, 1.f);
+                            const float s = u * u * (3.f - 2.f * u);
+                            mBrutalSlidePitchLimit
+                                = mBrutalSlidePitchExitStart + (osg::PI_2f - mBrutalSlidePitchExitStart) * s;
+                        }
+                        else
+                        {
+                            const float u = std::clamp(slideStats.mBrutalSlideBlend, 0.f, 1.f);
+                            const float s = u * u * (3.f - 2.f * u);
+                            mBrutalSlidePitchLimit
+                                = mBrutalSlidePitchEntry + (slideMaxDownPitch - mBrutalSlidePitchEntry) * s;
+                        }
+                        mBrutalSlidePitchPhase = phase;
+                    }
+                    else
+                    {
+                        mBrutalSlidePitchPhase = 0;
+                        if (mBrutalSlidePitchLimit < osg::PI_2f)
+                        {
+                            const float releaseRate = (osg::PI_2f - slideMaxDownPitch) / 0.30f;
+                            mBrutalSlidePitchLimit
+                                = std::min(osg::PI_2f, mBrutalSlidePitchLimit + std::max(duration, 0.f) * releaseRate);
+                        }
+                    }
+                    if (mBrutalSlidePitchLimit < osg::PI_2f && curPitch + rot.x() > mBrutalSlidePitchLimit)
+                        rot.x() = mBrutalSlidePitchLimit - curPitch;
+                }
                 if (isPlayer && (mGroundFinisher || mBackstab.mPhase == BrutalBackstabPhase::Executing
                         || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
                         || playerKnockdownRecovering))

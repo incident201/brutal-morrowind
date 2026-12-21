@@ -36,10 +36,11 @@ namespace MWRender
 
         void setPostPivotOffset(const osg::Vec3f& offset) { mPostPivotOffset = offset; }
 
-        void setPivotTarget(const osg::Node* target, float blend)
+        void setPivotTarget(const osg::Node* target, float blend, float fullBlend = 0.f)
         {
             mPivotTarget = target;
             mPivotTargetBlend = blend;
+            mPivotTargetFullBlend = fullBlend;
         }
 
         void setRotationCarrier(const osg::MatrixTransform* carrier) { mRotationCarrier = carrier; }
@@ -80,6 +81,7 @@ namespace MWRender
         bool mUseRotationPivot = false;
         osg::observer_ptr<const osg::Node> mPivotTarget;
         float mPivotTargetBlend = 0.f;
+        float mPivotTargetFullBlend = 0.f;
         osg::observer_ptr<const osg::MatrixTransform> mRotationCarrier;
         bool mTransientPose = false;
         osg::observer_ptr<osg::MatrixTransform> mSourceNode;

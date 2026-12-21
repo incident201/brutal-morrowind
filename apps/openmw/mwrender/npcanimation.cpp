@@ -1117,11 +1117,14 @@ namespace MWRender
         const float pitch = mGroundFinisherPitch.value_or(mPtr.getRefData().getPosition().rot[0]);
         const osg::Quat rot(pitch, osg::Vec3f(-1, 0, 0));
         const osg::Vec3f rotatedEye = (mStableCrossbowEyeLocal - pivot) * osg::Matrixf::rotate(rot) + pivot;
+        const osg::Vec3f eyeDelta = rotatedEye - mStableCrossbowEyeLocal;
         const float w = mSwimCameraPivotBlend * mSwimCameraPivotBlend * (3.f - 2.f * mSwimCameraPivotBlend);
-        const float swimLift = (w > 0.f && rotatedEye.z() < mStableCrossbowEyeLocal.z())
-            ? (mStableCrossbowEyeLocal.z() - rotatedEye.z()) * w
+        const float slideLock = (mSlideCameraPivotBlend > 0.f && eyeDelta.y() > 0.f) ? mSlideCameraPivotBlend : 0.f;
+        const float swimLift = (w > 0.f && eyeDelta.z() < 0.f)
+            ? (-eyeDelta.z() * w * std::max(0.f, 1.f - slideLock))
             : 0.f;
         osg::Vec3f offset = mFirstPersonOffset + liveBodyEyeOffset();
+        offset -= eyeDelta * slideLock;
         offset.x() += sDmEyeXY.x() - mStableCrossbowEyeLocal.x();
         offset.y() += sDmEyeXY.y() - mStableCrossbowEyeLocal.y();
         const auto& eyeStats = mPtr.getClass().getCreatureStats(mPtr);
@@ -6050,6 +6053,7 @@ namespace MWRender
             {
                 resetDmBodyState();
                 mSwimCameraPivotBlend = 0.f;
+                mSlideCameraPivotBlend = 0.f;
                 mArmPitchFactor = 1.f;
                 mArmPitchFactorInitialized = false;
                 mFirstPersonNeckController->setPivotTarget(nullptr, 0.f);
@@ -6077,6 +6081,16 @@ namespace MWRender
                 mSwimCameraPivotBlend = swimPivot ? std::min(1.f, mSwimCameraPivotBlend + step)
                                                   : std::max(0.f, mSwimCameraPivotBlend - step);
                 const float w = mSwimCameraPivotBlend * mSwimCameraPivotBlend * (3.f - 2.f * mSwimCameraPivotBlend);
+                const bool slidePivot = !stats.isDead() && stats.mBrutalSlideLow && stats.mBrutalSlidePhase != 0;
+                if (slidePivot)
+                {
+                    const float u = std::clamp(stats.mBrutalSlideBlend, 0.f, 1.f);
+                    mSlideCameraPivotBlend = u * u * (3.f - 2.f * u);
+                }
+                else
+                {
+                    mSlideCameraPivotBlend = std::max(0.f, mSlideCameraPivotBlend - std::max(0.f, timepassed) / 0.30f);
+                }
                 if (useStableCrossbowCamera())
                 {
                     const osg::Vec3f pivot = mStableCrossbowEyeLocal - sCrossbowDmPivotDelta;
@@ -6084,14 +6098,17 @@ namespace MWRender
                     const osg::Quat rot(pitch, osg::Vec3f(-1, 0, 0));
                     const osg::Vec3f rotatedEye
                         = (mStableCrossbowEyeLocal - pivot) * osg::Matrixf::rotate(rot) + pivot;
-                    const float swimLift = (w > 0.f && rotatedEye.z() < mStableCrossbowEyeLocal.z())
-                        ? (mStableCrossbowEyeLocal.z() - rotatedEye.z()) * w
+                    const osg::Vec3f eyeDelta = rotatedEye - mStableCrossbowEyeLocal;
+                    const float slideLock
+                        = (mSlideCameraPivotBlend > 0.f && eyeDelta.y() > 0.f) ? mSlideCameraPivotBlend : 0.f;
+                    const float swimLift = (w > 0.f && eyeDelta.z() < 0.f)
+                        ? (-eyeDelta.z() * w * std::max(0.f, 1.f - slideLock))
                         : 0.f;
                     mFirstPersonNeckController->setRotationPivot(pivot);
                     mFirstPersonNeckController->setPostPivotOffset(osg::Vec3f(
-                        sDmEyeXY.x() - mStableCrossbowEyeLocal.x(),
-                        sDmEyeXY.y() - mStableCrossbowEyeLocal.y(),
-                        swimLift));
+                        sDmEyeXY.x() - mStableCrossbowEyeLocal.x() - eyeDelta.x() * slideLock,
+                        sDmEyeXY.y() - mStableCrossbowEyeLocal.y() - eyeDelta.y() * slideLock,
+                        swimLift - eyeDelta.z() * slideLock));
                     mFirstPersonNeckController->setPivotTarget(nullptr, 0.f);
                 }
                 else
@@ -6099,7 +6116,7 @@ namespace MWRender
                     if (const auto* pivot = dynamic_cast<const osg::MatrixTransform*>(getNode("Brutal Camera Pivot")))
                         mFirstPersonNeckController->setRotationPivot(pivot->getMatrix().getTrans());
                     mFirstPersonNeckController->setPostPivotOffset(osg::Vec3f());
-                    mFirstPersonNeckController->setPivotTarget(getNode("Camera"), w);
+                    mFirstPersonNeckController->setPivotTarget(getNode("Camera"), w, mSlideCameraPivotBlend);
                 }
 
                 updateDmBodyMechanics(timepassed);
@@ -6192,6 +6209,7 @@ namespace MWRender
             {
                 resetDmBodyState();
                 mSwimCameraPivotBlend = 0.f;
+                mSlideCameraPivotBlend = 0.f;
                 mArmPitchFactor = 1.f;
                 mArmPitchFactorInitialized = false;
                 mFirstPersonNeckController->setPivotTarget(nullptr, 0.f);
@@ -7878,6 +7896,7 @@ namespace MWRender
         else if (mViewMode == VM_Normal)
         {
             mSwimCameraPivotBlend = 0.f;
+            mSlideCameraPivotBlend = 0.f;
             WeaponAnimation::addControllers(mNodeMap, mActiveControllers, mObjectRoot.get());
         }
     }
