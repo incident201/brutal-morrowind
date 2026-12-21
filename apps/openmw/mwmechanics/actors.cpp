@@ -284,63 +284,9 @@ namespace MWMechanics
             return (distanceToNextPathPoint - package.getNextPathPointTolerance(speed, duration, halfExtents)) / speed;
         }
 
-        void updateHeadTracking(const MWWorld::Ptr& actor, const MWWorld::Ptr& targetActor,
-            MWWorld::Ptr& headTrackTarget, float& sqrHeadTrackDistance, bool inCombatOrPursue)
-        {
-            const auto& actorRefData = actor.getRefData();
-            if (!actorRefData.getBaseNode())
-                return;
-
-            if (!targetActor.getClass().isActor())
-                return;
-
-            if (targetActor.getClass().getCreatureStats(targetActor).isDead())
-                return;
-
-            if (isTargetMagicallyHidden(targetActor))
-                return;
-
-            static const float fMaxHeadTrackDistance = MWBase::Environment::get()
-                                                           .getESMStore()
-                                                           ->get<ESM::GameSetting>()
-                                                           .find("fMaxHeadTrackDistance")
-                                                           ->mValue.getFloat();
-            static const float fInteriorHeadTrackMult = MWBase::Environment::get()
-                                                            .getESMStore()
-                                                            ->get<ESM::GameSetting>()
-                                                            .find("fInteriorHeadTrackMult")
-                                                            ->mValue.getFloat();
-            float maxDistance = fMaxHeadTrackDistance;
-            auto currentCell = actor.getCell()->getCell();
-            if (!currentCell->isExterior() && !(currentCell->isQuasiExterior()))
-                maxDistance *= fInteriorHeadTrackMult;
-
-            const osg::Vec3f actor1Pos(actorRefData.getPosition().asVec3());
-            const osg::Vec3f actor2Pos(targetActor.getRefData().getPosition().asVec3());
-            const float sqrDist = (actor1Pos - actor2Pos).length2();
-
-            if (sqrDist > std::min(maxDistance * maxDistance, sqrHeadTrackDistance) && !inCombatOrPursue)
-                return;
-
-            // stop tracking when target is behind the actor
-            osg::Vec3f actorDirection = actorRefData.getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
-            osg::Vec3f targetDirection(actor2Pos - actor1Pos);
-            actorDirection.z() = 0;
-            targetDirection.z() = 0;
-            if ((actorDirection * targetDirection > 0 || inCombatOrPursue)
-                // check LOS and awareness last as it's the most expensive function
-                && MWBase::Environment::get().getWorld()->getLOS(actor, targetActor)
-                && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(targetActor, actor))
-            {
-                sqrHeadTrackDistance = sqrDist;
-                headTrackTarget = targetActor;
-            }
-        }
-
         void updateHeadTracking(
             const MWWorld::Ptr& ptr, const std::list<Actor>& actors, bool isPlayer, CharacterController& ctrl)
         {
-            float sqrHeadTrackDistance = std::numeric_limits<float>::max();
             MWWorld::Ptr headTrackTarget;
 
             const MWMechanics::CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
@@ -349,30 +295,59 @@ namespace MWMechanics
             // 1. Unconsious actor can not track target
             // 2. Actors in combat and pursue mode do not bother to headtrack anyone except their target
             // 3. Player character does not use headtracking in the 1st-person view
-            if (!stats.getKnockedDown() && !firstPersonPlayer)
+            const auto& actorRefData = ptr.getRefData();
+            if (!stats.getKnockedDown() && !firstPersonPlayer && actorRefData.getBaseNode())
             {
-                bool inCombatOrPursue = stats.getAiSequence().isInCombat() || stats.getAiSequence().isInPursuit();
+                const bool inCombatOrPursue = stats.getAiSequence().isInCombat() || stats.getAiSequence().isInPursuit();
+                static const float fMaxHeadTrackDistance = MWBase::Environment::get()
+                                                               .getESMStore()
+                                                               ->get<ESM::GameSetting>()
+                                                               .find("fMaxHeadTrackDistance")
+                                                               ->mValue.getFloat();
+                static const float fInteriorHeadTrackMult = MWBase::Environment::get()
+                                                                .getESMStore()
+                                                                ->get<ESM::GameSetting>()
+                                                                .find("fInteriorHeadTrackMult")
+                                                                ->mValue.getFloat();
+                float maxDistance = fMaxHeadTrackDistance;
+                const auto currentCell = ptr.getCell()->getCell();
+                if (!currentCell->isExterior() && !(currentCell->isQuasiExterior()))
+                    maxDistance *= fInteriorHeadTrackMult;
+
+                const osg::Vec3f position(actorRefData.getPosition().asVec3());
+                osg::Vec3f direction = actorRefData.getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
+                direction.z() = 0;
+                float closestSquared = maxDistance * maxDistance;
+
+                // Reject distant neighbours before querying stats and magic effects.
+                // Combat and pursuit always track their package target regardless of facing or range.
+                const auto consider = [&](const MWWorld::Ptr& target) {
+                    const osg::Vec3f delta = target.getRefData().getPosition().asVec3() - position;
+                    const float distanceSquared = delta.length2();
+                    if (!inCombatOrPursue && (distanceSquared > closestSquared || !(direction * delta > 0)))
+                        return;
+                    if (!target.getClass().isActor() || target.getClass().getCreatureStats(target).isDead()
+                        || isTargetMagicallyHidden(target))
+                        return;
+                    if (MWBase::Environment::get().getWorld()->getLOS(ptr, target)
+                        && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, ptr))
+                    {
+                        closestSquared = distanceSquared;
+                        headTrackTarget = target;
+                    }
+                };
+
                 if (inCombatOrPursue)
                 {
-                    auto activePackageTarget = stats.getAiSequence().getActivePackage().getTarget();
-                    if (!activePackageTarget.isEmpty())
-                    {
-                        // Track the specified target of package.
-                        updateHeadTracking(
-                            ptr, activePackageTarget, headTrackTarget, sqrHeadTrackDistance, inCombatOrPursue);
-                    }
+                    const auto target = stats.getAiSequence().getActivePackage().getTarget();
+                    if (!target.isEmpty())
+                        consider(target);
                 }
                 else
                 {
-                    // Find something nearby.
                     for (const Actor& otherActor : actors)
-                    {
-                        if (otherActor.isInvalid() || otherActor.getPtr() == ptr)
-                            continue;
-
-                        updateHeadTracking(
-                            ptr, otherActor.getPtr(), headTrackTarget, sqrHeadTrackDistance, inCombatOrPursue);
-                    }
+                        if (!otherActor.isInvalid() && otherActor.getPtr() != ptr)
+                            consider(otherActor.getPtr());
                 }
             }
 
@@ -680,20 +655,20 @@ namespace MWMechanics
     void Actors::engageCombat(
         const MWWorld::Ptr& actor1, const MWWorld::Ptr& actor2, SidingCache& cachedAllies, bool againstPlayer) const
     {
-        const CreatureStats& creatureStats2 = actor2.getClass().getCreatureStats(actor2);
-        if (creatureStats2.isDead())
-            return;
-
-        CreatureStats& creatureStats1 = actor1.getClass().getCreatureStats(actor1);
-        if (creatureStats1.isDead() || creatureStats1.getAiSequence().isInCombat(actor2))
-            return;
-
         const osg::Vec3f actor1Pos(actor1.getRefData().getPosition().asVec3());
         const osg::Vec3f actor2Pos(actor2.getRefData().getPosition().asVec3());
         const float sqrDist = (actor1Pos - actor2Pos).length2();
         const int actorsProcessingRange = Settings::game().mActorsProcessingRange;
 
         if (sqrDist > actorsProcessingRange * actorsProcessingRange)
+            return;
+
+        const CreatureStats& creatureStats2 = actor2.getClass().getCreatureStats(actor2);
+        if (creatureStats2.isDead())
+            return;
+
+        CreatureStats& creatureStats1 = actor1.getClass().getCreatureStats(actor1);
+        if (creatureStats1.isDead() || creatureStats1.getAiSequence().isInCombat(actor2))
             return;
 
         // If this is set to true, actor1 will start combat with actor2 if the awareness check at the end of the method
@@ -2195,16 +2170,15 @@ namespace MWMechanics
                     }
                     else if (aiActive && inProcessingRange)
                     {
-                        if (engageCombatTimerStatus == Misc::TimerStatus::Elapsed)
+                        if (!isPlayer && engageCombatTimerStatus == Misc::TimerStatus::Elapsed)
                         {
-                            if (!isPlayer)
-                                adjustCommandedActor(actor.getPtr());
+                            adjustCommandedActor(actor.getPtr());
 
                             for (const Actor& otherActor : mActors)
                             {
                                 if (otherActor.isInvalid())
                                     continue;
-                                if (otherActor.getPtr() == actor.getPtr() || isPlayer) // player is not AI-controlled
+                                if (otherActor.getPtr() == actor.getPtr())
                                     continue;
                                 engageCombat(
                                     actor.getPtr(), otherActor.getPtr(), cachedAllies, otherActor.getPtr() == player);
