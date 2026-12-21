@@ -5883,6 +5883,7 @@ namespace MWRender
             mDmBody.yawInitialized = true;
             mDmBody.feetYaw = cameraYaw;
             mDmBody.currentArmWorldYaw = cameraYaw;
+            mDmBody.plantedGuardYaw = 0.f;
             mDmBody.turnDelta = 0.f;
             mDmBody.turnProgress = 0.f;
             mDmBody.turningInPlace = false;
@@ -5982,8 +5983,14 @@ namespace MWRender
         // 3. First-person arms yaw follow (Dark Messiah server.dll FUN_223dc520)
         const bool stormCover = getActiveGroup(BoneGroup_RightArm) == "idlestorm";
         const float targetArmFactor = targetFirstPersonArmYawFactor();
-        mDmBody.armYawFactor = targetArmFactor;
-        const float targetArmWorldYaw = wrapAnglePi(currentLegsWorld + legsOffset * targetArmFactor);
+        float targetArmOffset = legsOffset * (1.f - targetArmFactor);
+        // A planted guard leaves part of the turn in the shoulders. Ease out just
+        // that offset on the first step, keeping new camera turns responsive.
+        const bool guarding = mDmInput.mBlocking && !lowerOverride && !mDmInput.mActionBlocked;
+        if (guarding && mDmBody.moving)
+            targetArmOffset = mDmBody.plantedGuardYaw * std::exp(-12.f * dt);
+        mDmBody.plantedGuardYaw = guarding ? targetArmOffset : 0.f;
+        const float targetArmWorldYaw = wrapAnglePi(cameraYaw - targetArmOffset);
         const float armInterpRate = stormCover ? 8.5f : (targetArmFactor >= 0.999f ? 32.f : 20.f);
         const float armDelta = wrapAnglePi(targetArmWorldYaw - mDmBody.currentArmWorldYaw);
         const float armAlpha = dt > 0.f ? (1.f - std::exp(-armInterpRate * dt)) : 1.f;

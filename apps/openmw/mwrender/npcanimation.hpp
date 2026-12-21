@@ -421,7 +421,7 @@ namespace MWRender
             bool turnRight = false;
             float legsYawOffset = 0.f; // local Bip01 CCW rotation (radians)
             float bodyYaw = 0.f;       // spine twist toward camera (radians, clamped +-47.71 deg)
-            float armYawFactor = 1.f;
+            float plantedGuardYaw = 0.f;
             float currentArmWorldYaw = 0.f;
             float armYawOffset = 0.f;  // local clavicle CCW rotation (radians)
 
