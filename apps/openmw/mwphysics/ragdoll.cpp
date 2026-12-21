@@ -36,6 +36,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include <Jolt/Core/UnorderedSet.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -469,6 +470,27 @@ namespace MWPhysics
             return new JPH::OffsetCenterOfMassShape(shape, -shape->GetCenterOfMass());
         }
 
+        JPH::ShapeSettings::ShapeResult makeSurfaceHull(JPH::Array<JPH::Vec3>&& points)
+        {
+            // Clipped triangles and skin seams can repeat a position many times.
+            // Keep the first occurrence in mesh order, without welding nearby
+            // points or changing the surface samples used by the controller.
+            if (points.size() >= 192)
+            {
+                JPH::UnorderedSet<JPH::Vec3> seen;
+                seen.reserve(points.size());
+                std::size_t count = 0;
+                for (const auto& point : points)
+                    if (seen.insert(point).second)
+                        points[count++] = point;
+                points.resize(count);
+            }
+            JPH::ConvexHullShapeSettings settings;
+            settings.mMaxConvexRadius = .15f;
+            settings.mPoints = std::move(points);
+            return settings.Create();
+        }
+
         JPH::ShapeRefC makeDetachedShape(const std::vector<osg::Vec3f>& vertices, const osg::Matrixf& renderFromBody)
         {
             JPH::Array<JPH::Vec3> points;
@@ -481,7 +503,7 @@ namespace MWPhysics
             }
             if (points.size() < 4)
                 return {};
-            const auto shape = JPH::ConvexHullShapeSettings(points, .15f).Create();
+            const auto shape = makeSurfaceHull(std::move(points));
             if (shape.HasError() || !(shape.Get()->GetVolume() > 0.f) || !(shape.Get()->GetInnerRadius() > 0.f))
                 return {};
             return alignWithBone(shape.Get());
@@ -636,7 +658,7 @@ namespace MWPhysics
                 }
             }
             points.insert(points.end(), local.begin(), local.end());
-            auto hull = JPH::ConvexHullShapeSettings(points, .15f).Create();
+            auto hull = makeSurfaceHull(std::move(points));
             if (hull.HasError())
                 return {};
             surfaceVertices = std::move(local);
