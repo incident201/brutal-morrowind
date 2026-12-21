@@ -2521,16 +2521,21 @@ namespace MWWorld
         const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
         const float bootRadius = 8.5f * heightScale;
 
-        // The animation samples the midpoint between ankle and toe. Give
-        // the toe a little extra forward reach as the leg straightens,
-        // keeping the chamber, floor stomps and lateral clearance intact.
-        const float extension = (input.mCurrBoot - player.getRefData().getPosition().asVec3()) * aimHoriz / heightScale;
-        const float toeReach = forwardStrike && !low
-            ? 8.f * heightScale * std::clamp((extension - 42.f) / 24.f, 0.f, 1.f)
-            : 0.f;
+        // The boot sample is halfway between ankle and toe. Allow a little
+        // extra reach in front of it, especially when looking down. Use
+        // strike time since a planted stomp barely travels horizontally.
+        const float extension = std::clamp((input.mKickTime - 0.18f) / 0.09f, 0.f, 1.f);
+        const float downward = std::clamp(
+            (-input.mKickElevRad - osg::DegreesToRadians(35.f)) / osg::DegreesToRadians(20.f), 0.f, 1.f);
+        const float toeReach = (8.f + 4.f * downward) * heightScale * extension;
         const StrikeContact hit = sweepPlayerStrike(player, input.mHipWorld, input.mPrevBoot,
             input.mCurrBoot + aimHoriz * toeReach, bootRadius, input.mRagdollEnabled, input.mDynamicProps,
             kickDir.z() < -0.35f && input.mKickTime >= 0.24f);
+        // A nearly vertical impulse just pins a prone body against the floor.
+        // Keep the kick speed and redirect part of it forward on contact.
+        constexpr float maxDown = 0.4f;
+        if (low && hit.mKind == StrikeContact::Kind::Ragdoll && kickDir.z() < -maxDown)
+            kickDir = aimHoriz * std::sqrt(1.f - maxDown * maxDown) + osg::Vec3f(0.f, 0.f, -maxDown);
         return resolvePlayerStrike(player, hit, kickDir, aimHoriz, input, false);
     }
 
