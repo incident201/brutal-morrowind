@@ -5,6 +5,8 @@ local vfs=require('openmw.vfs')
 local GROUP='SettingsBrutalMorrowind'
 local STAMINA_GROUP='SettingsBrutalMorrowindStamina'
 local ADRENALINE_GROUP='SettingsBrutalMorrowindAdrenaline'
+local META_GROUP='BrutalMorrowindSettingsMeta'
+local SETTINGS_SCHEMA_VERSION=2
 local SYNC='BrutalMorrowindRuntimeSettings'
 local STAMINA_KEYS={
     staminaEnabled=true,
@@ -69,6 +71,7 @@ local DEFAULTS={
     wallBounceEnabled=true,
     npcAiTweaks=true,
     npcStagger=true,
+    hitPoseEnabled=true,
     woundedNpcs=true,
     npcFlee=true,
     npcWeaponPickup=true,
@@ -130,9 +133,35 @@ local playerContext=storage.playerSection~=nil
 local section=playerContext and storage.playerSection(GROUP) or storage.globalSection(SYNC)
 local staminaSection=playerContext and storage.playerSection(STAMINA_GROUP) or nil
 local adrenalineSection=playerContext and storage.playerSection(ADRENALINE_GROUP) or nil
+local metaSection=playerContext and storage.playerSection(META_GROUP) or nil
+if metaSection then metaSection:setLifeTime(storage.LIFE_TIME.Persistent) end
 local rawValues,modeValues,effectiveValues
+local refresh
 local function migrateLegacySettings()
     if not playerContext then return end
+    if metaSection and metaSection:get('schemaVersion')~=SETTINGS_SCHEMA_VERSION then
+        -- Major nextgen version: overwrite all mod settings once with the new defaults.
+        -- Subsequent user edits persist because schemaVersion is stored separately.
+        local mainDefaults,staminaDefaults,adrenalineDefaults={},{},{}
+        for key,value in pairs(DEFAULTS) do
+            if STAMINA_KEYS[key] then
+                staminaDefaults[key]=value
+            elseif ADRENALINE_KEYS[key] then
+                adrenalineDefaults[key]=value
+            else
+                mainDefaults[key]=value
+            end
+        end
+        section:reset(mainDefaults)
+        section:setLifeTime(storage.LIFE_TIME.Persistent)
+        staminaSection:reset(staminaDefaults)
+        staminaSection:setLifeTime(storage.LIFE_TIME.Persistent)
+        adrenalineSection:reset(adrenalineDefaults)
+        adrenalineSection:setLifeTime(storage.LIFE_TIME.Persistent)
+        metaSection:set('schemaVersion',SETTINGS_SCHEMA_VERSION)
+        if refresh then refresh() end
+        return
+    end
     local legacy=section:get('physicalProjectiles')
     if legacy~=nil then
         -- Keep the combined preference off if either old switch was off.
@@ -185,7 +214,7 @@ local function validate(key,value)
     if key=='adrenalineGainRate' then return math.max(25,math.min(200,math.floor(value))) end
     return value
 end
-local function refresh()
+refresh=function()
     local stored,storedStamina,storedAdrenaline
     if playerContext then
         stored=section:asTable()

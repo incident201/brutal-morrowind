@@ -564,7 +564,7 @@ namespace MWLua
                 {"weaponBlood", g.mBrutalWeaponBlood}, {"worldBlood", g.mBrutalWorldBlood},
                 {"kineticMovement", g.mKineticPlayerMovement}, {"activeBlocking", g.mPlayerActiveShieldBlock},
                 {"swordParry", g.mDarkMessiahSwordParry}, {"comboAttacks", g.mDarkMessiahComboAttacks},
-                {"npcStagger", g.mNpcHurtHealthFraction > 0.f}, {"hitRecovery", !g.mPlayerHitRecovery},
+                {"npcStagger", g.mNpcHurtHealthFraction > 0.f}, {"hitPose", g.mBrutalHitPose}, {"hitRecovery", !g.mPlayerHitRecovery},
                 {"woundedNpcs", g.mBrutalWoundedNpcs}, {"npcFlee", g.mBrutalNpcFlee},
                 {"npcWeaponPickup", g.mBrutalNpcWeaponPickup},
                 {"stamina", g.mBrutalStamina}, {"staminaRegen", g.mBrutalStaminaRegen},
@@ -684,6 +684,7 @@ namespace MWLua
                 g.mDarkMessiahSwordParry.set(on("swordParry"));
                 g.mDarkMessiahComboAttacks.set(on("comboAttacks"));
                 g.mNpcHurtHealthFraction.set(on("npcStagger") ? .001f : 0.f);
+                g.mBrutalHitPose.set(on("hitPose"));
                 g.mPlayerHitRecovery.set(!on("hitRecovery"));
                 g.mBrutalWoundedNpcs.set(on("woundedNpcs"));
                 g.mBrutalNpcFlee.set(on("npcFlee"));
@@ -1713,6 +1714,7 @@ namespace MWLua
             result["brutalFleeing"] = stats.getAiSequence().isBrutalFleeing();
             result["externalControlLock"] = stats.mBrutalExternalControlLock;
             result["wristsSevered"] = stats.mWristWound.active();
+            result["wristMask"] = stats.mWristWound.resolvedMask();
             result["wristDeadline"] = stats.mWristWound.mDeadline;
             result["fullBodyRecovery"] = stats.mBrutalFullBodyRecovery;
             if (const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(ptr))
@@ -2053,6 +2055,7 @@ namespace MWLua
                     blocked = options.get_or("brutalBlocked", false),
                     wristChance = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 100.f) : 0.f; }(
                         options.get_or("brutalWristChance", 0.f)),
+                    wristMask = options.get_or("brutalWristMask", 0u),
                     onStrikeMagic = options.get_or("brutalOnStrikeMagic", false),
                     brutalSlide = options.get_or("brutalSlide", false),
                     brutalSuperKick = options.get_or("brutalSuperKick", false),
@@ -2117,7 +2120,7 @@ namespace MWLua
                         && hpDamage->second > 0.f && (deferredOnStrikeKill || healthNowBeforeOnHit - hpDamage->second < 1.f)
                         && (wristChance >= 100 || Misc::Rng::rollProbability(
                             MWBase::Environment::get().getWorld()->getPrng()) * 100.f < wristChance)
-                        && MWMechanics::startWristWound(target, powered);
+                        && MWMechanics::startWristWound(target, powered, wristMask);
                     // This gate authenticates physical ledge pushes, not repeat-stagger poise.
                     const bool allowReaction = !cutWrists && !ignoreStagger && !weak && (!light || stats.mBrutalHitReaction.allows(weak, true,
                         MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()));
@@ -2201,7 +2204,7 @@ namespace MWLua
                     const float loss = physicalHealthDamage
                         + .35f * std::max(0.f, fatigueBefore - stats.getFatigue().getCurrent());
                     if (physical && successful && !blocked && aliveBefore && !stats.isDead() && loss > 0.f
-                        && Settings::game().mBrutalEnabled && !specialMelee && !brutalSlide && !brutalSuperKick
+                        && Settings::game().mBrutalEnabled && Settings::game().mBrutalHitPose && !specialMelee && !brutalSlide && !brutalSuperKick
                         && !groundFinisher && !cutWrists && target != MWMechanics::getPlayer() && lethalPoint
                         && !attackerPtr.isEmpty() && attackerPtr != target && attackerPtr.getClass().isActor())
                     {

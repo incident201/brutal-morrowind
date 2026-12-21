@@ -208,6 +208,10 @@ namespace ESM
             esm.getHNT(mWristWound.mDeadline, "BWDL");
             esm.getHNT(mWristWound.mPowered, "BWPO");
             esm.getHNT(mWristWound.mHands, "BWHN");
+            mWristWound.mMask = 3;
+            esm.getHNOT(mWristWound.mMask, "BWMK");
+            if ((mWristWound.mMask & 3u) == 0)
+                mWristWound.mMask = 3;
             const double duration = mWristWound.mDeadline - mWristWound.mStart;
             if (!(duration > 0 && duration <= 11) || !mWristWound.active())
                 mWristWound = {};
@@ -332,6 +336,7 @@ namespace ESM
             esm.writeHNT("BWDL", mWristWound.mDeadline);
             esm.writeHNT("BWPO", mWristWound.mPowered);
             esm.writeHNT("BWHN", mWristWound.mHands);
+            esm.writeHNT("BWMK", static_cast<std::uint8_t>(mWristWound.resolvedMask()));
         }
     }
 

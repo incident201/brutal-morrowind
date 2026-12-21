@@ -94,7 +94,8 @@ namespace MWRender
 
         bool canReact(const MWMechanics::CreatureStats& stats)
         {
-            return Settings::game().mBrutalEnabled && !stats.isDead() && !stats.getKnockedDown() && !stats.isParalyzed()
+            return Settings::game().mBrutalEnabled && Settings::game().mBrutalHitPose
+                && !stats.isDead() && !stats.getKnockedDown() && !stats.isParalyzed()
                 && !stats.inPairedAnimation() && !stats.mBrutalBackstabVictim && !stats.mBrutalAdrenalineFinisherVictim
                 && !stats.mWristWound.active();
         }

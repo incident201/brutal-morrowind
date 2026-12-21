@@ -69,6 +69,7 @@ namespace Settings
         SettingValue<bool> mKineticPlayerMovement{ mIndex, "Game", "kinetic player movement" };
         SettingValue<float> mNpcHurtHealthFraction{ mIndex, "Game", "npc hurt health fraction",
             makeClampSanitizerFloat(0, 1) };
+        SettingValue<bool> mBrutalHitPose{ mIndex, "Game", "brutal hit pose" };
         SettingValue<bool> mBrutalWoundedNpcs{ mIndex, "Game", "brutal wounded npcs" };
         SettingValue<float> mBrutalNpcWoundedHealthFraction{ mIndex, "Game", "brutal npc wounded health fraction",
             makeClampSanitizerFloat(0, 1) };

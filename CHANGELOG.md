@@ -7,7 +7,7 @@ Brutal Morrowind nextgen (unreleased)
     NPCs have distinct two-handed combat animations for swords, axes, warhammers, spears and staves. Argonians and Khajiit use their own footwork.
     Golden Saints, Dremora and other armed creatures with a matching humanoid skeleton use NPC melee attacks, blocks and tactics. They keep their own spells and ranged attacks. Goblins keep their original moves.
     NPCs raise each two-handed weapon into a distinct guard. Blocked blows turn one-handed and two-handed weapons aside, or push a raised shield back.
-    NPCs and humanoid creatures flinch where a blow lands while they keep moving and attacking. Ordinary strikes push the upper body in the direction of the blow. Charged swings bend the torso farther, with a slower, continuous return to the fighting stance. Other creatures with a suitable skeleton can recoil at the head and neck.
+    NPCs and humanoid creatures flinch where a blow lands while they keep moving and attacking. Ordinary strikes push the upper body in the direction of the blow. Charged swings bend the torso farther, with a slower, continuous return to the fighting stance. Other creatures with a suitable skeleton can recoil at the head and neck. This procedural pose reaction can be toggled independently on the Brutal Morrowind settings page.
     Follow-up melee hits now track the leaning target, including head, waist and limb strikes during adrenaline finishers.
     A metal weapon striking a metal guard throws bright sparks from the point of contact. Hitting a wooden shaft leaves it dark.
     Two-handed opponents can counter after blocking, strike with the haft, chain attacks or thrust while retreating. These moves work with Mercy combat AI.
@@ -16,8 +16,9 @@ Brutal Morrowind nextgen (unreleased)
     Melee NPCs can leap from ledges, vault low obstacles and lunge after retreating opponents.
     A well-timed kick, shield bash, charged blow or heavy thrown object can knock them out of the air.
     Jump attacks, lunges and grab throws also work with Mercy combat AI.
-    A cutting blow across both wrists can sever an NPC's two-handed grip. Against a two-handed guard, an adrenaline hit disarms above 30% health and can sever both hands at 30% or below. Shield blocks are excluded.
-    The injured NPC drops the weapon and retreats with 1 HP for 6–10 seconds or until taking more damage. Saving and loading preserves the remaining time.
+    A cutting blow in the region of an NPC's wrist(s) can sever one wrist against a one-handed melee weapon or both wrists against a two-handed grip. Against a weapon guard, an adrenaline hit disarms above 30% health and can sever the wrist(s) at 30% or below. Shield blocks are excluded.
+    The injured NPC drops the weapon and retreats with a wounded walk at 1 HP for 6–10 seconds or until taking more damage. Saving and loading preserves the severed hand mask and remaining time.
+    Because nextgen introduces major changes and new defaults, upgrading from an earlier version resets the Brutal Morrowind script settings once to the new defaults; subsequent user changes are preserved.
     Dropped weapons and shields collide with living characters as they fall. Walking and sliding can push them along the ground without stopping the player.
     Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
     After a knockdown or throw, the player now gets up from the back or stomach. The first-person view follows the rise and the hands return to guard together.

@@ -177,17 +177,24 @@ namespace MWPhysics
                     mTaskScheduler->destroyCollisionObject(std::exchange(body, nullptr));
             return;
         }
+        const unsigned mask = wound.resolvedMask();
         auto* animation = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
-        if (!animation || !animation->severWrists())
+        if (!animation || !animation->severWrists(mask))
             return;
 
         // Like loose pieces on creature rigs, these have no item identity.
         // Leave the actual gauntlets in the inventory of the original NPC.
         MWRender::LimbSeveringGeometry::CollisionVertices vertices;
-        if (!mHands[0] || !mHands[1])
+        if (((mask & 1u) && !mHands[0]) || ((mask & 2u) && !mHands[1]))
             vertices = animation->getDetachedLimbGeometry()->getCollisionVertices();
         for (unsigned side = 0; side < 2; ++side)
         {
+            if (!(mask & (1u << side)))
+            {
+                if (mHands[side])
+                    mTaskScheduler->destroyCollisionObject(std::exchange(mHands[side], nullptr));
+                continue;
+            }
             const char* name = side ? "Bip01 R Hand" : "Bip01 L Hand";
             const auto pose = animation->getBoneWorldMatrix(name);
             if (!pose)

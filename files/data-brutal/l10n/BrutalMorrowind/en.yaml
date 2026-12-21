@@ -87,6 +87,8 @@ npcAiTweaks: NPC AI tweaks
 npcAiTweaksDescription: "Dark Messiah combat pacing, windups and dodges. At 30% health or less, a strong opponent can grab and throw you if you are exhausted."
 npcStagger: NPC hit reactions
 npcStaggerDescription: "Enemies flinch and stagger when hit."
+hitPoseEnabled: Directional hit reactions (pose)
+hitPoseEnabledDescription: "Procedural directional body and head recoil layered over living NPCs and creatures on normal and charged hits."
 woundedNpcs: Wounded NPCs
 woundedNpcsDescription: "Below 30% health an NPC fights and walks wounded, as in Dark Messiah: its parry and shield block often give way, blows stagger it, and a charged blow, kick or shield bash can knock it down. Argonians and Khajiit keep their own stance and walk."
 npcFlee: NPC flight

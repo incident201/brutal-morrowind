@@ -946,6 +946,9 @@ namespace MWClass
         if (stats.isWerewolf() && running && stats.getDrawState() == MWMechanics::DrawState::Nothing)
             moveSpeed *= gmst.fWereWolfRunMult->mValue.getFloat();
 
+        if (stats.mWristWound.active() && !stats.isDead() && !world->isSwimming(ptr) && !world->isFlying(ptr))
+            moveSpeed = std::min(moveSpeed, 68.f);
+
         return moveSpeed;
     }
 

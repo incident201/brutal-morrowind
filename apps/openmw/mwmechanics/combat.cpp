@@ -2928,89 +2928,141 @@ namespace MWMechanics
 
     namespace
     {
-        bool holdsTwoHandedWeapon(const MWWorld::Ptr& target)
+        // Bit 0 = left hand, bit 1 = right hand. One-handed melee weapons can
+        // lose their weapon wrist; two-handed melee weapons can lose both.
+        unsigned heldMeleeWristMask(const MWWorld::Ptr& target)
         {
             if (target.isEmpty() || !target.getClass().isNpc() || target == getPlayer()
                 || target.getClass().getNpcStats(target).isWerewolf())
-                return false;
+                return 0u;
             const auto& stats = target.getClass().getCreatureStats(target);
             if (stats.isDead() || stats.mWristWound.active() || stats.getKnockedDown() || stats.inPairedAnimation()
                 || stats.mBrutalNpcLeapDrop || stats.mBrutalBackstabVictim || stats.mBrutalGroundFinisherVictim
                 || stats.mBrutalAdrenalineFinisherVictim || stats.getDrawState() != DrawState::Weapon)
-                return false;
+                return 0u;
             const auto& inv = target.getClass().getInventoryStore(target);
             const auto held = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (held == inv.end() || held->getType() != ESM::Weapon::sRecordId)
-                return false;
+                return 0u;
             const auto* type = getWeaponType(held->get<ESM::Weapon>()->mBase->mData.mType);
-            return type->mWeaponClass == ESM::WeaponType::Melee && (type->mFlags & ESM::WeaponType::TwoHanded);
+            if (type->mWeaponClass != ESM::WeaponType::Melee)
+                return 0u;
+            return (type->mFlags & ESM::WeaponType::TwoHanded) ? 3u : 2u;
         }
     }
 
-    bool wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
-        const osg::Vec3f* contact, float guardReach)
+    unsigned wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
+        const osg::Vec3f* contact, float guardReach, int contactPart)
     {
-        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
-            || !Settings::game().mBrutalDismemberment || !holdsTwoHandedWeapon(target)
+        const unsigned allowed = heldMeleeWristMask(target);
+        if (!allowed || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
+            || !Settings::game().mBrutalDismemberment
             || (type != ESM::Weapon::AT_Slash && type != ESM::Weapon::AT_Chop))
-            return false;
+            return 0u;
         const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
             MWBase::Environment::get().getWorld()->getAnimation(target));
         osg::Vec3f left, right;
         if (!animation || !animation->getMeleeWrists(left, right))
-            return false;
-        const osg::Vec3f l = left - origin, r = right - origin;
-        const float scale = std::clamp(target.getCellRef().getScale(), .6f, 1.6f);
-        if (l * aim <= 0 || r * aim <= 0 || (l - r).length() > 25.f * scale)
-            return false;
-        // Test the aimed cutting plane against BOTH articulated wrists. A
-        // wide staff grip or a hit on the far end of a blade cannot qualify.
+            return 0u;
         auto across = aim ^ osg::Vec3f(0, 0, 1);
         if (across.normalize() < .01f)
-            return false;
+            return 0u;
         const auto normal = type == ESM::Weapon::AT_Chop ? across : across ^ aim;
-        const auto a = l ^ aim, b = r ^ aim;
-        const float t = std::clamp(-(a * (b - a)) / std::max(.001f, (b - a).length2()), 0.f, 1.f);
-        const float gap = (a + (b - a) * t).length();
-        const float offset = std::max(std::abs(l * normal), std::abs(r * normal));
-        if (contact)
-        {
-            const auto grip = right - left;
-            const float u = std::clamp(((*contact - left) * grip) / std::max(.001f, grip.length2()), 0.f, 1.f);
-            const float distance = (*contact - left - grip * u).length();
-            // The first ray in a swing may strike a raised blade before the
-            // centre of the swing reaches the grip. Allow that short follow-
-            // through only for a precise aim and two wrists inside weapon reach.
+        const float scale = std::clamp(target.getCellRef().getScale(), .6f, 1.6f);
+
+        const auto matchesWrist = [&](const osg::Vec3f& wrist, bool isLeft) -> bool {
+            const osg::Vec3f w = wrist - origin;
+            if (w * aim <= 0.f)
+                return false;
+            const float rayGap = (w ^ aim).length();
+            const float planeOff = std::abs(w * normal);
+            if (!contact)
+                return rayGap <= 13.f * scale && planeOff <= 15.f * scale;
+            const float hitDist = (*contact - wrist).length();
+            const bool directHand = isLeft
+                ? (contactPart == ESM::PRT_LHand || contactPart == ESM::PRT_LWrist)
+                : (contactPart == ESM::PRT_RHand || contactPart == ESM::PRT_RWrist);
+            if (directHand && hitDist <= 28.f * scale)
+                return true;
+            const bool directForearm = isLeft ? contactPart == ESM::PRT_LForearm : contactPart == ESM::PRT_RForearm;
+            if (directForearm && hitDist <= 24.f * scale)
+                return true;
             if (guardReach > 0.f)
             {
-                if (std::max(l.length2(), r.length2()) > guardReach * guardReach)
+                const float reach = guardReach + 8.f * scale;
+                if (w.length2() > reach * reach)
                     return false;
-                if (gap <= 4.f * scale && offset <= 10.f * scale && distance <= 31.f * scale)
-                    return true;
+                return rayGap <= 16.f * scale && planeOff <= 16.f * scale && hitDist <= 36.f * scale;
             }
-            if (distance > 23.f * scale)
-                return false;
-            if (distance < 7.f * scale)
-                return std::abs(grip * normal) <= 16.f * scale;
+            if (hitDist <= 14.f * scale)
+                return true;
+            if (hitDist <= 18.f * scale && planeOff <= 14.f * scale && rayGap <= 18.f * scale)
+                return true;
+            return hitDist <= 24.f * scale && rayGap <= 13.f * scale && planeOff <= 14.f * scale;
+        };
+
+        unsigned matched = 0u;
+        if ((allowed & 1u) && matchesWrist(left, true))
+            matched |= 1u;
+        if ((allowed & 2u) && matchesWrist(right, false))
+            matched |= 2u;
+
+        // For a close two-handed grip, a strike into either wrist or across the
+        // grip span between them severs both wrists. Wide two-handed grips (spear/
+        // staff) sever whichever wrist(s) the blow actually reached.
+        if (allowed == 3u)
+        {
+            const bool closeGrip = (left - right).length() <= 32.f * scale;
+            if (matched != 0u)
+                return closeGrip ? 3u : matched;
+            if (closeGrip)
+            {
+                const osg::Vec3f l = left - origin, r = right - origin;
+                if (l * aim > 0.f && r * aim > 0.f)
+                {
+                    const auto a = l ^ aim, b = r ^ aim;
+                    const float t = std::clamp(-(a * (b - a)) / std::max(.001f, (b - a).length2()), 0.f, 1.f);
+                    const float gap = (a + (b - a) * t).length();
+                    const float minOff = std::min(std::abs(l * normal), std::abs(r * normal));
+                    if (!contact)
+                        return (gap <= 13.f * scale && minOff <= 15.f * scale) ? 3u : 0u;
+                    const auto grip = right - left;
+                    const float u = std::clamp(((*contact - left) * grip) / std::max(.001f, grip.length2()), 0.f, 1.f);
+                    const float segDist = (*contact - left - grip * u).length();
+                    if (guardReach > 0.f)
+                    {
+                        const float reach = guardReach + 8.f * scale;
+                        if (std::min(l.length2(), r.length2()) <= reach * reach
+                            && gap <= 16.f * scale && minOff <= 16.f * scale && segDist <= 36.f * scale)
+                            return 3u;
+                    }
+                    else if (segDist <= 18.f * scale && minOff <= 14.f * scale && gap <= 18.f * scale)
+                        return 3u;
+                }
+            }
         }
-        return gap <= 9.f * scale && offset <= 14.f * scale;
+        return matched;
     }
 
-    bool startWristWound(const MWWorld::Ptr& target, bool powered)
+    bool startWristWound(const MWWorld::Ptr& target, bool powered, unsigned handMask)
     {
-        if (!holdsTwoHandedWeapon(target) || !Settings::game().mBrutalEnabled
+        const unsigned allowed = heldMeleeWristMask(target);
+        const unsigned mask = handMask ? (handMask & allowed) : allowed;
+        if (!mask || !Settings::game().mBrutalEnabled
             || !Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll)
             return false;
         auto& stats = target.getClass().getCreatureStats(target);
         auto world = MWBase::Environment::get().getWorld();
         auto* animation = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(target));
-        // Commit both contours before consuming the weapon or sparing a lethal hit.
-        if (!animation || animation->isRagdollPose() || !animation->severWrists())
+        // Commit wrist contour(s) before consuming the weapon or sparing a lethal hit.
+        if (!animation || animation->isRagdollPose() || !animation->severWrists(mask))
             return false;
         auto& wound = stats.mWristWound;
+        wound = {};
         wound.mStart = world->getTimeManager()->getSimulationTime();
         wound.mDeadline = wound.mStart + 6. + Misc::Rng::rollProbability(world->getPrng()) * 4.;
         wound.mPowered = powered;
+        wound.mMask = static_cast<std::uint8_t>(mask);
         stats.mBrutalExternalControlLock = 3;
         stats.setAttackingOrSpell(false);
         stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;

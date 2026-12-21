@@ -1764,10 +1764,11 @@ namespace MWRender
         transferCreatureBloodDecalsToLimbs(geometry, true);
     }
 
-    bool ActorAnimation::severWrists()
+    bool ActorAnimation::severWrists(unsigned handMask)
     {
-        constexpr unsigned hands = LimbSeveringGeometry::Hands;
-        return (cutMask() & hands) == hands || rebuildCuts(cutMask() | hands);
+        const unsigned hands = ((handMask & 1u) ? LimbSeveringGeometry::LeftHand : 0u)
+            | ((handMask & 2u) ? LimbSeveringGeometry::RightHand : 0u);
+        return hands != 0u && ((cutMask() & hands) == hands || rebuildCuts(cutMask() | hands));
     }
 
     void ActorAnimation::setSeveredHandPose(unsigned side, const osg::Matrixf& transform)
@@ -1785,9 +1786,11 @@ namespace MWRender
         const auto started = std::chrono::steady_clock::now();
         mLimbSeveringFailure = 1;
         const auto caps = MWPhysics::classifyDismemberment(mPtr, this, MWPhysics::CutUse::Rebuild);
-        const bool wrists = mPtr.getClass().isNpc() && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active();
-        if (wrists)
-            mask |= LimbSeveringGeometry::Hands;
+        const unsigned wristCutMask = mPtr.getClass().isNpc()
+            ? mPtr.getClass().getCreatureStats(mPtr).mWristWound.handCutMask()
+            : 0u;
+        if (wristCutMask)
+            mask |= wristCutMask;
         if (!mask || !mObjectRoot || (mask & ~(caps.mask() | (caps.allowed && mPtr.getClass().isNpc()
                 ? LimbSeveringGeometry::Hands : 0u))))
             return false;

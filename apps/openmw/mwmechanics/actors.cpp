@@ -2229,6 +2229,7 @@ namespace MWMechanics
                         victim.setAttackingOrSpell(false);
                         victim.setDrawState(DrawState::Nothing);
                         victim.setMovementFlag(CreatureStats::Flag_Run, false);
+                        victim.setMovementFlag(CreatureStats::Flag_ForceRun, false);
                         victim.setMovementFlag(CreatureStats::Flag_Sneak, false);
                         ctrl.setHeadTrackTarget({});
                         auto& movement = actorPtr.getClass().getMovementSettings(actorPtr);

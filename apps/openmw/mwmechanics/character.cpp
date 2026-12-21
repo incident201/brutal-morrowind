@@ -1281,9 +1281,13 @@ namespace MWMechanics
 
     void CharacterController::refreshMovementAnims(CharacterState movement, bool force)
     {
-        if (usesNpcMeleeRig() && mPtr != getPlayer()
-            && mAnimation->setNpcCombatWalking(mPtr.getClass().getCreatureStats(mPtr).getAiSequence().isInCombat()))
-            force |= mCurrentMovement.starts_with("walk");
+        if (usesNpcMeleeRig() && mPtr != getPlayer())
+        {
+            const auto& movementStats = mPtr.getClass().getCreatureStats(mPtr);
+            if (mAnimation->setNpcCombatWalking(movementStats.getAiSequence().isInCombat()
+                    || (movementStats.mWristWound.active() && !movementStats.isDead())))
+                force |= mCurrentMovement.starts_with("walk");
+        }
         const bool sprintRequested = (mBrutalSprinting || mBrutalSprintTail) && movement == CharState_RunForward;
         if (movement == mMovementState && !force && sprintRequested == mBrutalSprintRequested)
             return;

@@ -52,7 +52,7 @@ for _,key in ipairs({
     'firstPersonBody','firstPersonIdleHands','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry',
     'ragdollEnabled','ragdollWeaponDrop','companionWeaponDrop','deathSceneEnabled','dynamicProps','objectGrabEnabled','animatedPickupEnabled','movementEnabled',
     'kickEnabled','kickAlwaysRagdoll','slideEnabled','activeBlockEnabled','shieldBashEnabled','parryEnabled',
-    'clinchEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','npcAiTweaks','npcStagger','woundedNpcs','npcFlee','npcWeaponPickup','hitRecovery',
+    'clinchEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','npcAiTweaks','npcStagger','hitPoseEnabled','woundedNpcs','npcFlee','npcWeaponPickup','hitRecovery',
     'groundFinisherEnabled','backstabEnabled','groundFinisherHealth',
     'dismemberment','normalDismembermentChance','fastAttackDismembermentChance','corpseDismemberment','damageFlash','lowHealthVignette','bloodEffects','sparkEffects',
     'bloodDecals','weaponBlood','worldBlood','combatSounds','heroVoice','deathVoiceInterrupt','slideFxEnabled','clinchFxEnabled',

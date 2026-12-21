@@ -1077,8 +1077,10 @@ namespace MWLua
                                 ? MWMechanics::getMeleeWeaponReach(attacker, weapon)
                                     + MWBase::Environment::get().getWorld()->getHalfExtents(attacker).y()
                                 : 0.f;
-                            data["brutalWristContact"]
-                                = MWMechanics::wristContact(victim, eye, aim, attackType, &hitPos, guardReach);
+                            const unsigned wristMask = MWMechanics::wristContact(
+                                victim, eye, aim, attackType, &hitPos, guardReach, contactPart);
+                            data["brutalWristContact"] = wristMask != 0u;
+                            data["brutalWristMask"] = wristMask;
                         }
                     }
                 }

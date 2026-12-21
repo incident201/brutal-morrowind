@@ -5,6 +5,7 @@ local core=require('openmw.core')
 local types=require('openmw.types')
 local async=require('openmw.async')
 local S=require('scripts.brutal_morrowind.settings')
+S.migrateLegacySettings()
 local native={
     firstPersonBody='firstPersonBody',firstPersonIdleHands='firstPersonIdleHands',guaranteedHits='guaranteedHits',
     dualWieldEnabled='dualWield',meleeGeometry='meleeGeometry',equipmentPhysics='equipmentPhysics',
@@ -14,7 +15,7 @@ local native={
     ragdollEnabled='ragdoll',ragdollEnhancements='ragdollEnhancements',dynamicProps='dynamicProps',objectGrabEnabled='objectGrab',
     bloodDecals='bloodDecals',weaponBlood='weaponBlood',worldBlood='worldBlood',movementEnabled='kineticMovement',activeBlockEnabled='activeBlocking',
     parryEnabled='swordParry',attackCombosEnabled='comboAttacks',npcAiTweaks='npcCombatTweaks',
-    npcStagger='npcStagger',woundedNpcs='woundedNpcs',npcFlee='npcFlee',npcWeaponPickup='npcWeaponPickup',hitRecovery='hitRecovery',
+    npcStagger='npcStagger',hitPoseEnabled='hitPose',woundedNpcs='woundedNpcs',npcFlee='npcFlee',npcWeaponPickup='npcWeaponPickup',hitRecovery='hitRecovery',
     staminaEnabled='stamina',staminaRegen='staminaRegen',staminaCombat='staminaCombat',
     staminaSprint='staminaSprint',staminaVanillaMovement='staminaVanillaMovement',
     wallBounceEnabled='wallBounce',clinchEnabled='clinch',dismemberment='dismemberment',
