@@ -140,11 +140,18 @@ namespace MWRender
             bool reachable = false, natural = false;
         };
 
+        // With a finite pair limit, zero means that every swivel was ruled
+        // out. Unbounded callers count the trials for the refinement budget.
         unsigned solvePairedArm(PairedSolution& result, unsigned side, const GuardJointSource& rig,
-            const osg::Matrixf& handFromItem, float swivel, std::optional<float> pronation, float swivelStep)
+            const osg::Matrixf& handFromItem, float swivel, std::optional<float> pronation, float swivelStep,
+            float pairLimit = std::numeric_limits<float>::infinity())
         {
             unsigned calls = 0;
             const auto goal = handFromItem * result.itemActor * osg::Matrixf::inverse(rig.metricToActor);
+            // The pair is scored without the swivel penalty. Leave room for
+            // the largest such penalty when comparing options within one arm.
+            constexpr float swivelCost = .005f;
+            const float limit = pairLimit + 3.f * std::abs(swivelStep) * swivelCost;
             float best = std::numeric_limits<float>::infinity();
             for (float step : { 0.f, -1.f, 1.f, -2.f, 2.f, -3.f, 3.f })
             {
@@ -152,9 +159,14 @@ namespace MWRender
                     break;
                 const float offset = step * swivelStep;
                 const float angle = swivel + offset;
-                const auto solution = solveGuardJoint(rig, goal, angle, pronation);
+                const auto fit = prepareGuardJoint(rig, goal, angle);
                 ++calls;
-                const float score = solution.metrics.score() + std::abs(offset) * .005f;
+                GuardJointPose solution;
+                if (pronation)
+                    solution = fit.solve(*pronation);
+                else if (!fit.trySolve(solution, std::min(limit, best)))
+                    continue;
+                const float score = solution.metrics.score() + std::abs(offset) * swivelCost;
                 const bool feasible = solution.metrics.natural() && solution.metrics.reach < .01f;
                 if (feasible || score < best)
                 {
@@ -166,6 +178,8 @@ namespace MWRender
                 if (feasible)
                     break;
             }
+            if (std::isfinite(pairLimit) && !std::isfinite(best))
+                return 0;
             return calls;
         }
 
@@ -1292,6 +1306,33 @@ namespace MWRender
                 audit.fullSearch = true;
                 float best = std::numeric_limits<float>::infinity();
                 const auto search = [&] {
+                    // The four possible distances and the arm frames are shared by every orientation.
+                    constexpr std::array offsets{ 8.f, 16.f, 24.f, 40.f };
+                    std::array<osg::Vec3f, offsets.size()> anchors;
+                    unsigned count = 0;
+                    while (count < offsets.size() && offsets[count] <= pose.maxOffset)
+                    {
+                        anchors[count] = (pose.target - pose.incoming * offsets[count]) * actorInverse;
+                        ++count;
+                    }
+                    const std::array<osg::Matrixf, 2> actorToMetric{ osg::Matrixf::inverse(rigs[0].metricToActor),
+                        osg::Matrixf::inverse(rigs[1].metricToActor) };
+                    std::array<float, 2> minimum, maximum;
+                    for (unsigned side = 0; side < 2; ++side)
+                    {
+                        const float upper = rigs[side].upperLength, fore = rigs[side].foreLength;
+                        minimum[side] = std::sqrt(std::max(0.f,
+                            upper * upper + fore * fore + 2.f * upper * fore * std::cos(osg::DegreesToRadians(145.f))));
+                        maximum[side] = upper + fore - .01f;
+                    }
+                    const auto reachable = [&](unsigned side, const osg::Vec3f& hand, float& travel) {
+                        const osg::Vec3f point = hand * actorToMetric[side];
+                        const float distance = osg::Vec3f(point - rigs[side].arm.world[0].getTrans()).length();
+                        if (!(distance >= minimum[side] && distance <= maximum[side]))
+                            return false;
+                        travel += osg::Vec3f(point - rigs[side].arm.world[2].getTrans()).length();
+                        return true;
+                    };
                     if (wideStyle.active)
                     {
                         auto sourceAxis = osg::Matrixf::transform3x3(pose.axis, pose.referenceItemActor);
@@ -1320,8 +1361,6 @@ namespace MWRender
                         };
                         std::vector<Choice> choices;
 
-                        const std::array<osg::Matrixf, 2> actorToMetric{ osg::Matrixf::inverse(rigs[0].metricToActor),
-                            osg::Matrixf::inverse(rigs[1].metricToActor) };
                         const std::array<osg::Vec3f, 2> sourceHands{
                             (handFromItem[0] * pose.referenceItemActor).getTrans(),
                             (handFromItem[1] * pose.referenceItemActor).getTrans()
@@ -1335,41 +1374,25 @@ namespace MWRender
                             alignment.makeRotate(sourceAxis, axis);
                             const auto rotation = osg::Matrixf::rotate(alignment)
                                 * osg::Matrixf::rotate(osg::DegreesToRadians(roll), axis);
+                            const auto turn = rotation.getRotate();
                             for (unsigned witness = 0; witness < pose.witnesses.size(); ++witness)
-                                for (float offset : { 8.f, 16.f, 24.f, 40.f })
+                            {
+                                const auto contact = pose.witnesses[witness] * pose.referenceItemActor;
+                                const auto right = osg::Matrixf::transform3x3(sourceHands[0] - contact, rotation);
+                                const auto left = osg::Matrixf::transform3x3(sourceHands[1] - contact, rotation);
+                                for (unsigned i = 0; i < count; ++i)
                                 {
-                                    if (offset > pose.maxOffset)
-                                        break;
-                                    const auto anchor = (pose.target - pose.incoming * offset) * actorInverse;
-                                    const auto contact = pose.witnesses[witness] * pose.referenceItemActor;
-                                    bool reachable = true;
-                                    float travel = 0;
-                                    for (unsigned side = 0; side < 2; ++side)
-                                    {
-                                        const osg::Vec3f hand
-                                            = (osg::Matrixf::transform3x3(sourceHands[side] - contact, rotation)
-                                                  + anchor)
-                                            * actorToMetric[side];
-                                        const float distance
-                                            = osg::Vec3f(hand - rigs[side].arm.world[0].getTrans()).length();
-                                        const float minimum = std::sqrt(std::max(0.f,
-                                            rigs[side].upperLength * rigs[side].upperLength
-                                                + rigs[side].foreLength * rigs[side].foreLength
-                                                + 2.f * rigs[side].upperLength * rigs[side].foreLength
-                                                    * std::cos(osg::DegreesToRadians(145.f))));
-                                        reachable = reachable && distance >= minimum
-                                            && distance <= rigs[side].upperLength + rigs[side].foreLength - .01f;
-                                        travel += osg::Vec3f(hand - rigs[side].arm.world[2].getTrans()).length();
-                                    }
-                                    if (reachable)
+                                    float travel = 0.f;
+                                    if (reachable(0, right + anchors[i], travel)
+                                        && reachable(1, left + anchors[i], travel))
                                     {
                                         // Prefer a contact supported between the two grips
                                         // when hand travel is nearly tied across anchors.
                                         travel += .1f * (contact - (sourceHands[0] + sourceHands[1]) * .5f).length();
-                                        choices.push_back(
-                                            { witness, orientation, rotation.getRotate(), offset, travel });
+                                        choices.push_back({ witness, orientation, turn, offsets[i], travel });
                                     }
                                 }
+                            }
                             ++orientation;
                         };
                         // Breadth first in pitch, forward cant and axial roll.
@@ -1460,8 +1483,14 @@ namespace MWRender
                     };
                     std::vector<Choice> choices;
                     unsigned orientation = 0;
-                    const std::array<osg::Matrixf, 2> actorToMetric{ osg::Matrixf::inverse(rigs[0].metricToActor),
-                        osg::Matrixf::inverse(rigs[1].metricToActor) };
+                    // Screen just the two wrist positions. Keep the same transform order as
+                    // candidateItem and construct full hand matrices only for selected goals.
+                    const osg::Vec3f right = handFromItem[0].getTrans(), left = handFromItem[1].getTrans();
+                    std::vector<osg::Matrixf> centered;
+                    centered.reserve(pose.witnesses.size());
+                    for (const auto& witness : pose.witnesses)
+                        centered.push_back(
+                            pose.referenceItemActor * osg::Matrixf::translate(-(witness * pose.referenceItemActor)));
                     for (auto axis : axes)
                     {
                         axis.normalize();
@@ -1472,37 +1501,22 @@ namespace MWRender
                             const auto turn = (osg::Matrixf::rotate(align)
                                 * osg::Matrixf::rotate(osg::DegreesToRadians(roll), axis))
                                                   .getRotate();
-                            for (unsigned witness = 0; witness < pose.witnesses.size(); ++witness)
-                                for (float offset : { 8.f, 16.f, 24.f, 40.f })
+                            const auto rotation = osg::Matrixf::rotate(turn);
+                            const float angleCost = rotationDistanceDegrees(osg::Quat(), turn) * .08f;
+                            const float axisCost = 11.f * std::abs(axis * directionActor);
+                            for (unsigned witness = 0; witness < centered.size(); ++witness)
+                            {
+                                auto itemGoal = centered[witness] * rotation;
+                                const osg::Vec3f origin = itemGoal.getTrans();
+                                for (unsigned i = 0; i < count; ++i)
                                 {
-                                    if (offset > pose.maxOffset)
-                                        break;
-                                    const auto itemGoal = candidateItem(witness, turn, offset);
-                                    bool reachable = true;
+                                    itemGoal.setTrans(origin + anchors[i]);
                                     float travel = 0.f;
-                                    for (unsigned side = 0; side < 2; ++side)
-                                    {
-                                        const auto hand = handFromItem[side] * itemGoal * actorToMetric[side];
-                                        const float distance
-                                            = osg::Vec3f(hand.getTrans() - rigs[side].arm.world[0].getTrans()).length();
-                                        const float minimum = std::sqrt(std::max(0.f,
-                                            rigs[side].upperLength * rigs[side].upperLength
-                                                + rigs[side].foreLength * rigs[side].foreLength
-                                                + 2.f * rigs[side].upperLength * rigs[side].foreLength
-                                                    * std::cos(osg::DegreesToRadians(145.f))));
-                                        reachable = reachable && distance >= minimum
-                                            && distance <= rigs[side].upperLength + rigs[side].foreLength - .01f;
-                                        travel += osg::Vec3f(hand.getTrans() - rigs[side].arm.world[2].getTrans())
-                                                      .length();
-                                    }
-                                    // Both fixed grip points must be reachable
-                                    // before spending the bounded joint budget.
-                                    if (reachable)
-                                        choices.push_back({ witness, turn, offset,
-                                            travel + rotationDistanceDegrees(osg::Quat(), turn) * .08f
-                                                + 11.f * std::abs(axis * directionActor) + .18f * offset,
-                                            orientation });
+                                    if (reachable(0, right * itemGoal, travel) && reachable(1, left * itemGoal, travel))
+                                        choices.push_back({ witness, turn, offsets[i],
+                                            travel + angleCost + axisCost + .18f * offsets[i], orientation });
                                 }
+                            }
                             ++orientation;
                         }
                     }
@@ -1517,11 +1531,13 @@ namespace MWRender
                         // Test the support hand first. The other arm and grip error
                         // only add cost. Never prune a potentially natural pair:
                         // it wins even over a cheaper, infeasible alternative.
-                        solvePairedArm(solution, 1, rigs[1], handFromItem[1], 0.f, {}, 30.f);
+                        if (solvePairedArm(solution, 1, rigs[1], handFromItem[1], 0.f, {}, 30.f, best) == 0)
+                            return;
                         const auto& support = solution.arms[1].metrics;
                         if ((!support.natural() || support.reach >= .02f) && support.score() >= best)
                             return;
-                        solvePairedArm(solution, 0, rigs[0], handFromItem[0], 0.f, {}, 30.f);
+                        if (solvePairedArm(solution, 0, rigs[0], handFromItem[0], 0.f, {}, 30.f, best) == 0)
+                            return;
                         measurePairedGrip(solution, rigs, handFromItem);
                         const float score = solution.arms[0].metrics.score() + solution.arms[1].metrics.score()
                             + solution.gripError * 1000.f;

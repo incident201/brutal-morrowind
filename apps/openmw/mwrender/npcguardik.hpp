@@ -623,17 +623,23 @@ namespace MWRender::NpcGuardIk
         GuardJointMetrics measure(
             const std::array<osg::Matrixf, 3>& local, const std::array<osg::Matrixf, 3>& world, float reach) const
         {
-            return measure(local, world, reach, jointAngles(upperRotation, local[0], upperAxis).twist);
+            auto result = measureWrist(local[2], jointAngles(upperRotation, local[0], upperAxis).twist);
+            finishMeasure(result, world, reach);
+            return result;
         }
 
-        GuardJointMetrics measure(const std::array<osg::Matrixf, 3>& local, const std::array<osg::Matrixf, 3>& world,
-            float reach, float upperTwist) const
+        GuardJointMetrics measureWrist(const osg::Matrixf& hand, float upperTwist) const
         {
             GuardJointMetrics result;
-            const auto wrist = jointAngles(handRotation, local[2], wristAxis);
+            const auto wrist = jointAngles(handRotation, hand, wristAxis);
             result.wristSwing = wrist.swing;
             result.wristTwist = wrist.twist;
             result.upperTwist = upperTwist;
+            return result;
+        }
+
+        void finishMeasure(GuardJointMetrics& result, const std::array<osg::Matrixf, 3>& world, float reach) const
+        {
             osg::Vec3f upper = world[1].getTrans() - world[0].getTrans();
             upper.normalize();
             result.upperSwing = osg::RadiansToDegrees(std::acos(std::clamp(upper * upperAxis, -1.f, 1.f)));
@@ -695,7 +701,6 @@ namespace MWRender::NpcGuardIk
                 result.stanceMargin = std::min({ result.shieldCenter.z() - minimumShieldHeight,
                     result.shieldForward - 18.f, (25.f - result.shieldTilt) * .25f });
             }
-            return result;
         }
     };
 
@@ -715,42 +720,78 @@ namespace MWRender::NpcGuardIk
         osg::Matrixf hand, fore, upperInverse, upperLocal, upperWorld;
         float upperTwist;
 
-        GuardJointPose evaluate(const osg::Matrixf& foreWorld) const
+        bool evaluate(GuardJointPose& candidate, const osg::Matrixf& foreWorld, float limit) const
         {
-            GuardJointPose candidate;
-            candidate.local = { upperLocal, foreWorld * upperInverse, hand * osg::Matrixf::inverse(foreWorld) };
+            auto& local = candidate.local;
+            local[2] = osg::Matrixf::rotate((hand * osg::Matrixf::inverse(foreWorld)).getRotate());
+            local[2].setTrans(source.arm.source[2].getTrans());
+            candidate.metrics = source.measureWrist(local[2], upperTwist);
+            // All remaining penalties are non-negative. Only prune an already
+            // invalid wrist or shoulder, since a natural pose wins regardless of cost.
+            if (std::isfinite(limit) && !candidate.metrics.natural() && candidate.metrics.score() > limit)
+                return false;
+            local[0] = upperLocal;
+            local[1] = osg::Matrixf::rotate((foreWorld * upperInverse).getRotate());
+            local[1].setTrans(source.arm.source[1].getTrans());
             candidate.world[0] = upperWorld;
-            for (unsigned i = 1; i < 3; ++i)
-            {
-                candidate.local[i] = osg::Matrixf::rotate(candidate.local[i].getRotate());
-                candidate.local[i].setTrans(source.arm.source[i].getTrans());
-                candidate.world[i] = candidate.local[i] * candidate.world[i - 1];
-            }
-            candidate.metrics = source.measure(
-                candidate.local, candidate.world, (target - candidate.world[2].getTrans()).length(), upperTwist);
-            return candidate;
+            candidate.world[1] = local[1] * upperWorld;
+            candidate.world[2] = local[2] * candidate.world[1];
+            source.finishMeasure(candidate.metrics, candidate.world, (target - candidate.world[2].getTrans()).length());
+            return true;
+        }
+
+        osg::Matrixf rotatedFore(float pronationDegrees) const
+        {
+            return fore * osg::Matrixf::translate(-elbow)
+                * osg::Matrixf::rotate(osg::DegreesToRadians(pronationDegrees), foreAxis)
+                * osg::Matrixf::translate(elbow);
         }
 
         GuardJointPose solve(float pronationDegrees) const
         {
-            return evaluate(fore * osg::Matrixf::translate(-elbow)
-                * osg::Matrixf::rotate(osg::DegreesToRadians(pronationDegrees), foreAxis)
-                * osg::Matrixf::translate(elbow));
+            GuardJointPose result;
+            evaluate(result, rotatedFore(pronationDegrees), std::numeric_limits<float>::infinity());
+            return result;
+        }
+
+        bool trySolve(GuardJointPose& result, float limit) const
+        {
+            // The upper arm is fixed across all three pronation trials.
+            if (std::isfinite(limit))
+            {
+                GuardJointMetrics shoulder;
+                shoulder.upperTwist = upperTwist;
+                if (!shoulder.natural() && shoulder.score() > limit)
+                    return false;
+            }
+            bool selected = evaluate(result, fore, limit);
+            // Even a rejected neutral wrist determines both pronation trials.
+            const float twist = std::abs(result.metrics.wristTwist);
+            if (twist > 20.f)
+            {
+                const float amount = std::min(twist, 40.f);
+                float best = selected ? result.metrics.score() : std::numeric_limits<float>::infinity();
+                for (float sign : { -1.f, 1.f })
+                {
+                    GuardJointPose candidate;
+                    if (!evaluate(candidate, rotatedFore(amount * sign), std::min(limit, best)))
+                        continue;
+                    const float score = candidate.metrics.score();
+                    if (!selected || score < best)
+                    {
+                        result = candidate;
+                        best = score;
+                        selected = true;
+                    }
+                }
+            }
+            return selected;
         }
 
         GuardJointPose solve() const
         {
-            auto result = evaluate(fore);
-            if (std::abs(result.metrics.wristTwist) > 20.f)
-            {
-                const float amount = std::min(std::abs(result.metrics.wristTwist), 40.f);
-                for (float sign : { -1.f, 1.f })
-                {
-                    const auto candidate = solve(amount * sign);
-                    if (candidate.metrics.score() < result.metrics.score())
-                        result = candidate;
-                }
-            }
+            GuardJointPose result;
+            trySolve(result, std::numeric_limits<float>::infinity());
             return result;
         }
     };
