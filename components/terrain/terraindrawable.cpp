@@ -145,7 +145,7 @@ namespace Terrain
             mWaterBoundingBox.xMin() = std::max(bb.xMin(), mWaterBoundingBox.xMin() - margin);
             mWaterBoundingBox.yMin() = std::max(bb.yMin(), mWaterBoundingBox.yMin() - margin);
             mWaterBoundingBox.xMax() = std::min(bb.xMax(), mWaterBoundingBox.xMax() + margin);
-            mWaterBoundingBox.xMax() = std::min(bb.xMax(), mWaterBoundingBox.xMax() + margin);
+            mWaterBoundingBox.yMax() = std::min(bb.yMax(), mWaterBoundingBox.yMax() + margin);
         }
     }
 

@@ -151,7 +151,7 @@ namespace Terrain
             mHeightCullCallback = nullptr;
     }
 
-    osg::Callback* World::getHeightCullCallback(float highz, unsigned int mask)
+    HeightCullCallback* World::getHeightCullCallback(float highz, unsigned int mask)
     {
         if (!mHeightCullCallback || mTerrainRoot->getNumChildren() == 0)
             return nullptr;

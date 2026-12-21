@@ -1,11 +1,14 @@
 #include "water.hpp"
 
+#include <atomic>
 #include <sstream>
+#include <unordered_map>
 
 #include <osg/ClipNode>
 #include <osg/Depth>
 #include <osg/Fog>
 #include <osg/FrontFace>
+#include <osg/GLExtensions>
 #include <osg/Geometry>
 #include <osg/Group>
 #include <osg/PositionAttitudeTransform>
@@ -27,6 +30,7 @@
 
 #include <components/misc/constants.hpp>
 #include <components/stereo/stereomanager.hpp>
+#include <components/terrain/heightcull.hpp>
 
 #include <components/nifosg/controller.hpp>
 
@@ -235,11 +239,29 @@ namespace MWRender
         float mRainIntensity{ 0.f };
     };
 
+    struct WaterOcclusionState
+    {
+        std::atomic<bool> active{ false };
+        std::atomic<bool> supported{ false };
+        std::atomic<int> occludedStreak{ 0 };
+        std::atomic<unsigned int> lastResolvedFrame{ 0 };
+        std::atomic<unsigned int> resetFrame{ 0 };
+        std::atomic<unsigned int> lastCullFrame{ 0 };
+
+        void reset()
+        {
+            occludedStreak.store(0, std::memory_order_release);
+            const unsigned int f = lastCullFrame.load(std::memory_order_relaxed);
+            resetFrame.store(f + 1, std::memory_order_release);
+        }
+    };
+
     class Reflection : public SceneUtil::RTTNode
     {
     public:
-        Reflection(uint32_t rttSize, bool isInterior)
+        Reflection(uint32_t rttSize, bool isInterior, std::shared_ptr<WaterOcclusionState> occlusion)
             : RTTNode(rttSize, rttSize, 0, false, 0, StereoAwareness::Aware, shouldAddMSAAIntermediateTarget())
+            , mOcclusion(std::move(occlusion))
         {
             setInterior(isInterior);
             setDepthBufferInternalFormat(GL_DEPTH32F_STENCIL8);
@@ -273,6 +295,59 @@ namespace MWRender
             camera->setCullMask(mNodeMask);
         }
 
+        bool isRenderingNeeded(osgUtil::CullVisitor* cv) override
+        {
+            const unsigned int frame = cv && cv->getFrameStamp() ? cv->getFrameStamp()->getFrameNumber() : 0;
+            if (mOcclusion && frame > 0)
+                mOcclusion->lastCullFrame.store(frame, std::memory_order_relaxed);
+
+            if (mWaterCulling != nullptr && !mWaterCulling->isVisible())
+                return false;
+
+            if (!cv || !mOcclusion || !mOcclusion->supported.load(std::memory_order_acquire) || Stereo::getStereo())
+            {
+                mHasRenderedOnce = true;
+                return true;
+            }
+
+            const osg::Vec3d eye = cv->getEyePoint();
+            const osg::Matrixd& mv = *cv->getModelViewMatrix();
+            osg::Vec3d look(-mv(0, 2), -mv(1, 2), -mv(2, 2));
+            look.normalize();
+
+            bool cameraChanged = false;
+            if (mHasPrevCamera)
+            {
+                if ((eye - mPrevEye).length2() > 128.0 * 128.0 || (look * mPrevLook) < 0.992)
+                    cameraChanged = true;
+            }
+            mPrevEye = eye;
+            mPrevLook = look;
+            mHasPrevCamera = true;
+
+            if (eye.z() <= static_cast<double>(mWaterLevel) + 16.0 || cameraChanged)
+            {
+                mOcclusion->occludedStreak.store(0, std::memory_order_release);
+                mOcclusion->resetFrame.store(frame, std::memory_order_release);
+                mHasRenderedOnce = true;
+                return true;
+            }
+
+            const unsigned int resolved = mOcclusion->lastResolvedFrame.load(std::memory_order_acquire);
+            const unsigned int resetFrame = mOcclusion->resetFrame.load(std::memory_order_acquire);
+            const int streak = mOcclusion->occludedStreak.load(std::memory_order_acquire);
+            if (!mHasRenderedOnce || resolved == 0 || resolved < resetFrame || frame < resolved
+                || (frame - resolved) > 6 || streak < 2)
+            {
+                mHasRenderedOnce = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        void setWaterCulling(Terrain::HeightCullCallback* waterCulling) { mWaterCulling = waterCulling; }
+
         void setInterior(bool isInterior)
         {
             mInterior = isInterior;
@@ -281,6 +356,7 @@ namespace MWRender
 
         void setWaterLevel(float waterLevel)
         {
+            mWaterLevel = waterLevel;
             mViewMatrix = osg::Matrix::scale(1, 1, -1) * osg::Matrix::translate(0, 0, 2 * waterLevel);
             mClipCullNode->setPlane(osg::Plane(osg::Vec3d(0, 0, 1), osg::Vec3d(0, 0, waterLevel)));
         }
@@ -322,32 +398,138 @@ namespace MWRender
 
         osg::ref_ptr<ClipCullNode> mClipCullNode;
         osg::ref_ptr<osg::Node> mScene;
+        osg::ref_ptr<Terrain::HeightCullCallback> mWaterCulling;
+        std::shared_ptr<WaterOcclusionState> mOcclusion;
         osg::Node::NodeMask mNodeMask;
         osg::Matrix mViewMatrix{ osg::Matrix::identity() };
+        float mWaterLevel{ 0.f };
         bool mInterior;
+        bool mHasRenderedOnce{ false };
+        bool mHasPrevCamera{ false };
+        osg::Vec3d mPrevEye;
+        osg::Vec3d mPrevLook;
     };
 
-    /// DepthClampCallback enables GL_DEPTH_CLAMP for the current draw, if supported.
+    /// DepthClampCallback enables GL_DEPTH_CLAMP for the current draw, if supported,
+    /// and runs a non-blocking GPU occlusion query on the main scene camera so
+    /// completely occluded city water can skip its Reflection RTT pass.
     class DepthClampCallback : public osg::Drawable::DrawCallback
     {
     public:
+        explicit DepthClampCallback(std::shared_ptr<WaterOcclusionState> occlusion)
+            : mOcclusion(std::move(occlusion))
+        {
+        }
+
         void drawImplementation(osg::RenderInfo& renderInfo, const osg::Drawable* drawable) const override
         {
-            static bool supported = osg::isGLExtensionOrVersionSupported(
-                renderInfo.getState()->getContextID(), "GL_ARB_depth_clamp", 3.3f);
-            if (!supported)
+            osg::State* state = renderInfo.getState();
+            const unsigned int contextID = state->getContextID();
+            static bool depthClampSupported = osg::isGLExtensionOrVersionSupported(
+                contextID, "GL_ARB_depth_clamp", 3.3f);
+
+            if (depthClampSupported)
+                glEnable(GL_DEPTH_CLAMP);
+
+            const osg::Camera* camera = renderInfo.getCurrentCamera();
+            const bool isMainCamera = !camera || camera->getName() == Constants::SceneCamera;
+            const bool trackOcclusion = mOcclusion && mOcclusion->active.load(std::memory_order_relaxed)
+                && !Stereo::getStereo() && isMainCamera && state->getFrameStamp();
+            osg::GLExtensions* ext = trackOcclusion ? state->get<osg::GLExtensions>() : nullptr;
+            GLuint activeQuery = 0;
+            GLenum activeTarget = 0;
+            if (trackOcclusion && ext && ext->glGenQueries && ext->glBeginQuery && ext->glEndQuery
+                && ext->glGetQueryObjectuiv)
             {
-                drawable->drawImplementation(renderInfo);
-                return;
+                auto& ctx = mContexts[contextID];
+                if (!ctx.initialized)
+                {
+                    ctx.initialized = true;
+                    if (osg::isGLExtensionOrVersionSupported(contextID, "GL_ARB_occlusion_query2", 3.3f))
+                        ctx.target = 0x8C2F; // GL_ANY_SAMPLES_PASSED
+                    else if (ext->isARBOcclusionQuerySupported)
+                        ctx.target = GL_SAMPLES_PASSED;
+                    if (ctx.target != 0)
+                    {
+                        ext->glGenQueries(kRingSize, ctx.ids);
+                        mOcclusion->supported.store(true, std::memory_order_release);
+                    }
+                }
+                if (ctx.target != 0)
+                {
+                    const unsigned int frame = state->getFrameStamp()->getFrameNumber();
+                    const unsigned int resetFrame = mOcclusion->resetFrame.load(std::memory_order_acquire);
+                    // Poll completed queries non-blockingly in oldest-first order.
+                    for (int offset = 0; offset < kRingSize; ++offset)
+                    {
+                        const int slot = (ctx.next + offset) % kRingSize;
+                        if (!ctx.inFlight[slot] || ctx.frames[slot] == frame)
+                            continue;
+                        GLuint available = 0;
+                        ext->glGetQueryObjectuiv(ctx.ids[slot], GL_QUERY_RESULT_AVAILABLE, &available);
+                        if (!available)
+                            continue;
+                        GLuint passed = 1;
+                        ext->glGetQueryObjectuiv(ctx.ids[slot], GL_QUERY_RESULT, &passed);
+                        const unsigned int qFrame = ctx.frames[slot];
+                        ctx.inFlight[slot] = false;
+                        if (qFrame >= mOcclusion->lastResolvedFrame.load(std::memory_order_relaxed))
+                        {
+                            if (passed != 0 || qFrame < resetFrame)
+                                mOcclusion->occludedStreak.store(0, std::memory_order_release);
+                            else
+                            {
+                                const int prev = mOcclusion->occludedStreak.load(std::memory_order_relaxed);
+                                mOcclusion->occludedStreak.store(std::min(prev + 1, 64), std::memory_order_release);
+                            }
+                            mOcclusion->lastResolvedFrame.store(qFrame, std::memory_order_release);
+                        }
+                    }
+
+                    // Claim a free slot for this frame; never block if the ring is full.
+                    for (int i = 0; i < kRingSize; ++i)
+                    {
+                        const int slot = (ctx.next + i) % kRingSize;
+                        if (!ctx.inFlight[slot])
+                        {
+                            activeQuery = ctx.ids[slot];
+                            activeTarget = ctx.target;
+                            ctx.inFlight[slot] = true;
+                            ctx.frames[slot] = frame;
+                            ctx.next = (slot + 1) % kRingSize;
+                            break;
+                        }
+                    }
+                }
             }
 
-            glEnable(GL_DEPTH_CLAMP);
-
-            drawable->drawImplementation(renderInfo);
+            if (activeQuery != 0)
+            {
+                ext->glBeginQuery(activeTarget, activeQuery);
+                drawable->drawImplementation(renderInfo);
+                ext->glEndQuery(activeTarget);
+            }
+            else
+                drawable->drawImplementation(renderInfo);
 
             // restore default
-            glDisable(GL_DEPTH_CLAMP);
+            if (depthClampSupported)
+                glDisable(GL_DEPTH_CLAMP);
         }
+
+    private:
+        static constexpr int kRingSize = 4;
+        struct ContextQueries
+        {
+            GLuint ids[kRingSize]{};
+            unsigned int frames[kRingSize]{};
+            bool inFlight[kRingSize]{};
+            int next = 0;
+            GLenum target = 0;
+            bool initialized = false;
+        };
+        std::shared_ptr<WaterOcclusionState> mOcclusion;
+        mutable std::unordered_map<unsigned int, ContextQueries> mContexts;
     };
 
     Water::Water(osg::Group* parent, osg::Group* sceneRoot, Resource::ResourceSystem* resourceSystem,
@@ -363,11 +545,14 @@ namespace MWRender
         , mShowWorld(true)
         , mCullCallback(nullptr)
         , mShaderWaterStateSetUpdater(nullptr)
+        , mOcclusion(std::make_shared<WaterOcclusionState>())
     {
         mSimulation = std::make_unique<RippleSimulation>(mSceneRoot, resourceSystem);
 
         mWaterGeom = SceneUtil::createWaterGeometry(Constants::CellSizeInUnits * 150, 40, 900);
-        mWaterGeom->setDrawCallback(new DepthClampCallback);
+        mWaterGeom->setUseDisplayList(false);
+        mWaterGeom->setUseVertexBufferObjects(true);
+        mWaterGeom->setDrawCallback(new DepthClampCallback(mOcclusion));
         mWaterGeom->setNodeMask(Mask_Water);
         mWaterGeom->setDataVariance(osg::Object::STATIC);
         mWaterGeom->setName("Water Geometry");
@@ -379,6 +564,7 @@ namespace MWRender
 
         // simple water fallback for the local map
         osg::ref_ptr<osg::Geometry> geom2(osg::clone(mWaterGeom.get(), osg::CopyOp::DEEP_COPY_NODES));
+        geom2->setDrawCallback(new DepthClampCallback(nullptr));
         createSimpleWaterStateSet(geom2, Fallback::Map::getFloat("Water_Map_Alpha"));
         geom2->setNodeMask(Mask_SimpleWater);
         geom2->setName("Simple Water Geometry");
@@ -394,22 +580,21 @@ namespace MWRender
             ico->add(mWaterNode);
     }
 
-    void Water::setCullCallback(osg::Callback* callback)
+    void Water::setCullCallback(Terrain::HeightCullCallback* callback)
     {
         if (mCullCallback)
-        {
             mWaterNode->removeCullCallback(mCullCallback);
-            if (mReflection)
-                mReflection->removeCullCallback(mCullCallback);
-        }
 
         mCullCallback = callback;
 
         if (callback)
-        {
             mWaterNode->addCullCallback(callback);
-            if (mReflection)
-                mReflection->addCullCallback(callback);
+        if (mReflection)
+            mReflection->setWaterCulling(callback);
+        if (mOcclusion)
+        {
+            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
+            mOcclusion->reset();
         }
     }
 
@@ -436,15 +621,20 @@ namespace MWRender
         mWaterGeom->setStateSet(nullptr);
         mWaterGeom->setUpdateCallback(nullptr);
 
+        if (mOcclusion)
+        {
+            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
+            mOcclusion->reset();
+        }
+
         if (Settings::water().mShader)
         {
             const unsigned int rttSize = Settings::water().mRttSize;
 
-            mReflection = new Reflection(rttSize, mInterior);
+            mReflection = new Reflection(rttSize, mInterior, mOcclusion);
             mReflection->setWaterLevel(mTop);
             mReflection->setScene(mSceneRoot);
-            if (mCullCallback)
-                mReflection->addCullCallback(mCullCallback);
+            mReflection->setWaterCulling(mCullCallback);
             mParent->addChild(mReflection);
 
             mRipples = new Ripples(mResourceSystem);
@@ -676,6 +866,11 @@ namespace MWRender
         }
         if (mInterior != wasInterior && mReflection)
             mReflection->setInterior(mInterior);
+        if (mOcclusion)
+        {
+            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
+            mOcclusion->reset();
+        }
     }
 
     void Water::setHeight(const float height)
@@ -690,6 +885,11 @@ namespace MWRender
 
         if (mReflection)
             mReflection->setWaterLevel(mTop);
+        if (mOcclusion)
+        {
+            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
+            mOcclusion->reset();
+        }
     }
 
     void Water::setRainIntensity(float rainIntensity)
@@ -719,6 +919,11 @@ namespace MWRender
             mReflection->setNodeMask(visible ? Mask_RenderToTexture : 0u);
         if (mRipples)
             mRipples->setNodeMask(visible ? Mask_RenderToTexture : 0u);
+        if (mOcclusion)
+        {
+            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
+            mOcclusion->reset();
+        }
     }
 
     bool Water::toggle()
@@ -773,6 +978,11 @@ namespace MWRender
     {
         if (mReflection)
             mReflection->showWorld(show);
+        if (mOcclusion)
+        {
+            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
+            mOcclusion->reset();
+        }
         mShowWorld = show;
     }
 

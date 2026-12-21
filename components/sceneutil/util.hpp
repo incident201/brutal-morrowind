@@ -4,11 +4,17 @@
 #include <osg/Camera>
 #include <osg/Matrixf>
 #include <osg/Texture2D>
+#include <osg/Vec2f>
 #include <osg/Vec4f>
 
 #include <components/resource/resourcesystem.hpp>
 
 #include "statesetupdater.hpp"
+
+namespace osg
+{
+    class Polytope;
+}
 
 namespace osgViewer
 {
@@ -151,6 +157,10 @@ namespace SceneUtil
     const std::string& getTextureType(const osg::StateSet& stateset, const osg::Texture& texture, unsigned int texUnit);
 
     void disableFFPStateForRenderer(osgViewer::Renderer* renderer);
+
+    // Exact, unlike osg::Polytope::contains, which accepts a box straddling two planes outside their intersection
+    bool isHorizontalRectangleInFrustum(
+        const osg::Polytope& frustum, const osg::Vec2f& min, const osg::Vec2f& max, float height);
 }
 
 #endif

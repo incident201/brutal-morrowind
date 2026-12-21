@@ -83,6 +83,8 @@ namespace SceneUtil
 
         void cull(osgUtil::CullVisitor* cv);
 
+        virtual bool isRenderingNeeded(osgUtil::CullVisitor* /*cv*/) { return true; }
+
         uint32_t width() const { return mTextureWidth; }
         uint32_t height() const { return mTextureHeight; }
         uint32_t samples() const { return mSamples; }

@@ -27,9 +27,11 @@ namespace Terrain
         void setCullMask(unsigned int mask) { mMask = mask; }
         unsigned int getCullMask() const { return mMask; }
 
+        bool isVisible() const { return mLowZ <= mHighZ; }
+
         void operator()(osg::Node* node, osg::NodeVisitor* nv)
         {
-            if (mLowZ <= mHighZ)
+            if (isVisible())
                 traverse(node, nv);
         }
 

@@ -42,6 +42,11 @@ namespace Fallback
     class Map;
 }
 
+namespace Terrain
+{
+    class HeightCullCallback;
+}
+
 namespace MWRender
 {
 
@@ -49,6 +54,7 @@ namespace MWRender
     class RippleSimulation;
     class RainSettingsUpdater;
     class Ripples;
+    struct WaterOcclusionState;
 
     /// Water rendering
     class Water
@@ -73,8 +79,9 @@ namespace MWRender
         bool mInterior;
         bool mShowWorld;
 
-        osg::Callback* mCullCallback;
+        Terrain::HeightCullCallback* mCullCallback;
         osg::ref_ptr<osg::Callback> mShaderWaterStateSetUpdater;
+        std::shared_ptr<WaterOcclusionState> mOcclusion;
 
         osg::Vec3f getSceneNodeCoordinates(int gridX, int gridY);
         void updateVisible();
@@ -90,7 +97,7 @@ namespace MWRender
             osgUtil::IncrementalCompileOperation* ico);
         ~Water();
 
-        void setCullCallback(osg::Callback* callback);
+        void setCullCallback(Terrain::HeightCullCallback* callback);
 
         void listAssetsToPreload(std::vector<VFS::Path::Normalized>& textures);
 

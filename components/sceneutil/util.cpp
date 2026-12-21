@@ -8,6 +8,7 @@
 #include <osg/FrameBufferObject>
 #include <osg/Node>
 #include <osg/NodeVisitor>
+#include <osg/Polytope>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/RenderStage>
 #include <osgViewer/Renderer>
@@ -412,5 +413,40 @@ namespace SceneUtil
 
         disableFFPState(renderer->getSceneView(0));
         disableFFPState(renderer->getSceneView(1));
+    }
+
+    bool isHorizontalRectangleInFrustum(
+        const osg::Polytope& frustum, const osg::Vec2f& min, const osg::Vec2f& max, float height)
+    {
+        constexpr std::size_t maxVertices = 16;
+        std::array<osg::Vec2d, maxVertices> polygon{ osg::Vec2d(min.x(), min.y()), osg::Vec2d(max.x(), min.y()),
+            osg::Vec2d(max.x(), max.y()), osg::Vec2d(min.x(), max.y()) };
+        std::size_t polygonSize = 4;
+        std::array<osg::Vec2d, maxVertices> clipped;
+
+        for (const osg::Plane& plane : frustum.getPlaneList())
+        {
+            const auto distance = [&](const osg::Vec2d& point) {
+                return plane[0] * point.x() + plane[1] * point.y() + plane[2] * height + plane[3];
+            };
+            std::size_t clippedSize = 0;
+            for (std::size_t i = 0; i < polygonSize; ++i)
+            {
+                const osg::Vec2d& current = polygon[i];
+                const osg::Vec2d& next = polygon[(i + 1) % polygonSize];
+                const double currentDistance = distance(current);
+                const double nextDistance = distance(next);
+                if (currentDistance >= 0 && clippedSize < maxVertices)
+                    clipped[clippedSize++] = current;
+                if ((currentDistance >= 0) != (nextDistance >= 0) && clippedSize < maxVertices)
+                    clipped[clippedSize++]
+                        = current + (next - current) * (currentDistance / (currentDistance - nextDistance));
+            }
+            if (clippedSize == 0)
+                return false;
+            polygon = clipped;
+            polygonSize = clippedSize;
+        }
+        return true;
     }
 }

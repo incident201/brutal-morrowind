@@ -50,6 +50,9 @@ namespace SceneUtil
 
     void RTTNode::cull(osgUtil::CullVisitor* cv)
     {
+        if (!isRenderingNeeded(cv))
+            return;
+
         auto frameNumber = cv->getFrameStamp()->getFrameNumber();
         auto* vdd = getViewDependentData(cv);
         if (frameNumber > vdd->mFrameNumber)
