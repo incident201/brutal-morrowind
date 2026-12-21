@@ -163,8 +163,8 @@ namespace MWMechanics
         // ACT_GRAB_WEAPON. The NPC crouches at this horizontal distance from the item's origin
         // (the source hand lands about 22 units in front of the guard's root; a table blocks the
         // body farther out), gives an item up after these seconds and searches again at this interval.
-        constexpr float BrutalPickupReach = 46.f;
-        constexpr float BrutalPickupTableReach = 62.f;
+        constexpr float BrutalPickupReach = 56.f;
+        constexpr float BrutalPickupTableReach = 64.f;
         constexpr float BrutalPickupWeaponGiveUp = 8.f;
         constexpr float BrutalPickupShieldGiveUp = 4.f;
         constexpr float BrutalPickupRescan = .75f;
@@ -464,28 +464,42 @@ namespace MWMechanics
             return right != inventory.end() && isTwoHanded(*right);
         }
 
-        // A loose melee or thrown weapon (or a shield) the NPC may take, whoever owns it: one fighting
-        // for its life does not ask. Items with a script a quest may rely on stay; so does what the
-        // player holds and what lies higher than a table.
-        bool isBrutalPickupCandidate(const MWWorld::Ptr& item, bool shield)
+        // A loose weapon (melee, thrown, bow or crossbow) or a shield the NPC may take, whoever owns
+        // it: one fighting for its life does not ask. Foreign items with a script a quest may rely on
+        // stay, whereas an NPC's own dropped scripted weapon/shield is always eligible.
+        bool isBrutalPickupCandidate(const MWWorld::Ptr& item, bool shield, bool allowScripted = false)
         {
             if (shield ? !isShield(item) : item.getType() != ESM::Weapon::sRecordId)
                 return false;
             if (!shield)
             {
                 const auto weaponClass = getWeaponType(item.get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass;
-                if (weaponClass != ESM::WeaponType::Melee && weaponClass != ESM::WeaponType::Thrown)
+                if (weaponClass == ESM::WeaponType::Ammo)
                     return false;
             }
             return (!item.getClass().hasItemHealth(item) || item.getClass().getItemHealth(item) > 0)
-                && item.getClass().getScript(item).empty();
+                && (allowScripted || item.getClass().getScript(item).empty());
+        }
+
+        bool isBrutalPickupInWorld(const MWWorld::Ptr& item)
+        {
+            return !item.isEmpty() && item.isInCell() && item.getCellRef().getCount() > 0
+                && item.getRefData().isEnabled() && item.getRefData().getBaseNode();
         }
 
         bool isBrutalPickupPresent(const MWWorld::Ptr& item)
         {
-            return !item.isEmpty() && item.isInCell() && item.getCellRef().getCount() > 0
-                && item.getRefData().isEnabled() && item.getRefData().getBaseNode()
-                && MWBase::Environment::get().getWorld()->getHeldObject() != item;
+            return isBrutalPickupInWorld(item) && MWBase::Environment::get().getWorld()->getHeldObject() != item;
+        }
+
+        bool sameBrutalPickupWorldSpace(const MWWorld::Ptr& actor, const MWWorld::Ptr& item)
+        {
+            const auto* actorCell = actor.getCell();
+            const auto* itemCell = item.getCell();
+            return actorCell && itemCell
+                && (actorCell == itemCell
+                    || (actorCell->isExterior() && itemCell->isExterior()
+                        && actorCell->getCell()->getWorldSpace() == itemCell->getCell()->getWorldSpace()));
         }
 
         // Weapons are ranked as the AI ranks its own inventory (damage, condition, enchantment and the
@@ -510,16 +524,19 @@ namespace MWMechanics
                     || (world->getLooseEquipmentPosition(item) - entry.position).length2() > 24.f * 24.f;
             });
             const ESM::RefNum self = actor.getCellRef().getRefNum();
+            const auto& stats = actor.getClass().getCreatureStats(actor);
             auto& inventory = actor.getClass().getInventoryStore(actor);
             const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             const bool shieldInHand = left != inventory.end() && isShield(*left);
+            std::optional<float> arrows, bolts;
             MWWorld::Ptr best;
             float bestScore = -std::numeric_limits<float>::max();
             for (const MWWorld::Ptr& item : items)
             {
-                if (!isBrutalPickupPresent(item) || !isBrutalPickupCandidate(item, shield))
-                    continue;
                 const ESM::RefNum number = item.getCellRef().getRefNum();
+                const bool isOwn = number.isSet() && stats.isBrutalOwnDroppedGear(number);
+                if (!isBrutalPickupPresent(item) || !isBrutalPickupCandidate(item, shield, isOwn))
+                    continue;
                 if (number.isSet())
                 {
                     if (std::any_of(rejected.begin(), rejected.end(),
@@ -534,16 +551,22 @@ namespace MWMechanics
                     continue;
                 offset.z() = 0.f;
                 const float nearness = 1.f - .5f * std::min(offset.length() / radius, 1.f);
-                float score = -offset.length();
+                float score = -offset.length() + (isOwn ? 120.f : 0.f);
                 if (!shield)
                 {
-                    if (prefersHandToHandOverWeapon(actor, item))
+                    if (!isOwn && prefersHandToHandOverWeapon(actor, item))
                         continue;
+                    const auto ammo = getWeaponType(item.get<ESM::Weapon>()->mBase->mData.mType)->mAmmoType;
+                    if (ammo == ESM::WeaponType::Arrow && !arrows)
+                        arrows = rateAmmo(actor, enemy, ammo);
+                    if (ammo == ESM::WeaponType::Bolt && !bolts)
+                        bolts = rateAmmo(actor, enemy, ammo);
                     // With a shield still on its arm the NPC prefers a one-handed weapon.
-                    const float rating = rateWeapon(item, actor, enemy);
+                    const float rating = rateWeapon(item, actor, enemy, {}, arrows.value_or(0.f), bolts.value_or(0.f));
                     if (rating <= 0.f)
                         continue;
-                    score = rating * nearness * (shieldInHand && isTwoHanded(item) ? .5f : 1.f);
+                    score = rating * nearness * (shieldInHand && isTwoHanded(item) ? .5f : 1.f)
+                        * (isOwn ? 1.25f : 1.f);
                 }
                 if (score > bestScore)
                 {
@@ -1766,6 +1789,228 @@ namespace MWMechanics
         stats.mBrutalPickupTarget = ESM::RefId();
     }
 
+    void AiCombat::cancelBrutalPostCombatPickup(const MWWorld::Ptr& actor, AiCombatStorage& storage)
+    {
+        cancelBrutalPickup(actor, storage);
+    }
+
+    bool AiCombat::updateBrutalPostCombatPickup(const MWWorld::Ptr& actor, CharacterController& characterController,
+        AiCombatStorage& storage, float duration)
+    {
+        constexpr float BrutalPostCombatPickupMaxDist = 2400.f;
+        constexpr float BrutalPostCombatPickupGiveUp = 15.f;
+        constexpr float BrutalPostCombatPickupStallGiveUp = 2.5f;
+
+        auto& stats = actor.getClass().getCreatureStats(actor);
+        const auto world = MWBase::Environment::get().getWorld();
+        const double now = world->getTimeManager()->getSimulationTime();
+        const auto self = actor.getCellRef().getRefNum();
+        const auto finish = [&] {
+            cancelBrutalPickup(actor, storage);
+            return false;
+        };
+
+        if (!Settings::game().mBrutalNpcWeaponPickup || !actor.getClass().isNpc() || actor == getPlayer()
+            || actor.getClass().getNpcStats(actor).isWerewolf() || stats.isDead()
+            || stats.getAiSequence().isInCombat())
+            return finish();
+
+        // Finish an in-progress crouch animation smoothly before handing back to follow/wander
+        // (including a crouch for own dropped gear that started just before combat ended).
+        if (storage.mBrutalPickupCrouching || characterController.isBrutalPickingUp())
+        {
+            if (characterController.isBrutalPickingUp())
+            {
+                if (storage.mBrutalPickupItem.isSet())
+                    sBrutalPickupClaims[storage.mBrutalPickupItem] = { self, now + 1.0 };
+                stopMovementForBrutalAction(actor);
+                stats.setAttackingOrSpell(false);
+                return true;
+            }
+            cancelBrutalPickup(actor, storage);
+            return false;
+        }
+
+        if (stats.mBrutalDroppedGear.empty())
+            return finish();
+
+        // Wait out knockdown/standup/paralysis/hit recovery without forgetting own dropped gear.
+        if (stats.getKnockedDown() || stats.isParalyzed() || characterController.isKnockedDown()
+            || characterController.isKnockedOut() || characterController.isFullBodyRecovery()
+            || characterController.isRecovery() || stats.inPairedAnimation()
+            || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() || characterController.isScriptedAnimPlaying())
+            return finish();
+
+        for (auto it = sBrutalPickupClaims.begin(); it != sBrutalPickupClaims.end();)
+            it = it->second.second < now ? sBrutalPickupClaims.erase(it) : std::next(it);
+
+        MWWorld::WorldModel* model = MWBase::Environment::get().getWorldModel();
+        const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
+
+        // Prune items that are gone, broken, in another interior/worldspace, or too far away.
+        // Items temporarily held by the player (G grab) stay tracked without being wrestled away.
+        std::erase_if(stats.mBrutalDroppedGear, [&](const CreatureStats::BrutalDroppedGear& entry) {
+            if (!entry.mItem.isSet())
+                return true;
+            const MWWorld::Ptr ptr = model->getPtr(entry.mItem);
+            if (!isBrutalPickupInWorld(ptr))
+                return true;
+            const bool shield = entry.mSlot == MWWorld::InventoryStore::Slot_CarriedLeft;
+            if (!isBrutalPickupCandidate(ptr, shield, /*allowScripted*/ true))
+                return true;
+            if (!sameBrutalPickupWorldSpace(actor, ptr))
+                return true;
+            const float dist2 = (world->getLooseEquipmentPosition(ptr) - actorPos).length2();
+            return dist2 > BrutalPostCombatPickupMaxDist * BrutalPostCombatPickupMaxDist;
+        });
+
+        if (stats.mBrutalDroppedGear.empty())
+            return finish();
+
+        MWWorld::Ptr item;
+        if (storage.mBrutalPickupItem.isSet())
+        {
+            if (stats.isBrutalOwnDroppedGear(storage.mBrutalPickupItem))
+            {
+                item = model->getPtr(storage.mBrutalPickupItem);
+                const auto claim = sBrutalPickupClaims.find(storage.mBrutalPickupItem);
+                if (!isBrutalPickupPresent(item)
+                    || (claim != sBrutalPickupClaims.end() && claim->second.first != self))
+                {
+                    cancelBrutalPickup(actor, storage);
+                    item = MWWorld::Ptr();
+                }
+            }
+            else
+                cancelBrutalPickup(actor, storage);
+        }
+
+        if (item.isEmpty())
+        {
+            model->registerPtr(actor);
+            const CreatureStats::BrutalDroppedGear* bestEntry = nullptr;
+            MWWorld::Ptr bestPtr;
+            float bestDist2 = std::numeric_limits<float>::max();
+            for (const auto& entry : stats.mBrutalDroppedGear)
+            {
+                const MWWorld::Ptr candidate = model->getPtr(entry.mItem);
+                if (!isBrutalPickupPresent(candidate))
+                    continue;
+                const auto claim = sBrutalPickupClaims.find(entry.mItem);
+                if (claim != sBrutalPickupClaims.end() && claim->second.first != self)
+                    continue;
+                const bool candidateWeapon = entry.mSlot == MWWorld::InventoryStore::Slot_CarriedRight;
+                const bool bestWeapon = bestEntry && bestEntry->mSlot == MWWorld::InventoryStore::Slot_CarriedRight;
+                const float dist2 = (world->getLooseEquipmentPosition(candidate) - actorPos).length2();
+                if (!bestEntry || (candidateWeapon && !bestWeapon)
+                    || (candidateWeapon == bestWeapon && dist2 < bestDist2))
+                {
+                    bestEntry = &entry;
+                    bestPtr = candidate;
+                    bestDist2 = dist2;
+                }
+            }
+            if (bestPtr.isEmpty())
+                return finish();
+            item = bestPtr;
+            storage.mBrutalPickupItem = bestEntry->mItem;
+            storage.mBrutalPickupShield = bestEntry->mSlot == MWWorld::InventoryStore::Slot_CarriedLeft;
+            storage.mBrutalPickupLastPos = world->getLooseEquipmentPosition(item);
+            storage.mBrutalPickupStill = 0.f;
+            storage.mBrutalPickupTime = 0.f;
+            storage.mBrutalPickupStall = 0.f;
+            storage.mBrutalPickupActorLast = actorPos;
+            stats.mBrutalPickupTarget = item.getCellRef().getRefId();
+            Log(Debug::Verbose) << "Brutal post-combat pickup: " << actor.getCellRef().getRefId()
+                                << " returns for own " << item.getCellRef().getRefId() << " at "
+                                << std::sqrt(bestDist2);
+        }
+
+        sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
+
+        storage.mBrutalPickupTime += duration;
+        if (storage.mBrutalPickupTime > BrutalPostCombatPickupGiveUp)
+        {
+            Log(Debug::Verbose) << "Brutal post-combat pickup: " << actor.getCellRef().getRefId()
+                                << " gives up unreachable " << item.getCellRef().getRefId();
+            stats.eraseBrutalDroppedGear(storage.mBrutalPickupItem);
+            return finish();
+        }
+
+        const osg::Vec3f itemPos = world->getLooseEquipmentPosition(item);
+        storage.mBrutalPickupStill
+            = (itemPos - storage.mBrutalPickupLastPos).length() > 1.5f ? 0.f : storage.mBrutalPickupStill + duration;
+        storage.mBrutalPickupLastPos = itemPos;
+
+        stats.setAttackingOrSpell(false);
+        const osg::Vec3f delta = itemPos - actorPos;
+        const float dz = delta.z();
+        const osg::Vec3f toItem(delta.x(), delta.y(), 0.f);
+        const float horizDist = toItem.length();
+        const bool actorSwimming = world->isSwimming(actor) || world->isUnderwater(MWWorld::ConstPtr(actor), 0.5f);
+        const bool itemInWater = world->isUnderwater(MWWorld::ConstPtr(item), 0.1f);
+        const bool waterPickupReady = (actorSwimming && horizDist <= 105.f && std::abs(dz) <= 155.f
+                                          && delta.length() <= 175.f)
+            || (!actorSwimming && itemInWater && horizDist <= 95.f && dz >= -105.f && dz <= 45.f);
+
+        const bool table = dz > sBrutalPickupTableHeight;
+        const float reach = (actorSwimming || itemInWater) ? 90.f : (table ? BrutalPickupTableReach : BrutalPickupReach);
+        const bool landPickupReady
+            = !actorSwimming && horizDist <= reach && characterController.hasClearBrutalPickupReach(item);
+
+        bool stalledNearLand = false;
+        if (!waterPickupReady && !landPickupReady)
+        {
+            stats.mBrutalPickupPhase = 1;
+            stats.setMovementFlag(CreatureStats::Flag_Run, horizDist > reach + 55.f);
+            if (pathTo(actor, itemPos, duration, characterController.getSupportedMovementDirections(), reach * .85f))
+            {
+                zTurn(actor, std::atan2(toItem.x(), toItem.y()));
+                actor.getClass().getMovementSettings(actor).mPosition[1] = 1.f;
+            }
+            const float advanced = (actorPos - storage.mBrutalPickupActorLast).length();
+            storage.mBrutalPickupStall = advanced < 25.f * duration ? storage.mBrutalPickupStall + duration : 0.f;
+            storage.mBrutalPickupActorLast = actorPos;
+            stalledNearLand = !actorSwimming && storage.mBrutalPickupStall >= BrutalPickupStalled
+                && horizDist <= reach + BrutalPickupStretch && characterController.hasClearBrutalPickupReach(item);
+            if (!stalledNearLand)
+            {
+                if (storage.mBrutalPickupStall >= BrutalPostCombatPickupStallGiveUp)
+                {
+                    Log(Debug::Verbose) << "Brutal post-combat pickup: " << actor.getCellRef().getRefId()
+                                        << " stalled reaching " << item.getCellRef().getRefId();
+                    stats.eraseBrutalDroppedGear(storage.mBrutalPickupItem);
+                    return finish();
+                }
+                return true;
+            }
+        }
+
+        stopMovementForBrutalAction(actor);
+        storage.mBrutalPickupStall = 0.f;
+        stats.mBrutalPickupPhase = 1;
+        const bool facing = horizDist < 4.f || zTurn(actor, std::atan2(toItem.x(), toItem.y()), osg::DegreesToRadians(15.f));
+        if (!facing || storage.mBrutalPickupStill < BrutalPickupSettled)
+            return true;
+
+        if (!waterPickupReady && characterController.canBrutalPickup())
+        {
+            if (!characterController.startBrutalPickup(item))
+                return true;
+            storage.mBrutalPickupCrouching = true;
+            stats.mBrutalPickupPhase = 2;
+            return true;
+        }
+
+        // Swimming/water retrieval or classic NPC animations without a crouch clip: take directly.
+        if (characterController.takeBrutalPickup(item, /*allowWaterReach*/ waterPickupReady))
+        {
+            cancelBrutalPickup(actor, storage);
+            return true;
+        }
+        return true;
+    }
+
     bool AiCombat::updateBrutalPickup(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
         CharacterController& characterController, AiCombatStorage& storage, float duration, bool externalAI)
     {
@@ -1946,8 +2191,8 @@ namespace MWMechanics
         if (toItem.length() > reach || !characterController.hasClearBrutalPickupReach(item))
         {
             stats.mBrutalPickupPhase = 1;
-            stats.setMovementFlag(CreatureStats::Flag_Run, true);
-            if (pathTo(actor, itemPos, duration, characterController.getSupportedMovementDirections(), reach * .75f))
+            stats.setMovementFlag(CreatureStats::Flag_Run, toItem.length() > reach + 55.f);
+            if (pathTo(actor, itemPos, duration, characterController.getSupportedMovementDirections(), reach * .85f))
             {
                 // The path ended short of the item: straight at it.
                 zTurn(actor, std::atan2(toItem.x(), toItem.y()));

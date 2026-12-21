@@ -271,6 +271,18 @@ namespace MWMechanics
         ESM::RefId mBrutalPickupTarget;
         int mBrutalPickups = 0;
         bool mBrutalPickupTable = false; // the last pickup reached to a table rather than the floor
+        // Transient record of weapons/shields this living NPC dropped on knockdown or disarm,
+        // so surviving NPCs and companions can recover strictly their own gear after combat.
+        struct BrutalDroppedGear
+        {
+            ESM::RefNum mItem;
+            int mSlot = -1;
+            double mDroppedAt = 0.;
+        };
+        std::vector<BrutalDroppedGear> mBrutalDroppedGear;
+        void recordBrutalDroppedGear(const ESM::RefNum& item, int slot, double now);
+        bool isBrutalOwnDroppedGear(const ESM::RefNum& item) const;
+        void eraseBrutalDroppedGear(const ESM::RefNum& item);
         // Dual-dagger stealth backstab, transient runtime state:
         // phase 0 none, 1 entering, 2 ready, 3 canceling, 4 executing.
         int mBrutalBackstabPhase = 0;

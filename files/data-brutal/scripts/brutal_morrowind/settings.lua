@@ -45,6 +45,7 @@ local DEFAULTS={
     ragdollEnabled=true,
     deathSceneEnabled=true,
     ragdollWeaponDrop=40,
+    companionWeaponDrop=true,
     dynamicProps=true,
     objectGrabEnabled=true,
     animatedPickupEnabled=true,

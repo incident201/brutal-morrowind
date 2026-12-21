@@ -557,7 +557,8 @@ namespace MWLua
                 {"ragdollEnhancements", g.mRagdollEnhancement}, {"npcStandup", g.mDarkMessiahStandUp},
                 {"ragdollSoftStops", g.mRagdollSoftStops}, {"ragdollNeutralPose", g.mRagdollNeutralPose},
                 {"ragdollLimbResponse", g.mRagdollLimbResponse}, {"ragdollSelfCollision", g.mRagdollSelfCollision}, {"dynamicProps", g.mBrutalDynamicProps},
-                {"equipmentPhysics", g.mBrutalEquipmentPhysics}, {"meleeGeometry", g.mBrutalMeleeGeometry},
+                {"equipmentPhysics", g.mBrutalEquipmentPhysics}, {"companionWeaponDrop", g.mBrutalCompanionWeaponDrop},
+                {"meleeGeometry", g.mBrutalMeleeGeometry},
                 {"impactEffects", g.mBrutalImpactEffects}, {"bloodDecals", g.mNpcBloodDecals},
                 {"weaponBlood", g.mBrutalWeaponBlood}, {"worldBlood", g.mBrutalWorldBlood},
                 {"kineticMovement", g.mKineticPlayerMovement}, {"activeBlocking", g.mPlayerActiveShieldBlock},
@@ -669,6 +670,7 @@ namespace MWLua
                 g.mBrutalDynamicProps.set(on("dynamicProps"));
                 g.mBrutalObjectGrab.set(on("objectGrab"));
                 g.mBrutalEquipmentPhysics.set(on("equipmentPhysics"));
+                g.mBrutalCompanionWeaponDrop.set(on("companionWeaponDrop"));
                 g.mBrutalMeleeGeometry.set(on("meleeGeometry"));
                 g.mBrutalImpactEffects.set(on("impactEffects"));
                 g.mBrutalBloodEffects.set(on("bloodEffects"));

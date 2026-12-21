@@ -2854,6 +2854,17 @@ namespace MWWorld
             return false;
         if (disarmVelocity ? (player || dead) : (player && !dead))
             return false;
+        if (!dead && !player && !isCreature && !wristDrop && !Settings::game().mBrutalCompanionWeaponDrop)
+        {
+            const auto playerPtr = getPlayerPtr();
+            if (!playerPtr.isEmpty() && !ptr.getClass().getCreatureStats(ptr).getAiSequence().isInCombat(playerPtr))
+            {
+                std::set<Ptr> playerAllies;
+                MWBase::Environment::get().getMechanicsManager()->getActorsSidingWith(playerPtr, playerAllies);
+                if (playerAllies.contains(ptr))
+                    return false;
+            }
+        }
         const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(getAnimation(ptr));
         if (!animation || animation->isRagdollPose() == (disarmVelocity != nullptr))
             return false;
@@ -3091,6 +3102,15 @@ namespace MWWorld
                 publish();
                 if (!dropped.isEmpty())
                 {
+                    if (!dead && !player && !isCreature
+                        && (candidate.slot == InventoryStore::Slot_CarriedRight
+                            || candidate.slot == InventoryStore::Slot_CarriedLeft))
+                    {
+                        mWorldModel.registerPtr(dropped);
+                        if (dropped.getCellRef().getRefNum().isSet())
+                            ptr.getClass().getCreatureStats(ptr).recordBrutalDroppedGear(
+                                dropped.getCellRef().getRefNum(), candidate.slot, mTimeManager->getSimulationTime());
+                    }
                     const auto [linear, angular] = candidate.snapshot ? mPhysics->getReleasedEquipmentVelocity(dropped)
                                                                      : std::pair<osg::Vec3f, osg::Vec3f>{};
                     auto& entries = mRagdollDroppedItems[ptr.getCellRef().getRefNum()];

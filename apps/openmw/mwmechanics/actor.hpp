@@ -25,6 +25,7 @@ namespace MWWorld
 namespace MWMechanics
 {
     struct WoundedRetreat;
+    struct PostCombatPickup;
 
     /// @brief Holds temporary state for an actor that will be discarded when the actor leaves the scene.
     class Actor
@@ -70,6 +71,7 @@ namespace MWMechanics
             mCharacterController.detachAnimation();
         }
         std::shared_ptr<WoundedRetreat> mWoundedRetreat;
+        std::shared_ptr<PostCombatPickup> mBrutalPostCombatPickup;
         bool isInvalid() const { return mInvalid; }
 
     private:

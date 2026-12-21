@@ -37,6 +37,8 @@ ragdollEnabled: Ragdoll
 ragdollEnabledDescription: "Physical falls for NPCs and creatures, including body enhancements, joint limits, dropped equipment physics and living NPC recovery (recovery needs Dark Messiah animations)."
 ragdollWeaponDrop: Weapon drop chance, %
 ragdollWeaponDropDescription: "Chance per held weapon when a living NPC is knocked down. Held weapons always drop on death. This chance also applies to shields and loaded ammunition."
+companionWeaponDrop: Companions drop weapons
+companionWeaponDropDescription: "Allow living player companions and escorts to drop held weapons and shields when knocked down or disarmed. Turn off to keep companions from dropping their gear while alive."
 deathSceneEnabled: Player death scene
 deathSceneEnabledDescription: "The camera follows the player's head and the scene fades behind the death menu. Turn off for the standard third-person death animation."
 dynamicProps: Physical projectiles and movable items
@@ -89,7 +91,7 @@ woundedNpcs: Wounded NPCs
 woundedNpcsDescription: "Below 30% health an NPC fights and walks wounded, as in Dark Messiah: its parry and shield block often give way, blows stagger it, and a charged blow, kick or shield bash can knock it down. Argonians and Khajiit keep their own stance and walk."
 npcFlee: NPC flight
 npcWeaponPickup: NPCs pick up weapons
-npcWeaponPickupDescription: "An NPC left without a weapon in a fight runs to a weapon lying nearby, picks it up and fights with it. A shield lying right beside it is taken too."
+npcWeaponPickupDescription: "An NPC left without a weapon in a fight runs to a weapon lying nearby (including bows and crossbows), picks it up and fights with it. A shield lying right beside it is taken too. After combat, surviving NPCs and companions also return for their own dropped weapons and shields."
 npcFleeDescription: "A blow that leaves an NPC below 10% health makes it run away for up to 20 seconds; then it fights on until the next blow."
 hitRecovery: Suppress player hit recoil
 hitRecoveryDescription: "Damage does not interrupt player actions."

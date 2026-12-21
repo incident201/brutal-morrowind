@@ -629,7 +629,7 @@ namespace MWMechanics
         void hitBrutalNpcActionStrike(float strength, float extraPush);
         void updateBrutalWounded();
         void updateBrutalPickup();
-        bool takeBrutalPickup(const MWWorld::Ptr& item);
+        bool takeBrutalPickup(const MWWorld::Ptr& item, bool allowWaterReach = false);
         void updateBrutalShieldBlock();
         void updateBrutalNpcGuard();
         void updateBrutalNpcGuardTarget(bool enabled, bool shield);

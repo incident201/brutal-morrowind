@@ -681,6 +681,7 @@ namespace MWMechanics
         mBrutalPickupPhase = mBrutalPickups = 0;
         mBrutalPickupTarget = {};
         mBrutalPickupTable = false;
+        mBrutalDroppedGear.clear();
         mBrutalBackstabLastDamage = 0.f;
         mBrutalBackstabKills = 0;
         mBrutalAdrenalineFinisherKind = 0;
@@ -700,6 +701,39 @@ namespace MWMechanics
         mActorPushDir = {};
         mActorPushSpeed = 0.f;
         mBrutalSqueezeYaw = 0.f;
+    }
+
+    void CreatureStats::recordBrutalDroppedGear(const ESM::RefNum& item, int slot, double now)
+    {
+        if (!item.isSet())
+            return;
+        for (auto& entry : mBrutalDroppedGear)
+        {
+            if (entry.mItem == item)
+            {
+                entry.mSlot = slot;
+                entry.mDroppedAt = now;
+                return;
+            }
+        }
+        mBrutalDroppedGear.push_back({ item, slot, now });
+        if (mBrutalDroppedGear.size() > 8)
+            mBrutalDroppedGear.erase(mBrutalDroppedGear.begin(), mBrutalDroppedGear.begin() + (mBrutalDroppedGear.size() - 8));
+    }
+
+    bool CreatureStats::isBrutalOwnDroppedGear(const ESM::RefNum& item) const
+    {
+        if (!item.isSet())
+            return false;
+        return std::any_of(mBrutalDroppedGear.begin(), mBrutalDroppedGear.end(),
+            [&](const BrutalDroppedGear& entry) { return entry.mItem == item; });
+    }
+
+    void CreatureStats::eraseBrutalDroppedGear(const ESM::RefNum& item)
+    {
+        if (!item.isSet())
+            return;
+        std::erase_if(mBrutalDroppedGear, [&](const BrutalDroppedGear& entry) { return entry.mItem == item; });
     }
 
     void CreatureStats::readState(const ESM::CreatureStats& state)

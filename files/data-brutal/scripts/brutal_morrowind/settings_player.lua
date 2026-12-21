@@ -8,6 +8,7 @@ local S=require('scripts.brutal_morrowind.settings')
 local native={
     firstPersonBody='firstPersonBody',firstPersonIdleHands='firstPersonIdleHands',guaranteedHits='guaranteedHits',
     dualWieldEnabled='dualWield',meleeGeometry='meleeGeometry',equipmentPhysics='equipmentPhysics',
+    companionWeaponDrop='companionWeaponDrop',
     npcStandupEnabled='npcStandup',ragdollSoftStops='ragdollSoftStops',ragdollNeutralPose='ragdollNeutralPose',
     ragdollLimbResponse='ragdollLimbResponse',ragdollSelfCollision='ragdollSelfCollision',
     ragdollEnabled='ragdoll',ragdollEnhancements='ragdollEnhancements',dynamicProps='dynamicProps',objectGrabEnabled='objectGrab',

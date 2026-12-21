@@ -256,6 +256,12 @@ namespace MWMechanics
         AiCombatStorage mStorage;
     };
 
+    struct PostCombatPickup
+    {
+        AiCombat mNavigation{ getPlayer() };
+        AiCombatStorage mStorage;
+    };
+
     static constexpr float sUpdateHelloInterval = 0.25f; // How often (in seconds) can the greeting state update
 
     namespace
@@ -2169,6 +2175,14 @@ namespace MWMechanics
                 auto& actorStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
                 if (actor.mWoundedRetreat && (actorStats.isDead() || !actorStats.mWristWound.active()))
                     actor.mWoundedRetreat.reset();
+                if (actor.mBrutalPostCombatPickup
+                    && (actorStats.isDead() || actorStats.getAiSequence().isInCombat()
+                        || !Settings::game().mBrutalNpcWeaponPickup))
+                {
+                    actor.mBrutalPostCombatPickup->mNavigation.cancelBrutalPostCombatPickup(
+                        actor.getPtr(), actor.mBrutalPostCombatPickup->mStorage);
+                    actor.mBrutalPostCombatPickup.reset();
+                }
                 if (actorStats.isDead())
                 {
                     actorStats.mBrutalExternalControlLock = 0;
@@ -2277,16 +2291,40 @@ namespace MWMechanics
                             {
                                 if (!(luaControls && luaControls->mDisableAI))
                                 {
-                                    stats.getAiSequence().execute(actor.getPtr(), ctrl, duration);
-                                    updateGreetingState(actor.getPtr(), actor, mTimerUpdateHello > 0);
-                                    playIdleDialogue(actor.getPtr());
+                                    bool recoveringOwnGear = false;
+                                    if (!stats.getAiSequence().isInCombat() && Settings::game().mBrutalNpcWeaponPickup
+                                        && (!stats.mBrutalDroppedGear.empty() || actor.mBrutalPostCombatPickup))
+                                    {
+                                        if (!actor.mBrutalPostCombatPickup)
+                                            actor.mBrutalPostCombatPickup = std::make_shared<PostCombatPickup>();
+                                        recoveringOwnGear = actor.mBrutalPostCombatPickup->mNavigation
+                                            .updateBrutalPostCombatPickup(
+                                                actor.getPtr(), ctrl, actor.mBrutalPostCombatPickup->mStorage, duration);
+                                        if (!recoveringOwnGear && stats.mBrutalDroppedGear.empty())
+                                            actor.mBrutalPostCombatPickup.reset();
+                                    }
+                                    if (!recoveringOwnGear)
+                                    {
+                                        stats.getAiSequence().execute(actor.getPtr(), ctrl, duration);
+                                        updateGreetingState(actor.getPtr(), actor, mTimerUpdateHello > 0);
+                                        playIdleDialogue(actor.getPtr());
+                                    }
                                     updateMovementSpeed(actor.getPtr());
                                 }
-                                else if (stats.getAiSequence().isInCombat())
+                                else
                                 {
-                                    externalControlLock = std::max(externalControlLock,
-                                        stats.getAiSequence().executeBrutalExternalAI(
-                                            actor.getPtr(), ctrl, duration, *luaControls));
+                                    if (actor.mBrutalPostCombatPickup)
+                                    {
+                                        actor.mBrutalPostCombatPickup->mNavigation.cancelBrutalPostCombatPickup(
+                                            actor.getPtr(), actor.mBrutalPostCombatPickup->mStorage);
+                                        actor.mBrutalPostCombatPickup.reset();
+                                    }
+                                    if (stats.getAiSequence().isInCombat())
+                                    {
+                                        externalControlLock = std::max(externalControlLock,
+                                            stats.getAiSequence().executeBrutalExternalAI(
+                                                actor.getPtr(), ctrl, duration, *luaControls));
+                                    }
                                 }
                             }
                         }

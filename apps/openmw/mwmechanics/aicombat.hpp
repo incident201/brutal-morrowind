@@ -185,6 +185,9 @@ namespace MWMechanics
         static void clearBrutalPickupClaims();
         void updateFleeing(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration,
             MWWorld::MovementDirectionFlags supportedMovementDirections, AiCombatStorage& storage);
+        bool updateBrutalPostCombatPickup(const MWWorld::Ptr& actor, CharacterController& characterController,
+            AiCombatStorage& storage, float duration);
+        void cancelBrutalPostCombatPickup(const MWWorld::Ptr& actor, AiCombatStorage& storage);
 
         bool execute(const MWWorld::Ptr& actor, CharacterController& characterController, AiState& state,
             float duration) override;

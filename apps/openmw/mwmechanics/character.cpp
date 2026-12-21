@@ -8321,7 +8321,11 @@ namespace MWMechanics
             mBrutalPickupItem = {};
             return;
         }
-        if (!Settings::game().mBrutalNpcWeaponPickup || !stats.getAiSequence().isInCombat())
+        const MWWorld::Ptr pendingItem = mBrutalPickupItem.ptrOrEmpty();
+        const bool allowPostCombat = !pendingItem.isEmpty()
+            && stats.isBrutalOwnDroppedGear(pendingItem.getCellRef().getRefNum());
+        if (!Settings::game().mBrutalNpcWeaponPickup
+            || (!stats.getAiSequence().isInCombat() && !allowPostCombat))
         {
             mBrutalPickupItem = {};
             mBrutalPickupGroup.clear();
@@ -8338,18 +8342,38 @@ namespace MWMechanics
             Log(Debug::Verbose) << "Brutal pickup by " << mPtr.getCellRef().getRefId() << " found nothing to take";
     }
 
-    bool CharacterController::takeBrutalPickup(const MWWorld::Ptr& item)
+    bool CharacterController::takeBrutalPickup(const MWWorld::Ptr& item, bool allowWaterReach)
     {
         auto world = MWBase::Environment::get().getWorld();
         // The player may have taken or grabbed it, or it fell out of reach during the crouch.
         if (item.isEmpty() || !item.isInCell() || item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled()
-            || !item.getRefData().getBaseNode() || world->getHeldObject() == item
-            || !hasClearBrutalPickupReach(item))
+            || !item.getRefData().getBaseNode() || world->getHeldObject() == item)
+            return false;
+        bool reachable = false;
+        if (allowWaterReach)
+        {
+            const auto* actorCell = mPtr.getCell();
+            const auto* itemCell = item.getCell();
+            const bool sameSpace = actorCell && itemCell
+                && (actorCell == itemCell
+                    || (actorCell->isExterior() && itemCell->isExterior()
+                        && actorCell->getCell()->getWorldSpace() == itemCell->getCell()->getWorldSpace()));
+            if (sameSpace)
+            {
+                const osg::Vec3f delta = world->getLooseEquipmentPosition(item) - mPtr.getRefData().getPosition().asVec3();
+                const float horiz2 = delta.x() * delta.x() + delta.y() * delta.y();
+                reachable = horiz2 <= 125.f * 125.f && std::abs(delta.z()) <= 165.f && delta.length2() <= 185.f * 185.f;
+            }
+        }
+        else
+            reachable = hasClearBrutalPickupReach(item);
+        if (!reachable)
             return false;
         const bool shield = item.getType() == ESM::Armor::sRecordId;
         if ((!shield && item.getType() != ESM::Weapon::sRecordId)
             || (item.getClass().hasItemHealth(item) && item.getClass().getItemHealth(item) <= 0))
             return false;
+        const ESM::RefNum itemRef = item.getCellRef().getRefNum();
         auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const MWWorld::ContainerStoreIterator taken
             = inventory.add(item, item.getCellRef().getCount(), false);
@@ -8358,6 +8382,7 @@ namespace MWMechanics
             return false;
         const MWWorld::Ptr held = *taken;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        stats.eraseBrutalDroppedGear(itemRef);
         if (shield)
         {
             const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
@@ -8368,26 +8393,65 @@ namespace MWMechanics
         }
         else
         {
-            if (getWeaponType(held.get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded)
+            const auto* weapInfo = getWeaponType(held.get<ESM::Weapon>()->mBase->mData.mType);
+            if (weapInfo->mFlags & ESM::WeaponType::TwoHanded)
                 inventory.unequipSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             inventory.equip(MWWorld::InventoryStore::Slot_CarriedRight, taken);
-            // Straight into the hand: adopt the weapon as drawn, with no unequip/equip clips
-            // after the crouch, as the weapon->weapon path does for a changed type.
-            stats.setDrawState(DrawState::Weapon);
-            ESM::RefId weaptype;
-            const auto active = getActiveWeapon(mPtr, &weaptype);
-            if (!mCurrentWeapon.empty())
-                mAnimation->disable(mCurrentWeapon);
-            mWeapon = active != inventory.end() ? *active : MWWorld::Ptr();
-            mWeaponTypeId = weaptype;
-            mCurrentWeapon = getWeaponAnimation(weaptype);
-            mAnimation->setWeaponGroup(
-                mCurrentWeapon, getWeaponType(weaptype)->mWeaponClass == ESM::WeaponType::Ranged);
-            mUpperBodyState = UpperBodyState::WeaponEquipped;
-            mReadyToHit = false;
-            setAttackingOrSpell(false);
-            resetBrutalFastContinuation();
-            mAnimation->showWeapons(true);
+            // If picking up a bow or crossbow, equip matching ammunition from inventory when missing.
+            if (weapInfo->mWeaponClass == ESM::WeaponType::Ranged && !weapInfo->mAmmoType.empty())
+            {
+                const auto ammoSlot = inventory.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
+                const bool hasMatchingAmmo = ammoSlot != inventory.end()
+                    && ammoSlot->getType() == ESM::Weapon::sRecordId
+                    && ammoSlot->get<ESM::Weapon>()->mBase->mData.mType == weapInfo->mAmmoType;
+                if (!hasMatchingAmmo)
+                {
+                    MWWorld::ContainerStoreIterator bestAmmo = inventory.end();
+                    float bestDamage = -1.f;
+                    for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Weapon); it != inventory.end(); ++it)
+                    {
+                        const ESM::Weapon* ammoWeap = it->get<ESM::Weapon>()->mBase;
+                        if (ammoWeap->mData.mType != weapInfo->mAmmoType)
+                            continue;
+                        const float dmg = (ammoWeap->mData.mChop[0] + ammoWeap->mData.mChop[1]) * 0.5f;
+                        if (dmg > bestDamage)
+                        {
+                            bestDamage = dmg;
+                            bestAmmo = it;
+                        }
+                    }
+                    if (bestAmmo != inventory.end())
+                        inventory.equip(MWWorld::InventoryStore::Slot_Ammunition, bestAmmo);
+                }
+            }
+            const bool inCombat = stats.getAiSequence().isInCombat();
+            if (inCombat || stats.getDrawState() == DrawState::Weapon)
+            {
+                // Straight into the hand: adopt the weapon as drawn, with no unequip/equip clips
+                // after the crouch, as the weapon->weapon path does for a changed type.
+                stats.setDrawState(DrawState::Weapon);
+                ESM::RefId weaptype;
+                const auto active = getActiveWeapon(mPtr, &weaptype);
+                if (!mCurrentWeapon.empty())
+                    mAnimation->disable(mCurrentWeapon);
+                mWeapon = active != inventory.end() ? *active : MWWorld::Ptr();
+                mWeaponTypeId = weaptype;
+                mCurrentWeapon = getWeaponAnimation(weaptype);
+                mAnimation->setWeaponGroup(
+                    mCurrentWeapon, getWeaponType(weaptype)->mWeaponClass == ESM::WeaponType::Ranged);
+                mUpperBodyState = UpperBodyState::WeaponEquipped;
+                mReadyToHit = false;
+                setAttackingOrSpell(false);
+                resetBrutalFastContinuation();
+                mAnimation->showWeapons(true);
+            }
+            else
+            {
+                mReadyToHit = false;
+                setAttackingOrSpell(false);
+                resetBrutalFastContinuation();
+                mAnimation->showWeapons(false);
+            }
         }
         mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
         const ESM::RefId& sound = held.getClass().getUpSoundId(held);
