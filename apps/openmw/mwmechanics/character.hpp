@@ -321,7 +321,6 @@ namespace MWMechanics
         struct BrutalPlayerKickState
         {
             bool mArmed = false;
-            bool mStruck = false;
             bool mHasPrevBoot = false;
             osg::Vec3f mPrevBoot;
             float mPrevKickTime = 0.f;

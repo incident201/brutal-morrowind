@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 
 #include <osg/Node>
 #include <osg/Timer>
@@ -118,13 +119,16 @@ namespace MWWorld
         std::string mCurrentWorldSpace;
 
         struct StrikeContact;
+        struct StrikePath;
         struct StrikeItems;
+        bool processPlayerStrike(const Ptr& player, const osg::Vec3f& origin, std::span<const StrikePath> paths,
+            float radius, const PlayerKickSweepInput& input, bool bash, bool floorStrike, bool checkActors);
         StrikeContact sweepPlayerStrike(const Ptr& player, const osg::Vec3f& origin, const osg::Vec3f& from,
             const osg::Vec3f& to, float radius, bool ragdolls, bool props, bool floorStrike,
-            StrikeItems* sharedItems = nullptr) const;
+            StrikeItems& items) const;
         void updatePlayerShieldBash(MWRender::NpcAnimation& animation);
         bool resolvePlayerStrike(const Ptr& player, const StrikeContact& hit, const osg::Vec3f& direction,
-            const osg::Vec3f& aimHoriz, const PlayerKickSweepInput& input, bool bash);
+            float speed, const PlayerKickSweepInput& input, bool bash, bool secondary = false);
 
         std::unique_ptr<MWWorld::Player> mPlayer;
         std::unique_ptr<MWPhysics::PhysicsSystem> mPhysics;

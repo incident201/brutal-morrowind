@@ -7662,6 +7662,7 @@ namespace MWMechanics
 
     void CharacterController::armBrutalPlayerKick(const MWBase::MechanicsManager::BrutalPlayerKickConfig& config)
     {
+        MWBase::Environment::get().getWorld()->getPlayer().mKickContacts = {};
         mBrutalPlayerKick = {};
         mBrutalPlayerKick.mArmed = true;
         mBrutalPlayerKick.mConfig = config;
@@ -7687,15 +7688,12 @@ namespace MWMechanics
         }
         if (!isBrutalPlayerKicking())
         {
-            if (!mBrutalPlayerKick.mStruck)
+            if (!world->getPlayer().mKickContacts.mResolved)
                 MWBase::Environment::get().getLuaManager()->playerKickResolved(
                     mPtr, "miss", MWWorld::Ptr(), osg::Vec3f(), osg::Vec3f(), 0, false, false);
             cancelBrutalPlayerKick();
             return;
         }
-        if (mBrutalPlayerKick.mStruck)
-            return;
-
         auto* npcAnim = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
         if (!npcAnim)
             return;
@@ -7708,21 +7706,23 @@ namespace MWMechanics
 
         if (kickTime > 0.46f)
         {
-            mBrutalPlayerKick.mStruck = true;
-            MWBase::Environment::get().getLuaManager()->playerKickResolved(
-                mPtr, "miss", MWWorld::Ptr(), osg::Vec3f(), osg::Vec3f(), 0, false, false);
+            if (!world->getPlayer().mKickContacts.mResolved)
+            {
+                world->getPlayer().mKickContacts.mResolved = true;
+                MWBase::Environment::get().getLuaManager()->playerKickResolved(
+                    mPtr, "miss", MWWorld::Ptr(), osg::Vec3f(), osg::Vec3f(), 0, false, false);
+            }
             return;
         }
 
         if (!mBrutalPlayerKick.mHasPrevBoot)
         {
-            mBrutalPlayerKick.mPrevBoot = kickTime >= 0.13f
-                ? (hipWorld + (currBoot - hipWorld) * 0.4f)
-                : currBoot;
-            mBrutalPlayerKick.mPrevKickTime = std::max(0.f, kickTime - std::max(duration, 0.016f));
+            // Start from an actual sample. A guessed path from the hip
+            // would create a spurious impulse on a late first frame.
+            mBrutalPlayerKick.mPrevBoot = currBoot;
+            mBrutalPlayerKick.mPrevKickTime = kickTime;
             mBrutalPlayerKick.mHasPrevBoot = true;
-            if (kickTime < 0.13f)
-                return;
+            return;
         }
 
         if (kickTime >= 0.13f)
@@ -7747,11 +7747,7 @@ namespace MWMechanics
             input.mCombatSounds = mBrutalPlayerKick.mConfig.mCombatSounds;
             input.mKickAlwaysRagdoll = mBrutalPlayerKick.mConfig.mKickAlwaysRagdoll;
             if (world->executePlayerKickBootSweep(input))
-            {
-                mBrutalPlayerKick.mStruck = true;
                 npcAnim->notifyKickContact();
-                return;
-            }
         }
 
         mBrutalPlayerKick.mPrevBoot = currBoot;

@@ -5010,6 +5010,7 @@ namespace MWRender
             osg::Vec3f newFoot{ 0.f, 0.f, 0.f };
             osg::Matrixf thighRot;
             osg::Matrixf calfRot;
+            float heelWeight = 0.f;
             osg::Vec3f bootLocal{ 0.f, 0.f, 0.f };
         };
 
@@ -5133,12 +5134,11 @@ namespace MWRender
             // height and the only remaining motion is into the ground.
             const float skim = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(40.f))
                 / osg::DegreesToRadians(13.f))
-                * (1.f - kickSmoothstep((-currentElevRad - osg::DegreesToRadians(60.f))
-                    / osg::DegreesToRadians(8.f)));
+                * (1.f - kickSmoothstep((-currentElevRad - osg::DegreesToRadians(67.f))
+                    / osg::DegreesToRadians(2.f)));
             const float chamber = kickSmoothstep((kickTime - 0.12f) / 0.115f)
                 * (1.f - kickSmoothstep((kickTime - 0.24f) / 0.095f));
-            footY -= (L1 + L2) * 0.24f * skim * chamber;
-            const float descend = kickSmoothstep((kickTime - 0.17f) / 0.115f)
+            const float descend = kickSmoothstep((kickTime - 0.15f) / 0.09f)
                 * (1.f - kickSmoothstep((kickTime - 0.315f) / 0.04f));
             const float lowZ = std::max(minAnkleZ + 3.f * heightScale,
                 hip1.z() + (L1 + L2) * std::sin(currentElevRad));
@@ -5150,6 +5150,22 @@ namespace MWRender
                 / osg::DegreesToRadians(14.f)) * kickSmoothstep((kickTime - 0.18f) / 0.09f)
                 * (1.f - kickSmoothstep((kickTime - 0.38f) / 0.14f));
             footY += (0.38f * (L1 + L2) - footY) * plant;
+            footY += (L1 + L2) * skim * (0.06f * plant - 0.30f * chamber);
+
+            // On a downward thrust the heel leads, then drops as the knee
+            // straightens. Steeper kicks start the descent earlier and closer
+            // to the body. Keep the vertical stomp and level thrust intact.
+            const float down = -osg::RadiansToDegrees(currentElevRad);
+            const float arc = kickSmoothstep(down / 23.f)
+                * (1.f - kickSmoothstep((down - 56.f) / 12.f));
+            const float steep = kickSmoothstep((down - 43.f) / 10.f);
+            const float chamberWeight = arc * kickSmoothstep((kickTime - 0.06f) / 0.13f)
+                * (1.f - kickSmoothstep((kickTime - (0.32f - 0.13f * steep)) / (0.13f - 0.07f * steep)));
+            const float drive = kickSmoothstep((kickTime - 0.15f + 0.04f * steep) / (0.14f - 0.06f * steep));
+            const float reach = (L1 + L2) * (0.46f + (0.51f - 0.39f * steep) * drive);
+            out.heelWeight = chamberWeight;
+            footY += (reach - footY) * chamberWeight;
+            footZ += (hip1.z() - 10.f * heightScale - footZ) * chamberWeight;
 
             const osg::Vec3f wantFoot(footX, footY, footZ);
             osg::Vec3f axis = wantFoot - hip1;
@@ -5157,7 +5173,7 @@ namespace MWRender
             dist = std::clamp(dist, std::abs(L1 - L2) + 1.f, L1 + L2 - 0.2f);
 
             // Bend forward. Keep the knee over the hip as the shin unfolds.
-            osg::Vec3f sagBend(-0.085f, -axis.z(), axis.y());
+            osg::Vec3f sagBend(-0.085f - 0.10f * chamberWeight, -axis.z(), axis.y());
             sagBend -= axis * (sagBend * axis);
             if (sagBend.normalize() < 1e-3f)
                 return out;
@@ -5566,7 +5582,9 @@ namespace MWRender
         if (Settings::game().mSmoothAnimTransitions && mKickPose.hasStartFoot && mKickPose.kickTime < 0.25f)
         {
             const float u = std::clamp(mKickPose.kickTime / 0.25f, 0.f, 1.f);
-            const float w = std::sin(u * osg::PI_2f);
+            // The procedural heel path is applied after the authored pose
+            // blend. Only blend the part that still follows that animation.
+            const float w = std::lerp(std::sin(u * osg::PI_2f), 1.f, plan.heelWeight);
             bootLocal = mKickPose.startFootLocal * (1.f - w) + bootLocal * w;
         }
 

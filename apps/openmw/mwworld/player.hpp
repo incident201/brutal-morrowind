@@ -4,6 +4,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <vector>
 
 #include "../mwworld/livecellref.hpp"
 
@@ -56,6 +57,15 @@ namespace MWWorld
         std::map<ESM::RefId, float> mSaveAttributes;
 
     public:
+        // A kick or shield thrust can contact several props. Never serialized.
+        struct StrikeContacts
+        {
+            std::vector<ESM::RefNum> mProps;
+            bool mHitActor = false;
+            bool mResolved = false;
+        };
+        StrikeContacts mKickContacts;
+
         // Transient, armed by the player script for a single shield thrust. Never serialized.
         struct ShieldBash
         {
@@ -65,7 +75,8 @@ namespace MWWorld
             bool mRagdolls = true;
             float mPreviousTime = -1.f;
             osg::Vec3f mPreviousPosition;
-            std::array<osg::Vec3f, 3> mPreviousPoints;
+            std::vector<std::array<osg::Vec3f, 3>> mPreviousTriangles;
+            StrikeContacts mContacts;
         };
         std::optional<ShieldBash> mShieldBash;
 
