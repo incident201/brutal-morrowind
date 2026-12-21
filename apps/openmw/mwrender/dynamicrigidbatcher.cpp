@@ -1172,6 +1172,12 @@ namespace MWRender
             else
                 ++it;
         }
+        // After a full unload the drawables still hold the previous frame's world
+        // bounds. The interior map traverses the scene before update() publishes
+        // the new frame and restores the root mask. Keep shared tiles visible
+        // during partial exterior grid changes.
+        if (mPropEntries.empty() && mActorEntries.empty())
+            mRoot->setNodeMask(0);
         std::erase_if(mProtoCache, [](const auto& kv) { return kv.second.expired(); });
     }
 
