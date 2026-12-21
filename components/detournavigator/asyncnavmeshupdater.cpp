@@ -29,6 +29,23 @@ namespace DetourNavigator
 {
     namespace
     {
+        std::vector<DbRefGeometryObject> resolveTileShapes(
+            NavMeshDb& db, const std::vector<MeshSource>& sources, ShapeId& nextShapeId)
+        {
+            // A cold tile can introduce many shapes. Commit them together before
+            // publishing any IDs to the job, including when a write fails.
+            auto next = nextShapeId;
+            std::optional<Sqlite3::Transaction> transaction;
+            if (sources.size() > 1)
+                transaction.emplace(db.startTransaction());
+            auto objects = makeDbRefGeometryObjects(
+                sources, [&](const MeshSource& source) { return resolveMeshSource(db, source, next); });
+            if (transaction)
+                transaction->commit();
+            nextShapeId = next;
+            return objects;
+        }
+
         int getManhattanDistance(const TilePosition& lhs, const TilePosition& rhs)
         {
             return std::abs(lhs.x() - rhs.x()) + std::abs(lhs.y() - rhs.y());
@@ -395,30 +412,39 @@ namespace DetourNavigator
         if (!isAbsentTileTooClose(playerPosition, maxDistanceToPlayer, mPushed, mPresentTiles, mProcessingTiles)
             || mJobs.empty())
             return;
+        // Loading callbacks can render a frame. Let workers publish tiles
+        // while the main thread is drawing the progress bar.
+        lock.unlock();
         const Loading::ScopedLoad load(listener);
         if (listener != nullptr)
         {
             listener->setLabel("#{OMWEngine:BuildingNavigationMesh}");
             listener->setProgressRange(maxProgress);
         }
+        lock.lock();
         while (!mDone.wait_for(lock, std::chrono::milliseconds(20), isDone))
         {
             if (listener == nullptr)
                 continue;
+            lock.unlock();
             if (maxProgress < jobsLeft)
             {
                 maxProgress = jobsLeft;
                 listener->setProgressRange(maxProgress);
                 listener->setProgress(jobsDone);
             }
-            else if (jobsLeft < prevJobsLeft)
+            else
             {
-                const std::size_t newJobsDone = prevJobsLeft - jobsLeft;
+                // Give the loading screen a chance to process input even
+                // when the same tile is still pending.
+                const std::size_t newJobsDone = prevJobsLeft - std::min(prevJobsLeft, jobsLeft);
                 jobsDone += newJobsDone;
-                prevJobsLeft = jobsLeft;
+                prevJobsLeft -= newJobsDone;
                 listener->increaseProgress(newJobsDone);
             }
+            lock.lock();
         }
+        lock.unlock();
     }
 
     void AsyncNavMeshUpdater::waitUntilAllJobsDone()
@@ -988,8 +1014,7 @@ namespace DetourNavigator
             Log(Debug::Debug) << "Serializing input for job " << job->mId;
             if (mWriteToDb)
             {
-                const auto objects = makeDbRefGeometryObjects(job->mRecastMesh->getMeshSources(),
-                    [&](const MeshSource& v) { return resolveMeshSource(*mDb, v, mNextShapeId); });
+                const auto objects = resolveTileShapes(*mDb, job->mRecastMesh->getMeshSources(), mNextShapeId);
                 job->mInput = serialize(mRecastSettings, job->mAgentBounds, *job->mRecastMesh, objects);
             }
             else
@@ -1038,9 +1063,7 @@ namespace DetourNavigator
         if (job->mInput.empty())
         {
             Log(Debug::Debug) << "Serializing input for job " << job->mId;
-            const std::vector<DbRefGeometryObject> objects
-                = makeDbRefGeometryObjects(job->mRecastMesh->getMeshSources(),
-                    [&](const MeshSource& v) { return resolveMeshSource(*mDb, v, mNextShapeId); });
+            const auto objects = resolveTileShapes(*mDb, job->mRecastMesh->getMeshSources(), mNextShapeId);
             job->mInput = serialize(mRecastSettings, job->mAgentBounds, *job->mRecastMesh, objects);
         }
 

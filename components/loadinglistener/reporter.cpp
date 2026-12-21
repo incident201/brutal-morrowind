@@ -33,9 +33,15 @@ namespace Loading
         std::unique_lock lock(mMutex);
         while (!mDone)
         {
-            listener.setProgressRange(mTotal);
-            listener.setProgress(mProgress);
-            mUpdated.wait(lock);
+            const auto total = mTotal;
+            const auto progress = mProgress;
+            // Listener callbacks can draw a frame. Keep the terrain worker
+            // running and observe any progress it made during the draw.
+            lock.unlock();
+            listener.setProgressRange(total);
+            listener.setProgress(progress);
+            lock.lock();
+            mUpdated.wait(lock, [&] { return mDone || mTotal != total || mProgress != progress; });
         }
     }
 }

@@ -36,13 +36,14 @@ namespace
         recastMeshManager.addHeightfield(cellPosition, cellSize, HeightfieldPlane{ 0 }, nullptr);
     }
 
-    void addObject(const JPH::BoxShape& shape, TileCachedRecastMeshManager& recastMeshManager)
+    void addObject(const JPH::BoxShape& shape, TileCachedRecastMeshManager& recastMeshManager,
+        const char* hash = "test_hash")
     {
         const ObjectId id(&shape);
         std::shared_ptr<Resource::PhysicsShape> physicsShape(new Resource::PhysicsShape);
         constexpr VFS::Path::NormalizedView test("test.nif");
         physicsShape->mFileName = test;
-        physicsShape->mFileHash = "test_hash";
+        physicsShape->mFileHash = hash;
         ObjectTransform objectTransform;
         std::fill(std::begin(objectTransform.mPosition.pos), std::end(objectTransform.mPosition.pos), 0.1f);
         std::fill(std::begin(objectTransform.mPosition.rot), std::end(objectTransform.mPosition.rot), 0.2f);
@@ -178,6 +179,8 @@ namespace
         mRecastMeshManager.setWorldspace(mWorldspace, nullptr);
         addHeightFieldPlane(mRecastMeshManager);
         addObject(*mBox, mRecastMeshManager);
+        const JPH::RefConst<JPH::BoxShape> other = new JPH::BoxShape(JPH::Vec3(50, 50, 10));
+        addObject(*other, mRecastMeshManager, "second_hash");
         auto db = std::make_unique<NavMeshDb>(":memory:", std::numeric_limits<std::uint64_t>::max());
         NavMeshDb* const dbPtr = db.get();
         AsyncNavMeshUpdater updater(mSettings, mRecastMeshManager, mOffMeshConnectionsManager, std::move(db));
@@ -189,6 +192,9 @@ namespace
         updater.stop();
         const auto recastMesh = mRecastMeshManager.getMesh(mWorldspace, tilePosition);
         ASSERT_NE(recastMesh, nullptr);
+        ASSERT_EQ(recastMesh->getMeshSources().size(), 2u);
+        for (const auto& source : recastMesh->getMeshSources())
+            ASSERT_TRUE(resolveMeshSource(*dbPtr, source).has_value());
         ShapeId nextShapeId{ 1 };
         const std::vector<DbRefGeometryObject> objects = makeDbRefGeometryObjects(recastMesh->getMeshSources(),
             [&](const MeshSource& v) { return resolveMeshSource(*dbPtr, v, nextShapeId); });
