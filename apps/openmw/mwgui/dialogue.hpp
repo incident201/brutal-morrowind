@@ -148,9 +148,6 @@ namespace MWGui
 
         void setPtr(const MWWorld::Ptr& actor) override;
 
-        /// @return true if stale keywords were updated successfully
-        bool setKeywords(const std::list<std::string>& keyWord);
-
         void addResponse(std::string_view title, std::string_view text, bool needMargin = true);
 
         void addMessageBox(std::string_view text);
@@ -158,7 +155,7 @@ namespace MWGui
         void onFrame(float dt) override;
         void clear() override { resetReference(); }
 
-        void updateTopics();
+        void updateTopics(bool forceRefresh = false);
 
         void onClose() override;
 

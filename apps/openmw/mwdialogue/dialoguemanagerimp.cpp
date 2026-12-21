@@ -73,6 +73,7 @@ namespace MWDialogue
     void DialogueManager::clear()
     {
         mKnownTopics.clear();
+        mTopicFlags.clear();
         mTalkedTo = false;
         mOriginalDisposition = 0;
         mCurrentDisposition = 0;
@@ -114,15 +115,25 @@ namespace MWDialogue
         return topicIdList;
     }
 
+    namespace
+    {
+        bool hasTopicResponse(const MWWorld::Store<ESM::Dialogue>& dialogs, const Filter& filter, const ESM::RefId& id)
+        {
+            const auto* topic = dialogs.search(id);
+            return topic && topic->mType == ESM::Dialogue::Topic && filter.search(*topic, true).second;
+        }
+    }
+
     void DialogueManager::addTopicsFromText(const std::string& text)
     {
-        updateActorKnownTopics();
+        updateGlobals();
+        const auto& dialogs = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
+        const Filter filter(mActor, -1, mTalkedTo);
 
-        for (const auto& topicId : parseTopicIdsFromText(text))
-        {
-            if (mActorKnownTopics.count(topicId))
-                mKnownTopics.insert(topicId);
-        }
+        // Only a link in this response can teach the player a new topic.
+        for (const auto& id : parseTopicIdsFromText(text))
+            if (!mKnownTopics.contains(id) && hasTopicResponse(dialogs, filter, id))
+                mKnownTopics.insert(id);
     }
 
     void DialogueManager::updateOriginalDisposition()
@@ -160,7 +171,7 @@ namespace MWDialogue
         MWMechanics::CreatureStats& creatureStats = actor.getClass().getCreatureStats(actor);
         mTalkedTo = creatureStats.hasTalkedToPlayer();
 
-        mActorKnownTopics.clear();
+        mTopicFlags.clear();
 
         // greeting
         const MWWorld::Store<ESM::Dialogue>& dialogs = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
@@ -341,83 +352,48 @@ namespace MWDialogue
         MWBase::Environment::get().getWorld()->updateDialogueGlobals();
     }
 
-    void DialogueManager::updateActorKnownTopics()
-    {
-        updateGlobals();
-
-        mActorKnownTopics.clear();
-
-        const auto& dialogs = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
-
-        Filter filter(mActor, -1, mTalkedTo);
-
-        for (const auto& dialog : dialogs)
-        {
-            if (dialog.mType == ESM::Dialogue::Topic)
-            {
-                const auto* answer = filter.search(dialog, true).second;
-                const auto& topicId = dialog.mId;
-
-                if (answer != nullptr)
-                {
-                    int topicFlags = 0;
-                    if (!inJournal(topicId, answer->mId))
-                    {
-                        // Does this dialogue contains some actor-specific answer?
-                        if (answer->mActor == mActor.getCellRef().getRefId())
-                            topicFlags |= MWBase::DialogueManager::TopicType::Specific;
-                    }
-                    else
-                        topicFlags |= MWBase::DialogueManager::TopicType::Exhausted;
-                    mActorKnownTopics.insert(std::make_pair(dialog.mId, ActorKnownTopicInfo{ topicFlags, answer }));
-                }
-            }
-        }
-
-        // If response to a topic leads to a new topic, the original topic is not exhausted.
-
-        for (auto& [dialogId, topicInfo] : mActorKnownTopics)
-        {
-            // If the topic is not marked as exhausted, we don't need to do anything about it.
-            // If the topic will not be shown to the player, the flag actually does not matter.
-
-            if (!(topicInfo.mFlags & MWBase::DialogueManager::TopicType::Exhausted) || !mKnownTopics.count(dialogId))
-                continue;
-
-            for (const auto& topicId : parseTopicIdsFromText(topicInfo.mInfo->mResponse))
-            {
-                if (mActorKnownTopics.count(topicId) && !mKnownTopics.count(topicId))
-                {
-                    topicInfo.mFlags &= ~MWBase::DialogueManager::TopicType::Exhausted;
-                    break;
-                }
-            }
-        }
-    }
-
     std::list<std::string> DialogueManager::getAvailableTopics()
     {
-        updateActorKnownTopics();
+        updateGlobals();
+        mTopicFlags.clear();
 
+        const auto& dialogs = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
+        const Filter filter(mActor, -1, mTalkedTo);
         std::list<std::string> keywordList;
-        const auto& store = MWBase::Environment::get().getESMStore()->get<ESM::Dialogue>();
-        for (const auto& [topic, topicInfo] : mActorKnownTopics)
+
+        // Scripts and saved games may name missing records or non-topic dialogues.
+        for (const auto& id : mKnownTopics)
         {
-            // does the player know the topic?
-            if (mKnownTopics.contains(topic))
-                keywordList.push_back(store.find(topic)->mStringId);
+            const auto* topic = dialogs.search(id);
+            if (!topic || topic->mType != ESM::Dialogue::Topic)
+                continue;
+            const auto* answer = filter.search(*topic, true).second;
+            if (!answer)
+                continue;
+
+            keywordList.push_back(topic->mStringId);
+            if (inJournal(id, answer->mId))
+            {
+                // A previously heard answer can still reveal a topic this actor can discuss.
+                const auto links = parseTopicIdsFromText(answer->mResponse);
+                if (std::ranges::none_of(links, [&](const ESM::RefId& link) {
+                        return !mKnownTopics.contains(link) && hasTopicResponse(dialogs, filter, link);
+                    }))
+                    mTopicFlags.emplace(id, TopicType::Exhausted);
+            }
+            else if (answer->mActor == mActor.getCellRef().getRefId())
+                mTopicFlags.emplace(id, TopicType::Specific);
         }
 
-        // sort again, because the previous sort was case-sensitive
         keywordList.sort(Misc::StringUtils::ciLess);
         return keywordList;
     }
 
     int DialogueManager::getTopicFlag(const ESM::RefId& topicId) const
     {
-        auto known = mActorKnownTopics.find(topicId);
-        if (known != mActorKnownTopics.end())
-            return known->second.mFlags;
+        auto known = mTopicFlags.find(topicId);
+        if (known != mTopicFlags.end())
+            return known->second;
         return 0;
     }
 
@@ -505,7 +481,7 @@ namespace MWDialogue
             }
         }
 
-        updateActorKnownTopics();
+        updateGlobals();
     }
 
     void DialogueManager::addChoice(std::string_view text, int choice)

@@ -6,10 +6,9 @@
 #include <map>
 #include <optional>
 #include <set>
-#include <unordered_map>
 
 #include <components/compiler/streamerrorhandler.hpp>
-#include <components/esm3/loadinfo.hpp>
+#include <components/esm/refid.hpp>
 #include <components/interpreter/program.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/translation/translation.hpp>
@@ -28,19 +27,14 @@ namespace MWDialogue
 {
     class DialogueManager : public MWBase::DialogueManager
     {
-        struct ActorKnownTopicInfo
-        {
-            int mFlags;
-            const ESM::DialInfo* mInfo;
-        };
-
         std::set<ESM::RefId> mKnownTopics; // Those are the topics the player knows.
 
         // Modified faction reactions. <Faction1, <Faction2, Difference> >
         typedef std::map<ESM::RefId, std::map<ESM::RefId, int>> ModFactionReactionMap;
         ModFactionReactionMap mChangedFactionReaction;
 
-        std::map<ESM::RefId, ActorKnownTopicInfo> mActorKnownTopics;
+        // Formatting for the currently displayed list. Never cache dialogue conditions across responses.
+        std::map<ESM::RefId, int> mTopicFlags;
 
         Translation::Storage& mTranslationDataStorage;
         mutable bool mKeywordSearchInitialized{ false };
@@ -67,7 +61,6 @@ namespace MWDialogue
         std::vector<ESM::RefId> parseTopicIdsFromText(const std::string& text) const;
         void addTopicsFromText(const std::string& text);
 
-        void updateActorKnownTopics();
         void updateGlobals();
 
         std::optional<Interpreter::Program> compile(const std::string& cmd, const MWWorld::Ptr& actor);

@@ -507,8 +507,7 @@ namespace MWGui
 
         setTitle(mPtr.getClass().getName(mPtr));
 
-        updateTopics();
-        updateTopicsPane(); // force update for new services
+        updateTopics(true); // Services may change even if the topic list is the same.
 
         if (Settings::gui().mControllerMenus && !sameActor)
         {
@@ -551,16 +550,6 @@ namespace MWGui
             return;
         // Reset history
         mHistoryContents.clear();
-    }
-
-    bool DialogueWindow::setKeywords(const std::list<std::string>& keyWords)
-    {
-        if (mKeywords == keyWords && isCompanion() == mIsCompanion)
-            return false;
-        mIsCompanion = isCompanion();
-        mKeywords = keyWords;
-        updateTopicsPane();
-        return true;
     }
 
     void DialogueWindow::redrawTopicsList()
@@ -873,10 +862,17 @@ namespace MWGui
         }
     }
 
-    void DialogueWindow::updateTopics()
+    void DialogueWindow::updateTopics(bool forceRefresh)
     {
-        // Topic formatting needs to be updated regardless of whether the topic list has changed
-        if (!setKeywords(MWBase::Environment::get().getDialogueManager()->getAvailableTopics()))
+        auto keywords = MWBase::Environment::get().getDialogueManager()->getAvailableTopics();
+        const bool companion = isCompanion();
+        if (forceRefresh || mKeywords != keywords || mIsCompanion != companion)
+        {
+            mKeywords = std::move(keywords);
+            mIsCompanion = companion;
+            updateTopicsPane();
+        }
+        else
             updateTopicFormat();
     }
 
