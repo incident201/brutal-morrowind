@@ -64,6 +64,7 @@
 #include "greetingstate.hpp"
 #include "movement.hpp"
 #include "npcstats.hpp"
+#include "spelleffects.hpp"
 #include "steering.hpp"
 #include "summoning.hpp"
 
@@ -952,7 +953,7 @@ namespace MWMechanics
         // Current fatigue can be above base value due to a fortify effect.
         // In that case stop here and don't try to restore.
         DynamicStat<float> fatigue = stats.getFatigue();
-        if (fatigue.getCurrent() >= fatigue.getBase())
+        if (fatigue.getCurrent() >= fatigue.getModified())
             return;
 
         // Restore fatigue
@@ -980,6 +981,7 @@ namespace MWMechanics
         if (stats.isDead())
             return;
 
+        syncBrutalFortifyFatigue(ptr);
         DynamicStat<float> fatigue = stats.getFatigue();
         const auto& game = Settings::game();
         const bool player = ptr == getPlayer();
@@ -999,6 +1001,44 @@ namespace MWMechanics
         const bool spendingSprintFatigue = sprinting && !sliding && brutalSprint
             && !MWBase::Environment::get().getWorld()->getGodModeState();
 
+        float sustainedRestoreMag = 0.f;
+        float burstRestoreMag = 0.f;
+        if (brutalRegen || npcBrutalRegen)
+        {
+            for (const auto& spell : stats.getActiveSpells())
+            {
+                const bool temporary = spell.hasFlag(ESM::ActiveSpells::Flag_Temporary);
+                for (const auto& effect : spell.getEffects())
+                {
+                    if (effect.mEffectId != ESM::MagicEffect::RestoreFatigue)
+                        continue;
+                    if (!(effect.mFlags & ESM::ActiveEffect::Flag_Applied)
+                        || (effect.mFlags & ESM::ActiveEffect::Flag_Invalid))
+                        continue;
+                    if (effect.mMagnitude <= 0.f)
+                        continue;
+                    if (temporary && effect.mDuration == 0.f)
+                        continue;
+                    float weight = 1.f;
+                    if (temporary)
+                    {
+                        if ((effect.mFlags & ESM::ActiveEffect::Flag_Remove) && effect.mTimeLeft <= 0.f)
+                            continue;
+                        if (duration > 0.f)
+                            weight = std::clamp((effect.mTimeLeft + duration) / duration, 0.f, 1.f);
+                    }
+                    if (weight <= 0.f)
+                        continue;
+                    if (!temporary || effect.mDuration >= BrutalStamina::SustainedDurationThreshold)
+                        sustainedRestoreMag += effect.mMagnitude * weight;
+                    else
+                        burstRestoreMag += effect.mMagnitude * weight;
+                }
+            }
+            burstRestoreMag += BrutalStamina::consumeInstantBurstMagnitude(stats.mBrutalStamina, duration);
+        }
+        const float delayScale = BrutalStamina::sustainedDelayMultiplier(sustainedRestoreMag);
+
         float recoveryDuration = duration;
         const double simNow = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
         if (brutalCombat || brutalRegen || npcBrutalRegen || (brutalStamina && brutalSprint))
@@ -1011,7 +1051,8 @@ namespace MWMechanics
             {
                 if (attacking)
                 {
-                    BrutalStamina::delayNpcRecovery(stats.mBrutalStamina, now, BrutalStamina::NpcAttackRecoveryDelay);
+                    BrutalStamina::delayNpcRecovery(
+                        stats.mBrutalStamina, now, BrutalStamina::NpcAttackRecoveryDelay, delayScale);
                     recoveryDuration = 0.f;
                 }
                 else
@@ -1020,14 +1061,15 @@ namespace MWMechanics
             }
             else
             {
-                const float gatedDuration = BrutalStamina::recoveryDuration(stats.mBrutalStamina, attacking, now, duration);
+                const float gatedDuration
+                    = BrutalStamina::recoveryDuration(stats.mBrutalStamina, attacking, now, duration, delayScale);
                 if (brutalRegen)
                 {
                     recoveryDuration = gatedDuration;
                     if (sliding || kicking || bashing)
                     {
-                        stats.mBrutalStamina.mRecoveryUntil
-                            = std::max(stats.mBrutalStamina.mRecoveryUntil, now + BrutalStamina::RecoveryDelay);
+                        stats.mBrutalStamina.mRecoveryUntil = std::max(
+                            stats.mBrutalStamina.mRecoveryUntil, now + BrutalStamina::RecoveryDelay * delayScale);
                         recoveryDuration = 0.f;
                     }
                 }
@@ -1048,7 +1090,7 @@ namespace MWMechanics
         }
 
         // A fortify effect can raise current fatigue above its base value.
-        if (!spendingSprintFatigue && fatigue.getCurrent() >= fatigue.getBase())
+        if (!spendingSprintFatigue && fatigue.getCurrent() >= fatigue.getModified())
             return;
 
         const float athleticsBonus = (brutalSprint || brutalRegen)
@@ -1067,49 +1109,84 @@ namespace MWMechanics
             if (brutalStamina && (brutalRegen || brutalCombat || game.mBrutalStaminaSprint))
             {
                 stats.mBrutalStamina.mRecoveryUntil
-                    = std::max(stats.mBrutalStamina.mRecoveryUntil, simNow + BrutalStamina::RecoveryDelay);
+                    = std::max(stats.mBrutalStamina.mRecoveryUntil, simNow + BrutalStamina::RecoveryDelay * delayScale);
                 if (brutalCombat || game.mBrutalStaminaSprint)
                     BrutalStamina::updateExhaustion(stats.mBrutalStamina, fatigue.getCurrent(), fatigue.getBase());
             }
             // Leave exhaustion visible until the sprint input controller selects a new gait.
+            // Both sustained and tactical Restore Fatigue are strictly 0% while sprinting.
             return;
         }
+
+        const float burstRecovered = (brutalRegen || npcBrutalRegen) && duration > 0.f && burstRestoreMag > 0.f
+            ? BrutalStamina::burstRestoreRate(burstRestoreMag) * fatigue.getBase() * duration
+            : 0.f;
 
         if ((sliding || kicking || bashing) && (brutalCombat || brutalRegen))
-            return;
-
-        duration = recoveryDuration;
-        if (duration <= 0.f)
-            return;
-
-        if (brutalRegen && stats.mBrutalBlockRequested && stats.mBrutalBlockRaised)
         {
-            const float blockSkill = std::clamp(cls.getSkill(ptr, ESM::Skill::Block), 0.f, 100.f);
-            duration *= .25f + blockSkill / 600.f;
-        }
-        else if (npcBrutalRegen && stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
-        {
-            duration *= BrutalStamina::npcGuardHoldRegenMultiplier(cls.getSkill(ptr, ESM::Skill::Block));
+            if (burstRecovered > 0.f)
+            {
+                fatigue.setCurrent(std::min(fatigue.getModified(), fatigue.getCurrent() + burstRecovered));
+                stats.setFatigue(fatigue);
+            }
+            return;
         }
 
         const float regenFraction = game.mPlayerFatigueRegenFraction;
         if (regenFraction > 0.f && brutalRegen)
         {
-            const float regenBonus = brutalRegen ? athleticsBonus : 0.f;
-            const float recovered = regenFraction * (1.f + regenBonus) * fatigue.getModified() * duration;
-            fatigue.setCurrent(std::min(fatigue.getModified(), fatigue.getCurrent() + recovered));
-            stats.setFatigue(fatigue);
+            float naturalRecovered = 0.f;
+            if (recoveryDuration > 0.f)
+            {
+                float guardMult = 1.f;
+                if (stats.mBrutalBlockRequested && stats.mBrutalBlockRaised)
+                {
+                    const float blockSkill = std::clamp(cls.getSkill(ptr, ESM::Skill::Block), 0.f, 100.f);
+                    guardMult = std::min(1.f,
+                        0.25f + blockSkill / 600.f
+                            + BrutalStamina::sustainedBlockRegenAdd(sustainedRestoreMag, false));
+                }
+                const float sustainedMult = BrutalStamina::sustainedRegenMultiplier(sustainedRestoreMag);
+                naturalRecovered = regenFraction * (1.f + athleticsBonus) * sustainedMult * fatigue.getBase()
+                    * recoveryDuration * guardMult;
+            }
+            const float totalRecovered = naturalRecovered + burstRecovered;
+            if (totalRecovered > 0.f)
+            {
+                fatigue.setCurrent(std::min(fatigue.getModified(), fatigue.getCurrent() + totalRecovered));
+                stats.setFatigue(fatigue);
+            }
             return;
         }
 
         if (npcBrutalRegen)
         {
-            const float recovered = BrutalStamina::NpcRegenFraction * BrutalDifficulty::aiStaminaRegenScale()
-                * fatigue.getModified() * duration;
-            fatigue.setCurrent(std::min(fatigue.getModified(), fatigue.getCurrent() + recovered));
-            stats.setFatigue(fatigue);
+            float naturalRecovered = 0.f;
+            if (recoveryDuration > 0.f)
+            {
+                float guardMult = 1.f;
+                if (stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                {
+                    guardMult = std::min(1.f,
+                        BrutalStamina::npcGuardHoldRegenMultiplier(cls.getSkill(ptr, ESM::Skill::Block))
+                            + BrutalStamina::sustainedBlockRegenAdd(sustainedRestoreMag, true));
+                }
+                const float sustainedMult = BrutalStamina::sustainedRegenMultiplier(sustainedRestoreMag);
+                naturalRecovered = BrutalStamina::NpcRegenFraction * BrutalDifficulty::aiStaminaRegenScale()
+                    * sustainedMult * fatigue.getBase() * recoveryDuration * guardMult;
+            }
+            const float totalRecovered = naturalRecovered + burstRecovered;
+            if (totalRecovered > 0.f)
+            {
+                fatigue.setCurrent(std::min(fatigue.getModified(), fatigue.getCurrent() + totalRecovered));
+                stats.setFatigue(fatigue);
+            }
             return;
         }
+
+        duration = recoveryDuration;
+        if (duration <= 0.f)
+            return;
 
         // Restore fatigue
         const float endurance = stats.getAttribute(ESM::Attribute::Endurance).getModified();

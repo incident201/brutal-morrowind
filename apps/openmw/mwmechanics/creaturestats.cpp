@@ -146,9 +146,24 @@ namespace MWMechanics
                 float agility = getAttribute(ESM::Attribute::Agility).getModified();
                 float endurance = getAttribute(ESM::Attribute::Endurance).getModified();
                 DynamicStat<float> fatigue = getFatigue();
-                float currentToBaseRatio = fatigue.getBase() > 0 ? (fatigue.getCurrent() / fatigue.getBase()) : 0;
-                fatigue.setBase(std::max(0.f, strength + willpower + agility + endurance));
-                fatigue.setCurrent(fatigue.getBase() * currentToBaseRatio, false, true);
+                const float oldBase = fatigue.getBase();
+                const float oldMod = fatigue.getModifier();
+                const float oldMax = fatigue.getModified();
+                const float newBase = std::max(0.f, strength + willpower + agility + endurance);
+                const float newMod = (oldBase > 0.f && oldMod > 0.f) ? newBase * (oldMod / oldBase) : oldMod;
+                fatigue.setBase(newBase);
+                fatigue.setModifier(newMod);
+                if (oldMod > 0.f && oldMax > 0.f)
+                {
+                    const float newMax = fatigue.getModified();
+                    const float ratio = fatigue.getCurrent() / oldMax;
+                    fatigue.setCurrent(newMax * ratio, fatigue.getCurrent() < 0.f, false);
+                }
+                else
+                {
+                    const float currentToBaseRatio = oldBase > 0.f ? (fatigue.getCurrent() / oldBase) : 0.f;
+                    fatigue.setCurrent(newBase * currentToBaseRatio, false, true);
+                }
                 setFatigue(fatigue);
             }
         }

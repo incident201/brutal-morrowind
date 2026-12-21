@@ -2,6 +2,7 @@
 #define OPENMW_MWMECHANICS_BRUTALSTAMINA_H
 
 #include <algorithm>
+#include <cmath>
 
 namespace MWMechanics::BrutalStamina
 {
@@ -25,6 +26,26 @@ namespace MWMechanics::BrutalStamina
     constexpr float PlayerHeavyBlockedFraction = 2.f / 9.f;
     constexpr float NpcChargeGuardMinStaminaFraction = 0.22f;
 
+    // Magic stamina integration (R2 + F2):
+    // - Fortify Fatigue enlarges the effective stamina pool up to +50% via
+    //   DynamicStat::mModifier while keeping action costs and natural regen
+    //   anchored to base fatigue.
+    // - Restore Fatigue splits into sustained passive recovery (Constant Effect,
+    //   Abilities, and temporary effects >= 30s; up to +50% regen, shorter pause,
+    //   better guard-hold recovery) and tactical short bursts (< 30s; capped
+    //   direct refill up to 15%/s). Both are strictly 0% while sprinting.
+    constexpr float FortifyPoolMaxBonus = 0.50f;
+    constexpr float FortifyHalfMagnitude = 60.f;
+    constexpr float SustainedDurationThreshold = 30.f;
+    constexpr float SustainedRegenMaxBonus = 0.50f;
+    constexpr float SustainedHalfMagnitude = 10.f;
+    constexpr float SustainedDelayMaxReduction = 0.45f;
+    constexpr float SustainedBlockRegenBonus = 0.25f;
+    constexpr float NpcSustainedBlockRegenBonus = 0.15f;
+    constexpr float BurstRateMaxFraction = 0.15f;
+    constexpr float BurstHalfMagnitude = 20.f;
+    constexpr float InstantBurstWindow = 1.0f;
+
     // Runtime only: an interrupted action or a saved game never owns an attack queue.
     struct State
     {
@@ -36,6 +57,8 @@ namespace MWMechanics::BrutalStamina
         int mBlockedFastSeries = 0;
         int mFastSeries = 0;
         float mSwingCost = 0.f; // Current stroke's ordinary fee, replaced by a guard fee on contact.
+        float mInstantBurstMagnitude = 0.f; // Rate-limited 1s window for 0s instant Restore Fatigue effects.
+        float mInstantBurstTimeLeft = 0.f;
         bool mExhausted = false;
         bool mGrabAttempted = false; // One opportunity shared by the player's opponents until actual recovery.
         bool mGuardCostPaid = false; // Reset for each independent native melee stroke.
@@ -83,9 +106,103 @@ namespace MWMechanics::BrutalStamina
         return NpcGuardHoldRegenBase + std::clamp(blockSkill, 0.f, 100.f) / NpcGuardHoldRegenBlockDiv;
     }
 
-    inline void delayNpcRecovery(State& state, double now, double delay)
+    inline float fortifyPoolMultiplier(float fortifyMagnitude)
     {
-        state.mRecoveryUntil = std::max(state.mRecoveryUntil, now + delay);
+        const float f = std::max(0.f, fortifyMagnitude);
+        return 1.f + FortifyPoolMaxBonus * (f / (f + FortifyHalfMagnitude));
+    }
+
+    inline float fortifyPoolModifier(float baseFatigue, float fortifyMagnitude)
+    {
+        return std::max(0.f, baseFatigue) * (fortifyPoolMultiplier(fortifyMagnitude) - 1.f);
+    }
+
+    inline float sustainedResponse(float sustainedMagnitude)
+    {
+        const float r = std::max(0.f, sustainedMagnitude);
+        return r / (r + SustainedHalfMagnitude);
+    }
+
+    inline float sustainedRegenMultiplier(float sustainedMagnitude)
+    {
+        return 1.f + SustainedRegenMaxBonus * sustainedResponse(sustainedMagnitude);
+    }
+
+    inline float sustainedDelayMultiplier(float sustainedMagnitude)
+    {
+        return 1.f - SustainedDelayMaxReduction * sustainedResponse(sustainedMagnitude);
+    }
+
+    inline float sustainedBlockRegenAdd(float sustainedMagnitude, bool npc = false)
+    {
+        return (npc ? NpcSustainedBlockRegenBonus : SustainedBlockRegenBonus) * sustainedResponse(sustainedMagnitude);
+    }
+
+    inline float burstRestoreRate(float burstMagnitude)
+    {
+        const float r = std::max(0.f, burstMagnitude);
+        return BurstRateMaxFraction * (r / (r + BurstHalfMagnitude));
+    }
+
+    inline void queueInstantRestore(State& state, float magnitude)
+    {
+        if (magnitude <= 0.f)
+            return;
+        if (state.mInstantBurstTimeLeft <= 0.f)
+            state.mInstantBurstMagnitude = magnitude;
+        else
+            state.mInstantBurstMagnitude += magnitude;
+        state.mInstantBurstTimeLeft = InstantBurstWindow;
+    }
+
+    inline float consumeInstantBurstMagnitude(State& state, float dt)
+    {
+        if (state.mInstantBurstTimeLeft <= 0.f || state.mInstantBurstMagnitude <= 0.f)
+        {
+            state.mInstantBurstMagnitude = 0.f;
+            state.mInstantBurstTimeLeft = 0.f;
+            return 0.f;
+        }
+        const float used = dt > 0.f ? std::min(dt, state.mInstantBurstTimeLeft) : 0.f;
+        const float weight = dt > 0.f ? (used / dt) : 0.f;
+        const float mag = state.mInstantBurstMagnitude * weight;
+        state.mInstantBurstTimeLeft = std::max(0.f, state.mInstantBurstTimeLeft - used);
+        if (state.mInstantBurstTimeLeft <= 0.f)
+            state.mInstantBurstMagnitude = 0.f;
+        return mag;
+    }
+
+    // Synchronize the F2 fortified fatigue modifier and scale current fatigue safely:
+    // - Keeps 0% at 0% and never raises current while exhausted (no equip/unequip refill or exhaustion bypass).
+    // - Preserves 100% fill when buffing at full stamina and shrinks smoothly on expiry (no negative-fatigue knockout).
+    inline bool syncFortifyPool(
+        float baseFatigue, float& modifier, float& current, bool isExhausted, float fortifyMagnitude, bool enabled)
+    {
+        const float base = std::max(0.f, baseFatigue);
+        const float desiredMod = enabled ? fortifyPoolModifier(base, fortifyMagnitude) : 0.f;
+        if (std::abs(desiredMod - modifier) <= 1e-4f)
+            return false;
+        const float oldMax = std::max(0.f, base + modifier);
+        const float newMax = std::max(0.f, base + desiredMod);
+        modifier = desiredMod;
+        if (current > 0.f)
+        {
+            if (isExhausted)
+            {
+                if (newMax < oldMax)
+                    current = std::min(current, newMax);
+            }
+            else if (oldMax > 0.f)
+                current = std::min(newMax, current * (newMax / oldMax));
+            else
+                current = std::min(current, newMax);
+        }
+        return true;
+    }
+
+    inline void delayNpcRecovery(State& state, double now, double delay, float delayScale = 1.f)
+    {
+        state.mRecoveryUntil = std::max(state.mRecoveryUntil, now + delay * std::clamp(delayScale, 0.1f, 1.f));
     }
 
     inline float jumpFraction(float acrobatics, float normalizedEncumbrance)
@@ -129,7 +246,7 @@ namespace MWMechanics::BrutalStamina
     }
 
     // Integrate only the portion of this frame after the recovery delay expires.
-    inline float recoveryDuration(State& state, bool attacking, double now, float duration)
+    inline float recoveryDuration(State& state, bool attacking, double now, float duration, float delayScale = 1.f)
     {
         // A defender lowering its shield must not reset the attacker's series
         // while that attacker continues swinging. Only a real pause resets it.
@@ -140,7 +257,7 @@ namespace MWMechanics::BrutalStamina
         if (attacking)
         {
             state.mLastMeleeAt = now;
-            state.mRecoveryUntil = now + RecoveryDelay;
+            state.mRecoveryUntil = now + RecoveryDelay * std::clamp(delayScale, 0.1f, 1.f);
             return 0.f;
         }
         return static_cast<float>(std::clamp(now - state.mRecoveryUntil, 0., static_cast<double>(duration)));

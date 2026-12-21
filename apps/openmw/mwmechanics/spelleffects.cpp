@@ -19,6 +19,8 @@
 
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/aifollow.hpp"
+#include "../mwmechanics/brutalstamina.hpp"
+#include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/difficultyscaling.hpp"
 #include "../mwmechanics/npcstats.hpp"
 #include "../mwmechanics/spellresistance.hpp"
@@ -794,7 +796,16 @@ namespace MWMechanics
             else if (effect.mEffectId == ESM::MagicEffect::RestoreMagicka)
                 adjustDynamicStat(target, Stats::Magicka, effect.mMagnitude);
             else if (effect.mEffectId == ESM::MagicEffect::RestoreFatigue)
-                adjustDynamicStat(target, Stats::Fatigue, effect.mMagnitude);
+            {
+                if (usesBrutalStaminaRegen(target))
+                {
+                    if (spellParams.hasFlag(ESM::ActiveSpells::Flag_Temporary) && effect.mDuration == 0.f)
+                        BrutalStamina::queueInstantRestore(
+                            target.getClass().getCreatureStats(target).mBrutalStamina, effect.mMagnitude);
+                }
+                else
+                    adjustDynamicStat(target, Stats::Fatigue, effect.mMagnitude);
+            }
             else if (effect.mEffectId == ESM::MagicEffect::SunDamage)
             {
                 //// isInCell shouldn't be needed, but updateActor called during game start
@@ -859,7 +870,11 @@ namespace MWMechanics
             }
             else if (effect.mEffectId == ESM::MagicEffect::FortifyFatigue)
             {
-                if (spellParams.hasFlag(ESM::ActiveSpells::Flag_AffectsBaseValues))
+                if (usesBrutalStaminaPool(target))
+                {
+                    // Applied via syncBrutalFortifyFatigue() after MagicEffects is updated.
+                }
+                else if (spellParams.hasFlag(ESM::ActiveSpells::Flag_AffectsBaseValues))
                     modDynamicStat(target, Stats::Fatigue, effect.mMagnitude);
                 else
                     adjustDynamicStat(target, Stats::Fatigue, effect.mMagnitude, false, true);
@@ -1189,7 +1204,11 @@ namespace MWMechanics
             }
             else if (effect.mEffectId == ESM::MagicEffect::FortifyFatigue)
             {
-                if (spellParams.hasFlag(ESM::ActiveSpells::Flag_AffectsBaseValues))
+                if (usesBrutalStaminaPool(target))
+                {
+                    // Reversed via syncBrutalFortifyFatigue() after MagicEffects is decremented.
+                }
+                else if (spellParams.hasFlag(ESM::ActiveSpells::Flag_AffectsBaseValues))
                     modDynamicStat(target, Stats::Fatigue, -effect.mMagnitude);
                 else
                     adjustDynamicStat(target, Stats::Fatigue, -effect.mMagnitude, true);
@@ -1435,6 +1454,8 @@ namespace MWMechanics
             effect.mMagnitude = magnitude;
             magnitudes.add(EffectKey(effect.mEffectId, effect.getSkillOrAttribute()),
                 EffectParam(effect.mMagnitude - oldMagnitude));
+            if (effect.mEffectId == ESM::MagicEffect::FortifyFatigue && usesBrutalStaminaPool(target))
+                syncBrutalFortifyFatigue(target);
         }
         effect.mTimeLeft -= dt;
         if (applied & ESM::ActiveEffect::Flag_Invalid)
@@ -1459,6 +1480,8 @@ namespace MWMechanics
         auto& magnitudes = target.getClass().getCreatureStats(target).getMagicEffects();
         magnitudes.add(EffectKey(effect.mEffectId, effect.getSkillOrAttribute()), EffectParam(-effect.mMagnitude));
         removeMagicEffect(target, spellParams, effect);
+        if (effect.mEffectId == ESM::MagicEffect::FortifyFatigue && usesBrutalStaminaPool(target))
+            syncBrutalFortifyFatigue(target);
         if (magnitudes.getOrDefault(effect.mEffectId).getMagnitude() <= 0.f)
         {
             auto anim = MWBase::Environment::get().getWorld()->getAnimation(target);
@@ -1473,5 +1496,43 @@ namespace MWMechanics
         const float modifier = magnitudes.getOrDefault(ESM::MagicEffect::Sound).getModifier();
         if (modifier > 0.f)
             playMagicSound(player, modifier);
+    }
+
+    bool usesBrutalStaminaPool(const MWWorld::Ptr& target)
+    {
+        if (target.isEmpty() || !target.getClass().isActor())
+            return false;
+        const auto& game = Settings::game();
+        if (!game.mBrutalEnabled || !game.mBrutalStamina)
+            return false;
+        if (target == getPlayer())
+            return true;
+        return game.mDarkMessiahNpcCombat && usesNpcMelee(target);
+    }
+
+    bool usesBrutalStaminaRegen(const MWWorld::Ptr& target)
+    {
+        return usesBrutalStaminaPool(target) && Settings::game().mBrutalStaminaRegen;
+    }
+
+    void syncBrutalFortifyFatigue(const MWWorld::Ptr& target)
+    {
+        if (target.isEmpty() || !target.getClass().isActor())
+            return;
+        auto& stats = target.getClass().getCreatureStats(target);
+        const bool enabled = usesBrutalStaminaPool(target);
+        const float fortifyMag = enabled
+            ? std::max(0.f, stats.getMagicEffects().getOrDefault(ESM::MagicEffect::FortifyFatigue).getMagnitude())
+            : 0.f;
+        auto fatigue = stats.getFatigue();
+        float mod = fatigue.getModifier();
+        float cur = fatigue.getCurrent();
+        if (BrutalStamina::syncFortifyPool(
+                fatigue.getBase(), mod, cur, stats.mBrutalStamina.mExhausted, fortifyMag, enabled))
+        {
+            fatigue.setModifier(mod);
+            fatigue.setCurrent(cur, cur < 0.f, false);
+            stats.setFatigue(fatigue);
+        }
     }
 }

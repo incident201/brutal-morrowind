@@ -37,6 +37,10 @@ namespace MWMechanics
 
     // Restarts the Sound effect's looping SFX, which is only started when the effect is first applied
     void restoreMagicSound(const MWWorld::Ptr& player);
+
+    bool usesBrutalStaminaPool(const MWWorld::Ptr& target);
+    bool usesBrutalStaminaRegen(const MWWorld::Ptr& target);
+    void syncBrutalFortifyFatigue(const MWWorld::Ptr& target);
 }
 
 #endif
