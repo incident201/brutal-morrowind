@@ -710,14 +710,9 @@ namespace MWClass
 
         if (hasDamage && !attacker.isEmpty())
         {
-            // 'ptr' is losing health. Play a 'hit' voiced dialog entry if not already saying
-            // something, alert the character controller, scripts, etc.
             const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
             const GMST& gmst = getGmst();
-            int chance = store.get<ESM::GameSetting>().find("iVoiceHitOdds")->mValue.getInteger();
             auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-            if (!silentBackstabHit && !(interruptDeathVoice && stats.isDead()) && Misc::Rng::roll0to99(prng) < chance)
-                MWBase::Environment::get().getDialogueManager()->say(ptr, ESM::RefId::stringRefId("hit"));
 
             // Check for knockdown
             float agilityTerm
@@ -774,6 +769,16 @@ namespace MWClass
                 if (!falling && roll < .6f)
                     stats.setHitRecovery(true);
             }
+
+            // Knocked down actors can't speak, so play the pain line after knockdown resolution.
+            // When Brutal is disabled, omw/combat/local.lua handles stagger and hit voice instead.
+            if (Settings::game().mBrutalEnabled && !silentBackstabHit && !(interruptDeathVoice && stats.isDead()))
+            {
+                int chance = store.get<ESM::GameSetting>().find("iVoiceHitOdds")->mValue.getInteger();
+                if (Misc::Rng::roll0to99(prng) < chance)
+                    MWBase::Environment::get().getDialogueManager()->say(ptr, ESM::RefId::stringRefId("hit"));
+            }
+
             reaction.record(stats, healthDamage, weak);
         }
 

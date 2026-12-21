@@ -27,6 +27,7 @@
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/inputmanager.hpp"
+#include "../mwbase/statemanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 
 #include <format>
@@ -79,6 +80,11 @@ namespace MWLua
             { MWGui::GM_Jail, "Jail" },
             { MWGui::GM_QuickKeysMenu, "QuickKeysMenu" },
         };
+
+        bool isAllowedWithoutGame(MWGui::GuiMode mode)
+        {
+            return mode == MWGui::GM_MainMenu || mode == MWGui::GM_Loading || mode == MWGui::GM_LoadingWallpaper;
+        }
 
         const auto nameToMode = [] {
             std::unordered_map<std::string_view, MWGui::GuiMode> res;
@@ -376,13 +382,21 @@ namespace MWLua
             return cursor;
         };
 
-        api["setCursor"]
-            = [luaManager = context.mLuaManager](sol::optional<std::shared_ptr<LuaUi::CursorResource>> cursor) {
-                  luaManager->addAction([cursor = std::move(cursor)] {
-                      MWBase::Environment::get().getWindowManager()->setLuaCursorOverride(
-                          cursor ? (*cursor)->resourceName() : "");
-                  });
-              };
+        api["setCursor"] = [luaManager = context.mLuaManager](const sol::object& value) {
+            std::shared_ptr<LuaUi::CursorResource> cursor;
+            if (value != sol::nil)
+            {
+                // The check of a by-value shared_ptr reads the destructor slot of a unique usertype before it
+                // compares the metatable, past the end of a smaller userdata. The check of a reference does not.
+                if (!value.is<const std::shared_ptr<LuaUi::CursorResource>&>())
+                    throw std::runtime_error("CursorResource or nil expected");
+                cursor = value.as<const std::shared_ptr<LuaUi::CursorResource>&>();
+            }
+            luaManager->addAction([cursor = std::move(cursor)] {
+                MWBase::Environment::get().getWindowManager()->setLuaCursorOverride(
+                    cursor ? cursor->resourceName() : "");
+            });
+        };
         api["getCursor"] = [luaManager = context.mLuaManager, windowManager, menu]() {
             auto cursor = luaManager->uiResourceManager()->findCursor(windowManager->getCurrentCursorName());
             return cursor && (!menu || cursor->mPersistent) ? std::move(cursor) : nullptr;
@@ -411,6 +425,11 @@ namespace MWLua
                   std::vector<MWGui::GuiMode> newStack(modes.size());
                   for (unsigned i = 0; i < newStack.size(); ++i)
                       newStack[i] = nameToMode.at(LuaUtil::cast<std::string_view>(modes[LuaUtil::toLuaIndex(i)]));
+                  if (MWBase::Environment::get().getStateManager()->getState() == MWBase::StateManager::State_NoGame)
+                      for (MWGui::GuiMode mode : newStack)
+                          if (!isAllowedWithoutGame(mode))
+                              throw std::logic_error(
+                                  std::format("Can't open UI mode {} when no game is loaded", modeToName.at(mode)));
                   luaManager->addAction(
                       [windowManager, newStack = std::move(newStack), arg = std::move(arg)]() {
                           MWWorld::Ptr ptr;
