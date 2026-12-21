@@ -971,7 +971,8 @@ namespace MWRender
         const auto solveTarget = [&](const osg::Matrixf& hand, float swivel, unsigned* evaluations = nullptr) {
             if (evaluations)
                 ++*evaluations;
-            auto solution = solveGuardJoint(rig, hand, swivel);
+            const auto fit = prepareGuardJoint(rig, hand, swivel);
+            auto solution = fit.solve();
             if (!pose.shield && std::abs(solution.metrics.foreTwist) > 39.9f)
             {
                 // Keep the target inside the unchanged hard 40-degree limit.
@@ -981,7 +982,7 @@ namespace MWRender
                 // anatomical test or clipping a final joint after publication.
                 if (evaluations)
                     ++*evaluations;
-                solution = solveGuardJoint(rig, hand, swivel, std::copysign(39.9f, solution.metrics.foreTwist));
+                solution = fit.solve(std::copysign(39.9f, solution.metrics.foreTwist));
             }
             return solution;
         };

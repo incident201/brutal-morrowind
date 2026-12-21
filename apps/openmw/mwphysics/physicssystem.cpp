@@ -2666,26 +2666,79 @@ namespace MWPhysics
                 sample.deadAge = 0.f;
             }
             sample.elapsed += duration;
-            // Distant peaceful actors still need limb momentum if killed from range.
-            // Sample them at 10 Hz instead of discarding their history entirely.
-            if (hasPlayer && !stats.getAiSequence().isInCombat())
+            // Keep the first pose and every nearby/combat pose. Stagger only the
+            // subsequent 10 Hz samples of distant bystanders. The phase clock
+            // must never replace the actual time between poses used for velocity.
+            const bool passive = hasPlayer && !stats.getAiSequence().isInCombat()
+                && (actor->getPosition() - playerPos).length2() > maxPassiveSampleDistSq;
+            if (passive)
             {
-                const osg::Vec3f delta = actor->getPosition() - playerPos;
-                if (delta.length2() > maxPassiveSampleDistSq && !sample.bones.empty() && sample.elapsed < .1f)
-                    continue;
+                constexpr float period = .1f;
+                if (sample.bones.empty() || sample.passiveDelay <= 0.f || duration >= period)
+                {
+                    // A coprime stride spreads even a small group loaded together.
+                    mPassiveSampleSlot = (mPassiveSampleSlot + 13) % 32;
+                    sample.passiveDelay = period * (mPassiveSampleSlot + .5f) / 32.f;
+                }
+                else
+                {
+                    sample.passiveDelay -= duration;
+                    if (sample.passiveDelay > 0.f)
+                        continue;
+                    sample.passiveDelay += period;
+                }
             }
+            else
+                sample.passiveDelay = 0.f;
             auto* animation = world->getAnimation(ptr);
             if (!animation) { mRagdollAnimation.erase(ref); continue; }
             const CreatureRig* rig = isCreature ? findCreatureRig(ptr, &rigBuildBudget) : nullptr;
             if (isCreature && !rig) { mRagdollAnimation.erase(ref); continue; }
+            // Read the scene root through the same live world-path convention
+            // as getBoneWorldMatrix, rather than mixing record/physics coordinates
+            // with the evaluated rendered bones.
+            const auto* root = ptr.getRefData().getBaseNode();
+            if (!root) { mRagdollAnimation.erase(ref); continue; }
+            const auto paths = root->getParentalNodePaths();
+            if (paths.empty()) { mRagdollAnimation.erase(ref); continue; }
+            const osg::Matrix rootWorld = SceneUtil::computeLocalToWorldUnmasked(paths.front());
+            bool finiteRoot = true;
+            for (int i = 0; i < 16; ++i)
+                finiteRoot = finiteRoot && std::isfinite(static_cast<float>(rootWorld.ptr()[i]));
+            if (!finiteRoot) { mRagdollAnimation.erase(ref); continue; }
+            const osg::Vec3f renderedRootPosition = rootWorld.getTrans();
+
+            // Reuse the common prefix of all bone paths within this pose only.
+            // Apply transforms in the same order and precision as the unmasked
+            // visitor. Unusual subgraphs retain OSG's original path selection.
+            const auto boneWorld = [&](std::string_view name) -> std::optional<osg::Matrixf> {
+                const auto* node = animation->getNode(name);
+                if (!node)
+                    return std::nullopt;
+                std::array<const osg::Transform*, 32> chain;
+                std::size_t count = 0;
+                for (; node != root; node = node->getParent(0))
+                {
+                    if (node->getNumParents() != 1 || node->asCamera() || count == chain.size())
+                        return animation->getBoneWorldMatrix(name);
+                    if (const auto* transform = node->asTransform())
+                        chain[count++] = transform;
+                }
+                auto matrix = rootWorld;
+                while (count)
+                    chain[--count]->computeLocalToWorldMatrix(matrix, nullptr);
+                return osg::Matrixf(matrix);
+            };
             auto& bones = sample.scratchBones;
-            bones.clear();
+            // NPCs always overwrite the same required bones. Creature rigs can change.
+            if (rig)
+                bones.clear();
             bool missingBone = false;
             if (rig)
             {
                 for (const auto& part : rig->mParts)
                 {
-                    const auto bone = animation->getBoneWorldMatrix(part.mBone);
+                    const auto bone = boneWorld(part.mBone);
                     if (!bone) { missingBone = true; break; }
                     bones[part.mBone] = *bone;
                 }
@@ -2694,25 +2747,12 @@ namespace MWPhysics
             {
                 for (const auto& name : Ragdoll::getRequiredBones())
                 {
-                    const auto bone = animation->getBoneWorldMatrix(name);
+                    const auto bone = boneWorld(name);
                     if (!bone) { missingBone = true; break; }
                     bones[name] = *bone;
                 }
             }
             if (missingBone) { mRagdollAnimation.erase(ref); continue; }
-            // Read the scene root through the same live world-path convention
-            // as getBoneWorldMatrix, rather than mixing record/physics coordinates
-            // with the evaluated rendered bones.
-            const auto* root = ptr.getRefData().getBaseNode();
-            if (!root) { mRagdollAnimation.erase(ref); continue; }
-            const auto paths = root->getParentalNodePaths();
-            if (paths.empty()) { mRagdollAnimation.erase(ref); continue; }
-            const osg::Matrixf rootWorld = SceneUtil::computeLocalToWorldUnmasked(paths.front());
-            bool finiteRoot = true;
-            for (int i = 0; i < 16; ++i)
-                finiteRoot = finiteRoot && std::isfinite(rootWorld.ptr()[i]);
-            if (!finiteRoot) { mRagdollAnimation.erase(ref); continue; }
-            const auto renderedRootPosition = rootWorld.getTrans();
             sample.motion = sample.bones.empty() ? Ragdoll::BoneMotion{}
                 : (rig
                     ? Ragdoll::sampleCreatureAnimationMotion(*rig, sample.bones, bones,

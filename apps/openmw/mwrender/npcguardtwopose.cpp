@@ -137,6 +137,46 @@ namespace MWRender
             bool reachable = false, natural = false;
         };
 
+        unsigned solvePairedArm(PairedSolution& result, unsigned side, const GuardJointSource& rig,
+            const osg::Matrixf& handFromItem, float swivel, std::optional<float> pronation, float swivelStep)
+        {
+            unsigned calls = 0;
+            const auto goal = handFromItem * result.itemActor * osg::Matrixf::inverse(rig.metricToActor);
+            float best = std::numeric_limits<float>::infinity();
+            for (float step : { 0.f, -1.f, 1.f, -2.f, 2.f, -3.f, 3.f })
+            {
+                if (swivelStep == 0.f && step != 0.f)
+                    break;
+                const float offset = step * swivelStep;
+                const float angle = swivel + offset;
+                const auto solution = solveGuardJoint(rig, goal, angle, pronation);
+                ++calls;
+                const float score = solution.metrics.score() + std::abs(offset) * .005f;
+                const bool feasible = solution.metrics.natural() && solution.metrics.reach < .01f;
+                if (feasible || score < best)
+                {
+                    best = score;
+                    result.arms[side] = solution;
+                    result.swivel[side] = angle;
+                    result.pronation[side] = solution.metrics.foreTwist;
+                }
+                if (feasible)
+                    break;
+            }
+            return calls;
+        }
+
+        void measurePairedGrip(PairedSolution& result, const std::array<GuardJointSource, 2>& rigs,
+            const std::array<osg::Matrixf, 2>& handFromItem)
+        {
+            const auto actualItem = rigs[0].itemToHand * result.arms[0].world[2] * rigs[0].metricToActor;
+            const auto actualLeft = result.arms[1].world[2] * rigs[1].metricToActor;
+            result.gripError = matrixError(actualLeft * osg::Matrixf::inverse(actualItem), handFromItem[1]);
+            result.reachable
+                = result.arms[0].metrics.reach < .02f && result.arms[1].metrics.reach < .02f && result.gripError < .02f;
+            result.natural = result.reachable && result.arms[0].metrics.natural() && result.arms[1].metrics.natural();
+        }
+
         PairedSolution solvePaired(const std::array<GuardJointSource, 2>& rigs, const osg::Matrixf& itemActor,
             const std::array<osg::Matrixf, 2>& handFromItem, const std::array<float, 2>& swivel,
             const std::optional<std::array<float, 2>>& pronation = {}, float swivelStep = 0.f,
@@ -147,37 +187,9 @@ namespace MWRender
             result.itemActor = itemActor;
             result.swivel = swivel;
             for (unsigned side = 0; side < 2; ++side)
-            {
-                const auto goal = handFromItem[side] * itemActor * osg::Matrixf::inverse(rigs[side].metricToActor);
-                float best = std::numeric_limits<float>::infinity();
-                for (float step : { 0.f, -1.f, 1.f, -2.f, 2.f, -3.f, 3.f })
-                {
-                    if (swivelStep == 0.f && step != 0.f)
-                        break;
-                    const float offset = step * swivelStep;
-                    const float angle = swivel[side] + offset;
-                    const auto solution = solveGuardJoint(
-                        rigs[side], goal, angle, pronation ? std::optional<float>((*pronation)[side]) : std::nullopt);
-                    ++calls;
-                    const float score = solution.metrics.score() + std::abs(offset) * .005f;
-                    const bool feasible = solution.metrics.natural() && solution.metrics.reach < .01f;
-                    if (feasible || score < best)
-                    {
-                        best = score;
-                        result.arms[side] = solution;
-                        result.swivel[side] = angle;
-                        result.pronation[side] = solution.metrics.foreTwist;
-                    }
-                    if (feasible)
-                        break;
-                }
-            }
-            const auto actualItem = rigs[0].itemToHand * result.arms[0].world[2] * rigs[0].metricToActor;
-            const auto actualLeft = result.arms[1].world[2] * rigs[1].metricToActor;
-            result.gripError = matrixError(actualLeft * osg::Matrixf::inverse(actualItem), handFromItem[1]);
-            result.reachable
-                = result.arms[0].metrics.reach < .02f && result.arms[1].metrics.reach < .02f && result.gripError < .02f;
-            result.natural = result.reachable && result.arms[0].metrics.natural() && result.arms[1].metrics.natural();
+                calls += solvePairedArm(result, side, rigs[side], handFromItem[side], swivel[side],
+                    pronation ? std::optional<float>((*pronation)[side]) : std::nullopt, swivelStep);
+            measurePairedGrip(result, rigs, handFromItem);
             if (evaluations)
                 *evaluations += (calls + 1) / 2;
             return result;
@@ -312,14 +324,15 @@ namespace MWRender
                     if (evaluations >= limit)
                         break;
                     const float swivel = angle * sign;
-                    const auto zero = solveGuardJoint(rigs[side], goal, swivel, 0.f);
+                    const auto fit = prepareGuardJoint(rigs[side], goal, swivel);
+                    const auto zero = fit.solve(0.f);
                     ++evaluations;
                     const float lower = std::max(-39.9f, zero.metrics.wristTwist - 44.9f),
                                 upper = std::min(39.9f, zero.metrics.wristTwist + 44.9f);
                     if (lower > upper)
                         continue;
                     const float pronation = std::clamp(0.f, lower, upper);
-                    const auto pose = solveGuardJoint(rigs[side], goal, swivel, pronation);
+                    const auto pose = pronation == 0.f ? zero : fit.solve(pronation);
                     const bool feasible = pose.metrics.natural() && pose.metrics.reach < .02f;
                     const bool preferred = feasible && wideHeadArmPreferred(rigs[side], pose, style.palmMcp[side]);
                     const float cost = pose.metrics.score() + wideHeadArmCost(rigs[side], pose, style.palmMcp[side]);
@@ -381,7 +394,8 @@ namespace MWRender
                     if (std::abs(offset) > swivelLimit)
                         break;
                     const float swivel = previous.swivel[side] + offset;
-                    const auto zero = solveGuardJoint(rigs[side], goal, swivel, 0.f);
+                    const auto fit = prepareGuardJoint(rigs[side], goal, swivel);
+                    const auto zero = fit.solve(0.f);
                     ++calls;
                     if (step == 0)
                     {
@@ -400,7 +414,7 @@ namespace MWRender
                     if (lower > upper)
                         continue;
                     const float pronation = std::clamp(previous.pronation[side], lower, upper);
-                    const auto pose = pronation == 0.f ? zero : solveGuardJoint(rigs[side], goal, swivel, pronation);
+                    const auto pose = pronation == 0.f ? zero : fit.solve(pronation);
                     if (pronation != 0.f)
                         ++calls;
                     if (!pose.metrics.natural() || pose.metrics.reach >= .02f
@@ -1482,9 +1496,18 @@ namespace MWRender
                     const auto evaluate = [&](const Choice& choice) {
                         if (audit.searchCandidates >= 260)
                             return;
-                        auto solution = solvePaired(rigs, candidateItem(choice.witness, choice.turn, choice.offset),
-                            handFromItem, { 0.f, 0.f }, {}, 30.f);
                         ++audit.searchCandidates;
+                        PairedSolution solution;
+                        solution.itemActor = candidateItem(choice.witness, choice.turn, choice.offset);
+                        // Test the support hand first. The other arm and grip error
+                        // only add cost. Never prune a potentially natural pair:
+                        // it wins even over a cheaper, infeasible alternative.
+                        solvePairedArm(solution, 1, rigs[1], handFromItem[1], 0.f, {}, 30.f);
+                        const auto& support = solution.arms[1].metrics;
+                        if ((!support.natural() || support.reach >= .02f) && support.score() >= best)
+                            return;
+                        solvePairedArm(solution, 0, rigs[0], handFromItem[0], 0.f, {}, 30.f);
+                        measurePairedGrip(solution, rigs, handFromItem);
                         const float score = solution.arms[0].metrics.score() + solution.arms[1].metrics.score()
                             + solution.gripError * 1000.f;
                         if (solution.natural || (!desired.natural && score < best))

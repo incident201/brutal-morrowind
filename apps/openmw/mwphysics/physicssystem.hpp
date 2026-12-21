@@ -670,7 +670,9 @@ namespace MWPhysics
             osg::Vec3f renderedRootPosition;
             float deadAge = 0.f;
             float elapsed = 0.f;
+            float passiveDelay = 0.f;
         };
+        unsigned mPassiveSampleSlot = 0;
         std::unordered_map<const MWWorld::LiveCellRefBase*, RagdollAnimationSample> mRagdollAnimation;
 
         std::map<Object*, bool> mAnimatedObjects; // stores pointers to elements in mObjects

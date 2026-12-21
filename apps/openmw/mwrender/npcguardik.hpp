@@ -610,9 +610,12 @@ namespace MWRender::NpcGuardIk
         osg::Matrixf foreLocal(float flex, float pronation) const
         {
             auto result = foreZeroRotation * osg::Matrixf::rotate(flex, upperHingeLocal);
-            auto direction = osg::Matrixf::transform3x3(osg::Vec3f(arm.source[2].getTrans()), result);
-            direction.normalize();
-            result = result * osg::Matrixf::rotate(pronation, direction);
+            if (pronation != 0.f)
+            {
+                auto direction = osg::Matrixf::transform3x3(osg::Vec3f(arm.source[2].getTrans()), result);
+                direction.normalize();
+                result = result * osg::Matrixf::rotate(pronation, direction);
+            }
             result.setTrans(arm.source[1].getTrans());
             return result;
         }
@@ -620,16 +623,20 @@ namespace MWRender::NpcGuardIk
         GuardJointMetrics measure(
             const std::array<osg::Matrixf, 3>& local, const std::array<osg::Matrixf, 3>& world, float reach) const
         {
+            return measure(local, world, reach, jointAngles(upperRotation, local[0], upperAxis).twist);
+        }
+
+        GuardJointMetrics measure(const std::array<osg::Matrixf, 3>& local, const std::array<osg::Matrixf, 3>& world,
+            float reach, float upperTwist) const
+        {
             GuardJointMetrics result;
             const auto wrist = jointAngles(handRotation, local[2], wristAxis);
             result.wristSwing = wrist.swing;
             result.wristTwist = wrist.twist;
-            result.upperTwist = jointAngles(upperRotation, local[0], upperAxis).twist;
+            result.upperTwist = upperTwist;
             osg::Vec3f upper = world[1].getTrans() - world[0].getTrans();
             upper.normalize();
-            osg::Vec3f authoredUpper = osg::Matrixf::transform3x3(osg::Vec3f(arm.source[1].getTrans()), upperRotation);
-            authoredUpper.normalize();
-            result.upperSwing = osg::RadiansToDegrees(std::acos(std::clamp(upper * authoredUpper, -1.f, 1.f)));
+            result.upperSwing = osg::RadiansToDegrees(std::acos(std::clamp(upper * upperAxis, -1.f, 1.f)));
             result.inward
                 = std::max(-osg::Vec3f(world[1].getTrans() - world[0].getTrans()) * outward - upperLength * .25f, 0.f);
             const auto handWorld = world[2] * metricToWorld;
@@ -698,13 +705,59 @@ namespace MWRender::NpcGuardIk
         GuardJointMetrics metrics;
     };
 
-    // Position, elbow swivel and wrist orientation are solved together.
-    // The authored Hand-local frame defines a neutral loaded grip; its
-    // inverse gives the forearm frame that would keep that wrist unchanged.
-    inline GuardJointPose solveGuardJoint(const GuardJointSource& source, const osg::Matrixf& requestedHand,
-        float swivelDegrees, std::optional<float> pronationDegrees = {})
+    // A hand target and elbow swivel fix the upper arm. Only the forearm
+    // and wrist change while sharing twist or retrying at a joint limit.
+    struct GuardJointFit
     {
-        GuardJointPose result;
+        const GuardJointSource& source;
+        osg::Vec3d target;
+        osg::Vec3f elbow, foreAxis;
+        osg::Matrixf hand, fore, upperInverse, upperLocal, upperWorld;
+        float upperTwist;
+
+        GuardJointPose evaluate(const osg::Matrixf& foreWorld) const
+        {
+            GuardJointPose candidate;
+            candidate.local = { upperLocal, foreWorld * upperInverse, hand * osg::Matrixf::inverse(foreWorld) };
+            candidate.world[0] = upperWorld;
+            for (unsigned i = 1; i < 3; ++i)
+            {
+                candidate.local[i] = osg::Matrixf::rotate(candidate.local[i].getRotate());
+                candidate.local[i].setTrans(source.arm.source[i].getTrans());
+                candidate.world[i] = candidate.local[i] * candidate.world[i - 1];
+            }
+            candidate.metrics = source.measure(
+                candidate.local, candidate.world, (target - candidate.world[2].getTrans()).length(), upperTwist);
+            return candidate;
+        }
+
+        GuardJointPose solve(float pronationDegrees) const
+        {
+            return evaluate(fore * osg::Matrixf::translate(-elbow)
+                * osg::Matrixf::rotate(osg::DegreesToRadians(pronationDegrees), foreAxis)
+                * osg::Matrixf::translate(elbow));
+        }
+
+        GuardJointPose solve() const
+        {
+            auto result = evaluate(fore);
+            if (std::abs(result.metrics.wristTwist) > 20.f)
+            {
+                const float amount = std::min(std::abs(result.metrics.wristTwist), 40.f);
+                for (float sign : { -1.f, 1.f })
+                {
+                    const auto candidate = solve(amount * sign);
+                    if (candidate.metrics.score() < result.metrics.score())
+                        result = candidate;
+                }
+            }
+            return result;
+        }
+    };
+
+    inline GuardJointFit prepareGuardJoint(
+        const GuardJointSource& source, const osg::Matrixf& requestedHand, float swivelDegrees)
+    {
         auto hand = requestedHand;
         const osg::Vec3f shoulder = source.arm.world[0].getTrans();
         osg::Vec3f axis = hand.getTrans() - shoulder;
@@ -759,46 +812,19 @@ namespace MWRender::NpcGuardIk
         const auto turn = osg::Matrixf::rotate(upperSwing) * osg::Matrixf::rotate(upperRoll, desiredUpper);
         const auto upper = neutralUpper * osg::Matrixf::translate(-shoulder) * turn * osg::Matrixf::translate(shoulder);
         const float flex = std::atan2(desiredHinge * (desiredUpper ^ desiredFore), desiredUpper * desiredFore);
-        auto fore = source.foreLocal(flex, 0.f) * upper;
-        const auto evaluate = [&](const osg::Matrixf& foreWorld) {
-            GuardJointPose candidate;
-            candidate.local = { upper * source.parentInverse, foreWorld * osg::Matrixf::inverse(upper),
-                hand * osg::Matrixf::inverse(foreWorld) };
-            for (unsigned i = 0; i < 3; ++i)
-            {
-                candidate.local[i] = osg::Matrixf::rotate(candidate.local[i].getRotate());
-                candidate.local[i].setTrans(source.arm.source[i].getTrans());
-                candidate.world[i] = candidate.local[i] * (i ? candidate.world[i - 1] : source.arm.parent);
-            }
-            candidate.metrics = source.measure(
-                candidate.local, candidate.world, (requestedHand.getTrans() - candidate.world[2].getTrans()).length());
-            return candidate;
-        };
-        if (pronationDegrees)
-        {
-            osg::Vec3f foreAxis = wrist - elbow;
-            foreAxis.normalize();
-            return evaluate(fore * osg::Matrixf::translate(-elbow)
-                * osg::Matrixf::rotate(osg::DegreesToRadians(*pronationDegrees), foreAxis)
-                * osg::Matrixf::translate(elbow));
-        }
-        result = evaluate(fore);
-        if (std::abs(result.metrics.wristTwist) > 20.f)
-        {
-            osg::Vec3f foreAxis = wrist - elbow;
-            foreAxis.normalize();
-            const float amount = std::min(std::abs(result.metrics.wristTwist), 40.f);
-            for (float sign : { -1.f, 1.f })
-            {
-                const auto shared = fore * osg::Matrixf::translate(-elbow)
-                    * osg::Matrixf::rotate(osg::DegreesToRadians(amount * sign), foreAxis)
-                    * osg::Matrixf::translate(elbow);
-                const auto candidate = evaluate(shared);
-                if (candidate.metrics.score() < result.metrics.score())
-                    result = candidate;
-            }
-        }
-        return result;
+        const auto fore = source.foreLocal(flex, 0.f) * upper;
+        auto upperLocal = osg::Matrixf::rotate((upper * source.parentInverse).getRotate());
+        upperLocal.setTrans(source.arm.source[0].getTrans());
+        return { source, requestedHand.getTrans(), elbow, desiredFore, hand, fore, osg::Matrixf::inverse(upper),
+            upperLocal, upperLocal * source.arm.parent,
+            jointAngles(source.upperRotation, upperLocal, source.upperAxis).twist };
+    }
+
+    inline GuardJointPose solveGuardJoint(const GuardJointSource& source, const osg::Matrixf& requestedHand,
+        float swivelDegrees, std::optional<float> pronationDegrees = {})
+    {
+        const auto fit = prepareGuardJoint(source, requestedHand, swivelDegrees);
+        return pronationDegrees ? fit.solve(*pronationDegrees) : fit.solve();
     }
 }
 
