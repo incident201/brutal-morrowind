@@ -1380,11 +1380,8 @@ namespace MWMechanics
         const auto mechanicsManager = MWBase::Environment::get().getMechanicsManager();
         const auto world = MWBase::Environment::get().getWorld();
 
-        if (actorClass.isClass(ptr, "Guard") && (Settings::game().mBrutalEnabled
-                || creatureStats.mBrutalAdrenalineArrestCombat))
-            updateBrutalAdrenalineArrest(ptr, cachedAllies);
-
-        if (actorClass.isClass(ptr, "Guard") && !creatureStats.getAiSequence().isInPursuit()
+        const bool isGuard = actorClass.isClass(ptr, "Guard");
+        if (isGuard && !creatureStats.getAiSequence().isInPursuit()
             && !creatureStats.getAiSequence().isInCombat()
             && creatureStats.getMagicEffects().getOrDefault(ESM::MagicEffect::CalmHumanoid).getMagnitude() == 0)
         {
@@ -1414,6 +1411,10 @@ namespace MWMechanics
             }
         }
 
+        // A newly stacked pursuit can reach the player in this same update.
+        if (isGuard && (Settings::game().mBrutalEnabled || creatureStats.mBrutalAdrenalineArrestCombat))
+            updateBrutalAdrenalineArrest(ptr, cachedAllies);
+
         // if I was a witness to a crime
         if (npcStats.getCrimeId() != -1)
         {
@@ -1421,7 +1422,7 @@ namespace MWMechanics
             if (npcStats.getCrimeId() <= world->getPlayer().getCrimeId())
             {
                 // Calm witness down
-                if (ptr.getClass().isClass(ptr, "Guard"))
+                if (isGuard)
                     creatureStats.getAiSequence().stopPursuit();
                 stopCombat(ptr);
 

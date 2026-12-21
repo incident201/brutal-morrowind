@@ -74,8 +74,11 @@ namespace MWMechanics
             const auto& targetStats = target.getClass().getCreatureStats(target);
             if (Settings::game().mBrutalEnabled && targetStats.inPairedAnimation())
                 return false;
-            MWBase::Environment::get().getWindowManager()->pushGuiMode(
-                MWGui::GM_Dialogue, actor); // Arrest player when reached
+            // Another guard may already have opened the arrest dialogue this frame.
+            const auto windowManager = MWBase::Environment::get().getWindowManager();
+            if (windowManager->containsMode(MWGui::GM_Dialogue))
+                return false;
+            windowManager->pushGuiMode(MWGui::GM_Dialogue, actor);
             return true;
         }
 
