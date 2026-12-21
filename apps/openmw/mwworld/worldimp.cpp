@@ -2521,8 +2521,16 @@ namespace MWWorld
         const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
         const float bootRadius = 8.5f * heightScale;
 
-        const StrikeContact hit = sweepPlayerStrike(player, input.mHipWorld, input.mPrevBoot, input.mCurrBoot,
-            bootRadius, input.mRagdollEnabled, input.mDynamicProps, kickDir.z() < -0.35f && input.mKickTime >= 0.24f);
+        // The animation samples the midpoint between ankle and toe. Give
+        // the toe a little extra forward reach as the leg straightens,
+        // keeping the chamber, floor stomps and lateral clearance intact.
+        const float extension = (input.mCurrBoot - player.getRefData().getPosition().asVec3()) * aimHoriz / heightScale;
+        const float toeReach = forwardStrike && !low
+            ? 8.f * heightScale * std::clamp((extension - 42.f) / 24.f, 0.f, 1.f)
+            : 0.f;
+        const StrikeContact hit = sweepPlayerStrike(player, input.mHipWorld, input.mPrevBoot,
+            input.mCurrBoot + aimHoriz * toeReach, bootRadius, input.mRagdollEnabled, input.mDynamicProps,
+            kickDir.z() < -0.35f && input.mKickTime >= 0.24f);
         return resolvePlayerStrike(player, hit, kickDir, aimHoriz, input, false);
     }
 
