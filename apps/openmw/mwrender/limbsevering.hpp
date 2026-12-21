@@ -76,6 +76,7 @@ namespace MWRender
         float reconstructionError = 0;
         double preparationMilliseconds = 0;
         int failure = 0;
+        unsigned failedCutBit = 0;
         bool committed = false;
 
         static osg::ref_ptr<osg::Node> visibilityTarget(const osg::NodePath& path);

@@ -1149,15 +1149,17 @@ namespace MWRender
         if (!mPtr.getClass().isNpc() || mask != CutLayout::Head || mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
             return rebuildCuts(mask, &*layout);
 
+        if (rebuildCuts(mask, &*layout))
+            return true;
+        // Older saves may store a standalone decapitation plane solved outside
+        // the shared skin partition. Fall back to the standalone head path.
         mStandaloneCut = std::make_unique<CutLayout>(*layout);
         mRestoredHeadInNeck = (*layout)[mask].childInParent;
         if (setHeadSevered(true))
             return true;
         mStandaloneCut.reset();
         mRestoredHeadInNeck.reset();
-        // An equipment change may have replaced a modular seam with a
-        // continuous surface since the actor was first cut.
-        return rebuildCuts(mask, &*layout);
+        return false;
     }
 
     std::string ActorAnimation::getHeadCutPoseData() const
@@ -1262,6 +1264,9 @@ namespace MWRender
     {
         mCutSeed = 0;
         mFailedCutMask = 0;
+        mFailedFixedCutMask = 0;
+        mFailedLegCutMask = 0;
+        mFailedLegPoseHash = 0;
         mStandaloneCut.reset();
         clearCutBloodFlow();
         mDecapitation.reset();
@@ -1287,17 +1292,18 @@ namespace MWRender
         // geometry for their first cut, later cuts and old saves alike.
         if (!mPtr.getClass().isNpc())
             return rebuildCuts(LimbSeveringGeometry::Head);
+        // Prefer the shared bind-pose skin partition for fresh NPC head cuts
+        // so neck planes are validated against collars/garments upfront and
+        // stay compatible with subsequent limb and torso cuts.
+        if (!mStandaloneCut && !mRestoredHeadInNeck && rebuildCuts(LimbSeveringGeometry::Head))
+            return true;
         const int previous = mDecapitationFailure;
         const bool result = rebuildStandaloneHead();
-        // Open shirt collars and layered sleeves can cross an otherwise
-        // valid neck plane. Try the same closed partition as a second cut
-        // before rejecting this hit or waiting for the body to move.
-        if (!result && !mStandaloneCut && !mRestoredHeadInNeck && rebuildCuts(LimbSeveringGeometry::Head))
-            return true;
         if (!result && !mStandaloneCut && previous != mDecapitationFailure)
             Log(Debug::Warning) << "Procedural head separation unavailable, stage " << mDecapitationFailure;
         if (result)
         {
+            mFailedCutMask &= ~LimbSeveringGeometry::Head;
             rememberHeadCut();
             mRestoredHeadInNeck.reset();
             refreshDetachedVisibilityNodes();
@@ -1611,6 +1617,38 @@ namespace MWRender
             }
         };
 
+        osg::ref_ptr<osg::Geometry> copySnapshotGeometry(const osg::Geometry& source)
+        {
+            const auto* vertices = dynamic_cast<const osg::Vec3Array*>(source.getVertexArray());
+            if (!vertices)
+                return {};
+            osg::ref_ptr<osg::Geometry> copy = new osg::Geometry;
+            copy->setUseVertexBufferObjects(false);
+            if (const auto* srcState = source.getStateSet())
+                copy->setStateSet(new osg::StateSet(*srcState, osg::CopyOp::DEEP_COPY_USERDATA));
+            copy->setVertexArray(new osg::Vec3Array(vertices->begin(), vertices->end()));
+            if (const auto* normals = dynamic_cast<const osg::Vec3Array*>(source.getNormalArray()))
+                copy->setNormalArray(new osg::Vec3Array(normals->begin(), normals->end()),
+                    static_cast<osg::Array::Binding>(normals->getBinding()));
+            if (const auto* colors = source.getColorArray())
+                copy->setColorArray(const_cast<osg::Array*>(colors), colors->getBinding());
+            for (unsigned unit = 0; unit < 8; ++unit)
+            {
+                if (const auto* tex = source.getTexCoordArray(unit))
+                {
+                    if (unit == 7)
+                    {
+                        if (const auto* tangents = dynamic_cast<const osg::Vec4Array*>(tex))
+                            copy->setTexCoordArray(7, new osg::Vec4Array(tangents->begin(), tangents->end()));
+                    }
+                    else
+                        copy->setTexCoordArray(unit, const_cast<osg::Array*>(tex));
+                }
+            }
+            copy->setPrimitiveSetList(source.getPrimitiveSetList());
+            return copy;
+        }
+
         bool snapshotCollectedDrawable(const CollectedDrawable& item,
             const CutSources& sources, DecapitationGeometry::Snapshot& out)
         {
@@ -1625,7 +1663,9 @@ namespace MWRender
             {
                 if (!morph->getSourceGeometry())
                     return false;
-                geometry = new osg::Geometry(*morph->getSourceGeometry(), osg::CopyOp::DEEP_COPY_ALL);
+                geometry = copySnapshotGeometry(*morph->getSourceGeometry());
+                if (!geometry)
+                    return false;
                 auto* v = dynamic_cast<osg::Vec3Array*>(geometry->getVertexArray());
                 const auto& targets = morph->getMorphTargetList();
                 if (v && !targets.empty())
@@ -1641,7 +1681,7 @@ namespace MWRender
             }
             else if (auto* plain = item.drawable->asGeometry())
             {
-                geometry = new osg::Geometry(*plain, osg::CopyOp::DEEP_COPY_ALL);
+                geometry = copySnapshotGeometry(*plain);
             }
             if (!geometry)
                 return false;
@@ -1754,10 +1794,15 @@ namespace MWRender
         const bool npc = mPtr.getClass().isNpc();
         const bool werewolf = npc && mPtr.getClass().getNpcStats(mPtr).isWerewolf();
         const unsigned freshMask = mask & ~cutMask() & ~(restored ? restored->mask : 0u);
+        // If an already-committed bind-pose cut failed validation under the
+        // current equipment, no subsequent cut can succeed until equipment changes.
+        if (!restored && freshMask != 0u && (cutMask() & mFailedFixedCutMask) != 0u)
+            return false;
         // Bind-skeleton cuts (head/waist/arms on NPCs, and all creature cuts) are
         // deterministic for the current equipment. Skip repeated rebuilds after a
         // geometry rejection (e.g. non-manifold third-party armor) until parts change.
-        const bool cacheableFailure = !restored && freshMask != 0u && !(npc && !werewolf && (freshMask & 3u));
+        const bool isLiveLegFresh = npc && !werewolf && (freshMask & 3u) != 0u;
+        const bool cacheableFailure = !restored && freshMask != 0u && !isLiveLegFresh;
         if (cacheableFailure && (freshMask & mFailedCutMask) == freshMask)
             return false;
         const auto* creature = npc ? nullptr : MWPhysics::findCreatureRig(mPtr);
@@ -1796,6 +1841,30 @@ namespace MWRender
         // Keep liveBones in world space for rendering the moving islands.
         const osg::Vec3d origin = pelvisWorld->getTrans();
         const auto relativeBone = [&](std::string_view name) { return resolveBone(name, origin); };
+        std::uint64_t legPoseHash = 0;
+        if (!restored && isLiveLegFresh)
+        {
+            const osg::Matrixd invPelvis = osg::Matrixd::inverse(*pelvisWorld);
+            legPoseHash = 14695981039346656037ull;
+            const auto hashFloat = [&](float v) {
+                const auto q = static_cast<std::int64_t>(std::llround(double(v) * 200.0));
+                legPoseHash ^= static_cast<std::uint64_t>(q);
+                legPoseHash *= 1099511628211ull;
+            };
+            for (const char* bone : { "Bip01 L Thigh", "Bip01 L Calf", "Bip01 L Foot",
+                     "Bip01 R Thigh", "Bip01 R Calf", "Bip01 R Foot" })
+            {
+                if (const auto m = liveBones(bone))
+                {
+                    const osg::Matrixd rel = osg::Matrixd(*m) * invPelvis;
+                    for (int r = 0; r < 4; ++r)
+                        for (int c = 0; c < 3; ++c)
+                            hashFloat(static_cast<float>(rel(r, c)));
+                }
+            }
+            if ((freshMask & mFailedLegCutMask) == freshMask && legPoseHash == mFailedLegPoseHash)
+                return false;
+        }
         const auto descendant = [&](std::string_view name, std::string_view ancestor) {
             const auto found = nodes.find(std::string(name));
             if (found == nodes.end())
@@ -1833,7 +1902,8 @@ namespace MWRender
         // the abdomen. Re-skin the result on the actual moving bones.
         osg::Matrixf modelScale;
         osg::Matrixd toSkeleton;
-        std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp> npcBind;
+        using BindBoneMap = std::map<std::string, osg::Matrixf, Misc::StringUtils::CiComp>;
+        const BindBoneMap* npcBind = nullptr;
         if (npc)
         {
             const auto& base = *mPtr.get<ESM::NPC>()->mBase;
@@ -1843,19 +1913,33 @@ namespace MWRender
                 VFS::Path::toNormalized(getActorSkeleton(false, !base.isMale(), beast, werewolf)),
                 mResourceSystem->getVFS());
             const auto root = mResourceSystem->getSceneManager()->getTemplate(model);
-            const auto collect = [&](const auto& self, const osg::Node& node, osg::Matrixf pose) -> void {
-                if (const auto* transform = dynamic_cast<const osg::MatrixTransform*>(&node))
-                {
-                    pose = transform->getMatrix() * pose;
-                    npcBind.emplace(node.getName(), pose);
-                }
-                if (const auto* group = node.asGroup())
-                    for (unsigned i = 0; i < group->getNumChildren(); ++i)
-                        self(self, *group->getChild(i), pose);
+            struct CachedBind
+            {
+                osg::observer_ptr<const osg::Node> root;
+                BindBoneMap bones;
             };
-            collect(collect, *root, {});
-            const auto pelvis = npcBind.find(pelvisBone);
-            if (pelvis == npcBind.end())
+            static std::unordered_map<std::string, CachedBind> sNpcBindCache;
+            auto& entry = sNpcBindCache[std::string(model.value())];
+            osg::ref_ptr<const osg::Node> lockedRoot;
+            if (!entry.root.lock(lockedRoot) || lockedRoot.get() != root.get() || entry.bones.empty())
+            {
+                entry.bones.clear();
+                const auto collect = [&](const auto& self, const osg::Node& node, osg::Matrixf pose) -> void {
+                    if (const auto* transform = dynamic_cast<const osg::MatrixTransform*>(&node))
+                    {
+                        pose = transform->getMatrix() * pose;
+                        entry.bones.emplace(node.getName(), pose);
+                    }
+                    if (const auto* group = node.asGroup())
+                        for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                            self(self, *group->getChild(i), pose);
+                };
+                collect(collect, *root, {});
+                entry.root = root.get();
+            }
+            npcBind = &entry.bones;
+            const auto pelvis = npcBind->find(pelvisBone);
+            if (pelvis == npcBind->end())
                 return false;
             const auto* baseNode = mPtr.getRefData().getBaseNode();
             if (!baseNode)
@@ -1879,14 +1963,14 @@ namespace MWRender
             modelScale.makeScale(size, size, size);
         }
         const Geometry::BoneWorld posedBones = [&](std::string_view name) -> std::optional<osg::Matrixf> {
-            if (npc)
+            if (npc && npcBind)
             {
                 // Both shins have to meet one physical plane even when
                 // the knees are bent differently. Bring the two live legs
                 // into the same pelvis frame with one rigid transform.
                 const bool liveLeg = !werewolf && (mask & 3u)
                     && (descendant(name, "Bip01 L Thigh") || descendant(name, "Bip01 R Thigh"));
-                if (const auto node = npcBind.find(name); node != npcBind.end() && !liveLeg)
+                if (const auto node = npcBind->find(name); node != npcBind->end() && !liveLeg)
                     return node->second * modelScale;
             }
             else if (creature)
@@ -2232,6 +2316,7 @@ namespace MWRender
             }
             const unsigned fresh = freshMask;
             std::unique_ptr<Geometry> prepared;
+            unsigned lastFailedCutBit = 0;
             // Keep every existing surface fixed. On a sparse or non-manifold
             // mesh, first reduce the tilt, then try the joint and adjacent
             // cross-sections. No new random draws or detached nodes on retry.
@@ -2260,14 +2345,29 @@ namespace MWRender
                     break;
                 }
                 mLimbSeveringFailure = attempt->failure ? attempt->failure : 14;
+                lastFailedCutBit = attempt->failedCutBit;
+                // Only abort early if an unvalidated standalone cut (e.g. a
+                // restored legacy decapitation plane) failed — never when an
+                // already-validated LimbSevering cut interacts with a tilted fresh cut.
+                if (!mLimbSevering && lastFailedCutBit != 0u && (lastFailedCutBit & fresh) == 0u)
+                    break;
                 if (!fresh || (attempt->failure != 0 && attempt->failure != 4 && attempt->failure != 9
                         && attempt->failure != 10))
                     break;
             }
             if (!prepared)
             {
+                if (!restored && !mLimbSevering && lastFailedCutBit != 0u && (lastFailedCutBit & (fresh | 3u)) == 0u)
+                    mFailedFixedCutMask |= lastFailedCutBit;
                 if (cacheableFailure)
                     mFailedCutMask |= freshMask;
+                else if (!restored && isLiveLegFresh)
+                {
+                    if (mFailedLegPoseHash != legPoseHash)
+                        mFailedLegCutMask = 0;
+                    mFailedLegCutMask |= freshMask;
+                    mFailedLegPoseHash = legPoseHash;
+                }
                 Log(Debug::Warning) << "Procedural separation unavailable, stage " << mLimbSeveringFailure;
                 return false;
             }
@@ -2342,6 +2442,8 @@ namespace MWRender
                 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             mLimbSevering = std::move(prepared);
             mFailedCutMask &= ~mask;
+            mFailedFixedCutMask &= ~mask;
+            mFailedLegCutMask &= ~mask;
             mRestoredHeadInNeck.reset();
             mDecapitationFailure = mLimbSeveringFailure = 0;
             refreshDetachedVisibilityNodes();

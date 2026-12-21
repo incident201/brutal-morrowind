@@ -129,7 +129,7 @@ namespace MWRender
                         matrix->setTrans(matrix->getTrans() - mOrigin);
                         return osg::Matrixf(*matrix);
                     };
-                posed = rig->snapshotWorldGeometry(path, relativeBones, false, false, mOrigin);
+                posed = rig->snapshotWorldGeometry(path, relativeBones, false, true, mOrigin);
                 world = true;
             }
             else if (auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable))

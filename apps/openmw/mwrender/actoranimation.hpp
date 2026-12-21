@@ -145,6 +145,9 @@ namespace MWRender
         std::unique_ptr<CutLayout> mStandaloneCut;
         unsigned mCutSeed = 0;
         unsigned mFailedCutMask = 0;
+        unsigned mFailedFixedCutMask = 0;
+        unsigned mFailedLegCutMask = 0;
+        std::uint64_t mFailedLegPoseHash = 0;
         unsigned cutSeed();
         void rememberHeadCut();
         int mDecapitationFailure = 0;

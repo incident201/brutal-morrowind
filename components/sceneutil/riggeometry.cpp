@@ -464,7 +464,36 @@ namespace SceneUtil
             }
         }
         else
-            out = new osg::Geometry(*mSourceGeometry, osg::CopyOp::DEEP_COPY_ALL);
+        {
+            const auto* source = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+            if (!source) return {};
+            // Pure CPU snapshot: clone only the posed vertex/normal/tangent arrays and isolate
+            // the StateSet wrapper without deep-copying Textures, Images, or immutable arrays.
+            out = new osg::Geometry;
+            out->setUseVertexBufferObjects(false);
+            if (const auto* srcState = mSourceGeometry->getStateSet())
+                out->setStateSet(new osg::StateSet(*srcState, osg::CopyOp::DEEP_COPY_USERDATA));
+            out->setVertexArray(new osg::Vec3Array(source->begin(), source->end()));
+            if (const auto* srcNorms = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray()))
+                out->setNormalArray(new osg::Vec3Array(srcNorms->begin(), srcNorms->end()),
+                    static_cast<osg::Array::Binding>(srcNorms->getBinding()));
+            if (const auto* srcColors = mSourceGeometry->getColorArray())
+                out->setColorArray(const_cast<osg::Array*>(srcColors), srcColors->getBinding());
+            for (unsigned unit = 0; unit < 8; ++unit)
+            {
+                if (const auto* srcTex = mSourceGeometry->getTexCoordArray(unit))
+                {
+                    if (unit == 7)
+                    {
+                        if (const auto* srcTangs = dynamic_cast<const osg::Vec4Array*>(srcTex))
+                            out->setTexCoordArray(7, new osg::Vec4Array(srcTangs->begin(), srcTangs->end()));
+                    }
+                    else
+                        out->setTexCoordArray(unit, const_cast<osg::Array*>(srcTex));
+                }
+            }
+            out->setPrimitiveSetList(mSourceGeometry->getPrimitiveSetList());
+        }
         auto* positions = dynamic_cast<osg::Vec3Array*>(out->getVertexArray());
         auto* normals = dynamic_cast<osg::Vec3Array*>(out->getNormalArray());
         if (!positions) return {};
@@ -634,11 +663,25 @@ namespace SceneUtil
     std::vector<unsigned short> RigGeometry::getVerticesInfluencedBy(std::string_view name) const
     {
         std::vector<unsigned short> result;
-        if(!mData)return result;
-        for(const auto& [influences,vertices]:mData->mInfluences)
-            for(const auto& [index,weight]:influences)
-                if(weight>0.f && Misc::StringUtils::ciEqual(mData->mBones[index].mName,name))
-                {result.insert(result.end(),vertices.begin(),vertices.end());break;}
+        if (!mData)
+            return result;
+        std::vector<unsigned char> matched(mData->mBones.size(), 0);
+        bool any = false;
+        for (std::size_t i = 0; i < mData->mBones.size(); ++i)
+            if (Misc::StringUtils::ciEqual(mData->mBones[i].mName, name))
+            {
+                matched[i] = 1;
+                any = true;
+            }
+        if (!any)
+            return result;
+        for (const auto& [influences, vertices] : mData->mInfluences)
+            for (const auto& [index, weight] : influences)
+                if (weight > 0.f && index < matched.size() && matched[index])
+                {
+                    result.insert(result.end(), vertices.begin(), vertices.end());
+                    break;
+                }
         return result;
     }
 
@@ -646,9 +689,19 @@ namespace SceneUtil
     {
         if (!mData)
             return;
+        std::vector<unsigned char> matched(mData->mBones.size(), 0);
+        bool any = false;
+        for (std::size_t i = 0; i < mData->mBones.size(); ++i)
+            if (Misc::StringUtils::ciEqual(mData->mBones[i].mName, name))
+            {
+                matched[i] = 1;
+                any = true;
+            }
+        if (!any)
+            return;
         for (const auto& [influences, vertices] : mData->mInfluences)
             for (const auto& [index, weight] : influences)
-                if (weight > 0.f && Misc::StringUtils::ciEqual(mData->mBones[index].mName, name))
+                if (weight > 0.f && index < matched.size() && matched[index])
                 {
                     for (unsigned short vertex : vertices)
                         if (vertex < weights.size())

@@ -3604,6 +3604,9 @@ namespace MWRender
         prewarmBloodDecals();
         rebuildBloodDecals();
         mFailedCutMask = 0;
+        mFailedFixedCutMask = 0;
+        mFailedLegCutMask = 0;
+        mFailedLegPoseHash = 0;
         const auto& game = Settings::game();
         if (game.mBrutalEnabled && game.mBrutalRagdoll && game.mBrutalDismemberment
             && !mDecapitation && !mLimbSevering && prewarmDecapitationMaterial())
@@ -6979,7 +6982,7 @@ namespace MWRender
                         cand.affected.insert(vertices.begin(), vertices.end());
                     }
                     if(cand.overrides.empty())continue;
-                    cand.snapshot = rig->snapshotWorldGeometry(path, boneWorld);
+                    cand.snapshot = rig->snapshotWorldGeometry(path, boneWorld, prewarmOnly || !decapitationAuditEnabled());
                     if(!cand.snapshot)
                     {
                         mDecapitationFailure=13;

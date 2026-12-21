@@ -292,14 +292,35 @@ namespace MWRender
             }
             osg::ref_ptr<osg::Geometry> copyGeometry(const osg::Geometry& source) const
             {
-                if (!positionsOnly)
-                    return new osg::Geometry(source, osg::CopyOp::DEEP_COPY_ALL);
                 const auto* vertices = dynamic_cast<const osg::Vec3Array*>(source.getVertexArray());
                 if (!vertices)
                     return {};
                 osg::ref_ptr<osg::Geometry> copy = new osg::Geometry;
                 copy->setUseVertexBufferObjects(false);
                 copy->setVertexArray(new osg::Vec3Array(vertices->begin(), vertices->end()));
+                if (positionsOnly)
+                    return copy;
+                if (const auto* srcState = source.getStateSet())
+                    copy->setStateSet(new osg::StateSet(*srcState, osg::CopyOp::DEEP_COPY_USERDATA));
+                if (const auto* normals = dynamic_cast<const osg::Vec3Array*>(source.getNormalArray()))
+                    copy->setNormalArray(new osg::Vec3Array(normals->begin(), normals->end()),
+                        static_cast<osg::Array::Binding>(normals->getBinding()));
+                if (const auto* colors = source.getColorArray())
+                    copy->setColorArray(const_cast<osg::Array*>(colors), colors->getBinding());
+                for (unsigned unit = 0; unit < 8; ++unit)
+                {
+                    if (const auto* tex = source.getTexCoordArray(unit))
+                    {
+                        if (unit == 7)
+                        {
+                            if (const auto* tangents = dynamic_cast<const osg::Vec4Array*>(tex))
+                                copy->setTexCoordArray(7, new osg::Vec4Array(tangents->begin(), tangents->end()));
+                        }
+                        else
+                            copy->setTexCoordArray(unit, const_cast<osg::Array*>(tex));
+                    }
+                }
+                copy->setPrimitiveSetList(source.getPrimitiveSetList());
                 return copy;
             }
             void apply(osg::Drawable& drawable) override
@@ -681,6 +702,10 @@ namespace MWRender
             osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array, normals = new osg::Vec3Array;
             osg::ref_ptr<osg::Vec2Array> uv = new osg::Vec2Array;
             osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
+            positions->reserve(vertices.size());
+            normals->reserve(vertices.size());
+            uv->reserve(vertices.size());
+            color->reserve(vertices.size());
             for (const auto& v : vertices)
             {
                 positions->push_back(v.p * toLocal);
@@ -692,20 +717,23 @@ namespace MWRender
             for(unsigned unit=0;unit<texDimensions.size();++unit)
             {
                 if(!texDimensions[unit])continue;
-                osg::ref_ptr<osg::Vec2Array> t2=new osg::Vec2Array;
-                osg::ref_ptr<osg::Vec3Array> t3=new osg::Vec3Array;
-                osg::ref_ptr<osg::Vec4Array> t4=new osg::Vec4Array;
+                osg::ref_ptr<osg::Vec2Array> t2 = texDimensions[unit]==2 ? new osg::Vec2Array : nullptr;
+                osg::ref_ptr<osg::Vec3Array> t3 = texDimensions[unit]==3 ? new osg::Vec3Array : nullptr;
+                osg::ref_ptr<osg::Vec4Array> t4 = texDimensions[unit]==4 ? new osg::Vec4Array : nullptr;
+                if (t2) t2->reserve(vertices.size());
+                else if (t3) t3->reserve(vertices.size());
+                else if (t4) t4->reserve(vertices.size());
                 for(const auto& v:vertices)
                 {
                     auto t=v.tex[unit];
                     if(unit==7 && texDimensions[unit]==4)
                     {auto xyz=osg::Matrixd::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),toLocal);xyz.normalize();t=osg::Vec4f(xyz,t.w());}
-                    if(texDimensions[unit]==2)t2->push_back(osg::Vec2f(t.x(),t.y()));
-                    else if(texDimensions[unit]==3)t3->push_back(osg::Vec3f(t.x(),t.y(),t.z()));
+                    if(t2)t2->push_back(osg::Vec2f(t.x(),t.y()));
+                    else if(t3)t3->push_back(osg::Vec3f(t.x(),t.y(),t.z()));
                     else t4->push_back(t);
                 }
-                if(texDimensions[unit]==2)out->setTexCoordArray(unit,t2);
-                else if(texDimensions[unit]==3)out->setTexCoordArray(unit,t3);
+                if(t2)out->setTexCoordArray(unit,t2);
+                else if(t3)out->setTexCoordArray(unit,t3);
                 else out->setTexCoordArray(unit,t4);
             }
             out->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES,0,vertices.size()));

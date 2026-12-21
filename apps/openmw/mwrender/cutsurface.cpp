@@ -27,22 +27,43 @@ namespace MWRender
                 mPick->setStateSet(getStateSet());
             return;
         }
+        osg::ref_ptr<osg::VertexBufferObject> staticVbo = new osg::VertexBufferObject;
+        staticVbo->setUsage(GL_STATIC_DRAW_ARB);
+        if (auto* color = getColorArray())
+            color->setVertexBufferObject(staticVbo);
+        for (unsigned unit = 0; unit < 7; ++unit)
+            if (auto* tex = getTexCoordArray(unit))
+                tex->setVertexBufferObject(staticVbo);
         for (auto& buffer : mDraw)
         {
             // Triple-buffered per-frame geometry (mDraw[frame % 3]) keeps DrawThread
             // reading an immutable slot while MainThread writes the next frame's pose,
             // so STATIC avoids serializing DrawThreadPerContext on endDynamicDrawBlock.
-            buffer = new osg::Geometry(*this,
-                osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES | osg::CopyOp::DEEP_COPY_OBJECTS);
+            // Share immutable color, UV(0..6) and primitive arrays across slots and
+            // clone only the vertex/normal/tangent arrays updated by pose().
+            buffer = new osg::Geometry(*this, osg::CopyOp::SHALLOW_COPY);
             buffer->setDataVariance(osg::Object::STATIC);
             buffer->setCullingActive(false);
             osg::ref_ptr<osg::VertexBufferObject> vbo = new osg::VertexBufferObject;
             vbo->setUsage(GL_DYNAMIC_DRAW_ARB);
-            buffer->getVertexArray()->setVertexBufferObject(vbo);
-            if (buffer->getNormalArray())
-                buffer->getNormalArray()->setVertexBufferObject(vbo);
-            if (buffer->getTexCoordArray(7))
-                buffer->getTexCoordArray(7)->setVertexBufferObject(vbo);
+            if (auto* verts = getVertexArray())
+            {
+                osg::ref_ptr<osg::Array> cloned = static_cast<osg::Array*>(verts->clone(osg::CopyOp::DEEP_COPY_ALL));
+                cloned->setVertexBufferObject(vbo);
+                buffer->setVertexArray(cloned);
+            }
+            if (auto* normals = getNormalArray())
+            {
+                osg::ref_ptr<osg::Array> cloned = static_cast<osg::Array*>(normals->clone(osg::CopyOp::DEEP_COPY_ALL));
+                cloned->setVertexBufferObject(vbo);
+                buffer->setNormalArray(cloned, normals->getBinding());
+            }
+            if (auto* tangents = getTexCoordArray(7))
+            {
+                osg::ref_ptr<osg::Array> cloned = static_cast<osg::Array*>(tangents->clone(osg::CopyOp::DEEP_COPY_ALL));
+                cloned->setVertexBufferObject(vbo);
+                buffer->setTexCoordArray(7, cloned);
+            }
         }
         mLastTraversal = sQuery;
         mLastBufferIndex = mDraw.size();
@@ -168,6 +189,12 @@ namespace MWRender
         const osg::Vec3f normal = u ^ v;
         auto relative = toPose;
         relative.setTrans(toPose.getTrans() - center);
+        std::vector<osg::Vec3f> relContour;
+        relContour.reserve(contour.size());
+        for (const auto& boundary : contour)
+            relContour.push_back(boundary - center);
+        const float maxRadiusSq = (radius + width) * (radius + width);
+        const float widthSq = width * width;
         // Keep only triangles near this contour. Measuring distance to its
         // actual points prevents a stripe across unrelated folds that happen
         // to cross the same infinite plane.
@@ -178,21 +205,30 @@ namespace MWRender
             for (unsigned j = 0; j < 3; ++j)
             {
                 const auto p = points[j] = (*vertices)[i + j] * relative;
-                nearby |= std::abs(p * normal) <= width && p.length2() < (radius + width) * (radius + width);
+                nearby |= std::abs(p * normal) <= width && p.length2() < maxRadiusSq;
             }
             if (!nearby)
                 continue;
-            std::array<float, 3> distances;
+            std::array<float, 3> distancesSq;
+            float minDistSq = std::numeric_limits<float>::max();
+            unsigned first = 0;
             for (unsigned j = 0; j < 3; ++j)
             {
                 float d = std::numeric_limits<float>::max();
-                for (const auto& boundary : contour)
-                    d = std::min(d, (points[j] - (boundary - center)).length2());
-                distances[j] = std::sqrt(d) / width;
+                for (const auto& boundary : relContour)
+                    d = std::min(d, (points[j] - boundary).length2());
+                distancesSq[j] = d;
+                if (d < minDistSq)
+                {
+                    minDistSq = d;
+                    first = j;
+                }
             }
-            const unsigned first = std::min_element(distances.begin(), distances.end()) - distances.begin();
-            if (distances[first] >= 1.f)
+            if (minDistSq >= widthSq)
                 continue;
+            std::array<float, 3> distances;
+            for (unsigned j = 0; j < 3; ++j)
+                distances[j] = std::sqrt(distancesSq[j]) / width;
             const auto turn = [&](unsigned j) {
                 return std::atan2(points[j] * v, points[j] * u) / (2.f * osg::PIf);
             };
