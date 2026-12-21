@@ -1216,6 +1216,64 @@ namespace MWRender
             double mReach = 0;
             std::unordered_map<const osg::Group*, std::vector<unsigned int>> mChildren;
 
+            struct MeshCheck
+            {
+                const osg::Geometry* mGeometry;
+                osg::Matrix mModel;
+                bool mOutside;
+            };
+            std::vector<MeshCheck> mMeshes;
+            std::span<const osg::Vec3f> mEnds;
+            bool mInStaticCell = false;
+
+            // Large interior pieces can enclose the entire swing in empty space. Reject
+            // only when every triangle is separated from the local box of ALL rays.
+            // Any candidate, including a wall between the player and a target, goes
+            // through the original intersector with its full primitive order intact.
+            bool outsideMesh(const osg::Geometry& geometry, const osg::Matrix& model)
+            {
+                const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
+                if (!vertices || vertices->size() < 512 || geometry.getNumPrimitiveSets() != 1
+                    || geometry.getDataVariance() == osg::Object::DYNAMIC || geometry.getShape())
+                    return false;
+                for (const auto& entry : mMeshes)
+                    if (entry.mGeometry == &geometry && entry.mModel == model)
+                        return entry.mOutside;
+
+                const auto* indices = dynamic_cast<const osg::DrawElementsUShort*>(geometry.getPrimitiveSet(0));
+                if (!indices || indices->getMode() != GL_TRIANGLES || indices->empty() || indices->size() % 3 != 0)
+                    return false;
+
+                osg::Matrix inverse;
+                if (!inverse.invert(model) || !inverse.valid())
+                    return false;
+                osg::BoundingBoxd box;
+                box.expandBy(mOrigin * inverse);
+                for (const auto& end : mEnds)
+                    box.expandBy(osg::Vec3d(end) * inverse);
+                const osg::Vec3d padding(0.01, 0.01, 0.01);
+                box._min -= padding;
+                box._max += padding;
+
+                const auto separated = [&](const osg::Vec3f& a, const osg::Vec3f& b, const osg::Vec3f& c) {
+                    for (int axis = 0; axis < 3; ++axis)
+                        if (std::min({ a[axis], b[axis], c[axis] }) > box._max[axis]
+                            || std::max({ a[axis], b[axis], c[axis] }) < box._min[axis])
+                            return true;
+                    return false;
+                };
+                auto& entry = mMeshes.emplace_back(MeshCheck{ &geometry, model, false });
+                for (std::size_t i = 0; i < indices->size(); i += 3)
+                {
+                    const auto a = (*indices)[i], b = (*indices)[i + 1], c = (*indices)[i + 2];
+                    if (std::max({ a, b, c }) >= vertices->size()
+                        || !separated((*vertices)[a], (*vertices)[b], (*vertices)[c]))
+                        return false;
+                }
+                entry.mOutside = true;
+                return true;
+            }
+
             MeleeCandidates(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends)
                 : mOrigin(origin)
             {
@@ -1326,7 +1384,9 @@ namespace MWRender
                             // Preserve its per-ray culling before visiting the shortlist.
                             if (enter(group))
                             {
+                                mMelee->mInStaticCell = true;
                                 traverseCell(group);
+                                mMelee->mInStaticCell = false;
                                 leave();
                             }
                             return;
@@ -1368,6 +1428,10 @@ namespace MWRender
 
         void apply(osg::Drawable& drawable) override
         {
+            if (mMelee && mMelee->mInStaticCell && !mMelee->mEnds.empty() && getModelMatrix()
+                && typeid(drawable) == typeid(osg::Geometry)
+                && mMelee->outsideMesh(static_cast<const osg::Geometry&>(drawable), *getModelMatrix()))
+                return;
             if (!mSplitActor || mSplitActor->isVisibleForIntersection(getNodePath()))
                 osgUtil::IntersectionVisitor::apply(drawable);
         }
@@ -1679,6 +1743,10 @@ namespace MWRender
                 ray->setIntersectionLimit(Ray::NO_LIMIT);
                 group->addIntersector(ray);
             }
+            // Keep the cheap early exit for single central rays. Amortize mesh
+            // checks only once we actually have a batch to trace.
+            if (samples.size() > 1 && mIntersectionVisitor->mMelee->mEnds.empty())
+                mIntersectionVisitor->mMelee->mEnds = ends.subspan(next);
             visitor->setIntersector(samples.size() == 1 ? rays.front().get() : group.get());
             intersectWorld(*mRootNode, *visitor, origin);
             for (std::size_t i = 0; i < samples.size(); ++i)
