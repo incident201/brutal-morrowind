@@ -1656,10 +1656,11 @@ namespace MWRender
             : osgUtil::LineSegmentIntersector::LIMIT_NEAREST);
 
         auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList);
-        mIntersectionVisitor->setSkipRagdolls(skipRagdolls);
-        // NPC swings exclude the attacker. Cull distant cell objects before searching
-        // their user data for the excluded Ptr, even when there is only one ray.
-        if (melee && skipRagdolls && !ignoreList.empty())
+        const bool effectiveSkipRagdolls = skipRagdolls || ignoreActors;
+        mIntersectionVisitor->setSkipRagdolls(effectiveSkipRagdolls);
+        // Cull distant cell objects before searching their user data for excluded Ptrs,
+        // even when there is only one ray (e.g. NPC swings and scenery placement checks).
+        if (effectiveSkipRagdolls && !ignoreList.empty())
             mIntersectionVisitor->mMelee.emplace(origin, std::span(&dest, 1));
         intersectWorld(*mRootNode, *visitor, origin);
         mIntersectionVisitor->mMelee.reset();

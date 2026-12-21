@@ -16,6 +16,7 @@
 #include <components/resource/physicsshape.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
+#include <Jolt/Core/UnorderedSet.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -147,6 +148,7 @@ namespace MWPhysics
         JPH::ConvexHullShapeSettings hull;
         hull.mPoints.reserve(vertices.size());
         hull.mMaxConvexRadius = release ? .15f : .05f;
+        hull.mHullTolerance = release ? .05f : .03f;
         for (const auto& vertex : vertices)
         {
             const auto point = Misc::Convert::toJolt<JPH::Vec3>(vertex);
@@ -154,6 +156,16 @@ namespace MWPhysics
                 throw std::runtime_error("Invalid dynamic item vertex");
             hull.mPoints.push_back(point * scale);
             bounds.Encapsulate(hull.mPoints.back());
+        }
+        if (hull.mPoints.size() >= 192)
+        {
+            JPH::UnorderedSet<JPH::Vec3> seen;
+            seen.reserve(hull.mPoints.size());
+            std::size_t count = 0;
+            for (const auto& pt : hull.mPoints)
+                if (seen.insert(pt).second)
+                    hull.mPoints[count++] = pt;
+            hull.mPoints.resize(count);
         }
         // Razor-thin blades, plates and parchment sheets can have a collision
         // half-thickness < 0.3u, allowing heavy contacts to push their COM across

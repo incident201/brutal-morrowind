@@ -487,6 +487,10 @@ namespace MWPhysics
             }
             JPH::ConvexHullShapeSettings settings;
             settings.mMaxConvexRadius = .15f;
+            // Jolt's default 1e-3f hull tolerance is tuned for meters (1 mm).
+            // At ~70 Morrowind units/meter, 0.08u (~1.1 mm, well below mMaxConvexRadius)
+            // avoids splitting curved extremities into hundreds of micro-facets.
+            settings.mHullTolerance = .08f;
             settings.mPoints = std::move(points);
             return settings.Create();
         }
@@ -528,7 +532,19 @@ namespace MWPhysics
                 }
                 if (points.size() < 4)
                     continue;
-                auto convex = JPH::ConvexHullShapeSettings(points, .12f).Create();
+                if (points.size() >= 192)
+                {
+                    JPH::UnorderedSet<JPH::Vec3> seen;
+                    seen.reserve(points.size());
+                    std::size_t count = 0;
+                    for (const auto& point : points)
+                        if (seen.insert(point).second)
+                            points[count++] = point;
+                    points.resize(count);
+                }
+                JPH::ConvexHullShapeSettings settings(points, .12f);
+                settings.mHullTolerance = .08f;
+                auto convex = settings.Create();
                 if (convex.HasError() || convex.Get()->GetInnerRadius() <= 0.f || convex.Get()->GetVolume() <= 0.f)
                     continue;
                 single = convex.Get();
@@ -629,11 +645,11 @@ namespace MWPhysics
                 local.push_back(vertex);
             }
             // Use a compact single-hull circumscribing polytope for the two outer
-            // hemispheres of the capsule (74 vertices instead of 228): keeps one
-            // ConvexHullShape (no overlapping compound subshape contacts, clean pile
-            // settling, bounded self-collision clearance) while cutting hull points ~3x.
+            // hemispheres of the capsule (42 vertices): keeps one ConvexHullShape
+            // (no overlapping compound subshape contacts, clean pile settling,
+            // bounded self-collision clearance) while keeping hull construction fast.
             JPH::Array<JPH::Vec3> points;
-            constexpr int longitudes = 12, latitudes = 6;
+            constexpr int longitudes = 10, latitudes = 4;
             points.reserve(local.size() + 2 * (1 + (latitudes / 2) * longitudes));
             const float radius = capsule.GetRadius()
                 / (std::cos(JPH::JPH_PI / longitudes) * std::cos(JPH::JPH_PI / (2 * latitudes)));
@@ -657,7 +673,19 @@ namespace MWPhysics
                     }
                 }
             }
-            points.insert(points.end(), local.begin(), local.end());
+            // Any vertex strictly inside the capsule is already strictly inside
+            // the circumscribing hemisphere polytope and cannot lie on the hull.
+            const float halfH = capsule.GetHalfHeightOfCylinder();
+            const float innerR = std::max(0.f, capsule.GetRadius() - .05f);
+            const float innerR2 = innerR * innerR;
+            for (const auto& vertex : local)
+            {
+                const float cy = std::clamp(vertex.GetY(), -halfH, halfH);
+                const float dy = vertex.GetY() - cy;
+                const float dist2 = vertex.GetX() * vertex.GetX() + dy * dy + vertex.GetZ() * vertex.GetZ();
+                if (dist2 > innerR2)
+                    points.push_back(vertex);
+            }
             auto hull = makeSurfaceHull(std::move(points));
             if (hull.HasError())
                 return {};
