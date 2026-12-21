@@ -15,9 +15,22 @@
 #include <cmath>
 #include <limits>
 #include <tuple>
+#include <utility>
 
 namespace MWRender
 {
+    void PlayerViewCollision::resetPose()
+    {
+        mPreviousShift = {};
+        for (auto& attachment : mParts)
+        {
+            // The next full rig has new drawables and skin bindings. Only
+            // the last set of hulls per slot can survive a view transition.
+            attachment.mSource = nullptr;
+            attachment.mSkins.clear();
+        }
+    }
+
     void PlayerViewCollision::updateParts(const NpcAnimation& player)
     {
         const DecapitationGeometry::BoneWorld bones
@@ -48,7 +61,7 @@ namespace MWRender
                 // many joints, so split the visible skin by its own weights.
                 // A rigid grip stays together even on a mirrored mount.
                 attachment.mSource = node;
-                attachment.mPieces.clear();
+                auto previous = std::exchange(attachment.mPieces, {});
                 attachment.mSkins.clear();
                 std::vector<DecapitationGeometry::Snapshot> snapshots;
                 DecapitationGeometry::SnapshotVisitor visitor(snapshots, bones, osg::Matrixf(), false);
@@ -93,12 +106,33 @@ namespace MWRender
                     }
                     if (points.size() < 4)
                         continue;
+                    // Even identical equipment can deform with the pose. Compare
+                    // the actual inputs in the same frame used by the camera
+                    // query, allowing for world-space float roundoff. Keep the
+                    // original reference pose so errors cannot accumulate.
+                    const auto cached = std::find_if(previous.begin(), previous.end(),
+                        [&](const Piece& piece) { return piece.mBone == name; });
+                    if (cached != previous.end() && cached->mPoints.size() == points.size())
+                    {
+                        const auto rotation
+                            = Misc::Convert::toJolt((cached->mInitialInverse * *initial).getRotate()).Normalized();
+                        constexpr float tolerance = .02f;
+                        if (std::equal(points.begin(), points.end(), cached->mPoints.begin(),
+                                [&](JPH::Vec3Arg point, JPH::Vec3Arg old) {
+                                    return point.IsClose(rotation * old, tolerance * tolerance);
+                                }))
+                        {
+                            attachment.mPieces.push_back(std::move(*cached));
+                            continue;
+                        }
+                    }
                     const auto hull = JPH::ConvexHullShapeSettings(points, .15f).Create();
                     if (hull.HasError())
                         continue;
                     auto& piece = attachment.mPieces.emplace_back();
                     piece.mInitialInverse = osg::Matrixd::inverse(*initial);
                     piece.mBone = name;
+                    piece.mPoints = std::move(points);
                     piece.mShape.mShape = hull.Get();
                 }
             }
@@ -278,7 +312,7 @@ namespace MWRender
         double bestDepth = first.length2();
         double bestGazeError = gaze.correction(eye).length2();
         double bestCost = 0.;
-        const auto fit = [&](osg::Vec3d delta) {
+        const auto fit = [&](osg::Vec3d delta, bool correctGaze = false) {
             osg::Vec3d center = eye;
             for (int pass = 0; pass < 10; ++pass)
             {
@@ -289,7 +323,8 @@ namespace MWRender
                 const double depth = delta.length2();
                 const osg::Vec3d shift = center - eye;
                 const double cost = shift.length2() + (shift - mPreviousShift).length2();
-                const double gazeError = gaze.correction(center).length2();
+                const auto correction = gaze.correction(center);
+                const double gazeError = correction.length2();
                 // Solid clearance is mandatory. Among equally clear positions,
                 // preserve the line of sight, then minimize eye travel.
                 if (std::tie(depth, gazeError, cost) < std::tie(bestDepth, bestGazeError, bestCost))
@@ -300,12 +335,17 @@ namespace MWRender
                     bestCost = cost;
                 }
                 if (depth == 0.)
-                    return;
+                {
+                    if (!correctGaze || gazeError == 0.)
+                        return;
+                    delta = correction;
+                }
                 if (hit.mHit)
                 {
                     const osg::Vec3d normal(hit.mHitNormal);
                     const osg::Vec3d tangent = delta - normal * std::min(delta * normal, 0.);
-                    delta = tangent * (depth / std::max(tangent * delta, .2 * depth));
+                    const double distance2 = delta.length2();
+                    delta = tangent * (distance2 / std::max(tangent * delta, .2 * distance2));
                 }
             }
         };
@@ -332,6 +372,11 @@ namespace MWRender
                 for (const osg::Vec3d& axis : { along + across, along - across, across - along, -along - across })
                     fit(axis * distance);
         }
+        // A wall can stop the gaze correction at a clear position that
+        // still faces the neck. As a last resort, slide along that wall
+        // using the same clearance checks and iteration limit.
+        if (bestDepth == 0. && bestGazeError > 0.)
+            fit((best - eye) + gaze.correction(best), true);
         mPreviousShift = best - eye;
         return best;
     }

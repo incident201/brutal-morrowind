@@ -222,6 +222,8 @@ namespace MWRender
 
         typedef std::vector<std::shared_ptr<AnimSource>> AnimSourceList;
         AnimSourceList mAnimSources;
+        using KeyframeList = std::vector<std::shared_ptr<const SceneUtil::KeyframeHolder>>;
+        void appendKeyframes(KeyframeList& out) const;
 
         std::unordered_set<std::string_view> mSupportedAnimations;
         // Only groups from the selected weapon set. Never advertise cached

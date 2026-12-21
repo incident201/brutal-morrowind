@@ -1858,6 +1858,13 @@ namespace MWRender
         return animsrc;
     }
 
+    void Animation::appendKeyframes(KeyframeList& out) const
+    {
+        out.reserve(out.size() + mAnimSources.size());
+        for (const auto& source : mAnimSources)
+            out.push_back(source->mKeyframes);
+    }
+
     void Animation::clearAnimSources()
     {
         mStates.clear();

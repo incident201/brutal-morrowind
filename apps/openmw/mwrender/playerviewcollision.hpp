@@ -10,6 +10,7 @@
 #include <osg/observer_ptr>
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Core/Array.h>
 #include <Jolt/Physics/Collision/TransformedShape.h>
 
 #include <components/esm3/loadarmo.hpp>
@@ -58,6 +59,7 @@ namespace MWRender
     class PlayerViewCollision
     {
     public:
+        void resetPose();
         osg::Vec3d resolve(const NpcAnimation& player, const osg::Vec3d& eye, float radius,
             const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze);
 
@@ -66,6 +68,7 @@ namespace MWRender
         {
             std::string mBone;
             osg::Matrixd mInitialInverse;
+            JPH::Array<JPH::Vec3> mPoints;
             JPH::TransformedShape mShape;
             JPH::AABox mBounds;
         };

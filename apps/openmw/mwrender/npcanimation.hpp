@@ -171,7 +171,12 @@ namespace MWRender
         VFS::Path::Normalized mHeadModel;
         VFS::Path::Normalized mHairModel;
         ViewMode mViewMode;
-        std::optional<ViewMode> mPlayerDeathView;
+        struct PlayerDeathView
+        {
+            ViewMode mPrevious;
+            KeyframeList mKeyframes;
+        };
+        std::unique_ptr<PlayerDeathView> mPlayerDeathView;
         std::unique_ptr<PlayerViewCollision> mViewCollision;
         bool mShowWeapons;
         bool mShowCarriedLeft;
@@ -776,7 +781,7 @@ namespace MWRender
         void setViewMode(ViewMode viewMode);
         void preparePlayerDeathPose();
         void restorePlayerDeathView(bool stoodUp = false);
-        bool hasPlayerDeathView() const { return mPlayerDeathView.has_value(); }
+        bool hasPlayerDeathView() const { return mPlayerDeathView != nullptr; }
 
         void updateParts();
 

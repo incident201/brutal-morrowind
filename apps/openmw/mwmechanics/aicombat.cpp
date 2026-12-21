@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 
 #include <components/detournavigator/navigatorutils.hpp>
 #include <components/debug/debuglog.hpp>
@@ -192,11 +193,19 @@ namespace MWMechanics
         bool hasUsableWeapon(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
         {
             auto& inventory = actor.getClass().getInventoryStore(actor);
-            const float arrows = rateAmmo(actor, target, ESM::WeaponType::Arrow);
-            const float bolts = rateAmmo(actor, target, ESM::WeaponType::Bolt);
+            // Avoid scanning the inventory for ammunition when a melee
+            // weapon already suffices. Ratings depend on the current opponent.
+            std::optional<float> arrows, bolts;
             for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Weapon); it != inventory.end(); ++it)
-                if (rateWeapon(*it, actor, target, {}, arrows, bolts) > 0.f)
+            {
+                const auto ammo = getWeaponType(it->get<ESM::Weapon>()->mBase->mData.mType)->mAmmoType;
+                if (ammo == ESM::WeaponType::Arrow && !arrows)
+                    arrows = rateAmmo(actor, target, ammo);
+                if (ammo == ESM::WeaponType::Bolt && !bolts)
+                    bolts = rateAmmo(actor, target, ammo);
+                if (rateWeapon(*it, actor, target, {}, arrows.value_or(0.f), bolts.value_or(0.f)) > 0.f)
                     return true;
+            }
             return false;
         }
 

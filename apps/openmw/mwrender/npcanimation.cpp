@@ -1084,7 +1084,7 @@ namespace MWRender
 
     osg::Vec3f NpcAnimation::getStandUpEyeOffset() const
     {
-        if (mPlayerDeathView != VM_FirstPerson)
+        if (!mPlayerDeathView || mPlayerDeathView->mPrevious != VM_FirstPerson)
             return {};
         if (Settings::game().mFirstPersonFullBody)
             return { 0.f, Settings::game().mFirstPersonBodyForward.get(), 0.f };
@@ -1138,7 +1138,7 @@ namespace MWRender
         {
             // Scaling refreshes the camera synchronously. Keep its requested
             // view for resurrection while the full death rig is being built.
-            mPlayerDeathView = viewMode;
+            mPlayerDeathView->mPrevious = viewMode;
             return;
         }
         if (mViewMode == viewMode)
@@ -1188,10 +1188,11 @@ namespace MWRender
     {
         if (mPlayerDeathView)
             return;
-        const ViewMode previous = mViewMode;
-        if (previous == VM_Normal)
+        auto view = std::make_unique<PlayerDeathView>();
+        view->mPrevious = mViewMode;
+        if (mViewMode == VM_Normal)
         {
-            mPlayerDeathView = previous;
+            mPlayerDeathView = std::move(view);
             for (auto part : { ESM::PRT_Head, ESM::PRT_Hair })
                 removeIndividualPart(part);
             updateParts();
@@ -1226,7 +1227,14 @@ namespace MWRender
                         armDirections[side][joint] = end->getTrans() - start->getTrans();
                 }
 
-        mPlayerDeathView = previous;
+        // The resource cache may expire while the full rig replaces the
+        // first-person rigs. Keep only the clips, never their bound controllers.
+        appendKeyframes(view->mKeyframes);
+        if (mBodyAwarenessAnimation)
+            mBodyAwarenessAnimation->appendKeyframes(view->mKeyframes);
+        if (mPlayerShadowAnimation)
+            mPlayerShadowAnimation->appendKeyframes(view->mKeyframes);
+        mPlayerDeathView = std::move(view);
         setViewMode(VM_Normal);
         if (localPose.empty())
         {
@@ -1276,20 +1284,23 @@ namespace MWRender
 
     void NpcAnimation::restorePlayerDeathView(bool stoodUp)
     {
-        mViewCollision.reset();
-        if (const auto previous = std::exchange(mPlayerDeathView, std::nullopt))
+        if (mViewCollision)
+            mViewCollision->resetPose();
+        // Keep the clips alive through the rebuild, including on cancellation.
+        if (const auto view = std::move(mPlayerDeathView))
         {
-            if (*previous == mViewMode)
+            const ViewMode previous = view->mPrevious;
+            if (previous == mViewMode)
                 updateParts();
             else
-                setViewMode(*previous);
-            if (stoodUp && *previous == VM_FirstPerson && !useFullBodyFirstPerson())
+                setViewMode(previous);
+            if (stoodUp && previous == VM_FirstPerson && !useFullBodyFirstPerson())
                 mStandUpArmLowering = 1.f;
             // Standing up already blended to the normal eye. Rebase the
             // reconstructed visible body on the first standing pose. Beast
             // races in particular have a different neck in idle and idle1h.
             // A crouch, swim or step still uses the normal settling interval.
-            if (*previous == VM_FirstPerson && hasBodyEyeFollow())
+            if (previous == VM_FirstPerson && hasBodyEyeFollow())
                 mBodyEyeStandingSettled = true;
         }
     }
