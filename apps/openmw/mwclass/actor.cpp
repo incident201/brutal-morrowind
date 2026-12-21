@@ -252,15 +252,11 @@ namespace MWClass
             damage *= store.find("fCombatKODamageMult")->mValue.getFloat();
 
         const bool hadWeaponParry = othercls.getCreatureStats(victim).mBrutalParry;
-        brutalBlocked = !groundFinisher
-            && MWMechanics::blockMeleeAttack(
-                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered);
-        if (brutalBlocked)
-            damage = 0;
-
+        // Give a strong defender a chance to counter before the ordinary
+        // adrenaline guard break can disarm it and lock out the response.
         bool brutalPoweredResisted = false;
         bool adrenalineCountered = false;
-        if (!groundFinisher && brutalPowered && !brutalBlocked && ptr == MWMechanics::getPlayer()
+        if (!groundFinisher && brutalPowered && ptr == MWMechanics::getPlayer()
             && victim != MWMechanics::getPlayer())
         {
             MWMechanics::BrutalAdrenalineCounterOutcome counter = MWMechanics::BrutalAdrenalineCounterOutcome::None;
@@ -274,18 +270,19 @@ namespace MWClass
             {
                 counter = MWMechanics::tryCounterBrutalAdrenalineMelee(ptr, victim, weapon, hitPosition, false);
             }
-            if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered)
-            {
-                brutalBlocked = true;
-                adrenalineCountered = true;
-                damage = 0.f;
-            }
-            else if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted)
-            {
-                brutalPoweredResisted = true;
-                damage *= 2.5f;
-            }
+            adrenalineCountered = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered;
+            brutalPoweredResisted = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
         }
+        brutalBlocked = adrenalineCountered || (!groundFinisher
+            && MWMechanics::blockMeleeAttack(
+                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered));
+        if (brutalBlocked)
+        {
+            damage = 0.f;
+            brutalPoweredResisted = false;
+        }
+        else if (brutalPoweredResisted)
+            damage *= 2.5f;
 
         // Weapon parries and sword clinches deflect blade-to-blade before flesh/armor contact:
         // do not fire on-strike enchantments or elemental shields (vanilla shield blocks still trigger them).

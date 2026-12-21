@@ -1856,90 +1856,40 @@ namespace MWMechanics
         if (!wasInCombat)
             mech->actorAttacked(victim, attacker);
 
-        osg::Vec3f away = attacker.getRefData().getPosition().asVec3() - victim.getRefData().getPosition().asVec3();
-        away.z() = 0.f;
-        if (away.normalize() < 1e-4f)
-            away.set(0.f, 1.f, 0.f);
-        const float faceYaw = std::atan2(away.x(), away.y());
-
-        bool carriesShield = false;
-        bool twoHanded = false;
-        inspectVictimHands(victim, carriesShield, twoHanded);
-
-        bool startedGrabOrClinch = false;
-        bool startedAction = false;
-
-        if (wasHolstered)
+        // Prefer a concrete response with the equipped weapon. Do not
+        // push the player out of range at startup: the normal hit key
+        // owns damage, guard break, sound and knockback.
+        if (!wasHolstered)
         {
-            startedGrabOrClinch = mech->tryStartAdrenalineCounterGrab(victim, attacker);
-            if (!startedGrabOrClinch)
-                victimStats.setDrawState(DrawState::Weapon);
-        }
-        else
-        {
-            const bool preferGrab = Misc::Rng::rollProbability(world->getPrng()) < 0.55f;
-            if (preferGrab)
-                startedGrabOrClinch = mech->tryStartAdrenalineCounterGrab(victim, attacker);
-
-            if (!startedGrabOrClinch)
+            bool carriesShield, twoHanded;
+            inspectVictimHands(victim, carriesShield, twoHanded);
+            const auto start = [&](BrutalNpcAction action) {
+                return mech->tryStartBrutalNpcCounterAction(victim, attacker, action);
+            };
+            if ((carriesShield && start(BrutalNpcAction::ShieldBash))
+                || (twoHanded && start(BrutalNpcAction::WeaponCheck)) || start(BrutalNpcAction::MeleeKick))
             {
-                world->rotateObject(victim, { 0.f, 0.f, faceYaw });
-                std::array<BrutalNpcAction, 3> candidates{ BrutalNpcAction::None, BrutalNpcAction::None,
-                    BrutalNpcAction::None };
-                if (carriesShield)
-                    candidates = { BrutalNpcAction::ShieldBash, BrutalNpcAction::MeleeKick, BrutalNpcAction::None };
-                else if (twoHanded)
-                    candidates = { BrutalNpcAction::WeaponCheck, BrutalNpcAction::MeleeKick, BrutalNpcAction::None };
-                else
-                    candidates = { BrutalNpcAction::MeleeKick, BrutalNpcAction::None, BrutalNpcAction::None };
-
-                for (BrutalNpcAction act : candidates)
-                {
-                    if (act != BrutalNpcAction::None && mech->tryStartBrutalNpcCounterAction(victim, attacker, act))
-                    {
-                        startedAction = true;
-                        break;
-                    }
-                }
-                if (!startedAction && !pairedFinisher && !weapon.isEmpty())
-                    startedGrabOrClinch = mech->requestSwordClinch(attacker, victim);
-                if (!startedAction && !startedGrabOrClinch && !preferGrab)
-                    startedGrabOrClinch = mech->tryStartAdrenalineCounterGrab(victim, attacker);
+                mech->cancelPlayerAttackForKick();
+                if (Settings::game().mBrutalCombatSounds)
+                    MWBase::Environment::get().getSoundManager()->playSound3D(
+                        hitPosition, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+                return BrutalAdrenalineCounterOutcome::Countered;
             }
         }
 
-        auto sndMgr = MWBase::Environment::get().getSoundManager();
-        if (startedGrabOrClinch)
+        if (mech->tryStartAdrenalineCounterGrab(victim, attacker)
+            || (!wasHolstered && !pairedFinisher && !weapon.isEmpty() && mech->requestSwordClinch(attacker, victim)))
         {
             if (Settings::game().mBrutalCombatSounds)
-                sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.0f, 0.92f);
+                MWBase::Environment::get().getSoundManager()->playSound3D(
+                    victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, .92f);
             return BrutalAdrenalineCounterOutcome::Countered;
         }
-
-        if (startedAction)
-        {
-            mech->cancelPlayerAttackForKick();
-            if (Settings::game().mBrutalCombatSounds)
-                sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.0f, 1.0f);
-            if (world->isOnGround(attacker))
-                world->addActorExternalVelocity(attacker, away * 180.f);
-            return BrutalAdrenalineCounterOutcome::Countered;
-        }
-
-        // Guaranteed physical deflection fallback (e.g. tight room, peaceful non-grabber drawing weapon):
-        // snap toward the player, knock the adrenaline blow aside, and stagger/shove the attacker back.
-        world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+        // Keep resistance to execution, but never report a counter that
+        // could not start. Resolve the powered hit (including guard) instead.
         if (wasHolstered)
             victimStats.setDrawState(DrawState::Weapon);
-        mech->cancelPlayerAttackForKick();
-        mech->staggerActor(attacker);
-        if (Settings::game().mBrutalCombatSounds)
-            sndMgr->playSound3D(hitPosition, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.0f, 0.95f);
-        else
-            sndMgr->playSound3D(victim, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.0f, 1.0f);
-        if (world->isOnGround(attacker))
-            world->addActorExternalVelocity(attacker, away * 360.f + osg::Vec3f(0.f, 0.f, 80.f));
-        return BrutalAdrenalineCounterOutcome::Countered;
+        return BrutalAdrenalineCounterOutcome::Resisted;
     }
 
     bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,

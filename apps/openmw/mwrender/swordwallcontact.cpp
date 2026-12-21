@@ -27,6 +27,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 #include "../mwmechanics/actorutil.hpp"
+#include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/class.hpp"
@@ -581,7 +582,7 @@ namespace MWRender
         if (weapon.materialWitness)
             contact.currentContactPoint = weapon.materialPoint * matrix;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+        auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         const bool shortBlade = right != inventory.end() && right->getType() == ESM::Weapon::sRecordId
             && right->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
@@ -1148,6 +1149,21 @@ namespace MWRender
             std::chrono::steady_clock::now() - sweepStarted).count();
         if (!std::isfinite(earliest))
             return false;
+        // The side and back of a shelf can intersect a long blade before
+        // its hit key. Let the normal prop strike run if the first surface
+        // under the crosshair is a reachable loose item. Use a fresh ray
+        // because castSolid skips loose objects.
+        if (Settings::game().mBrutalDynamicProps && right != inventory.end()
+            && right->getType() == ESM::Weapon::sRecordId)
+        {
+            const auto [origin, direction] = MWMechanics::getMeleeAim(mPtr);
+            const float reach = MWMechanics::getMeleeWeaponReach(mPtr, *right) + world->getHalfExtents(mPtr).y();
+            MWPhysics::RayCastingResult aim{};
+            if (world->castRenderingRay(aim, origin, origin + direction * reach, true, false)
+                && !aim.mHitObject.isEmpty() && aim.mHitObject.getClass().isItem(aim.mHitObject)
+                && aim.mHitObject != world->getHeldObject() && world->canHoldObject(aim.mHitObject))
+                return false;
+        }
         mWallStruckMount = mount;
         contact.mount = mount == 0 ? "right" : "left";
         weapon.materialWitness = true;

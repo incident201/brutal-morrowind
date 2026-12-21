@@ -6797,6 +6797,8 @@ namespace MWMechanics
                     {
                         osg::Vec2f delta = sampleBrutalNpcActionPos(mBrutalNpcAction, npcActionTo)
                             - sampleBrutalNpcActionPos(mBrutalNpcAction, npcActionFrom);
+                        if (!mBrutalNpcActionHit1Done && delta.y() > 0.f)
+                            delta.y() *= mBrutalCounterStride;
                         if (mBrutalApproach.active())
                         {
                             const float advance = mBrutalApproach.travel(npcActionTo) - mBrutalApproach.travel(npcActionFrom);
@@ -7433,6 +7435,11 @@ namespace MWMechanics
 
     namespace
     {
+        float guardBreakerReach(BrutalNpcAction action)
+        {
+            return action == BrutalNpcAction::WeaponCheck ? 45.f : 66.f;
+        }
+
         std::optional<osg::Vec3f> bowKickDirection(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target,
             float reach)
         {
@@ -7791,6 +7798,7 @@ namespace MWMechanics
             mAnimation->disable(mBrutalNpcActionGroup);
         mBrutalNpcAction = BrutalNpcAction::None;
         mBrutalNpcActionGroup.clear();
+        mBrutalCounterStride = 1.f;
         mBrutalNpcActionTarget = {};
         mBrutalNpcActionWeapon = {};
         mBrutalNpcActionShield = {};
@@ -7877,10 +7885,16 @@ namespace MWMechanics
     bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
         BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers)
     {
+        const bool adrenalineCounter = intent == BrutalNpcCombat::Intent::AdrenalineCounter;
+        // A dodge that still took the hit can flow into a counter.
+        // Leave committed strikes and airborne actions alone.
+        const bool interruptDodge = adrenalineCounter && isBrutalNpcDodging() && !mBrutalNpcActionHit1Done
+            && (action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
+                || action == BrutalNpcAction::WeaponCheck);
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
             || !usesNpcMeleeRig() || mPtr == getPlayer()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
-            || mBrutalNpcAction != BrutalNpcAction::None)
+            || (mBrutalNpcAction != BrutalNpcAction::None && !interruptDodge))
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
         // taking fatigue or replacing its weapon pose so AI can choose a blow.
@@ -7905,7 +7919,6 @@ namespace MWMechanics
         if (kick && target == getPlayer()
             && target.getClass().getCreatureStats(target).mBrutalNpcCombat.kickInProgress(brutalSimulationTime()))
             return false;
-        const bool adrenalineCounter = intent == BrutalNpcCombat::Intent::AdrenalineCounter;
         const bool blockCounter = action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::WeaponCounter;
         if (action == BrutalNpcAction::WeaponCounter && intent != BrutalNpcCombat::Intent::Counter)
             return false;
@@ -8003,6 +8016,31 @@ namespace MWMechanics
             && fatigue.getCurrent() < std::max(1.f, fatigueCost * 0.5f))
             return false;
 
+        // A sword can reach much farther than a planted boot or shield.
+        // Size a single step from the initial gap and the clip's hit key.
+        // Normal collision, ledge and contact checks still apply. The
+        // step is fixed at commitment, so the player can still evade it.
+        float stride = 1.f;
+        if (adrenalineCounter && breaker)
+        {
+            constexpr float maxStep = 76.f;
+            const float reach = guardBreakerReach(action);
+            const float contact
+                = mAnimation->getTextKeyTime(group, "hit") - mAnimation->getTextKeyTime(group, "start");
+            const float travel = sampleBrutalNpcActionPos(action, contact).y();
+            // The horizontal step cannot close a vertical gap. Leave room
+            // for the physics tick preceding the impact key.
+            constexpr float inset = 16.f;
+            const float dz = mPtr.getRefData().getPosition().pos[2] - target.getRefData().getPosition().pos[2];
+            if (travel <= 0.f || std::abs(dz) >= reach || !bowKickDirection(mPtr, target, reach + maxStep - inset))
+                return false;
+            const float advance = getDistanceToBounds(mPtr, target) - reach + inset;
+            stride = std::max(1.f, std::min(advance, maxStep) / travel);
+        }
+
+        if (interruptDodge)
+            cancelBrutalNpcAction();
+        mBrutalCounterStride = stride;
         if (minorRecovery || mHitState == CharState_Block)
         {
             // The stock shield recoil uses Priority_Block above the authored
@@ -8271,7 +8309,7 @@ namespace MWMechanics
                 || left->getCellRef().getRefNum() != mBrutalNpcActionShield)
                 return;
         }
-        const float reach = impact == GuardImpact::Haft ? 45.f : 66.f;
+        const float reach = guardBreakerReach(mBrutalNpcAction);
         const auto away = bowKickDirection(mPtr, target, reach);
         if (!away)
             return;

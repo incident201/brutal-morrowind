@@ -183,6 +183,7 @@ namespace MWMechanics
         bool mBrutalNpcActionHit1Done{ false };
         bool mBrutalNpcActionHit2Done{ false };
         bool mBrutalNpcActionBraceEnded{ false };
+        float mBrutalCounterStride = 1.f;
         BrutalNpcCombat::ActionTiming mBrutalNpcActionTiming;
         NpcApproach mBrutalApproach;
         float mBrutalStepPhase{ 0.f }; // player footstep clock, a fraction of the leg cycle

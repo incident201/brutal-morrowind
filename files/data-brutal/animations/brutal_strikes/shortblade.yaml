@@ -17,7 +17,7 @@ blending_rules:
   - from: '*'
     to: 'weapononehand:chop start'
     easing: sineInOut
-    duration: 0.13
+    duration: 0.21
     clock: animation
   - from: '*'
     to: 'weapononehand:thrust start'
