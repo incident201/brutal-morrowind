@@ -53,10 +53,13 @@ namespace MWRender
         {
             rig.arm = original;
             rig.metricToWorld = original.parent;
-            const auto inverse = osg::Matrixf::inverse(original.parent);
             rig.metricToActor = original.parent * actorInverse;
-            for (auto& matrix : rig.arm.world)
-                matrix = matrix * inverse;
+            // captureGuardArm verified a direct chain. Build it in shoulder-parent space:
+            // rounding through distant world positions can exceed the grip tolerance
+            // and force a new search even for the authored pose.
+            rig.arm.world[0] = original.source[0];
+            for (unsigned joint = 1; joint < rig.arm.world.size(); ++joint)
+                rig.arm.world[joint] = original.source[joint] * rig.arm.world[joint - 1];
             rig.arm.parent.makeIdentity();
             rig.parentInverse.makeIdentity();
             if (calibrate)
@@ -642,7 +645,7 @@ namespace MWRender
         std::array<float, 8> refinementParameters{};
         unsigned refinementStep = 0, refinementCoordinate = 0, refinementIteration = 0;
         std::array<osg::Matrixf, 2> cachedMetricToActor;
-        float cachedOffset = 8.f, maxOffset = 40.f;
+        float cachedOffset = 8.f, maxOffset = 40.f, cachedMaxOffset = 40.f;
         GuardImpact impact;
         struct HeldContact
         {
@@ -1241,8 +1244,20 @@ namespace MWRender
             bool same = pose.cache && (targetActor - pose.cachedTarget).length2() < 4.f
                 && directionActor * pose.cachedDirection > .995f;
             if (same && pose.refinementFinished && !pose.cachedNatural)
-                for (unsigned side = 0; side < 2; ++side)
-                    same = same && matrixError(rigs[side].metricToActor, pose.cachedMetricToActor[side]) < .05f;
+            {
+                // Compare against the last exhausted search, not the preceding frame.
+                // Breathing moves the shoulders more than the tolerance for the basis
+                // vectors. A change in the available interception distance also matters.
+                same = std::abs(pose.maxOffset - pose.cachedMaxOffset) < 1.f;
+                for (unsigned side = 0; same && side < 2; ++side)
+                {
+                    auto frame = rigs[side].metricToActor;
+                    const auto& cached = pose.cachedMetricToActor[side];
+                    same = (frame.getTrans() - cached.getTrans()).length2() < 1.f;
+                    frame.setTrans(cached.getTrans());
+                    same = same && matrixError(frame, cached) < .05f;
+                }
+            }
             const bool changedRefinementTarget = pose.refining
                 && ((targetActor - pose.cachedTarget).length2() > 256.f
                     || directionActor * pose.cachedDirection < .95f);
@@ -1558,17 +1573,12 @@ namespace MWRender
             // Refine a common rigid item pose and both arm configurations.
             // A coarse endpoint may need a lower elbow or a different route
             // from the current pose. The bounded search resumes next frame.
-            const bool exhaustedNegative = pose.refinementFinished && !pose.cachedNatural && same;
             // The struck weapon already has a contact. Do not spend the
             // interception budget chasing a new aim point during its return.
             if (pose.heldContact)
                 witnessIndex = pose.heldContact->witness;
-            else if (exhaustedNegative)
-            {
-                found = false;
-                audit.cacheNegative = true;
-            }
-            else if (audit.searchCandidates + 8 <= sPairedGoalBudget)
+            // A previously failed endpoint may now pass the live two-arm solve.
+            else if (!audit.cacheNegative && audit.searchCandidates + 8 <= sPairedGoalBudget)
             {
                 const bool continuing = pose.refining;
                 if (!continuing)
@@ -1657,6 +1667,7 @@ namespace MWRender
                     pose.refinementFinished = true;
                     pose.cachedTarget = targetActor;
                     pose.cachedDirection = directionActor;
+                    pose.cachedMaxOffset = pose.maxOffset;
                     for (unsigned side = 0; side < 2; ++side)
                         pose.cachedMetricToActor[side] = rigs[side].metricToActor;
                 }
