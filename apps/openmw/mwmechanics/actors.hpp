@@ -234,9 +234,20 @@ namespace MWMechanics
         std::map<ESM::RefId, int> mDeathCount;
         std::list<Actor> mActors;
         std::map<const MWWorld::LiveCellRefBase*, std::list<Actor>::iterator> mIndex;
+        struct CollisionCacheEntry
+        {
+            MWWorld::Ptr mPtr;
+            float mMaxSpeed;
+            osg::Vec3f mPos;
+            float mRotZ;
+            osg::Vec3f mHalfExtents;
+            Movement* mMovement;
+        };
+        mutable std::vector<CollisionCacheEntry> mCollisionCache;
+
         // We should add a delay between summoned creature death and its corpse despawning
         float mTimerDisposeSummonsCorpses = 0.2f;
-        float mTimerUpdateHeadTrack = 0;
+        unsigned mNextHeadTrackSlot = 0;
         float mTimerUpdateEquippedLight = 0;
         float mTimerUpdateHello = 0;
         float mSneakTimer = 0; // Times update of sneak icon

@@ -128,6 +128,8 @@ namespace MWMechanics
         /// actor should rotate while standing.
         static bool isReachableRotatingOnTheRun(const MWWorld::Ptr& actor, const osg::Vec3f& dest);
 
+        static void clearPathgridGraphCache();
+
         osg::Vec3f getNextPathPoint(const osg::Vec3f& destination) const;
 
         float getNextPathPointTolerance(float speed, float duration, const osg::Vec3f& halfExtents) const;

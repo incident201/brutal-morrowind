@@ -28,9 +28,13 @@ void doLighting(vec2 screenCoord, vec3 viewPos, vec3 viewNormal, float shininess
     specularLight *= shadowing;
 
 #if @lightingMethodClustered
-    LightGrid grid = lightGrid[getClusterTileIndex(screenRes, gridSize, near, screenCoord, viewPos.z)];
-    for (uint i = 0u; i < grid.count; ++i) {
-        PointLight light = pointLight[lightIndexList[grid.offset + i]];
+    if (-viewPos.z < clusterFar) {
+        LightGrid grid = lightGrid[getClusterTileIndex(screenRes, gridSize, near, screenCoord, viewPos.z)];
+        for (uint i = 0u; i < grid.count; ++i) {
+            PointLight light = pointLight[lightIndexList[grid.offset + i]];
+            calcPointLighting(light, viewDir, viewPos, viewNormal, shininess, diffuseLight, ambientLight, specularLight);
+        }
+    }
 #else
     for (int i = 0; i < PointLightCount; ++i) {
         PointLight light = PointLight(
@@ -43,24 +47,30 @@ void doLighting(vec2 screenCoord, vec3 viewPos, vec3 viewNormal, float shininess
             lcalcQuadraticAttenuation(i),
             lcalcRadius(i)
         );
-#endif
-
         calcPointLighting(light, viewDir, viewPos, viewNormal, shininess, diffuseLight, ambientLight, specularLight);
     }
+#endif
 }
 
 #if @lightingMethodClustered
 vec3 doSpecularLighting(vec2 screenCoord, vec3 viewPos, vec3 viewNormal) {
     vec3 specular = vec3(0.0);
+    if (-viewPos.z >= clusterFar)
+        return specular;
+
     vec3 viewDir = normalize(viewPos);
     float shininess = 50.0;
 
     LightGrid grid = lightGrid[getClusterTileIndex(screenRes, gridSize, near, screenCoord, viewPos.z)];
     for (uint i = 0u; i < grid.count; ++i) {
         PointLight light = pointLight[lightIndexList[grid.offset + i]];
+        if (light.radius <= 0.0)
+            continue;
 
         vec3 lightPos = light.position.xyz - viewPos;
         float lightDistance = length(lightPos);
+        if (lightDistance > light.radius || lightDistance <= 1e-6)
+            continue;
         vec3 lightDir = lightPos / lightDistance;
         float attenuation = calcAttenuation(light, lightDistance) * clusterFade(viewPos, light.radius);
         specular += light.specular.xyz * specularIntensity(viewNormal, viewDir, shininess, lightDir) * attenuation;

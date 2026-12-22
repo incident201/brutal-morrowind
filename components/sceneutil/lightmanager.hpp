@@ -348,8 +348,11 @@ namespace SceneUtil
 
         void reset() { mCache.clear(); }
 
+        void pruneDeadCameras(size_t frameNum);
+
         struct ViewData
         {
+            osg::observer_ptr<osg::Camera> mCamera;
             DoubleBuffer<osg::Matrixd> mProjection;
             DoubleBuffer<osg::ref_ptr<osg::BufferTemplate<std::vector<PointLight>>>> mGPULights;
             DoubleBuffer<osg::ref_ptr<osg::StateSet>> mStateSet;

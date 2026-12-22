@@ -62,6 +62,24 @@ namespace MWMechanics
             return mEngageCombat.update(duration, MWBase::Environment::get().getWorld()->getPrng());
         }
 
+        void initHeadTrackTimer(float initial) { mHeadTrackTimer = initial; }
+
+        bool updateHeadTrackTimer(float duration, float interval)
+        {
+            if (mHeadTrackTimer <= 0.f)
+            {
+                mHeadTrackTimer = interval;
+                return true;
+            }
+            mHeadTrackTimer -= duration;
+            if (mHeadTrackTimer <= 0.f)
+            {
+                mHeadTrackTimer += interval;
+                return true;
+            }
+            return false;
+        }
+
         void setPositionAdjusted(bool adjusted) { mPositionAdjusted = adjusted; }
         bool getPositionAdjusted() const { return mPositionAdjusted; }
 
@@ -81,6 +99,7 @@ namespace MWMechanics
         GreetingState mGreetingState{ GreetingState::None };
         Misc::DeviatingPeriodicTimer mEngageCombat{ 1.0f, 0.25f,
             Misc::Rng::deviate(0, 0.25f, MWBase::Environment::get().getWorld()->getPrng()) };
+        float mHeadTrackTimer{ 0.f };
         bool mIsTurningToPlayer{ false };
         bool mInvalid{ false };
         bool mPositionAdjusted;

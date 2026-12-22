@@ -42,6 +42,8 @@ namespace MWRender
 
         void setPaused(bool paused) { mPaused = paused; }
 
+        void clear();
+
         void traverse(osg::NodeVisitor& nv) override;
 
         void releaseGLObjects(osg::State* state) const override;
@@ -54,6 +56,8 @@ namespace MWRender
         struct State
         {
             bool mPaused = true;
+            bool mClear = false;
+            bool mSimulate = false;
             osg::ref_ptr<osg::StateSet> mStateset;
         };
 
@@ -81,6 +85,8 @@ namespace MWRender
 
         bool mPaused = false;
         bool mUseCompute = false;
+        bool mNeedsClear = true;
+        int mActiveTicksRemaining = 0;
 
         double mLastSimulationTime = 0;
         double mRemainingWaveTime = 0;
@@ -94,6 +100,8 @@ namespace MWRender
         osg::Texture* getColorTexture() const;
 
         void emit(const osg::Vec3f pos, float sizeInCellUnits);
+
+        void clear();
 
         void setPaused(bool paused);
 

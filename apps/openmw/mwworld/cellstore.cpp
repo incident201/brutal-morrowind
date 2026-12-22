@@ -5,6 +5,8 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <components/debug/debuglog.hpp>
 
@@ -217,9 +219,21 @@ namespace
         fixRestockingImpl(base, state);
     }
 
+    struct ReadRefLookup
+    {
+        struct Bucket
+        {
+            std::unordered_map<ESM::RefNum, MWWorld::LiveCellRefBase*> mMap;
+            std::size_t mLookups = 0;
+            bool mBuilt = false;
+        };
+        std::unordered_map<ESM::RecNameInts, Bucket> mBuckets;
+    };
+
     template <typename T>
     void readReferenceCollection(ESM::ESMReader& reader, MWWorld::CellRefList<T>& collection, const ESM::CellRef& cref,
-        const MWWorld::ESMStore& esmStore, MWWorld::CellStore* cellstore, std::set<ESM::RefNum>& repairedCorpses)
+        const MWWorld::ESMStore& esmStore, MWWorld::CellStore* cellstore, std::set<ESM::RefNum>& repairedCorpses,
+        ReadRefLookup& lookup)
     {
         using StateType = typename RecordToState<T>::StateType;
         StateType state;
@@ -295,51 +309,84 @@ namespace
 
         if (state.mRef.mRefNum.hasContentFile())
         {
-            for (typename MWWorld::CellRefList<T>::List::iterator iter(collection.mList.begin());
-                 iter != collection.mList.end(); ++iter)
-                if (iter->mRef.getRefNum() == state.mRef.mRefNum && iter->mRef.getRefId() == state.mRef.mRefID)
+            MWWorld::LiveCellRef<T>* existing = nullptr;
+            auto& bucket = lookup.mBuckets[T::sRecordId];
+            if (!bucket.mBuilt && ++bucket.mLookups >= 2 && collection.mList.size() > 16)
+            {
+                bucket.mMap.reserve(collection.mList.size());
+                for (auto& entry : collection.mList)
                 {
-                    // overwrite existing reference
-                    float oldscale = iter->mRef.getScale();
-                    if constexpr (std::is_same_v<T, ESM::NPC>)
-                    {
-                        // Old masked-root ragdolls could throw pre-placed dead
-                        // NPCs many cells away and high above/below the world.
-                        // Repair only that extreme signature, never ordinary
-                        // corpse movement, living actors or disposed references.
-                        const auto original = iter->mRef.getPosition();
-                        const auto offset = state.mPosition.asVec3() - original.asVec3();
-                        repairCorpse = !state.mCreatureStats.mHasSavedCorpsePosition
-                            && record->mNpdtType == ESM::NPC::NPC_DEFAULT && record->mNpdt.mHealth == 0
-                            && state.mHasCustomState && state.mCreatureStats.mDead && state.mEnabled
-                            && state.mRef.mCount > 0 && !iter->mData.isDeletedByContentFile()
-                            && std::abs(offset.z()) > 8192.f && offset.length2() > 8192.f * 8192.f;
-                        if (repairCorpse)
-                        {
-                            state.mPosition = original;
-                            repairedCorpses.insert(state.mRef.mRefNum);
-                            Log(Debug::Info) << "Restored misplaced pre-placed corpse " << state.mRef.mRefID
-                                            << " to its content-file position";
-                        }
-                    }
-                    iter->load(state);
-                    iter->mData.mBrutalCorpsePositionRepaired |= repairCorpse;
-                    const ESM::Position& oldpos = iter->mRef.getPosition();
-                    const ESM::Position& newpos = iter->mData.getPosition();
-                    const MWWorld::Ptr ptr(&*iter, cellstore);
-                    if ((oldscale != iter->mRef.getScale() || oldpos.asVec3() != newpos.asVec3()
-                            || oldpos.rot[0] != newpos.rot[0] || oldpos.rot[1] != newpos.rot[1]
-                            || oldpos.rot[2] != newpos.rot[2])
-                        && !ptr.getClass().isActor())
-                        MWBase::Environment::get().getWorld()->moveObject(ptr, newpos.asVec3());
-                    if (!iter->mData.isEnabled())
-                    {
-                        iter->mData.enable();
-                        MWBase::Environment::get().getWorld()->disable(ptr);
-                    }
-                    MWBase::Environment::get().getWorldModel()->registerPtr(ptr);
-                    return;
+                    if (entry.mRef.getRefNum().hasContentFile())
+                        bucket.mMap.emplace(entry.mRef.getRefNum(), &entry);
                 }
+                bucket.mBuilt = true;
+            }
+
+            if (bucket.mBuilt)
+            {
+                auto it = bucket.mMap.find(state.mRef.mRefNum);
+                if (it != bucket.mMap.end())
+                {
+                    auto* candidate = static_cast<MWWorld::LiveCellRef<T>*>(it->second);
+                    if (candidate->mRef.getRefId() == state.mRef.mRefID)
+                        existing = candidate;
+                }
+            }
+            else
+            {
+                for (auto& entry : collection.mList)
+                {
+                    if (entry.mRef.getRefNum() == state.mRef.mRefNum && entry.mRef.getRefId() == state.mRef.mRefID)
+                    {
+                        existing = &entry;
+                        break;
+                    }
+                }
+            }
+
+            if (existing != nullptr)
+            {
+                // overwrite existing reference
+                float oldscale = existing->mRef.getScale();
+                if constexpr (std::is_same_v<T, ESM::NPC>)
+                {
+                    // Old masked-root ragdolls could throw pre-placed dead
+                    // NPCs many cells away and high above/below the world.
+                    // Repair only that extreme signature, never ordinary
+                    // corpse movement, living actors or disposed references.
+                    const auto original = existing->mRef.getPosition();
+                    const auto offset = state.mPosition.asVec3() - original.asVec3();
+                    repairCorpse = !state.mCreatureStats.mHasSavedCorpsePosition
+                        && record->mNpdtType == ESM::NPC::NPC_DEFAULT && record->mNpdt.mHealth == 0
+                        && state.mHasCustomState && state.mCreatureStats.mDead && state.mEnabled
+                        && state.mRef.mCount > 0 && !existing->mData.isDeletedByContentFile()
+                        && std::abs(offset.z()) > 8192.f && offset.length2() > 8192.f * 8192.f;
+                    if (repairCorpse)
+                    {
+                        state.mPosition = original;
+                        repairedCorpses.insert(state.mRef.mRefNum);
+                        Log(Debug::Info) << "Restored misplaced pre-placed corpse " << state.mRef.mRefID
+                                         << " to its content-file position";
+                    }
+                }
+                existing->load(state);
+                existing->mData.mBrutalCorpsePositionRepaired |= repairCorpse;
+                const ESM::Position& oldpos = existing->mRef.getPosition();
+                const ESM::Position& newpos = existing->mData.getPosition();
+                const MWWorld::Ptr ptr(existing, cellstore);
+                if ((oldscale != existing->mRef.getScale() || oldpos.asVec3() != newpos.asVec3()
+                        || oldpos.rot[0] != newpos.rot[0] || oldpos.rot[1] != newpos.rot[1]
+                        || oldpos.rot[2] != newpos.rot[2])
+                    && !ptr.getClass().isActor())
+                    MWBase::Environment::get().getWorld()->moveObject(ptr, newpos.asVec3());
+                if (!existing->mData.isEnabled())
+                {
+                    existing->mData.enable();
+                    MWBase::Environment::get().getWorld()->disable(ptr);
+                }
+                MWBase::Environment::get().getWorldModel()->registerPtr(ptr);
+                return;
+            }
 
             // Note: we preserve RefNum when picking up or dropping an item. This includes non-carriable lights 'picked
             // up' through Lua. So if this RefNum is not found in this cell in content files, it doesn't mean that the
@@ -362,6 +409,12 @@ namespace
         collection.mList.push_back(std::move(ref));
 
         MWWorld::LiveCellRefBase* base = &collection.mList.back();
+        if (state.mRef.mRefNum.hasContentFile())
+        {
+            auto it = lookup.mBuckets.find(T::sRecordId);
+            if (it != lookup.mBuckets.end() && it->second.mBuilt)
+                it->second.mMap.emplace(state.mRef.mRefNum, base);
+        }
         MWBase::Environment::get().getWorldModel()->registerPtr(MWWorld::Ptr(base, cellstore));
     }
 
@@ -452,28 +505,32 @@ namespace MWWorld
     };
 
     template <typename X>
-    void CellRefList<X>::load(ESM::CellRef& ref, bool deleted, const MWWorld::ESMStore& esmStore)
+    typename CellRefList<X>::LiveRef* CellRefList<X>::load(
+        ESM::CellRef& ref, bool deleted, const MWWorld::ESMStore& esmStore, LiveRef* existing)
     {
         const MWWorld::Store<X>& store = esmStore.get<X>();
 
         if (const X* ptr = store.search(ref.mRefID))
         {
-            typename std::list<LiveRef>::iterator iter = std::find(mList.begin(), mList.end(), ref.mRefNum);
-
             LiveRef liveCellRef(ref, ptr);
 
             if (deleted)
                 liveCellRef.mData.setDeletedByContentFile(true);
 
-            if (iter != mList.end())
-                *iter = std::move(liveCellRef);
-            else
-                mList.push_back(std::move(liveCellRef));
+            if (existing != nullptr)
+            {
+                *existing = std::move(liveCellRef);
+                return existing;
+            }
+
+            mList.push_back(std::move(liveCellRef));
+            return &mList.back();
         }
         else
         {
             Log(Debug::Warning) << "Warning: could not resolve cell reference " << ref.mRefID
                                 << " (dropping reference)";
+            return existing;
         }
     }
 
@@ -621,6 +678,7 @@ namespace MWWorld
     {
         mRechargingItemsUpToDate = false;
         mMergedRefsNeedsUpdate = true;
+        mLoadedRefIdsNeedsUpdate = true;
     }
 
     void CellStore::updateMergedRefs(bool includeDeleted) const
@@ -630,6 +688,27 @@ namespace MWWorld
         CellStoreImp::forEachInternal(visitor, const_cast<CellStore&>(*this), includeDeleted);
         visitor.merge();
         mMergedRefsNeedsUpdate = false;
+        mLoadedRefIdsNeedsUpdate = true;
+    }
+
+    bool CellStore::hasLoadedRefId(const ESM::RefId& id) const
+    {
+        if (mState != State_Loaded)
+            return false;
+
+        if (mMergedRefsNeedsUpdate)
+            updateMergedRefs(false);
+
+        if (mLoadedRefIdsNeedsUpdate)
+        {
+            mLoadedRefIds.clear();
+            mLoadedRefIds.reserve(mMergedRefs.size());
+            for (const LiveCellRefBase* mergedRef : mMergedRefs)
+                mLoadedRefIds.insert(mergedRef->mRef.getRefId());
+            mLoadedRefIdsNeedsUpdate = false;
+        }
+
+        return mLoadedRefIds.contains(id);
     }
 
     bool CellStore::movedHere(const MWWorld::Ptr& ptr) const
@@ -713,6 +792,8 @@ namespace MWWorld
 
     Ptr CellStore::search(const ESM::RefId& id)
     {
+        if (!hasLoadedRefId(id))
+            return Ptr();
         SearchVisitor<MWWorld::Ptr> searchVisitor(id);
         forEach(searchVisitor);
         return searchVisitor.mFound;
@@ -720,6 +801,8 @@ namespace MWWorld
 
     ConstPtr CellStore::searchConst(const ESM::RefId& id) const
     {
+        if (!hasLoadedRefId(id))
+            return ConstPtr();
         SearchVisitor<MWWorld::ConstPtr> searchVisitor(id);
         forEachConst(searchVisitor);
         return searchVisitor.mFound;
@@ -796,6 +879,14 @@ namespace MWWorld
         if (cell.mContextList.empty())
             return; // this is a dynamically generated cell -> skipping.
 
+        std::unordered_set<ESM::RefNum> movedRefs;
+        if (!cell.mMovedRefs.empty())
+        {
+            movedRefs.reserve(cell.mMovedRefs.size());
+            for (const auto& movedRef : cell.mMovedRefs)
+                movedRefs.insert(movedRef.mRefNum);
+        }
+
         // Load references from all plugins that do something with this cell.
         for (size_t i = 0; i < cell.mContextList.size(); i++)
         {
@@ -819,12 +910,8 @@ namespace MWWorld
                         continue;
 
                     // Don't list reference if it was moved to a different cell.
-                    ESM::MovedCellRefTracker::const_iterator iter
-                        = std::find(cell.mMovedRefs.begin(), cell.mMovedRefs.end(), ref.mRefNum);
-                    if (iter != cell.mMovedRefs.end())
-                    {
+                    if (!movedRefs.empty() && movedRefs.contains(ref.mRefNum))
                         continue;
-                    }
 
                     mIds.push_back(std::move(ref.mRefID));
                 }
@@ -875,10 +962,18 @@ namespace MWWorld
         std::sort(mIds.begin(), mIds.end());
     }
 
-    void CellStore::loadRefs(const ESM::Cell& cell, std::map<ESM::RefNum, ESM::RefId>& refNumToID)
+    void CellStore::loadRefs(const ESM::Cell& cell, LoadedRefMap& refNumToID)
     {
         if (cell.mContextList.empty())
             return; // this is a dynamically generated cell -> skipping.
+
+        std::unordered_set<ESM::RefNum> movedRefs;
+        if (!cell.mMovedRefs.empty())
+        {
+            movedRefs.reserve(cell.mMovedRefs.size());
+            for (const auto& movedRef : cell.mMovedRefs)
+                movedRefs.insert(movedRef.mRefNum);
+        }
 
         // Load references from all plugins that do something with this cell.
         for (size_t i = 0; i < cell.mContextList.size(); i++)
@@ -902,12 +997,8 @@ namespace MWWorld
                         continue;
 
                     // Don't load reference if it was moved to a different cell.
-                    ESM::MovedCellRefTracker::const_iterator iter
-                        = std::find(cell.mMovedRefs.begin(), cell.mMovedRefs.end(), ref.mRefNum);
-                    if (iter != cell.mMovedRefs.end())
-                    {
+                    if (!movedRefs.empty() && movedRefs.contains(ref.mRefNum))
                         continue;
-                    }
 
                     loadRef(ref, deleted, refNumToID);
                 }
@@ -928,7 +1019,7 @@ namespace MWWorld
         }
     }
 
-    void CellStore::loadRefs(const ESM4::Cell& cell, std::map<ESM::RefNum, ESM::RefId>& refNumToID)
+    void CellStore::loadRefs(const ESM4::Cell& cell, LoadedRefMap& refNumToID)
     {
         visitCell4References(cell, mStore, mReaders, [&](const ESM4::Reference& ref) { loadRef(ref); });
         visitCell4ActorReferences(cell, mStore, mReaders, [&](const ESM4::ActorCharacter& ref) { loadRef(ref); });
@@ -936,7 +1027,7 @@ namespace MWWorld
 
     void CellStore::loadRefs()
     {
-        std::map<ESM::RefNum, ESM::RefId> refNumToID; // used to detect refID modifications
+        LoadedRefMap refNumToID; // tracks refID modifications
 
         ESM::visit([&](auto&& cell) { loadRefs(cell, refNumToID); }, mCellVariant);
 
@@ -994,36 +1085,46 @@ namespace MWWorld
         });
     }
 
-    void CellStore::loadRef(ESM::CellRef& ref, bool deleted, std::map<ESM::RefNum, ESM::RefId>& refNumToID)
+    void CellStore::loadRef(ESM::CellRef& ref, bool deleted, LoadedRefMap& refNumToID)
     {
         const MWWorld::ESMStore& store = mStore;
+        LiveCellRefBase* existing = nullptr;
 
         auto it = refNumToID.find(ref.mRefNum);
         if (it != refNumToID.end())
         {
-            if (it->second != ref.mRefID)
+            if (it->second.mRefId != ref.mRefID)
             {
                 // refID was modified, make sure we don't end up with duplicated refs
-                ESM::RecNameInts foundType = static_cast<ESM::RecNameInts>(store.find(it->second));
+                ESM::RecNameInts foundType = static_cast<ESM::RecNameInts>(store.find(it->second.mRefId));
                 if (foundType != 0)
                 {
                     Misc::tupleForEach(this->mCellStoreImp->mRefLists, [&ref, foundType](auto& x) {
                         recNameSwitcher(x, foundType, [&ref](auto& storeIn) { storeIn.remove(ref.mRefNum); });
                     });
                 }
+                refNumToID.erase(it);
+                it = refNumToID.end();
+            }
+            else
+            {
+                existing = it->second.mLiveRef;
             }
         }
 
         ESM::RecNameInts foundType = static_cast<ESM::RecNameInts>(store.find(ref.mRefID));
         bool handledType = false;
+        LiveCellRefBase* loaded = nullptr;
         if (foundType != 0)
         {
-            Misc::tupleForEach(
-                this->mCellStoreImp->mRefLists, [&ref, &deleted, &store, foundType, &handledType](auto& x) {
-                    recNameSwitcher(x, foundType, [&ref, &deleted, &store, &handledType](auto& storeIn) {
-                        handledType = true;
-                        storeIn.load(ref, deleted, store);
-                    });
+            Misc::tupleForEach(this->mCellStoreImp->mRefLists,
+                [&ref, &deleted, &store, foundType, &handledType, existing, &loaded](auto& x) {
+                    recNameSwitcher(
+                        x, foundType, [&ref, &deleted, &store, &handledType, existing, &loaded](auto& storeIn) {
+                            handledType = true;
+                            using LiveRef = typename std::remove_reference_t<decltype(storeIn)>::LiveRef;
+                            loaded = storeIn.load(ref, deleted, store, static_cast<LiveRef*>(existing));
+                        });
                 });
         }
         else
@@ -1038,7 +1139,10 @@ namespace MWWorld
             return;
         }
 
-        refNumToID[ref.mRefNum] = ref.mRefID;
+        if (it != refNumToID.end())
+            it->second.mLiveRef = loaded;
+        else
+            refNumToID.emplace(ref.mRefNum, LoadedRefEntry{ ref.mRefID, loaded });
     }
 
     void CellStore::loadState(const ESM::CellState& state)
@@ -1097,6 +1201,7 @@ namespace MWWorld
     {
         mHasState = true;
         std::set<ESM::RefNum> repairedCorpses;
+        ReadRefLookup lookup;
 
         while (reader.isNextSub("OBJE"))
         {
@@ -1124,11 +1229,11 @@ namespace MWWorld
             {
                 bool foundCorrespondingStore = false;
                 Misc::tupleForEach(this->mCellStoreImp->mRefLists,
-                    [&reader, this, &cref, &foundCorrespondingStore, type, &repairedCorpses](auto&& x) {
+                    [&reader, this, &cref, &foundCorrespondingStore, type, &repairedCorpses, &lookup](auto&& x) {
                         recNameSwitcher(x, static_cast<ESM::RecNameInts>(type),
-                            [&reader, this, &cref, &foundCorrespondingStore, &repairedCorpses](auto& store) {
+                            [&reader, this, &cref, &foundCorrespondingStore, &repairedCorpses, &lookup](auto& store) {
                                 foundCorrespondingStore = true;
-                                readReferenceCollection(reader, store, cref, mStore, this, repairedCorpses);
+                                readReferenceCollection(reader, store, cref, mStore, this, repairedCorpses, lookup);
                             });
                     });
 

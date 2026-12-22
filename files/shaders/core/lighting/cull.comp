@@ -41,8 +41,11 @@ void main()
     for (uint i = gl_LocalInvocationIndex; i < pointLight.length(); i += @workGroupSize) {
         PointLight light = pointLight[i];
 
-        vec3 center = light.position.xyz;
         float radius = light.radius;
+        if (radius <= 0.0)
+            continue;
+
+        vec3 center = light.position.xyz;
 
         vec3 aabbMin = g_cluster.minPoint.xyz;
         vec3 aabbMax = g_cluster.maxPoint.xyz;
@@ -59,8 +62,15 @@ void main()
     barrier();
 
     if (gl_LocalInvocationIndex == 0) {
-        g_Offset = atomicAdd(globalLightIndexCount, g_Count);
-        lightGrid[gl_WorkGroupID.x] = LightGrid(g_Offset, g_Count);
+        uint count = min(g_Count, uint(@maxLightsPerCluster));
+        g_Offset = atomicAdd(globalLightIndexCount, count);
+        uint maxLen = uint(lightIndexList.length());
+        if (g_Offset >= maxLen)
+            count = 0u;
+        else
+            count = min(count, maxLen - g_Offset);
+        g_Count = count;
+        lightGrid[gl_WorkGroupID.x] = LightGrid(g_Offset, count);
     }
 
     barrier();

@@ -1051,6 +1051,8 @@ namespace MWRender
     void Water::clearRipples()
     {
         mSimulation->clear();
+        if (mRipples)
+            mRipples->clear();
     }
 
     void Water::showWorld(bool show)

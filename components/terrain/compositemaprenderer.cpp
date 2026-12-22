@@ -30,7 +30,7 @@ namespace Terrain
         double conservativeTimeRatio(0.75);
         double availableTime = std::max((targetFrameTime - dt) * conservativeTimeRatio, mMinimumTimeAvailable);
 
-        std::lock_guard<std::mutex> lock(mMutex);
+        std::unique_lock<std::mutex> lock(mMutex);
 
         if (mImmediateCompileSet.empty() && mCompileSet.empty())
             return;
@@ -40,9 +40,9 @@ namespace Terrain
             std::shared_ptr<CompositeMap> node = *mImmediateCompileSet.begin();
             mImmediateCompileSet.erase(node);
 
-            mMutex.unlock();
+            lock.unlock();
             compile(*node, renderInfo);
-            mMutex.lock();
+            lock.lock();
         }
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(availableTime);
@@ -51,9 +51,9 @@ namespace Terrain
             std::shared_ptr<CompositeMap> node = *mCompileSet.begin();
             mCompileSet.erase(node);
 
-            mMutex.unlock();
+            lock.unlock();
             compile(*node, renderInfo);
-            mMutex.lock();
+            lock.lock();
 
             if (node->mCompiled < node->mDrawables.size())
             {
@@ -74,15 +74,19 @@ namespace Terrain
             return;
         }
 
-        osg::Timer timer;
         osg::State& state = *renderInfo.getState();
         osg::GLExtensions* ext = state.get<osg::GLExtensions>();
 
-        if (!mFBO)
-            return;
+        const auto abandonMap = [&]() {
+            compositeMap.mCompiled = compositeMap.mDrawables.size();
+            compositeMap.mDrawables = std::vector<osg::ref_ptr<osg::Drawable>>();
+        };
 
-        if (!ext->isFrameBufferObjectSupported)
+        if (!mFBO || !ext || !ext->isFrameBufferObjectSupported)
+        {
+            abandonMap();
             return;
+        }
 
         osg::FrameBufferAttachment attach(compositeMap.mTexture);
         mFBO->setAttachment(osg::Camera::COLOR_BUFFER, attach);
@@ -95,6 +99,7 @@ namespace Terrain
             GLuint fboId = state.getGraphicsContext() ? state.getGraphicsContext()->getDefaultFboId() : 0;
             ext->glBindFramebuffer(GL_FRAMEBUFFER_EXT, fboId);
             OSG_ALWAYS << "Error attaching FBO" << std::endl;
+            abandonMap();
             return;
         }
 

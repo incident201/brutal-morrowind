@@ -328,37 +328,53 @@ namespace MWMechanics
                 const osg::Vec3f position(actorRefData.getPosition().asVec3());
                 osg::Vec3f direction = actorRefData.getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
                 direction.z() = 0;
-                float closestSquared = maxDistance * maxDistance;
-
-                // Reject distant neighbours before querying stats and magic effects.
-                // Combat and pursuit always track their package target regardless of facing or range.
-                const auto consider = [&](const MWWorld::Ptr& target) {
-                    const osg::Vec3f delta = target.getRefData().getPosition().asVec3() - position;
-                    const float distanceSquared = delta.length2();
-                    if (!inCombatOrPursue && (distanceSquared > closestSquared || !(direction * delta > 0)))
-                        return;
-                    if (!target.getClass().isActor() || target.getClass().getCreatureStats(target).isDead()
-                        || isTargetMagicallyHidden(target))
-                        return;
-                    if (MWBase::Environment::get().getWorld()->getLOS(ptr, target)
-                        && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, ptr))
-                    {
-                        closestSquared = distanceSquared;
-                        headTrackTarget = target;
-                    }
-                };
+                const float maxDistanceSquared = maxDistance * maxDistance;
 
                 if (inCombatOrPursue)
                 {
                     const auto target = stats.getAiSequence().getActivePackage().getTarget();
-                    if (!target.isEmpty())
-                        consider(target);
+                    if (!target.isEmpty() && target.getClass().isActor()
+                        && !target.getClass().getCreatureStats(target).isDead() && !isTargetMagicallyHidden(target)
+                        && MWBase::Environment::get().getWorld()->getLOS(ptr, target)
+                        && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, ptr))
+                        headTrackTarget = target;
                 }
                 else
                 {
+                    struct Candidate
+                    {
+                        float mDistanceSquared;
+                        MWWorld::Ptr mTarget;
+                    };
+                    std::vector<Candidate> candidates;
                     for (const Actor& otherActor : actors)
-                        if (!otherActor.isInvalid() && otherActor.getPtr() != ptr)
-                            consider(otherActor.getPtr());
+                    {
+                        if (otherActor.isInvalid())
+                            continue;
+                        const MWWorld::Ptr& target = otherActor.getPtr();
+                        if (target == ptr)
+                            continue;
+                        const osg::Vec3f delta = target.getRefData().getPosition().asVec3() - position;
+                        const float distanceSquared = delta.length2();
+                        if (distanceSquared > maxDistanceSquared || !(direction * delta > 0))
+                            continue;
+                        if (!target.getClass().isActor() || target.getClass().getCreatureStats(target).isDead()
+                            || isTargetMagicallyHidden(target))
+                            continue;
+                        candidates.push_back({ distanceSquared, target });
+                    }
+                    std::stable_sort(candidates.begin(), candidates.end(),
+                        [](const Candidate& a, const Candidate& b) { return a.mDistanceSquared < b.mDistanceSquared; });
+                    const auto world = MWBase::Environment::get().getWorld();
+                    const auto mechanics = MWBase::Environment::get().getMechanicsManager();
+                    for (const Candidate& candidate : candidates)
+                    {
+                        if (world->getLOS(ptr, candidate.mTarget) && mechanics->awarenessCheck(candidate.mTarget, ptr))
+                        {
+                            headTrackTarget = candidate.mTarget;
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -1544,6 +1560,7 @@ namespace MWMechanics
         if (!anim)
             return;
         const auto it = mActors.emplace(mActors.end(), ptr, *anim);
+        it->initHeadTrackTimer(static_cast<float>(mNextHeadTrackSlot++ % 16) * (0.3f / 16.f));
         mIndex.emplace(ptr.mRef, it);
 
         if (updateImmediately)
@@ -1741,16 +1758,8 @@ namespace MWMechanics
         const MWWorld::Ptr player = getPlayer();
         const MWBase::World* const world = MWBase::Environment::get().getWorld();
 
-        struct CacheEntry
-        {
-            MWWorld::Ptr mPtr;
-            float mMaxSpeed;
-            osg::Vec3f mHalfExtents;
-            Movement& mMovement;
-        };
-
-        std::vector<CacheEntry> cache;
-        cache.reserve(mActors.size());
+        mCollisionCache.clear();
+        mCollisionCache.reserve(mActors.size());
         for (const Actor& actor : mActors)
         {
             if (actor.isInvalid())
@@ -1759,10 +1768,12 @@ namespace MWMechanics
             const MWWorld::Class& cls = ptr.getClass();
             if (ptr != player && cls.getCreatureStats(ptr).isDead())
                 continue;
-            cache.push_back({ ptr, cls.getMaxSpeed(ptr), world->getHalfExtents(ptr), cls.getMovementSettings(ptr) });
+            const ESM::Position& pos = ptr.getRefData().getPosition();
+            mCollisionCache.push_back({ ptr, cls.getMaxSpeed(ptr), pos.asVec3(), pos.rot[2], world->getHalfExtents(ptr),
+                &cls.getMovementSettings(ptr) });
         }
 
-        for (const CacheEntry& cached : cache)
+        for (const CollisionCacheEntry& cached : mCollisionCache)
         {
             const MWWorld::Ptr& ptr = cached.mPtr;
             if (ptr == player)
@@ -1772,7 +1783,7 @@ namespace MWMechanics
             if (maxSpeed == 0.0)
                 continue; // Can't move, so there is no sense to predict collisions.
 
-            Movement& movement = cached.mMovement;
+            Movement& movement = *cached.mMovement;
             const osg::Vec2f origMovement(movement.mPosition[0], movement.mPosition[1]);
             const bool isMoving = origMovement.length2() > 0.01;
             if (movement.mPosition[1] < 0)
@@ -1813,10 +1824,13 @@ namespace MWMechanics
                 continue;
 
             const osg::Vec2f baseSpeed = origMovement * maxSpeed;
-            const osg::Vec3f basePos = ptr.getRefData().getPosition().asVec3();
-            const float baseRotZ = ptr.getRefData().getPosition().rot[2];
+            const osg::Vec3f& basePos = cached.mPos;
+            const float baseRotZ = cached.mRotZ;
+            const float baseSin = std::sin(baseRotZ);
+            const float baseCos = std::cos(baseRotZ);
             const osg::Vec3f& halfExtents = cached.mHalfExtents;
             const float maxDistToCheck = isMoving ? maxDistForPartialAvoiding : maxDistForStrictAvoiding;
+            const float maxDistSq = maxDistToCheck * maxDistToCheck;
 
             float timeToCheck = maxTimeToCheck;
             if (!shouldGiveWay && !aiSequence.isEmpty())
@@ -1828,27 +1842,33 @@ namespace MWMechanics
             float angleToApproachingActor = 0;
 
             // Iterate through all other actors and predict collisions.
-            for (const CacheEntry& otherCached : cache)
+            for (const CollisionCacheEntry& otherCached : mCollisionCache)
             {
                 const MWWorld::Ptr& otherPtr = otherCached.mPtr;
                 if (otherPtr == ptr || otherPtr == currentTarget)
                     continue;
 
                 const osg::Vec3f& otherHalfExtents = otherCached.mHalfExtents;
-                const osg::Vec3f deltaPos = otherPtr.getRefData().getPosition().asVec3() - basePos;
-                const osg::Vec2f relPos = Misc::rotateVec2f(osg::Vec2f(deltaPos.x(), deltaPos.y()), baseRotZ);
-                const float dist = deltaPos.length();
+                const osg::Vec3f deltaPos = otherCached.mPos - basePos;
+                const float distSq = deltaPos.length2();
 
-                // Ignore actors which are not close enough or come from behind.
-                if (dist > maxDistToCheck || relPos.y() < 0)
+                // Ignore actors which are not close enough.
+                if (distSq > maxDistSq)
                     continue;
 
                 // Don't check for a collision if vertical distance is greater then the actor's height.
                 if (deltaPos.z() > halfExtents.z() * 2 || deltaPos.z() < -otherHalfExtents.z() * 2)
                     continue;
 
-                const osg::Vec3f speed = otherCached.mMovement.asVec3() * otherCached.mMaxSpeed;
-                const float rotZ = otherPtr.getRefData().getPosition().rot[2];
+                const osg::Vec2f relPos(
+                    deltaPos.x() * baseCos - deltaPos.y() * baseSin, deltaPos.x() * baseSin + deltaPos.y() * baseCos);
+
+                // Ignore actors which come from behind.
+                if (relPos.y() < 0)
+                    continue;
+
+                const osg::Vec3f speed = otherCached.mMovement->asVec3() * otherCached.mMaxSpeed;
+                const float rotZ = otherCached.mRotZ;
                 const osg::Vec2f relSpeed
                     = Misc::rotateVec2f(osg::Vec2f(speed.x(), speed.y()), baseRotZ - rotZ) - baseSpeed;
 
@@ -1872,6 +1892,7 @@ namespace MWMechanics
                 if (!MWBase::Environment::get().getMechanicsManager()->awarenessCheck(otherPtr, ptr))
                     continue;
 
+                const float dist = std::sqrt(distSq);
                 timeToCollision = t;
                 angleToApproachingActor = std::atan2(deltaPos.x(), deltaPos.y());
                 const osg::Vec2f posAtT = relPos + relSpeed * t;
@@ -2115,9 +2136,6 @@ namespace MWMechanics
             updatePlayerGrab(duration);
             const float updateEquippedLightInterval = 1.0f;
 
-            if (mTimerUpdateHeadTrack >= 0.3f)
-                mTimerUpdateHeadTrack = 0;
-
             if (mTimerUpdateHello >= sUpdateHelloInterval)
                 mTimerUpdateHello = 0;
 
@@ -2290,7 +2308,7 @@ namespace MWMechanics
                                     actor.getPtr(), otherActor.getPtr(), cachedAllies, otherActor.getPtr() == player);
                             }
                         }
-                        if (mTimerUpdateHeadTrack == 0)
+                        if (actor.updateHeadTrackTimer(duration, 0.3f))
                             updateHeadTracking(actor.getPtr(), mActors, isPlayer, ctrl);
 
                         if (actor.getPtr().getClass().isNpc() && !isPlayer)
@@ -2399,7 +2417,6 @@ namespace MWMechanics
             if (Settings::game().mNPCsAvoidCollisions)
                 predictAndAvoidCollisions(duration);
 
-            mTimerUpdateHeadTrack += duration;
             mTimerUpdateEquippedLight += duration;
             mTimerUpdateHello += duration;
             mTimerDisposeSummonsCorpses += duration;
@@ -2769,19 +2786,26 @@ namespace MWMechanics
         bool avoidedNotice = false;
         bool detected = false;
 
-        std::vector<MWWorld::Ptr> observers;
         const osg::Vec3f position(player.getRefData().getPosition().asVec3());
         const float radius = std::min(fSneakUseDist, static_cast<float>(Settings::game().mActorsProcessingRange));
-        getObjectsInRange(position, radius, observers);
+        const float radiusSq = radius * radius;
+        const std::set<MWWorld::Ptr>* sidingActors = nullptr;
 
-        const auto& sidingActors = cachedAllies.getActorsSidingWith(player);
-
-        for (const MWWorld::Ptr& observer : observers)
+        for (const Actor& actor : mActors)
         {
-            if (observer == player || observer.getClass().getCreatureStats(observer).isDead())
+            if (actor.isInvalid())
+                continue;
+            const MWWorld::Ptr& observer = actor.getPtr();
+            if (observer == player)
+                continue;
+            if ((observer.getRefData().getPosition().asVec3() - position).length2() > radiusSq)
+                continue;
+            if (observer.getClass().getCreatureStats(observer).isDead())
                 continue;
 
-            if (sidingActors.find(observer) != sidingActors.cend())
+            if (!sidingActors)
+                sidingActors = &cachedAllies.getActorsSidingWith(player);
+            if (sidingActors->find(observer) != sidingActors->cend())
                 continue;
 
             if (!world->getLOS(player, observer))
@@ -3359,6 +3383,7 @@ namespace MWMechanics
         mSwordClinchUseHeld = false;
         mIndex.clear();
         mActors.clear();
+        mCollisionCache.clear();
         mDeathCount.clear();
         mSneakSkillTimer = 0.f;
         mPushYieldTarget = {};

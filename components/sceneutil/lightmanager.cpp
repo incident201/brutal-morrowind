@@ -155,7 +155,15 @@ namespace SceneUtil
         const size_t frame = cv->getTraversalNumber();
         const size_t frameId = frame % 2;
 
-        auto& cache = mCache[cv->getCurrentCamera()];
+        osg::Camera* cam = cv->getCurrentCamera();
+        auto cacheIt = mCache.find(cam);
+        if (cacheIt != mCache.end() && !cacheIt->second.mCamera.valid())
+        {
+            mCache.erase(cacheIt);
+            cacheIt = mCache.end();
+        }
+        auto& cache = (cacheIt != mCache.end()) ? cacheIt->second : mCache[cam];
+        cache.mCamera = cam;
 
         float clusterFar = node->getPointLightFadeEnd();
 
@@ -215,10 +223,11 @@ namespace SceneUtil
                 // When reverse-z is enabled ensure we pass in the "unreversed" projection matrix.
                 // This just makes all the maths constant and easier to deal with in general.
                 // We also work with a projection matrix with a far plane detached from the current camera.
-                double fovy, aspectRatio, near, _;
-                cache.mProjection[frameId].getPerspective(fovy, aspectRatio, near, _);
-
-                const osg::Matrixd projection = osg::Matrixd::perspective(fovy, aspectRatio, near, clusterFar);
+                double left = 0.0, right = 0.0, bottom = 0.0, top = 0.0, near = 0.0, far = 0.0;
+                const osg::Matrixd projection
+                    = (cache.mProjection[frameId].getFrustum(left, right, bottom, top, near, far) && near > 0.0)
+                    ? osg::Matrixd::frustum(left, right, bottom, top, near, clusterFar)
+                    : cache.mProjection[frameId];
 
                 clusterNode->setComputeGroups(mGridSizeX, mGridSizeY, mGridSizeZ);
                 clusterNode->getStateSet()
@@ -352,6 +361,13 @@ namespace SceneUtil
 
         if (node->getPPLightsBuffer() && cv->getCurrentCamera()->getName() == Constants::SceneCamera)
             node->getPPLightsBuffer()->updateCount(frame);
+    }
+
+    void LightManagerCullCallback::pruneDeadCameras(size_t frameNum)
+    {
+        std::erase_if(mCache, [frameNum](const auto& entry) {
+            return !entry.second.mCamera.valid() && frameNum > entry.second.mLastFrameNumber + 2;
+        });
     }
 
     LightManager::LightManager(const LightSettings& settings, Resource::ResourceSystem* resourceSystem)
@@ -500,6 +516,9 @@ namespace SceneUtil
 
     void LightManager::update(size_t frameNum)
     {
+        if (mCullCallback)
+            mCullCallback->pruneDeadCameras(frameNum);
+
         if (mPPLightBuffer)
             mPPLightBuffer->clear(frameNum);
 

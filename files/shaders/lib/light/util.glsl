@@ -52,10 +52,13 @@ float calcAttenuation(PointLight light, float dist) {
 }
 
 int getClusterTileIndex(vec2 screenRes, vec3 gridSize, float near, vec2 screenCoord, float viewSpaceZ) {
-    int zTile = int((log(abs(viewSpaceZ) / near) * int(gridSize.z)) / log(clusterFar / near));
-    vec2 tileSize = screenRes / vec2(gridSize.xy);
-    ivec3 tile = ivec3(screenCoord / tileSize, zTile);
-    int tileIndex = tile.x + (tile.y * int(gridSize.x)) + (tile.z * int(gridSize.x) * int(gridSize.y));
+    float safeNear = max(near, 1e-4);
+    float safeFar = max(clusterFar, safeNear * 1.0001);
+    float depth = clamp(-viewSpaceZ, safeNear, safeFar);
+    int zTile = clamp(int((log(depth / safeNear) * gridSize.z) / log(safeFar / safeNear)), 0, int(gridSize.z) - 1);
+    vec2 tileSize = max(screenRes / vec2(gridSize.xy), vec2(1e-4));
+    ivec2 xyTile = clamp(ivec2(screenCoord / tileSize), ivec2(0), ivec2(gridSize.xy) - 1);
+    int tileIndex = xyTile.x + (xyTile.y * int(gridSize.x)) + (zTile * int(gridSize.x) * int(gridSize.y));
 
     return tileIndex;
 }
@@ -71,15 +74,21 @@ void calcDirectionalLighting(DirectionalLight light, vec3 viewDir, vec3 viewNorm
 // Without this there will be a hard cutoff where objects outside the cluster far plane are not lit.
 float clusterFade(vec3 viewPos, float radius) {
 #if @lightingMethodClustered
-    return 1.0 - fade(clamp((-viewPos.z - (clusterFar - radius)) / radius, 0.0, 1.0));
+    float safeRadius = max(radius, 1e-4);
+    return 1.0 - fade(clamp((-viewPos.z - (clusterFar - safeRadius)) / safeRadius, 0.0, 1.0));
 #else
     return 1.0;
 #endif
 }
 
 void calcPointLighting(PointLight light, vec3 viewDir, vec3 viewPos, vec3 viewNormal, float shininess, inout vec3 diffuseLight, inout vec3 ambientLight, inout vec3 specularLight) {
+    if (light.radius <= 0.0)
+        return;
+
     vec3 lightPos = light.position.xyz - viewPos;
     float lightDistance = length(lightPos);
+    if (lightDistance <= 1e-6)
+        return;
 
     // cull point lighting by radius, light is guaranteed to not fall outside this bound with our cutoff
 #if !@classicFalloff

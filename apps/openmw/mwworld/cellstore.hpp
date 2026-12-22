@@ -9,6 +9,8 @@
 #include <string_view>
 #include <tuple>
 #include <typeinfo>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "cell.hpp"
@@ -391,6 +393,10 @@ namespace MWWorld
         // mMovedToAnotherCell
         mutable std::vector<LiveCellRefBase*> mMergedRefs;
         mutable bool mMergedRefsNeedsUpdate = false;
+        mutable std::unordered_set<ESM::RefId> mLoadedRefIds;
+        mutable bool mLoadedRefIdsNeedsUpdate = true;
+
+        bool hasLoadedRefId(const ESM::RefId& id) const;
 
         // Get the Ptr for the given ref which originated from this cell (possibly moved to another cell at this point).
         Ptr getCurrentPtr(MWWorld::LiveCellRefBase* ref);
@@ -417,14 +423,21 @@ namespace MWWorld
         void listRefs(const ESM4::Cell& cell);
         void listRefs();
 
-        void loadRefs(const ESM::Cell& cell, std::map<ESM::RefNum, ESM::RefId>& refNumToID);
-        void loadRefs(const ESM4::Cell& cell, std::map<ESM::RefNum, ESM::RefId>& refNumToID);
+        struct LoadedRefEntry
+        {
+            ESM::RefId mRefId;
+            LiveCellRefBase* mLiveRef = nullptr;
+        };
+        using LoadedRefMap = std::unordered_map<ESM::RefNum, LoadedRefEntry>;
+
+        void loadRefs(const ESM::Cell& cell, LoadedRefMap& refNumToID);
+        void loadRefs(const ESM4::Cell& cell, LoadedRefMap& refNumToID);
 
         void loadRefs();
 
         void loadRef(const ESM4::Reference& ref);
         void loadRef(const ESM4::ActorCharacter& ref);
-        void loadRef(ESM::CellRef& ref, bool deleted, std::map<ESM::RefNum, ESM::RefId>& refNumToID);
+        void loadRef(ESM::CellRef& ref, bool deleted, LoadedRefMap& refNumToID);
         ///< Make case-adjustments to \a ref and insert it into the respective container.
         ///
         /// Invalid \a ref objects are silently dropped.

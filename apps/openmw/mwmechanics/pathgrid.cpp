@@ -1,8 +1,9 @@
 #include "pathgrid.hpp"
 
 #include <algorithm>
-#include <list>
-#include <set>
+#include <cstdint>
+#include <limits>
+#include <queue>
 
 namespace
 {
@@ -58,6 +59,7 @@ namespace MWMechanics
         int mSCCId = 0;
         size_t mSCCIndex = 0;
         std::vector<size_t> mSCCStack;
+        std::vector<uint8_t> mOnStack;
         std::vector<std::pair<size_t, size_t>> mSCCPoint; // first is index, second is lowlink
 
         // v is the pathgrid point index (some call them vertices)
@@ -67,6 +69,7 @@ namespace MWMechanics
             mSCCPoint[v].second = mSCCIndex; // lowlink
             mSCCIndex++;
             mSCCStack.push_back(v);
+            mOnStack[v] = 1;
             size_t w;
 
             for (const auto& edge : mGraph[v].edges)
@@ -77,7 +80,7 @@ namespace MWMechanics
                     recursiveStrongConnect(w); // recurse
                     mSCCPoint[v].second = std::min(mSCCPoint[v].second, mSCCPoint[w].second);
                 }
-                else if (std::find(mSCCStack.begin(), mSCCStack.end(), w) != mSCCStack.end())
+                else if (mOnStack[w])
                     mSCCPoint[v].second = std::min(mSCCPoint[v].second, mSCCPoint[w].first);
             }
 
@@ -87,6 +90,7 @@ namespace MWMechanics
                 {
                     w = mSCCStack.back();
                     mSCCStack.pop_back();
+                    mOnStack[w] = 0;
                     mGraph[w].componentId = mSCCId;
                 } while (w != v);
                 mSCCId++;
@@ -125,6 +129,7 @@ namespace MWMechanics
             // mSCCIndex = 0;
             size_t pointsSize = graph.mPathgrid->mPoints.size();
             mSCCPoint.resize(pointsSize, std::pair<size_t, size_t>(NoIndex, NoIndex));
+            mOnStack.assign(pointsSize, 0);
             mSCCStack.reserve(pointsSize);
 
             for (size_t v = 0; v < pointsSize; ++v)
@@ -242,58 +247,46 @@ namespace MWMechanics
         }
 
         size_t graphSize = mGraph.size();
-        std::vector<float> gScore(graphSize, -1);
-        std::vector<float> fScore(graphSize, -1);
+        std::vector<float> gScore(graphSize, std::numeric_limits<float>::infinity());
+        std::vector<uint8_t> closed(graphSize, 0);
         std::vector<size_t> graphParent(graphSize, NoIndex);
 
-        // gScore & fScore keep costs for each pathgrid point in mPoints
-        gScore[start] = 0;
-        fScore[start] = costAStar(mPathgrid->mPoints[start], mPathgrid->mPoints[goal]);
+        // gScore keeps accumulated costs for each pathgrid point in mPoints
+        gScore[start] = 0.0f;
 
-        std::list<size_t> openset;
-        std::set<size_t> closedset;
-        openset.push_back(start);
+        using OpenEntry = std::pair<float, size_t>;
+        std::priority_queue<OpenEntry, std::vector<OpenEntry>, std::greater<>> openset;
+        openset.emplace(costAStar(mPathgrid->mPoints[start], mPathgrid->mPoints[goal]), start);
 
         size_t current = start;
 
         while (!openset.empty())
         {
-            current = openset.front(); // front has the lowest cost
-            openset.pop_front();
+            current = openset.top().second;
+            openset.pop();
+
+            if (closed[current])
+                continue;
 
             if (current == goal)
                 break;
 
-            closedset.insert(current); // remember we've been here
+            closed[current] = 1;
 
             // check all edges for the current point index
             for (const auto& edge : mGraph[current].edges)
             {
-                if (!closedset.contains(edge.index))
+                const size_t dest = edge.index;
+                if (closed[dest])
+                    continue;
+                const float tentativeG = gScore[current] + edge.cost;
+                if (tentativeG < gScore[dest])
                 {
-                    // not in closedset - i.e. have not traversed this edge destination
-                    size_t dest = edge.index;
-                    float tentativeG = gScore[current] + edge.cost;
-                    bool isInOpenSet = std::find(openset.begin(), openset.end(), dest) != openset.end();
-                    if (!isInOpenSet || tentativeG < gScore[dest])
-                    {
-                        graphParent[dest] = current;
-                        gScore[dest] = tentativeG;
-                        fScore[dest] = tentativeG + costAStar(mPathgrid->mPoints[dest], mPathgrid->mPoints[goal]);
-                        if (!isInOpenSet)
-                        {
-                            // add this edge to openset, lowest cost goes to the front
-                            // TODO: if this causes performance problems a hash table may help
-                            auto it = openset.begin();
-                            for (; it != openset.end(); ++it)
-                            {
-                                if (fScore[*it] > fScore[dest])
-                                    break;
-                            }
-                            openset.insert(it, dest);
-                        }
-                    }
-                } // if in closedset, i.e. traversed this edge already, try the next edge
+                    graphParent[dest] = current;
+                    gScore[dest] = tentativeG;
+                    const float f = tentativeG + costAStar(mPathgrid->mPoints[dest], mPathgrid->mPoints[goal]);
+                    openset.emplace(f, dest);
+                }
             }
         }
 

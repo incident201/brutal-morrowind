@@ -140,15 +140,25 @@ namespace MWRender
         mProgramSimulation = shaderManager.getProgram(nullptr, std::move(simulate));
     }
 
+    void RipplesSurface::clear()
+    {
+        mPositionCount = 0;
+        mActiveTicksRemaining = 0;
+        mNeedsClear = true;
+    }
+
     void RipplesSurface::updateState(const osg::FrameStamp& frameStamp, State& state)
     {
         state.mPaused = mPaused;
+        state.mClear = false;
+        state.mSimulate = false;
 
         if (mPaused)
             return;
 
         constexpr double updateFrequency = 60.0;
         constexpr double updatePeriod = 1.0 / updateFrequency;
+        constexpr int activeDecayTicks = 600;
 
         const double simulationTime = frameStamp.getSimulationTime();
         const double frameDuration = simulationTime - mLastSimulationTime;
@@ -158,17 +168,31 @@ namespace MWRender
         const double ticks = std::floor(mRemainingWaveTime * updateFrequency);
         mRemainingWaveTime -= ticks * updatePeriod;
 
-        if (ticks == 0)
+        const MWWorld::Ptr player = MWMechanics::getPlayer();
+        const ESM::Position& playerPos = player.getRefData().getPosition();
+        mCurrentPlayerPos = osg::Vec2f(
+            std::floor(playerPos.pos[0] / sWorldScaleFactor), std::floor(playerPos.pos[1] / sWorldScaleFactor));
+
+        if (mNeedsClear)
         {
-            state.mPaused = true;
+            state.mClear = true;
+            mNeedsClear = false;
+        }
+
+        if (mPositionCount > 0)
+            mActiveTicksRemaining = activeDecayTicks;
+
+        if (ticks == 0 || mActiveTicksRemaining <= 0)
+        {
+            if (mActiveTicksRemaining <= 0)
+                mLastPlayerPos = mCurrentPlayerPos;
+            state.mPaused = !state.mClear;
             return;
         }
 
-        const MWWorld::Ptr player = MWMechanics::getPlayer();
-        const ESM::Position& playerPos = player.getRefData().getPosition();
+        mActiveTicksRemaining = std::max(0, mActiveTicksRemaining - static_cast<int>(ticks));
+        state.mSimulate = true;
 
-        mCurrentPlayerPos = osg::Vec2f(
-            std::floor(playerPos.pos[0] / sWorldScaleFactor), std::floor(playerPos.pos[1] / sWorldScaleFactor));
         const osg::Vec2f offset = mCurrentPlayerPos - mLastPlayerPos;
         mLastPlayerPos = mCurrentPlayerPos;
 
@@ -219,6 +243,23 @@ namespace MWRender
         osg::GLExtensions& ext = *state.get<osg::GLExtensions>();
         const unsigned contextID = state.getContextID();
 
+        if (frameState.mClear)
+        {
+            GLint prevFbo = 0;
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFbo);
+            for (const auto& fbo : mFBOs)
+            {
+                fbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
+                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            ext.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+            if (mUseCompute)
+                ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+            if (!frameState.mSimulate)
+                return;
+        }
+
         const auto bindImage = [&](osg::Texture2D* texture, GLuint index, GLenum access) {
             osg::Texture::TextureObject* to = texture->getTextureObject(contextID);
             if (!to || texture->isDirty(contextID))
@@ -245,7 +286,7 @@ namespace MWRender
             bindImage(mTextures[0], 1, GL_READ_ONLY_ARB);
 
             ext.glDispatchCompute(sRTTSize / 16, sRTTSize / 16, 1);
-            ext.glMemoryBarrier(GL_ALL_BARRIER_BITS);
+            ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         }
         else
         {
@@ -256,22 +297,21 @@ namespace MWRender
 
         // PASS: Wave simulation
         state.applyAttribute(mProgramSimulation);
-        for (const auto& [name, stack] : state.getUniformMap())
-        {
-            if (!stack.uniformVec.empty())
-                state.getLastAppliedProgramObject()->apply(*(stack.uniformVec.back().first));
-        }
-
         if (mUseCompute)
         {
             bindImage(mTextures[0], 0, GL_WRITE_ONLY_ARB);
             bindImage(mTextures[1], 1, GL_READ_ONLY_ARB);
 
             ext.glDispatchCompute(sRTTSize / 16, sRTTSize / 16, 1);
-            ext.glMemoryBarrier(GL_ALL_BARRIER_BITS);
+            ext.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         }
         else
         {
+            for (const auto& [name, stack] : state.getUniformMap())
+            {
+                if (!stack.uniformVec.empty())
+                    state.getLastAppliedProgramObject()->apply(*(stack.uniformVec.back().first));
+            }
             mFBOs[0]->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
             state.applyTextureAttribute(0, mTextures[1]);
             osg::Geometry::drawImplementation(renderInfo);
@@ -334,6 +374,11 @@ namespace MWRender
     void Ripples::emit(const osg::Vec3f pos, float sizeInCellUnits)
     {
         mRipples->emit(pos, sizeInCellUnits);
+    }
+
+    void Ripples::clear()
+    {
+        mRipples->clear();
     }
 
     void Ripples::setPaused(bool paused)

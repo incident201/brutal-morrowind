@@ -100,15 +100,18 @@ void MWWorld::LocalScripts::add(const ESM::RefId& scriptName, const Ptr& ptr)
         {
             ptr.getRefData().setLocals(*script);
 
-            for (auto iter = mScripts.begin(); iter != mScripts.end(); ++iter)
-                if (iter->second == ptr)
-                {
-                    Log(Debug::Warning) << "Error: tried to add local script twice for " << ptr.getCellRef().getRefId();
-                    remove(ptr);
-                    break;
-                }
+            const MWWorld::CellRef* key = &ptr.getCellRef();
+            if (const auto existing = mIndex.find(key); existing != mIndex.end())
+            {
+                Log(Debug::Warning) << "Error: tried to add local script twice for " << ptr.getCellRef().getRefId();
+                if (existing->second == mIter)
+                    ++mIter;
+                mScripts.erase(existing->second);
+                mIndex.erase(existing);
+            }
 
             mScripts.emplace_back(scriptName, ptr);
+            mIndex.emplace(key, std::prev(mScripts.end()));
         }
         catch (const std::exception& exception)
         {
@@ -134,6 +137,8 @@ void MWWorld::LocalScripts::addCell(CellStore* cell)
 void MWWorld::LocalScripts::clear()
 {
     mScripts.clear();
+    mIndex.clear();
+    mIter = mScripts.end();
 }
 
 void MWWorld::LocalScripts::clearCell(CellStore* cell)
@@ -144,6 +149,7 @@ void MWWorld::LocalScripts::clearCell(CellStore* cell)
     {
         if (iter->second.mCell == cell)
         {
+            mIndex.erase(&iter->second.getCellRef());
             if (iter == mIter)
                 ++mIter;
 
@@ -156,32 +162,27 @@ void MWWorld::LocalScripts::clearCell(CellStore* cell)
 
 void MWWorld::LocalScripts::remove(const MWWorld::CellRef* ref)
 {
-    for (auto iter = mScripts.begin(); iter != mScripts.end(); ++iter)
-        if (&(iter->second.getCellRef()) == ref)
-        {
-            if (iter == mIter)
-                ++mIter;
+    const auto it = mIndex.find(ref);
+    if (it == mIndex.end())
+        return;
 
-            mScripts.erase(iter);
-            break;
-        }
+    if (it->second == mIter)
+        ++mIter;
+
+    mScripts.erase(it->second);
+    mIndex.erase(it);
 }
 
 void MWWorld::LocalScripts::remove(const Ptr& ptr)
 {
-    for (auto iter = mScripts.begin(); iter != mScripts.end(); ++iter)
-        if (iter->second == ptr)
-        {
-            if (iter == mIter)
-                ++mIter;
-
-            mScripts.erase(iter);
-            break;
-        }
+    if (!ptr.isEmpty())
+        remove(&ptr.getCellRef());
 }
 
 bool MWWorld::LocalScripts::isRunning(const ESM::RefId& scriptName, const Ptr& ptr) const
 {
-    return ptr.getRefData().isLocalScriptEnabled()
-        && std::ranges::find(mScripts, std::pair(scriptName, ptr)) != mScripts.end();
+    if (ptr.isEmpty() || !ptr.getRefData().isLocalScriptEnabled())
+        return false;
+    const auto it = mIndex.find(&ptr.getCellRef());
+    return it != mIndex.end() && it->second->first == scriptName;
 }

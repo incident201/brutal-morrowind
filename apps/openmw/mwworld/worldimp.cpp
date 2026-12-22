@@ -437,6 +437,7 @@ namespace MWWorld
 
         mWorldScene->clear();
         mWorldModel.clear();
+        MWMechanics::AiPackage::clearPathgridGraphCache();
 
         mStore.clearDynamic();
 

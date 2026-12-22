@@ -34,9 +34,13 @@ void pointLighting(vec2 screenCoord, vec3 viewDir, vec3 viewPos, vec3 viewNormal
 #endif
 
 #if @lightingMethodClustered
-    LightGrid grid = lightGrid[getClusterTileIndex(screenRes, gridSize, near, screenCoord, viewPos.z)];
-    for (uint i = 0u; i < grid.count; ++i) {
-        PointLight light = pointLight[lightIndexList[grid.offset + i]];
+    if (-viewPos.z < clusterFar) {
+        LightGrid grid = lightGrid[getClusterTileIndex(screenRes, gridSize, near, screenCoord, viewPos.z)];
+        for (uint i = 0u; i < grid.count; ++i) {
+            PointLight light = pointLight[lightIndexList[grid.offset + i]];
+            calcPointLighting(light, viewDir, viewPos, viewNormal, shininess, diffuseLight, ambientLight, specularLight);
+        }
+    }
 #else
     for (int i = 0; i < PointLightCount; ++i) {
         PointLight light = PointLight(
@@ -49,8 +53,7 @@ void pointLighting(vec2 screenCoord, vec3 viewDir, vec3 viewPos, vec3 viewNormal
             lcalcQuadraticAttenuation(i),
             lcalcRadius(i)
         );
-#endif
-
         calcPointLighting(light, viewDir, viewPos, viewNormal, shininess, diffuseLight, ambientLight, specularLight);
     }
+#endif
 }

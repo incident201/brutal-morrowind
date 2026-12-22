@@ -3,6 +3,7 @@
 
 #include <list>
 #include <string>
+#include <unordered_map>
 
 #include "ptr.hpp"
 
@@ -15,8 +16,10 @@ namespace MWWorld
     /// \brief List of active local scripts
     class LocalScripts
     {
-        std::list<std::pair<ESM::RefId, Ptr>> mScripts;
-        std::list<std::pair<ESM::RefId, Ptr>>::iterator mIter;
+        using ScriptList = std::list<std::pair<ESM::RefId, Ptr>>;
+        ScriptList mScripts;
+        ScriptList::iterator mIter;
+        std::unordered_map<const MWWorld::CellRef*, ScriptList::iterator> mIndex;
         const MWWorld::ESMStore& mStore;
 
     public:

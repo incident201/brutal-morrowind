@@ -117,6 +117,15 @@ namespace MWMechanics
             return false;
         }
 
+        // AiFollow requires the target to be in range and within sight for the initial activation.
+        // Skip the follower-index scan on inactive frames until the activation timer elapses.
+        if (!mActive)
+        {
+            storage.mTimer -= duration;
+            if (storage.mTimer >= 0)
+                return false;
+        }
+
         const osg::Vec3f actorPos(actor.getRefData().getPosition().asVec3());
         const osg::Vec3f targetPos(target.getRefData().getPosition().asVec3());
         const osg::Vec3f targetDir = targetPos - actorPos;
@@ -139,19 +148,13 @@ namespace MWMechanics
         floatingDistance += getHalfExtents(actor) * 2;
         short followDistance = static_cast<short>(floatingDistance);
 
-        // AiFollow requires the target to be in range and within sight for the initial activation
         if (!mActive)
         {
-            storage.mTimer -= duration;
-
-            if (storage.mTimer < 0)
-            {
-                float activeRange = followDistance + 384.f;
-                if (targetDir.length2() < activeRange * activeRange
-                    && MWBase::Environment::get().getWorld()->getLOS(actor, target))
-                    mActive = true;
-                storage.mTimer = 0.5f;
-            }
+            float activeRange = followDistance + 384.f;
+            if (targetDir.length2() < activeRange * activeRange
+                && MWBase::Environment::get().getWorld()->getLOS(actor, target))
+                mActive = true;
+            storage.mTimer = 0.5f;
         }
         if (!mActive)
             return false;

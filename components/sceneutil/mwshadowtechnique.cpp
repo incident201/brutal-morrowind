@@ -1321,7 +1321,8 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             // OSG_NOTICE<<"Extents of LightSpace "<<clsb._bb.xMin()<<", "<<clsb._bb.xMax()<<", "<<clsb._bb.yMin()<<", "<<clsb._bb.yMax()<<", "<<clsb._bb.zMin()<<", "<<clsb._bb.zMax()<<std::endl;
             // OSG_NOTICE<<"  time "<<timer.elapsedTime_m()<<"ms, mask = "<<std::hex<<_shadowedScene->getCastsShadowTraversalMask()<<std::endl;
 
-            if (clsb._bb.xMin()>-1.0f || clsb._bb.xMax()<1.0f || clsb._bb.yMin()>-1.0f || clsb._bb.yMax()<1.0f)
+            if (clsb._bb.valid()
+                && (clsb._bb.xMin()>-1.0f || clsb._bb.xMax()<1.0f || clsb._bb.yMin()>-1.0f || clsb._bb.yMax()<1.0f))
             {
                 // OSG_NOTICE<<"Need to clamp projection matrix"<<std::endl;
 
@@ -1335,6 +1336,17 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 double yMid = (clsb._bb.yMin()+clsb._bb.yMax())*0.5f;
                 double yRange = (clsb._bb.yMax()-clsb._bb.yMin());
 
+                if (xRange <= 1e-4)
+                {
+                    xMid = 0.0;
+                    xRange = 2.0;
+                }
+                if (yRange <= 1e-4)
+                {
+                    yMid = 0.0;
+                    yRange = 2.0;
+                }
+
                 osg::Matrixd cornerConverter = osg::Matrixd::inverse(projectionMatrix) * osg::Matrixd::inverse(viewMatrix) * *cv.getModelViewMatrix();
                 double minZ = dbl_max;
                 double maxZ = -dbl_max;
@@ -1347,8 +1359,16 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                     maxZ = osg::maximum<double>(maxZ, -corner.z());
                     minZ = osg::minimum<double>(minZ, -corner.z());
                 }
-                reducedNear = osg::maximum<double>(reducedNear, minZ);
-                reducedFar = osg::minimum<double>(reducedFar, maxZ);
+                if (std::isfinite(minZ) && std::isfinite(maxZ))
+                {
+                    double newNear = osg::maximum<double>(reducedNear, minZ);
+                    double newFar = osg::minimum<double>(reducedFar, maxZ);
+                    if (newNear < newFar)
+                    {
+                        reducedNear = newNear;
+                        reducedFar = newFar;
+                    }
+                }
 
                 // OSG_NOTICE<<"  xMid="<<xMid<<", yMid="<<yMid<<", xRange="<<xRange<<", yRange="<<yRange<<std::endl;
 

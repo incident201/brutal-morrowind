@@ -28,6 +28,8 @@
 
 #include <osg/Quat>
 
+#include <unordered_map>
+
 namespace
 {
     float divOrMax(float dividend, float divisor)
@@ -317,12 +319,25 @@ void MWMechanics::AiPackage::openDoors(const MWWorld::Ptr& actor)
     }
 }
 
+namespace
+{
+    std::unordered_map<const ESM::Pathgrid*, std::unique_ptr<MWMechanics::PathgridGraph>>& pathgridGraphCache()
+    {
+        static std::unordered_map<const ESM::Pathgrid*, std::unique_ptr<MWMechanics::PathgridGraph>> cache;
+        return cache;
+    }
+}
+
+void MWMechanics::AiPackage::clearPathgridGraphCache()
+{
+    pathgridGraphCache().clear();
+}
+
 const MWMechanics::PathgridGraph& MWMechanics::AiPackage::getPathGridGraph(const ESM::Pathgrid* pathgrid) const
 {
     if (!pathgrid || pathgrid->mPoints.empty())
         return PathgridGraph::sEmpty;
-    // static cache is OK for now, pathgrids can never change during runtime
-    static std::map<const ESM::Pathgrid*, std::unique_ptr<MWMechanics::PathgridGraph>> cache;
+    auto& cache = pathgridGraphCache();
     auto found = cache.find(pathgrid);
     if (found == cache.end())
         found = cache.emplace(pathgrid, std::make_unique<MWMechanics::PathgridGraph>(*pathgrid)).first;

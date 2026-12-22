@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <tuple>
+#include <unordered_set>
 
 #include <components/debug/debuglog.hpp>
 
@@ -41,6 +42,13 @@ namespace
     void readRefs(const ESM::Cell& cell, std::size_t cellIndex, std::vector<Ref>& refs, std::vector<ESM::RefId>& refIDs,
         std::set<ESM::RefId>& keyIDs, ESM::ReadersCache& readers)
     {
+        std::unordered_set<ESM::RefNum> movedRefs;
+        if (!cell.mMovedRefs.empty())
+        {
+            movedRefs.reserve(cell.mMovedRefs.size());
+            for (const auto& movedRef : cell.mMovedRefs)
+                movedRefs.insert(movedRef.mRefNum);
+        }
         // TODO: we have many similar copies of this code.
         for (size_t i = 0; i < cell.mContextList.size(); i++)
         {
@@ -53,8 +61,7 @@ namespace
             {
                 if (deleted)
                     refs.emplace_back(ref.mRefNum, deletedRefID, cellIndex);
-                else if (std::find(cell.mMovedRefs.begin(), cell.mMovedRefs.end(), ref.mRefNum)
-                    == cell.mMovedRefs.end())
+                else if (movedRefs.empty() || !movedRefs.contains(ref.mRefNum))
                 {
                     if (!ref.mKey.empty())
                         keyIDs.insert(std::move(ref.mKey));
