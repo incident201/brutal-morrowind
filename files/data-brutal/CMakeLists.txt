@@ -40,6 +40,9 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/exhaustion_fx.lua
     scripts/brutal_morrowind/feedback_player.lua
     scripts/brutal_morrowind/global.lua
+    scripts/brutal_morrowind/hra_compat.lua
+    scripts/brutal_morrowind/hra_flinch.lua
+    scripts/brutal_morrowind/hra_stagger.lua
     scripts/brutal_morrowind/input_bindings.lua
     scripts/brutal_morrowind/kick_global.lua
     scripts/brutal_morrowind/mercy_compat.lua

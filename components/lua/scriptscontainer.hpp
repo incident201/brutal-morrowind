@@ -193,6 +193,9 @@ namespace LuaUtil
         ScriptsContainerWeakPtr getWeakPointer() const;
 
     protected:
+        // A game-specific adapter can wrap a script without changing its ID, save path or load order.
+        virtual const VFS::Path::Normalized& entryPoint(const VFS::Path::Normalized& path) const { return path; }
+
         // Call a function on an interface.
         template <typename T, typename... Args>
         std::optional<T> callInterface(std::string_view interfaceName, std::string_view identifier, const Args&... args)

@@ -137,6 +137,8 @@ namespace MWLua
         SelfObject mData;
 
     private:
+        const VFS::Path::Normalized& entryPoint(const VFS::Path::Normalized& path) const override;
+
         EngineHandlerList mOnExternalAiUpdated{ "_onBrutalExternalAiUpdated" };
         EngineHandlerList mOnActiveHandlers{ "onActive" };
         EngineHandlerList mOnInactiveHandlers{ "onInactive" };

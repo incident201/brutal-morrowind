@@ -258,6 +258,23 @@ namespace MWLua
         };
     }
 
+    const VFS::Path::Normalized& LocalScripts::entryPoint(const VFS::Path::Normalized& path) const
+    {
+        // Only HRA's two actor scripts. The adapters require the original modules in
+        // their own sandboxes. Menu, global settings and shared MSS stay independent.
+        if (path.value() == "scripts/maxyari/hit reactions/hitreactingactor.lua")
+        {
+            static const VFS::Path::Normalized flinch("scripts/brutal_morrowind/hra_flinch.lua");
+            return flinch;
+        }
+        if (path.value() == "scripts/maxyari/hit reactions/staggers/brutalstaggers.lua")
+        {
+            static const VFS::Path::Normalized stagger("scripts/brutal_morrowind/hra_stagger.lua");
+            return stagger;
+        }
+        return path;
+    }
+
     LocalScripts::LocalScripts(LuaUtil::LuaState* lua, const LObject& obj, LuaUtil::ScriptTracker* tracker)
         : LuaUtil::ScriptsContainer(lua, "L" + obj.id().toString(), tracker, false)
         , mData(obj)
