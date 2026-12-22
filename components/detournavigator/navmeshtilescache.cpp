@@ -42,8 +42,11 @@ namespace DetourNavigator
             return Value();
 
         std::list<Item> evicted;
-        RecastMeshData key{ recastMesh.getMesh(), recastMesh.getWater(), recastMesh.getHeightfields(),
-            recastMesh.getFlatHeightfields() };
+        std::list<Item> pending;
+        pending.emplace_back(agentBounds, changedTile,
+            RecastMeshData{ recastMesh.getMesh(), recastMesh.getWater(), recastMesh.getHeightfields(),
+                recastMesh.getFlatHeightfields() },
+            itemSize);
 
         const std::lock_guard<std::mutex> lock(mMutex);
 
@@ -53,13 +56,12 @@ namespace DetourNavigator
         while (!mFreeItems.empty() && mUsedNavMeshDataSize + itemSize > mMaxNavMeshDataSize)
             removeLeastRecentlyUsed(evicted);
 
-        const auto iterator = mFreeItems.emplace(mFreeItems.end(), agentBounds, changedTile, std::move(key), itemSize);
+        const auto iterator = pending.begin();
         const auto emplaced = mValues.emplace(
             std::make_tuple(agentBounds, changedTile, std::cref(iterator->mRecastMeshData)), iterator);
 
         if (!emplaced.second)
         {
-            evicted.splice(evicted.end(), mFreeItems, iterator);
             acquireItemUnsafe(emplaced.first->second);
             ++mGetCount;
             ++mHitCount;
@@ -70,7 +72,7 @@ namespace DetourNavigator
         iterator->mPreparedNavMeshData = std::move(value);
         ++iterator->mUseCount;
         mUsedNavMeshDataSize += itemSize;
-        mBusyItems.splice(mBusyItems.end(), mFreeItems, iterator);
+        mBusyItems.splice(mBusyItems.end(), pending, iterator);
 
         return Value(*this, iterator);
     }

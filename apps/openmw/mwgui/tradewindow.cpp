@@ -674,8 +674,11 @@ namespace MWGui
         if (mTradeModel)
             mTradeModel->abort();
         if (auto* inv = MWBase::Environment::get().getWindowManager()->getInventoryWindow())
+        {
             if (auto* playerTradeModel = inv->getTradeModel())
                 playerTradeModel->abort();
+            inv->updateItemView();
+        }
         resetReference();
     }
 

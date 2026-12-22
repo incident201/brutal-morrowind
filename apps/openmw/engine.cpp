@@ -410,19 +410,9 @@ void OMW::Engine::executeLocalScripts()
 
     localScripts.startIteration();
     std::pair<ESM::RefId, MWWorld::Ptr> script;
-    struct ExecutingScope
-    {
-        MWWorld::LocalScripts& mScripts;
-        ExecutingScope(MWWorld::LocalScripts& scripts, const MWWorld::CellRef* ref)
-            : mScripts(scripts)
-        {
-            mScripts.setExecuting(ref);
-        }
-        ~ExecutingScope() { mScripts.setExecuting(nullptr); }
-    };
     while (localScripts.getNext(script))
     {
-        ExecutingScope executing(localScripts, &script.second.getCellRef());
+        MWWorld::LocalScripts::ExecutingScope executing(localScripts, &script.second.getCellRef());
         MWScript::InterpreterContext interpreterContext(&script.second.getRefData().getLocals(), script.second);
         mScriptManager->run(script.first, interpreterContext);
     }

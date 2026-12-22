@@ -1336,12 +1336,12 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 double yMid = (clsb._bb.yMin()+clsb._bb.yMax())*0.5f;
                 double yRange = (clsb._bb.yMax()-clsb._bb.yMin());
 
-                if (xRange <= 1e-4)
+                if (!(xRange > 1e-4) || !std::isfinite(xRange) || !std::isfinite(xMid))
                 {
                     xMid = 0.0;
                     xRange = 2.0;
                 }
-                if (yRange <= 1e-4)
+                if (!(yRange > 1e-4) || !std::isfinite(yRange) || !std::isfinite(yMid))
                 {
                     yMid = 0.0;
                     yRange = 2.0;

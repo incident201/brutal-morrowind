@@ -153,15 +153,18 @@ namespace MWRender
         state.mClear = false;
         state.mSimulate = false;
 
+        const double simulationTime = frameStamp.getSimulationTime();
         if (mPaused)
+        {
+            mLastSimulationTime = simulationTime;
             return;
+        }
 
         constexpr double updateFrequency = 60.0;
         constexpr double updatePeriod = 1.0 / updateFrequency;
         constexpr int activeDecayTicks = 600;
 
-        const double simulationTime = frameStamp.getSimulationTime();
-        const double frameDuration = simulationTime - mLastSimulationTime;
+        const double frameDuration = std::max(0.0, simulationTime - mLastSimulationTime);
         mLastSimulationTime = simulationTime;
 
         mRemainingWaveTime += frameDuration;
@@ -190,7 +193,8 @@ namespace MWRender
             return;
         }
 
-        mActiveTicksRemaining = std::max(0, mActiveTicksRemaining - static_cast<int>(ticks));
+        // drawImplementation() runs one GPU simulation step per active frame regardless of ticks.
+        mActiveTicksRemaining = std::max(0, mActiveTicksRemaining - 1);
         state.mSimulate = true;
 
         const osg::Vec2f offset = mCurrentPlayerPos - mLastPlayerPos;
@@ -245,17 +249,29 @@ namespace MWRender
 
         if (frameState.mClear)
         {
+            if (mUseCompute)
+                ext.glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
             GLint prevFbo = 0;
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prevFbo);
+            GLfloat prevClearColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClearColor);
+            GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+            glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
+            const GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+            if (prevScissor)
+                glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
             for (const auto& fbo : mFBOs)
             {
                 fbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
-                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
                 glClear(GL_COLOR_BUFFER_BIT);
             }
+            glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+            glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
+            if (prevScissor)
+                glEnable(GL_SCISSOR_TEST);
             ext.glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(prevFbo));
-            if (mUseCompute)
-                ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
             if (!frameState.mSimulate)
                 return;
         }

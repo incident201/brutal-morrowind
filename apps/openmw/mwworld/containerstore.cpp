@@ -315,7 +315,7 @@ void MWWorld::ContainerStore::setContListener(MWWorld::ContainerStoreListener* l
 
 MWWorld::ContainerStoreIterator MWWorld::ContainerStore::unstack(const Ptr& ptr, int count)
 {
-    resolve();
+    resolveImpl(ptr.getBase());
     if (ptr.getCellRef().getCount() <= count)
         return end();
     MWWorld::ContainerStoreIterator it = addNewStack(ptr, subtractItems(ptr.getCellRef().getCount(false), count));
@@ -336,7 +336,7 @@ MWWorld::ContainerStoreIterator MWWorld::ContainerStore::unstack(const Ptr& ptr,
 
 MWWorld::ContainerStoreIterator MWWorld::ContainerStore::restack(const MWWorld::Ptr& item)
 {
-    resolve();
+    resolveImpl(item.getBase());
     MWWorld::ContainerStoreIterator retval = end();
     for (MWWorld::ContainerStoreIterator iter(begin()); iter != end(); ++iter)
     {
@@ -485,7 +485,8 @@ MWWorld::ContainerStoreIterator MWWorld::ContainerStore::add(
     // we should not fire event for InventoryStore yet - it has some custom logic
     if (mListener && typeid(*this) == typeid(ContainerStore))
         mListener->itemAdded(item, count);
-    MWBase::Environment::get().getWindowManager()->inventoryUpdated(contPtr);
+    if (MWBase::WindowManager* wm = MWBase::Environment::get().getWindowManager())
+        wm->inventoryUpdated(contPtr);
 
     // Taking a dropped shield also takes any missiles still in it. A missile
     // plucked out earlier has already been removed from the world.
@@ -510,7 +511,7 @@ MWWorld::ContainerStoreIterator MWWorld::ContainerStore::add(
 MWWorld::ContainerStoreIterator MWWorld::ContainerStore::addImp(const ConstPtr& ptr, int count, bool markModified)
 {
     if (markModified)
-        resolve();
+        resolveImpl(ptr.getBase());
     int type = getType(ptr);
 
     const MWWorld::ESMStore& esmStore = *MWBase::Environment::get().getESMStore();
@@ -713,7 +714,7 @@ int MWWorld::ContainerStore::remove(const Ptr& item, int count, bool equipReplac
 {
     assert(this == item.getContainerStore());
     if (resolveFirst)
-        resolve();
+        resolveImpl(item.getBase());
 
     int toRemove = count;
     CellRef& itemRef = item.getCellRef();
@@ -737,7 +738,8 @@ int MWWorld::ContainerStore::remove(const Ptr& item, int count, bool equipReplac
     // we should not fire event for InventoryStore yet - it has some custom logic
     if (mListener && typeid(*this) == typeid(ContainerStore))
         mListener->itemRemoved(item, count - toRemove);
-    MWBase::Environment::get().getWindowManager()->inventoryUpdated(getPtr());
+    if (MWBase::WindowManager* wm = MWBase::Environment::get().getWindowManager())
+        wm->inventoryUpdated(getPtr());
 
     // number of removed items
     return count - toRemove;
@@ -842,7 +844,7 @@ bool MWWorld::ContainerStore::isResolved() const
     return mResolved;
 }
 
-void MWWorld::ContainerStore::clearActiveForResolution()
+void MWWorld::ContainerStore::clearActiveForResolution(const LiveCellRefBase* preserve)
 {
     auto& localScripts = MWBase::Environment::get().getWorld()->getLocalScripts();
     mRechargingItems.clear();
@@ -860,6 +862,13 @@ void MWWorld::ContainerStore::clearActiveForResolution()
                 mSelectedEnchantItem = end();
             if (localScripts.isExecuting(&it->mRef))
             {
+                it->mRef.setCount(0);
+                ++it;
+                continue;
+            }
+            if (preserve != nullptr && &*it == preserve)
+            {
+                localScripts.remove(&it->mRef);
                 it->mRef.setCount(0);
                 ++it;
                 continue;
@@ -883,17 +892,22 @@ void MWWorld::ContainerStore::clearActiveForResolution()
     clearList(mLists.mWeapons);
 }
 
-void MWWorld::ContainerStore::resolve()
+void MWWorld::ContainerStore::resolveImpl(const LiveCellRefBase* preserve)
 {
     const Ptr& container = getPtr();
     if (!mResolved && !container.isEmpty() && container.getType() == ESM::REC_CONT)
     {
-        clearActiveForResolution();
+        clearActiveForResolution(preserve);
         Misc::Rng::Generator prng{ mSeed };
         fill(container.get<ESM::Container>()->mBase->mInventory, ESM::RefId(), prng);
         addScripts(*this, container.mCell);
     }
     mModified = true;
+}
+
+void MWWorld::ContainerStore::resolve()
+{
+    resolveImpl(nullptr);
 }
 
 MWWorld::ResolutionHandle MWWorld::ContainerStore::resolveTemporarily()

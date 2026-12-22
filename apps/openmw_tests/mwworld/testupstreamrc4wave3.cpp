@@ -1,9 +1,19 @@
 #include <gtest/gtest.h>
 
+#include <apps/openmw/mwbase/environment.hpp>
+#include <apps/openmw/mwclass/container.hpp>
+#include <apps/openmw/mwclass/misc.hpp>
 #include <apps/openmw/mwsound/openaloutput.hpp>
 #include <apps/openmw/mwsound/sound.hpp>
 #include <apps/openmw/mwsound/sounddecoder.hpp>
 #include <apps/openmw/mwsound/soundmanagerimp.hpp>
+#include <apps/openmw/mwworld/containerstore.hpp>
+#include <apps/openmw/mwworld/esmstore.hpp>
+#include <apps/openmw/mwworld/livecellref.hpp>
+#include <apps/openmw/mwworld/worldimp.hpp>
+#include <apps/openmw/mwworld/worldmodel.hpp>
+#include <components/esm3/loadcont.hpp>
+#include <components/esm3/loadmisc.hpp>
 #include <components/resource/imagemanager.hpp>
 #include <components/resource/niffilemanager.hpp>
 #include <components/sceneutil/cullsafeboundsvisitor.hpp>
@@ -15,6 +25,8 @@
 
 #include <osg/Geometry>
 #include <osg/MatrixTransform>
+#include <osg/PrimitiveSet>
+#include <osgUtil/CullVisitor>
 #include <osgUtil/UpdateVisitor>
 
 #include <algorithm>
@@ -81,8 +93,9 @@ namespace
     class SingleChunkEofDecoder final : public MWSound::SoundDecoder
     {
     public:
-        SingleChunkEofDecoder()
+        explicit SingleChunkEofDecoder(std::promise<void>* readDone = nullptr)
             : MWSound::SoundDecoder(nullptr)
+            , mReadDone(readDone)
         {
         }
 
@@ -103,10 +116,12 @@ namespace
                 return 0;
             mDone = true;
             // Return less than full buffer size so EOF triggers on the very first read,
-            // while still queuing enough PCM (~60 ms) for OpenAL to play.
-            const size_t got = std::min<size_t>(bytes / 2, bytes);
+            // while still queuing enough PCM (~400 ms at 8 kHz mono 16-bit) for OpenAL to play.
+            const size_t got = std::min<size_t>(bytes * 3 / 4, bytes);
             std::memset(buffer, 0, got);
             mSampleOffset += got / 2;
+            if (mReadDone != nullptr)
+                mReadDone->set_value();
             return got;
         }
 
@@ -114,6 +129,7 @@ namespace
 
     private:
         bool mDone = false;
+        std::promise<void>* mReadDone;
         std::atomic<size_t> mSampleOffset{ 0 };
     };
 
@@ -188,8 +204,13 @@ namespace
             | static_cast<int>(MWSound::PlayMode::NoEnv);
         shortStream.init(params);
 
-        ASSERT_TRUE(output.streamSound(std::make_shared<SingleChunkEofDecoder>(), &shortStream, true));
-        // Immediately after queuing a ~60 ms single-chunk stream, isStreamPlaying() must report true.
+        std::promise<void> shortReadDone;
+        auto shortReadFuture = shortReadDone.get_future();
+        ASSERT_TRUE(output.streamSound(std::make_shared<SingleChunkEofDecoder>(&shortReadDone), &shortStream, true));
+        // Wait until StreamThread has actually decoded the short EOF chunk and queued it to OpenAL.
+        ASSERT_EQ(shortReadFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        // Even after EOF sets mIsFinished=true, isStreamPlaying() must still report true while OpenAL plays the buffer.
         EXPECT_TRUE(output.isStreamPlaying(&shortStream));
         output.finishStream(&shortStream);
 
@@ -234,6 +255,9 @@ namespace
         src->setVertexArray(verts.get());
 
         osg::ref_ptr<SceneUtil::RigGeometry> rig = new SceneUtil::RigGeometry();
+        osg::ref_ptr<osg::StateSet> rigSS = new osg::StateSet();
+        rigSS->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
+        rig->setStateSet(rigSS.get());
         rig->setSourceGeometry(src.get());
         rig->setRootBone("bip01");
         rig->setTransform(osg::Matrixf::identity());
@@ -414,5 +438,190 @@ namespace
             th.join();
 
         EXPECT_EQ(threwCount.load(), 3);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 3 regression: ContainerStore::unstack() / add() on an unresolved
+    // container must NOT free the referenced Ptr inside resolve().
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave3, ContainerStoreUnstackAndAddFromUnresolvedContainerDoesNotFreeTarget)
+    {
+        MWBase::Environment env;
+        MWWorld::World world{ nullptr, -1, {}, {} };
+        MWWorld::ESMStore& store = world.getStore();
+        MWWorld::WorldModel& worldModel = world.getWorldModel();
+        env.setWorld(world);
+        env.setESMStore(store);
+        env.setWorldModel(worldModel);
+        MWClass::Container::registerSelf();
+        MWClass::Miscellaneous::registerSelf();
+
+        ESM::Miscellaneous itemA;
+        itemA.blank();
+        itemA.mId = ESM::RefId::stringRefId("wave3_cont_item_a");
+        itemA.mData.mWeight = 1.f;
+        store.insertStatic(itemA);
+
+        ESM::Miscellaneous itemB;
+        itemB.blank();
+        itemB.mId = ESM::RefId::stringRefId("wave3_cont_item_b");
+        itemB.mData.mWeight = 1.f;
+        store.insertStatic(itemB);
+
+        ESM::Container contRec;
+        contRec.blank();
+        contRec.mId = ESM::RefId::stringRefId("wave3_unresolved_cont");
+        contRec.mInventory.mList.push_back(ESM::ContItem{ 3, itemA.mId });
+        contRec.mInventory.mList.push_back(ESM::ContItem{ 2, itemB.mId });
+        store.insertStatic(contRec);
+
+        ESM::CellRef contCellRef;
+        contCellRef.blank();
+        contCellRef.mRefID = contRec.mId;
+        MWWorld::LiveCellRef<ESM::Container> contLiveRef(contCellRef, store.get<ESM::Container>().find(contRec.mId));
+        MWWorld::Ptr contPtr(&contLiveRef);
+
+        // First test: unstack() on an unresolved container.
+        {
+            MWWorld::ContainerStore& cstore = contPtr.getClass().getContainerStore(contPtr);
+            ASSERT_FALSE(cstore.isResolved());
+            MWWorld::Ptr ptrA;
+            MWWorld::Ptr ptrB;
+            for (const auto& p : cstore)
+            {
+                if (p.getCellRef().getRefId() == itemA.mId)
+                    ptrA = p;
+                else if (p.getCellRef().getRefId() == itemB.mId)
+                    ptrB = p;
+            }
+            ASSERT_FALSE(ptrA.isEmpty());
+            ASSERT_FALSE(ptrB.isEmpty());
+            const ESM::RefNum numA{ .mIndex = 1001, .mContentFile = -1 };
+            const ESM::RefNum numB{ .mIndex = 1002, .mContentFile = -1 };
+            ptrA.getCellRef().setRefNum(numA);
+            ptrB.getCellRef().setRefNum(numB);
+            worldModel.registerPtr(ptrA);
+            worldModel.registerPtr(ptrB);
+
+            // unstack() calls resolveImpl(ptrA.getBase()) before reading ptrA.getCellRef().getCount().
+            // ptrA MUST remain alive (registered in WorldModel with count==0), while unrelated ptrB IS erased.
+            (void)cstore.unstack(ptrA, 1);
+            EXPECT_FALSE(worldModel.getPtr(numA).isEmpty());
+            EXPECT_EQ(ptrA.getCellRef().getCount(), 0);
+            EXPECT_TRUE(worldModel.getPtr(numB).isEmpty());
+        }
+
+        // Second test: remove(ptr, ...) on an unresolved container (Lua item:remove() pattern).
+        {
+            MWWorld::LiveCellRef<ESM::Container> contLiveRef3(
+                contCellRef, store.get<ESM::Container>().find(contRec.mId));
+            MWWorld::Ptr contPtr3(&contLiveRef3);
+            MWWorld::ContainerStore& cstore = contPtr3.getClass().getContainerStore(contPtr3);
+            ASSERT_FALSE(cstore.isResolved());
+            MWWorld::Ptr ptrA;
+            MWWorld::Ptr ptrB;
+            for (const auto& p : cstore)
+            {
+                if (p.getCellRef().getRefId() == itemA.mId)
+                    ptrA = p;
+                else if (p.getCellRef().getRefId() == itemB.mId)
+                    ptrB = p;
+            }
+            ASSERT_FALSE(ptrA.isEmpty());
+            ASSERT_FALSE(ptrB.isEmpty());
+            const ESM::RefNum numA{ .mIndex = 1004, .mContentFile = -1 };
+            const ESM::RefNum numB{ .mIndex = 1005, .mContentFile = -1 };
+            ptrA.getCellRef().setRefNum(numA);
+            ptrB.getCellRef().setRefNum(numB);
+            worldModel.registerPtr(ptrA);
+            worldModel.registerPtr(ptrB);
+
+            EXPECT_EQ(cstore.remove(ptrA, 1, false, true), 0);
+            EXPECT_FALSE(worldModel.getPtr(numA).isEmpty());
+            EXPECT_EQ(ptrA.getCellRef().getCount(), 0);
+            EXPECT_TRUE(worldModel.getPtr(numB).isEmpty());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 3 regression (brutal-morrowind): RigGeometry::tryUpdateDynamicSkinFastPath()
+    // must keep mTightBoundingBox in sync with animated bone movement.
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave3, RigGeometryDynamicSkinFastPathUpdatesTightBounds)
+    {
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton();
+        skeleton->setActive(SceneUtil::Skeleton::Active);
+
+        osg::ref_ptr<osg::MatrixTransform> boneNode = new osg::MatrixTransform();
+        boneNode->setName("bip01");
+        boneNode->setMatrix(osg::Matrix::translate(100.0, 0.0, 0.0));
+        skeleton->addChild(boneNode.get());
+
+        osg::ref_ptr<osg::Geometry> src = new osg::Geometry();
+        osg::ref_ptr<osg::Vec3Array> verts = new osg::Vec3Array();
+        verts->push_back(osg::Vec3f(-5.f, -5.f, -5.f));
+        verts->push_back(osg::Vec3f(5.f, -5.f, -5.f));
+        verts->push_back(osg::Vec3f(5.f, 5.f, 5.f));
+        src->setVertexArray(verts.get());
+        osg::ref_ptr<osg::DrawElementsUShort> prim = new osg::DrawElementsUShort(GL_TRIANGLES);
+        prim->push_back(0);
+        prim->push_back(1);
+        prim->push_back(2);
+        src->addPrimitiveSet(prim.get());
+
+        osg::ref_ptr<SceneUtil::RigGeometry> rig = new SceneUtil::RigGeometry();
+        osg::ref_ptr<osg::StateSet> rigSS = new osg::StateSet();
+        rigSS->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
+        rig->setStateSet(rigSS.get());
+        rig->setSourceGeometry(src.get());
+        rig->setRootBone("bip01");
+        rig->setTransform(osg::Matrixf::identity());
+
+        std::vector<SceneUtil::RigGeometry::BoneInfo> bones(1);
+        bones[0].mName = "bip01";
+        bones[0].mBoundSphere = osg::BoundingSpheref(osg::Vec3f(0.f, 0.f, 0.f), 5.f);
+        bones[0].mInvBindMatrix = osg::Matrixf::identity();
+        rig->setBoneInfo(std::move(bones));
+        std::vector<SceneUtil::RigGeometry::BoneWeights> influences(3, { { 0, 1.0f } });
+        rig->setInfluences(influences);
+        skeleton->addChild(rig.get());
+
+        // Frame 1: update + cull so rig is marked visible, then frame 2 update + flushParallelSkinning builds DynamicSkinBatch.
+        osg::ref_ptr<osgUtil::UpdateVisitor> uv = new osgUtil::UpdateVisitor();
+        uv->setTraversalNumber(1);
+        skeleton->accept(*uv);
+
+        osg::ref_ptr<osgUtil::CullVisitor> cv = new osgUtil::CullVisitor();
+        osg::ref_ptr<osgUtil::StateGraph> sg = new osgUtil::StateGraph();
+        osg::ref_ptr<osgUtil::RenderStage> rs = new osgUtil::RenderStage();
+        osg::ref_ptr<osg::Viewport> vp = new osg::Viewport(0, 0, 512, 512);
+        rs->setViewport(vp.get());
+        cv->setStateGraph(sg.get());
+        cv->setRenderStage(rs.get());
+        cv->reset();
+        cv->setCurrentRenderBin(rs.get());
+        cv->setCullingMode(osg::CullSettings::NO_CULLING);
+        cv->setTraversalNumber(1);
+        cv->pushViewport(vp.get());
+        cv->pushProjectionMatrix(new osg::RefMatrix(osg::Matrixd::perspective(60.0, 1.0, 1.0, 10000.0)));
+        cv->pushModelViewMatrix(new osg::RefMatrix(osg::Matrixd::lookAt(
+                                    osg::Vec3d(100, -200, 0), osg::Vec3d(100, 0, 0), osg::Vec3d(0, 0, 1))),
+            osg::Transform::RELATIVE_RF);
+        skeleton->accept(*cv);
+
+        uv->setTraversalNumber(2);
+        skeleton->accept(*uv);
+        SceneUtil::RigGeometry::flushParallelSkinning(2);
+
+        // Move bone to x = 250 (without bumping structureVersion) and run frame 3 through tryUpdateDynamicSkinFastPath().
+        boneNode->setMatrix(osg::Matrix::translate(250.0, 0.0, 0.0));
+        uv->setTraversalNumber(3);
+        ASSERT_TRUE(SceneUtil::RigGeometry::tryUpdateDynamicSkinFastPath(*skeleton, uv.get()));
+
+        SceneUtil::CullSafeBoundsVisitor boundsVisitor;
+        skeleton->accept(boundsVisitor);
+        ASSERT_TRUE(boundsVisitor.mBoundingBox.valid());
+        EXPECT_NEAR(boundsVisitor.mBoundingBox.xMin(), 245.f, 0.5f);
+        EXPECT_NEAR(boundsVisitor.mBoundingBox.xMax(), 255.f, 0.5f);
     }
 }

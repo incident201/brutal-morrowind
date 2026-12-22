@@ -14,6 +14,7 @@
 #include "../mwscript/interpretercontext.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
+#include "../mwworld/localscripts.hpp"
 #include "../mwworld/worldimp.hpp"
 
 #include "context.hpp"
@@ -201,6 +202,8 @@ namespace MWLua
                     const MWWorld::Ptr ptr = obj.ptr();
                     ptr.getRefData().setLocals(
                         *MWBase::Environment::get().getESMStore()->get<ESM::Script>().find(scriptId));
+                    MWWorld::LocalScripts::ExecutingScope executing(
+                        MWBase::Environment::get().getWorld()->getLocalScripts(), &ptr.getCellRef());
                     MWScript::InterpreterContext interpreterContext(&ptr.getRefData().getLocals(), ptr);
                     MWBase::Environment::get().getScriptManager()->run(scriptId, interpreterContext);
                 },

@@ -225,7 +225,8 @@ namespace SceneUtil
                 // We also work with a projection matrix with a far plane detached from the current camera.
                 double left = 0.0, right = 0.0, bottom = 0.0, top = 0.0, near = 0.0, far = 0.0;
                 const osg::Matrixd projection
-                    = (cache.mProjection[frameId].getFrustum(left, right, bottom, top, near, far) && near > 0.0)
+                    = (cache.mProjection[frameId].getFrustum(left, right, bottom, top, near, far) && near > 0.0
+                          && clusterFar > near)
                     ? osg::Matrixd::frustum(left, right, bottom, top, near, clusterFar)
                     : cache.mProjection[frameId];
 

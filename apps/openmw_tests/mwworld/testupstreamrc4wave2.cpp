@@ -3,6 +3,9 @@
 #include <apps/openmw/mwbase/environment.hpp>
 #include <apps/openmw/mwclass/misc.hpp>
 #include <apps/openmw/mwclass/static.hpp>
+#include <apps/openmw/mwlua/luamanagerimp.hpp>
+#include <apps/openmw/mwmechanics/actor.hpp>
+#include <apps/openmw/mwmechanics/aipackage.hpp>
 #include <apps/openmw/mwmechanics/pathgrid.hpp>
 #include <apps/openmw/mwscript/scriptmanagerimp.hpp>
 #include <apps/openmw/mwworld/cell.hpp>
@@ -10,6 +13,10 @@
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
 #include <apps/openmw/mwworld/localscripts.hpp>
+#include <apps/openmw/mwworld/worldimp.hpp>
+#include <apps/openmw/mwworld/worldmodel.hpp>
+#include <components/esm3/esmreader.hpp>
+#include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadpgrd.hpp>
@@ -31,6 +38,7 @@
 
 #include <chrono>
 #include <memory>
+#include <sstream>
 #include <vector>
 
 namespace
@@ -274,5 +282,246 @@ namespace
 
         EXPECT_EQ(renderer->getCompileSetSize(), 0u);
         EXPECT_LT(elapsedMs, 25);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 2 regression: CellStore::readReferences ReadRefLookup must distinguish
+    // same RefNum with different RefId once hash bucket builds (> 16 entries).
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave2, CellStoreReadReferencesSameRefNumDifferentRefIdDoesNotDuplicate)
+    {
+        MWBase::Environment env;
+        MWWorld::World world{ nullptr, -1, {}, {} };
+        MWWorld::ESMStore& store = world.getStore();
+        MWWorld::WorldModel& worldModel = world.getWorldModel();
+        MWLua::LuaManager luaManager{ nullptr, {} };
+        env.setWorld(world);
+        env.setESMStore(store);
+        env.setWorldModel(worldModel);
+        env.setLuaManager(luaManager);
+        MWClass::Static::registerSelf();
+
+        ESM::Static statA;
+        statA.blank();
+        statA.mId = ESM::RefId::stringRefId("wave2_stat_a");
+        store.insertStatic(statA);
+
+        ESM::Static statB;
+        statB.blank();
+        statB.mId = ESM::RefId::stringRefId("wave2_stat_b");
+        store.insertStatic(statB);
+
+        ESM::Cell esmCell;
+        esmCell.blank();
+        esmCell.mName = "wave2_readrefs_cell";
+        esmCell.mData.mFlags = ESM::Cell::Interior;
+
+        ESM::ReadersCache readers;
+        MWWorld::CellStore cellStore(MWWorld::Cell(esmCell), store, readers);
+        cellStore.load();
+
+        const ESM::Static* baseA = store.get<ESM::Static>().find(statA.mId);
+        const ESM::Static* baseB = store.get<ESM::Static>().find(statB.mId);
+
+        const ESM::RefId factionId = ESM::RefId::stringRefId("wave2_faction");
+        // Insert 18 filler refs + 2 refs sharing the same RefNum with different RefIds.
+        for (unsigned int i = 1; i <= 18; ++i)
+        {
+            ESM::CellRef cref;
+            cref.blank();
+            cref.mRefID = statA.mId;
+            cref.mRefNum = ESM::RefNum{ .mIndex = i, .mContentFile = 0 };
+            MWWorld::LiveCellRef<ESM::Static> live(cref, baseA);
+            if (i <= 2)
+                live.mRef.setFaction(factionId);
+            cellStore.insert(&live);
+        }
+        {
+            ESM::CellRef crefA;
+            crefA.blank();
+            crefA.mRefID = statA.mId;
+            crefA.mRefNum = ESM::RefNum{ .mIndex = 999, .mContentFile = 0 };
+            MWWorld::LiveCellRef<ESM::Static> liveA(crefA, baseA);
+            liveA.mRef.setFaction(factionId);
+            cellStore.insert(&liveA);
+
+            ESM::CellRef crefB;
+            crefB.blank();
+            crefB.mRefID = statB.mId;
+            crefB.mRefNum = ESM::RefNum{ .mIndex = 999, .mContentFile = 0 };
+            MWWorld::LiveCellRef<ESM::Static> liveB(crefB, baseB);
+            liveB.mRef.setFaction(factionId);
+            cellStore.insert(&liveB);
+        }
+        ASSERT_EQ(cellStore.count(), 20u);
+
+        // Serialize all modified references and read them back into the same CellStore
+        // after mutating statB's faction so we verify readReferences actually updates statB in place.
+        auto stream = std::make_unique<std::stringstream>(std::ios::in | std::ios::out | std::ios::binary);
+        {
+            ESM::ESMWriter writer;
+            writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+            writer.save(*stream);
+            writer.startRecord(ESM::REC_CELL);
+            cellStore.writeReferences(writer);
+            writer.endRecord(ESM::REC_CELL);
+        }
+        ASSERT_GT(stream->str().size(), 100u);
+
+        MWWorld::Ptr liveBPtr = cellStore.search(statB.mId);
+        ASSERT_FALSE(liveBPtr.isEmpty());
+        liveBPtr.getCellRef().setFaction(ESM::RefId::stringRefId("wave2_other_faction"));
+
+        ESM::ESMReader reader;
+        reader.open(std::move(stream), "wave2_readrefs.ess");
+        std::map<int, int> contentFileMap{ { 0, 0 } };
+        reader.setContentFileMapping(&contentFileMap);
+        ASSERT_TRUE(reader.hasMoreRecs());
+        ASSERT_EQ(reader.getRecName().toInt(), ESM::REC_CELL);
+        reader.getRecHeader();
+        cellStore.readReferences(reader, nullptr);
+
+        // Every OBJE should overwrite its matching (RefNum, RefId) entry without duplicating or dropping statB.
+        EXPECT_EQ(cellStore.count(), 20u);
+        EXPECT_EQ(liveBPtr.getCellRef().getFaction(), factionId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 2 regression: Actor::stepHeadTrackTimer preserves stagger phase across
+    // frame hitches (duration > interval) without double-firing.
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave2, ActorHeadTrackTimerPreservesPhaseAcrossHitch)
+    {
+        float t0 = 0.0f;
+        float t4 = 4.0f * (0.3f / 16.0f); // 0.075s stagger offset
+
+        // Large 0.5s frame hitch (> 0.3s interval): both fire once on the hitch frame.
+        EXPECT_TRUE(MWMechanics::Actor::stepHeadTrackTimer(t0, 0.5f, 0.3f));
+        EXPECT_TRUE(MWMechanics::Actor::stepHeadTrackTimer(t4, 0.5f, 0.3f));
+
+        // Next normal 16ms frame: neither must double-fire, and their phases remain distinct.
+        EXPECT_FALSE(MWMechanics::Actor::stepHeadTrackTimer(t0, 0.016f, 0.3f));
+        EXPECT_FALSE(MWMechanics::Actor::stepHeadTrackTimer(t4, 0.016f, 0.3f));
+        EXPECT_GT(std::abs(t0 - t4), 0.05f);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 2/3 regression: LocalScripts ExecutingScope nesting + clearCell + isRunning mismatch
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave2, LocalScriptsExecutingScopeNestingAndClearCell)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        TestCompilerContext compilerContext;
+        MWScript::ScriptManager scriptManager(store, compilerContext, 0);
+        env.setESMStore(store);
+        env.setScriptManager(scriptManager);
+        MWClass::Miscellaneous::registerSelf();
+
+        const ESM::RefId scriptId = ESM::RefId::stringRefId("wave2_scope_script");
+        const ESM::RefId otherScriptId = ESM::RefId::stringRefId("wave2_other_script");
+        const ESM::RefId itemId = ESM::RefId::stringRefId("wave2_scope_item");
+
+        ESM::Script script;
+        script.mId = scriptId;
+        script.blank();
+        script.mScriptText = "begin wave2_scope_script\nend\n";
+        store.insertStatic(script);
+
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = itemId;
+        item.mScript = scriptId;
+        store.insertStatic(item);
+
+        MWWorld::LocalScripts localScripts(store);
+
+        ESM::CellRef cref;
+        cref.blank();
+        cref.mRefID = itemId;
+        const ESM::Miscellaneous* base = store.get<ESM::Miscellaneous>().find(itemId);
+        MWWorld::LiveCellRef<ESM::Miscellaneous> r1(cref, base);
+        MWWorld::LiveCellRef<ESM::Miscellaneous> r2(cref, base);
+
+        ESM::Cell esmCell;
+        esmCell.blank();
+        esmCell.mName = "wave2_scope_cell";
+        esmCell.mData.mFlags = ESM::Cell::Interior;
+        ESM::ReadersCache readers;
+        MWWorld::CellStore cellStore(MWWorld::Cell(esmCell), store, readers);
+
+        MWWorld::Ptr p1(&r1, &cellStore);
+        MWWorld::Ptr p2(&r2, nullptr);
+        localScripts.add(scriptId, p1);
+        localScripts.add(scriptId, p2);
+
+        EXPECT_TRUE(localScripts.isRunning(scriptId, p1));
+        EXPECT_FALSE(localScripts.isRunning(otherScriptId, p1));
+
+        {
+            MWWorld::LocalScripts::ExecutingScope outer(localScripts, &p1.getCellRef());
+            EXPECT_TRUE(localScripts.isExecuting(&p1.getCellRef()));
+            EXPECT_FALSE(localScripts.isExecuting(&p2.getCellRef()));
+            {
+                MWWorld::LocalScripts::ExecutingScope inner(localScripts, &p2.getCellRef());
+                EXPECT_TRUE(localScripts.isExecuting(&p2.getCellRef()));
+                EXPECT_FALSE(localScripts.isExecuting(&p1.getCellRef()));
+            }
+            // Outer executing ref must be restored after inner scope exits.
+            EXPECT_TRUE(localScripts.isExecuting(&p1.getCellRef()));
+        }
+        EXPECT_FALSE(localScripts.isExecuting(&p1.getCellRef()));
+
+        localScripts.clearCell(&cellStore);
+        EXPECT_FALSE(localScripts.isRunning(scriptId, p1));
+        EXPECT_TRUE(localScripts.isRunning(scriptId, p2));
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 2 regression: PathgridGraph A* open-set relaxation skips stale heap entries
+    // and clearPathgridGraphCache() runs safely.
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave2, PathgridGraphAStarRelaxationFindsOptimalPathAndClearsCache)
+    {
+        ESM::Pathgrid pg;
+        pg.blank();
+        // 0 -> 2 directly via expensive detour node 1, or cheaper via 3 -> 4 -> 2
+        // Wait: make 0 -> 1 -> 2 cost 100 + 100 = 200 (pushed early), while 0 -> 3 -> 2 costs 30 + 30 = 60.
+        pg.mPoints = {
+            ESM::Pathgrid::Point(0, 0, 0),      // 0: start
+            ESM::Pathgrid::Point(100, 100, 0),  // 1: high-cost hop to 2
+            ESM::Pathgrid::Point(200, 0, 0),    // 2: target
+            ESM::Pathgrid::Point(50, 0, 0),     // 3: cheap intermediate
+            ESM::Pathgrid::Point(100, 0, 0),    // 4: cheap intermediate
+        };
+        // Edges: 0->2 direct (cost 200), 0->3 (50), 3->4 (50), 4->2 (100) — actually make 0->1->2 (282) vs 0->3->1->2
+        // To trigger relaxing an already-open node (node 4):
+        // 0->4 (via (0,0)->(100,100) = 200), 0->3 ((0,0)->(50,0)=50) -> 3->4 (|50-100|+|0-100|=150? same).
+        // Use non-collinear coordinates so direct edge 0->4 has Manhattan cost 120, while 0->3->4 has 10+10? No, triangle inequality holds for Manhattan!
+        // Instead, node 2 is reached via 0->1->2 AND 0->3->2 where 0->1 has smaller h(1) so 1 expands first, pushing 2,
+        // then 3 expands and relaxes 2 with smaller gScore:
+        pg.mPoints = {
+            ESM::Pathgrid::Point(0, 0, 0),      // 0: start
+            ESM::Pathgrid::Point(80, 100, 0),   // 1: dist(0,1)=180, dist(1,2)=120 -> total 300
+            ESM::Pathgrid::Point(100, 0, 0),    // 2: goal
+            ESM::Pathgrid::Point(20, 0, 0),     // 3: dist(0,3)=20, dist(3,4)=20
+            ESM::Pathgrid::Point(40, 0, 0),     // 4: dist(4,2)=60 -> total 100
+        };
+        pg.mEdges = {
+            { 0, 1 }, { 1, 0 },
+            { 1, 2 }, { 2, 1 },
+            { 0, 3 }, { 3, 0 },
+            { 3, 4 }, { 4, 3 },
+            { 4, 2 }, { 2, 4 },
+        };
+        MWMechanics::PathgridGraph graph(pg);
+        const auto path = graph.aStarSearch(0, 2);
+        ASSERT_EQ(path.size(), 4u);
+        EXPECT_EQ(path[0].mX, 0);
+        EXPECT_EQ(path[1].mX, 20);
+        EXPECT_EQ(path[2].mX, 40);
+        EXPECT_EQ(path[3].mX, 100);
+
+        MWMechanics::AiPackage::clearPathgridGraphCache();
     }
 }

@@ -335,6 +335,12 @@ namespace LuaUi
                     {
                         parent->detachTemplateChildrenIf([&](WidgetExtension* child) { return child == oldRoot; });
                         parent->updateTemplate();
+                        parent->notifyTemplateAncestors();
+                    }
+                    else
+                    {
+                        parent->detachChildrenIf([&](WidgetExtension* child) { return child == oldRoot; });
+                        parent->notifyTemplateAncestors();
                     }
                     destroyRoot(oldRoot);
                     try
@@ -350,6 +356,7 @@ namespace LuaUi
                             parent->setTemplateChildren(children);
                         else
                             parent->setChildren(children);
+                        parent->notifyTemplateAncestors();
                         mRoot = nullptr;
                         mState = New;
                         throw;
@@ -358,6 +365,7 @@ namespace LuaUi
                         parent->setTemplateChildren(children);
                     else
                         parent->setChildren(children);
+                    parent->notifyTemplateAncestors();
                 }
             }
             else
@@ -386,9 +394,14 @@ namespace LuaUi
                     {
                         parent->detachTemplateChildrenIf([&](WidgetExtension* child) { return child == mRoot; });
                         parent->updateTemplate();
+                        parent->notifyTemplateAncestors();
                     }
                     else
+                    {
                         parent->detachChildrenIf([&](WidgetExtension* child) { return child == mRoot; });
+                        parent->updateChildren();
+                        parent->notifyTemplateAncestors();
+                    }
                 }
                 destroyRoot(mRoot);
                 mRoot = nullptr;

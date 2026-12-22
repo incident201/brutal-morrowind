@@ -305,7 +305,8 @@ namespace MWWorld
             const ESM::RefId& id, const ESM::RefId& owner, int count, Misc::Rng::Generator* prng, bool topLevel = true);
         void addInitialItemImp(const MWWorld::Ptr& ptr, const ESM::RefId& owner, int count, Misc::Rng::Generator* prng,
             bool topLevel = true);
-        void clearActiveForResolution();
+        void clearActiveForResolution(const LiveCellRefBase* preserve = nullptr);
+        void resolveImpl(const LiveCellRefBase* preserve);
 
         template <typename T>
         ContainerStoreIterator getState(CellRefList<T>& collection, const ESM::ObjectState& state);

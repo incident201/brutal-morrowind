@@ -221,9 +221,24 @@ namespace
 
     struct ReadRefLookup
     {
+        struct Key
+        {
+            ESM::RefNum mRefNum;
+            ESM::RefId mRefId;
+            bool operator==(const Key&) const = default;
+        };
+        struct KeyHash
+        {
+            std::size_t operator()(const Key& k) const noexcept
+            {
+                const std::size_t h1 = std::hash<ESM::RefNum>{}(k.mRefNum);
+                const std::size_t h2 = std::hash<ESM::RefId>{}(k.mRefId);
+                return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+            }
+        };
         struct Bucket
         {
-            std::unordered_map<ESM::RefNum, MWWorld::LiveCellRefBase*> mMap;
+            std::unordered_map<Key, MWWorld::LiveCellRefBase*, KeyHash> mMap;
             std::size_t mLookups = 0;
             bool mBuilt = false;
         };
@@ -317,20 +332,16 @@ namespace
                 for (auto& entry : collection.mList)
                 {
                     if (entry.mRef.getRefNum().hasContentFile())
-                        bucket.mMap.emplace(entry.mRef.getRefNum(), &entry);
+                        bucket.mMap.emplace(ReadRefLookup::Key{ entry.mRef.getRefNum(), entry.mRef.getRefId() }, &entry);
                 }
                 bucket.mBuilt = true;
             }
 
             if (bucket.mBuilt)
             {
-                auto it = bucket.mMap.find(state.mRef.mRefNum);
+                auto it = bucket.mMap.find(ReadRefLookup::Key{ state.mRef.mRefNum, state.mRef.mRefID });
                 if (it != bucket.mMap.end())
-                {
-                    auto* candidate = static_cast<MWWorld::LiveCellRef<T>*>(it->second);
-                    if (candidate->mRef.getRefId() == state.mRef.mRefID)
-                        existing = candidate;
-                }
+                    existing = static_cast<MWWorld::LiveCellRef<T>*>(it->second);
             }
             else
             {
@@ -413,7 +424,7 @@ namespace
         {
             auto it = lookup.mBuckets.find(T::sRecordId);
             if (it != lookup.mBuckets.end() && it->second.mBuilt)
-                it->second.mMap.emplace(state.mRef.mRefNum, base);
+                it->second.mMap.emplace(ReadRefLookup::Key{ state.mRef.mRefNum, state.mRef.mRefID }, base);
         }
         MWBase::Environment::get().getWorldModel()->registerPtr(MWWorld::Ptr(base, cellstore));
     }

@@ -1,6 +1,7 @@
 #ifndef OPENMW_MECHANICS_ACTOR_H
 #define OPENMW_MECHANICS_ACTOR_H
 
+#include <cmath>
 #include <memory>
 
 #include "character.hpp"
@@ -64,20 +65,32 @@ namespace MWMechanics
 
         void initHeadTrackTimer(float initial) { mHeadTrackTimer = initial; }
 
-        bool updateHeadTrackTimer(float duration, float interval)
+        static bool stepHeadTrackTimer(float& timer, float duration, float interval)
         {
-            if (mHeadTrackTimer <= 0.f)
+            if (timer <= 0.f)
             {
-                mHeadTrackTimer = interval;
+                timer = interval;
                 return true;
             }
-            mHeadTrackTimer -= duration;
-            if (mHeadTrackTimer <= 0.f)
+            timer -= duration;
+            if (timer <= 0.f)
             {
-                mHeadTrackTimer += interval;
+                if (interval > 0.f)
+                {
+                    timer = std::fmod(timer, interval) + interval;
+                    if (timer <= 0.f)
+                        timer = interval;
+                }
+                else
+                    timer = 0.f;
                 return true;
             }
             return false;
+        }
+
+        bool updateHeadTrackTimer(float duration, float interval)
+        {
+            return stepHeadTrackTimer(mHeadTrackTimer, duration, interval);
         }
 
         void setPositionAdjusted(bool adjusted) { mPositionAdjusted = adjusted; }

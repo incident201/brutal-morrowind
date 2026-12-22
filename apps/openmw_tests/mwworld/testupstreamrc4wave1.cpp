@@ -141,6 +141,43 @@ namespace
         EXPECT_LE(finalStats.mCachedNavMeshTiles, 1u);
     }
 
+    TEST(UpstreamRc4Wave1, NavMeshTilesCacheSelfMoveDuplicateAndOversized)
+    {
+        const AgentBounds bounds{ CollisionShapeType::Aabb, { 1, 2, 3 } };
+        const TilePosition tile0{ 0, 0 };
+        const RecastMesh mesh0 = makeSimpleRecastMesh(0.0f);
+
+        auto sample = std::make_unique<PreparedNavMeshData>();
+        sample->mUserId = 7;
+        const std::size_t oneItemSize = sizeof(RecastMesh) + getSize(mesh0) + sizeof(PreparedNavMeshData) + getSize(*sample);
+        NavMeshTilesCache cache(oneItemSize * 2);
+
+        // Oversized item rejected cleanly.
+        {
+            NavMeshTilesCache tiny(oneItemSize - 1);
+            auto oversized = tiny.set(bounds, tile0, mesh0, std::make_unique<PreparedNavMeshData>());
+            EXPECT_FALSE(oversized);
+        }
+
+        // Insert, self-move, and duplicate set().
+        auto val = cache.set(bounds, tile0, mesh0, std::move(sample));
+        ASSERT_TRUE(val);
+        auto* valPtr = &val;
+        val = std::move(*valPtr);
+        ASSERT_TRUE(val);
+        EXPECT_EQ(val.get().mUserId, 7u);
+
+        auto dupData = std::make_unique<PreparedNavMeshData>();
+        dupData->mUserId = 99;
+        auto dup = cache.set(bounds, tile0, mesh0, std::move(dupData));
+        ASSERT_TRUE(dup);
+        EXPECT_EQ(dup.get().mUserId, 7u);
+
+        const auto stats = cache.getStats();
+        EXPECT_EQ(stats.mUsedNavMeshTiles, 1u);
+        EXPECT_EQ(stats.mCachedNavMeshTiles, 0u);
+    }
+
     // -------------------------------------------------------------------------
     // Wave 1.2: TileCachedRecastMeshManager setWorldspace / getLimitedObjectsRange / setRange
     // -------------------------------------------------------------------------
@@ -227,6 +264,21 @@ namespace
             EXPECT_TRUE(changed.contains(TilePosition(2, y))) << "missing entering tile (2, " << y << ")";
             EXPECT_FALSE(changed.contains(TilePosition(0, y))) << "unexpected unchanged tile (0, " << y << ")";
         }
+
+        // Diagonal shift exercises all 4 difference strips.
+        manager.setRange(TilesPositionsRange{ TilePosition(0, -1), TilePosition(4, 3) }, nullptr);
+        const auto diagChanged = manager.takeChangedTiles(nullptr);
+        EXPECT_TRUE(diagChanged.contains(TilePosition(-1, -2)));
+        EXPECT_TRUE(diagChanged.contains(TilePosition(0, -2)));
+        EXPECT_TRUE(diagChanged.contains(TilePosition(3, 2)));
+        EXPECT_FALSE(diagChanged.contains(TilePosition(1, 0)));
+
+        // Infinite water + finite object must not let empty/infinite water corrupt getLimitedObjectsRange().
+        manager.addWater(osg::Vec2i(0, 0), std::numeric_limits<int>::max(), -10.0f, nullptr);
+        const TilesPositionsRange limited = manager.getLimitedObjectsRange();
+        EXPECT_NE(limited, TilesPositionsRange{});
+        EXPECT_LE(limited.mBegin.x(), limited.mEnd.x());
+        EXPECT_LE(limited.mBegin.y(), limited.mEnd.y());
     }
 
     // -------------------------------------------------------------------------
@@ -323,6 +375,11 @@ namespace
     {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         const auto path = std::filesystem::temp_directory_path() / ("wave1-corrupt-" + std::to_string(stamp) + ".bsa");
+        struct TempFileGuard
+        {
+            std::filesystem::path mPath;
+            ~TempFileGuard() { std::error_code ec; std::filesystem::remove(mPath, ec); }
+        } guard{ path };
         {
             std::ofstream out(path, std::ios::binary);
             // BSA format 0x100, dirsize = 12, filenum = 2 -> filenum*21 (42) <= fsize-12 (52),
@@ -351,7 +408,5 @@ namespace
         {
             EXPECT_NE(std::string_view(e.what()).find("Directory"), std::string_view::npos) << e.what();
         }
-
-        std::filesystem::remove(path);
     }
 }

@@ -909,6 +909,8 @@ namespace SceneUtil
                     box.expandBy(bs);
                 }
 
+                r->mTightBoundingBox = box;
+
                 bool updateBox = false;
                 osg::BoundingBox targetBox = box;
                 if (!active)

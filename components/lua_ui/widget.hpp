@@ -54,6 +54,8 @@ namespace LuaUi
         const std::vector<WidgetExtension*>& templateChildren() { return mTemplateChildren; }
         void setTemplateChildren(const std::vector<WidgetExtension*>&);
         virtual void updateTemplate();
+        virtual void updateChildren() {}
+        void notifyTemplateAncestors();
 
         void setCallback(const std::string&, const LuaUtil::Callback&);
         void clearCallbacks();
@@ -73,6 +75,7 @@ namespace LuaUi
 
         virtual void updateCoord();
         void updateSelfPosition(const MyGUI::IntSize& size);
+        void updateSelfCoordAndTemplates();
         void updateCursors();
         static void refreshCursor();
 
@@ -121,7 +124,6 @@ namespace LuaUi
         std::vector<WidgetExtension*> findAllInTemplates(std::string_view flagName);
 
         virtual void updateProperties();
-        virtual void updateChildren() {}
 
         template <class Lambda>
         void protectedCall(Lambda&& f) const
@@ -163,6 +165,7 @@ namespace LuaUi
         virtual const std::vector<std::string_view>& allUsedProperties() const;
 
         void updateVisible();
+        void updateTemplateSubtreeVisible();
         void updateSelfCoord();
         void updateTemplateChildrenCoord();
 
@@ -205,6 +208,7 @@ namespace LuaUi
         bool mHasCursor;
 
         void detachFromPreviousParent(WidgetExtension* ext, bool asTemplate);
+        void updateSubtreeVisible();
         void attach(WidgetExtension* ext);
         void attachTemplate(WidgetExtension* ext);
         bool setCursor(const std::string& cursor);

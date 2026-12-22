@@ -105,86 +105,91 @@ namespace Resource
         using GenericResourceManager<std::string, ValueType>::mCache;
         using GenericResourceManager<std::string, ValueType>::mVFS;
 
+        /// Deduplicates concurrent loads of the same VFS key across threads.
+        /// Precondition: loaders on a given ResourceManager must not form cross-key cycles
+        /// (e.g. thread 1 loading A->B while thread 2 loads B->A) or they will deadlock.
         template <class Loader>
         ValueType getOrLoad(VFS::Path::NormalizedView key, Loader&& loader)
         {
-            if (ValueType cached = mCache->getRefFromObjectCache(key))
-                return cached;
-
-            std::shared_ptr<InFlightEntry> entry;
-            bool isOwner = false;
+            for (;;)
             {
-                std::unique_lock<std::mutex> lock(mInFlightMutex);
                 if (ValueType cached = mCache->getRefFromObjectCache(key))
                     return cached;
 
-                auto it = mInFlight.find(key.value());
-                if (it != mInFlight.end())
+                std::shared_ptr<InFlightEntry> entry;
+                bool isOwner = false;
                 {
-                    entry = it->second;
-                    if (entry->mOwner == std::this_thread::get_id())
+                    std::unique_lock<std::mutex> lock(mInFlightMutex);
+                    if (ValueType cached = mCache->getRefFromObjectCache(key))
+                        return cached;
+
+                    auto it = mInFlight.find(key.value());
+                    if (it != mInFlight.end())
                     {
-                        lock.unlock();
-                        ValueType value = loader();
-                        mCache->addEntryToObjectCache(key.value(), value);
-                        return value;
+                        entry = it->second;
+                        if (entry->mOwner == std::this_thread::get_id())
+                        {
+                            lock.unlock();
+                            ValueType value = loader();
+                            mCache->addEntryToObjectCache(key.value(), value);
+                            return value;
+                        }
+                    }
+                    else
+                    {
+                        entry = std::make_shared<InFlightEntry>();
+                        entry->mOwner = std::this_thread::get_id();
+                        mInFlight.emplace(std::string(key.value()), entry);
+                        isOwner = true;
                     }
                 }
-                else
+
+                if (!isOwner)
                 {
-                    entry = std::make_shared<InFlightEntry>();
-                    entry->mOwner = std::this_thread::get_id();
-                    mInFlight.emplace(std::string(key.value()), entry);
-                    isOwner = true;
+                    std::unique_lock<std::mutex> lock(mInFlightMutex);
+                    entry->mCv.wait(lock, [&entry] { return entry->mDone; });
+                    if (entry->mSucceeded)
+                        return entry->mValue;
+                    continue;
                 }
-            }
 
-            if (!isOwner)
-            {
-                std::unique_lock<std::mutex> lock(mInFlightMutex);
-                entry->mCv.wait(lock, [&entry] { return entry->mDone; });
-                if (entry->mSucceeded)
-                    return entry->mValue;
-                lock.unlock();
-                return getOrLoad(key, std::forward<Loader>(loader));
-            }
-
-            bool completed = false;
-            struct Cleanup
-            {
-                ResourceManager& mSelf;
-                std::string_view mKey;
-                std::shared_ptr<InFlightEntry>& mEntry;
-                bool& mCompleted;
-                ~Cleanup()
+                bool completed = false;
+                struct Cleanup
                 {
-                    if (!mCompleted)
+                    ResourceManager& mSelf;
+                    std::string_view mKey;
+                    std::shared_ptr<InFlightEntry>& mEntry;
+                    bool& mCompleted;
+                    ~Cleanup()
                     {
-                        std::lock_guard<std::mutex> lock(mSelf.mInFlightMutex);
-                        mEntry->mDone = true;
-                        mEntry->mSucceeded = false;
-                        if (auto it = mSelf.mInFlight.find(mKey);
-                            it != mSelf.mInFlight.end() && it->second == mEntry)
-                            mSelf.mInFlight.erase(it);
-                        mEntry->mCv.notify_all();
+                        if (!mCompleted)
+                        {
+                            std::lock_guard<std::mutex> lock(mSelf.mInFlightMutex);
+                            mEntry->mDone = true;
+                            mEntry->mSucceeded = false;
+                            if (auto it = mSelf.mInFlight.find(mKey);
+                                it != mSelf.mInFlight.end() && it->second == mEntry)
+                                mSelf.mInFlight.erase(it);
+                            mEntry->mCv.notify_all();
+                        }
                     }
+                } cleanup{ *this, key.value(), entry, completed };
+
+                ValueType value = loader();
+                mCache->addEntryToObjectCache(key.value(), value);
+
+                {
+                    std::lock_guard<std::mutex> lock(mInFlightMutex);
+                    entry->mValue = value;
+                    entry->mDone = true;
+                    entry->mSucceeded = true;
+                    if (auto it = mInFlight.find(key.value()); it != mInFlight.end() && it->second == entry)
+                        mInFlight.erase(it);
+                    completed = true;
+                    entry->mCv.notify_all();
                 }
-            } cleanup{ *this, key.value(), entry, completed };
-
-            ValueType value = loader();
-            mCache->addEntryToObjectCache(key.value(), value);
-
-            {
-                std::lock_guard<std::mutex> lock(mInFlightMutex);
-                entry->mValue = value;
-                entry->mDone = true;
-                entry->mSucceeded = true;
-                if (auto it = mInFlight.find(key.value()); it != mInFlight.end() && it->second == entry)
-                    mInFlight.erase(it);
-                completed = true;
-                entry->mCv.notify_all();
+                return value;
             }
-            return value;
         }
 
     private:

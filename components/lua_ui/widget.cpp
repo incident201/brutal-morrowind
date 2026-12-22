@@ -126,6 +126,21 @@ namespace LuaUi
         widget()->setVisible(inheritedVisible);
     }
 
+    void WidgetExtension::updateSubtreeVisible()
+    {
+        updateVisible();
+        for (WidgetExtension* w : mTemplateChildren)
+            w->updateSubtreeVisible();
+        for (WidgetExtension* w : mChildren)
+            w->updateSubtreeVisible();
+    }
+
+    void WidgetExtension::updateTemplateSubtreeVisible()
+    {
+        for (WidgetExtension* w : mTemplateChildren)
+            w->updateSubtreeVisible();
+    }
+
     void WidgetExtension::detachFromPreviousParent(WidgetExtension* ext, bool asTemplate)
     {
         if (ext->mParent != this || ext->mTemplateChild != asTemplate)
@@ -136,11 +151,13 @@ namespace LuaUi
                 {
                     std::erase(oldParent->mTemplateChildren, ext);
                     oldParent->updateTemplate();
+                    oldParent->notifyTemplateAncestors();
                 }
                 else
                 {
                     std::erase(oldParent->mChildren, ext);
                     oldParent->updateChildren();
+                    oldParent->notifyTemplateAncestors();
                 }
             }
             ext->detachFromParent();
@@ -267,11 +284,30 @@ namespace LuaUi
 
     void WidgetExtension::updateTemplate()
     {
+        WidgetExtension* oldSlot = mSlot;
         WidgetExtension* slot = findDeepInTemplates("slot");
         if (slot == nullptr)
             mSlot = this;
         else
             mSlot = slot->mSlot;
+
+        if (mSlot != oldSlot)
+        {
+            for (WidgetExtension* child : mChildren)
+                child->widget()->attachToWidget(mSlot->contentWidget());
+        }
+    }
+
+    void WidgetExtension::notifyTemplateAncestors()
+    {
+        WidgetExtension* cur = this;
+        while (cur != nullptr && cur->mParent != nullptr)
+        {
+            WidgetExtension* parent = cur->mParent;
+            if (cur->mTemplateChild)
+                parent->updateTemplate();
+            cur = parent;
+        }
     }
 
     void WidgetExtension::setCallback(const std::string& name, const LuaUtil::Callback& callback)
@@ -346,6 +382,12 @@ namespace LuaUi
         const MyGUI::IntPoint newPos = calculatePosition(size);
         if (mWidget->getPosition() != newPos)
             mWidget->setPosition(newPos);
+    }
+
+    void WidgetExtension::updateSelfCoordAndTemplates()
+    {
+        updateSelfCoord();
+        updateTemplateChildrenCoord();
     }
 
     void WidgetExtension::updateTemplateChildrenCoord()

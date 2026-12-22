@@ -53,6 +53,21 @@ namespace MWWorld
         bool isRunning(const ESM::RefId&, const Ptr&) const;
         ///< Is the local script registered for an active object and not paused?
 
+        struct ExecutingScope
+        {
+            LocalScripts& mScripts;
+            const MWWorld::CellRef* mPrevious;
+            ExecutingScope(LocalScripts& scripts, const MWWorld::CellRef* ref)
+                : mScripts(scripts)
+                , mPrevious(scripts.mExecuting)
+            {
+                mScripts.mExecuting = ref;
+            }
+            ~ExecutingScope() { mScripts.mExecuting = mPrevious; }
+            ExecutingScope(const ExecutingScope&) = delete;
+            ExecutingScope& operator=(const ExecutingScope&) = delete;
+        };
+
         void setExecuting(const MWWorld::CellRef* ref) { mExecuting = ref; }
         bool isExecuting(const MWWorld::CellRef* ref) const { return ref != nullptr && mExecuting == ref; }
     };

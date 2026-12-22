@@ -384,7 +384,10 @@ namespace MWSound
                     if (iter != mStreams.end())
                     {
                         if (!keep)
+                        {
+                            idx = static_cast<std::size_t>(iter - mStreams.begin());
                             mStreams.erase(iter);
+                        }
                         else
                             idx = static_cast<std::size_t>(iter - mStreams.begin()) + 1;
                     }

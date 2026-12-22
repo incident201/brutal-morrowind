@@ -57,7 +57,8 @@ int getClusterTileIndex(vec2 screenRes, vec3 gridSize, float near, vec2 screenCo
     float depth = clamp(-viewSpaceZ, safeNear, safeFar);
     int zTile = clamp(int((log(depth / safeNear) * gridSize.z) / log(safeFar / safeNear)), 0, int(gridSize.z) - 1);
     vec2 tileSize = max(screenRes / vec2(gridSize.xy), vec2(1e-4));
-    ivec2 xyTile = clamp(ivec2(screenCoord / tileSize), ivec2(0), ivec2(gridSize.xy) - 1);
+    vec2 maxXY = max(gridSize.xy - vec2(1.0), vec2(0.0));
+    ivec2 xyTile = ivec2(clamp(floor(screenCoord / tileSize), vec2(0.0), maxXY));
     int tileIndex = xyTile.x + (xyTile.y * int(gridSize.x)) + (zTile * int(gridSize.x) * int(gridSize.y));
 
     return tileIndex;
