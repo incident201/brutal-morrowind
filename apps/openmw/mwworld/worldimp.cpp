@@ -2232,7 +2232,7 @@ namespace MWWorld
 
     struct World::StrikeContact
     {
-        enum class Kind { None, Actor, Ragdoll, Loose, Furniture, Wall, Floor };
+        enum class Kind { None, Actor, Ragdoll, Loose, Furniture, Wall };
 
         Kind mKind = Kind::None;
         float mFraction = 2.f;
@@ -2259,7 +2259,7 @@ namespace MWWorld
     };
 
     World::StrikeContact World::sweepPlayerStrike(const Ptr& player, const osg::Vec3f& origin,
-        const osg::Vec3f& from, const osg::Vec3f& to, float radius, bool ragdolls, bool props, bool floorStrike,
+        const osg::Vec3f& from, const osg::Vec3f& to, float radius, bool ragdolls, bool props,
         StrikeItems& items) const
     {
         const osg::Vec3f rawDelta = to - from;
@@ -2341,9 +2341,6 @@ namespace MWWorld
         float fracWall = 2.f;
         osg::Vec3f wallContact;
 
-        float fracFloor = 2.f;
-        osg::Vec3f floorContact;
-
         {
             const auto hit = mPhysics->castSphere(from, to, radius,
                 MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD, 0xff, items.mIgnore);
@@ -2372,11 +2369,6 @@ namespace MWWorld
                         hasWall = true;
                         fracWall = frac;
                         wallContact = hit.mHitPos;
-                    }
-                    else if (floorStrike)
-                    {
-                        fracFloor = frac;
-                        floorContact = hit.mHitPos;
                     }
                 }
             }
@@ -2540,8 +2532,6 @@ namespace MWWorld
             return { winner, bestRawFrac, sceneryPropTarget, sceneryPropContact };
         if (winner == Winner::Loose)
             return { winner, bestRawFrac, looseTarget, looseContact };
-        if (fracFloor < 2.f)
-            return { Winner::Floor, fracFloor, {}, floorContact };
         return {};
     }
 
@@ -2560,17 +2550,21 @@ namespace MWWorld
         const float speedAlong = along / dt;
         const float speedVert = vert / dt;
 
-        // Sweep props throughout the outgoing motion. For a low combat hit
-        // wait for the heel to start descending past the raised knee.
-        const bool low = input.mKickElevRad < osg::DegreesToRadians(-40.f);
-        // The toe can rise slightly as the ankle unrolls at full extension.
-        // A sign change there must not skip the first frame of contact.
-        const bool extendingLow = speedVert <= 0.f
-            || (input.mKickTime >= 0.25f && speedVert <= 0.1f * speedAlong);
-        const bool forwardStrike = speedAlong >= 35.f;
-        const bool stompStrike = low && speedVert <= -35.f && input.mKickTime >= 0.20f;
-        const bool checkActors = !low || extendingLow || stompStrike;
-        if ((!forwardStrike && !stompStrike) || (!input.mDynamicProps && !checkActors))
+        if (speedAlong < 35.f)
+            return false;
+
+        // Near the floor, lowering the heel is still part of the windup.
+        // Test the forward stroke, including the slight rise as the leg
+        // straightens. Use the same window for props and prone actors.
+        const bool drivingForward = input.mKickTime >= 0.25f && std::abs(speedVert) <= 0.5f * speedAlong;
+        if (input.mKickElevRad <= osg::DegreesToRadians(-57.f) && !drivingForward)
+            return false;
+
+        // Shallower swings can strike elevated objects on the way out.
+        // Avoid hitting actors on the initial knee lift.
+        const bool checkActors = input.mKickElevRad >= osg::DegreesToRadians(-40.f)
+            || speedVert <= 0.f || drivingForward;
+        if (!input.mDynamicProps && !checkActors)
             return false;
 
         const auto* baseNode = player.getRefData().getBaseNode();
@@ -2578,20 +2572,18 @@ namespace MWWorld
         const float bootRadius = 8.5f * heightScale;
 
         // The boot sample is halfway between ankle and toe. Allow a little
-        // extra reach in front of it, especially when looking down. Use
-        // strike time since a planted stomp barely travels horizontally.
+        // extra reach in front of it, especially when looking down.
         const float extension = std::clamp((input.mKickTime - 0.18f) / 0.09f, 0.f, 1.f);
         const float downward = std::clamp(
             (-input.mKickElevRad - osg::DegreesToRadians(35.f)) / osg::DegreesToRadians(20.f), 0.f, 1.f);
         const float toeReach = (8.f + 4.f * downward) * heightScale * extension;
         const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt };
-        const bool floorStrike = rawDelta.z() < -0.35f * rawDelta.length() && input.mKickTime >= 0.24f;
         return processPlayerStrike(player, input.mHipWorld, std::span(&path, 1), bootRadius, input,
-            false, floorStrike, checkActors);
+            false, checkActors);
     }
 
     bool World::processPlayerStrike(const Ptr& player, const osg::Vec3f& origin, std::span<const StrikePath> paths,
-        float radius, const PlayerKickSweepInput& input, bool bash, bool floorStrike, bool checkActors)
+        float radius, const PlayerKickSweepInput& input, bool bash, bool checkActors)
     {
         using Kind = StrikeContact::Kind;
         auto& contacts = bash ? mPlayer->mShieldBash->mContacts : mPlayer->mKickContacts;
@@ -2611,8 +2603,8 @@ namespace MWWorld
             for (const auto& path : paths)
             {
                 const auto hit = sweepPlayerStrike(player, origin, path.mFrom, path.mTo, radius,
-                    input.mRagdollEnabled, input.mDynamicProps, floorStrike, items);
-                if (contacts.mResolved && (hit.mKind == Kind::Wall || hit.mKind == Kind::Floor))
+                    input.mRagdollEnabled, input.mDynamicProps, items);
+                if (contacts.mResolved && hit.mKind == Kind::Wall)
                     continue;
                 if (hit.mFraction < first.mFraction)
                 {
@@ -2761,7 +2753,7 @@ namespace MWWorld
                 input.mRagdollEnabled = pending->mRagdolls;
                 input.mDynamicProps = pending->mDynamicProps;
                 const osg::Vec3f origin = position + osg::Vec3f(0, 0, 88.f);
-                processPlayerStrike(player, origin, std::span(paths).first(count), radius, input, true, false, true);
+                processPlayerStrike(player, origin, std::span(paths).first(count), radius, input, true, true);
             }
         }
         pending->mPreviousPosition = position;
@@ -2882,15 +2874,6 @@ namespace MWWorld
                 sndMgr->playSound3D(contact, ESM::RefId::stringRefId("Brutal Kick Hit"), 1.f, 1.f);
             if (!secondary && lua)
                 lua->playerKickResolved(player, bash ? "bash-prop" : "prop", target, contact, direction, 0, false, false);
-            return true;
-        }
-
-        if (winner == Winner::Floor)
-        {
-            if (!secondary && input.mCombatSounds && sndMgr)
-                sndMgr->playSound3D(contact, ESM::RefId::stringRefId("Brutal Kick Hit"), 0.85f, 0.88f);
-            if (lua)
-                lua->playerKickResolved(player, "floor", Ptr(), contact, direction, 0, false, false);
             return true;
         }
 

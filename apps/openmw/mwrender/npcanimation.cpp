@@ -5040,27 +5040,22 @@ namespace MWRender
             return kickSmoothstep((osg::DegreesToRadians(9.3f) - elevation) / osg::DegreesToRadians(22.f));
         }
 
-        const float lowThrustElevation = osg::DegreesToRadians(-67.f);
-        const float stompElevation = osg::DegreesToRadians(-72.f);
+        const float levelKickElevation = osg::DegreesToRadians(11.f);
 
         float computeKickElevationFromPitch(float camPitch)
         {
-            // Start at chest height. Fade the lift before the shin-height
-            // kick so the low thrust and planted stomp keep their timing.
-            const float level = osg::DegreesToRadians(27.f);
+            // Leave room for the toe below the crosshair at level aim.
+            // Looking up still brings the heel up to head height.
             if (camPitch <= 0.f)
-                return level + osg::DegreesToRadians(12.f) * kickSmoothstep(-camPitch / osg::DegreesToRadians(30.f));
-            // The camera is above the ankle even on a level strike. A
-            // slight look down still targets a chest-high object up close.
-            const float chest = level - camPitch * .25f;
-            const float low = std::max(lowThrustElevation, osg::DegreesToRadians(9.3f) - camPitch * 1.12f);
-            const float blend = kickSmoothstep((camPitch - osg::DegreesToRadians(14.f)) / osg::DegreesToRadians(28.f));
+                return std::lerp(levelKickElevation, osg::DegreesToRadians(39.f),
+                    kickSmoothstep(-camPitch / osg::DegreesToRadians(30.f)));
 
-            // Once the heel reaches floor height, keep driving it forward.
-            // Reserve the planted stomp for looking almost straight down.
-            const float overhead = std::clamp((camPitch - osg::DegreesToRadians(82.f))
-                / osg::DegreesToRadians(6.f), 0.f, 1.f);
-            return std::lerp(std::lerp(chest, low, blend), stompElevation, overhead);
+            // Once the heel reaches floor height, keep driving it forward
+            // even if the player looks straight down.
+            const float chest = levelKickElevation - camPitch * .05f;
+            const float low = std::max(osg::DegreesToRadians(-67.f), osg::DegreesToRadians(9.3f) - camPitch * 1.12f);
+            const float blend = kickSmoothstep((camPitch - osg::DegreesToRadians(22.f)) / osg::DegreesToRadians(20.f));
+            return std::lerp(chest, low, blend);
         }
 
         struct KickPosePlan
@@ -5071,7 +5066,6 @@ namespace MWRender
             float pelvisDrop = 0.f;
             float spineLean = 0.f;
             float footPitch = 0.f;
-            float stomp = 0.f;
             float straighten = 0.f;
             osg::Vec3f hip1{ 0.f, 0.f, 0.f };
             osg::Vec3f knee1{ 0.f, 0.f, 0.f };
@@ -5116,24 +5110,28 @@ namespace MWRender
             const float restFootElev = osg::DegreesToRadians(-92.f);
             const float footSpan = std::max(peakBaseElev - restFootElev, 0.1f);
             const float sFoot = std::clamp((currentElevRad - restFootElev) / footSpan, 0.10f, 1.4f);
-            const float stomp = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(40.f)) / osg::DegreesToRadians(20.f));
+            const float down = -osg::RadiansToDegrees(currentElevRad);
+            const float deep = kickSmoothstep((down - 40.f) / 20.f);
+            const float ground = kickSmoothstep((down - 54.f) / 7.f);
             // Smoothly straighten pelvis twist & crooked roundhouse chamber as the kick aims downward.
             const float straighten = lowKickWeight(currentElevRad)
                 * kickSmoothstep(kickTime / 0.12f) * (1.f - kickSmoothstep((kickTime - 0.64f) / 0.19f));
-            out.stomp = stomp;
             out.straighten = straighten;
 
             const float dropEnv = kickSmoothstep((kickTime - 0.06f) / 0.16f)
                 * (1.f - kickSmoothstep((kickTime - 0.48f) / 0.24f));
-            out.pelvisDrop = (kickSmoothstep((0.68f - sFoot) / 0.45f) * 4.5f + stomp * 3.5f) * heightScale * dropEnv;
-            const float pelvisBack = stomp * (5.0f * heightScale) * dropEnv;
-            // Shift weight onto the planted foot to retain horizontal reach
-            // when the striking leg is raised.
-            const float high = kickSmoothstep((currentElevRad - osg::DegreesToRadians(9.3f)) / osg::DegreesToRadians(11.f));
-            const float advance = high * 7.f * heightScale * dropEnv;
-            out.pelvisShift = osg::Vec3f(0.f, advance - pelvisBack, -out.pelvisDrop);
+            out.pelvisDrop = (kickSmoothstep((0.68f - sFoot) / 0.45f) * 4.5f + deep * 3.5f) * heightScale * dropEnv;
+            // Shift forward with the heel so the extended leg can stay
+            // close to the floor without stretching past its natural length.
+            const float lowAdvance = ground * 7.f * heightScale * kickSmoothstep((kickTime - 0.22f) / 0.115f)
+                * (1.f - kickSmoothstep((kickTime - 0.38f) / 0.14f));
+            const float highStart = osg::DegreesToRadians(9.3f);
+            const float high = kickSmoothstep((currentElevRad - highStart) / (levelKickElevation - highStart));
+            const float lift = kickSmoothstep((currentElevRad - levelKickElevation) / osg::DegreesToRadians(16.f));
+            const float advance = (lift * 7.f - deep * 5.f) * heightScale * dropEnv;
+            out.pelvisShift = osg::Vec3f(0.f, advance + lowAdvance, -out.pelvisDrop);
 
-            // Counter-rotate authored pelvis yaw twist on low kicks & stomps so hips stay squarely forward.
+            // Counter-rotate authored pelvis yaw twist on low kicks so hips stay squarely forward.
             const osg::Vec3f hipLR = rHip - lHip;
             const float pelYaw = std::atan2(hipLR.y(), std::max(1.f, hipLR.x()));
             out.pelvisYawFix = -pelYaw * 0.85f * straighten;
@@ -5159,8 +5157,8 @@ namespace MWRender
             const float baseFootElev = std::atan2(fv.z(), fv.y());
             const float swing = std::max(0.f, baseFootElev - restFootElev);
 
-            // For steep downward floor stomps, cock the knee cleanly upward before driving straight down.
-            const float cock = stomp * kickSmoothstep((kickTime - 0.07f) / 0.11f)
+            // Tuck the knee to clear the floor during the windup.
+            const float cock = deep * kickSmoothstep((kickTime - 0.07f) / 0.11f)
                 * (1.f - kickSmoothstep((kickTime - 0.25f) / 0.09f));
             const float sT = sFoot + cock * std::max(0.f, 0.50f - sFoot);
             const float targetFootElev = restFootElev + sT * swing;
@@ -5202,10 +5200,7 @@ namespace MWRender
             // A low thrust has to come down *before* it extends. Otherwise the
             // ankle is already over the target when the boot reaches shin
             // height and the only remaining motion is into the ground.
-            const float skim = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(40.f))
-                / osg::DegreesToRadians(13.f))
-                * (1.f - kickSmoothstep((lowThrustElevation - currentElevRad)
-                    / (lowThrustElevation - stompElevation)));
+            const float skim = kickSmoothstep((down - 40.f) / 13.f);
             const float chamber = kickSmoothstep((kickTime - 0.12f) / 0.115f)
                 * (1.f - kickSmoothstep((kickTime - 0.24f) / 0.095f));
             const float descend = kickSmoothstep((kickTime - 0.15f) / 0.09f)
@@ -5214,18 +5209,14 @@ namespace MWRender
                 hip1.z() + (L1 + L2) * std::sin(currentElevRad));
             footZ += (lowZ - footZ) * skim * descend;
 
-            // At full stomp the sole comes straight down. Let the knee absorb
-            // the remaining extension instead of sliding the boot along the floor.
-            const float plant = kickSmoothstep((-currentElevRad - osg::DegreesToRadians(54.f))
-                / osg::DegreesToRadians(14.f)) * kickSmoothstep((kickTime - 0.18f) / 0.09f)
+            // Draw the heel under the knee, then drive it out along the floor.
+            const float stride = ground * kickSmoothstep((kickTime - 0.18f) / 0.09f)
                 * (1.f - kickSmoothstep((kickTime - 0.38f) / 0.14f));
-            footY += (0.38f * (L1 + L2) - footY) * plant;
-            footY += (L1 + L2) * skim * (0.06f * plant - 0.30f * chamber);
+            const float lowReach = (L1 + L2) * (0.62f - 0.18f * chamber);
+            footY += (lowReach + lowAdvance - footY) * stride;
+            footY -= (L1 + L2) * skim * 0.30f * chamber;
 
-            // On a downward thrust the heel leads, then drops as the knee
-            // straightens. Steeper kicks start the descent earlier and closer
-            // to the body. Keep the vertical stomp and level thrust intact.
-            const float down = -osg::RadiansToDegrees(currentElevRad);
+            // Steeper kicks start the descent earlier and closer to the body.
             const float arc = kickSmoothstep(down / 23.f)
                 * (1.f - kickSmoothstep((down - 56.f) / 12.f));
             const float steep = kickSmoothstep((down - 43.f) / 10.f);
@@ -5244,7 +5235,7 @@ namespace MWRender
 
             // Tuck the raised knee a little closer to the body on deep kicks.
             // Seen from above it is much nearer the eye than the ankle.
-            const float kneeTuck = 0.04f * kickSmoothstep((down - 60.f) / 12.f);
+            const float kneeTuck = 0.08f * kickSmoothstep((down - 60.f) / 12.f);
             osg::Vec3f sagBend(-0.085f - 0.10f * chamberWeight - kneeTuck, -axis.z(), axis.y());
             sagBend -= axis * (sagBend * axis);
             if (sagBend.normalize() < 1e-3f)
@@ -5302,7 +5293,7 @@ namespace MWRender
 
             const float strikeEnv = kickSmoothstep((kickTime - 0.16f) / 0.10f)
                 * (1.f - kickSmoothstep((kickTime - 0.44f) / 0.18f));
-            out.footPitch = stomp * osg::DegreesToRadians(26.f) * strikeEnv;
+            out.footPitch = deep * osg::DegreesToRadians(26.f) * strikeEnv;
 
             // Exact boot center (midpoint of ankle & toe) matching fitProceduralKickPose().
             out.bootLocal = out.newFoot;
@@ -5485,7 +5476,7 @@ namespace MWRender
                 node->setMatrix(local);
             };
 
-            // 1. Pelvis un-twist + drop/back shift on low/stomp kicks + 2-bone IK to keep the left support foot planted.
+            // 1. Pelvis un-twist + drop/back shift on low kicks + 2-bone IK to keep the left support foot planted.
             if (hasPelvisAdj)
             {
                 std::optional<osg::Vec3f> lAnkleTarget;
@@ -5587,7 +5578,7 @@ namespace MWRender
                 }
             }
 
-            // 4. Stomp sole alignment (dorsiflex foot slightly so the flat sole strikes the floor).
+            // 4. Lift the toe to clear the ground on a low kick.
             if (std::abs(plan.footPitch) > 1e-4f)
             {
                 if (const auto fParent = parentMat(foot); fParent)
@@ -7954,7 +7945,7 @@ namespace MWRender
                                 const osg::Vec3f travel = carrier->getMatrix().getTrans();
                                 const float low = lowKickWeight(mKickPose.currentElevRad);
                                 offset.x() -= travel.x() * low;
-                                // A deep backward lean hides a stomp behind the torso.
+                                // A deep backward lean hides a low kick behind the torso.
                                 offset.y() -= travel.y() * (0.8f * low);
                             }
                         }
