@@ -382,7 +382,8 @@ interface.onHit = function(attack)
                 power = attack.brutalPowered or false,
             })
         end
-        if settings.get('finisherEnabled') and settings.get('adrenalineEnabled') and attack.brutalPowered and healthDamage > 0 and not types.Actor.isDead(self) then
+        if settings.get('finisherEnabled') and settings.get('adrenalineEnabled') and attack.brutalPowered
+            and not attack.brutalPoweredResisted and healthDamage > 0 and not types.Actor.isDead(self) then
             -- This is a physical recoil on the existing actor, not extra damage.
             if not attack.brutalWristChance then
                 types.Actor.addExternalVelocity(self, direction(attack) * 420 + util.vector3(0, 0, 70))
@@ -445,7 +446,7 @@ return {
             end
             -- Notify from this native damage action, never from a delayed sample
             -- that could accidentally attribute a later death to this attack.
-            if data.aliveBefore and data.deadAfter and attack.brutalPowered
+            if data.aliveBefore and data.deadAfter and attack.brutalPowered and not attack.brutalPoweredResisted
                 and attack.successful and not attack.brutalBlocked
                 and attack.attacker and attack.attacker:isValid() then
                 attack.attacker:sendEvent('BrutalFinisherConfirmed', {

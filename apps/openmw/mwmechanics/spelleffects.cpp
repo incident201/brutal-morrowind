@@ -1548,11 +1548,12 @@ namespace MWMechanics
         auto fatigue = stats.getFatigue();
         float mod = fatigue.getModifier();
         float cur = fatigue.getCurrent();
+        const bool allowAboveMax = cur > fatigue.getModified();
         if (BrutalStamina::syncFortifyPool(fatigue.getBase(), mod, stats.mBrutalFortifyFatigueBonus, cur,
                 stats.mBrutalStamina.mExhausted, fortifyMag, enabled))
         {
             fatigue.setModifier(mod);
-            fatigue.setCurrent(cur, cur < 0.f, false);
+            fatigue.setCurrent(cur, cur < 0.f, allowAboveMax);
             stats.setFatigue(fatigue);
         }
     }

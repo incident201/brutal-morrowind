@@ -2054,11 +2054,17 @@ namespace MWMechanics
                 ++mBrutalAcceptedStrikes;
                 applyMeleeImpact(mBrutalOffhandType);
                 stats.mBrutalOffhandStrike = false;
-                mAttackVictim = victim;
-                mAttackHitPos = hitPos;
-                mAttackSuccess = success;
-                mAttackContactPart = part;
-                mAttackStrength = strength;
+                const bool cancelled = mAttackStrength < 0.f || mBrutalStrokeInterrupted
+                    || mUpperBodyState == UpperBodyState::None
+                    || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
+                if (!cancelled)
+                {
+                    mAttackVictim = victim;
+                    mAttackHitPos = hitPos;
+                    mAttackSuccess = success;
+                    mAttackContactPart = part;
+                    mAttackStrength = strength;
+                }
             }
             mBrutalOffhandType = -1;
         }
@@ -2447,13 +2453,16 @@ namespace MWMechanics
             ++mBrutalAcceptedStrikes;
             MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, *swordKey);
         }
+        const bool wasReadyToHit = mReadyToHit;
         cls.hit(mPtr, mAttackStrength, windUp, attackType, impact.mTarget, impact.mPosition, impact.mSuccessful,
             impact.mPart);
         for (const auto& contact : contacts)
         {
             // Any previous contact can break the weapon, interrupt the stroke or start a clinch.
-            if (!mReadyToHit || !(mAttackStrength >= 0.f) || mBrutalStrokeInterrupted
-                || !cls.getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+            const auto& stats = cls.getCreatureStats(mPtr);
+            if ((wasReadyToHit && !mReadyToHit) || !(mAttackStrength >= 0.f) || mBrutalStrokeInterrupted
+                || mUpperBodyState == UpperBodyState::None || (!weapon.isEmpty() && mWeapon != weapon)
+                || stats.isDead() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
                 break;
             cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
                 contact.mPart, false, &weapon);

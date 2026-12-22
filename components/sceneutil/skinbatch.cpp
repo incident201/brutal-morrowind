@@ -964,7 +964,8 @@ namespace SceneUtil
     {
         const auto& batch = skeleton.getDynamicSkinBatch();
         if (!batch || batch->incomplete || batch->structureVersion != skeleton.getStructureVersion()
-            || !batch->cullFastPathBuilt || !batch->cullFastPathValid || !batch->unbatchedLeaves.empty()
+            || !batch->cullFastPathBuilt || batch->cullFastPathVersion != skeleton.getCullCacheVersion()
+            || !batch->cullFastPathValid || !batch->unbatchedLeaves.empty()
             || batch->cullExcludedMaskUnion != 0u || batch->partitions.empty())
             return false;
 

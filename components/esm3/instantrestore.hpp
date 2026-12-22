@@ -5,8 +5,8 @@ namespace ESM
 {
     struct InstantRestore
     {
-        float mMagnitude;
-        float mTimeLeft;
+        float mMagnitude = 0.f;
+        float mTimeLeft = 0.f;
     };
 }
 

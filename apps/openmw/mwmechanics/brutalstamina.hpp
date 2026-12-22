@@ -199,15 +199,17 @@ namespace MWMechanics::BrutalStamina
         const float newMax = std::max(0.f, base + modifier);
         if (current > 0.f)
         {
+            const float overcap = std::max(0.f, current - oldMax);
+            const float poolCurrent = std::min(current, oldMax);
             if (isExhausted)
             {
                 if (newMax < oldMax)
-                    current = std::min(current, newMax);
+                    current = std::min(poolCurrent, newMax) + overcap;
             }
             else if (oldMax > 0.f)
-                current = std::min(newMax, current * (newMax / oldMax));
+                current = std::min(newMax, poolCurrent * (newMax / oldMax)) + overcap;
             else
-                current = std::min(current, newMax);
+                current = std::min(poolCurrent, newMax) + overcap;
         }
         return true;
     }

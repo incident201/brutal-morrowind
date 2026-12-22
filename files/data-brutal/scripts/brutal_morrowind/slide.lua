@@ -288,8 +288,9 @@ local function update(dt, state)
         end
         return
     end
-    local adrenalineReady = I.BrutalAdrenaline and I.BrutalAdrenaline.status().ready == true
-    local adrenalineBowling = settings.get('adrenalineEnabled') and adrenalineReady
+    local adrenalineReady = settings.get('adrenalineEnabled') and I.BrutalAdrenaline
+        and I.BrutalAdrenaline.status().ready == true
+    local adrenalineBowling = adrenalineReady
     if not adrenalineBowling and impacted then return end
     -- Sword ownership suppresses foot damage, never the physical knockdown.
     -- An NPC must yield to the slide while the real blade is still preparing.

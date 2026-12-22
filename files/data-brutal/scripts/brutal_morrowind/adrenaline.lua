@@ -478,6 +478,7 @@ local function superKickResolved(e)
         meter,S.decayElapsed,S.outOfCombatElapsed=0,0,0
         spent,superKicks=spent+1,superKicks+1
         clearReservation()
+        syncArrestEffect(visible())
         self:sendEvent('BrutalAdrenalineSpent',{kickId=id,superKick=true})
         return
     end

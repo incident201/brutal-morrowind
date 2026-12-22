@@ -29,7 +29,7 @@ namespace ESM
             Flag_Ignore_Reflect = 1 << 3,
             Flag_Ignore_SpellAbsorption = 1 << 4,
             Flag_Invalid = 1 << 5,
-            Flag_BrutalStaminaPool = 1 << 6
+            Flag_BrutalStaminaPool = 1 << 24
         };
 
         RefId mEffectId;

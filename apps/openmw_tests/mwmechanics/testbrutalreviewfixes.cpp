@@ -221,6 +221,60 @@ namespace
                 EXPECT_EQ(loaded.mResistedTarget, (ESM::RefNum{ 42u, 3 }));
             }
         }
+
+        // Unmapped content file drops the resisted target cleanly.
+        {
+            ESM::ProjectileState src{};
+            src.mId = ESM::RefId::stringRefId("iron arrow");
+            src.mCaster = ESM::RefNum{ 1u, -1 };
+            src.mFinisherCounterChecked = true;
+            src.mResistedTarget = ESM::RefNum{ 42u, 9 };
+            std::stringstream stream;
+            ESM::ESMWriter writer;
+            writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+            writer.setRecordCount(1);
+            writer.save(stream);
+            writer.startRecord(ESM::REC_PROJ);
+            src.save(writer);
+            writer.endRecord(ESM::REC_PROJ);
+            writer.close();
+
+            const std::map<int, int> fileMap{ { 1, 3 } };
+            ESM::ESMReader reader;
+            reader.setContentFileMapping(&fileMap);
+            reader.open(std::make_unique<std::istringstream>(stream.str()), "arrow-unmapped.omwsave");
+            ASSERT_EQ(reader.getRecName(), ESM::REC_PROJ);
+            reader.getRecHeader();
+            ESM::ProjectileState loaded{};
+            loaded.load(reader);
+            EXPECT_FALSE(reader.hasMoreSubs());
+            EXPECT_TRUE(loaded.mFinisherCounterChecked);
+            EXPECT_FALSE(loaded.mResistedTarget.isSet());
+        }
+    }
+
+    TEST(BrutalBatchMaterial, PreservesAndPartitionsShaderDefines)
+    {
+        using namespace SceneUtil::BatchStateUtil;
+        osg::ref_ptr<osg::StateSet> plain = new osg::StateSet;
+        osg::ref_ptr<osg::StateSet> defA = new osg::StateSet;
+        osg::ref_ptr<osg::StateSet> defB = new osg::StateSet;
+        defA->setDefine("BRUTAL_TEST_DEFINE", "1", osg::StateAttribute::ON);
+        defB->setDefine("BRUTAL_TEST_DEFINE", "2", osg::StateAttribute::ON);
+
+        const std::string keyPlain = buildPartitionKey(plain, true, false, false, 1u);
+        const std::string keyA = buildPartitionKey(defA, true, false, false, 1u);
+        const std::string keyB = buildPartitionKey(defB, true, false, false, 1u);
+        EXPECT_NE(keyPlain, keyA);
+        EXPECT_NE(keyA, keyB);
+
+        const auto result = buildPartitionStateSet(defA, { defA.get() });
+        ASSERT_NE(result.partitionStateSet, nullptr);
+        const auto& defines = result.partitionStateSet->getDefineList();
+        const auto found = defines.find("BRUTAL_TEST_DEFINE");
+        ASSERT_NE(found, defines.end());
+        EXPECT_EQ(found->second.first, "1");
+        EXPECT_EQ(found->second.second, osg::StateAttribute::ON);
     }
 
     TEST(BrutalBatchMaterial, KeepRenderBinAndNestedFaceState)
@@ -306,6 +360,21 @@ namespace
             EXPECT_NEAR(mod, -20.f, 1e-4f);
             EXPECT_NEAR(cur, 80.f, 1e-4f);
         }
+
+        // Pre-existing overcap from a non-pooled (0.52 / vanilla) Fortify Fatigue survives pooled buffing & expiry.
+        {
+            float mod = 0.f;
+            float applied = 0.f;
+            float cur = 300.f; // base=200 + 100 vanilla overcap
+            EXPECT_TRUE(MWMechanics::BrutalStamina::syncFortifyPool(200.f, mod, applied, cur, false, 60.f, true));
+            EXPECT_NEAR(applied, 50.f, 1e-4f);
+            EXPECT_NEAR(mod, 50.f, 1e-4f);
+            EXPECT_NEAR(cur, 350.f, 1e-4f);
+            EXPECT_TRUE(MWMechanics::BrutalStamina::syncFortifyPool(200.f, mod, applied, cur, false, 0.f, true));
+            EXPECT_NEAR(applied, 0.f, 1e-4f);
+            EXPECT_NEAR(mod, 0.f, 1e-4f);
+            EXPECT_NEAR(cur, 300.f, 1e-4f);
+        }
     }
 
     TEST(BrutalCreatureStatsSave, RoundTripsNewFieldsAndLoadsOldFormatWithoutThem)
@@ -380,6 +449,18 @@ namespace
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[1].mItem.mIndex, 99u);
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[1].mItem.mContentFile, -1);
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[1].mSlot, 17);
+
+        // InstantRestore default initializes to zero and load caps excessive entries.
+        const ESM::InstantRestore defaultRestore{};
+        EXPECT_FLOAT_EQ(defaultRestore.mMagnitude, 0.f);
+        EXPECT_FLOAT_EQ(defaultRestore.mTimeLeft, 0.f);
+        ESM::CreatureStats many;
+        many.blank();
+        for (int i = 0; i < 100; ++i)
+            many.mBrutalInstantRestores.push_back({ 10.f, 0.5f });
+        ESM::CreatureStats loadedMany;
+        writeAndLoad(many, loadedMany);
+        EXPECT_EQ(loadedMany.mBrutalInstantRestores.size(), 64u);
     }
 
     TEST(BrutalShadowCullCapture, RestoresProjectionFrustumWhenFallbackOccurs)
@@ -436,6 +517,7 @@ namespace
         triangle->setVertexArray(vertices);
         triangle->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
         emptyScene->addChild(triangle);
+        const int triBefore = triangle->referenceCount();
         capture.begin(unionFrustum);
         EXPECT_TRUE(capture.cullInto(*cv, *emptyScene, cascadeFrustum));
         EXPECT_FALSE(bin->getStateGraphList().empty());
@@ -443,7 +525,10 @@ namespace
         EXPECT_EQ(camera->referenceCount(), before);
         cv->popStateSet();
         rootStateGraph->clean();
+        const int beforeRelease = triangle->referenceCount();
+        EXPECT_GT(beforeRelease, triBefore);
         capture.releaseUnused();
+        EXPECT_EQ(triangle->referenceCount(), beforeRelease - 1);
         cv->popModelViewMatrix();
         cv->popProjectionMatrix();
         cv->popViewport();

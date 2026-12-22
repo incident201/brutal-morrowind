@@ -255,7 +255,9 @@ namespace MWRender
         {
             // Advance resetFrame monotonically; the draw thread owns occludedStreak
             // and resets it whenever resetFrame changes, avoiding lost-update races.
-            const unsigned int target = lastCullFrame.load(std::memory_order_relaxed) + 1;
+            const unsigned int target = std::max(lastCullFrame.load(std::memory_order_relaxed),
+                                            lastResolvedFrame.load(std::memory_order_relaxed))
+                + 1;
             unsigned int prev = resetFrame.load(std::memory_order_relaxed);
             while (prev < target && !resetFrame.compare_exchange_weak(prev, target, std::memory_order_release))
             {

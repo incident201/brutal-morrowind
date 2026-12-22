@@ -375,6 +375,11 @@ namespace MWWorld
                     if (!mPhysics->holdObject(owner, getPlayerPtr(), nullptr, bit))
                         Log(Debug::Warning) << "Could not resume grip on streamed fragment " << id;
                 }
+                if (record.eraseOnRestore && record.destinations.empty())
+                {
+                    it = mSeparatedCorpses.erase(it);
+                    continue;
+                }
             }
 
             // The usual Actor controller handles visibility in the owner's

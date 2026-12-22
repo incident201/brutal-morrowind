@@ -3787,4 +3787,41 @@ namespace
             EXPECT_GT(seabedBody->GetPosition().GetZ(), 5.f);
         }
     }
+
+    TEST_F(JoltWorld, GlobalCrowdSleepRespectsWaterborneFragmentsAndFootWake)
+    {
+        RagdollController rig;
+        // Fragment 0: submerged torso + connected above-water head.
+        // Fragment 1 (detached): completely dry body.
+        auto* torso = add(new JPH::SphereShape(4), RVec3(0, 0, -2), ObjectLayers::RAGDOLL);
+        auto* head = add(new JPH::SphereShape(4), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* dryLimb = add(new JPH::SphereShape(4), RVec3(30, 0, 20), ObjectLayers::RAGDOLL);
+        rig.mBodies = { torso, head, dryLimb };
+        rig.mPartFragment = { 0u, 0u, 1u };
+        rig.mWorld = &mWorld;
+        constexpr float dt = 1.f / 60.f;
+        for (int i = 0; i < 160; ++i)
+        {
+            rig.beforeStep(dt);
+            rig.afterStep(&mWorld, dt);
+        }
+
+        // With water at Z=0, torso is submerged so neither torso nor its connected head may sleep,
+        // while the detached dry fragment remains eligible.
+        std::vector<JPH::Body*> eligible;
+        rig.collectGlobalCrowdSleepBodies(eligible, true, 0.f);
+        ASSERT_EQ(eligible.size(), 1u);
+        EXPECT_EQ(eligible[0], dryLimb);
+
+        // Foot-woken dry fragment is also exempted until its wake clears.
+        rig.mFootWoken[1] = true;
+        eligible.clear();
+        rig.collectGlobalCrowdSleepBodies(eligible, true, 0.f);
+        EXPECT_TRUE(eligible.empty());
+
+        // Without water (and without foot-wake), all three bodies are eligible.
+        rig.mFootWoken[1] = false;
+        rig.collectGlobalCrowdSleepBodies(eligible, false, 0.f);
+        EXPECT_EQ(eligible.size(), 3u);
+    }
 }

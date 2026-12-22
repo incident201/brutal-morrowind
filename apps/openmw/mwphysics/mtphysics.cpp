@@ -1492,7 +1492,7 @@ namespace MWPhysics
                     collisionSteps = 2;
             }
             thinProps.clear();
-            if (activePropBodies > 0 || activeRagdollBodies > 0)
+            if (!mDynamicTransforms.empty())
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
@@ -1612,6 +1612,7 @@ namespace MWPhysics
             tel.ragdollHooksMs += msSince(tJolt1, tPost0);
             for (const auto& sweep : thinProps)
                 sweep.recoverFloorCrossing(mWorld);
+            thinProps.clear();
             // Also handle items first woken by another body during this substep.
             for (auto& [body, prop] : mDynamicTransforms)
                 if (body->IsActive() && !prop.wallOffset.IsNearZero())

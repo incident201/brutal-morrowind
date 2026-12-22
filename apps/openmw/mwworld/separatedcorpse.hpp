@@ -55,6 +55,7 @@ namespace MWWorld
         // Transient state during cell streaming. The display has no Actor
         // controller or new reference in the destination CellStore.
         bool displayOnly = false;
+        bool eraseOnRestore = false;
         unsigned resumeGrip = 0;
     };
 }

@@ -291,6 +291,7 @@ namespace MWState
             if (!MoveFileExW(tempPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
                 throw std::runtime_error(
                     "Write operation failed (atomic rename): Windows error " + std::to_string(GetLastError()));
+            tempPath.clear();
         }
         catch (...)
         {
@@ -339,7 +340,7 @@ namespace MWState
             {
                 if (errno == EINTR)
                     continue;
-                if (errno == EINVAL || errno == EROFS)
+                if (errno == EINVAL || errno == EROFS || errno == EOPNOTSUPP || errno == ENOTSUP || errno == ENOSYS)
                     break;
                 throw std::runtime_error(
                     "Write operation failed (file sync): " + std::generic_category().message(errno));
@@ -362,18 +363,17 @@ namespace MWState
             std::filesystem::rename(tempPath, targetPath, renameEc);
             if (renameEc)
                 throw std::runtime_error("Write operation failed (atomic rename): " + renameEc.message());
+            tempPath.clear();
 
             // Best-effort directory sync so the renamed entry survives power loss.
-            if (!parentDir.empty())
+            const std::filesystem::path syncDir = parentDir.empty() ? std::filesystem::path(".") : parentDir;
+            const int dirFd = ::open(syncDir.c_str(), O_RDONLY | O_DIRECTORY);
+            if (dirFd >= 0)
             {
-                const int dirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY);
-                if (dirFd >= 0)
+                while (::fsync(dirFd) < 0 && errno == EINTR)
                 {
-                    while (::fsync(dirFd) < 0 && errno == EINTR)
-                    {
-                    }
-                    ::close(dirFd);
                 }
+                ::close(dirFd);
             }
         }
         catch (...)

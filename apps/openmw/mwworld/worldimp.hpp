@@ -157,6 +157,7 @@ namespace MWWorld
         bool mFragmentCellsChanged = false;
         bool captureSeparatedCorpse(const Ptr& owner, SeparatedCorpse& record) const;
         bool restoreSeparatedCorpse(const Ptr& owner, const SeparatedCorpse& record);
+        bool isSeparatedDisplayOnly(const Ptr& ptr) const;
         void removeFragmentDisplay(const Ptr& owner, SeparatedCorpse& record);
         void updateSeparatedCorpses();
         void updateExteriorFragments();

@@ -422,6 +422,16 @@ namespace SceneUtil
                     appendBytes(key, up.first.get());
             }
 
+            // Shader defines (e.g. FORCE_OPAQUE, custom mod defines) stay in partition key
+            const auto& defines = ss->getDefineList();
+            appendBytes(key, static_cast<std::uint32_t>(defines.size()));
+            for (const auto& [name, dp] : defines)
+            {
+                appendString(key, name);
+                appendString(key, dp.first);
+                appendBytes(key, dp.second);
+            }
+
             return key;
         }
 
@@ -611,6 +621,8 @@ namespace SceneUtil
 
             for (const auto& [mode, val] : refSS->getModeList())
                 partSS->setMode(mode, val);
+            for (const auto& [name, dp] : refSS->getDefineList())
+                partSS->setDefine(name, dp.first, dp.second);
             for (const auto& [tm, ap] : refSS->getAttributeList())
             {
                 if (tm.first == osg::StateAttribute::MATERIAL

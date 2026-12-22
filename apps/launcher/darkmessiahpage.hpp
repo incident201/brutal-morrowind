@@ -78,6 +78,7 @@ namespace Launcher
         void updateLanguages();
         void selectLanguage(const QString& language);
         void setRunning(bool running);
+        void handleOutputLine(const QByteArray& raw);
         void fail(const QString& message);
         // Delete the imports of previous versions after a successful import.
         void removeOlderData();

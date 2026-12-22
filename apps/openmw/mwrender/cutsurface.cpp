@@ -281,7 +281,12 @@ namespace MWRender
 
     void CutRim::accept(osg::NodeVisitor& visitor)
     {
-        if (visitor.asCullVisitor() && Settings::game().mNpcBloodDecals)
+        if (!visitor.asCullVisitor())
+        {
+            osg::Geometry::accept(visitor);
+            return;
+        }
+        if (Settings::game().mNpcBloodDecals)
             CutSurface::accept(visitor);
     }
 
@@ -316,24 +321,30 @@ namespace MWRender
     {
         auto* output = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
         auto it = output->begin();
+        std::vector<std::uint64_t> nextRevisions;
+        nextRevisions.reserve(mPatches.size());
         for (const auto& patch : mPatches)
         {
             const osg::Geometry* mesh = patch.skin;
             std::unique_lock<std::mutex> lock;
+            std::uint64_t nextRev = patch.lastPoseRevision;
             if (auto* surface = dynamic_cast<CutSurface*>(patch.skin.get()))
             {
                 lock = std::unique_lock(surface->mMutex);
                 mesh = surface->drawBuffer(frame);
-                patch.lastPoseRevision = surface->mPoseRevision;
+                nextRev = surface->mPoseRevision;
             }
             else if (mesh && mesh->getVertexArray())
-                patch.lastPoseRevision = static_cast<std::uint64_t>(mesh->getVertexArray()->getModifiedCount()) + 1u;
+                nextRev = static_cast<std::uint64_t>(mesh->getVertexArray()->getModifiedCount()) + 1u;
             if (!mesh)
                 return false;
             const auto& points = *static_cast<const osg::Vec3Array*>(mesh->getVertexArray());
             for (unsigned corner : patch.corners)
                 *it++ = points[corner];
+            nextRevisions.push_back(nextRev);
         }
+        for (std::size_t i = 0; i < mPatches.size(); ++i)
+            mPatches[i].lastPoseRevision = nextRevisions[i];
         output->dirty();
         return true;
     }

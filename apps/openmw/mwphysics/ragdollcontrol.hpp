@@ -1078,12 +1078,28 @@ namespace MWPhysics
                 || mWallPinCarry.status == WallPinCarryStatus::Carrying
                 || mWallPinCarry.status == WallPinCarryStatus::Arrived)
                 return;
-            for (auto* body : mBodies)
+            std::array<bool, 7> fragBlocked{};
+            for (unsigned f = 0; f < mFootWoken.size(); ++f)
+                fragBlocked[f] = mFootWoken[f];
+            if (waterEnabled)
             {
+                for (std::size_t i = 0; i < mBodies.size(); ++i)
+                {
+                    const auto* body = mBodies[i];
+                    if (!body || !body->IsActive() || !body->IsDynamic())
+                        continue;
+                    const unsigned f = fragmentIndex(i);
+                    if (f < fragBlocked.size() && body->GetWorldSpaceBounds().mMin.GetZ() < waterHeight)
+                        fragBlocked[f] = true;
+                }
+            }
+            for (std::size_t i = 0; i < mBodies.size(); ++i)
+            {
+                auto* body = mBodies[i];
                 if (!body || !body->IsActive() || !body->IsDynamic())
                     continue;
-                // Keep submerged bodies governed by buoyancy/per-fragment settling rather than freezing mid-water.
-                if (waterEnabled && body->GetWorldSpaceBounds().mMin.GetZ() < waterHeight)
+                const unsigned f = fragmentIndex(i);
+                if (f < fragBlocked.size() && fragBlocked[f])
                     continue;
                 outSleep.push_back(body);
             }

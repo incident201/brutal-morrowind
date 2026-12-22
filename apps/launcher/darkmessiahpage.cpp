@@ -612,26 +612,35 @@ void Launcher::DarkMessiahPage::readOutput()
     qsizetype end;
     while ((end = mPendingLine.indexOf('\n')) >= 0)
     {
-        const QString line = QString::fromLocal8Bit(mPendingLine.left(end)).trimmed();
+        const QByteArray raw = mPendingLine.left(end);
         mPendingLine.remove(0, end + 1);
-        static const QRegularExpression progressRe(QStringLiteral("^PROGRESS (\\d+) (\\d+) (.*)$"));
-        const QRegularExpressionMatch match = progressRe.match(line);
-        if (match.hasMatch())
-        {
-            mProgress->setRange(0, match.captured(2).toInt());
-            mProgress->setValue(match.captured(1).toInt());
-            mStepLabel->setText(match.captured(3));
-        }
-        else if (!line.isEmpty())
-            mLog->appendPlainText(line);
+        handleOutputLine(raw);
     }
+}
+
+void Launcher::DarkMessiahPage::handleOutputLine(const QByteArray& raw)
+{
+    const QString line = QString::fromLocal8Bit(raw).trimmed();
+    static const QRegularExpression progressRe(QStringLiteral("^PROGRESS (\\d+) (\\d+) (.*)$"));
+    const QRegularExpressionMatch match = progressRe.match(line);
+    if (match.hasMatch())
+    {
+        mProgress->setRange(0, match.captured(2).toInt());
+        mProgress->setValue(match.captured(1).toInt());
+        mStepLabel->setText(match.captured(3));
+    }
+    else if (!line.isEmpty())
+        mLog->appendPlainText(line);
 }
 
 void Launcher::DarkMessiahPage::processFinished(int exitCode, QProcess::ExitStatus status)
 {
     readOutput();
     if (!mPendingLine.isEmpty())
-        mLog->appendPlainText(QString::fromLocal8Bit(mPendingLine).trimmed());
+    {
+        const QByteArray tail = std::exchange(mPendingLine, {});
+        handleOutputLine(tail);
+    }
     setRunning(false);
     const bool success = status == QProcess::NormalExit && exitCode == 0 && dataReady();
     mProgress->setRange(0, 1);

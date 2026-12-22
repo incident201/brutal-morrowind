@@ -240,7 +240,7 @@ namespace ESM
             esm.getHT(restore.mMagnitude);
             esm.getHNT(restore.mTimeLeft, "BSBT");
             if (std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
-                && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f)
+                && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f && mBrutalInstantRestores.size() < 64)
                 mBrutalInstantRestores.push_back(restore);
         }
         std::sort(mBrutalInstantRestores.begin(), mBrutalInstantRestores.end(),
@@ -390,6 +390,9 @@ namespace ESM
             esm.writeHNT("BSXE", mBrutalStaminaExhausted);
         for (const auto& restore : mBrutalInstantRestores)
         {
+            if (!std::isfinite(restore.mMagnitude) || !(restore.mMagnitude > 0.f)
+                || !std::isfinite(restore.mTimeLeft) || !(restore.mTimeLeft > 0.f))
+                continue;
             esm.writeHNT("BSBM", restore.mMagnitude);
             esm.writeHNT("BSBT", restore.mTimeLeft);
         }

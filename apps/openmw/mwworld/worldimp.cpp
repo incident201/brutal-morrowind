@@ -1124,6 +1124,7 @@ namespace MWWorld
         {
             removeContainerScripts(ptr);
 
+            bool restoredDisplayOnly = false;
             if (isPlayer)
             {
                 if (!newCell->isExterior())
@@ -1157,7 +1158,14 @@ namespace MWWorld
                         it != mSeparatedCorpses.end() && it->second.displayOnly)
                     {
                         captureSeparatedCorpse(ptr, it->second);
+                        if (mPhysics->getHeldObject() == ptr)
+                        {
+                            it->second.resumeGrip = mPhysics->getHeldFragment();
+                            clearHeldVisual();
+                            mPhysics->clearHeldObject();
+                        }
                         removeFragmentDisplay(ptr, it->second);
+                        restoredDisplayOnly = true;
                     }
                     newPtr = currCell->moveTo(ptr, newCell);
                     if (newPtr.getRefData().isEnabled())
@@ -1172,6 +1180,16 @@ namespace MWWorld
                 }
                 else if (!newCellActive && currCellActive)
                 {
+                    if (auto it = mSeparatedCorpses.find(ptr.getCellRef().getRefNum()); it != mSeparatedCorpses.end())
+                    {
+                        captureSeparatedCorpse(ptr, it->second);
+                        if (mPhysics->getHeldObject() == ptr)
+                        {
+                            it->second.resumeGrip = mPhysics->getHeldFragment();
+                            clearHeldVisual();
+                            mPhysics->clearHeldObject();
+                        }
+                    }
                     mWorldScene->removeObjectFromScene(ptr, keepActive);
                     mLocalScripts.remove(ptr);
                     removeContainerScripts(ptr);
@@ -1181,7 +1199,16 @@ namespace MWWorld
                     newPtr.getRefData().setBaseNode(nullptr);
                 }
                 else if (!currCellActive && !newCellActive)
+                {
                     newPtr = currCell->moveTo(ptr, newCell);
+                    if (auto it = mSeparatedCorpses.find(newPtr.getCellRef().getRefNum());
+                        it != mSeparatedCorpses.end() && it->second.displayOnly)
+                    {
+                        mRendering->updatePtr(ptr, newPtr);
+                        mPhysics->updatePtr(ptr, newPtr);
+                        haveToMove = false;
+                    }
+                }
                 else // both cells active
                 {
                     newPtr = currCell->moveTo(ptr, newCell);
@@ -1209,14 +1236,20 @@ namespace MWWorld
 
             if (!isPlayer && !newPtr.isEmpty() && newPtr.isInCell())
             {
-                if (auto it = mSeparatedCorpses.find(newPtr.getCellRef().getRefNum()); it != mSeparatedCorpses.end())
+                const auto id = newPtr.getCellRef().getRefNum();
+                if (auto it = mSeparatedCorpses.find(id); it != mSeparatedCorpses.end())
                 {
                     it->second.ownerCell = newCell->getCell()->getId();
                     std::erase_if(it->second.destinations,
                         [&](const auto& entry) { return entry.second == it->second.ownerCell; });
-                    if (it->second.destinations.empty())
-                        mSeparatedCorpses.erase(it);
                     mFragmentCellsChanged = true;
+                    if (it->second.destinations.empty())
+                    {
+                        if (restoredDisplayOnly && mWorldScene->isCellActive(*newCell) && !mPhysics->hasRagdoll(newPtr))
+                            it->second.eraseOnRestore = true;
+                        else
+                            mSeparatedCorpses.erase(it);
+                    }
                 }
             }
         }
@@ -1271,6 +1304,14 @@ namespace MWWorld
         return moveObject(ptr, newpos);
     }
 
+    bool World::isSeparatedDisplayOnly(const Ptr& ptr) const
+    {
+        if (ptr.isEmpty())
+            return false;
+        const auto it = mSeparatedCorpses.find(ptr.getCellRef().getRefNum());
+        return it != mSeparatedCorpses.end() && it->second.displayOnly;
+    }
+
     void World::scaleObject(const Ptr& ptr, float scale, bool force)
     {
         if (!force && scale == ptr.getCellRef().getScale())
@@ -1282,7 +1323,7 @@ namespace MWWorld
         mRendering->pagingBlacklistObject(mStore.find(ptr.getCellRef().getRefId()), ptr);
         mWorldScene->removeFromPagedRefs(ptr);
 
-        if (ptr.getRefData().getBaseNode() != nullptr)
+        if (ptr.getRefData().getBaseNode() != nullptr && !isSeparatedDisplayOnly(ptr))
             mWorldScene->updateObjectScale(ptr);
 
         if (mPhysics->getActor(ptr))
@@ -1328,7 +1369,7 @@ namespace MWWorld
         mRendering->pagingBlacklistObject(mStore.find(ptr.getCellRef().getRefId()), ptr);
         mWorldScene->removeFromPagedRefs(ptr);
 
-        if (ptr.getRefData().getBaseNode() != nullptr)
+        if (ptr.getRefData().getBaseNode() != nullptr && !isSeparatedDisplayOnly(ptr))
         {
             const auto order
                 = flags & MWBase::RotationFlag_inverseOrder ? RotationOrder::inverse : RotationOrder::direct;
@@ -1349,7 +1390,7 @@ namespace MWWorld
 
         osg::Vec3f pos(ptr.getRefData().getPosition().asVec3());
 
-        if (!ptr.getRefData().getBaseNode())
+        if (!ptr.getRefData().getBaseNode() || isSeparatedDisplayOnly(ptr))
         {
             // will be adjusted when Ptr's cell becomes active
             return;
@@ -4337,8 +4378,15 @@ namespace MWWorld
         const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(hit.victim, part);
         const osg::Vec3f carryOrigin = computeCarryWeaponOrigin(
             partCenter, probe.pinDir, partClearance, hit.weaponTipY, hit.weaponBladeLength);
+        SafePtr weaponRef(hit.item);
         syncDynamicObject(hit.item, carryOrigin, weaponRot, carryOrigin, weaponRot, true);
-        mPhysics->setPinnedWeaponPose(hit.item, carryOrigin, weaponRot);
+        const Ptr movedWeapon = weaponRef.ptrOrEmpty();
+        if (movedWeapon.isEmpty() || !movedWeapon.isInCell() || movedWeapon.mRef->isDeleted())
+        {
+            mPhysics->releaseRagdollWallPin(hit.victim, false);
+            return false;
+        }
+        mPhysics->setPinnedWeaponPose(movedWeapon, carryOrigin, weaponRot);
 
         playPinSound(hit.hitPos, "Brutal Arrow Flesh");
         const bool redBlood = actorHasRedBlood(hit.victim);
@@ -4359,12 +4407,12 @@ namespace MWWorld
 
         // Replace any existing wall-pin record referencing the same victim or weapon.
         std::erase_if(mWallPins, [&](const WallPinRecord& existing) {
-            return existing.victim.ptrOrEmpty() == hit.victim || existing.weapon.ptrOrEmpty() == hit.item;
+            return existing.victim.ptrOrEmpty() == hit.victim || existing.weapon.ptrOrEmpty() == movedWeapon;
         });
 
         WallPinRecord rec;
         rec.victim = SafePtr(hit.victim);
-        rec.weapon = SafePtr(hit.item);
+        rec.weapon = std::move(weaponRef);
         if (!probe.surface.isEmpty())
         {
             rec.surface = SafePtr(probe.surface);
@@ -4969,6 +5017,8 @@ namespace MWWorld
         std::vector<ESM::RefNum> attachedShieldProjectiles;
         bool shieldsChecked = false;
         const auto collectShieldProjectiles = [&](const Ptr& item) {
+            if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
+                return true;
             const auto& links = item.getRefData().getAnimationState().mShieldProjectiles;
             for (const auto& link : links)
                 attachedShieldProjectiles.push_back(link.mReference);
