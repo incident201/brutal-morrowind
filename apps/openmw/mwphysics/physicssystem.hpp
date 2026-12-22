@@ -205,6 +205,9 @@ namespace MWPhysics
         std::array<osg::Vec3f, 2> shieldGrips{};
         std::array<float, 2> shieldGripRadii{};
         osg::Vec3f headForward, headUp;
+        osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
+        osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
+        osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
         osg::Vec3f weaponHandle;
         osg::Vec3f weaponSupport;
         float weaponHandleRadius = 1.2f;
@@ -248,6 +251,9 @@ namespace MWPhysics
         float weaponTipY = 0.f;
         float weaponLength = 0.f;
         float weaponBladeLength = 0.f;
+        osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
+        osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
+        osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
     };
 
     struct DynamicObjectImpact

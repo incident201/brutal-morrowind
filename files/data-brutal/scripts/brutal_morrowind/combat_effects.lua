@@ -434,7 +434,7 @@ return {
                     and attack.attacker and types.Player.objectIsInstance(attack.attacker)
                 if stagger(self, data.lightMeleeReaction == true, charged == true) then heavyStaggers = heavyStaggers + 1 end
             end
-            if not attack or damage <= 0 then
+            if not attack or (damage <= 0 and not data.wristsSevered) then
                 flushPendingLethalBlood()
                 return
             end
@@ -446,12 +446,13 @@ return {
             end
             -- Notify from this native damage action, never from a delayed sample
             -- that could accidentally attribute a later death to this attack.
-            if data.aliveBefore and data.deadAfter and attack.brutalPowered and not attack.brutalPoweredResisted
+            if data.aliveBefore and (data.deadAfter or data.wristsSevered) and attack.brutalPowered and not attack.brutalPoweredResisted
                 and attack.successful and not attack.brutalBlocked
                 and attack.attacker and attack.attacker:isValid() then
                 attack.attacker:sendEvent('BrutalFinisherConfirmed', {
                     target=self, weapon=attack.weapon, sourceType=attack.sourceType,
-                    successful=true, targetWasAlive=true, deadAfter=true, powered=true,
+                    successful=true, targetWasAlive=true, deadAfter=data.deadAfter == true,
+                    wristsSevered=data.wristsSevered == true, powered=true,
                     healthDamage=data.actualHealthDamage, attackId=data.attackId,
                 })
             end

@@ -5120,11 +5120,12 @@ namespace MWRender
 
             const float dropEnv = kickSmoothstep((kickTime - 0.06f) / 0.16f)
                 * (1.f - kickSmoothstep((kickTime - 0.48f) / 0.24f));
-            out.pelvisDrop = (kickSmoothstep((0.68f - sFoot) / 0.45f) * 4.5f + deep * 3.5f) * heightScale * dropEnv;
-            // Shift forward with the heel so the extended leg can stay
-            // close to the floor without stretching past its natural length.
-            const float lowAdvance = ground * 7.f * heightScale * kickSmoothstep((kickTime - 0.22f) / 0.115f)
-                * (1.f - kickSmoothstep((kickTime - 0.38f) / 0.14f));
+            out.pelvisDrop
+                = (kickSmoothstep((0.68f - sFoot) / 0.45f) * 4.5f + deep * 3.5f + ground * 5.5f) * heightScale * dropEnv;
+            // Lunge forward once the boot has lowered to floor height so the low
+            // kick sweeps horizontally along the floor instead of stomping downward.
+            const float lowAdvance = ground * 15.f * heightScale * kickSmoothstep((kickTime - 0.235f) / 0.095f)
+                * (1.f - kickSmoothstep((kickTime - 0.40f) / 0.14f));
             const float highStart = osg::DegreesToRadians(9.3f);
             const float high = kickSmoothstep((currentElevRad - highStart) / (levelKickElevation - highStart));
             const float lift = kickSmoothstep((currentElevRad - levelKickElevation) / osg::DegreesToRadians(16.f));
@@ -5209,11 +5210,12 @@ namespace MWRender
                 hip1.z() + (L1 + L2) * std::sin(currentElevRad));
             footZ += (lowZ - footZ) * skim * descend;
 
-            // Draw the heel under the knee, then drive it out along the floor.
-            const float stride = ground * kickSmoothstep((kickTime - 0.18f) / 0.09f)
-                * (1.f - kickSmoothstep((kickTime - 0.38f) / 0.14f));
-            const float lowReach = (L1 + L2) * (0.62f - 0.18f * chamber);
-            footY += (lowReach + lowAdvance - footY) * stride;
+            // Draw the heel under the knee, then drive it forward along the floor
+            // only after descend has brought the boot down to ground height.
+            const float stride = ground * kickSmoothstep((kickTime - 0.235f) / 0.09f)
+                * (1.f - kickSmoothstep((kickTime - 0.40f) / 0.14f));
+            const float lowReach = (L1 + L2) * 0.74f;
+            footY += (hip1.y() + lowReach - footY) * stride;
             footY -= (L1 + L2) * skim * 0.30f * chamber;
 
             // Steeper kicks start the descent earlier and closer to the body.

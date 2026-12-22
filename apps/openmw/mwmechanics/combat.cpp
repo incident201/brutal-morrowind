@@ -887,9 +887,19 @@ namespace MWMechanics
                 attacker.getRefData().getPosition().asVec3() - blocker.getRefData().getPosition().asVec3());
         }
 
+        bool usesAdaptiveGuard(const MWWorld::Ptr& actor)
+        {
+            if (usesNpcMelee(actor))
+                return true;
+            if (actor.isEmpty() || !actor.getClass().isActor() || !actor.getClass().hasInventoryStore(actor))
+                return false;
+            const auto* anim = MWBase::Environment::get().getWorld()->getAnimation(actor);
+            return anim && anim->usesCreatureSpecials();
+        }
+
         bool hasAdaptiveGuardMesh(const MWWorld::Ptr& target)
         {
-            if (target.isEmpty() || target == getPlayer() || !usesNpcMelee(target)
+            if (target.isEmpty() || target == getPlayer() || !usesAdaptiveGuard(target)
                 || !Settings::game().mDarkMessiahNpcCombat)
                 return false;
             const auto& stats = target.getClass().getCreatureStats(target);
@@ -962,7 +972,7 @@ namespace MWMechanics
         {
             auto& stats = blocker.getClass().getCreatureStats(blocker);
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-            const bool npcBlocker = blocker != getPlayer() && usesNpcMelee(blocker);
+            const bool npcBlocker = blocker != getPlayer() && usesAdaptiveGuard(blocker);
             const double brokenDuration = npcBlocker ? 1.2 : 1.0;
             stats.mBrutalNpcGuardRequested = false;
             stats.mBrutalGuardUntil = 0.0;
@@ -994,7 +1004,7 @@ namespace MWMechanics
             const MWWorld::Ptr& blocker, float fraction, bool melee = true, bool heavy = false)
         {
             const auto& game = Settings::game();
-            const bool npcBlocker = blocker != getPlayer() && usesNpcMelee(blocker);
+            const bool npcBlocker = blocker != getPlayer() && usesAdaptiveGuard(blocker);
             const float blockSkill = blocker.getClass().getSkill(blocker, ESM::Skill::Block);
             if (game.mBrutalEnabled && brutalCombatStaminaEnabled() && melee && heavy && npcBlocker)
             {
@@ -1035,7 +1045,7 @@ namespace MWMechanics
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             if (defender.mBrutalNpcGuardRequested)
                 defender.mBrutalNpcCombat.mLastGuardContact = now;
-            if (usesNpcMelee(attacker) && attacker != getPlayer())
+            if (usesAdaptiveGuard(attacker) && attacker != getPlayer())
             {
                 auto& stats = attacker.getClass().getCreatureStats(attacker);
                 stats.mBrutalBlockedByTarget = now - stats.mBrutalLastBlockedByTargetAt <= 10.0
@@ -1069,7 +1079,7 @@ namespace MWMechanics
             const bool godmode = player && MWBase::Environment::get().getWorld()->getGodModeState();
             // A staff/spear sweep can meet several guards in one stroke. Its
             // attacker pays once, while each contacted guard pays its own cost.
-            const bool npcBlocker = blocker != getPlayer() && usesNpcMelee(blocker);
+            const bool npcBlocker = blocker != getPlayer() && usesAdaptiveGuard(blocker);
             if (!progressive || !stamina.mGuardCostPaid)
             {
                 float fraction = heavy ? 3.f / 9.f : 2.f / 9.f;
@@ -1193,7 +1203,8 @@ namespace MWMechanics
 
         MWMechanics::CreatureStats& blockerStats = blocker.getClass().getCreatureStats(blocker);
 
-        if (blockerStats.getKnockedDown() // Used for both knockout or knockdown
+        if (blockerStats.getDrawState() == DrawState::Spell
+            || blockerStats.getKnockedDown() // Used for both knockout or knockdown
             || blockerStats.getHitRecovery() || blockerStats.isParalyzed())
             return false;
 
@@ -1341,7 +1352,9 @@ namespace MWMechanics
         WeaponGuardContact& guard, bool brutalPowered)
     {
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
-        const bool adaptiveNpc = usesNpcMelee(blocker) && blocker != getPlayer()
+        const auto* blockerAnim = MWBase::Environment::get().getWorld()->getAnimation(blocker);
+        const bool specialBoss = blockerAnim && blockerAnim->usesCreatureSpecials();
+        const bool adaptiveNpc = (usesNpcMelee(blocker) || specialBoss) && blocker != getPlayer()
             && Settings::game().mDarkMessiahNpcCombat;
         if (adaptiveNpc && !attacker.isEmpty() && (!weapon.isEmpty() || attacker.getClass().isNpc()))
         {
@@ -1391,7 +1404,8 @@ namespace MWMechanics
 
         blockerStats.mBrutalPerfectShieldBlock = false;
 
-        if (blockerStats.getKnockedDown() // Used for both knockout or knockdown
+        if (blockerStats.getDrawState() == DrawState::Spell
+            || blockerStats.getKnockedDown() // Used for both knockout or knockdown
             || blockerStats.getHitRecovery() || blockerStats.isParalyzed())
             return false;
 
@@ -1704,6 +1718,10 @@ namespace MWMechanics
                 if (wt->mWeaponClass == ESM::WeaponType::Melee)
                     return true;
             }
+            // Weapon merchants carry unequipped trade stock; only count what they actually equip.
+            if (actor.getClass().isNpc()
+                && (actor.get<ESM::NPC>()->mBase->mAiData.mServices & ESM::NPC::Weapon) != 0)
+                return false;
             for (auto it = inv.begin(MWWorld::ContainerStore::Type_Weapon); it != inv.end(); ++it)
             {
                 if (it->getType() != ESM::Weapon::sRecordId)
@@ -1813,6 +1831,7 @@ namespace MWMechanics
         auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.inPairedAnimation()
+            || stats.getDrawState() == DrawState::Spell
             || stats.mWristWound.active() || now < stats.mBrutalGuardBrokenUntil
             || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return 0.f;
@@ -2006,7 +2025,7 @@ namespace MWMechanics
         const bool playerWasExhausted = isPlayer && !godmode && isBrutalMeleeExhausted(target);
         const double now = world->getTimeManager()->getSimulationTime();
 
-        const bool targetGuarding = (isPlayer || (usesNpcMelee(target) && Settings::game().mDarkMessiahNpcCombat))
+        const bool targetGuarding = (isPlayer || (usesAdaptiveGuard(target) && Settings::game().mDarkMessiahNpcCombat))
             && (targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing)
             && now >= targetStats.mBrutalGuardBrokenUntil && isInFrontalGuard(attacker, target);
         bool carriesShield = false;
@@ -2202,7 +2221,7 @@ namespace MWMechanics
             if (!blocker.getClass().isActor() || !blocker.getClass().hasInventoryStore(blocker))
                 return false;
             const auto& stats = blocker.getClass().getCreatureStats(blocker);
-            const bool npcGuard = usesNpcMelee(blocker) && Settings::game().mDarkMessiahNpcCombat
+            const bool npcGuard = usesAdaptiveGuard(blocker) && Settings::game().mDarkMessiahNpcCombat
                 && stats.mBrutalNpcGuardRequested;
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             return stats.mBrutalBlockRaised && (blocker == getPlayer() || npcGuard) && !stats.isDead()

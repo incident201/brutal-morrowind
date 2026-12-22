@@ -4075,7 +4075,7 @@ namespace MWWorld
                 if (hit.sharpWeapon && MWWorld::takesMissiles(material) && !door && !grazing && speed >= 320.f)
                 {
                     const osg::Quat curRot = itemNode ? itemNode->getAttitude() : osg::Quat();
-                    osg::Vec3f edgeHint = curRot * osg::Vec3f(1.f, 0.f, 0.f);
+                    osg::Vec3f edgeHint = curRot * hit.weaponEdge;
                     edgeHint -= flight * (flight * edgeHint);
                     if (edgeHint.normalize() < 1e-3f)
                     {
@@ -4084,11 +4084,17 @@ namespace MWWorld
                             edgeHint = osg::Vec3f(1.f, 0.f, 0.f);
                     }
                     const osg::Vec3f axisZ = edgeHint ^ flight;
-                    const osg::Quat stuckRot = osg::Matrixf(
+                    const osg::Matrixf worldFrame(
                         edgeHint.x(), edgeHint.y(), edgeHint.z(), 0.f,
                         flight.x(), flight.y(), flight.z(), 0.f,
                         axisZ.x(), axisZ.y(), axisZ.z(), 0.f,
-                        0.f, 0.f, 0.f, 1.f).getRotate();
+                        0.f, 0.f, 0.f, 1.f);
+                    const osg::Matrixf localFrameT(
+                        hit.weaponEdge.x(), hit.weaponAxis.x(), hit.weaponFlat.x(), 0.f,
+                        hit.weaponEdge.y(), hit.weaponAxis.y(), hit.weaponFlat.y(), 0.f,
+                        hit.weaponEdge.z(), hit.weaponAxis.z(), hit.weaponFlat.z(), 0.f,
+                        0.f, 0.f, 0.f, 1.f);
+                    const osg::Quat stuckRot = (localFrameT * worldFrame).getRotate();
                     const float depth = material == MWWorld::SurfaceMaterial::Earth
                         ? std::clamp(hit.weaponLength * .18f, 6.f, 14.f)
                         : std::clamp(hit.weaponLength * .14f, 5.f, 11.f);
@@ -4274,12 +4280,13 @@ namespace MWWorld
             return ptr.getType() == ESM::REC_CREA && ptr.get<ESM::Creature>()->mBase->mBloodType == 0;
         }
 
-        osg::Quat alignWeaponToDirection(const osg::Quat& currentRot, const osg::Vec3f& dir)
+        osg::Quat alignWeaponToDirection(const osg::Quat& currentRot, const osg::Vec3f& dir,
+            const osg::Vec3f& weaponEdge, const osg::Vec3f& weaponAxis, const osg::Vec3f& weaponFlat)
         {
             osg::Vec3f flight = dir;
             if (flight.normalize() < 1e-4f)
                 flight = osg::Vec3f(0.f, 1.f, 0.f);
-            osg::Vec3f edgeHint = currentRot * osg::Vec3f(1.f, 0.f, 0.f);
+            osg::Vec3f edgeHint = currentRot * weaponEdge;
             edgeHint -= flight * (flight * edgeHint);
             if (edgeHint.normalize() < 1e-3f)
             {
@@ -4288,11 +4295,17 @@ namespace MWWorld
                     edgeHint = osg::Vec3f(1.f, 0.f, 0.f);
             }
             const osg::Vec3f axisZ = edgeHint ^ flight;
-            return osg::Matrixf(
+            const osg::Matrixf worldFrame(
                 edgeHint.x(), edgeHint.y(), edgeHint.z(), 0.f,
                 flight.x(), flight.y(), flight.z(), 0.f,
                 axisZ.x(), axisZ.y(), axisZ.z(), 0.f,
-                0.f, 0.f, 0.f, 1.f).getRotate();
+                0.f, 0.f, 0.f, 1.f);
+            const osg::Matrixf localFrameT(
+                weaponEdge.x(), weaponAxis.x(), weaponFlat.x(), 0.f,
+                weaponEdge.y(), weaponAxis.y(), weaponFlat.y(), 0.f,
+                weaponEdge.z(), weaponAxis.z(), weaponFlat.z(), 0.f,
+                0.f, 0.f, 0.f, 1.f);
+            return (localFrameT * worldFrame).getRotate();
         }
 
         osg::Vec3f computeCarryWeaponOrigin(const osg::Vec3f& partCenter, const osg::Vec3f& pinDir,
@@ -4371,7 +4384,8 @@ namespace MWWorld
 
         auto* itemNode = hit.item.getRefData().getBaseNode();
         const osg::Quat curRot = itemNode ? itemNode->getAttitude() : osg::Quat();
-        const osg::Quat weaponRot = alignWeaponToDirection(curRot, probe.pinDir);
+        const osg::Quat weaponRot = alignWeaponToDirection(
+            curRot, probe.pinDir, hit.weaponEdge, hit.weaponAxis, hit.weaponFlat);
         const float carrySpeed = hit.adrenaline
             ? std::clamp(speed * 0.85f, 880.f, 1280.f)
             : std::clamp(speed * 0.72f, 680.f, 1020.f);

@@ -204,6 +204,8 @@ namespace MWMechanics
 
         bool hasUsableWeapon(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
         {
+            if (!actor.getClass().hasInventoryStore(actor))
+                return false;
             auto& inventory = actor.getClass().getInventoryStore(actor);
             // Avoid scanning the inventory for ammunition when a melee
             // weapon already suffices. Ratings depend on the current opponent.
@@ -462,6 +464,8 @@ namespace MWMechanics
 
         bool hasShield(const MWWorld::Ptr& actor)
         {
+            if (!actor.getClass().hasInventoryStore(actor))
+                return false;
             auto& inventory = actor.getClass().getInventoryStore(actor);
             for (auto it = inventory.begin(MWWorld::ContainerStore::Type_Armor); it != inventory.end(); ++it)
                 if (isShield(*it) && it->getClass().getItemHealth(*it) > 0)
@@ -471,6 +475,8 @@ namespace MWMechanics
 
         bool holdsTwoHanded(const MWWorld::Ptr& actor)
         {
+            if (!actor.getClass().hasInventoryStore(actor))
+                return false;
             auto& inventory = actor.getClass().getInventoryStore(actor);
             const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             return right != inventory.end() && isTwoHanded(*right);
@@ -3019,10 +3025,12 @@ namespace MWMechanics
         const bool specials = characterController.usesCreatureSpecials() && hasMeleeAction && !isFleeing();
         if (!fullMelee)
         {
-            stats.mBrutalNpcGuardRequested = false;
-            stats.mBrutalGuardBreakingAttack = false;
             if (!specials)
+            {
+                stats.mBrutalNpcGuardRequested = false;
                 mDmTargetGuardTime = 0.f;
+            }
+            stats.mBrutalGuardBreakingAttack = false;
             mDmCounter = {};
             mDmCounterTarget = {};
             mDmMissile = {};
@@ -3073,14 +3081,96 @@ namespace MWMechanics
             : 0.f;
         mDmGuardBreakerCooldown = std::max(0.f, mDmGuardBreakerCooldown - duration);
         mDmMeleeKickCooldown = std::max(0.f, mDmMeleeKickCooldown - duration);
-        // A custom rig shares guard observation for kicks and boss combat pacing
-        // (calm/berserk rhythm and cooldown ticking), while retaining its native animations.
+        // A custom rig shares guard observation for kicks, weapon-parry defense
+        // against light-attack spam / charged blows, and boss combat pacing
+        // (calm/berserk rhythm and cooldown ticking), while retaining its native attacks.
         if (!fullMelee)
         {
             auto& prng = MWBase::Environment::get().getWorld()->getPrng();
+            const bool combatStamina = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat;
+            const float maximumFatigue = std::max(1.f, stats.getFatigue().getBase());
+            const bool meleeAttack = hasMeleeDrawn(target) && targetAttackActive(target);
+            const bool holdingMelee = meleeAttack && targetStats.getAttackingOrSpell()
+                && (target == getPlayer() || targetStats.mBrutalGuardBreakingAttack);
+            mDmTargetAttackHoldTime = holdingMelee ? (mDmTargetAttackHoldTime + duration) : 0.f;
+            if (!holdingMelee)
+                mDmSawTargetCharge = false;
+
+            const bool targetExhausted = isBrutalMeleeExhausted(target);
+            if (stats.mBrutalNpcGuardRequested)
+            {
+                const int totalAbsorbed = std::max(0, stats.mBrutalGuardBlocks - mDmGuardBlocksAtStart);
+                const bool absorbedEnough = stats.mBrutalBlockRaised && totalAbsorbed >= std::max(1, mDmGuardCounterBlocks)
+                    && now - stats.mBrutalNpcCombat.mLastGuardContact >= BrutalNpcCombat::GuardImpactPeak;
+                if (!able || now >= stats.mBrutalGuardUntil || distToBounds > mAttackRange + 96.f || absorbedEnough)
+                {
+                    stats.mBrutalNpcGuardRequested = false;
+                    stats.mBrutalGuardUntil = 0.;
+                    if (absorbedEnough && able)
+                    {
+                        if (mDmGuardBreakerCooldown <= 0.f && mDmMeleeKickCooldown <= 0.f
+                            && !anotherNpcKicking(target, now) && distToBounds <= 86.f
+                            && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick)
+                            && Misc::Rng::rollClosedProbability(prng) < 0.45f
+                            && characterController.startBrutalNpcAction(
+                                BrutalNpcAction::MeleeKick, target, BrutalNpcCombat::Intent::Counter))
+                        {
+                            const float cadenceScale
+                                = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
+                            mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadenceScale;
+                            mDmMeleeKickCooldown = 3.2f * cadenceScale;
+                            mAttackCooldown = 0.35f * cadenceScale;
+                            stopAttack();
+                            stopCombatMove();
+                        }
+                        else
+                        {
+                            mAttackCooldown = 0.f;
+                            mDmImmediateAttack = true;
+                        }
+                    }
+                }
+                else
+                {
+                    mMovement.mPosition[0] = mMovement.mPosition[1] = 0.f;
+                    stopCombatMove();
+                }
+            }
+            else if (able && now >= stats.mBrutalGuardCooldownUntil
+                && (!combatStamina || stats.getFatigue().getCurrent() >= maximumFatigue * BrutalNpcCombat::GuardReserve)
+                && characterController.readyToStartBrutalGuard())
+            {
+                const bool lightSpam = !targetExhausted && hasMeleeDrawn(target)
+                    && stats.mBrutalFastPressure >= 2 && now - stats.mBrutalLastFastPressureAt <= 1.8
+                    && now >= stats.mBrutalGuardReactAt;
+                bool chargeParry = false;
+                if (!lightSpam && holdingMelee && mDmTargetAttackHoldTime >= 0.22f && !mDmSawTargetCharge
+                    && distToBounds <= mAttackRange + 64.f && aimsMeleeAt(target, actor))
+                {
+                    mDmSawTargetCharge = true;
+                    chargeParry = Misc::Rng::rollClosedProbability(prng) < 0.65f;
+                }
+                if (lightSpam || chargeParry)
+                {
+                    stats.mBrutalNpcGuardRequested = true;
+                    mDmMissileGuard = false;
+                    mDmChargeGuard = chargeParry;
+                    mDmGuardBlocksAtStart = stats.mBrutalGuardBlocks;
+                    mDmGuardBlocksChecked = stats.mBrutalGuardBlocks;
+                    mDmGuardCounterBlocks = 1 + (Misc::Rng::rollClosedProbability(prng) < 0.5f ? 1 : 0);
+                    stats.mBrutalGuardUntil = now + (chargeParry ? 1.25 : 2.1);
+                    stats.mBrutalFastPressure = 0;
+                    mAttack = false;
+                    stats.setAttackingOrSpell(false);
+                    mMovement.mPosition[0] = mMovement.mPosition[1] = 0.f;
+                    stopCombatMove();
+                }
+            }
+
             if (!mAttack && !characterController.isBrutalNpcActionActive())
             {
-                const float cooldownRate = characterController.readyToStartAttack() ? 1.f : .5f;
+                const float cooldownRate
+                    = (!stats.mBrutalNpcGuardRequested && characterController.readyToStartAttack()) ? 1.f : .5f;
                 mAttackCooldown = std::max(0.f, mAttackCooldown - duration * cooldownRate);
             }
             if (mDmRhythmTimer > 0.f)

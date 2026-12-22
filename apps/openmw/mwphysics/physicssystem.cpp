@@ -3793,7 +3793,7 @@ namespace MWPhysics
             bool mMissingUVs = false;
 
             CollectTrianglesVisitor()
-                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
             {
             }
 
@@ -4359,21 +4359,99 @@ namespace MWPhysics
         grip.lengthAxis = largest(largest(0, 1), 2);
         if (isMeleeWeapon)
         {
-            // Morrowind melee weapon meshes keep the handle near origin (0,0,0) and
-            // extend the blade/shaft along +Y toward the tip (+X edge/guard, +Z flat).
-            // Slice actual mesh triangles along Y (not just sparse vertices!) so low-poly
-            // blades and spear shafts measure exact handle, crossguard, and support sections.
-            grip.lengthAxis = 1;
-            grip.depthAxis = 2;
+            // Most Morrowind melee weapon meshes keep the handle near origin (0,0,0) and
+            // extend the blade/shaft along +Y toward the tip (+X edge/guard, +Z flat),
+            // but some vanilla/Bloodmoon and modded meshes (e.g. reverse-grip daggers or
+            // +Z ice blades) orient their blade along -Y or another principal axis.
+            // Detect the canonical right-handed frame (weaponEdge, weaponAxis, weaponFlat)
+            // so gripping, aiming, aerodynamic flight, and sticking always orient handle->tip.
             const auto triangles = collectObjectTriangles(baseNode);
-            const float yMin = bounds.valid() ? bounds._min.y() : -half.y();
-            const float yMax = bounds.valid() ? bounds._max.y() : half.y();
-            const float weaponLen = std::max(8.f, yMax - yMin);
             const auto weaponType = ptr.get<ESM::Weapon>()->mBase->mData.mType;
             const bool isShortBlade = weaponType == ESM::WeaponType::ShortBladeOneHand;
             const bool isBladedSword = isShortBlade
                 || weaponType == ESM::WeaponType::LongBladeOneHand
                 || weaponType == ESM::WeaponType::LongBladeTwoHand;
+            const bool isPolearm = weaponType == ESM::WeaponType::SpearTwoWide
+                || weaponType == ESM::WeaponType::BluntTwoWide;
+
+            const osg::Vec3f bMin = bounds.valid() ? bounds._min : -half;
+            const osg::Vec3f bMax = bounds.valid() ? bounds._max : half;
+            const osg::Vec3f ext = bMax - bMin;
+            int mainAxis = 1;
+            if (ext.z() > ext.y() * 1.35f && ext.z() >= ext.x())
+                mainAxis = 2;
+            else if (ext.x() > ext.y() * 1.35f && ext.x() > ext.z())
+                mainAxis = 0;
+
+            const float rawMin = bMin[mainAxis];
+            const float rawMax = bMax[mainAxis];
+            const float weaponLen = std::max(8.f, rawMax - rawMin);
+            float bladeSign = 1.f;
+            if (!isPolearm)
+            {
+                if ((rawMax <= 0.f && rawMin < 0.f)
+                    || (rawMin < 0.f && rawMax > 0.f && std::abs(rawMin) > rawMax * 1.15f))
+                {
+                    bladeSign = -1.f;
+                }
+                else if (isBladedSword && std::abs(std::abs(rawMin) - rawMax) <= weaponLen * 0.15f)
+                {
+                    // Centered blade/dagger mesh: the sharp blade tip tapers much narrower than the pommel.
+                    const float endBand = weaponLen * 0.12f;
+                    osg::BoundingBox negBox, posBox;
+                    for (const auto& vertex : vertices)
+                    {
+                        const osg::Vec3f p = vertex * scale;
+                        if (p[mainAxis] <= rawMin + endBand)
+                            negBox.expandBy(p);
+                        if (p[mainAxis] >= rawMax - endBand)
+                            posBox.expandBy(p);
+                    }
+                    if (negBox.valid() && posBox.valid())
+                    {
+                        const int t0 = (mainAxis + 1) % 3;
+                        const int t1 = (mainAxis + 2) % 3;
+                        const float negW = std::max(negBox._max[t0] - negBox._min[t0], negBox._max[t1] - negBox._min[t1]);
+                        const float posW = std::max(posBox._max[t0] - posBox._min[t0], posBox._max[t1] - posBox._min[t1]);
+                        if (negW < posW * 0.65f && posW > 1.5f)
+                            bladeSign = -1.f;
+                    }
+                }
+            }
+            else if (rawMax <= 2.f && rawMin < -10.f)
+            {
+                bladeSign = -1.f;
+            }
+
+            osg::Vec3f weaponAxis;
+            weaponAxis[mainAxis] = bladeSign;
+            int flatAxis = 2;
+            if (mainAxis == 1)
+                flatAxis = 2;
+            else
+            {
+                const int t0 = (mainAxis + 1) % 3;
+                const int t1 = (mainAxis + 2) % 3;
+                flatAxis = ext[t0] <= ext[t1] ? t0 : t1;
+            }
+            osg::Vec3f weaponFlat;
+            weaponFlat[flatAxis] = 1.f;
+            const osg::Vec3f weaponEdge = weaponAxis ^ weaponFlat;
+            grip.lengthAxis = mainAxis;
+            grip.depthAxis = flatAxis;
+            grip.weaponEdge = weaponEdge;
+            grip.weaponAxis = weaponAxis;
+            grip.weaponFlat = weaponFlat;
+
+            const auto toCanon = [&](const osg::Vec3f& p) {
+                return osg::Vec3f(p * weaponEdge, p * weaponAxis, p * weaponFlat);
+            };
+            const auto fromCanon = [&](const osg::Vec3f& c) {
+                return weaponEdge * c.x() + weaponAxis * c.y() + weaponFlat * c.z();
+            };
+
+            const float yMin = bladeSign > 0.f ? rawMin : -rawMax;
+            const float yMax = bladeSign > 0.f ? rawMax : -rawMin;
 
             const auto measureSlice = [&](float yCenter, float halfBand) {
                 osg::BoundingBox slice;
@@ -4392,9 +4470,9 @@ namespace MWPhysics
                 };
                 for (const auto& tri : triangles)
                 {
-                    const osg::Vec3f a = tri.a * scale;
-                    const osg::Vec3f b = tri.b * scale;
-                    const osg::Vec3f c = tri.c * scale;
+                    const osg::Vec3f a = toCanon(tri.a * scale);
+                    const osg::Vec3f b = toCanon(tri.b * scale);
+                    const osg::Vec3f c = toCanon(tri.c * scale);
                     if (std::abs(a.y() - yCenter) <= halfBand)
                         slice.expandBy(a);
                     if (std::abs(b.y() - yCenter) <= halfBand)
@@ -4409,7 +4487,7 @@ namespace MWPhysics
                 {
                     for (const auto& vertex : vertices)
                     {
-                        const auto point = vertex * scale;
+                        const auto point = toCanon(vertex * scale);
                         if (std::abs(point.y() - yCenter) <= halfBand)
                             slice.expandBy(point);
                     }
@@ -4495,17 +4573,20 @@ namespace MWPhysics
             }
 
             const auto handleSlice = measureSlice(handleY, 2.2f);
+            osg::Vec3f handleCanon;
             if (handleSlice.valid())
             {
                 const auto hs = (handleSlice._max - handleSlice._min) * .5f;
-                grip.weaponHandle = osg::Vec3f(handleSlice.center().x(), handleY, handleSlice.center().z());
+                handleCanon = osg::Vec3f(handleSlice.center().x(), handleY, handleSlice.center().z());
                 grip.weaponHandleRadius = std::clamp(std::max(hs.x(), hs.z()), .65f, 2.2f);
             }
             else
             {
-                grip.weaponHandle = osg::Vec3f(grip.center.x(), handleY, grip.center.z());
+                const osg::Vec3f centerCanon = toCanon(grip.center);
+                handleCanon = osg::Vec3f(centerCanon.x(), handleY, centerCanon.z());
                 grip.weaponHandleRadius = 1.2f;
             }
+            grip.weaponHandle = fromCanon(handleCanon);
             grip.thickness = grip.weaponHandleRadius;
             grip.contact = grip.weaponHandle;
             grip.weaponTipY = yMax;
@@ -4527,7 +4608,7 @@ namespace MWPhysics
             const float idealSupY = std::clamp(handleY + 30.f, minSupY, maxSupY);
             float bestScore = std::numeric_limits<float>::infinity();
             float bestY = idealSupY;
-            osg::Vec3f bestCenter(grip.weaponHandle.x(), idealSupY, grip.weaponHandle.z());
+            osg::Vec3f bestCenter(handleCanon.x(), idealSupY, handleCanon.z());
             float bestThickZ = .75f;
             for (int step = 0; step <= 24; ++step)
             {
@@ -4550,7 +4631,7 @@ namespace MWPhysics
                     bestThickZ = std::clamp(sz.z(), .35f, 2.8f);
                 }
             }
-            grip.weaponSupport = bestCenter;
+            grip.weaponSupport = fromCanon(bestCenter);
             grip.weaponSupportY = bestY;
             grip.weaponSupportThickness = bestThickZ;
             grip.span = std::max(6.f, (bestY - handleY) * .5f);
@@ -4846,7 +4927,7 @@ namespace MWPhysics
             ang = {};
             thrown = true;
             spear = { true, grip.sharpWeapon, grip.pinWeapon, grip.weaponWeight, grip.weaponTipY,
-                grip.weaponLength, grip.weaponBladeLength };
+                grip.weaponLength, grip.weaponBladeLength, grip.weaponEdge, grip.weaponAxis, grip.weaponFlat };
         }
         else
         {
@@ -5307,6 +5388,9 @@ namespace MWPhysics
             hit.weaponTipY = entry.weaponTipY;
             hit.weaponLength = entry.weaponLength;
             hit.weaponBladeLength = entry.weaponBladeLength;
+            hit.weaponEdge = entry.weaponEdge;
+            hit.weaponAxis = entry.weaponAxis;
+            hit.weaponFlat = entry.weaponFlat;
             out.push_back(std::move(hit));
         }
         return out;

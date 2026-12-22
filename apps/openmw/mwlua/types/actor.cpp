@@ -2357,6 +2357,7 @@ namespace MWLua
                             receipt["lightMeleeReaction"] = light;
                             receipt["aliveBefore"] = aliveBefore;
                             receipt["deadAfter"] = stats.isDead();
+                            receipt["wristsSevered"] = cutWrists;
                             receipt["actualHealthDamage"] = healthDamage;
                             receipt["healthBefore"] = healthBefore;
                             receipt["maximumHealth"] = maximumHealth;

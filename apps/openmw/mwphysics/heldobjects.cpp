@@ -264,7 +264,7 @@ namespace MWPhysics
         if (thrown && spear.spearWeapon && held.fragment.empty() && velocity.LengthSq() > 1e-4f)
         {
             const JPH::Quat curQ = held.body->GetRotation().Normalized();
-            const JPH::Vec3 curY = curQ * JPH::Vec3(0.f, 1.f, 0.f);
+            const JPH::Vec3 curY = curQ * Misc::Convert::toJolt<JPH::Vec3>(spear.weaponAxis);
             const JPH::Vec3 dir = velocity.Normalized();
             const JPH::Quat aligned = (JPH::Quat::sFromTo(curY, dir) * curQ).Normalized();
             bodies().SetRotation(held.body->GetID(), aligned, JPH::EActivation::DontActivate);
@@ -359,7 +359,7 @@ namespace MWPhysics
                 continue;
             const JPH::Vec3 dir = velocity.Normalized();
             const JPH::Quat curQ = flight.body->GetRotation().Normalized();
-            const JPH::Vec3 curY = curQ * JPH::Vec3(0.f, 1.f, 0.f);
+            const JPH::Vec3 curY = curQ * Misc::Convert::toJolt<JPH::Vec3>(flight.spear.weaponAxis);
             const JPH::Quat targetQ = (JPH::Quat::sFromTo(curY, dir) * curQ).Normalized();
             const float alpha = std::clamp(dt * (flight.spear.sharpWeapon ? 24.f : 12.f), 0.f, 1.f);
             const auto id = flight.body->GetID();
@@ -420,7 +420,8 @@ namespace MWPhysics
                 mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
                     Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline,
                     !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon, flight.spear.weaponWeight,
-                    flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength });
+                    flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength,
+                    flight.spear.weaponEdge, flight.spear.weaponAxis, flight.spear.weaponFlat });
                 if (isActorTarget)
                 {
                     const auto bounce = velocity * .04f + normal * 32.f + JPH::Vec3(0, 0, 22);

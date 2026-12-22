@@ -737,18 +737,24 @@ namespace MWRender
                 edgeHint.normalize();
             }
             const osg::Vec3f axisZ = edgeHint ^ axisY;
-            rotation = osg::Matrixf(
+            const osg::Matrixf worldFrame(
                 edgeHint.x(), edgeHint.y(), edgeHint.z(), 0.f,
                 axisY.x(), axisY.y(), axisY.z(), 0.f,
                 axisZ.x(), axisZ.y(), axisZ.z(), 0.f,
-                0.f, 0.f, 0.f, 1.f).getRotate();
+                0.f, 0.f, 0.f, 1.f);
+            const osg::Matrixf localFrameT(
+                grip.weaponEdge.x(), grip.weaponAxis.x(), grip.weaponFlat.x(), 0.f,
+                grip.weaponEdge.y(), grip.weaponAxis.y(), grip.weaponFlat.y(), 0.f,
+                grip.weaponEdge.z(), grip.weaponAxis.z(), grip.weaponFlat.z(), 0.f,
+                0.f, 0.f, 0.f, 1.f);
+            rotation = (localFrameT * worldFrame).getRotate();
             // Account for any slight local X/Z offset between handle and support slice on asymmetric meshes.
             const osg::Vec3f modelSpan = grip.weaponSupport - grip.weaponHandle;
             if (modelSpan.length2() > 1.f)
             {
                 osg::Vec3f modelAxis = modelSpan;
                 modelAxis.normalize();
-                if (std::abs(modelAxis.y()) < .999f)
+                if (std::abs(modelAxis * grip.weaponAxis) < .999f)
                 {
                     osg::Quat fine;
                     fine.makeRotate(rotation * modelAxis, axisY);

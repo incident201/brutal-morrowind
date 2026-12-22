@@ -3208,7 +3208,8 @@ namespace MWRender
                 const bool npcLocomotion = stateData.mGroupname.starts_with("walk")
                     || stateData.mGroupname.starts_with("run") || stateData.mGroupname.starts_with("turn")
                     || stateData.mGroupname.starts_with("idle") || stateData.mGroupname.starts_with("sneak");
-                const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty() && (mPtr.getClass().isNpc() || mCreatureMelee)
+                const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty()
+                    && (mPtr.getClass().isNpc() || mCreatureMelee || mCreatureSpecials)
                     && stateData.mStartKey == "brutal guard hold";
                 const auto poseRules = npcFallbackHistory
                     ? npcFallbackPoseRules(npcLocomotion, blendMask == 0 && stateData.mGroupname.starts_with("weapon"))

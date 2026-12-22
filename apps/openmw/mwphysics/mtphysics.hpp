@@ -223,6 +223,9 @@ namespace MWPhysics
             float weaponTipY = 0.f;
             float weaponLength = 0.f;
             float weaponBladeLength = 0.f;
+            osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
+            osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
+            osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
         };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
@@ -259,6 +262,9 @@ namespace MWPhysics
             float weaponTipY = 0.f;
             float weaponLength = 0.f;
             float weaponBladeLength = 0.f;
+            osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
+            osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
+            osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
         struct DynamicObjectImpact

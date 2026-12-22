@@ -633,10 +633,10 @@ local function beginSlowMotion(attackId)
 end
 local function confirmedFinisher(e)
     if not settings.get('finisherEnabled') or not settings.get('adrenalineEnabled') or not settings.get('slowMotionEnabled') then return end
-    if not e.powered or not e.deadAfter or not e.successful or not e.targetWasAlive
+    if not e.powered or not (e.deadAfter or e.wristsSevered) or not e.successful or not e.targetWasAlive
         or e.sourceType~='melee' or not e.target or not e.target:isValid()
         or not types.Actor.objectIsInstance(e.target) or not melee(e.weapon)
-        or type(e.healthDamage)~='number' or e.healthDamage<=0
+        or (not e.wristsSevered and (type(e.healthDamage)~='number' or e.healthDamage<=0))
         or not e.attackId or e.attackId==0 or seenFinishers[e.attackId] then return end
     seenFinishers[e.attackId]=true;finisherOrder[#finisherOrder+1]=e.attackId
     if #finisherOrder>128 then seenFinishers[table.remove(finisherOrder,1)]=nil end

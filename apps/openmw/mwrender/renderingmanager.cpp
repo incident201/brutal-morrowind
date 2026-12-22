@@ -1123,7 +1123,8 @@ namespace MWRender
                 {
                     part=npc->getPartForNodePath(intersection.nodePath);
                     if (melee && part == ESM::PRT_Shield && Settings::game().mDarkMessiahNpcCombat
-                        && *hitPtr != MWMechanics::getPlayer() && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()))
+                        && *hitPtr != MWMechanics::getPlayer()
+                        && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee() || npc->usesCreatureSpecials()))
                     {
                         const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
                         if (((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
@@ -1689,8 +1690,7 @@ namespace MWRender
             for (const auto& actor : actors)
             {
                 if (actor == MWMechanics::getPlayer()
-                    || (!actor.getClass().isNpc() && (!actor.getClass().isBipedal(actor)
-                        || !actor.getClass().hasInventoryStore(actor)))
+                    || (!actor.getClass().isNpc() && !actor.getClass().hasInventoryStore(actor))
                     || std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end())
                     continue;
                 const auto& stats = actor.getClass().getCreatureStats(actor);
@@ -1698,7 +1698,9 @@ namespace MWRender
                         && !stats.mBrutalBlockAttackBracing))
                     continue;
                 const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
-                if (!npc || !npc->hasNpcGuardMeshForCombat())
+                if (!npc || !npc->hasNpcGuardMeshForCombat()
+                    || (!actor.getClass().isNpc() && !actor.getClass().isBipedal(actor)
+                        && !npc->usesCreatureSpecials()))
                     continue;
                 const auto guard = npc->traceNpcGuardMeshForCombat(origin, origin + segment * closest);
                 if (!guard || !std::isfinite(guard->gap) || guard->gap > MWMechanics::sNpcGuardContactMargin)

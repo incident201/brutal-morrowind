@@ -81,6 +81,8 @@ namespace MWMechanics
 
         bool meleeHandFree(const MWWorld::Ptr& actor)
         {
+            if (!actor.getClass().hasInventoryStore(actor))
+                return false;
             auto& inv = actor.getClass().getInventoryStore(actor);
             const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             // A two-handed weapon rests in the right hand during the reach.

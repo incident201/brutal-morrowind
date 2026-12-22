@@ -7395,7 +7395,7 @@ namespace MWMechanics
             mAnimation->disable(mBrutalNpcGuardGroup);
         mBrutalNpcGuardGroup.clear();
         stats.mBrutalNpcGuardRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
-        const bool adaptive = usesNpcMeleeRig() && Settings::game().mDarkMessiahNpcCombat;
+        const bool adaptive = (usesNpcMeleeRig() || usesCreatureSpecials()) && Settings::game().mDarkMessiahNpcCombat;
         if (!adaptive)
             stats.mBrutalFastPressure = 0;
         stats.mBrutalGuardBreakingAttack = false;
@@ -9981,7 +9981,7 @@ namespace MWMechanics
             : "brutal_weapon_guard";
         const bool hasGuardPose = mAnimation->hasAnimation(group)
             && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
-        const bool able = usesNpcMeleeRig() && Settings::game().mDarkMessiahNpcCombat
+        const bool able = (usesNpcMeleeRig() || usesCreatureSpecials()) && Settings::game().mDarkMessiahNpcCombat
             && stats.mBrutalNpcGuardRequested && now < stats.mBrutalGuardUntil
             && now >= stats.mBrutalGuardBrokenUntil
             && !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown()
@@ -10746,8 +10746,14 @@ namespace MWMechanics
 
     bool CharacterController::isUpperBodyRecovery() const
     {
-        return mAnimation && isRecovery() && mPtr != getPlayer() && usesNpcMeleeRig()
-            && mAnimation->getTextKeyTime(mCurrentHit + ": brutal upper body") >= 0.f;
+        if (!mAnimation || !isRecovery() || mPtr == getPlayer())
+            return false;
+        if (usesNpcMeleeRig())
+            return mAnimation->getTextKeyTime(mCurrentHit + ": brutal upper body") >= 0.f;
+        if (usesCreatureSpecials())
+            return mCurrentHit != "brutal_parrybroken" && mCurrentHit != "knockdown"
+                && !mCurrentHit.starts_with("brutal_push");
+        return false;
     }
 
     bool CharacterController::isAttackingOrSpell() const
@@ -10823,7 +10829,7 @@ namespace MWMechanics
     bool CharacterController::readyToStartBrutalGuard() const
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (!usesNpcMeleeRig() || !Settings::game().mDarkMessiahNpcCombat
+        if (!(usesNpcMeleeRig() || usesCreatureSpecials()) || !Settings::game().mDarkMessiahNpcCombat
             || mBrutalNpcAction != BrutalNpcAction::None
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()

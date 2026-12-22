@@ -185,7 +185,8 @@ namespace MWRender
                 && model == "meshes/r/xalmelexia_warrior.nif" && hasWarriorRig(getNodeMap()))
             {
                 SceneUtil::AnimBlendRules::ParseCache parsed;
-                for (const char* group : { "brutal_npc_attack_jump", "brutal_npc_kick", "brutal_npc_grab" })
+                for (const char* group : { "brutal_npc_attack_jump", "brutal_npc_kick", "brutal_npc_grab",
+                         "brutal_weapon_guard", "brutal_parrybroken" })
                 {
                     const auto path = VFS::Path::toNormalized(std::string("animations/brutal_npc/") + group + ".kf");
                     if (!resourceSystem->getVFS()->exists(path) || hasAnimation(group))
@@ -343,7 +344,7 @@ namespace MWRender
 
     int CreatureWeaponAnimation::getPartForNodePath(const osg::NodePath& path) const
     {
-        if (mCreatureMelee)
+        if (mCreatureMelee || mCreatureSpecials)
             for (auto part : { ESM::PRT_Weapon, ESM::PRT_Shield })
                 if (const auto* item = getPartNode(part); item && std::find(path.begin(), path.end(), item) != path.end())
                     return part;
@@ -568,7 +569,7 @@ namespace MWRender
     osg::Vec3f CreatureWeaponAnimation::runAnimation(float duration)
     {
         osg::Vec3f ret = ActorAnimation::runAnimation(duration);
-        if (mCreatureMelee)
+        if (mCreatureMelee || mCreatureSpecials)
         {
             updateNpcGuardPose(duration);
             updateNpcTwoHandGuardPose(duration);
