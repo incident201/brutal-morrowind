@@ -34,6 +34,9 @@ namespace SceneUtil
         bool skin;
         bool worldSkin;
         bool skeletonFastPath;
+        bool shadowCullCapture;
+        bool waterReflectionCull;
+        bool waterOcclusionQuery;
 
         static const BatchSettings& get();
     };

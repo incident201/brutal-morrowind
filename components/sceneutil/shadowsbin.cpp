@@ -1,10 +1,12 @@
 #include "shadowsbin.hpp"
 
+#include <cassert>
 #include <unordered_set>
 
 #include <osg/AlphaFunc>
 #include <osg/Program>
 #include <osg/StateSet>
+#include <osgUtil/RenderLeaf>
 #include <osgUtil/StateGraph>
 
 #include <components/sceneutil/material.hpp>
@@ -66,20 +68,20 @@ namespace SceneUtil
         }
     }
 
-    StateGraph* ShadowsBin::cullStateGraph(
-        StateGraph* sg, StateGraph* root, std::unordered_set<StateGraph*>& uninterestingCache, bool cullFaceOverridden,
-        std::vector<StateGraph*>& returnPath)
+    std::optional<ShadowsBin::Placement> ShadowsBin::getPlacement(StateGraph* sg,
+        std::unordered_set<StateGraph*>& uninterestingCache, bool cullFaceOverridden,
+        std::vector<StateGraph*>& returnPath) const
     {
         returnPath.clear();
         State state;
         StateGraph* sgNew = sg;
         do
         {
-            if (uninterestingCache.find(sgNew) != uninterestingCache.end())
+            if (uninterestingCache.contains(sgNew))
                 break;
             returnPath.push_back(sgNew);
             sgNew = sgNew->_parent;
-        } while (sgNew && sgNew != root);
+        } while (sgNew);
 
         for (auto itr = returnPath.rbegin(); itr != returnPath.rend(); ++itr)
         {
@@ -124,9 +126,33 @@ namespace SceneUtil
         }
 
         if (!state.needShadows())
+            return std::nullopt;
+
+        Placement placement;
+        if (!state.needTexture() && !state.mImportantState)
+            return placement;
+        placement.mKeepsOwnState = true;
+
+        if (state.mAlphaBlend)
+            placement.mAlphaBlendTest = mShaderAlphaTestStateSet.get();
+
+        // GL_ALWAYS is set by default by mwshadowtechnique
+        if (state.mAlphaFunc && state.mAlphaFunc->getFunction() != GL_ALWAYS)
+            placement.mAlphaFuncShader = mAlphaFuncShaders[state.mAlphaFunc->getFunction() - GL_NEVER].get();
+
+        return placement;
+    }
+
+    StateGraph* ShadowsBin::cullStateGraph(StateGraph* sg, StateGraph* root,
+        std::unordered_set<StateGraph*>& uninterestingCache, bool cullFaceOverridden,
+        std::vector<StateGraph*>& returnPath)
+    {
+        const std::optional<Placement> placement
+            = getPlacement(sg, uninterestingCache, cullFaceOverridden, returnPath);
+        if (!placement)
             return nullptr;
 
-        if (!state.needTexture() && !state.mImportantState)
+        if (!placement->mKeepsOwnState)
         {
             for (RenderLeaf* leaf : sg->_leaves)
             {
@@ -136,19 +162,11 @@ namespace SceneUtil
             return nullptr;
         }
 
-        if (state.mAlphaBlend)
+        for (const osg::StateSet* extraState : { placement->mAlphaBlendTest, placement->mAlphaFuncShader })
         {
-            sgNew = sg->find_or_insert(mShaderAlphaTestStateSet);
-            sgNew->_leaves = std::move(sg->_leaves);
-            for (RenderLeaf* leaf : sgNew->_leaves)
-                leaf->_parent = sgNew;
-            sg = sgNew;
-        }
-
-        // GL_ALWAYS is set by default by mwshadowtechnique
-        if (state.mAlphaFunc && state.mAlphaFunc->getFunction() != GL_ALWAYS)
-        {
-            sgNew = sg->find_or_insert(mAlphaFuncShaders[state.mAlphaFunc->getFunction() - GL_NEVER]);
+            if (extraState == nullptr)
+                continue;
+            StateGraph* sgNew = sg->find_or_insert(extraState);
             sgNew->_leaves = std::move(sg->_leaves);
             for (RenderLeaf* leaf : sgNew->_leaves)
                 leaf->_parent = sgNew;
@@ -173,8 +191,163 @@ namespace SceneUtil
         return true;
     }
 
+    StateGraph* ShadowsBin::findSceneRoot(StateGraph* stateGraph)
+    {
+        for (StateGraph* root = stateGraph; root != nullptr; root = root->_parent)
+        {
+            const osg::StateSet* ss = root->getStateSet();
+            if (ss == nullptr)
+                continue;
+            if ((ss->getMode(GL_NORMALIZE) & osg::StateAttribute::ON) // root stategraph of renderingmanager.cpp
+                || ss->getAttribute(osg::StateAttribute::VIEWPORT)) // fallback to rendertarget's sg just in case
+                return root;
+        }
+        return nullptr;
+    }
+
+    bool ShadowsBin::isCullFaceOverridden(const StateGraph* sceneRoot)
+    {
+        for (const StateGraph* ancestor = sceneRoot->_parent; ancestor != nullptr; ancestor = ancestor->_parent)
+        {
+            if (!ancestor->getStateSet())
+                continue;
+            unsigned int cullFaceFlags = ancestor->getStateSet()->getMode(GL_CULL_FACE);
+            if ((cullFaceFlags & osg::StateAttribute::OVERRIDE) && !(cullFaceFlags & osg::StateAttribute::ON))
+                return true;
+        }
+        return false;
+    }
+
+    void ShadowsBin::SharedLeaves::clear()
+    {
+        mLeaves.clear();
+        mSceneRootPath.clear();
+        mStateSetPaths.clear();
+        mGroups.clear();
+    }
+
+    struct ShadowsBin::SharedLeavesCollector
+    {
+        const ShadowsBin& mShadowsBin;
+        SharedLeaves& mResult;
+        StateGraph* mSceneRoot = nullptr;
+        bool mCullFaceOverridden = false;
+
+        bool collect(StateGraph& stateGraph)
+        {
+            if (!stateGraph._leaves.empty())
+            {
+                if (mSceneRoot == nullptr && !setSceneRoot(stateGraph))
+                    return false;
+                addLeaves(stateGraph);
+            }
+            for (const auto& [stateSet, child] : stateGraph._children)
+            {
+                mResult.mScratchPath.push_back(stateSet);
+                if (!collect(*child))
+                    return false;
+                mResult.mScratchPath.pop_back();
+            }
+            return true;
+        }
+
+        bool setSceneRoot(StateGraph& firstWithLeaves)
+        {
+            mSceneRoot = findSceneRoot(&firstWithLeaves);
+            if (mSceneRoot == nullptr)
+                return false;
+            mCullFaceOverridden = isCullFaceOverridden(mSceneRoot);
+            std::size_t stepsToSceneRoot = 0;
+            for (const StateGraph* graph = &firstWithLeaves; graph != mSceneRoot; graph = graph->_parent)
+                ++stepsToSceneRoot;
+            if (stepsToSceneRoot < mResult.mScratchPath.size())
+                mResult.mSceneRootPath.assign(
+                    mResult.mScratchPath.begin(), mResult.mScratchPath.end() - stepsToSceneRoot);
+            return true;
+        }
+
+        void addLeaves(StateGraph& stateGraph)
+        {
+            const std::optional<Placement> placement = mShadowsBin.getPlacement(
+                &stateGraph, mResult.mScratchUninteresting, mCullFaceOverridden, mResult.mScratchReturnPath);
+            if (!placement)
+                return;
+            for (const osg::ref_ptr<RenderLeaf>& leaf : stateGraph._leaves)
+                mResult.mLeaves.push_back(leaf.get());
+            if (placement->mKeepsOwnState)
+                mResult.mStateSetPaths.insert(
+                    mResult.mStateSetPaths.end(), mResult.mScratchPath.begin(), mResult.mScratchPath.end());
+            mResult.mGroups.push_back({ mResult.mStateSetPaths.size(), mResult.mLeaves.size(), *placement });
+        }
+    };
+
+    bool ShadowsBin::collectLeaves(StateGraph& stateGraph, SharedLeaves& result) const
+    {
+        result.clear();
+        result.mScratchPath.clear();
+        result.mScratchUninteresting.clear();
+        result.mScratchReturnPath.clear();
+        return SharedLeavesCollector{ *this, result }.collect(stateGraph);
+    }
+
+    bool ShadowsBin::splice(
+        const SharedLeaves& sharedLeaves, std::span<RenderLeaf* const> shadowMapLeaves, StateGraph& shadowMapStateGraph)
+    {
+        assert(shadowMapLeaves.size() == sharedLeaves.mLeaves.size());
+        StateGraph* sceneRoot = &shadowMapStateGraph;
+        for (const osg::StateSet* stateSet : sharedLeaves.mSceneRootPath)
+            sceneRoot = sceneRoot->find_or_insert(stateSet);
+        if (sharedLeaves.mSceneRootPath.empty())
+            sceneRoot = findSceneRoot(&shadowMapStateGraph);
+        if (sceneRoot == nullptr)
+            return false;
+        StateGraph* const noTestRoot = sceneRoot->find_or_insert(mNoTestStateSet.get());
+        if (noTestRoot->_leaves.capacity() < sharedLeaves.mLeaves.size())
+            noTestRoot->_leaves.reserve(sharedLeaves.mLeaves.size());
+
+        std::size_t pathBegin = 0;
+        std::size_t leavesBegin = 0;
+        for (const SharedLeaves::Group& group : sharedLeaves.mGroups)
+        {
+            const Placement& placement = group.mPlacement;
+            StateGraph* target = placement.mKeepsOwnState ? nullptr : noTestRoot;
+            for (std::size_t i = leavesBegin; i < group.mLeavesEnd; ++i)
+            {
+                if (shadowMapLeaves[i] == nullptr)
+                    continue;
+                if (target == nullptr)
+                {
+                    target = &shadowMapStateGraph;
+                    for (std::size_t s = pathBegin; s < group.mStateSetPathEnd; ++s)
+                        target = target->find_or_insert(sharedLeaves.mStateSetPaths[s]);
+                    for (const osg::StateSet* extraState : { placement.mAlphaBlendTest, placement.mAlphaFuncShader })
+                        if (extraState != nullptr)
+                            target = target->find_or_insert(extraState);
+                    if (target->leaves_empty())
+                        addStateGraph(target);
+                }
+                target->addLeaf(shadowMapLeaves[i]);
+            }
+            pathBegin = group.mStateSetPathEnd;
+            leavesBegin = group.mLeavesEnd;
+        }
+        if (!noTestRoot->leaves_empty())
+            addStateGraph(noTestRoot);
+        mSorted = true;
+        return true;
+    }
+
+    void ShadowsBin::reset()
+    {
+        RenderBin::reset();
+        mSorted = false;
+    }
+
     void ShadowsBin::sortImplementation()
     {
+        if (mSorted)
+            return;
+
         // The cull visitor contains a stategraph.
         // When a stateset is pushed, it's added/found as a child of the current stategraph node, then that node becomes
         // the new current stategraph node. When a drawable is added, the current stategraph node is added to the
@@ -183,34 +356,12 @@ namespace SceneUtil
         // parents with more state set that needs to be considered.
         if (!_stateGraphList.size())
             return;
-        StateGraph* root = _stateGraphList[0];
-        while (root->_parent)
-        {
-            root = root->_parent;
-            const osg::StateSet* ss = root->getStateSet();
-            // The root of an OSG state graph may have no StateSet.
-            if (ss && ((ss->getMode(GL_NORMALIZE) & osg::StateAttribute::ON)
-                          || ss->getAttribute(osg::StateAttribute::VIEWPORT)))
-                break;
-            if (!root->_parent)
-                return;
-        }
-        StateGraph* noTestRoot = root->find_or_insert(mNoTestStateSet.get());
+        StateGraph* sceneRoot = findSceneRoot(_stateGraphList[0]);
+        if (sceneRoot == nullptr)
+            return;
+        const bool cullFaceOverridden = isCullFaceOverridden(sceneRoot);
+        StateGraph* noTestRoot = sceneRoot->find_or_insert(mNoTestStateSet.get());
         // noTestRoot is now a stategraph with useDiffuseMapForShadowAlpha disabled but minimal other state
-
-        bool cullFaceOverridden = false;
-        while (root->_parent)
-        {
-            root = root->_parent;
-            if (!root->getStateSet())
-                continue;
-            unsigned int cullFaceFlags = root->getStateSet()->getMode(GL_CULL_FACE);
-            if (cullFaceFlags & osg::StateAttribute::OVERRIDE && !(cullFaceFlags & osg::StateAttribute::ON))
-            {
-                cullFaceOverridden = true;
-                break;
-            }
-        }
 
         noTestRoot->_leaves.reserve(_stateGraphList.size());
         // Reuse the traversal stack across the cascade and compact the graph list

@@ -41,15 +41,23 @@ namespace SceneUtil
                 const char* value = std::getenv(key);
                 return value && *value && *value != '0';
             };
-            const bool enabled = !disabled("OPENMW_DISABLE_RENDER_BATCHES");
+            const bool renderOptimizations = !disabled("OPENMW_DISABLE_RENDER_OPTIMIZATIONS");
+            const bool enabled = renderOptimizations && !disabled("OPENMW_DISABLE_RENDER_BATCHES");
             const bool skin = enabled && !disabled("OPENMW_DISABLE_SKIN_BATCH");
             const bool fast = skin && !disabled("OPENMW_DISABLE_SKELETON_FAST_PATH");
+            const bool shadowCullCapture = renderOptimizations && !disabled("OPENMW_DISABLE_SHADOW_CULL_CAPTURE");
+            const bool waterReflectionCull = renderOptimizations && !disabled("OPENMW_DISABLE_WATER_REFLECTION_CULL");
+            const bool waterOcclusionQuery = waterReflectionCull && !disabled("OPENMW_DISABLE_WATER_OCCLUSION_QUERY");
             const BatchSettings result{ enabled && !disabled("OPENMW_DISABLE_SLEEPING_BATCH"),
                 enabled && !disabled("OPENMW_DISABLE_DYNAMIC_RIGID_BATCH"), skin,
-                fast && !disabled("OPENMW_DISABLE_WORLD_SKIN_BATCH"), fast };
+                fast && !disabled("OPENMW_DISABLE_WORLD_SKIN_BATCH"), fast, shadowCullCapture, waterReflectionCull,
+                waterOcclusionQuery };
             Log(Debug::Info) << "Render batches: sleeping=" << result.sleeping << " rigid=" << result.rigid
                              << " skin=" << result.skin << " worldSkin=" << result.worldSkin
-                             << " skeletonFastPath=" << result.skeletonFastPath;
+                             << " skeletonFastPath=" << result.skeletonFastPath
+                             << " shadowCullCapture=" << result.shadowCullCapture
+                             << " waterReflectionCull=" << result.waterReflectionCull
+                             << " waterOcclusionQuery=" << result.waterOcclusionQuery;
             return result;
         }();
         return settings;

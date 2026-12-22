@@ -11,6 +11,7 @@
 #include <components/misc/constants.hpp>
 #include <components/misc/mathutil.hpp>
 #include <components/resource/resourcesystem.hpp>
+#include <components/sceneutil/batchsettings.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/util.hpp>
@@ -455,8 +456,9 @@ namespace Terrain
                 bb._min.z() = highZ;
                 bb._max.z() = highZ;
                 if (cv->isCulled(bb)
-                    || !SceneUtil::isHorizontalRectangleInFrustum(cv->getCurrentCullingSet().getFrustum(),
-                        osg::Vec2f(bb.xMin(), bb.yMin()), osg::Vec2f(bb.xMax(), bb.yMax()), highZ))
+                    || (SceneUtil::BatchSettings::get().waterReflectionCull
+                        && !SceneUtil::isHorizontalRectangleInFrustum(cv->getCurrentCullingSet().getFrustum(),
+                            osg::Vec2f(bb.xMin(), bb.yMin()), osg::Vec2f(bb.xMax(), bb.yMax()), highZ)))
                     continue;
                 lowZ = bb._min.z();
 

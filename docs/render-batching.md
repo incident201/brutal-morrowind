@@ -11,12 +11,16 @@ A graphics context can additionally disable streaming at runtime.
 
 | Environment variable | Effect when set to 1 |
 | --- | --- |
+| `OPENMW_DISABLE_RENDER_OPTIMIZATIONS` | Master switch: disables all render batchers, single-pass shadow culling, and water reflection culling below. |
 | `OPENMW_DISABLE_RENDER_BATCHES` | Use the original scene nodes for all four paths below and disable the skeleton fast path. |
 | `OPENMW_DISABLE_SLEEPING_BATCH` | Keep sleeping actors and props on their usual render paths. Physics sleep is unchanged. |
 | `OPENMW_DISABLE_DYNAMIC_RIGID_BATCH` | Keep rigid props and rigid attachments on their original nodes while active. |
 | `OPENMW_DISABLE_SKIN_BATCH` | Skin each rig separately. Also disable world grouping and the skeleton fast path. |
 | `OPENMW_DISABLE_WORLD_SKIN_BATCH` | Allow per-skeleton groups only. |
 | `OPENMW_DISABLE_SKELETON_FAST_PATH` | Use ordinary skeleton traversal. Per-skeleton groups remain available. World grouping is disabled. |
+| `OPENMW_DISABLE_SHADOW_CULL_CAPTURE` | Fall back to per-cascade shadow map culling and `ShadowsBin` sorting instead of single-pass shadow cull capture. |
+| `OPENMW_DISABLE_WATER_REFLECTION_CULL` | Always render the water reflection RTT pass and disable both off-frustum reflection skipping and GPU occlusion queries. |
+| `OPENMW_DISABLE_WATER_OCCLUSION_QUERY` | Keep CPU off-frustum water reflection skipping, but disable GPU occlusion queries on the water plane. |
 
 The global switch isolates the additional batchers within this fork. Individual
 rigs can still use parallel CPU skinning. Gameplay, other engine changes and

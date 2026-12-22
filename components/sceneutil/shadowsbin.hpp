@@ -2,13 +2,18 @@
 #define OPENMW_COMPONENTS_SCENEUTIL_SHADOWBIN_H
 
 #include <array>
+#include <cstddef>
+#include <optional>
 #include <osgUtil/RenderBin>
+#include <span>
 #include <unordered_set>
 #include <vector>
 
 namespace osg
 {
     class AlphaFunc;
+    class Program;
+    class StateSet;
 }
 
 namespace SceneUtil
@@ -35,6 +40,52 @@ namespace SceneUtil
         }
 
         void sortImplementation() override;
+
+        void reset() override;
+
+        // Where sorting puts the leaves of a state graph that casts shadows.
+        struct Placement
+        {
+            bool mKeepsOwnState = false;
+            const osg::StateSet* mAlphaBlendTest = nullptr;
+            const osg::StateSet* mAlphaFuncShader = nullptr;
+        };
+
+        // The shadow casting leaves of a scene culled once for several shadow maps.
+        class SharedLeaves
+        {
+        public:
+            const std::vector<osgUtil::RenderLeaf*>& get() const { return mLeaves; }
+            void clear();
+
+        private:
+            friend class ShadowsBin;
+
+            struct Group
+            {
+                std::size_t mStateSetPathEnd;
+                std::size_t mLeavesEnd;
+                Placement mPlacement;
+            };
+
+            std::vector<osgUtil::RenderLeaf*> mLeaves;
+            // Empty when the root of the scene is above the shadow map's graph.
+            std::vector<const osg::StateSet*> mSceneRootPath;
+            std::vector<const osg::StateSet*> mStateSetPaths;
+            std::vector<Group> mGroups;
+
+            // Reusable scratch storage across frames to avoid per-frame heap allocations.
+            std::vector<const osg::StateSet*> mScratchPath;
+            std::unordered_set<osgUtil::StateGraph*> mScratchUninteresting;
+            std::vector<osgUtil::StateGraph*> mScratchReturnPath;
+        };
+
+        bool collectLeaves(osgUtil::StateGraph& stateGraph, SharedLeaves& result) const;
+
+        // Adds the leaves where sorting would have put them, so this bin doesn't need sorting anymore.
+        // There has to be one entry for each shared leaf, null if it's outside of this bin's shadow map.
+        bool splice(const SharedLeaves& sharedLeaves, std::span<osgUtil::RenderLeaf* const> shadowMapLeaves,
+            osgUtil::StateGraph& shadowMapStateGraph);
 
         struct State
         {
@@ -71,12 +122,25 @@ namespace SceneUtil
             std::vector<osgUtil::StateGraph*>& returnPath);
 
     private:
+        struct SharedLeavesCollector;
+
         ShadowsBin() {}
+
+        std::optional<Placement> getPlacement(osgUtil::StateGraph* sg,
+            std::unordered_set<osgUtil::StateGraph*>& uninteresting, bool cullFaceOverridden,
+            std::vector<osgUtil::StateGraph*>& returnPath) const;
+
+        // Leaves that don't need their own state are moved to a child of this graph,
+        // so they keep the state set on the root of the scene.
+        static osgUtil::StateGraph* findSceneRoot(osgUtil::StateGraph* stateGraph);
+        static bool isCullFaceOverridden(const osgUtil::StateGraph* sceneRoot);
 
         osg::ref_ptr<osg::StateSet> mNoTestStateSet;
         osg::ref_ptr<osg::StateSet> mShaderAlphaTestStateSet;
 
         Array<osg::ref_ptr<osg::StateSet>> mAlphaFuncShaders;
+
+        bool mSorted = false;
     };
 }
 

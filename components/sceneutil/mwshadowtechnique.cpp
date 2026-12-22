@@ -29,6 +29,7 @@
 #include <sstream>
 #include <vector>
 
+#include "batchsettings.hpp"
 #include "glextensions.hpp"
 #include "shadowsbin.hpp"
 #include "lightmanager.hpp"
@@ -243,7 +244,7 @@ class VDSMCameraCullCallback : public osg::NodeCallback
 {
     public:
 
-        VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope);
+        VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope, ShadowCullCapture& capture);
 
         void operator()(osg::Node*, osg::NodeVisitor* nv) override;
 
@@ -256,11 +257,13 @@ class VDSMCameraCullCallback : public osg::NodeCallback
         osg::ref_ptr<osg::RefMatrix>            _projectionMatrix;
         osg::ref_ptr<osgUtil::RenderStage>      _renderStage;
         osg::Polytope                           _polytope;
+        ShadowCullCapture&                      _capture;
 };
 
-VDSMCameraCullCallback::VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope):
+VDSMCameraCullCallback::VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope, ShadowCullCapture& capture):
     _vdsm(vdsm),
-    _polytope(polytope)
+    _polytope(polytope),
+    _capture(capture)
 {
 }
 
@@ -286,7 +289,8 @@ void VDSMCameraCullCallback::operator()(osg::Node* node, osg::NodeVisitor* nv)
     cv->pushStateSet(_vdsm->getOrCreateShadowsBinStateSet());
     if (_vdsm->getShadowedScene())
     {
-        _vdsm->getShadowedScene()->osg::Group::traverse(*nv);
+        if (!_capture.isActive() || !_capture.cullInto(*cv, *_vdsm->getShadowedScene(), _polytope))
+            _vdsm->getShadowedScene()->osg::Group::traverse(*nv);
     }
     cv->popStateSet();
 #if 1
@@ -1393,6 +1397,17 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
         const bool debug = settings->getDebugDraw();
 
+        ShadowCullCapture::Scope captureScope(_shadowCullCapture);
+        if (numShadowMapsPerLight > 1 && BatchSettings::get().shadowCullCapture)
+        {
+            osg::Matrixd inverseViewMatrix;
+            inverseViewMatrix.invert(viewMatrix);
+            osg::Polytope unionOfShadowMapVolumes(polytope);
+            unionOfShadowMapVolumes.transformProvidingInverse(inverseViewMatrix);
+            unionOfShadowMapVolumes.setupMask();
+            _shadowCullCapture.begin(unionOfShadowMapVolumes);
+        }
+
         // 4. For each light/shadow map
         for (unsigned int sm_i=0; sm_i<numShadowMapsPerLight; ++sm_i)
         {
@@ -1556,7 +1571,7 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             else
                 cropShadowCameraToMainFrustum(frustum, camera, reducedNear, reducedFar, extraPlanes);
 
-            osg::ref_ptr<VDSMCameraCullCallback> vdsmCallback = new VDSMCameraCullCallback(this, local_polytope);
+            osg::ref_ptr<VDSMCameraCullCallback> vdsmCallback = new VDSMCameraCullCallback(this, local_polytope, _shadowCullCapture);
             camera->setCullCallback(vdsmCallback.get());
 
             // 4.3 traverse RTT camera

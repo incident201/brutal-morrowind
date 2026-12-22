@@ -21,6 +21,7 @@
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 
+#include <components/sceneutil/batchsettings.hpp>
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/fog.hpp>
 #include <components/sceneutil/material.hpp>
@@ -297,6 +298,10 @@ namespace MWRender
 
         bool isRenderingNeeded(osgUtil::CullVisitor* cv) override
         {
+            const auto& batchSettings = SceneUtil::BatchSettings::get();
+            if (!batchSettings.waterReflectionCull)
+                return true;
+
             const unsigned int frame = cv && cv->getFrameStamp() ? cv->getFrameStamp()->getFrameNumber() : 0;
             if (mOcclusion && frame > 0)
                 mOcclusion->lastCullFrame.store(frame, std::memory_order_relaxed);
@@ -304,7 +309,8 @@ namespace MWRender
             if (mWaterCulling != nullptr && !mWaterCulling->isVisible())
                 return false;
 
-            if (!cv || !mOcclusion || !mOcclusion->supported.load(std::memory_order_acquire) || Stereo::getStereo())
+            if (!batchSettings.waterOcclusionQuery || !cv || !mOcclusion
+                || !mOcclusion->supported.load(std::memory_order_acquire) || Stereo::getStereo())
             {
                 mHasRenderedOnce = true;
                 return true;
@@ -549,7 +555,9 @@ namespace MWRender
         , mShowWorld(true)
         , mCullCallback(nullptr)
         , mShaderWaterStateSetUpdater(nullptr)
-        , mOcclusion(std::make_shared<WaterOcclusionState>())
+        , mOcclusion(SceneUtil::BatchSettings::get().waterOcclusionQuery
+                  ? std::make_shared<WaterOcclusionState>()
+                  : nullptr)
     {
         mSimulation = std::make_unique<RippleSimulation>(mSceneRoot, resourceSystem);
 

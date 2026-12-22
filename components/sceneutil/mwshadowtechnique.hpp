@@ -33,6 +33,8 @@
 
 #include <components/shader/shadermanager.hpp>
 
+#include "shadowcullcapture.hpp"
+
 // NOLINTBEGIN(readability-identifier-naming)
 
 namespace SceneUtil {
@@ -315,6 +317,8 @@ namespace SceneUtil {
 
         unsigned int                            _worldMask = ~0u;
         unsigned int                            _shadowOnlyMask = 0u;
+
+        ShadowCullCapture                       _shadowCullCapture;
 
         class DebugHUD final : public osg::Referenced
         {
