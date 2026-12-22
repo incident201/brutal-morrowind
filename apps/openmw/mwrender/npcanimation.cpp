@@ -5124,7 +5124,7 @@ namespace MWRender
                 = (kickSmoothstep((0.68f - sFoot) / 0.45f) * 4.5f + deep * 3.5f + ground * 5.5f) * heightScale * dropEnv;
             // Lunge forward once the boot has lowered to floor height so the low
             // kick sweeps horizontally along the floor instead of stomping downward.
-            const float lowAdvance = ground * 15.f * heightScale * kickSmoothstep((kickTime - 0.235f) / 0.095f)
+            const float lowAdvance = ground * 17.f * heightScale * kickSmoothstep((kickTime - 0.235f) / 0.095f)
                 * (1.f - kickSmoothstep((kickTime - 0.40f) / 0.14f));
             const float highStart = osg::DegreesToRadians(9.3f);
             const float high = kickSmoothstep((currentElevRad - highStart) / (levelKickElevation - highStart));
@@ -5158,8 +5158,9 @@ namespace MWRender
             const float baseFootElev = std::atan2(fv.z(), fv.y());
             const float swing = std::max(0.f, baseFootElev - restFootElev);
 
-            // Tuck the knee to clear the floor during the windup.
-            const float cock = deep * kickSmoothstep((kickTime - 0.07f) / 0.11f)
+            // Tuck the knee to clear the floor during the windup, but damp the
+            // high knee lift on steep floor kicks so the shin stays below the camera.
+            const float cock = deep * (1.f - 0.55f * ground) * kickSmoothstep((kickTime - 0.07f) / 0.11f)
                 * (1.f - kickSmoothstep((kickTime - 0.25f) / 0.09f));
             const float sT = sFoot + cock * std::max(0.f, 0.50f - sFoot);
             const float targetFootElev = restFootElev + sT * swing;
@@ -5198,14 +5199,14 @@ namespace MWRender
             footZ += (ankleHeight - footZ) * chamberHigh;
             footY += (chamberY - footY) * chamberHigh * (1.f - extendHigh);
 
-            // A low thrust has to come down *before* it extends. Otherwise the
-            // ankle is already over the target when the boot reaches shin
-            // height and the only remaining motion is into the ground.
+            // A low thrust has to come down *before* it extends and stay down
+            // through the entire forward stride so it neither clips the camera
+            // on windup nor lifts over a prone body at full extension.
             const float skim = kickSmoothstep((down - 40.f) / 13.f);
             const float chamber = kickSmoothstep((kickTime - 0.12f) / 0.115f)
                 * (1.f - kickSmoothstep((kickTime - 0.24f) / 0.095f));
             const float descend = kickSmoothstep((kickTime - 0.15f) / 0.09f)
-                * (1.f - kickSmoothstep((kickTime - 0.315f) / 0.04f));
+                * (1.f - kickSmoothstep((kickTime - 0.39f) / 0.14f));
             const float lowZ = std::max(minAnkleZ + 3.f * heightScale,
                 hip1.z() + (L1 + L2) * std::sin(currentElevRad));
             footZ += (lowZ - footZ) * skim * descend;
@@ -5214,13 +5215,14 @@ namespace MWRender
             // only after descend has brought the boot down to ground height.
             const float stride = ground * kickSmoothstep((kickTime - 0.235f) / 0.09f)
                 * (1.f - kickSmoothstep((kickTime - 0.40f) / 0.14f));
-            const float lowReach = (L1 + L2) * 0.74f;
+            const float lowReach = (L1 + L2) * 0.78f;
             footY += (hip1.y() + lowReach - footY) * stride;
             footY -= (L1 + L2) * skim * 0.30f * chamber;
 
-            // Steeper kicks start the descent earlier and closer to the body.
+            // Steeper kicks fade the high-arc chamber out before floor skimming
+            // takes over so the shin never rises into the downward camera.
             const float arc = kickSmoothstep(down / 23.f)
-                * (1.f - kickSmoothstep((down - 56.f) / 12.f));
+                * (1.f - kickSmoothstep((down - 46.f) / 10.f));
             const float steep = kickSmoothstep((down - 43.f) / 10.f);
             const float chamberWeight = arc * kickSmoothstep((kickTime - 0.06f) / 0.13f)
                 * (1.f - kickSmoothstep((kickTime - (0.32f - 0.13f * steep)) / (0.13f - 0.07f * steep)));

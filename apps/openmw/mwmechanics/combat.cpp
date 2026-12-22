@@ -894,7 +894,7 @@ namespace MWMechanics
             if (actor.isEmpty() || !actor.getClass().isActor() || !actor.getClass().hasInventoryStore(actor))
                 return false;
             const auto* anim = MWBase::Environment::get().getWorld()->getAnimation(actor);
-            return anim && anim->usesCreatureSpecials();
+            return anim && anim->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard);
         }
 
         bool hasAdaptiveGuardMesh(const MWWorld::Ptr& target)
@@ -1353,8 +1353,8 @@ namespace MWMechanics
     {
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
         const auto* blockerAnim = MWBase::Environment::get().getWorld()->getAnimation(blocker);
-        const bool specialBoss = blockerAnim && blockerAnim->usesCreatureSpecials();
-        const bool adaptiveNpc = (usesNpcMelee(blocker) || specialBoss) && blocker != getPlayer()
+        const bool specialGuard = blockerAnim && blockerAnim->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard);
+        const bool adaptiveNpc = (usesNpcMelee(blocker) || specialGuard) && blocker != getPlayer()
             && Settings::game().mDarkMessiahNpcCombat;
         if (adaptiveNpc && !attacker.isEmpty() && (!weapon.isEmpty() || attacker.getClass().isNpc()))
         {

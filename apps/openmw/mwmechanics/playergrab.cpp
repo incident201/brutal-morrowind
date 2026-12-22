@@ -76,13 +76,13 @@ namespace MWMechanics
 
         bool hasGrabRig(const MWWorld::Ptr& actor, const CharacterController& ctrl)
         {
-            return actor.getClass().isNpc() || ctrl.usesCreatureSpecials();
+            return actor.getClass().isNpc() || ctrl.canCreatureSpecialGrab();
         }
 
         bool meleeHandFree(const MWWorld::Ptr& actor)
         {
             if (!actor.getClass().hasInventoryStore(actor))
-                return false;
+                return true;
             auto& inv = actor.getClass().getInventoryStore(actor);
             const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             // A two-handed weapon rests in the right hand during the reach.

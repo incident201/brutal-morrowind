@@ -283,11 +283,10 @@ namespace MWMechanics
         }
 
         // Defer a cast (including a summoned blocker from an enchanted
-        // item) only if a usable one-handed melee weapon won the melee
-        // ratings. Keep potions and the normal flee decision intact.
+        // item) only if a usable melee weapon won the melee ratings.
+        // Keep potions and the normal flee decision intact.
         if (preference == WeaponPreference::CreatureSpecial && !blade.isEmpty()
-            && (dynamic_cast<ActionSpell*>(bestAction.get()) || dynamic_cast<ActionEnchantedItem*>(bestAction.get()))
-            && !(getWeaponType(blade.get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded))
+            && (dynamic_cast<ActionSpell*>(bestAction.get()) || dynamic_cast<ActionEnchantedItem*>(bestAction.get())))
             bestAction = std::make_unique<ActionWeapon>(blade);
 
         if (makeFleeDecision(actor, enemy, antiFleeRating))

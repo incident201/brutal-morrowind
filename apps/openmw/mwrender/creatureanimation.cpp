@@ -32,39 +32,49 @@ namespace MWRender
 
     namespace
     {
-        // The Tribunal warrior and xbase_anim share axes, but not link lengths
-        // or hip parents. Retarget before blending, on private controller copies.
+        // Generalized retargeting of xbase_anim DM combat clips onto non-standard
+        // Bip01 creature rigs (different link lengths, hip/clavicle parents,
+        // extra neck links, or bind-pose root yaw). Retargets before blending
+        // on private controller copies.
         class CreatureActionTrack final : public NifOsg::KeyframeController
         {
             osg::Vec3f mOffset;
-            osg::ref_ptr<const NifOsg::KeyframeController> mSpine;
+            float mTransScale = 0.f;
+            osg::ref_ptr<const NifOsg::KeyframeController> mFoldParent;
             std::optional<osg::Quat> mRoot;
 
         public:
             CreatureActionTrack() = default;
-            explicit CreatureActionTrack(const osg::Matrixf& root)
-                : mOffset(root.getTrans())
-                , mRoot(root.getRotate())
+            explicit CreatureActionTrack(const osg::Matrixf& fixed)
+                : mOffset(fixed.getTrans())
+                , mRoot(fixed.getRotate())
             {
             }
             CreatureActionTrack(const NifOsg::KeyframeController& track, const osg::Vec3f& offset,
-                const NifOsg::KeyframeController* spine)
+                const NifOsg::KeyframeController* foldParent, float transScale = 0.f)
                 : NifOsg::KeyframeController(track, osg::CopyOp::SHALLOW_COPY)
                 , mOffset(offset)
-                , mSpine(spine)
+                , mTransScale(transScale)
+                , mFoldParent(foldParent)
             {
             }
             CreatureActionTrack(const CreatureActionTrack& other, const osg::CopyOp& op)
                 : osg::Object(other, op)
                 , NifOsg::KeyframeController(other, op)
                 , mOffset(other.mOffset)
-                , mSpine(other.mSpine)
+                , mTransScale(other.mTransScale)
+                , mFoldParent(other.mFoldParent)
                 , mRoot(other.mRoot)
             {
             }
             META_Object(MWRender, CreatureActionTrack)
 
-            osg::Vec3f getTranslation(float) const override { return mOffset; }
+            osg::Vec3f getTranslation(float t) const override
+            {
+                if (mTransScale > 0.f)
+                    return NifOsg::KeyframeController::getTranslation(t) * mTransScale;
+                return mOffset;
+            }
 
             KfTransform getCurrentTransformation(osg::NodeVisitor* nv) override
             {
@@ -74,17 +84,276 @@ namespace MWRender
                     return { mOffset, mRoot, {} };
                 const float t = getInputValue(nv);
                 auto pose = sampleTransformation(t);
-                pose.mTranslation = mOffset;
-                // OSG composes child first. Thighs attach directly to the
-                // pelvis here, so fold the missing spine link into each thigh.
-                if (mSpine && pose.mRotation)
-                    if (const auto spine = mSpine->sampleTransformation(t).mRotation)
-                        pose.mRotation = *pose.mRotation * *spine;
+                if (mTransScale > 0.f)
+                {
+                    if (pose.mTranslation)
+                        *pose.mTranslation *= mTransScale;
+                }
+                else
+                    pose.mTranslation = mOffset;
+                // OSG composes child first. When a child attaches one link
+                // higher than in xbase_anim (e.g. Thigh->Pelvis instead of
+                // Thigh->Spine, or Clavicle->Spine2 instead of Clavicle->Neck),
+                // fold the skipped parent's rotation into the child.
+                if (mFoldParent && pose.mRotation)
+                    if (const auto parentRot = mFoldParent->sampleTransformation(t).mRotation)
+                        pose.mRotation = *pose.mRotation * *parentRot;
                 return pose;
             }
         };
 
-        bool retargetCreatureAction(NpcAnimationClip& clip, const Animation::NodeMap& nodes)
+        struct CreatureSpecialRig
+        {
+            bool valid = false;
+            bool thighOnPelvis = false;
+            bool clavicleOnSpine2 = false;
+            bool canKick = false;
+            bool canJump = false;
+            bool canGrab = false;
+            bool canGuard = false;
+            bool canBash = false;
+            float pelvisTransScale = 1.f;
+            osg::Matrixf bip01Canonical;
+            std::string extraNeck;
+            osg::Matrixf extraNeckFixed;
+        };
+
+        float quatAngleDeg(const osg::Quat& a, const osg::Quat& b)
+        {
+            const float dot = std::clamp(std::abs(static_cast<float>(a.asVec4() * b.asVec4())), 0.f, 1.f);
+            return osg::RadiansToDegrees(2.f * std::acos(dot));
+        }
+
+        // Compute world matrix of a node within the skeleton tree (up to root).
+        osg::Matrixf bindWorldMatrix(const osg::MatrixTransform* node, const osg::Node* stopRoot)
+        {
+            osg::Matrixf m = node->getMatrix();
+            const osg::Node* cur = node;
+            while (cur->getNumParents() == 1)
+            {
+                const osg::Node* p = cur->getParent(0);
+                if (!p || p == stopRoot)
+                    break;
+                if (const auto* mt = dynamic_cast<const osg::MatrixTransform*>(p))
+                    m = m * mt->getMatrix();
+                cur = p;
+            }
+            return m;
+        }
+
+        // Canonical xbase_anim bind-pose rotations in OSG row-vector convention.
+        osg::Quat canonicalBip01Rot()
+        {
+            return osg::Quat(osg::PI_2, osg::Z_AXIS);
+        }
+
+        osg::Quat canonicalPelvisLocalRot()
+        {
+            // NIF R = [[0,1,0],[0,0,1],[1,0,0]] -> OSG rows (0,0,1), (1,0,0), (0,1,0).
+            osg::Matrixf m(
+                0.f, 0.f, 1.f, 0.f,
+                1.f, 0.f, 0.f, 0.f,
+                0.f, 1.f, 0.f, 0.f,
+                0.f, 0.f, 0.f, 1.f);
+            return m.getRotate();
+        }
+
+        osg::Quat canonicalWeaponBoneLocalRot()
+        {
+            // NIF R ≈ [[1,0,0],[0,0,-1],[0,1,0]] -> OSG rows (1,0,0), (0,0,1), (0,-1,0).
+            osg::Matrixf m(
+                1.f, 0.f, 0.f, 0.f,
+                0.f, 0.f, 1.f, 0.f,
+                0.f, -1.f, 0.f, 0.f,
+                0.f, 0.f, 0.f, 1.f);
+            return m.getRotate();
+        }
+
+        CreatureSpecialRig classifyCreatureSpecialRig(
+            const Animation::NodeMap& nodes, const osg::Node* root, const ESM::Creature& base, bool hasWeaponSlot)
+        {
+            CreatureSpecialRig rig;
+            const bool pureSwimmer
+                = (base.mFlags & ESM::Creature::Swims) != 0 && (base.mFlags & ESM::Creature::Walks) == 0;
+            if (base.mData.mHealth <= 0 || (base.mFlags & ESM::Creature::Flies) != 0 || pureSwimmer)
+                return rig;
+
+            const auto find = [&](std::string_view name) -> const osg::MatrixTransform* {
+                const auto it = nodes.find(name);
+                return it != nodes.end() ? it->second.get() : nullptr;
+            };
+            const auto isChildOf = [&](const osg::MatrixTransform* child, const osg::MatrixTransform* parent) {
+                return child && parent && child->getNumParents() == 1 && child->getParent(0) == parent;
+            };
+
+            const auto* bip01 = find("Bip01");
+            const auto* pelvis = find("Bip01 Pelvis");
+            const auto* spine = find("Bip01 Spine");
+            const auto* spine1 = find("Bip01 Spine1");
+            const auto* spine2 = find("Bip01 Spine2");
+            const auto* neck = find("Bip01 Neck");
+            const auto* head = find("Bip01 Head");
+            const auto* lClav = find("Bip01 L Clavicle");
+            const auto* rClav = find("Bip01 R Clavicle");
+            const auto* lUpper = find("Bip01 L UpperArm");
+            const auto* rUpper = find("Bip01 R UpperArm");
+            const auto* lFore = find("Bip01 L Forearm");
+            const auto* rFore = find("Bip01 R Forearm");
+            const auto* lHand = find("Bip01 L Hand");
+            const auto* rHand = find("Bip01 R Hand");
+            const auto* lThigh = find("Bip01 L Thigh");
+            const auto* rThigh = find("Bip01 R Thigh");
+            const auto* lCalf = find("Bip01 L Calf");
+            const auto* rCalf = find("Bip01 R Calf");
+            const auto* lFoot = find("Bip01 L Foot");
+            const auto* rFoot = find("Bip01 R Foot");
+
+            if (!isChildOf(pelvis, bip01) || !isChildOf(spine, pelvis) || !isChildOf(spine1, spine)
+                || !isChildOf(spine2, spine1) || !isChildOf(neck, spine2)
+                || !isChildOf(lUpper, lClav) || !isChildOf(rUpper, rClav)
+                || !isChildOf(lFore, lUpper) || !isChildOf(rFore, rUpper)
+                || !isChildOf(lHand, lFore) || !isChildOf(rHand, rFore)
+                || !isChildOf(lCalf, lThigh) || !isChildOf(rCalf, rThigh)
+                || !isChildOf(lFoot, lCalf) || !isChildOf(rFoot, rCalf))
+                return rig;
+
+            // Head may attach directly to Neck, or through one intermediate link (e.g. Bip01 Neck1 on goblins).
+            if (!isChildOf(head, neck))
+            {
+                if (!head || head->getNumParents() != 1)
+                    return rig;
+                const auto* mid = dynamic_cast<const osg::MatrixTransform*>(head->getParent(0));
+                if (!isChildOf(mid, neck) || mid->getName().empty())
+                    return rig;
+                rig.extraNeck = mid->getName();
+                rig.extraNeckFixed = osg::Matrixf::translate(mid->getMatrix().getTrans());
+            }
+
+            // Thighs attach to Spine (xbase_anim) or directly to Pelvis (Almalexia, Dagoth Ur, Hircine, goblins).
+            if (isChildOf(lThigh, pelvis) && isChildOf(rThigh, pelvis))
+                rig.thighOnPelvis = true;
+            else if (isChildOf(lThigh, spine) && isChildOf(rThigh, spine))
+                rig.thighOnPelvis = false;
+            else
+                return rig;
+
+            // Clavicles attach to Neck (standard) or Spine2 (e.g. TR Nocturnals).
+            if (isChildOf(lClav, neck) && isChildOf(rClav, neck))
+                rig.clavicleOnSpine2 = false;
+            else if (isChildOf(lClav, spine2) && isChildOf(rClav, spine2))
+                rig.clavicleOnSpine2 = true;
+            else
+                return rig;
+
+            // Reject rigs whose Bip01 Pelvis is detached from Bip01 (floating ghosts like dwarvenspecter).
+            if (pelvis->getMatrix().getTrans().length() > 2.5f)
+                return rig;
+
+            // Verify standard 3ds Max Character Studio Bip01 local axis conventions:
+            // every core limb/spine segment extends along parent local +X.
+            for (const auto* bone : { spine1, spine2, neck, lFore, rFore, lHand, rHand, lCalf, rCalf, lFoot, rFoot })
+            {
+                osg::Vec3f dir = bone->getMatrix().getTrans();
+                const float len = dir.normalize();
+                if (len < 0.25f || dir.x() < 0.90f)
+                    return rig;
+            }
+
+            // Verify Pelvis local rotation matches xbase_anim (within 20 deg).
+            if (quatAngleDeg(pelvis->getMatrix().getRotate(), canonicalPelvisLocalRot()) > 20.f)
+                return rig;
+
+            const osg::Matrixf bip01World = bindWorldMatrix(bip01, root);
+            const osg::Vec3f bip01Up = bip01World.getRotate() * osg::Vec3f(0.f, 0.f, 1.f);
+            if (bip01Up.z() < 0.80f)
+                return rig;
+
+            // Reject strongly rotated/floating non-facing rigs (dwarvenspecter is 57 deg; Dagoth Ur is 38.5, goblins 41.8).
+            if (quatAngleDeg(bip01World.getRotate(), canonicalBip01Rot()) > 48.f)
+                return rig;
+
+            // Compute bind-pose world proportions & posture.
+            const osg::Vec3f pelvisW = bindWorldMatrix(pelvis, root).getTrans();
+            const osg::Vec3f headW = bindWorldMatrix(head, root).getTrans();
+            const osg::Vec3f lThighW = bindWorldMatrix(lThigh, root).getTrans();
+            const osg::Vec3f lCalfW = bindWorldMatrix(lCalf, root).getTrans();
+            const osg::Vec3f lFootW = bindWorldMatrix(lFoot, root).getTrans();
+            const osg::Vec3f rFootW = bindWorldMatrix(rFoot, root).getTrans();
+
+            const float footZ = std::min(lFootW.z(), rFootW.z());
+            const float pelvisZ = pelvisW.z() - footZ;
+            const float heightZ = headW.z() - footZ;
+            if (pelvisZ < 32.f || heightZ < 55.f)
+                return rig;
+
+            const float scale = std::clamp(base.mScale > 0.f ? base.mScale : 1.f, 0.5f, 3.f);
+            const float effHeight = heightZ * scale;
+
+            osg::Vec3f torsoDir = headW - pelvisW;
+            if (torsoDir.normalize() < 1e-3f)
+                return rig;
+            const float uprightDeg = osg::RadiansToDegrees(std::acos(std::clamp(torsoDir.z(), -1.f, 1.f)));
+
+            osg::Vec3f vTC = lCalfW - lThighW;
+            osg::Vec3f vCF = lFootW - lCalfW;
+            const float kneeBendDeg = (vTC.normalize() > 1e-3f && vCF.normalize() > 1e-3f)
+                ? osg::RadiansToDegrees(std::acos(std::clamp(vTC * vCF, -1.f, 1.f)))
+                : 90.f;
+
+            const bool hasTail = nodes.find("Bip01 Tail") != nodes.end();
+            const bool hasWing = std::ranges::any_of(nodes, [](const auto& node) {
+                return Misc::StringUtils::ciStartsWith(node.first, "Bip01 L Wing")
+                    || Misc::StringUtils::ciStartsWith(node.first, "Bip01 R Wing");
+            });
+
+            // Build canonical Bip01 root matrix: xbase_anim forward rotation + target's hip height.
+            // Zeroing stale XY idle stance offset avoids off-axis kicks/grabs on creatures whose
+            // bind pose was exported from a turned combat stance (e.g. Dagoth Ur, Ash Vampires, goblins).
+            const osg::Vec3f bip01Trans = bip01->getMatrix().getTrans();
+            const float hipZ = std::max(32.f, bip01Trans.z());
+            rig.bip01Canonical = osg::Matrixf::rotate(canonicalBip01Rot())
+                * osg::Matrixf::translate(osg::Vec3f(0.f, 1.8f * std::min(1.f, hipZ / 76.4f), hipZ));
+            rig.pelvisTransScale = std::clamp(hipZ / 76.4f, 0.55f, 1.15f);
+
+            if (hasWeaponSlot)
+            {
+                if (uprightDeg > 56.f || kneeBendDeg > 72.f)
+                    return rig;
+                const auto* weaponBone = find("Weapon Bone");
+                if (!isChildOf(weaponBone, rHand))
+                    return rig;
+                // Reject floating wraiths/ghosts whose Weapon Bone is rotated ~71 deg off xbase_anim.
+                if (quatAngleDeg(weaponBone->getMatrix().getRotate(), canonicalWeaponBoneLocalRot()) > 30.f)
+                    return rig;
+
+                const auto* shieldBone = find("Shield Bone");
+                const bool hasShieldBone = isChildOf(shieldBone, lHand) || isChildOf(shieldBone, lFore);
+
+                rig.valid = true;
+                rig.canKick = true;
+                rig.canJump = true;
+                rig.canGuard = true;
+                rig.canBash = hasShieldBone;
+                // Paired grab requires upright human-sized proportions so hand/player alignment holds.
+                rig.canGrab = uprightDeg <= 22.f && kneeBendDeg <= 45.f && !hasWing
+                    && effHeight >= 88.f && effHeight <= 155.f;
+                return rig;
+            }
+
+            // Unarmed upright humanoids (Vivec, Dagoth Ur, Ash Vampires, Hircine Hunt Aspect,
+            // Ash Ghouls, Spriggans, TR Nocturnals, Herne/Morphoid). Exclude hunched monsters,
+            // elementals/atronachs (upright >= 25 deg), giants (effHeight > 155), and winged beasts.
+            if (uprightDeg > 22.f || kneeBendDeg > 72.f || hasWing || effHeight < 88.f || effHeight > 155.f)
+                return rig;
+
+            rig.valid = true;
+            rig.canKick = true;
+            rig.canGrab = !hasTail && effHeight >= 90.f && effHeight <= 150.f;
+            return rig;
+        }
+
+        bool retargetCreatureAction(
+            NpcAnimationClip& clip, const Animation::NodeMap& nodes, const CreatureSpecialRig& rig)
         {
             const auto& original = *clip.mKeyframes;
             const auto& tracks = original.mKeyframeControllers;
@@ -92,51 +361,110 @@ namespace MWRender
             if (spine == tracks.end() || !tracks.contains("Bip01 Pelvis") || !tracks.contains("Bip01 L Thigh")
                 || !tracks.contains("Bip01 R Thigh") || original.mTextKeys.getGroups().size() != 1)
                 return false;
-            const auto* source = dynamic_cast<const NifOsg::KeyframeController*>(spine->second.get());
-            if (!source)
+            const auto* spineSource = dynamic_cast<const NifOsg::KeyframeController*>(spine->second.get());
+            if (!spineSource)
                 return false;
             // Interpolators cache their last key. Never sample the shared resource.
-            osg::ref_ptr<NifOsg::KeyframeController> parent = osg::clone(source, osg::CopyOp::SHALLOW_COPY);
+            osg::ref_ptr<NifOsg::KeyframeController> spineParent;
+            if (rig.thighOnPelvis)
+                spineParent = osg::clone(spineSource, osg::CopyOp::SHALLOW_COPY);
+
+            osg::ref_ptr<NifOsg::KeyframeController> neckParent;
+            if (rig.clavicleOnSpine2)
+            {
+                const auto neck = tracks.find("Bip01 Neck");
+                if (neck != tracks.end())
+                    if (const auto* neckSource = dynamic_cast<const NifOsg::KeyframeController*>(neck->second.get()))
+                        neckParent = osg::clone(neckSource, osg::CopyOp::SHALLOW_COPY);
+            }
+
             auto result = std::make_shared<SceneUtil::KeyframeHolder>();
             result->mTextKeys = original.mTextKeys;
             auto& out = result->mKeyframeControllers;
-            // The pelvis supplies vertical movement. Do not retain the root
-            // tilt from the last native running frame, or animate the sword
-            // mount which the native KF would never reset on exit.
-            out["Bip01"] = new CreatureActionTrack(nodes.at("bip01")->getMatrix());
+            // Use canonical forward Bip01 orientation + target hip height so
+            // turned bind poses do not skew kicks/grabs, and never animate
+            // weapon/shield mounts that native KFs would not reset on exit.
+            out["Bip01"] = new CreatureActionTrack(rig.bip01Canonical);
+            if (!rig.extraNeck.empty())
+                out[rig.extraNeck] = new CreatureActionTrack(rig.extraNeckFixed);
+
             for (const auto& [name, track] : tracks)
             {
                 if (name == "Bip01" || name == "Shield Bone" || name == "Weapon Bone")
                     continue;
                 const auto node = nodes.find(name);
                 const auto* kf = dynamic_cast<const NifOsg::KeyframeController*>(track.get());
-                if (node == nodes.end() || !kf)
+                if (!kf)
                     return false;
+                if (node == nodes.end())
+                {
+                    if (name.find("Finger") != std::string::npos)
+                        continue;
+                    return false;
+                }
                 if (name == "Bip01 Pelvis")
-                    out[name] = track;
+                {
+                    if (std::abs(rig.pelvisTransScale - 1.f) > 0.03f)
+                        out[name] = new CreatureActionTrack(*kf, osg::Vec3f(), nullptr, rig.pelvisTransScale);
+                    else
+                        out[name] = track;
+                }
                 else
                 {
-                    const bool hip = name == "Bip01 L Thigh" || name == "Bip01 R Thigh";
-                    out[name] = new CreatureActionTrack(*kf, node->second->getMatrix().getTrans(),
-                        hip ? parent.get() : nullptr);
+                    const NifOsg::KeyframeController* fold = nullptr;
+                    if (rig.thighOnPelvis && (name == "Bip01 L Thigh" || name == "Bip01 R Thigh"))
+                        fold = spineParent.get();
+                    else if (rig.clavicleOnSpine2 && (name == "Bip01 L Clavicle" || name == "Bip01 R Clavicle"))
+                        fold = neckParent.get();
+                    out[name] = new CreatureActionTrack(*kf, node->second->getMatrix().getTrans(), fold);
                 }
             }
             clip.mKeyframes = std::move(result);
             return true;
         }
+    }
 
-        bool hasWarriorRig(const Animation::NodeMap& nodes)
+    void Animation::loadCreatureSpecials(const std::string& model, Resource::ResourceSystem* resourceSystem,
+        const ESM::Creature& base, bool hasWeaponSlot)
+    {
+        if (!Settings::game().mUseAdditionalAnimSources)
+            return;
+        const auto rig = classifyCreatureSpecialRig(getNodeMap(), mObjectRoot.get(), base, hasWeaponSlot);
+        if (!rig.valid)
+            return;
+
+        SceneUtil::AnimBlendRules::ParseCache parsed;
+        auto tryLoad = [&](const char* group, uint8_t cap, bool requireGuardKey = false) {
+            const auto path = VFS::Path::toNormalized(std::string("animations/brutal_npc/") + group + ".kf");
+            if (!resourceSystem->getVFS()->exists(path))
+                return;
+            if (requireGuardKey ? getTextKeyTime(std::string(group) + ": brutal guard hold") >= 0.f
+                                : hasAnimation(group))
+                return;
+            NpcAnimationClip clip{ path, {}, {} };
+            clip.load(*resourceSystem, parsed);
+            if (clip.mKeyframes && clip.mKeyframes->mTextKeys.hasGroupStart(group)
+                && retargetCreatureAction(clip, getNodeMap(), rig))
+                addCreatureSpecial(clip, model, cap);
+        };
+
+        if (rig.canKick)
+            tryLoad("brutal_npc_kick", CreatureSpecial_Kick);
+        if (rig.canJump)
+            tryLoad("brutal_npc_attack_jump", CreatureSpecial_Jump);
+        if (rig.canGrab)
+            tryLoad("brutal_npc_grab", CreatureSpecial_Grab);
+        if (rig.canGuard)
         {
-            const auto link = [&](std::string_view name, std::string_view parent) {
-                const auto it = nodes.find(name);
-                const auto up = nodes.find(parent);
-                return it != nodes.end() && up != nodes.end() && it->second->getNumParents() == 1
-                    && it->second->getParent(0) == up->second.get();
-            };
-            return link("Bip01 Pelvis", "Bip01") && link("Bip01 Spine", "Bip01 Pelvis")
-                && link("Bip01 L Thigh", "Bip01 Pelvis") && link("Bip01 R Thigh", "Bip01 Pelvis")
-                && link("Weapon Bone", "Bip01 R Hand") && link("Bip01 L Hand", "Bip01 L Forearm");
+            tryLoad("brutal_weapon_guard", CreatureSpecial_Guard, true);
+            tryLoad("brutal_weapon_guard_2c", CreatureSpecial_Guard, true);
+            tryLoad("brutal_weapon_guard_2w", CreatureSpecial_Guard, true);
+            tryLoad("brutal_parrybroken", CreatureSpecial_Guard);
+            if (rig.canBash)
+                tryLoad("shield", CreatureSpecial_Guard, true);
         }
+        if (rig.canBash)
+            tryLoad("brutal_npc_bash", CreatureSpecial_Bash);
     }
 
     CreatureAnimation::CreatureAnimation(
@@ -149,11 +477,15 @@ namespace MWRender
         {
             setObjectRoot(model, false, false, true);
 
-            if ((ref->mBase->mFlags & ESM::Creature::Bipedal))
+            const bool bipedal = (ref->mBase->mFlags & ESM::Creature::Bipedal) != 0;
+            if (bipedal)
                 addAnimSource(Settings::models().mXbaseanim.get(), model);
 
             if (animated)
                 addAnimSource(model, model);
+
+            if (animated || bipedal)
+                loadCreatureSpecials(model, resourceSystem, *ref->mBase, false);
         }
     }
 
@@ -169,7 +501,8 @@ namespace MWRender
         {
             setObjectRoot(model, true, false, true);
 
-            if ((ref->mBase->mFlags & ESM::Creature::Bipedal))
+            const bool bipedal = (ref->mBase->mFlags & ESM::Creature::Bipedal) != 0;
+            if (bipedal)
                 addAnimSource(Settings::models().mXbaseanim.get(), model);
 
             if (animated)
@@ -178,25 +511,10 @@ namespace MWRender
             // Establish compatibility once in bind pose. The player can change
             // the animation setting later, when the joint transforms have moved.
             if (Settings::game().mUseAdditionalAnimSources && ref->mBase->mData.mHealth > 0
-                && (ref->mBase->mFlags & ESM::Creature::Bipedal)
-                && !(ref->mBase->mFlags & ESM::Creature::Flies) && hasHumanoidRig())
+                && bipedal && !(ref->mBase->mFlags & ESM::Creature::Flies) && hasHumanoidRig())
                 mNpcPairedModel = model;
-            else if (animated && Settings::game().mUseAdditionalAnimSources
-                && model == "meshes/r/xalmelexia_warrior.nif" && hasWarriorRig(getNodeMap()))
-            {
-                SceneUtil::AnimBlendRules::ParseCache parsed;
-                for (const char* group : { "brutal_npc_attack_jump", "brutal_npc_kick", "brutal_npc_grab",
-                         "brutal_weapon_guard", "brutal_parrybroken" })
-                {
-                    const auto path = VFS::Path::toNormalized(std::string("animations/brutal_npc/") + group + ".kf");
-                    if (!resourceSystem->getVFS()->exists(path) || hasAnimation(group))
-                        continue;
-                    NpcAnimationClip clip{ path, {}, {} };
-                    clip.load(*resourceSystem, parsed);
-                    if (clip.mKeyframes && clip.mKeyframes->mTextKeys.hasGroupStart(group) && retargetCreatureAction(clip, getNodeMap()))
-                        addCreatureSpecial(clip, model);
-                }
-            }
+            else if (animated || bipedal)
+                loadCreatureSpecials(model, resourceSystem, *ref->mBase, true);
 
             equipmentChanged();
         }
@@ -225,12 +543,12 @@ namespace MWRender
                 return false;
             return std::abs(it->second->getMatrix().getTrans().length() - length) <= tolerance;
         };
-        // Digitigrade and winged creatures need their own idle/footwork.
+        // Digitigrade rigs need their own idle/footwork. Non-flying decorative wings
+        // on exact xbase_anim rigs (e.g. TR Dark Seducer) are allowed since caller
+        // already rejects ESM::Creature::Flies.
+        const bool hasShieldBone = link("Shield Bone", "Bip01 L Hand", 5.2f, 1.f)
+            || link("Shield Bone", "Bip01 L Forearm", 12.f, 6.f);
         if (hasNode("Bip01 Tail")
-            || std::ranges::any_of(nodes, [](const auto& node) {
-                   return Misc::StringUtils::ciStartsWith(node.first, "Bip01 L Wing")
-                       || Misc::StringUtils::ciStartsWith(node.first, "Bip01 R Wing");
-               })
             || !link("Bip01 Pelvis", "Bip01", 0.f, 2.f)
             || !link("Bip01 Spine", "Bip01 Pelvis", 7.6f, .8f)
             || !link("Bip01 Spine1", "Bip01 Spine", 8.4f, .8f)
@@ -238,7 +556,7 @@ namespace MWRender
             || !link("Bip01 Neck", "Bip01 Spine2", 10.4f, 1.f)
             || !link("Bip01 Head", "Bip01 Neck", 5.f, .8f)
             || !link("Weapon Bone", "Bip01 R Hand", 6.7f, 1.f)
-            || !link("Shield Bone", "Bip01 L Hand", 5.2f, 1.f))
+            || !hasShieldBone)
             return false;
         for (const std::string side : { "Bip01 L ", "Bip01 R " })
         {
@@ -344,7 +662,7 @@ namespace MWRender
 
     int CreatureWeaponAnimation::getPartForNodePath(const osg::NodePath& path) const
     {
-        if (mCreatureMelee || mCreatureSpecials)
+        if (mCreatureMelee || hasCreatureSpecialCap(CreatureSpecial_Guard))
             for (auto part : { ESM::PRT_Weapon, ESM::PRT_Shield })
                 if (const auto* item = getPartNode(part); item && std::find(path.begin(), path.end(), item) != path.end())
                     return part;
@@ -569,7 +887,7 @@ namespace MWRender
     osg::Vec3f CreatureWeaponAnimation::runAnimation(float duration)
     {
         osg::Vec3f ret = ActorAnimation::runAnimation(duration);
-        if (mCreatureMelee || mCreatureSpecials)
+        if (mCreatureMelee || hasCreatureSpecialCap(CreatureSpecial_Guard))
         {
             updateNpcGuardPose(duration);
             updateNpcTwoHandGuardPose(duration);

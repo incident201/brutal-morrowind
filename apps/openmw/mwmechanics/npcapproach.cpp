@@ -61,11 +61,12 @@ namespace MWMechanics
                 if (travel.length() > 480.f * plan.flight)
                     return false;
                 const float vz = std::sqrt(2.f * gravity * plan.lift);
-                auto prev = start;
+                auto prev = start + up * 2.f;
                 for (int i = 1; i <= 10; ++i)
                 {
                     const float t = i * .1f * plan.flight;
-                    const auto next = start + travel * (i * .1f) + up * (t * (vz - .5f * gravity * t));
+                    const auto next = start + travel * (i * .1f)
+                        + up * (t * (vz - .5f * gravity * t) + (i < 10 ? 2.f : 0.f));
                     if (!clear(prev, next))
                         return false;
                     prev = next;
@@ -138,7 +139,9 @@ namespace MWMechanics
         const bool openGroundJump = !ledge && !barrier.mHit && !lunge && openGroundLeap && !chasing;
         if (openGroundJump && distance < MinOpenLeapDistance)
             return {};
-        float strike = std::clamp(reach * .62f, 58.f, 84.f);
+        const auto targetHalf = path.world->getHalfExtents(target);
+        const float minSeparation = path.radius + std::max(targetHalf.x(), targetHalf.y()) + 6.f;
+        float strike = std::max(minSeparation, std::clamp(reach * .62f, 58.f, 84.f));
         float twiceObstacleCenter = 0.f;
         if (barrier.mHit)
         {
@@ -198,7 +201,7 @@ namespace MWMechanics
         while (p.run > 0.f && !path.supported(start + p.direction * p.run))
             p.run = std::max(0.f, p.run - 10.f);
         const auto takeoff = start + p.direction * p.run;
-        if (p.run > 0.f && !path.clear(start, takeoff))
+        if (p.run > 0.f && !path.clear(start + up * 4.f, takeoff + up * 4.f))
             return {};
         const float uphillMin = p.drop < 0.f ? (-p.drop + 30.f) : 0.f;
         if (barrier.mHit)

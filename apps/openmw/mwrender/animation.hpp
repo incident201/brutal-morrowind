@@ -30,6 +30,7 @@
 
 namespace ESM
 {
+    struct Creature;
     struct Light;
     struct MagicEffect;
 }
@@ -358,7 +359,7 @@ namespace MWRender
         bool mCreatureMelee = false;
         // A custom rig can borrow selected full-body actions without replacing
         // its own attacks, locomotion, hit reactions or guard geometry.
-        bool mCreatureSpecials = false;
+        uint8_t mCreatureSpecialCaps = 0;
         // Only bind the family an NPC actually equips. Controllers are local to the skeleton.
         std::string mNpcPairedFamily;
         float mNpcWeaponTip = 0.f;
@@ -430,7 +431,9 @@ namespace MWRender
         std::shared_ptr<AnimSource> addSingleAnimSource(
             VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly = false,
             AnimSourceBatch* batch = nullptr);
-        void addCreatureSpecial(NpcAnimationClip& clip, const std::string& baseModel);
+        void addCreatureSpecial(NpcAnimationClip& clip, const std::string& baseModel, uint8_t cap);
+        void loadCreatureSpecials(const std::string& model, Resource::ResourceSystem* resourceSystem,
+            const ESM::Creature& base, bool hasWeaponSlot);
         void useIdleShieldArm(const std::shared_ptr<AnimSource>& strikes);
 
         /** Adds an additional light to the given node using the specified ESM record. */
@@ -510,7 +513,18 @@ namespace MWRender
         // playing states those clips redefine; true when that changes the clips in use.
         bool setBrutalWounded(bool wounded);
         bool setNpcCombatWalking(bool inCombat);
+        enum CreatureSpecialCap : uint8_t
+        {
+            CreatureSpecial_None = 0,
+            CreatureSpecial_Kick = 1 << 0,
+            CreatureSpecial_Jump = 1 << 1,
+            CreatureSpecial_Grab = 1 << 2,
+            CreatureSpecial_Guard = 1 << 3,
+            CreatureSpecial_Bash = 1 << 4,
+        };
+
         bool usesCreatureSpecials() const;
+        bool hasCreatureSpecialCap(uint8_t cap) const;
         bool usesCreatureMelee() const { return mCreatureMelee; }
         std::string_view getNpcPairedFamily() const { return mNpcPairedFamily; }
         float getNpcWeaponTip() const { return mNpcWeaponTip; }

@@ -275,6 +275,20 @@ namespace MWMechanics
             return wt->mWeaponClass == ESM::WeaponType::Melee && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
         }
 
+        bool isMeleeWeapon(const ESM::Weapon* weapon)
+        {
+            if (!weapon)
+                return false;
+            const auto* wt = getWeaponType(weapon->mData.mType);
+            return wt && wt->mWeaponClass == ESM::WeaponType::Melee;
+        }
+
+        bool isCreatureSpecialBoss(const MWWorld::Ptr& actor)
+        {
+            const auto& stats = actor.getClass().getCreatureStats(actor);
+            return stats.getLevel() >= 25 || stats.getHealth().getBase() >= 450.f;
+        }
+
         float npcDodgeSkillScale(const MWWorld::Ptr& actor)
         {
             if (!usesNpcMelee(actor))
@@ -884,7 +898,8 @@ namespace MWMechanics
                 && storage.mDmRetreatPursuit >= .45f && storage.mDmRetreatPursuit < 1.25f
                 && characterController.hasPairedNpcAction(BrutalNpcAction::AttackLong);
             const bool chase = earlyLunge || (storage.mDmRetreatPursuit >= 1.25f && storage.mDmTargetAwaySpeed > 24.f);
-            const float leapOdds = characterController.usesCreatureSpecials() ? .75f : .45f;
+            const bool specialBoss = characterController.usesCreatureSpecials() && isCreatureSpecialBoss(actor);
+            const float leapOdds = specialBoss ? .75f : .45f;
             const bool openLeap = !spear && !chase && advancing && storage.mLOS
                 && !isTargetMagicallyHidden(target)
                 && NpcApproach::canOpenGroundLeap(actor, *meleeWeapon)
@@ -901,8 +916,8 @@ namespace MWMechanics
             zTurn(actor, getZAngleToDir(plan.direction));
             storage.mDmRetreatPursuit = 0.f;
             actorStats.mBrutalNextApproach = simNow
-                + (characterController.usesCreatureSpecials() ? (4.5f + 2.5f * Misc::Rng::rollProbability(rng))
-                                                              : (5.5f + 3.5f * Misc::Rng::rollProbability(rng)));
+                + (specialBoss ? (4.5f + 2.5f * Misc::Rng::rollProbability(rng))
+                               : (5.5f + 3.5f * Misc::Rng::rollProbability(rng)));
             // Cover windup, real flight, contact and a short margin.
             const float reserve = plan.jump() ? std::max(1.9f, plan.flight + .8f) : 1.f;
             receiver.mBrutalLeapReservedUntil = simNow + reserve;
@@ -1073,13 +1088,17 @@ namespace MWMechanics
                         || (hasKickClip && storage.mDmMeleeKickCooldown <= 0.f
                             && !anotherNpcKicking(target, simNow)));
                 const auto* weapon = storage.mCurrentAction->getWeapon();
-                const bool specialApproach = characterController.usesCreatureSpecials()
-                    && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged) && isOneHandedMeleeWeapon(weapon)
+                const bool specialApproach = characterController.canCreatureSpecialJump()
+                    && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged)
+                    && isMeleeWeapon(weapon) && weapon->mData.mType != ESM::WeaponType::SpearTwoWide
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump);
+                const bool specialCloseKick = characterController.canCreatureSpecialKick()
+                    && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged) && hasKickClip;
                 const float currentGap = getDistanceToBounds(actor, target);
-                const bool closeInEligible = (brutalMelee || specialApproach) && !isBrutalWoundedNpc(actor)
-                    && breakerReady && storage.mLOS;
-                const bool closeInMixupFighter = holdsTwoHanded(actor) || specialApproach;
+                const bool closeInEligible = (brutalMelee || specialApproach || specialCloseKick)
+                    && !isBrutalWoundedNpc(actor) && breakerReady && storage.mLOS;
+                const bool closeInMixupFighter = holdsTwoHanded(actor) || specialApproach
+                    || (specialCloseKick && isCreatureSpecialBoss(actor));
                 if (closeInEligible && closeInMixupFighter && currentGap > 58.f
                     && currentGap <= storage.mAttackRange + 45.f
                     && simNow >= storage.mDmCloseInCooldownUntil
@@ -2374,7 +2393,7 @@ namespace MWMechanics
                 auto preference = storage.mArcher.preferBlade(actor, target)
                     ? WeaponPreference::ArcherBackup : WeaponPreference::Default;
                 // A cast can occupy the entire approach window. Keep
-                // the sword drawn while a jump or guard break is available.
+                // the weapon drawn while a jump or guard break is available.
                 if (characterController.usesCreatureSpecials() && !blockNativeActions
                     && !(luaControls && luaControls->mBrutalExternalAiSuppress) && !isTargetMagicallyHidden(target))
                 {
@@ -2382,16 +2401,19 @@ namespace MWMechanics
                     const auto delta = target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3();
                     const float distance = std::hypot(delta.x(), delta.y());
                     const float gap = getDistanceToBounds(actor, target);
-                    const bool leap = distance >= NpcApproach::MinOpenLeapDistance && distance <= NpcApproach::MaxDistance
+                    const bool leap = characterController.canCreatureSpecialJump()
+                        && distance >= NpcApproach::MinOpenLeapDistance && distance <= NpcApproach::MaxDistance
                         && delta.z() <= 48.f
                         && world->getTimeManager()->getSimulationTime() >= stats.mBrutalNextApproach
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump)
                         && world->isOnGround(actor) && world->isOnGround(target);
-                    const bool kick = (target.getClass().getCreatureStats(target).mBrutalBlockRaised
+                    const bool kick = characterController.canCreatureSpecialKick()
+                        && (target.getClass().getCreatureStats(target).mBrutalBlockRaised
                             || storage.mDmClosingForGuardBreak)
                         && gap <= 110.f && storage.mDmMeleeKickCooldown <= 0.f
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
-                    const bool closeMelee = gap <= 175.f && stats.getDrawState() == DrawState::Weapon;
+                    const bool closeMelee = isCreatureSpecialBoss(actor)
+                        && gap <= 175.f && stats.getDrawState() == DrawState::Weapon;
                     drawingForLeap = leap && !characterController.readyToStartAttack();
                     if (leap || kick || closeMelee)
                         preference = WeaponPreference::CreatureSpecial;
@@ -2453,13 +2475,14 @@ namespace MWMechanics
             && isMeleeWeaponAction(currentAction.get(), isRangedCombat);
         if (!dmMelee)
         {
-            // At a sprint she covers the gap before finishing the draw or slams
-            // through the player between swings. Walk when already in close melee
-            // unless chasing a retreating opponent or closing in for a kick.
+            // Fast special-rig bosses cover the gap before finishing the draw or
+            // slam through the player between swings. Walk when already in close
+            // melee unless chasing a retreating opponent or closing in for a kick.
             const bool specialClosePace = characterController.usesCreatureSpecials()
-                && isOneHandedMeleeWeapon(weapon) && !isRangedCombat
-                && distToTarget <= 185.f && !storage.mDmTargetWithdrawing && !storage.mDmClosingForGuardBreak;
-            const bool walk = (drawingForLeap && isOneHandedMeleeWeapon(weapon)) || specialClosePace;
+                && !isRangedCombat && (!weapon || isMeleeWeapon(weapon))
+                && distToTarget <= 185.f && !storage.mDmTargetWithdrawing && !storage.mDmClosingForGuardBreak
+                && (isCreatureSpecialBoss(actor) || stats.getAttribute(ESM::Attribute::Speed).getModified() >= 60.f);
+            const bool walk = (drawingForLeap && isMeleeWeapon(weapon)) || specialClosePace;
             stats.setMovementFlag(CreatureStats::Flag_Run,
                 !walk && (!darkMessiahMelee(actor, isRangedCombat) || distToTarget > rangeAttack + DmYellowZone));
         }
@@ -4032,7 +4055,7 @@ namespace MWMechanics
                 const bool darkMessiah = darkMessiahMelee(actor, distantCombat) && meleeAction;
                 auto& stats = actor.getClass().getCreatureStats(actor);
                 const bool specials = characterController.usesCreatureSpecials() && meleeAction
-                    && isOneHandedMeleeWeapon(weapon);
+                    && (!weapon || isMeleeWeapon(weapon));
                 const bool dmMeleeActive = (darkMessiah || specials) && !isBrutalWoundedNpc(actor) && !mDmRecoveryAttack
                     && !target.isEmpty();
                 const bool oneHanded = dmMeleeActive && isOneHandedMeleeWeapon(weapon);

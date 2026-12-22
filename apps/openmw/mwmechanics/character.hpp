@@ -593,6 +593,11 @@ namespace MWMechanics
         void cancelMissileWindup();
         bool usesNpcMeleeRig() const;
         bool usesCreatureSpecials() const;
+        bool canCreatureSpecialKick() const;
+        bool canCreatureSpecialJump() const;
+        bool canCreatureSpecialGrab() const;
+        bool canCreatureSpecialGuard() const;
+        bool canCreatureSpecialBash() const;
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
         bool hasPairedNpcAction(BrutalNpcAction action) const;
         float getNpcPairedReach() const;

@@ -1124,7 +1124,8 @@ namespace MWRender
                     part=npc->getPartForNodePath(intersection.nodePath);
                     if (melee && part == ESM::PRT_Shield && Settings::game().mDarkMessiahNpcCombat
                         && *hitPtr != MWMechanics::getPlayer()
-                        && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee() || npc->usesCreatureSpecials()))
+                        && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()
+                            || npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
                     {
                         const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
                         if (((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
@@ -1700,7 +1701,7 @@ namespace MWRender
                 const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
                 if (!npc || !npc->hasNpcGuardMeshForCombat()
                     || (!actor.getClass().isNpc() && !actor.getClass().isBipedal(actor)
-                        && !npc->usesCreatureSpecials()))
+                        && !npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
                     continue;
                 const auto guard = npc->traceNpcGuardMeshForCombat(origin, origin + segment * closest);
                 if (!guard || !std::isfinite(guard->gap) || guard->gap > MWMechanics::sNpcGuardContactMargin)

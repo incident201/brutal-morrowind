@@ -2921,7 +2921,8 @@ namespace MWMechanics
             reason = "actor must be standing on ground";
             return false;
         }
-        if (!ctrl.usesNpcMeleeRig() && !(ctrl.usesCreatureSpecials() && (move == "jump" || move == "kick")))
+        if (!ctrl.usesNpcMeleeRig()
+            && !(ctrl.usesCreatureSpecials() && (move == "jump" || move == "kick" || move == "bash")))
         {
             reason = "actor's rig does not support this Dark Messiah combat move";
             return false;
@@ -2944,15 +2945,18 @@ namespace MWMechanics
         if (horizDist > 1e-3f)
             world->rotateObject(npc, { 0.f, 0.f, std::atan2(delta.x(), delta.y()) });
 
-        auto& inv = npc.getClass().getInventoryStore(npc);
-        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         const ESM::Weapon* meleeWeapon = nullptr;
-        if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+        if (npc.getClass().hasInventoryStore(npc))
         {
-            const auto* w = right->get<ESM::Weapon>()->mBase;
-            const auto* wt = getWeaponType(w->mData.mType);
-            if (wt && wt->mWeaponClass == ESM::WeaponType::Melee)
-                meleeWeapon = w;
+            auto& inv = npc.getClass().getInventoryStore(npc);
+            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+            {
+                const auto* w = right->get<ESM::Weapon>()->mBase;
+                const auto* wt = getWeaponType(w->mData.mType);
+                if (wt && wt->mWeaponClass == ESM::WeaponType::Melee)
+                    meleeWeapon = w;
+            }
         }
 
         if (move == "jump")
@@ -3024,9 +3028,14 @@ namespace MWMechanics
 
         if (move == "bash")
         {
-            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-            const bool hasShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId
-                && left->get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+            bool hasShield = false;
+            if (npc.getClass().hasInventoryStore(npc))
+            {
+                const auto& inv = npc.getClass().getInventoryStore(npc);
+                const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                hasShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId
+                    && left->get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+            }
             const bool twoHanded = meleeWeapon && (getWeaponType(meleeWeapon->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
             if (!hasShield || twoHanded)
             {

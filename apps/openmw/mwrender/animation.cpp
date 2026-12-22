@@ -1595,22 +1595,27 @@ namespace MWRender
             loadAdditionalAnimations(kfname, baseModel);
     }
 
-    void Animation::addCreatureSpecial(NpcAnimationClip& clip, const std::string& baseModel)
+    void Animation::addCreatureSpecial(NpcAnimationClip& clip, const std::string& baseModel, uint8_t cap)
     {
         AnimSourceBatch batch;
         batch.mPrepared = &clip;
         batch.mCreatureSpecial = true;
         if (addSingleAnimSource(clip.mName, baseModel, false, &batch))
-            mCreatureSpecials = true;
+            mCreatureSpecialCaps |= cap;
     }
 
     bool Animation::usesCreatureSpecials() const
     {
-        if (!mCreatureSpecials)
+        if (mCreatureSpecialCaps == CreatureSpecial_None)
             return false;
         const auto& game = Settings::game();
         return game.mBrutalEnabled && game.mDarkMessiahNpcCombat
             && game.mUseAdditionalAnimSources && !game.mBrutalClassicNpcAnimations;
+    }
+
+    bool Animation::hasCreatureSpecialCap(uint8_t cap) const
+    {
+        return (mCreatureSpecialCaps & cap) != 0 && usesCreatureSpecials();
     }
 
     osg::MatrixTransform* Animation::getBoneTransform(std::string_view bone)
@@ -1931,7 +1936,7 @@ namespace MWRender
 
         mAccumCtrl = nullptr;
 
-        mCreatureSpecials = false;
+        mCreatureSpecialCaps = CreatureSpecial_None;
         mSupportedAnimations.clear();
         mSupportedDirections.clear();
         mAnimSources.clear();
@@ -1985,7 +1990,7 @@ namespace MWRender
     {
         // A creature can learn its one-handed set after the paired set.
         // Overlapping hit and attack names must not depend on load order.
-        if (source.mCreatureMeleeSource && mCreatureSpecials)
+        if (source.mCreatureMeleeSource && mCreatureSpecialCaps != CreatureSpecial_None)
             return usesCreatureSpecials();
         if (source.mCreatureMeleeSource && (!mCreatureMelee
                 || source.mNpcPairedFamily.empty() != mNpcPairedFamily.empty()
@@ -2042,7 +2047,7 @@ namespace MWRender
     {
         return mSupportedAnimations.contains(anim)
             || (mNpcMeleeGroups.contains(anim)
-                && (mCreatureSpecials ? usesCreatureSpecials() : !mCreatureMelee
+                && (mCreatureSpecialCaps != CreatureSpecial_None ? usesCreatureSpecials() : !mCreatureMelee
                     || mPtr.getClass().getCreatureStats(mPtr).getDrawState() == MWMechanics::DrawState::Weapon));
     }
 
@@ -3209,7 +3214,7 @@ namespace MWRender
                     || stateData.mGroupname.starts_with("run") || stateData.mGroupname.starts_with("turn")
                     || stateData.mGroupname.starts_with("idle") || stateData.mGroupname.starts_with("sneak");
                 const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty()
-                    && (mPtr.getClass().isNpc() || mCreatureMelee || mCreatureSpecials)
+                    && (mPtr.getClass().isNpc() || mCreatureMelee || hasCreatureSpecialCap(CreatureSpecial_Guard))
                     && stateData.mStartKey == "brutal guard hold";
                 const auto poseRules = npcFallbackHistory
                     ? npcFallbackPoseRules(npcLocomotion, blendMask == 0 && stateData.mGroupname.starts_with("weapon"))

@@ -1278,6 +1278,31 @@ namespace MWMechanics
         return mAnimation && mAnimation->usesCreatureSpecials();
     }
 
+    bool CharacterController::canCreatureSpecialKick() const
+    {
+        return mAnimation && mAnimation->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Kick);
+    }
+
+    bool CharacterController::canCreatureSpecialJump() const
+    {
+        return mAnimation && mAnimation->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Jump);
+    }
+
+    bool CharacterController::canCreatureSpecialGrab() const
+    {
+        return mAnimation && mAnimation->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Grab);
+    }
+
+    bool CharacterController::canCreatureSpecialGuard() const
+    {
+        return mAnimation && mAnimation->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard);
+    }
+
+    bool CharacterController::canCreatureSpecialBash() const
+    {
+        return mAnimation && mAnimation->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Bash);
+    }
+
     bool CharacterController::usesBrutalNpcMeleeMovement() const
     {
         const auto& cls = mPtr.getClass();
@@ -7395,7 +7420,7 @@ namespace MWMechanics
             mAnimation->disable(mBrutalNpcGuardGroup);
         mBrutalNpcGuardGroup.clear();
         stats.mBrutalNpcGuardRequested = stats.mBrutalBlockRaised = stats.mBrutalParry = false;
-        const bool adaptive = (usesNpcMeleeRig() || usesCreatureSpecials()) && Settings::game().mDarkMessiahNpcCombat;
+        const bool adaptive = (usesNpcMeleeRig() || canCreatureSpecialGuard()) && Settings::game().mDarkMessiahNpcCombat;
         if (!adaptive)
             stats.mBrutalFastPressure = 0;
         stats.mBrutalGuardBreakingAttack = false;
@@ -7942,7 +7967,8 @@ namespace MWMechanics
                 || action == BrutalNpcAction::WeaponCheck);
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
             || (!usesNpcMeleeRig() && !(usesCreatureSpecials()
-                && (action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::MeleeKick)))
+                && (action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::MeleeKick
+                    || action == BrutalNpcAction::ShieldBash)))
             || mPtr == getPlayer()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
             || (mBrutalNpcAction != BrutalNpcAction::None && !interruptDodge && !forced))
@@ -8008,8 +8034,13 @@ namespace MWMechanics
         if ((!rangedDodge && wt->mWeaponClass != ESM::WeaponType::Melee) || (!unarmed && mWeapon.isEmpty()))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
-        if (!oneHanded && usesCreatureSpecials())
-            return false;
+        if (usesCreatureSpecials() && !usesNpcMeleeRig())
+        {
+            if (action == BrutalNpcAction::AttackJump && (unarmed || mWeaponTypeId == ESM::WeaponType::SpearTwoWide))
+                return false;
+            if (action == BrutalNpcAction::ShieldBash && !oneHanded)
+                return false;
+        }
         // A two-handed fighter can only borrow moves that were actually
         // baked for this grip. In particular there is no 1H combo fallback.
         const bool paired = !oneHanded && !unarmed && hasPairedNpcAction(action);
@@ -8024,20 +8055,25 @@ namespace MWMechanics
         if (!oneHanded && !paired && !approach && !dodge && action != BrutalNpcAction::MeleeKick)
             return false;
 
-        const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
-        if (!unarmed)
-        {
-            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-            if (right == inv.end() || *right != mWeapon)
-                return false;
-        }
-
         ESM::RefNum shieldRef;
-        const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-        const bool hasShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId
-            && updateCarriedLeftVisible(mWeaponTypeId);
-        if (hasShield)
-            shieldRef = left->getCellRef().getRefNum();
+        bool hasShield = false;
+        if (mPtr.getClass().hasInventoryStore(mPtr))
+        {
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            if (!unarmed)
+            {
+                const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                if (right == inv.end() || *right != mWeapon)
+                    return false;
+            }
+            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            hasShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId
+                && updateCarriedLeftVisible(mWeaponTypeId);
+            if (hasShield)
+                shieldRef = left->getCellRef().getRefNum();
+        }
+        else if (!unarmed)
+            return false;
         if ((action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::BlockAttack) && !hasShield)
             return false;
 
@@ -9981,7 +10017,7 @@ namespace MWMechanics
             : "brutal_weapon_guard";
         const bool hasGuardPose = mAnimation->hasAnimation(group)
             && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
-        const bool able = (usesNpcMeleeRig() || usesCreatureSpecials()) && Settings::game().mDarkMessiahNpcCombat
+        const bool able = (usesNpcMeleeRig() || canCreatureSpecialGuard()) && Settings::game().mDarkMessiahNpcCombat
             && stats.mBrutalNpcGuardRequested && now < stats.mBrutalGuardUntil
             && now >= stats.mBrutalGuardBrokenUntil
             && !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown()
@@ -10829,7 +10865,7 @@ namespace MWMechanics
     bool CharacterController::readyToStartBrutalGuard() const
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (!(usesNpcMeleeRig() || usesCreatureSpecials()) || !Settings::game().mDarkMessiahNpcCombat
+        if (!(usesNpcMeleeRig() || canCreatureSpecialGuard()) || !Settings::game().mDarkMessiahNpcCombat
             || mBrutalNpcAction != BrutalNpcAction::None
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
