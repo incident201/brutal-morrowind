@@ -246,14 +246,14 @@ namespace MWRender
         if (frameState.mClear)
         {
             GLint prevFbo = 0;
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFbo);
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prevFbo);
             for (const auto& fbo : mFBOs)
             {
                 fbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
                 glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
                 glClear(GL_COLOR_BUFFER_BIT);
             }
-            ext.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+            ext.glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(prevFbo));
             if (mUseCompute)
                 ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
             if (!frameState.mSimulate)
