@@ -1066,8 +1066,13 @@ namespace MWLua
                     if (caps.canBisect)
                         waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
                     limbContact = classifyMeleeLimbContact(*animation, caps, hitPos, contactPart);
-                    const bool protectedPart = contactPart == ESM::PRT_Shield || contactPart == ESM::PRT_Head
-                        || contactPart == ESM::PRT_Hair || contactPart == ESM::PRT_Neck
+                    // A raised grip can project over the shoulder. Keep an
+                    // overhead strike on the upper arm in the whole-arm zone.
+                    const bool upperArmChop = attackType == ESM::Weapon::AT_Chop && limbContact.armHit
+                        && (contactPart == ESM::PRT_LUpperarm || contactPart == ESM::PRT_RUpperarm
+                            || contactPart == ESM::PRT_LPauldron || contactPart == ESM::PRT_RPauldron);
+                    const bool protectedPart = upperArmChop || contactPart == ESM::PRT_Shield
+                        || contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair || contactPart == ESM::PRT_Neck
                         || (contactPart >= ESM::PRT_RFoot && contactPart <= ESM::PRT_LLeg);
                     if (!protectedPart && successful && !brutalBlocked && !brutalGroundFinisher && isHealth && damage > 0
                         && brutalAttackId && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
