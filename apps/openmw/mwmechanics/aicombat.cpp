@@ -120,7 +120,7 @@ namespace MWMechanics
         float pursuitGap(const AiCombatStorage& storage)
         {
             const float gap = std::max(0.f, storage.mDmStrikeRange - DmPursuitInset);
-            return storage.mDmClosingForGuardBreak ? std::min(gap, 56.f) : gap;
+            return storage.mDmClosingForGuardBreak ? std::min(gap, storage.mDmCloseTargetGap) : gap;
         }
 
         float pursuitSpeed(const AiCombatStorage& storage, float gap)
@@ -339,7 +339,7 @@ namespace MWMechanics
                 return false;
             // Allow modest walkable uphill terrain slopes when dodging instead of
             // letting a horizontal HeightMap ray reject every uphill sidestep.
-            const osg::Vec3f slopeDest = dest + osg::Vec3f(0.f, 0.f, 28.f);
+            const osg::Vec3f slopeDest = dest + osg::Vec3f(0.f, 0.f, 52.f);
             if (rays->castRay(source, slopeDest, { actor }, {}, MWPhysics::Layers::HEIGHTMAP).mHit)
                 return false;
             const osg::Vec3f endFoot = source + dir * (radius + distance);
@@ -681,8 +681,8 @@ namespace MWMechanics
         const auto dest = target.getRefData().getPosition().asVec3();
         const float arm = BrutalGrab::armLength(world->getHalfExtents(actor, true).z());
         actorStats.setMovementFlag(CreatureStats::Flag_Run,
-            (dest - actor.getRefData().getPosition().asVec3()).length() > 2.f * arm);
-        pathTo(actor, dest, duration, characterController.getSupportedMovementDirections(), arm * 1.15f);
+            (dest - actor.getRefData().getPosition().asVec3()).length() > 1.45f * arm);
+        pathTo(actor, dest, duration, characterController.getSupportedMovementDirections(), arm * 0.95f);
     }
 
     namespace
@@ -777,12 +777,13 @@ namespace MWMechanics
             const auto& type = weapon->mData.mType;
             const bool spear = type == ESM::WeaponType::SpearTwoWide;
             const bool heavy = type == ESM::WeaponType::BluntTwoClose;
-            const bool close = gap <= 49.f;
+            const bool close = gap <= 64.f;
             const bool breaker = storage.mDmGuardBreakerCooldown <= 0.f && target.getClass().isMobile(target);
-            const bool pressure = storage.mDmTargetGuardTime > .65f || storage.mDmCounter.ready();
+            const bool pressure = storage.mDmTargetGuardTime > .65f || storage.mDmCounter.ready()
+                || storage.mDmClosingForGuardBreak;
             auto& rng = MWBase::Environment::get().getWorld()->getPrng();
-            const float odds = close && (pressure || spear || heavy) ? .72f
-                : storage.mDmBerserk || pressure ? .58f : .39f;
+            const float odds = close && (pressure || spear || heavy) ? .78f
+                : storage.mDmBerserk || pressure ? .62f : .42f;
             if (Misc::Rng::rollProbability(rng) >= odds)
                 return false;
 
@@ -836,6 +837,7 @@ namespace MWMechanics
             if (move == A::KickSwing || move == A::WeaponCheck)
             {
                 storage.mDmTargetGuardTime = 0.f;
+                storage.mDmCloseInUntil = 0.;
                 storage.mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadence;
                 if (move == A::KickSwing)
                     storage.mDmMeleeKickCooldown = 3.2f * cadence;
@@ -876,10 +878,11 @@ namespace MWMechanics
                 && storage.mDmRetreatPursuit >= .45f && storage.mDmRetreatPursuit < 1.25f
                 && characterController.hasPairedNpcAction(BrutalNpcAction::AttackLong);
             const bool chase = earlyLunge || (storage.mDmRetreatPursuit >= 1.25f && storage.mDmTargetAwaySpeed > 24.f);
+            const float leapOdds = characterController.usesCreatureSpecials() ? .75f : .45f;
             const bool openLeap = !spear && !chase && advancing && storage.mLOS
                 && !isTargetMagicallyHidden(target)
                 && NpcApproach::canOpenGroundLeap(actor, *meleeWeapon)
-                && Misc::Rng::rollProbability(rng) < .25f;
+                && Misc::Rng::rollProbability(rng) < leapOdds;
             const float roll = chase ? Misc::Rng::rollProbability(rng) : 0.f;
             const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
                 chase, storage.mAttackRange, spear || earlyLunge ? .26f + .74f * roll : roll, openLeap);
@@ -891,7 +894,9 @@ namespace MWMechanics
             stopMovementForBrutalAction(actor);
             zTurn(actor, getZAngleToDir(plan.direction));
             storage.mDmRetreatPursuit = 0.f;
-            actorStats.mBrutalNextApproach = simNow + 6.f + 4.f * Misc::Rng::rollProbability(rng);
+            actorStats.mBrutalNextApproach = simNow
+                + (characterController.usesCreatureSpecials() ? (4.5f + 2.5f * Misc::Rng::rollProbability(rng))
+                                                              : (5.5f + 3.5f * Misc::Rng::rollProbability(rng)));
             // Cover windup, real flight, contact and a short margin.
             const float reserve = plan.jump() ? std::max(1.9f, plan.flight + .8f) : 1.f;
             receiver.mBrutalLeapReservedUntil = simNow + reserve;
@@ -1002,7 +1007,7 @@ namespace MWMechanics
             stopMovementForBrutalAction(actor);
             // Keep yaw locked during the initial lateral/back dodge escape burst so
             // local X/Y displacement exits the attack cone cleanly; turn into the target afterwards.
-            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isApproaching())
+            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isLeapAirborne())
             {
                 const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
                     - actor.getRefData().getPosition().asVec3();
@@ -1051,21 +1056,48 @@ namespace MWMechanics
                     && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged);
                 const bool hasBashClip = carriesShield(actor) && !holdsTwoHanded(actor)
                     && characterController.hasBrutalNpcAction(BrutalNpcAction::ShieldBash);
+                const bool hasWeaponCheck = holdsTwoHanded(actor)
+                    && characterController.hasPairedNpcAction(BrutalNpcAction::WeaponCheck);
                 const bool hasKickClip = characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
                 const double simNow = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
                 const int recentBlocked = (simNow - actorStats.mBrutalLastBlockedByTargetAt <= 10.0)
                     ? actorStats.mBrutalBlockedByTarget : 0;
                 const bool breakerReady = storage.mDmGuardBreakerCooldown <= 0.f
-                    && (hasBashClip || (hasKickClip && storage.mDmMeleeKickCooldown <= 0.f
-                        && !anotherNpcKicking(target, simNow)));
-                storage.mDmClosingForGuardBreak = brutalMelee && !isBrutalWoundedNpc(actor) && breakerReady
-                    && (storage.mDmTargetGuardTime >= 1.6f || recentBlocked >= 3)
+                    && (hasBashClip || hasWeaponCheck
+                        || (hasKickClip && storage.mDmMeleeKickCooldown <= 0.f
+                            && !anotherNpcKicking(target, simNow)));
+                const auto* weapon = storage.mCurrentAction->getWeapon();
+                const bool specialApproach = characterController.usesCreatureSpecials()
+                    && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged) && isOneHandedMeleeWeapon(weapon)
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump);
+                const float currentGap = getDistanceToBounds(actor, target);
+                const bool closeInEligible = (brutalMelee || specialApproach) && !isBrutalWoundedNpc(actor)
+                    && breakerReady && storage.mLOS;
+                const bool closeInMixupFighter = holdsTwoHanded(actor) || specialApproach;
+                if (closeInEligible && closeInMixupFighter && currentGap > 58.f
+                    && currentGap <= storage.mAttackRange + 45.f
+                    && simNow >= storage.mDmCloseInCooldownUntil
+                    && (storage.mDmBerserk || actorStats.mBrutalNpcCombat.pressured(simNow)))
+                {
+                    // Commit to stepping inside kick / weapon-check / bash reach rather
+                    // than camping forever at outer claymore/sword reach.
+                    storage.mDmCloseInUntil = simNow + 1.25;
+                    storage.mDmCloseInCooldownUntil = simNow + 5.0;
+                }
+                else if (!closeInEligible || currentGap > storage.mAttackRange + 80.f)
+                {
+                    storage.mDmCloseInUntil = 0.;
+                }
+                const bool wantCloseGuardBreak = (storage.mDmTargetGuardTime >= 0.9f || recentBlocked >= 2)
                     && storage.mDmTargetGuardTime < 5.0f;
+                const bool wantCloseMixup = simNow < storage.mDmCloseInUntil;
+                storage.mDmClosingForGuardBreak = closeInEligible && (wantCloseGuardBreak || wantCloseMixup);
+                storage.mDmCloseTargetGap = (hasWeaponCheck && !hasKickClip) ? 44.f
+                    : (hasWeaponCheck ? 50.f : 56.f);
                 // Near maximum range navigation alternates between running
                 // and stopping every few frames. Finish an existing shot with
                 // its ballistic pitch, then close enough for another draw.
                 auto& plan = storage.mArcher;
-                const auto* weapon = storage.mCurrentAction->getWeapon();
                 const bool tacticalShot = ranged && weapon && ArcherTactics::supports(weapon->mData.mType)
                     && targetReachedTolerance > 0.f && ArcherTactics::enabled(actor)
                     && !MWBase::Environment::get().getWorld()->isSwimming(actor);
@@ -1088,9 +1120,6 @@ namespace MWMechanics
                 const bool keepDistance = brutalMelee && waitingForRangedWeapon(actor, target, storage, simNow);
                 // A custom rig retains native pathing and weapon attacks. Only
                 // observe retreat and probe the same safe approach corridor.
-                const bool specialApproach = characterController.usesCreatureSpecials()
-                    && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged) && isOneHandedMeleeWeapon(weapon)
-                    && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump);
                 if ((!brutalMelee && !specialApproach) || keepDistance)
                     resetPursuit(storage);
                 else
@@ -1123,6 +1152,12 @@ namespace MWMechanics
                     targetReachedTolerance
                         = desiredGap + world->getHalfExtents(actor).y() + world->getHalfExtents(target).y();
                 }
+                else if (specialApproach && storage.mDmClosingForGuardBreak && targetReachedTolerance > 0.f)
+                {
+                    const MWBase::World* world = MWBase::Environment::get().getWorld();
+                    targetReachedTolerance = storage.mDmCloseTargetGap
+                        + world->getHalfExtents(actor).y() + world->getHalfExtents(target).y();
+                }
                 const osg::Vec3f destination = storage.mUseCustomDestination
                     ? storage.mCustomDestination
                     : target.getRefData().getPosition().asVec3();
@@ -1131,6 +1166,15 @@ namespace MWMechanics
                         targetReachedTolerance));
                 if (isTargetReached && !brutalMelee)
                     storage.mReadyToAttack = true;
+                // Pace fast special-rig bosses (e.g. Almalexia) when already close in melee
+                // instead of turbo-sprinting right through the player between swings.
+                if (specialApproach && !isTargetReached && !storage.mDmTargetWithdrawing
+                    && !storage.mDmClosingForGuardBreak && currentGap <= 210.f)
+                {
+                    auto& movement = actor.getClass().getMovementSettings(actor);
+                    movement.mPosition[0] *= 0.62f;
+                    movement.mPosition[1] *= 0.62f;
+                }
             }
 
             storage.updateCombatMove(duration);
@@ -1278,7 +1322,7 @@ namespace MWMechanics
             storage.stopAttack();
             actorStats.setAttackingOrSpell(false);
             stopMovementForBrutalAction(actor);
-            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isApproaching())
+            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isLeapAirborne())
             {
                 const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
                     - actor.getRefData().getPosition().asVec3();
@@ -2331,16 +2375,19 @@ namespace MWMechanics
                     const auto world = MWBase::Environment::get().getWorld();
                     const auto delta = target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3();
                     const float distance = std::hypot(delta.x(), delta.y());
-                    const bool leap = distance >= NpcApproach::MinDistance && distance <= NpcApproach::MaxDistance
-                        && delta.z() <= 15.f
+                    const float gap = getDistanceToBounds(actor, target);
+                    const bool leap = distance >= NpcApproach::MinOpenLeapDistance && distance <= NpcApproach::MaxDistance
+                        && delta.z() <= 48.f
                         && world->getTimeManager()->getSimulationTime() >= stats.mBrutalNextApproach
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump)
                         && world->isOnGround(actor) && world->isOnGround(target);
-                    const bool kick = target.getClass().getCreatureStats(target).mBrutalBlockRaised
-                        && getDistanceToBounds(actor, target) <= 82.f && storage.mDmMeleeKickCooldown <= 0.f
+                    const bool kick = (target.getClass().getCreatureStats(target).mBrutalBlockRaised
+                            || storage.mDmClosingForGuardBreak)
+                        && gap <= 110.f && storage.mDmMeleeKickCooldown <= 0.f
                         && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
+                    const bool closeMelee = gap <= 175.f && stats.getDrawState() == DrawState::Weapon;
                     drawingForLeap = leap && !characterController.readyToStartAttack();
-                    if (leap || kick)
+                    if (leap || kick || closeMelee)
                         preference = WeaponPreference::CreatureSpecial;
                 }
                 currentAction = prepareNextAction(actor, target, preference);
@@ -2400,8 +2447,13 @@ namespace MWMechanics
             && isMeleeWeaponAction(currentAction.get(), isRangedCombat);
         if (!dmMelee)
         {
-            // At a sprint she covers the gap before finishing the draw.
-            const bool walk = drawingForLeap && isOneHandedMeleeWeapon(weapon);
+            // At a sprint she covers the gap before finishing the draw or slams
+            // through the player between swings. Walk when already in close melee
+            // unless chasing a retreating opponent or closing in for a kick.
+            const bool specialClosePace = characterController.usesCreatureSpecials()
+                && isOneHandedMeleeWeapon(weapon) && !isRangedCombat
+                && distToTarget <= 185.f && !storage.mDmTargetWithdrawing && !storage.mDmClosingForGuardBreak;
+            const bool walk = (drawingForLeap && isOneHandedMeleeWeapon(weapon)) || specialClosePace;
             stats.setMovementFlag(CreatureStats::Flag_Run,
                 !walk && (!darkMessiahMelee(actor, isRangedCombat) || distToTarget > rangeAttack + DmYellowZone));
         }
@@ -3021,10 +3073,41 @@ namespace MWMechanics
             : 0.f;
         mDmGuardBreakerCooldown = std::max(0.f, mDmGuardBreakerCooldown - duration);
         mDmMeleeKickCooldown = std::max(0.f, mDmMeleeKickCooldown - duration);
-        // A custom rig shares guard observation for kicks, but retains
-        // its native defence, movement and attack clock.
+        // A custom rig shares guard observation for kicks and boss combat pacing
+        // (calm/berserk rhythm and cooldown ticking), while retaining its native animations.
         if (!fullMelee)
+        {
+            auto& prng = MWBase::Environment::get().getWorld()->getPrng();
+            if (!mAttack && !characterController.isBrutalNpcActionActive())
+            {
+                const float cooldownRate = characterController.readyToStartAttack() ? 1.f : .5f;
+                mAttackCooldown = std::max(0.f, mAttackCooldown - duration * cooldownRate);
+            }
+            if (mDmRhythmTimer > 0.f)
+            {
+                mDmRhythmTimer -= duration;
+                if (mDmRhythmTimer <= 0.f)
+                {
+                    mDmBerserk = !mDmBerserk;
+                    if (!mDmBerserk)
+                        mDmTargetPassive = 0.f;
+                }
+            }
+            if (mDmRhythmTimer <= 0.f)
+                mDmRhythmTimer = 8.f + 5.f * Misc::Rng::rollClosedProbability(prng);
+            if (target.getClass().isActor() && (targetAttackActive(target) || isTargetKicking(target)))
+                mDmTargetPassive = 0.f;
+            else
+            {
+                mDmTargetPassive += duration;
+                if (!mDmBerserk && mDmTargetPassive >= 2.f)
+                {
+                    mDmBerserk = true;
+                    mDmRhythmTimer = 8.f + 5.f * Misc::Rng::rollClosedProbability(prng);
+                }
+            }
             return;
+        }
         // Once inside our stopping gap, engage the archer instead of waiting indefinitely for a shot.
         const bool missileEligible = able && MWMechanics::physicalProjectiles()
             && carriesShield(actor) && !holdsTwoHanded(actor) && hasMissileDrawn(target)
@@ -3582,9 +3665,13 @@ namespace MWMechanics
                     || (fatBase > 0.f && stats.getFatigue().getCurrent() >= fatBase * minShieldFrac);
                 const bool canChargeShield = hasShield && !chargeWounded && enoughStamina
                     && now >= stats.mBrutalGuardCooldownUntil && characterController.readyToStartBrutalGuard();
+                const bool canChargeTwoHandGuard = twoHanded && !chargeWounded && enoughStamina
+                    && now >= stats.mBrutalGuardCooldownUntil && characterController.readyToStartBrutalGuard();
                 // Against repeated charged swings, shift from passive shield-camping toward active punishment.
                 const float shieldPref = recentHeavy >= 2 ? 0.35f : (mDmBerserk ? 0.55f : 0.80f);
-                if (canChargeShield && Misc::Rng::rollClosedProbability(prng) < shieldPref)
+                const float twoHandPref = recentHeavy >= 2 ? 0.30f : 0.48f;
+                if ((canChargeShield && Misc::Rng::rollClosedProbability(prng) < shieldPref)
+                    || (canChargeTwoHandGuard && Misc::Rng::rollClosedProbability(prng) < twoHandPref))
                 {
                     stats.mBrutalNpcGuardRequested = true;
                     mDmMissileGuard = false;
@@ -3882,24 +3969,33 @@ namespace MWMechanics
                     const int recentBlocked = (now - stats.mBrutalLastBlockedByTargetAt <= 10.0)
                         ? stats.mBrutalBlockedByTarget : 0;
                     const bool guardBreakNeeded = mDmGuardBreakerCooldown <= 0.f
-                        && (mDmTargetGuardTime >= 2.0f || recentBlocked >= 3);
-                    // While stepping inside kick/bash reach to break a turtle guard, do not
-                    // freeze at outer weapon reach by starting another blocked sword/spear swing.
-                    if (guardBreakNeeded && mDmClosingForGuardBreak && mDmPursuing && !canBash && !canKick
-                        && !anotherNpcKicking(target, now))
+                        && (mDmTargetGuardTime >= 1.5f || recentBlocked >= 2);
+                    const bool closingForCloseMove = mDmClosingForGuardBreak
+                        && (mDmPursuing || specials) && !canBash && !canKick
+                        && !(holdsTwoHanded(actor) && distToBounds <= 64.f)
+                        && !anotherNpcKicking(target, now);
+                    // While stepping inside kick/bash/weapon-check reach, do not freeze at outer
+                    // weapon reach by starting another ordinary swing first.
+                    if ((guardBreakNeeded || now < mDmCloseInUntil) && closingForCloseMove)
                         return;
                     const bool wantGuardBreak = guardBreakNeeded && (canBash || canKick);
                     const bool canMixupKick = canKick && mDmLastMove != 7;
-                    const bool wantSpamPunish = !wantGuardBreak && mDmGuardBreakerCooldown <= 0.f
-                        && (canBash || canMixupKick) && distToBounds <= 62.f && stats.mBrutalFastPressure >= 2
-                        && (now - stats.mBrutalLastFastPressureAt <= 1.8)
-                        && Misc::Rng::rollClosedProbability(prng) < ((oneHanded || unarmed) ? 0.35f : 0.20f);
-                    const bool wantRedZoneMixup = !wantGuardBreak && !wantSpamPunish
+                    const bool wantCloseInPayoff = !wantGuardBreak && now < mDmCloseInUntil
                         && mDmGuardBreakerCooldown <= 0.f && (canBash || canMixupKick)
-                        && mDmBerserk && distToBounds < DmRedZone * (unarmed ? 0.85f : 0.72f)
-                        && Misc::Rng::rollClosedProbability(prng) < (unarmed ? 0.22f : (oneHanded ? 0.15f : 0.10f));
+                        && distToBounds <= 78.f && Misc::Rng::rollClosedProbability(prng) < 0.72f;
+                    const bool wantSpamPunish = !wantGuardBreak && !wantCloseInPayoff && mDmGuardBreakerCooldown <= 0.f
+                        && (canBash || canMixupKick) && distToBounds <= 66.f && stats.mBrutalFastPressure >= 2
+                        && (now - stats.mBrutalLastFastPressureAt <= 1.8)
+                        && Misc::Rng::rollClosedProbability(prng) < ((oneHanded || unarmed) ? 0.35f : 0.25f);
+                    const float mixupRange = unarmed ? (DmRedZone * 0.88f)
+                        : (oneHanded && !specials ? (DmRedZone * 0.82f) : 78.f);
+                    const float mixupOdds = unarmed ? 0.24f : (oneHanded && !specials ? 0.18f : 0.24f);
+                    const bool wantRedZoneMixup = !wantGuardBreak && !wantCloseInPayoff && !wantSpamPunish
+                        && mDmGuardBreakerCooldown <= 0.f && (canBash || canMixupKick)
+                        && mDmBerserk && distToBounds < mixupRange
+                        && Misc::Rng::rollClosedProbability(prng) < mixupOdds;
 
-                    if (wantGuardBreak || wantSpamPunish || wantRedZoneMixup)
+                    if (wantGuardBreak || wantCloseInPayoff || wantSpamPunish || wantRedZoneMixup)
                     {
                         const bool kickAllowed = wantGuardBreak ? canKick : canMixupKick;
                         BrutalNpcAction gb = BrutalNpcAction::None;
@@ -3934,13 +4030,14 @@ namespace MWMechanics
                             const float cadenceScale = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
                             mDmLastMove = moveId;
                             mDmTargetGuardTime = 0.f;
+                            mDmCloseInUntil = 0.;
                             mDmGuardBreakerCooldown = BrutalNpcCombat::CounterDelay * cadenceScale;
                             if (gb == BrutalNpcAction::MeleeKick)
                                 mDmMeleeKickCooldown = 3.2f * cadenceScale;
                             // Short follow-up pause so the NPC capitalizes on the broken guard.
                             mAttackCooldown = (wantGuardBreak ? 0.35f
                                 : (unarmed ? (mDmBerserk ? 0.35f : 0.75f)
-                                           : (mDmBerserk ? 0.45f : 1.35f))) * cadenceScale;
+                                           : (mDmBerserk ? 0.45f : 1.25f))) * cadenceScale;
                             return;
                         }
                     }
@@ -4139,7 +4236,7 @@ namespace MWMechanics
                 if (tacticalShot)
                     mAttackCooldown = .25f + .75f * (1.f - ArcherTactics::skill(actor));
                 // AttackCool/BersekerMin/MaxTime, counted after recovery in updateDarkMessiah.
-                if (darkMessiah)
+                if (darkMessiah || specials)
                 {
                     const float cadenceScale = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
                     if (unarmed)
@@ -4150,16 +4247,31 @@ namespace MWMechanics
                             : (0.55f + 0.70f * Misc::Rng::rollClosedProbability(prng)))
                             * cadenceScale * woundedScale;
                     }
+                    else if (specials && !darkMessiah)
+                    {
+                        // Deliberate boss cadence for custom-rig melee bosses (e.g. Almalexia)
+                        // instead of stock fCombatDelayCreature (0.10s) spam.
+                        mAttackCooldown = (mDmBerserk
+                            ? (0.45f + 0.45f * Misc::Rng::rollClosedProbability(prng))
+                            : (0.90f + 0.60f * Misc::Rng::rollClosedProbability(prng)))
+                            * cadenceScale;
+                    }
                     else
                     {
-                        mAttackCooldown = (mDmBerserk ? 0.85f * Misc::Rng::rollClosedProbability(prng)
-                                                      : 1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))
+                        const auto* wt = weapon ? getWeaponType(weapon->mData.mType) : nullptr;
+                        const float skill = (wt && !wt->mSkill.empty())
+                            ? actor.getClass().getSkill(actor, wt->mSkill) : 0.f;
+                        const bool elite = skill >= 75.f;
+                        mAttackCooldown = (mDmBerserk
+                            ? (elite ? 0.65f : 0.85f) * Misc::Rng::rollClosedProbability(prng)
+                            : (elite ? (0.95f + 0.80f * Misc::Rng::rollClosedProbability(prng))
+                                     : (1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))))
                             * cadenceScale;
                     }
                 }
             }
-            // Only DM melee pauses are ticked in updateDarkMessiah.
-            else if (!meleeAction || !darkMessiahMelee(actor, distantCombat))
+            // Only DM / special-rig melee pauses are ticked in updateDarkMessiah.
+            else if (!meleeAction || (!darkMessiahMelee(actor, distantCombat) && !characterController.usesCreatureSpecials()))
                 mAttackCooldown -= AI_REACTION_TIME;
         }
     }

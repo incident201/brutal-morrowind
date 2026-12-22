@@ -37,7 +37,7 @@ namespace MWMechanics
         using Phase = CreatureStats::GrabPhase;
         using namespace MWPhysics;
         constexpr int surfaces = Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR;
-        constexpr int obstacles = surfaces | Layers::DYNAMIC_WORLD | Layers::ACTOR;
+        constexpr int obstacles = surfaces | Layers::ACTOR;
         constexpr std::string_view grabGroup = "brutal_npc_grab";
         constexpr std::string_view heldGroup = "brutal_player_held";
 
@@ -127,6 +127,24 @@ namespace MWMechanics
             return controls->mBrutalExternalAiManaged ? true : !controls->mDisableAI;
         }
 
+        bool canContinueGrab(const MWWorld::Ptr& attacker, const CharacterController& ctrl, bool holding,
+            bool counterGrab, bool forced)
+        {
+            auto world = MWBase::Environment::get().getWorld();
+            const auto& stats = attacker.getClass().getCreatureStats(attacker);
+            const bool relaxed = counterGrab || forced;
+            if (!ready(attacker, ctrl) || stats.mBrutalPickupPhase
+                || world->isFlying(attacker) || world->isSwimming(attacker)
+                || (!holding && !meleeHandFree(attacker)))
+                return false;
+            // Once a grab animation has started, minor flinches, fatigue dips,
+            // flee thresholds, or external AI ticks must not snap it off mid-motion.
+            // Keep explicit hit-recovery cancellation during an unforced lift.
+            if (holding && !relaxed && stats.getHitRecovery())
+                return false;
+            return true;
+        }
+
         // All tests below use the same Jolt geometry as the living ragdoll.
         // Query full trajectories only when the low-health exhaustion gate opens.
         struct ThrowSpace
@@ -139,20 +157,21 @@ namespace MWMechanics
             float halfHeight;
             float arm;
 
-            bool clear(const osg::Vec3f& from, const osg::Vec3f& to, float size) const
+            bool clear(const osg::Vec3f& from, const osg::Vec3f& to, float size, bool ignoreActors = false) const
             {
-                return !rays.castSphere(from, to, size, obstacles, 0xff, participants).mHit;
+                const int mask = ignoreActors ? surfaces : obstacles;
+                return !rays.castSphere(from, to, size, mask, 0xff, participants).mHit;
             }
 
-            bool canLift(float yaw) const
+            bool canLift(float yaw, bool ignoreActors = false) const
             {
                 const auto start = player.getRefData().getPosition().asVec3();
                 const auto hold = base + forward(yaw) * arm;
-                return clear(start + up(halfHeight), hold + up(halfHeight * 1.4f), radius)
-                    && clear(start + up(halfHeight * 1.8f), hold + up(halfHeight * 2.35f), radius * .75f);
+                return clear(start + up(halfHeight), hold + up(halfHeight * 1.4f), radius, ignoreActors)
+                    && clear(start + up(halfHeight * 1.8f), hold + up(halfHeight * 2.35f), radius * .75f, ignoreActors);
             }
 
-            bool canTurn(float yaw, float turn) const
+            bool canTurn(float yaw, float turn, bool ignoreActors = false) const
             {
                 const int steps = std::max(1, static_cast<int>(std::ceil(std::abs(turn) / .4f)));
                 auto pos = base + forward(yaw) * arm;
@@ -160,7 +179,7 @@ namespace MWMechanics
                 {
                     const auto next = base + forward(yaw + turn * i / steps) * arm;
                     for (float height : { .6f, 1.4f, 2.15f })
-                        if (!clear(pos + up(halfHeight * height), next + up(halfHeight * height), radius))
+                        if (!clear(pos + up(halfHeight * height), next + up(halfHeight * height), radius, ignoreActors))
                             return false;
                     pos = next;
                 }
@@ -170,12 +189,13 @@ namespace MWMechanics
             bool flightClear(const osg::Vec3f& start, const osg::Vec3f& direction, float speed) const
             {
                 // A hip trajectory alone can just clear a bridge railing,
-                // leaving both legs on its other side. Check the bent knees
-                // until the descending part of the arc reaches walkable steps.
-                for (float offset : { -.5f, 0.f, .65f })
+                // leaving both legs on its other side. Check below-hip clearance
+                // on the rising part of the arc without letting gentle hillside
+                // slopes reject every throw direction at ankle height.
+                for (float offset : { -.25f, 0.f, .65f })
                 {
                     auto prev = start + up(offset * halfHeight);
-                    const int steps = offset < 0.f ? 3 : 5;
+                    const int steps = offset < 0.f ? 2 : 5;
                     for (int i = 1; i <= steps; ++i)
                     {
                         const float time = BrutalGrab::FlightTime * i / 5.f;
@@ -287,11 +307,14 @@ namespace MWMechanics
         auto& pc = playerIt->second->getCharacterController();
         const auto& health = stats.getHealth();
         const bool held = mPlayerGrab && mPlayerGrab->holding;
+        const bool reaching = mPlayerGrab && !held && !mPlayerGrab->attacker.isEmpty()
+            && mIndex.find(mPlayerGrab->attacker.mRef) != mIndex.end()
+            && mPlayerGrab->attacker.getClass().getCreatureStats(mPlayerGrab->attacker).mBrutalGrab == Phase::Reach;
         const bool counterGrab = mPlayerGrab && (mPlayerGrab->counterGrab || mPlayerGrab->forced);
         if ((!held && !counterGrab
                 && !BrutalGrab::vulnerable(isBrutalMeleeExhausted(player), health.getCurrent(), health.getModified()))
             || (!mPlayerGrab && stats.mBrutalStamina.mGrabAttempted) || !ready(player, pc) || world->isFlying(player)
-            || world->isSwimming(player) || (!held && !world->isOnGround(player)))
+            || world->isSwimming(player) || (!held && !reaching && !world->isOnGround(player)))
         {
             finishPlayerGrab();
             return;
@@ -313,12 +336,15 @@ namespace MWMechanics
         };
 
         const auto eligible
-            = [&](const MWWorld::Ptr& npc, const CharacterController& ctrl, float distance, const osg::Vec3f& delta) {
-                  if (distance > BrutalGrab::ApproachRange || distance < 20.f || std::abs(delta.z()) > 18.f
-                      || forward(npc.getRefData().getPosition().rot[2]) * delta < distance * .80f
-                      || forward(player.getRefData().getPosition().rot[2]) * delta > -distance * .15f
-                      || !canGrab(npc, player, ctrl, now) || ctrl.isBrutalMeleeAttackActive()
-                      || ctrl.isBrutalNpcActionActive() || ctrl.isCastingSpell() || ctrl.isAttackingOrSpell()
+            = [&](const MWWorld::Ptr& npc, const CharacterController& ctrl, float distance, const osg::Vec3f& delta,
+                  bool approaching) {
+                  if (distance > BrutalGrab::ApproachRange || distance < 20.f || std::abs(delta.z()) > 48.f
+                      || (!approaching && forward(npc.getRefData().getPosition().rot[2]) * delta < distance * .45f)
+                      || (!approaching && forward(player.getRefData().getPosition().rot[2]) * delta > distance * .15f)
+                      || !canGrab(npc, player, ctrl, now)
+                      || (!approaching && ctrl.isBrutalMeleeAttackActive())
+                      || ctrl.isBrutalNpcActionActive() || ctrl.isCastingSpell()
+                      || (!approaching && ctrl.isAttackingOrSpell())
                       || ctrl.isBrutalBowKicking() || world->isFlying(npc) || world->isSwimming(npc)
                       || !world->isOnGround(npc) || !world->getLOS(npc, player))
                       return false;
@@ -340,7 +366,7 @@ namespace MWMechanics
                 const auto delta = pos - npc.getRefData().getPosition().asVec3();
                 const float distance2 = delta.length2();
                 if (distance2 > bestDistance2
-                    || !eligible(npc, actor.getCharacterController(), std::sqrt(distance2), delta))
+                    || !eligible(npc, actor.getCharacterController(), std::sqrt(distance2), delta, false))
                     continue;
                 best = npc;
                 bestDistance2 = distance2;
@@ -361,7 +387,7 @@ namespace MWMechanics
         auto& g = *mPlayerGrab;
         const auto npc = g.attacker;
         const auto it = mIndex.find(npc.mRef);
-        if (it == mIndex.end() || player != g.player || (held && (pos - g.playerStart).length2() > 32.f * 32.f))
+        if (it == mIndex.end() || player != g.player || (held && (pos - g.playerStart).length2() > 48.f * 48.f))
         {
             finishPlayerGrab();
             return;
@@ -374,13 +400,15 @@ namespace MWMechanics
         {
             const auto delta = pos - space.base;
             const float distance = delta.length();
-            if (g.elapsed > BrutalGrab::ApproachTime || !eligible(npc, ctrl, distance, delta))
+            if (g.elapsed > BrutalGrab::ApproachTime || !eligible(npc, ctrl, distance, delta, true))
             {
                 finishPlayerGrab();
                 return;
             }
             g.elapsed += duration;
-            if (distance > space.arm * 1.4f)
+            if (distance > space.arm * 1.45f || std::abs(delta.z()) > 36.f)
+                return;
+            if (forward(player.getRefData().getPosition().rot[2]) * delta > distance * .20f)
                 return;
             const float start = animation->getTextKeyTime("brutal_npc_grab: start");
             const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
@@ -404,8 +432,8 @@ namespace MWMechanics
             ctrl.playPairedAnimation(grabGroup);
             return;
         }
-        if (!animation || !canGrab(npc, player, ctrl, now, g.counterGrab, g.forced) || !animation->isPlaying(grabGroup)
-            || !world->isOnGround(npc) || (space.base - g.attackerStart).length2() > 24.f * 24.f)
+        if (!animation || !canContinueGrab(npc, ctrl, held, g.counterGrab, g.forced) || !animation->isPlaying(grabGroup)
+            || (space.base - g.attackerStart).length2() > 64.f * 64.f)
         {
             // If interrupted in the air let gravity take over at the visible
             // pose. Never pull the player back up to their standing origin.
@@ -427,22 +455,29 @@ namespace MWMechanics
             world->rotateObject(npc, { 0.f, 0.f, std::clamp(angle(g.approachYaw - yaw), -limit, limit) }, true);
             if (t < g.contact)
                 return;
-            // No magnetism. Once the hand starts reaching, the attack line is
-            // fixed and a sidestep or a restored reserve can evade the grab.
+            // Once the hand starts reaching, deliberate sidesteps, retreats,
+            // or turning away can still evade, but minor slope/combat jitter
+            // and nearby bystanders must not abort an already-committed grab.
             const auto delta = pos - space.base;
             const auto dir = forward(g.approachYaw);
-            const float maxForward = space.arm * (relaxed ? 1.55f : 1.42f);
-            const float maxSide = space.radius * (relaxed ? 1.55f : 1.15f);
-            const float maxDz = relaxed ? 26.f : 20.f;
+            const float maxForward = space.arm * (relaxed ? 2.05f : 1.80f);
+            const float maxSide = space.radius * (relaxed ? 2.50f : 2.00f);
+            const float maxDz = 48.f;
             const bool facingFail = !relaxed
-                && forward(player.getRefData().getPosition().rot[2]) * delta > -delta.length() * .15f;
-            if (facingFail || delta * dir < 16.f || delta * dir > maxForward
+                && forward(player.getRefData().getPosition().rot[2]) * delta > delta.length() * .50f;
+            if (facingFail || delta * dir < -8.f || delta * dir > maxForward
                 || std::abs((dir ^ delta).z()) > maxSide || std::abs(delta.z()) > maxDz
-                || !world->getLOS(npc, player) || !space.canLift(g.approachYaw)
-                || !space.canTurn(g.approachYaw, g.turn))
+                || !world->getLOS(npc, player) || !space.canLift(g.approachYaw, true))
             {
                 finishPlayerGrab();
                 return;
+            }
+            if (!space.canTurn(g.approachYaw, g.turn))
+            {
+                if (const auto alt = space.chooseTurn(g.approachYaw))
+                    g.turn = *alt;
+                else
+                    g.turn = 0.f;
             }
             if (stats.mBrutalCarryingObject)
                 world->forceDropHeldObject();
@@ -466,15 +501,16 @@ namespace MWMechanics
         }
 
         const float turnFraction = std::clamp((t - g.contact - .22f) / (g.release - g.contact - .55f), 0.f, 1.f);
-        const float yaw = g.approachYaw + g.turn * turnFraction * turnFraction * (3.f - 2.f * turnFraction);
+        float yaw = g.approachYaw + g.turn * turnFraction * turnFraction * (3.f - 2.f * turnFraction);
         const float previousYaw = npc.getRefData().getPosition().rot[2];
         const float deltaYaw = angle(yaw - previousYaw);
-        // Actors and doors can move after the initial plan. Only recheck the
-        // small arc about to be traversed, never sweep through the obstruction.
+        // Actors and doors can move after the initial plan. Never sweep the
+        // held player through an obstruction, but stop the turn instead of
+        // aborting an already-committed lift mid-animation.
         if (g.holding && std::abs(deltaYaw) > .0001f && !space.canTurn(previousYaw, deltaYaw))
         {
-            dropHeldPlayer();
-            return;
+            g.turn = angle(previousYaw - g.approachYaw);
+            yaw = previousYaw;
         }
         world->rotateObject(npc, { 0.f, 0.f, angle(yaw) });
         // The full-body rig must enter the pair facing the hand. Rotating
@@ -539,7 +575,7 @@ namespace MWMechanics
 
         const auto delta = pos - space.base;
         const float distance = delta.length();
-        if (distance < 18.f || distance > space.arm * 1.65f || std::abs(delta.z()) > 24.f)
+        if (distance < 18.f || distance > space.arm * 1.65f || std::abs(delta.z()) > 36.f)
             return false;
 
         const float start = animation->getTextKeyTime("brutal_npc_grab: start");
@@ -663,8 +699,8 @@ namespace MWMechanics
 
         const auto delta = pos - space.base;
         const float distance = delta.length();
-        const float maxReach = space.arm * 1.50f;
-        if (std::abs(delta.z()) > 24.f)
+        const float maxReach = space.arm * 1.55f;
+        if (std::abs(delta.z()) > 36.f)
         {
             reason = "vertical height difference is too large";
             return false;

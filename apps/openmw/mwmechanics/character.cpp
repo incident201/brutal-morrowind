@@ -254,7 +254,7 @@ namespace
     }
 
     bool backstabPathClear(const MWBase::World& world, const osg::Vec3f& from, const osg::Vec3f& to,
-        const osg::Vec3f& extent)
+        const osg::Vec3f& extent, int mask = sBackstabObstruction)
     {
         if ((from - to).length2() < .01f)
             return true;
@@ -263,7 +263,7 @@ namespace
         for (float height : { extent.z() * .5f, extent.z() * 1.55f })
         {
             const osg::Vec3f offset(0.f, 0.f, std::max(radius + 2.f, height));
-            if (rays->castSphere(from + offset, to + offset, radius, sBackstabObstruction).mHit)
+            if (rays->castSphere(from + offset, to + offset, radius, mask).mHit)
                 return false;
         }
         return true;
@@ -364,30 +364,33 @@ namespace
             for (float lateral : { 0.f, -.6f, .6f })
             {
                 const osg::Vec3f foot = candidate + side * (extent.x() * lateral);
-                const auto ground = rays->castRay(foot + osg::Vec3f(0.f, 0.f, 16.f),
-                    foot - osg::Vec3f(0.f, 0.f, 18.f), sFinisherGround);
-                if (!ground.mHit || ground.mHitNormal.z() < .7f)
+                const auto ground = rays->castRay(foot + osg::Vec3f(0.f, 0.f, 26.f),
+                    foot - osg::Vec3f(0.f, 0.f, 28.f), sFinisherGround);
+                if (!ground.mHit || ground.mHitNormal.z() < .58f)
                     return std::nullopt;
                 if (lateral == 0.f)
                     candidate.z() = ground.mHitPos.z() + 1.f;
             }
-            if (!backstabPathClear(world, from, candidate, extent))
+            if (!backstabPathClear(world, from, candidate, extent, sFinisherGround))
                 return std::nullopt;
-            if (!backstabPathClear(world, playerPos, candidate, extent * .55f))
+            if (!backstabPathClear(world, playerPos, candidate, extent * .55f, sFinisherGround))
                 return std::nullopt;
             return candidate;
         };
 
-        osg::Vec3f ideal = playerPos + forward * idealDist;
-        ideal.z() = from.z();
-        if (auto placed = probePos(ideal))
-            return placed;
+        for (float dist : { idealDist, idealDist - 12.f, idealDist + 14.f })
+        {
+            osg::Vec3f candidate = playerPos + forward * std::max(44.f, dist);
+            candidate.z() = from.z();
+            if (auto placed = probePos(candidate))
+                return placed;
+        }
 
         // If a wall blocks sliding backward/forward to idealDist, allow keeping
-        // the victim in place only when already within safe non-clipping range.
+        // the victim in place when already within safe non-clipping range.
         const osg::Vec3f delta = from - playerPos;
         const float currentDist = std::hypot(delta.x(), delta.y());
-        if (currentDist >= std::max(54.f, idealDist - 12.f) && currentDist <= idealDist + 16.f)
+        if (currentDist >= 42.f && currentDist <= idealDist + 36.f)
             return probePos(from);
         return std::nullopt;
     }
@@ -3391,9 +3394,8 @@ namespace MWMechanics
             return false;
         const auto world = MWBase::Environment::get().getWorld();
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (!world->isFirstPerson() || !world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr)
-            || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.getHitRecovery()
-            || stats.mBrutalBlockRequested || stats.mBrutalSlidePhase || stats.mBrutalSlideAttack
+        if (!world->isFirstPerson() || world->isSwimming(mPtr) || world->isFlying(mPtr)
+            || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || stats.inPairedAnimation() || stats.mBrutalCarryingObject || mGroundFinisher
             || mBackstab.mPhase != BrutalBackstabPhase::None || isScriptedAnimPlaying() || stats.wasTeleported()
             || stats.getDrawState() != DrawState::Weapon)
@@ -3404,11 +3406,17 @@ namespace MWMechanics
             return false;
         if (!executing)
         {
+            if (!world->isOnGround(mPtr) || stats.getHitRecovery() || stats.mBrutalBlockRequested
+                || stats.mBrutalSlidePhase || stats.mBrutalSlideAttack)
+                return false;
             if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None)
                 return false;
             if (stats.mPowerStrike.token.empty() || stats.mPowerStrike.weapon.ptrOrEmpty() != mWeapon)
                 return false;
-            if (mAttackType != "thrust")
+            // Forward-step charged swings map to non-neutral "chop", backward-step swings map to "thrust".
+            const bool forwardOrBack = mAttackType == "thrust"
+                || (mAttackType == "chop" && !mBrutalNeutralAttack);
+            if (!forwardOrBack)
                 return false;
             if (isBrutalPlayerKicking() || isBrutalComboActive() || isBrutalShieldBlocking())
                 return false;
@@ -3437,9 +3445,9 @@ namespace MWMechanics
         const auto world = MWBase::Environment::get().getWorld();
         const auto [eyeOrigin, aimDir] = getMeleeAim(mPtr);
         const osg::Vec3f playerPos = mPtr.getRefData().getPosition().asVec3();
-        const float minDist = dualDaggers ? 44.f : 26.f;
-        const float maxDist = dualDaggers ? 340.f : 170.f;
-        const float maxDeltaZ = dualDaggers ? 95.f : 38.f;
+        const float minDist = dualDaggers ? 44.f : 24.f;
+        const float maxDist = dualDaggers ? 340.f : 175.f;
+        const float maxDeltaZ = dualDaggers ? 95.f : 52.f;
 
         float idealImpaleDist = 74.f;
         if (!dualDaggers)
@@ -3517,43 +3525,41 @@ namespace MWMechanics
                     continue;
                 samplePoint = eyeOrigin + aimDir * tProj;
                 const float lateral = std::hypot(samplePoint.x() - vPos.x(), samplePoint.y() - vPos.y());
-                if (lateral > extent.x() * 1.15f + 5.f)
+                if (lateral > extent.x() * 1.45f + 10.f)
                     continue;
                 osg::Vec3f toSample = samplePoint - eyeOrigin;
                 if (toSample.normalize() < 1e-3f)
                     continue;
                 alignCos = aimDir * toSample;
-                if (alignCos < .965f)
+                if (alignCos < .94f)
                     continue;
             }
 
-            if (vStats.mWristWound.active() || (!dualDaggers && (vStats.mBrutalBlockRaised
-                    || wristContact(actor, eyeOrigin, aimDir, mAttackType == "slash" ? ESM::Weapon::AT_Slash
-                        : mAttackType == "chop" ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Thrust))))
+            if (vStats.mWristWound.active() || (!dualDaggers && vStats.mBrutalBlockRaised))
                 continue;
             const float zFrac = (samplePoint.z() - feetZ) / height;
             if (dualDaggers)
             {
                 // Dual daggers adrenaline throw: aimed at neck / throat / upper chest.
-                if (zFrac < .60f || zFrac > .96f)
+                if (zFrac < .55f || zFrac > .98f)
                     continue;
                 osg::Vec3f neckPos = vPos + osg::Vec3f(0.f, 0.f, height * .78f);
                 if (const auto neck = vAnim->getBoneWorldMatrix("Bip01 Neck"))
                     neckPos = neck->getTrans();
                 if (world->getRayCasting()->castRay(eyeOrigin, neckPos, { mPtr, actor }, {},
-                        sBackstabObstruction | MWPhysics::Layers::ACTOR).mHit)
+                        sFinisherGround | MWPhysics::Layers::ACTOR).mHit)
                     continue;
             }
             else
             {
-                // 1H sword/dagger adrenaline impale: aimed at abdomen / belly.
-                if (zFrac < .34f || zFrac > .72f)
+                // 1H sword/dagger adrenaline impale: aimed anywhere on the torso.
+                if (zFrac < .25f || zFrac > .90f)
                     continue;
                 osg::Vec3f bellyPos = vPos + osg::Vec3f(0.f, 0.f, height * .54f);
                 if (const auto spine = vAnim->getBoneWorldMatrix("Bip01 Spine1"))
                     bellyPos = spine->getTrans();
                 if (world->getRayCasting()->castRay(eyeOrigin, bellyPos, { mPtr, actor }, {},
-                        sBackstabObstruction | MWPhysics::Layers::ACTOR).mHit)
+                        sFinisherGround | MWPhysics::Layers::ACTOR).mHit)
                     continue;
             }
 
@@ -4268,28 +4274,30 @@ namespace MWMechanics
             {
                 if (victim.isEmpty() || !victim.isInCell() || !victim.getRefData().isEnabled()
                     || victim.getClass().getCreatureStats(victim).isDead()
-                    || (position.asVec3() - mAdrenalineFinisher.mPlayerOrigin).length2() > 36.f * 36.f)
+                    || (position.asVec3() - mAdrenalineFinisher.mPlayerOrigin).length2() > 72.f * 72.f)
                 {
                     cancelAdrenalineFinisher();
                     return false;
                 }
                 const auto& victimPos = victim.getRefData().getPosition();
-                const osg::Vec3f next = mAdrenalineFinisher.mVictimOrigin
-                    + (mAdrenalineFinisher.mVictimGoal - mAdrenalineFinisher.mVictimOrigin) * placed;
-                if (placed > 0.f && (next - victimPos.asVec3()).length2() > .04f)
+                // Align the victim before contact only. Once the blade is in, do not
+                // re-run obstacle sweeps that could trip over the victim's own dropped
+                // weapon/shield (DYNAMIC_WORLD) and abort the finisher mid-animation.
+                if (!mAdrenalineFinisher.mImpaled)
                 {
-                    if (!backstabPathClear(*world, victimPos.asVec3(), next, world->getHalfExtents(victim)))
+                    const osg::Vec3f next = mAdrenalineFinisher.mVictimOrigin
+                        + (mAdrenalineFinisher.mVictimGoal - mAdrenalineFinisher.mVictimOrigin) * placed;
+                    if (placed > 0.f && (next - victimPos.asVec3()).length2() > .04f
+                        && backstabPathClear(*world, victimPos.asVec3(), next, world->getHalfExtents(victim), sFinisherGround))
                     {
-                        cancelAdrenalineFinisher();
-                        return false;
+                        world->moveObject(victim, next, true, false);
                     }
-                    world->moveObject(victim, next, true, false);
+                    const float victimGoalYaw = mAdrenalineFinisher.mPairYaw + osg::PIf;
+                    const float vYaw = mAdrenalineFinisher.mVictimYaw
+                        + std::remainder(victimGoalYaw - mAdrenalineFinisher.mVictimYaw, 2.f * osg::PIf) * placed;
+                    if (std::abs(std::remainder(vYaw - victimPos.rot[2], 2.f * osg::PIf)) > .001f)
+                        world->rotateObject(victim, osg::Vec3f(0.f, 0.f, vYaw));
                 }
-                const float victimGoalYaw = mAdrenalineFinisher.mPairYaw + osg::PIf;
-                const float vYaw = mAdrenalineFinisher.mVictimYaw
-                    + std::remainder(victimGoalYaw - mAdrenalineFinisher.mVictimYaw, 2.f * osg::PIf) * placed;
-                if (std::abs(std::remainder(vYaw - victimPos.rot[2], 2.f * osg::PIf)) > .001f)
-                    world->rotateObject(victim, osg::Vec3f(0.f, 0.f, vYaw));
             }
 
             const float pYaw = mAdrenalineFinisher.mPlayerYaw
@@ -6677,9 +6685,13 @@ namespace MWMechanics
             leap.airTime += duration;
             if (world->isOnGround(mPtr) && cls.getCreatureStats(mPtr).mBrutalLeapLaunch.z() == 0.f)
             {
-                // A new obstruction can intercept the body after takeoff.
-                // Never strike from the top of a crate or the wrong floor.
-                if ((mPtr.getRefData().getPosition().asVec3() - leap.landing).length2() > 40.f * 40.f)
+                // A new obstruction can intercept the body after takeoff. Only
+                // abort if we landed far from both the planned spot and the target.
+                const MWWorld::Ptr actionTarget = mBrutalNpcActionTarget.ptrOrEmpty();
+                const bool nearTarget = !actionTarget.isEmpty()
+                    && !actionTarget.getClass().getCreatureStats(actionTarget).isDead()
+                    && getDistanceToBounds(mPtr, actionTarget) <= 135.f;
+                if (!nearTarget && (mPtr.getRefData().getPosition().asVec3() - leap.landing).length2() > 72.f * 72.f)
                     cancelBrutalNpcAction();
                 else
                 {
@@ -7315,7 +7327,9 @@ namespace MWMechanics
         // a full-body reaction on every following hit. Named kicks remain separate.
         if (preferred.empty() && isRecovery() && !isUpperBodyRecovery())
             return false;
-        if (mPtr.getClass().isActor() && isPairedHitProtected(mPtr))
+        if (mPtr.getClass().isActor()
+            && (isPairedHitProtected(mPtr)
+                || mPtr.getClass().getCreatureStats(mPtr).mBrutalGrab == CreatureStats::GrabPhase::Reach))
             return false; // The paired animation owns recovery until it releases this actor.
         const bool playerStandUp = mPtr == getPlayer()
             && (preferred == "brutal_standup_front" || preferred == "brutal_standup_back");
@@ -7475,7 +7489,7 @@ namespace MWMechanics
     {
         float guardBreakerReach(BrutalNpcAction action)
         {
-            return action == BrutalNpcAction::WeaponCheck ? 45.f : 66.f;
+            return action == BrutalNpcAction::WeaponCheck ? 56.f : 66.f;
         }
 
         std::optional<osg::Vec3f> bowKickDirection(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target,
@@ -8234,7 +8248,7 @@ namespace MWMechanics
             return;
         if (action == "takeoff" && mBrutalApproach.jump())
         {
-            if (!mBrutalApproach.launch(mPtr))
+            if (!mBrutalApproach.launch(mPtr, mBrutalNpcActionTarget.ptrOrEmpty()))
             {
                 cancelBrutalNpcAction();
                 return;
@@ -8583,7 +8597,8 @@ namespace MWMechanics
             return;
         cancelGroundFinisher();
         cancelBackstab(false);
-        cancelAdrenalineFinisher();
+        if (!mAdrenalineFinisher.mImpaled)
+            cancelAdrenalineFinisher();
         cancelBrutalCombo();
         mBrutalStrokeInterrupted = false;
         if (!mCurrentWeapon.empty())
@@ -10329,7 +10344,8 @@ namespace MWMechanics
         // item and combo option stayed the same. No action may outlive them.
         cancelGroundFinisher();
         cancelBackstab(false);
-        cancelAdrenalineFinisher();
+        if (!mAdrenalineFinisher.mImpaled)
+            cancelAdrenalineFinisher();
         cancelBrutalCombo();
         cancelBrutalNpcAction();
         if (!Settings::game().mBrutalSlide

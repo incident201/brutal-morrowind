@@ -2246,6 +2246,7 @@ namespace MWWorld
     {
         osg::Vec3f mFrom, mTo;
         osg::Vec3f mVelocity; // World-space motion of the boot or shield, without sweep padding.
+        float mSoleDrop = 0.f; // Extra downward sole reach for prone bodies/low actors on slopes (never hits floor).
     };
 
     // Share coarse bounds across all paths and contacts of this frame.
@@ -2256,6 +2257,7 @@ namespace MWWorld
         std::vector<std::pair<Ptr, osg::BoundingBox>> mNearby;
         bool mReady = false;
         bool mCheckActors = true;
+        float mSoleDrop = 0.f;
     };
 
     World::StrikeContact World::sweepPlayerStrike(const Ptr& player, const osg::Vec3f& origin,
@@ -2297,8 +2299,14 @@ namespace MWWorld
         osg::Vec3f actorContact;
         if (items.mCheckActors)
         {
-            const auto hit = mPhysics->castSphere(from, to, radius,
+            auto hit = mPhysics->castSphere(from, to, radius,
                 MWPhysics::Layers::ACTOR, 0xff, ignorePlayer);
+            if (!hit.mHit && items.mSoleDrop > 0.f)
+            {
+                const osg::Vec3f drop(0.f, 0.f, -items.mSoleDrop);
+                hit = mPhysics->castSphere(from + drop, to + drop, radius,
+                    MWPhysics::Layers::ACTOR, 0xff, ignorePlayer);
+            }
             if (hit.mHit && !hit.mHitObject.isEmpty() && hit.mHitObject != player
                 && hit.mHitObject.getClass().isActor()
                 && !hit.mHitObject.getClass().getCreatureStats(hit.mHitObject).isDead()
@@ -2321,8 +2329,14 @@ namespace MWWorld
         bool ragdollHead = false;
         if (ragdolls && items.mCheckActors)
         {
-            const float frac = mPhysics->sweepKickRagdoll(origin, from, to, radius,
+            float frac = mPhysics->sweepKickRagdoll(origin, from, to, radius,
                 ragdollTarget, ragdollPart, ragdollContact, ragdollHead);
+            if (frac < 0.f && items.mSoleDrop > 0.f)
+            {
+                const osg::Vec3f drop(0.f, 0.f, -items.mSoleDrop);
+                frac = mPhysics->sweepKickRagdoll(origin, from + drop, to + drop, radius,
+                    ragdollTarget, ragdollPart, ragdollContact, ragdollHead);
+            }
             if (frac >= 0.f && !ragdollTarget.isEmpty())
             {
                 hasRagdoll = true;
@@ -2364,7 +2378,9 @@ namespace MWWorld
                 {
                     const bool isDoorOrCont = !obj.isEmpty()
                         && (obj.getType() == ESM::REC_DOOR || obj.getType() == ESM::REC_CONT);
-                    if (isDoorOrCont || hit.mHitNormal.z() < 0.75f)
+                    const bool isWalkableTerrain = (hit.mCollisionGroup & MWPhysics::Layers::HEIGHTMAP) != 0
+                        && hit.mHitNormal.z() >= 0.45f;
+                    if (isDoorOrCont || (!isWalkableTerrain && hit.mHitNormal.z() < 0.75f))
                     {
                         hasWall = true;
                         fracWall = frac;
@@ -2554,9 +2570,10 @@ namespace MWWorld
             return false;
 
         // Near the floor, lowering the heel is still part of the windup.
-        // Test the forward stroke, including the slight rise as the leg
-        // straightens. Use the same window for props and prone actors.
-        const bool drivingForward = input.mKickTime >= 0.25f && std::abs(speedVert) <= 0.5f * speedAlong;
+        // Test the forward stroke, including downward/rising transitions as the
+        // leg extends over flat or gently sloped ground.
+        const bool drivingForward = input.mKickTime >= 0.21f
+            && speedVert <= 0.85f * speedAlong && speedVert >= -1.2f * speedAlong;
         if (input.mKickElevRad <= osg::DegreesToRadians(-57.f) && !drivingForward)
             return false;
 
@@ -2572,12 +2589,17 @@ namespace MWWorld
         const float bootRadius = 8.5f * heightScale;
 
         // The boot sample is halfway between ankle and toe. Allow a little
-        // extra reach in front of it, especially when looking down.
+        // extra reach in front of it, especially on steep ground kicks, and
+        // sweep the sole height below the lifted toe so prone bodies on slight
+        // downhill slopes are not missed overhead.
         const float extension = std::clamp((input.mKickTime - 0.18f) / 0.09f, 0.f, 1.f);
         const float downward = std::clamp(
             (-input.mKickElevRad - osg::DegreesToRadians(35.f)) / osg::DegreesToRadians(20.f), 0.f, 1.f);
-        const float toeReach = (8.f + 4.f * downward) * heightScale * extension;
-        const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt };
+        const float groundExtra = std::clamp(
+            (-input.mKickElevRad - osg::DegreesToRadians(54.f)) / osg::DegreesToRadians(10.f), 0.f, 1.f);
+        const float toeReach = (8.f + 4.f * downward + 7.f * groundExtra) * heightScale * extension;
+        const float soleDrop = 7.f * groundExtra * heightScale;
+        const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt, soleDrop };
         return processPlayerStrike(player, input.mHipWorld, std::span(&path, 1), bootRadius, input,
             false, checkActors);
     }
@@ -2602,6 +2624,7 @@ namespace MWWorld
             osg::Vec3f velocity;
             for (const auto& path : paths)
             {
+                items.mSoleDrop = path.mSoleDrop;
                 const auto hit = sweepPlayerStrike(player, origin, path.mFrom, path.mTo, radius,
                     input.mRagdollEnabled, input.mDynamicProps, items);
                 if (contacts.mResolved && hit.mKind == Kind::Wall)

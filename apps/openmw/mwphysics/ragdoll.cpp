@@ -3927,7 +3927,7 @@ namespace MWPhysics
                 JPH::RayCastResult obstruction;
                 if (query.CastRay(JPH::RRayCast(jHip, toContact), obstruction, {},
                         MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
-                    && obstruction.mFraction < 0.995f)
+                    && obstruction.mFraction < 0.94f)
                     continue;
             }
             bestFraction = frac;

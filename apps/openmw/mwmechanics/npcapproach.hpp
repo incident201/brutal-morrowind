@@ -20,7 +20,8 @@ namespace MWMechanics
     struct NpcApproach
     {
         static constexpr float MinDistance = 116.f;
-        static constexpr float MaxDistance = 310.f;
+        static constexpr float MinOpenLeapDistance = 160.f;
+        static constexpr float MaxDistance = 420.f;
 
         BrutalNpcAction action = BrutalNpcAction::None;
         osg::Vec3f direction, landing;
@@ -28,6 +29,8 @@ namespace MWMechanics
         float lift = 0.f;
         float flight = 0.f;
         float drop = 0.f;
+        float targetReach = 100.f;
+        bool openGround = false;
         bool launched = false;
         bool planted = false;
         float airTime = 0.f;
@@ -39,7 +42,7 @@ namespace MWMechanics
         static bool canOpenGroundLeap(const MWWorld::Ptr& actor, const ESM::Weapon& weapon);
         static NpcApproach plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
             bool chasing, float reach, float roll, bool openGroundLeap = false);
-        bool launch(const MWWorld::Ptr& actor);
+        bool launch(const MWWorld::Ptr& actor, const MWWorld::Ptr& target);
         float travel(float time) const;
     };
 }

@@ -599,6 +599,7 @@ namespace MWMechanics
         bool startNpcApproach(
             const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed, bool forced = false);
         bool isApproaching() const { return mBrutalApproach.active(); }
+        bool isLeapAirborne() const { return mBrutalApproach.jump() && mBrutalApproach.launched && !mBrutalApproach.planted; }
         BrutalNpcCombat::Group getBrutalNpcGroup(const MWWorld::Ptr& target) const;
         bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
             BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary,

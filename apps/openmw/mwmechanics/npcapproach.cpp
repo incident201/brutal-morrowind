@@ -27,7 +27,7 @@ namespace MWMechanics
         struct Corridor
         {
             const MWWorld::Ptr& actor;
-            const MWBase::World* world = MWBase::Environment::get().getWorld();
+            MWBase::World* world = MWBase::Environment::get().getWorld();
             const MWPhysics::RayCastingInterface* rays = world->getRayCasting();
             osg::Vec3f half = world->getHalfExtents(actor);
             float radius = std::max(half.x(), half.y());
@@ -41,8 +41,8 @@ namespace MWMechanics
                 for (const auto& off : { osg::Vec3f(), osg::Vec3f(radius, 0, 0), osg::Vec3f(-radius, 0, 0),
                          osg::Vec3f(0, radius, 0), osg::Vec3f(0, -radius, 0) })
                 {
-                    const auto floor = rays->castRay(pos + off + up * 15.f, pos + off - up * 16.f, solid);
-                    if (!floor.mHit || floor.mHitNormal.z() < .72f
+                    const auto floor = rays->castRay(pos + off + up * 28.f, pos + off - up * 32.f, solid);
+                    if (!floor.mHit || floor.mHitNormal.z() < .60f
                         || (floor.mCollisionGroup & (MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::DOOR)))
                         return false;
                 }
@@ -58,7 +58,7 @@ namespace MWMechanics
                 plan.flight = std::sqrt(2.f * plan.lift / gravity) + std::sqrt(2.f * fall / gravity);
                 auto travel = plan.landing - start;
                 travel.z() = 0.f;
-                if (travel.length() > 385.f * plan.flight)
+                if (travel.length() > 480.f * plan.flight)
                     return false;
                 const float vz = std::sqrt(2.f * gravity * plan.lift);
                 auto prev = start;
@@ -115,8 +115,8 @@ namespace MWMechanics
         p.direction.z() = 0.f;
         const float distance = p.direction.normalize();
         const float yaw = actor.getRefData().getPosition().rot[2];
-        if (distance < MinDistance || distance > MaxDistance || start.z() < dest.z() - 15.f
-            || p.direction * osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f) < .96f)
+        if (distance < MinDistance || distance > MaxDistance || start.z() < dest.z() - 48.f
+            || p.direction * osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f) < .85f)
             return {};
 
         const Corridor path{ actor };
@@ -135,7 +135,10 @@ namespace MWMechanics
             return {};
 
         const bool lunge = !ledge && !barrier.mHit && chasing && roll > .25f;
-        float strike = std::clamp(reach * .65f, 65.f, 88.f);
+        const bool openGroundJump = !ledge && !barrier.mHit && !lunge && openGroundLeap && !chasing;
+        if (openGroundJump && distance < MinOpenLeapDistance)
+            return {};
+        float strike = std::clamp(reach * .62f, 58.f, 84.f);
         float twiceObstacleCenter = 0.f;
         if (barrier.mHit)
         {
@@ -149,29 +152,31 @@ namespace MWMechanics
                 strike = std::clamp(distance - twiceObstacleCenter, 60.f, std::clamp(reach * .75f, 60.f, 88.f));
             }
         }
-        const float ahead = std::clamp(retreat, 0.f, lunge ? 100.f : 23.f);
+        const float ahead = std::clamp(retreat, 0.f, lunge ? 100.f : 38.f);
         const float travel = distance - strike + ahead;
-        if (travel < 48.f || travel > 260.f)
+        if (travel < (openGroundJump ? 84.f : 48.f) || travel > 340.f)
             return {};
         // Leave landing room in front of the target. During a pursuit the
         // target can keep retreating, but can also stop or evade sideways.
         const auto end = start + p.direction * travel;
-        const auto floor = path.rays->castRay(end + up * (dest.z() - start.z() + 22.f),
-            end + up * (dest.z() - start.z() - 30.f), solid);
-        if (!floor.mHit || std::abs(floor.mHitPos.z() - dest.z()) > 22.f)
+        const auto floor = path.rays->castRay(end + up * (dest.z() - start.z() + 44.f),
+            end + up * (dest.z() - start.z() - 48.f), solid);
+        if (!floor.mHit || std::abs(floor.mHitPos.z() - dest.z()) > 36.f)
             return {};
         p.landing = floor.mHitPos + up;
         if (!path.supported(p.landing))
             return {};
         p.drop = start.z() - p.landing.z();
-        if (p.drop > 66.f + .75f * skill || p.drop < -16.f)
+        if (p.drop > 66.f + .75f * skill || p.drop < -48.f)
             return {};
+        p.openGround = !ledge && !barrier.mHit;
+        p.targetReach = reach;
 
         // No shortcuts across missing floors, deep pits or water.
         for (int i = 1; i < 6; ++i)
         {
             const auto pt = start + p.direction * (travel * i / 6.f);
-            const auto below = path.rays->castRay(pt + up * 100.f, pt - up * (std::max(0.f, p.drop) + 32.f), solid);
+            const auto below = path.rays->castRay(pt + up * 120.f, pt - up * (std::max(0.f, p.drop) + 48.f), solid);
             if (!below.mHit || path.world->isUnderwater(actor.getCell(), below.mHitPos + up * 4.f))
                 return {};
         }
@@ -187,7 +192,7 @@ namespace MWMechanics
             return p;
         }
         p.action = BrutalNpcAction::AttackJump;
-        p.run = std::min(48.f, travel * .25f);
+        p.run = std::min(48.f, travel * .22f);
         if (barrier.mHit)
             p.run = std::clamp(twiceObstacleCenter - travel, 0.f, p.run);
         while (p.run > 0.f && !path.supported(start + p.direction * p.run))
@@ -195,26 +200,88 @@ namespace MWMechanics
         const auto takeoff = start + p.direction * p.run;
         if (p.run > 0.f && !path.clear(start, takeoff))
             return {};
-        // Try the lowest clear arc first. Do not query high arcs for a
-        // retreat on level ground with no obstacle.
-        // Each 32 points of Acrobatics opens a higher arc. Keep the
-        // highest one for cramped approaches by skilled jumpers.
-        const float maxLift = barrier.mHit ? std::min(118.f, 86.f + .5f * skill) : 42.f;
-        for (p.lift = barrier.mHit ? 54.f : 22.f; p.lift <= maxLift; p.lift += 16.f)
+        const float uphillMin = p.drop < 0.f ? (-p.drop + 30.f) : 0.f;
+        if (barrier.mHit)
+        {
+            const float maxLift = std::min(126.f, 90.f + .5f * skill);
+            for (p.lift = std::max(54.f, uphillMin); p.lift <= maxLift; p.lift += 16.f)
+                if (path.arc(p, takeoff))
+                    return p;
+            return {};
+        }
+        // Open-ground and ledge warrior leaps use a genuine athletic arc scaled
+        // with horizontal travel, falling back to a lower arc only under low ceilings.
+        const float desiredLift = std::max(std::clamp(50.f + travel * .14f, 56.f, 88.f), uphillMin);
+        for (float candidate : { desiredLift, desiredLift + 18.f, std::max(44.f, uphillMin) })
+        {
+            p.lift = candidate;
             if (path.arc(p, takeoff))
                 return p;
+        }
         return {};
     }
 
-    bool NpcApproach::launch(const MWWorld::Ptr& actor)
+    bool NpcApproach::launch(const MWWorld::Ptr& actor, const MWWorld::Ptr& target)
     {
         const Corridor path{ actor };
         const auto start = actor.getRefData().getPosition().asVec3();
+        if (!path.world->isOnGround(actor))
+            return false;
+
+        // Re-acquire the live target at the actual takeoff frame so windup time
+        // does not send the warrior leaping blindly to stale ground.
+        if (!target.isEmpty() && target.isInCell() && target.getRefData().isEnabled()
+            && !target.getClass().getCreatureStats(target).isDead()
+            && path.world->isOnGround(target) && !path.world->isSwimming(target)
+            && !path.world->isFlying(target) && path.world->getLOS(actor, target))
+        {
+            const auto liveDest = target.getRefData().getPosition().asVec3();
+            osg::Vec3f toTarget = liveDest - start;
+            toTarget.z() = 0.f;
+            const float dist = toTarget.normalize();
+            const float skill = std::clamp(actor.getClass().getSkill(actor, ESM::Skill::Acrobatics), 0.f, 100.f);
+            if (dist >= 52.f && dist <= MaxDistance + 60.f && start.z() >= liveDest.z() - 48.f
+                && start.z() - liveDest.z() <= 66.f + .75f * skill)
+            {
+                const float strike = std::clamp(targetReach * .60f, 54.f, 80.f);
+                const float liveTravel = std::clamp(dist - strike, 44.f, 340.f);
+                const auto liveEnd = start + toTarget * liveTravel;
+                const auto floor = path.rays->castRay(liveEnd + up * (liveDest.z() - start.z() + 44.f),
+                    liveEnd + up * (liveDest.z() - start.z() - 48.f), solid);
+                if (floor.mHit && std::abs(floor.mHitPos.z() - liveDest.z()) <= 36.f)
+                {
+                    const auto liveLanding = floor.mHitPos + up;
+                    const float liveDrop = start.z() - liveLanding.z();
+                    if (liveDrop <= 66.f + .75f * skill && liveDrop >= -48.f && path.supported(liveLanding))
+                    {
+                        NpcApproach updated = *this;
+                        updated.direction = toTarget;
+                        updated.landing = liveLanding;
+                        updated.drop = liveDrop;
+                        const float uphillMin = liveDrop < 0.f ? (-liveDrop + 30.f) : 0.f;
+                        const float desiredLift = openGround
+                            ? std::max(std::clamp(50.f + liveTravel * .14f, 56.f, 88.f), uphillMin)
+                            : std::max(lift, uphillMin);
+                        for (float candidate : { desiredLift, desiredLift + 18.f, std::max(44.f, uphillMin) })
+                        {
+                            updated.lift = candidate;
+                            if (path.arc(updated, start))
+                            {
+                                *this = updated;
+                                path.world->rotateObject(actor, { 0.f, 0.f, std::atan2(direction.x(), direction.y()) });
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         auto horizontal = landing - start;
         horizontal.z() = 0.f;
         // Recheck the real departure point after windup. A moving crate,
         // closing door or another actor can invalidate the original plan.
-        if (!path.world->isOnGround(actor) || !path.supported(landing) || !path.arc(*this, start))
+        if (!path.supported(landing) || !path.arc(*this, start))
             return false;
         auto& stats = actor.getClass().getCreatureStats(actor);
         drop = std::max(0.f, start.z() - landing.z());

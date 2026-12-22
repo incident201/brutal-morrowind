@@ -1843,7 +1843,9 @@ namespace MWMechanics
 
         const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
         const bool detected = isPlayerDetectedForCounter(attacker, victim);
-        if (!detected || !usesNpcMelee(victim) || (wasInCombat && externalAiSuppressed(victim))
+        const auto* victimAnim = world->getAnimation(victim);
+        const bool specialBoss = victimAnim && victimAnim->usesCreatureSpecials();
+        if (!detected || (!usesNpcMelee(victim) && !specialBoss) || (wasInCombat && externalAiSuppressed(victim))
             || !Settings::game().mDarkMessiahNpcCombat
             || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
             || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))

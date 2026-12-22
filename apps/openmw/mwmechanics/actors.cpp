@@ -1092,9 +1092,14 @@ namespace MWMechanics
             {
                 const float gatedDuration
                     = BrutalStamina::recoveryDuration(stats.mBrutalStamina, attacking, now, duration, delayScale);
+                const bool beingGrabReached = player && mPlayerGrab && mPlayerGrab->player == ptr
+                    && !mPlayerGrab->holding && !mPlayerGrab->attacker.isEmpty()
+                    && mIndex.find(mPlayerGrab->attacker.mRef) != mIndex.end()
+                    && mPlayerGrab->attacker.getClass().getCreatureStats(mPlayerGrab->attacker).mBrutalGrab
+                        == CreatureStats::GrabPhase::Reach;
                 if (brutalRegen)
                 {
-                    recoveryDuration = gatedDuration;
+                    recoveryDuration = beingGrabReached ? 0.f : gatedDuration;
                     if (sliding || kicking || bashing)
                     {
                         stats.mBrutalStamina.mRecoveryUntil = std::max(
@@ -1102,6 +1107,8 @@ namespace MWMechanics
                         recoveryDuration = 0.f;
                     }
                 }
+                else if (beingGrabReached)
+                    recoveryDuration = 0.f;
             }
             if (player && (brutalCombat || brutalSprint) && !MWBase::Environment::get().getWorld()->getGodModeState())
                 BrutalStamina::updateExhaustion(stats.mBrutalStamina, fatigue.getCurrent(), fatigue.getBase());
@@ -2968,10 +2975,11 @@ namespace MWMechanics
             if (horizDist < NpcApproach::MinDistance || horizDist > NpcApproach::MaxDistance)
             {
                 reason = "distance is " + std::to_string(static_cast<int>(std::round(horizDist)))
-                    + "u (jump attack requires 116..310u)";
+                    + "u (jump attack requires " + std::to_string(static_cast<int>(NpcApproach::MinDistance)) + ".."
+                    + std::to_string(static_cast<int>(NpcApproach::MaxDistance)) + "u)";
                 return false;
             }
-            if (delta.z() > 15.f)
+            if (delta.z() > 48.f)
             {
                 reason = "target is too high above actor";
                 return false;

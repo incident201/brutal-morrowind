@@ -12,8 +12,8 @@ namespace MWMechanics::BrutalGrab
 {
     constexpr float MinimumStrength = 90.f;
     constexpr double Cooldown = 12.;
-    constexpr float ApproachTime = 1.f;
-    constexpr float ApproachRange = 220.f;
+    constexpr float ApproachTime = 2.2f;
+    constexpr float ApproachRange = 320.f;
 
     constexpr float armLength(float halfHeight)
     {
@@ -28,7 +28,7 @@ namespace MWMechanics::BrutalGrab
 
     inline bool vulnerable(bool exhausted, float health, float maximum)
     {
-        return exhausted && health > 0.f && maximum > 0.f && health * 10.f <= maximum * 3.f;
+        return exhausted && health > 0.f && maximum > 0.f && health * 10.f <= maximum * 9.f;
     }
 
     inline bool able(float strength, float fatigue, float maximum)

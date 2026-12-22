@@ -5798,6 +5798,13 @@ namespace MWRender
             mDmBody.turnDelta = 0.f;
             mDmBody.turnProgress = 0.f;
             mDmBody.turnAnimCycle = 0.f;
+            if (kicking)
+            {
+                // Right-leg kicks plant back into left-foot-forward stance; sync
+                // idleFoot so finishing a kick never swaps legs back to RightFoot.
+                mDmBody.idleFoot = DmIdleFoot::LeftFoot;
+                mDmBody.savedCycle = 0.75f;
+            }
         }
         else if (mDmInput.mHasMoveInput)
         {

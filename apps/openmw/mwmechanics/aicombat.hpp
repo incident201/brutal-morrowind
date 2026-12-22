@@ -111,6 +111,9 @@ namespace MWMechanics
         float mDmSpecialCooldown = 0.f;
         float mDmBackstepCooldown = 0.f;
         bool mDmClosingForGuardBreak = false;
+        float mDmCloseTargetGap = 56.f;
+        double mDmCloseInUntil = 0.;
+        double mDmCloseInCooldownUntil = 0.;
         bool mDmImmediateAttack = false;
         float mDmTargetAttackHoldTime = 0.f;
         float mDmChargeReactThreshold = 0.f;

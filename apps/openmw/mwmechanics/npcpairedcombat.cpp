@@ -64,20 +64,28 @@ namespace MWMechanics::NpcPairedCombat
 
     bool hasSwingRoom(const MWWorld::Ptr& actor)
     {
-        // Only probe at a decision, never on every animation update. Include
-        // doors, sloped terrain and solid clutter on both sides of the arc.
+        // Only probe at a decision, never on every animation update. Check solid
+        // architecture and doors at shoulder swing height, and allow ordinary
+        // outdoor hillsides so sloped terrain does not lock out wide 2H swings.
         const auto world = MWBase::Environment::get().getWorld();
         const auto& pos = actor.getRefData().getPosition();
         const float h = world->getHalfExtents(actor).z();
         const osg::Vec3f forward(std::sin(pos.rot[2]), std::cos(pos.rot[2]), 0.f);
         const osg::Vec3f right(forward.y(), -forward.x(), 0.f);
-        const auto origin = pos.asVec3() + osg::Z_AXIS * (h * 1.36f) + forward * 12.f;
-        constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
-            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD;
-        const float span = std::clamp(h * 1.22f, 60.f, 92.f);
+        const auto origin = pos.asVec3() + osg::Z_AXIS * (h * 1.48f) + forward * 12.f;
+        const auto* rays = world->getRayCasting();
+        constexpr int wallMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR;
+        const float wallSpan = std::clamp(h * 1.02f, 52.f, 74.f);
+        const float terrainSpan = std::clamp(h * 0.72f, 40.f, 54.f);
         for (float side : { -1.f, 1.f })
-            if (world->getRayCasting()->castSphere(origin, origin + right * (span * side), 7.f, mask).mHit)
+        {
+            if (rays->castSphere(origin, origin + right * (wallSpan * side), 7.f, wallMask).mHit)
                 return false;
+            // Only reject terrain when a steep bank/cliff rises right beside the shoulders.
+            const auto slopeEnd = origin + right * (terrainSpan * side) + osg::Z_AXIS * 24.f;
+            if (rays->castSphere(origin, slopeEnd, 6.f, MWPhysics::Layers::HEIGHTMAP).mHit)
+                return false;
+        }
         return true;
     }
 

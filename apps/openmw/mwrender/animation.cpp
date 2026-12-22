@@ -3010,7 +3010,10 @@ namespace MWRender
                 // visible legs must blend on that same clip clock: a .25-second
                 // world-time fade otherwise outlasts the entire accelerated kick.
                 for (const auto* kick : { "brutal_kick", "brutal_kick1h*" })
+                {
                     gait.push_back({ "*", "", kick, "", .25f, "sineOut", true });
+                    gait.push_back({ kick, "", "*", "", .20f, "sineInOut", false });
+                }
             }
             std::shared_ptr<SceneUtil::AnimBlendRules> rules
                 = std::make_shared<SceneUtil::AnimBlendRules>(*crouch);
