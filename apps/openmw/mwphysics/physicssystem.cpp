@@ -3969,12 +3969,14 @@ namespace MWPhysics
             cargo = existing->getCollisionObject()->GetTransformedShape();
         else
         {
+            if (!node)
+                return true;
             const auto vertices = collectObjectVertices(node);
-            if (!node || vertices.size() < 4 || vertices.size() > 262144)
+            if (vertices.size() < 4 || vertices.size() > 262144)
                 return true;
             const auto hull = inventoryHull(*mTaskScheduler, item, vertices);
             if (!hull)
-                return false;
+                return true;
             cargo = inventoryPose(item, hull);
         }
         const auto shape = support.sceneryShape();

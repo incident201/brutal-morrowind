@@ -18,7 +18,10 @@ namespace MWPhysics
             {
                 if (!body->IsDynamic())
                     continue;
-                const float weight = 1 / inverseMass(*body);
+                const float inv = inverseMass(*body);
+                if (!(inv > 0.f) || !std::isfinite(inv))
+                    continue;
+                const float weight = 1.f / inv;
                 position += centerOfMass(*body) * weight;
                 velocity += body->GetLinearVelocity() * weight;
                 mass += weight;

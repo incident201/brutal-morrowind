@@ -145,6 +145,8 @@ namespace MWPhysics
     JPH::ShapeRefC Object::itemHull(
         const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds)
     {
+        if (!(scale > 0.f) || !std::isfinite(scale))
+            throw std::runtime_error("Invalid dynamic item scale");
         JPH::ConvexHullShapeSettings hull;
         hull.mPoints.reserve(vertices.size());
         hull.mMaxConvexRadius = release ? .15f : .05f;
@@ -154,8 +156,11 @@ namespace MWPhysics
             const auto point = Misc::Convert::toJolt<JPH::Vec3>(vertex);
             if (point.IsNaN() || point.Abs().ReduceMax() > 4096.f)
                 throw std::runtime_error("Invalid dynamic item vertex");
-            hull.mPoints.push_back(point * scale);
-            bounds.Encapsulate(hull.mPoints.back());
+            const auto scaled = point * scale;
+            if (!std::isfinite(scaled.Abs().ReduceMax()))
+                throw std::runtime_error("Non-finite scaled dynamic item vertex");
+            hull.mPoints.push_back(scaled);
+            bounds.Encapsulate(scaled);
         }
         if (hull.mPoints.size() >= 192)
         {
@@ -347,7 +352,7 @@ namespace MWPhysics
 
     void Object::restoreDynamicProperties(float mass)
     {
-        if (!isDynamic())
+        if (!isDynamic() || !std::isfinite(mass))
             return;
         mass = std::clamp(mass, .03f, 500.f);
         const auto configure = [this](JPH::Body& part, float weight) {

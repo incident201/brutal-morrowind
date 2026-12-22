@@ -34,6 +34,7 @@ namespace MWPhysics
         struct Split;
     }
 
+    struct ThinPropSweep;
     class ContactEvents;
     class BodyActivationTracker;
     class DynamicsStepListener;
@@ -364,6 +365,7 @@ namespace MWPhysics
         {
             DynamicTransformHistory history;
             float waterDensity;
+            bool thinShape = false;
             bool isSheet = false;
             JPH::Vec3 sheetNormal = JPH::Vec3::sAxisZ();
             JPH::Vec3 wallOffset = JPH::Vec3::sZero();
@@ -383,6 +385,7 @@ namespace MWPhysics
         };
         void placeWakingProp(JPH::Body& body, DynamicProp& prop);
         std::unordered_map<JPH::Body*, DynamicProp> mDynamicTransforms;
+        std::vector<ThinPropSweep> mThinPropSweeps;
         std::vector<std::pair<JPH::Body*, JPH::Vec3>> mSheetBodies;
         std::mutex mCollidedObjectsMutex;
         std::vector<Object*> mCollidedObjects;

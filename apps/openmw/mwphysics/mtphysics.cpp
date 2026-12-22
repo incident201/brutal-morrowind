@@ -1170,6 +1170,9 @@ namespace MWPhysics
                     }
                 }
 
+                // MoveKinematic and push forces are rescaled by at most 2x. Keep the
+                // corresponding time floor even when the actor tick expands under load.
+                const float immediateDt = std::min(dt, std::max(dynamicsTargetDt, dt * .5f));
                 float dynDt = 0.f;
                 const unsigned stepsLeft = numSteps - step;
                 if (!activeDynamics && !mHasUnsettledHistory)
@@ -1207,8 +1210,8 @@ namespace MWPhysics
                         dynDt = std::clamp(totalToConsume - reservedForLater, 0.f, dt);
                         const bool needsImmediateStep
                             = anyKinematicActorActive || slidingPlayer || !pushes.motors().empty();
-                        if (needsImmediateStep && dynDt < dynamicsTargetDt)
-                            dynDt = std::min(dt, dynamicsTargetDt);
+                        if (needsImmediateStep)
+                            dynDt = std::max(dynDt, immediateDt);
                         if (dynDt > 1e-4f)
                             mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                         else
@@ -1222,8 +1225,7 @@ namespace MWPhysics
                     // while never skipping or using a micro-step below dynamicsTargetDt.
                     const float available = std::max(0.f, mDynamicsTimeAccum - timeAccum);
                     dynDt = std::min(dt, available > 1e-4f ? available : mDynamicsTimeAccum);
-                    if (dynDt < dynamicsTargetDt)
-                        dynDt = std::min(dt, dynamicsTargetDt);
+                    dynDt = std::max(dynDt, immediateDt);
                     mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
                 else if (mDynamicsTimeAccum >= dt * 0.95f)
@@ -1235,15 +1237,15 @@ namespace MWPhysics
                 else if (mDynamicsTimeAccum >= dynamicsTargetDt)
                 {
                     // High-FPS frame after an intermediate half-step: run one 8.33ms half-step.
-                    dynDt = dynamicsTargetDt;
-                    mDynamicsTimeAccum -= dynDt;
+                    dynDt = anyKinematicActorActive ? immediateDt : dynamicsTargetDt;
+                    mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
                 else if (anyKinematicActorActive)
                 {
                     // Player/NPC actively pushing dynamic props via MoveKinematic: run at least
                     // one dynamicsTargetDt step rather than skipping or stepping a tiny remainder
                     // that would spike kinematic velocities.
-                    dynDt = std::min(dt, dynamicsTargetDt);
+                    dynDt = immediateDt;
                     mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
 
@@ -1455,7 +1457,7 @@ namespace MWPhysics
         const int propStepCap = std::clamp(static_cast<int>(std::ceil(subDt / (mDefaultPhysicsDt * 0.25f))), 1, 4);
         tel.substepDecisionMs += msSince(tSub0, Misc::FrameClock::now());
         tel.dynamicsSteps += static_cast<std::uint32_t>(steps);
-        std::vector<ThinPropSweep> thinProps;
+        auto& thinProps = mThinPropSweeps;
         for (int step = 0; step < steps; ++step)
         {
             const auto tHook0 = Misc::FrameClock::now();
@@ -1494,7 +1496,8 @@ namespace MWPhysics
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
-                    if (!prop.isSheet && ThinPropSweep::isThinProp(*body))
+                    if (prop.thinShape && !prop.isSheet && body->IsDynamic()
+                        && body->GetObjectLayer() == ObjectLayers::PROP)
                         thinProps.push_back({ body, body->GetCenterOfMassPosition(), body->GetRotation() });
                     if (activePropBodies == 0 || collisionSteps >= propStepCap)
                         continue;

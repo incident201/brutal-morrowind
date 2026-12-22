@@ -2394,6 +2394,11 @@ namespace
         link.joint = &joint;
         link.configureDrive(true, mWorld.GetGravity().Length());
         mWorld.AddConstraint(joint.constraint());
+        // A velocity motor can stop rotation on its very first step. Start
+        // away from the bind pose so a return to it is observable regardless.
+        constexpr float initialAngle = .3f;
+        mWorld.GetBodyInterface().SetRotation(head->GetID(), Quat::sRotation(Vec3::sAxisZ(), initialAngle),
+            JPH::EActivation::Activate);
         head->SetAngularVelocity(Vec3(0, 0, 2));
         link.drive(true, false, 1.f, 1.f);
         step();
@@ -2402,7 +2407,7 @@ namespace
         step(240);
         EXPECT_FALSE(head->IsActive());
         EXPECT_NEAR(head->GetAngularVelocity().Length(), 0.f, .01f);
-        EXPECT_GT(joint.relativeRotation().GetRotationAngle(Vec3::sAxisZ()), .05f);
+        EXPECT_NEAR(joint.relativeRotation().GetRotationAngle(Vec3::sAxisZ()), initialAngle, .02f);
         EXPECT_NEAR(head->GetPosition().GetZ(), 0., .1);
         mWorld.RemoveConstraint(joint.constraint());
     }

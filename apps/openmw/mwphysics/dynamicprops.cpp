@@ -50,13 +50,16 @@ namespace MWPhysics
         }
     }
 
-    bool ThinPropSweep::isThinProp(const JPH::Body& body)
+    static bool hasThinShape(const JPH::Body& body)
     {
-        if (body.GetObjectLayer() != ObjectLayers::PROP || !body.IsDynamic())
-            return false;
         const auto* shape = body.GetShape();
         const float radius = shape->GetInnerRadius();
         return radius > 0.f && radius <= 2.f && shape->GetLocalBounds().GetExtent().ReduceMax() >= 4.f * radius;
+    }
+
+    bool ThinPropSweep::isThinProp(const JPH::Body& body)
+    {
+        return body.GetObjectLayer() == ObjectLayers::PROP && body.IsDynamic() && hasThinShape(body);
     }
 
     bool ThinPropSweep::applies(const JPH::Body& body)
@@ -217,20 +220,22 @@ namespace MWPhysics
         }
         for (const auto& [body, prop] : mDynamicTransforms)
         {
+            if (body->GetObjectLayer() == ObjectLayers::FURNITURE)
+            {
+                // Either section of a hinged sack can hang below the waterline on its own.
+                const auto apply = [&](JPH::Body& part) {
+                    if (part.IsActive() && part.GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight)
+                        applyWaterForces(part, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
+                };
+                apply(*body);
+                if (auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
+                    apply(*tip);
+                continue;
+            }
             if (!body->IsActive())
                 continue;
-            const bool inWater = body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight;
-            if (inWater)
-            {
-                if (body->GetObjectLayer() == ObjectLayers::FURNITURE)
-                {
-                    applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
-                    if (auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
-                        applyWaterForces(*tip, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt, 1.35f, .4f);
-                }
-                else
-                    applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
-            }
+            if (body->GetWorldSpaceBounds().mMin.GetZ() < mWaterHeight)
+                applyWaterForces(*body, mWaterHeight, prop.waterDensity, mWorld.GetGravity(), dt);
             else if (prop.isSheet)
             {
                 applySheetAirForces(*body, prop.sheetNormal, dt);
@@ -259,7 +264,7 @@ namespace MWPhysics
             ptr.getClass().getModel(ptr).value(), ptr.getCellRef().getRefId().toString());
         mDynamicTransforms.insert_or_assign(
             body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density,
-                      object.isSheet(), object.getSheetNormal() });
+                      hasThinShape(*body), object.isSheet(), object.getSheetNormal() });
         std::erase_if(mSheetBodies, [body](const auto& entry) { return entry.first == body; });
         if (object.isSheet())
             mSheetBodies.emplace_back(body, object.getSheetNormal());
@@ -276,6 +281,7 @@ namespace MWPhysics
             // static. Re-read its mass on the main thread, after the new
             // collision shape has been installed.
             it->second.refreshLoad = true;
+            it->second.thinShape = hasThinShape(*body);
             it->second.history.reset(body->GetCenterOfMassTransform());
             it->second.wallOffset = JPH::Vec3::sZero();
         }

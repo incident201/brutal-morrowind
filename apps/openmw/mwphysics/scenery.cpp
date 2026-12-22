@@ -770,19 +770,23 @@ namespace MWPhysics
         };
         std::vector<StaticSceneryEntry> staticScenery;
         std::unordered_set<JPH::BodyID> staticIds;
-        for (const MWWorld::LiveCellRefBase* ref : mStaticSceneryRefs)
+        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
+        world.GetBroadPhaseQuery().CollideAABox(
+            activeUnion, nearby, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), FixedScenery{});
+        for (const auto& id : nearby.mHits)
         {
-            const auto found = mObjects.find(ref);
-            if (found == mObjects.end())
-                continue;
-            const auto& obj = found->second;
-            if (!obj || obj->isDynamic() || !obj->getScenery())
-                continue;
-            const JPH::Body* body = obj->getCollisionObject();
+            const auto* body = world.GetBodyLockInterfaceNoLock().TryGetBody(id);
             if (!body || body->IsDynamic())
                 continue;
             const auto layer = body->GetObjectLayer();
             if (layer != ObjectLayers::WORLD && layer != ObjectLayers::RIGID_SURFACE)
+                continue;
+            const auto* holder = mTaskScheduler->getUserPointer(body);
+            if (!holder || !mStaticSceneryRefs.contains(holder->getPtr().mRef))
+                continue;
+            const auto found = mObjects.find(holder->getPtr().mRef);
+            if (found == mObjects.end() || !found->second || found->second->getCollisionObject() != body
+                || found->second->isDynamic() || !found->second->getScenery())
                 continue;
             const JPH::AABox bounds = body->GetWorldSpaceBounds();
             if (!bounds.Overlaps(activeUnion))

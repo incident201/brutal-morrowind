@@ -38,7 +38,7 @@ namespace MWPhysics
             return true;
         const JPH::RRayCast ray(origin, JPH::Vec3(0.f, 0.f, -drop));
         JPH::RayCastResult hit;
-        return !query.CastRay(ray, hit, {}, FixedScenery{});
+        return !query.CastRay(ray, hit, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), FixedScenery{});
     }
 
     class MaskedBroadPhaseLayerFilter final : public JPH::BroadPhaseLayerFilter
