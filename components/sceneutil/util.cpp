@@ -426,8 +426,13 @@ namespace SceneUtil
         std::size_t polygonSize = 4;
         std::array<osg::Vec2d, maxVertices> clipped;
 
+        auto mask = frustum.getCurrentMask();
         for (const osg::Plane& plane : frustum.getPlaneList())
         {
+            const bool enabled = (mask & 1u) != 0;
+            mask >>= 1;
+            if (!enabled)
+                continue;
             const auto distance = [&](const osg::Vec2d& point) {
                 return plane[0] * point.x() + plane[1] * point.y() + plane[2] * height + plane[3];
             };

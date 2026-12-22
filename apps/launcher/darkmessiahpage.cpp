@@ -608,11 +608,11 @@ void Launcher::DarkMessiahPage::cancelImport()
 
 void Launcher::DarkMessiahPage::readOutput()
 {
-    mPendingLine += QString::fromLocal8Bit(mProcess->readAllStandardOutput());
+    mPendingLine += mProcess->readAllStandardOutput();
     qsizetype end;
     while ((end = mPendingLine.indexOf('\n')) >= 0)
     {
-        const QString line = mPendingLine.left(end).trimmed();
+        const QString line = QString::fromLocal8Bit(mPendingLine.left(end)).trimmed();
         mPendingLine.remove(0, end + 1);
         static const QRegularExpression progressRe(QStringLiteral("^PROGRESS (\\d+) (\\d+) (.*)$"));
         const QRegularExpressionMatch match = progressRe.match(line);
@@ -630,6 +630,8 @@ void Launcher::DarkMessiahPage::readOutput()
 void Launcher::DarkMessiahPage::processFinished(int exitCode, QProcess::ExitStatus status)
 {
     readOutput();
+    if (!mPendingLine.isEmpty())
+        mLog->appendPlainText(QString::fromLocal8Bit(mPendingLine).trimmed());
     setRunning(false);
     const bool success = status == QProcess::NormalExit && exitCode == 0 && dataReady();
     mProgress->setRange(0, 1);

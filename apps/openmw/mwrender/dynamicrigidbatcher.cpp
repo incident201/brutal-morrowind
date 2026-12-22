@@ -188,13 +188,6 @@ namespace MWRender
             out.append(reinterpret_cast<const char*>(&val), sizeof(T));
         }
 
-        double matrixDet3x3(const osg::Matrixd& m)
-        {
-            return m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
-                - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
-                + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
-        }
-
         osg::ref_ptr<const osg::StateSet> mergeStateSetStack(
             const std::vector<const osg::StateSet*>& rawStack, bool& outStrippedClockwise)
         {
@@ -209,11 +202,12 @@ namespace MWRender
                     return nullptr;
                 if (ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
                     && ss->getUniformList().empty() && ss->getModeList().empty()
-                    && ss->getTextureModeList().empty()
+                    && ss->getTextureModeList().empty() && ss->getDefineList().empty()
+                    && ss->getRenderingHint() == osg::StateSet::DEFAULT_BIN
                     && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS)
                     continue;
                 bool cw = false;
-                if (SceneUtil::BatchStateUtil::isFrontFaceOnlyStateSet(ss, cw))
+                if (SceneUtil::BatchStateUtil::canBakeFrontFace(ss, rawStack, cw))
                 {
                     outStrippedClockwise = cw;
                     continue;
@@ -851,7 +845,7 @@ namespace MWRender
                 const float len = r.length();
                 return len > 1e-6f ? r / len : osg::Vec3f(1.f, 0.f, 0.f);
             };
-            const float handedSign = matrixDet3x3(localMatrix) < 0.0 ? -1.f : 1.f;
+            const float handedSign = SceneUtil::BatchStateUtil::matrixDet3x3(localMatrix) < 0.0 ? -1.f : 1.f;
             proto->tangents.resize(n);
             for (std::size_t i = 0; i < n; ++i)
             {
@@ -1513,16 +1507,13 @@ namespace MWRender
                 applyHiddenState(entry, false);
                 continue;
             }
-            if (!entry.hiddenActive && !entry.pieces.empty())
-                applyHiddenState(entry, true);
-
             osg::Matrixd worldMat;
             worldMat.makeIdentity();
             if (const auto* xf = base->asTransform())
                 xf->computeLocalToWorldMatrix(worldMat, nullptr);
 
             // Safety check against runtime negative scale.
-            if (matrixDet3x3(worldMat) <= 0.0)
+            if (SceneUtil::BatchStateUtil::matrixDet3x3(worldMat) <= 0.0)
             {
                 applyHiddenState(entry, false);
                 continue;
@@ -1578,8 +1569,8 @@ namespace MWRender
                 for (auto rit = mScratchRollbackParts.rbegin(); rit != mScratchRollbackParts.rend(); ++rit)
                     if (!(*rit)->pending.empty())
                         (*rit)->pending.pop_back();
-                applyHiddenState(entry, false);
             }
+            applyHiddenState(entry, !propOverflow && !entry.pieces.empty());
         }
     }
 
@@ -1682,14 +1673,11 @@ namespace MWRender
             if (entry.pieces.empty())
                 continue;
 
-            if (!entry.hiddenActive)
-                applyHiddenState(entry, true);
-
             // Ensure bone matrices are current (instant no-op if RigGeometry::flushParallelSkinning already updated).
             skel->updateBoneMatrices(frameNumber);
 
             const osg::Matrixd skelToWorld = computeNodeToWorld(skel, mSceneRoot.get());
-            if (matrixDet3x3(skelToWorld) <= 0.0)
+            if (SceneUtil::BatchStateUtil::matrixDet3x3(skelToWorld) <= 0.0)
             {
                 applyHiddenState(entry, false);
                 continue;
@@ -1712,7 +1700,7 @@ namespace MWRender
                     ? (osg::Matrixd(piece.bone->mMatrixInSkeletonSpace) * skelToWorld)
                     : skelToWorld;
 
-                if (matrixDet3x3(worldMat) <= 0.0)
+                if (SceneUtil::BatchStateUtil::matrixDet3x3(worldMat) <= 0.0)
                 {
                     hadNegDetBone = true;
                     break;
@@ -1756,8 +1744,8 @@ namespace MWRender
                 for (auto rit = mScratchRollbackParts.rbegin(); rit != mScratchRollbackParts.rend(); ++rit)
                     if (!(*rit)->pending.empty())
                         (*rit)->pending.pop_back();
-                applyHiddenState(entry, false);
             }
+            applyHiddenState(entry, !hadNegDetBone);
         }
         return debugCollects;
     }

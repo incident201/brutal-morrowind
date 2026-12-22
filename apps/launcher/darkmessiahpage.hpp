@@ -1,6 +1,7 @@
 #ifndef LAUNCHER_DARKMESSIAHPAGE_H
 #define LAUNCHER_DARKMESSIAHPAGE_H
 
+#include <QByteArray>
 #include <QProcess>
 #include <QString>
 #include <QWidget>
@@ -96,7 +97,7 @@ namespace Launcher
         QPlainTextEdit* mLog;
         QProcess* mProcess;
         QString mDetectedFolder;
-        QString mPendingLine;
+        QByteArray mPendingLine;
         // Counts started imports, so a kill timer of a cancelled import spares the next one.
         unsigned mImportRun = 0;
         bool mPlayAfter = false;

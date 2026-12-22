@@ -557,8 +557,8 @@ namespace
             throw std::runtime_error("Invalid released equipment render snapshot");
         ReleasedSourcesVisitor visitor;
         sourceRoot.accept(visitor);
-        osg::ref_ptr<osg::Group> result = new osg::Group;
-        result->setName("Released equipment");
+        std::vector<std::pair<const ReleasedSource*, bool>> matches;
+        matches.reserve(saved.mDrawables.size());
         std::set<const ReleasedSource*> used;
         std::size_t compatibilityBudget = ESM::ReleasedEquipmentState::MaxVertices;
         std::optional<osg::Matrixd> rigidRoot;
@@ -615,6 +615,26 @@ namespace
                     rigidRoot = transform;
             }
 
+            matches.emplace_back(found, nativeStaticArrays);
+        }
+        if (keepParticles && rigidRoot)
+        {
+            // The solid meshes agree on one placement for the original light
+            // model. Keep its live particle controllers on the falling item.
+            SceneUtil::AssignControllerSourcesVisitor assign(std::make_shared<SceneUtil::FrameTimeSource>());
+            sourceRoot.accept(assign);
+            osg::ref_ptr<osg::MatrixTransform> model = new osg::MatrixTransform(*rigidRoot);
+            model->addChild(&sourceRoot);
+            return model;
+        }
+
+        // Allocate baked geometry only after ruling out reuse of the whole model.
+        osg::ref_ptr<osg::Group> result = new osg::Group;
+        result->setName("Released equipment");
+        for (std::size_t i = 0; i < matches.size(); ++i)
+        {
+            const auto& [found, nativeStaticArrays] = matches[i];
+            const auto& drawable = saved.mDrawables[i];
             osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry(*found->geometry, osg::CopyOp::SHALLOW_COPY);
             geometry->setUserDataContainer(found->geometry->getUserDataContainer()
                 ? static_cast<osg::UserDataContainer*>(found->geometry->getUserDataContainer()->clone(osg::CopyOp::SHALLOW_COPY))
@@ -691,16 +711,6 @@ namespace
                 = new osg::MatrixTransform(osg::Matrixf(drawable.mTransform.data()));
             parent->addChild(affine);
             affine->addChild(geometry);
-        }
-        if (keepParticles && rigidRoot)
-        {
-            // The solid meshes agree on one placement for the original light
-            // model. Keep its live particle controllers on the falling item.
-            SceneUtil::AssignControllerSourcesVisitor assign(std::make_shared<SceneUtil::FrameTimeSource>());
-            sourceRoot.accept(assign);
-            osg::ref_ptr<osg::MatrixTransform> model = new osg::MatrixTransform(*rigidRoot);
-            model->addChild(&sourceRoot);
-            return model;
         }
         return result;
     }

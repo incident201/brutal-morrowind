@@ -29,7 +29,9 @@ namespace SceneUtil
 
     namespace BatchStateUtil
     {
-        bool isFrontFaceOnlyStateSet(const osg::StateSet* ss, bool& outClockwise);
+        double matrixDet3x3(const osg::Matrixd& m);
+        bool canBakeFrontFace(const osg::StateSet* ss, const std::vector<const osg::StateSet*>& stack,
+            bool& outClockwise);
         bool hasDynamicCallbacks(const osg::StateSet* ss);
         bool isEligibleForMultiDrawBatch(const osg::StateSet* ss);
         std::string buildPartitionKey(const osg::StateSet* ss, bool hasNormals, bool hasTangents, bool hasColors,

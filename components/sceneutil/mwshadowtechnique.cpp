@@ -1254,6 +1254,7 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
     unsigned int numShadowMapsPerLight = settings->getNumShadowMapsPerLight();
 
+    bool usedCapture = false;
     LightDataList& pll = vdd->getLightDataList();
     for(LightDataList::iterator itr = pll.begin();
         itr != pll.end();
@@ -1408,6 +1409,7 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             unionOfShadowMapVolumes.transformProvidingInverse(inverseViewMatrix);
             unionOfShadowMapVolumes.setupMask();
             _shadowCullCapture.begin(unionOfShadowMapVolumes);
+            usedCapture = true;
         }
 
         // 4. For each light/shadow map
@@ -1622,6 +1624,8 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 _debugHud->draw(sd->_texture, sm_i, camera->getViewMatrix() * camera->getProjectionMatrix(), cv);
         }
     }
+    if (!usedCapture)
+        _shadowCullCapture.releaseUnused();
 
     vdd->setNumValidShadows(numValidShadows);
 

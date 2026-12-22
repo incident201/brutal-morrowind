@@ -23,6 +23,9 @@ namespace SceneUtil
     {
         mSharedLeaves.clear();
         mDiscardedStage->reset();
+        mDiscardedStage->setCamera(nullptr);
+        mDiscardedStage->setInitialViewMatrix(nullptr);
+        mDiscardedStage->setViewport(nullptr);
         // Release strong references held by pool leaves no longer in flight on the draw thread.
         // Captured StateGraphs live under the main CullVisitor's root StateGraph, whose reset()
         // runs prune() before clean() on the next frame — keeping StateGraph nodes warm while

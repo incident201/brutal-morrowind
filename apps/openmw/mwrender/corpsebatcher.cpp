@@ -62,11 +62,12 @@ namespace MWRender
                     continue;
                 if (ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
                     && ss->getUniformList().empty() && ss->getModeList().empty()
-                    && ss->getTextureModeList().empty()
+                    && ss->getTextureModeList().empty() && ss->getDefineList().empty()
+                    && ss->getRenderingHint() == osg::StateSet::DEFAULT_BIN
                     && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS)
                     continue;
                 bool cw = false;
-                if (SceneUtil::BatchStateUtil::isFrontFaceOnlyStateSet(ss, cw))
+                if (SceneUtil::BatchStateUtil::canBakeFrontFace(ss, rawStack, cw))
                 {
                     outClockwise = cw;
                     continue;
@@ -193,7 +194,7 @@ namespace MWRender
             {
                 if (tangents->size() != n)
                     return false;
-                const float handedSign = flipWinding ? -1.f : 1.f;
+                const float handedSign = SceneUtil::BatchStateUtil::matrixDet3x3(localToWorld) < 0.0 ? -1.f : 1.f;
                 piece.tangents.reserve(n);
                 for (const auto& t : *tangents)
                     piece.tangents.emplace_back(transformTangent(osg::Vec3f(t.x(), t.y(), t.z())), t.w() * handedSign);

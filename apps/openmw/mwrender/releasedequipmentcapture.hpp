@@ -154,10 +154,12 @@ namespace MWRender
                 const auto& targets = morph->getMorphTargetList();
                 if (positions && !targets.empty())
                 {
+                    if (!targets.front().getOffsets() || targets.front().getOffsets()->size() != srcVerts->size())
+                        throw std::runtime_error("Invalid equipped morph base");
                     *positions = *targets.front().getOffsets();
                     for (std::size_t target = 1; target < targets.size(); ++target)
                     {
-                        if (targets[target].getOffsets()->size() != positions->size())
+                        if (!targets[target].getOffsets() || targets[target].getOffsets()->size() != positions->size())
                             throw std::runtime_error("Unsupported equipped morph vertex count");
                         for (std::size_t vertex = 0; vertex < positions->size(); ++vertex)
                             (*positions)[vertex] += (*targets[target].getOffsets())[vertex] * targets[target].getWeight();

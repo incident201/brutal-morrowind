@@ -488,7 +488,15 @@ namespace SceneUtil
 
     namespace BatchStateUtil
     {
-        bool isFrontFaceOnlyStateSet(const osg::StateSet* ss, bool& outClockwise)
+        double matrixDet3x3(const osg::Matrixd& m)
+        {
+            return m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
+                - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
+                + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
+        }
+
+        bool canBakeFrontFace(const osg::StateSet* ss, const std::vector<const osg::StateSet*>& stack,
+            bool& outClockwise)
         {
             if (!ss || !ss->getTextureAttributeList().empty() || !ss->getUniformList().empty()
                 || !ss->getModeList().empty() || !ss->getTextureModeList().empty())
@@ -497,8 +505,13 @@ namespace SceneUtil
             if (attrs.size() != 1)
                 return false;
             const auto* ff = dynamic_cast<const osg::FrontFace*>(attrs.begin()->second.first.get());
-            if (!ff)
+            if (!ff || ss->getRenderBinMode() != osg::StateSet::INHERIT_RENDERBIN_DETAILS
+                || ss->getRenderingHint() != osg::StateSet::DEFAULT_BIN || !ss->getDefineList().empty())
                 return false;
+            // Keep nested declarations together so StateSet::merge resolves OVERRIDE/PROTECTED.
+            for (const auto* other : stack)
+                if (other && other != ss && other->getAttribute(osg::StateAttribute::FRONTFACE))
+                    return false;
             outClockwise = (ff->getMode() == osg::FrontFace::CLOCKWISE);
             return true;
         }

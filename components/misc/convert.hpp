@@ -131,7 +131,7 @@ namespace Misc::Convert
 
     inline osg::Quat makeQuaternion(const float (&rotation)[3])
     {
-        return osg::Quat(0, 0, -1, rotation[2]) * osg::Quat(0, -1, 0, rotation[1]) * osg::Quat(-1, 0, 0, rotation[0]);
+        return makeOsgQuat(rotation);
     }
 
     inline osg::Quat makeQuaternion(const ESM::Position& position)

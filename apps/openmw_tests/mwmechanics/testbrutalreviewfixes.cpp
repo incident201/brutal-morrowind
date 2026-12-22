@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -14,6 +15,8 @@
 #include <unistd.h>
 #endif
 
+#include <osg/Camera>
+#include <osg/FrontFace>
 #include <osg/Geometry>
 #include <osg/Group>
 #include <osg/observer_ptr>
@@ -23,11 +26,17 @@
 
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
+#include <apps/openmw/mwworld/refdata.hpp>
 #include <components/esm3/creaturestats.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/formatversion.hpp>
+#include <components/esm3/objectstate.hpp>
+#include <components/esm3/projectilestate.hpp>
+#include <components/misc/convert.hpp>
+#include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/shadowcullcapture.hpp>
+#include <components/sceneutil/util.hpp>
 
 namespace
 {
@@ -116,6 +125,144 @@ namespace
     }
 #endif
 
+    TEST(BrutalSaveAtomicity, TemporaryNameDoesNotExtendLongSlotName)
+    {
+        const auto dir = makeUniqueTempDir("brutal-long");
+        const auto target = dir / (std::string(246, 's') + ".omwsave");
+        if (std::ofstream(target, std::ios::binary))
+        {
+            ASSERT_NO_THROW(MWState::writeFileAtomically(target, "new"));
+            EXPECT_EQ(readWholeFile(target), "new");
+        }
+        else
+        {
+            std::filesystem::remove_all(dir);
+            GTEST_SKIP() << "The platform cannot create the original slot";
+        }
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST(BrutalEquipmentSave, DeletedContentReferenceDropsSnapshotButKeepsPosition)
+    {
+        ESM::ObjectState slot;
+        slot.blank();
+        slot.mRef.mRefNum = ESM::RefNum{ 1u, 0 };
+        slot.mRef.mCount = 1;
+        slot.mPosition.pos[2] = 123.f;
+        slot.mReleasedEquipment = std::make_shared<ESM::ReleasedEquipmentState>();
+        slot.mReleasedMotion.mState = ESM::ReleasedEquipmentMotion::State::Moving;
+        std::weak_ptr<const ESM::ReleasedEquipmentState> snapshot = slot.mReleasedEquipment;
+        MWWorld::RefData live(slot, false);
+        ASSERT_EQ(live.getReleasedEquipment(), slot.mReleasedEquipment.get());
+        ASSERT_NE(live.getReleasedMotion(), nullptr);
+
+        // Older versions could serialize the mesh even for deleted content.
+        slot.mRef.mCount = 0;
+        MWWorld::RefData deleted(slot, false);
+        slot.mReleasedEquipment.reset();
+        EXPECT_EQ(deleted.getReleasedEquipment(), nullptr);
+        EXPECT_EQ(deleted.getReleasedMotion(), nullptr);
+        EXPECT_FLOAT_EQ(deleted.getPosition().pos[2], 123.f);
+        live.setReleasedEquipment(nullptr);
+        EXPECT_TRUE(snapshot.expired());
+        EXPECT_EQ(live.getReleasedMotion(), nullptr);
+        EXPECT_FLOAT_EQ(live.getPosition().pos[2], 123.f);
+    }
+
+    TEST(BrutalStaminaRestore, OverlapDoesNotRefreshOlderEffects)
+    {
+        using namespace MWMechanics::BrutalStamina;
+        State state;
+        queueInstantRestore(state, 100.f);
+        EXPECT_NEAR(consumeBurstFraction(state, .9f, 0.f, true), .9f * burstRestoreRate(100.f), 1e-6f);
+        queueInstantRestore(state, 1.f);
+        EXPECT_NEAR(consumeBurstFraction(state, .3f, 0.f, true),
+            .1f * burstRestoreRate(101.f) + .2f * burstRestoreRate(1.f), 1e-6f);
+        ASSERT_EQ(state.mInstantRestores.size(), 1u);
+        EXPECT_FLOAT_EQ(consumeBurstFraction(state, .5f, 0.f, false), 0.f);
+        EXPECT_NEAR(consumeBurstFraction(state, .5f, 0.f, true), .2f * burstRestoreRate(1.f), 1e-6f);
+        EXPECT_TRUE(state.mInstantRestores.empty());
+    }
+
+    TEST(BrutalProjectileSave, CounterSurvivesLossOfHomingAndFileRemapping)
+    {
+        for (const bool checked : { false, true })
+        {
+            ESM::ProjectileState src{};
+            src.mId = ESM::RefId::stringRefId("iron arrow");
+            src.mCaster = ESM::RefNum{ 1u, -1 };
+            src.mFinisherCounterChecked = checked;
+            if (checked)
+                src.mResistedTarget = ESM::RefNum{ 42u, 1 };
+            std::stringstream stream;
+            ESM::ESMWriter writer;
+            writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+            writer.setRecordCount(1);
+            writer.save(stream);
+            writer.startRecord(ESM::REC_PROJ);
+            src.save(writer);
+            writer.endRecord(ESM::REC_PROJ);
+            writer.close();
+
+            const std::map<int, int> fileMap{ { 1, 3 } };
+            ESM::ESMReader reader;
+            reader.setContentFileMapping(&fileMap);
+            reader.open(std::make_unique<std::istringstream>(stream.str()), "arrow.omwsave");
+            ASSERT_EQ(reader.getRecName(), ESM::REC_PROJ);
+            reader.getRecHeader();
+            ESM::ProjectileState loaded{};
+            loaded.load(reader);
+            EXPECT_FALSE(reader.hasMoreSubs());
+            EXPECT_FALSE(loaded.mFinisherTarget.isSet());
+            EXPECT_EQ(loaded.mFinisherCounterChecked, checked);
+            EXPECT_EQ(loaded.mResistedTarget.isSet(), checked);
+            if (checked)
+            {
+                EXPECT_EQ(loaded.mResistedTarget, (ESM::RefNum{ 42u, 3 }));
+            }
+        }
+    }
+
+    TEST(BrutalBatchMaterial, KeepRenderBinAndNestedFaceState)
+    {
+        osg::ref_ptr<osg::StateSet> parent = new osg::StateSet;
+        osg::ref_ptr<osg::StateSet> child = new osg::StateSet;
+        parent->setAttribute(new osg::FrontFace(osg::FrontFace::CLOCKWISE));
+        bool clockwise = false;
+        using namespace SceneUtil::BatchStateUtil;
+        EXPECT_TRUE(canBakeFrontFace(parent, { parent }, clockwise));
+        EXPECT_TRUE(clockwise);
+        EXPECT_GT(matrixDet3x3(osg::Matrixd::identity()), 0);
+        EXPECT_LT(matrixDet3x3(osg::Matrixd::scale(-1, 1, 1)), 0);
+        child->setAttribute(new osg::FrontFace(osg::FrontFace::COUNTER_CLOCKWISE));
+        child->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
+        EXPECT_FALSE(canBakeFrontFace(parent, { parent, child }, clockwise));
+        parent->setRenderBinDetails(2, "RenderBin");
+        EXPECT_FALSE(canBakeFrontFace(parent, { parent }, clockwise));
+    }
+
+    TEST(BrutalTransforms, IdentityAndQuarterTurn)
+    {
+        const float identity[3]{};
+        EXPECT_EQ(Misc::Convert::makeQuaternion(identity), osg::Quat());
+        const float rotation[3]{ 0.f, 0.f, 1.57079633f };
+        const auto result = Misc::Convert::makeQuaternion(rotation) * osg::Vec3d(1, 0, 0);
+        EXPECT_NEAR(result.x(), 0., 1e-6);
+        EXPECT_NEAR(result.y(), -1., 1e-6);
+    }
+
+    TEST(BrutalFrustum, SkipsMaskedPlanes)
+    {
+        osg::Polytope frustum;
+        frustum.add(osg::Plane(0, 0, 1, -10));
+        frustum.setupMask();
+        EXPECT_FALSE(SceneUtil::isHorizontalRectangleInFrustum(frustum, { 0, 0 }, { 1, 1 }, 0.f));
+        frustum.setResultMask(0);
+        frustum.pushCurrentMask();
+        EXPECT_TRUE(SceneUtil::isHorizontalRectangleInFrustum(frustum, { 0, 0 }, { 1, 1 }, 0.f));
+        frustum.popCurrentMask();
+    }
+
     TEST(BrutalStaminaFortify, PreservesIndependentPositiveAndNegativeModifiers)
     {
         // Positive external modifier without Fortify Fatigue must remain untouched in both modes.
@@ -193,8 +340,8 @@ namespace
         writeAndLoad(plain, loadedPlain);
         EXPECT_FLOAT_EQ(loadedPlain.mBrutalFortifyFatigueBonus, 0.f);
         EXPECT_FALSE(loadedPlain.mBrutalStaminaExhausted);
-        EXPECT_FLOAT_EQ(loadedPlain.mBrutalInstantBurstMagnitude, 0.f);
-        EXPECT_FLOAT_EQ(loadedPlain.mBrutalInstantBurstTimeLeft, 0.f);
+        EXPECT_TRUE(loadedPlain.mBrutalInstantRestores.empty());
+        EXPECT_FALSE(loadedPlain.mHasSavedCorpsePosition);
         EXPECT_TRUE(loadedPlain.mBrutalDroppedGear.empty());
 
         // Full Brutal state with content-file remapping on dropped gear.
@@ -202,8 +349,12 @@ namespace
         full.blank();
         full.mBrutalFortifyFatigueBonus = 27.5f;
         full.mBrutalStaminaExhausted = true;
-        full.mBrutalInstantBurstMagnitude = 45.f;
-        full.mBrutalInstantBurstTimeLeft = 0.75f;
+        full.mBrutalInstantRestores = { { 45.f, 0.75f }, { 1.f, 1.f } };
+        full.mDead = true;
+        full.mWristWound.mStart = 2.;
+        full.mWristWound.mDeadline = 5.;
+        full.mWristWound.mMask = 2;
+        full.mWristWound.mHands[0] = std::numeric_limits<float>::quiet_NaN();
         full.mBrutalDroppedGear.push_back({ ESM::RefNum{ 42u, 1 }, 16, 123.5 });
         full.mBrutalDroppedGear.push_back({ ESM::RefNum{ 99u, -1 }, 17, 124.0 });
         full.mBrutalDroppedGear.push_back({ ESM::RefNum{ 77u, 9 }, 16, 125.0 }); // unmapped content file -> dropped
@@ -213,8 +364,14 @@ namespace
         writeAndLoad(full, loadedFull, &fileMap);
         EXPECT_FLOAT_EQ(loadedFull.mBrutalFortifyFatigueBonus, 27.5f);
         EXPECT_TRUE(loadedFull.mBrutalStaminaExhausted);
-        EXPECT_FLOAT_EQ(loadedFull.mBrutalInstantBurstMagnitude, 45.f);
-        EXPECT_FLOAT_EQ(loadedFull.mBrutalInstantBurstTimeLeft, 0.75f);
+        ASSERT_EQ(loadedFull.mBrutalInstantRestores.size(), 2u);
+        EXPECT_FLOAT_EQ(loadedFull.mBrutalInstantRestores[0].mMagnitude, 45.f);
+        EXPECT_FLOAT_EQ(loadedFull.mBrutalInstantRestores[0].mTimeLeft, 0.75f);
+        EXPECT_FLOAT_EQ(loadedFull.mBrutalInstantRestores[1].mMagnitude, 1.f);
+        EXPECT_FLOAT_EQ(loadedFull.mBrutalInstantRestores[1].mTimeLeft, 1.f);
+        EXPECT_TRUE(loadedFull.mHasSavedCorpsePosition);
+        EXPECT_EQ(loadedFull.mWristWound.resolvedMask(), 2u);
+        EXPECT_FLOAT_EQ(loadedFull.mWristWound.mHands[0], 0.f);
         ASSERT_EQ(loadedFull.mBrutalDroppedGear.size(), 2u);
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[0].mItem.mIndex, 42u);
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[0].mItem.mContentFile, 3);
@@ -265,6 +422,28 @@ namespace
         EXPECT_DOUBLE_EQ(cv->getProjectionCullingStack().back().getFrustum().getPlaneList().front()[3], 10.0);
         capture.end();
 
+        osg::ref_ptr<osg::Camera> camera = new osg::Camera;
+        stage->setCamera(camera);
+        const int before = camera->referenceCount();
+        osg::ref_ptr<osg::StateSet> sceneState = new osg::StateSet;
+        sceneState->setMode(GL_NORMALIZE, osg::StateAttribute::ON);
+        cv->pushStateSet(sceneState);
+        osg::ref_ptr<osg::Geometry> triangle = new osg::Geometry;
+        auto* vertices = new osg::Vec3Array;
+        vertices->push_back({ 0, 0, -.5f });
+        vertices->push_back({ .5f, 0, -.5f });
+        vertices->push_back({ 0, .5f, -.5f });
+        triangle->setVertexArray(vertices);
+        triangle->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        emptyScene->addChild(triangle);
+        capture.begin(unionFrustum);
+        EXPECT_TRUE(capture.cullInto(*cv, *emptyScene, cascadeFrustum));
+        EXPECT_FALSE(bin->getStateGraphList().empty());
+        capture.end();
+        EXPECT_EQ(camera->referenceCount(), before);
+        cv->popStateSet();
+        rootStateGraph->clean();
+        capture.releaseUnused();
         cv->popModelViewMatrix();
         cv->popProjectionMatrix();
         cv->popViewport();

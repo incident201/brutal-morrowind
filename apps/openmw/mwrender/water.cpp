@@ -1,8 +1,9 @@
 #include "water.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <sstream>
-#include <unordered_map>
+#include <memory>
 
 #include <osg/ClipNode>
 #include <osg/ContextData>
@@ -431,6 +432,8 @@ namespace MWRender
         public:
             static constexpr int kRingSize = 4;
 
+            std::weak_ptr<WaterOcclusionState> owner;
+            bool depthClampSupported = false;
             GLuint ids[kRingSize]{};
             unsigned int frames[kRingSize]{};
             bool inFlight[kRingSize]{};
@@ -442,6 +445,7 @@ namespace MWRender
 
             explicit WaterOcclusionQueries(unsigned int context)
                 : osg::GraphicsObjectManager("MWRender water occlusion queries", context)
+                , depthClampSupported(osg::isGLExtensionOrVersionSupported(context, "GL_ARB_depth_clamp", 3.3f))
             {
             }
 
@@ -460,6 +464,7 @@ namespace MWRender
                 lastResetFrame = 0;
                 target = 0;
                 initialized = false;
+                owner.reset();
             }
             void deleteAllGLObjects() override
             {
@@ -486,8 +491,8 @@ namespace MWRender
         {
             osg::State* state = renderInfo.getState();
             const unsigned int contextID = state->getContextID();
-            static bool depthClampSupported = osg::isGLExtensionOrVersionSupported(
-                contextID, "GL_ARB_depth_clamp", 3.3f);
+            auto& ctx = *osg::get<WaterOcclusionQueries>(contextID);
+            const bool depthClampSupported = ctx.depthClampSupported;
 
             if (depthClampSupported)
                 glEnable(GL_DEPTH_CLAMP);
@@ -507,7 +512,15 @@ namespace MWRender
                 constexpr GLenum kQueryResult = 0x8866; // GL_QUERY_RESULT
                 constexpr GLenum kQueryResultAvailable = 0x8867; // GL_QUERY_RESULT_AVAILABLE
                 constexpr int kRingSize = WaterOcclusionQueries::kRingSize;
-                auto& ctx = *osg::get<WaterOcclusionQueries>(contextID);
+                if (ctx.owner.lock() != mOcclusion)
+                {
+                    // Query IDs belong to the context. Pending results belong to the old water plane.
+                    ctx.owner = mOcclusion;
+                    std::fill_n(ctx.inFlight, kRingSize, false);
+                    ctx.next = ctx.streak = 0;
+                    ctx.lastResetFrame = 0;
+                    mOcclusion->occludedStreak.store(0, std::memory_order_release);
+                }
                 if (!ctx.initialized)
                 {
                     ctx.initialized = true;
@@ -516,7 +529,11 @@ namespace MWRender
                     else if (ext->isARBOcclusionQuerySupported)
                         ctx.target = kSamplesPassed;
                     if (ctx.target != 0)
+                    {
                         ext->glGenQueries(kRingSize, ctx.ids);
+                        if (std::none_of(ctx.ids, ctx.ids + kRingSize, [](GLuint id) { return id != 0; }))
+                            ctx.target = 0;
+                    }
                 }
                 if (ctx.target != 0)
                 {
