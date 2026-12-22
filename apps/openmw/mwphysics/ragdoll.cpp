@@ -22,6 +22,7 @@
 #include "ragdollmotion.hpp"
 #include "limbsevering.hpp"
 #include <components/settings/values.hpp>
+#include <components/physicshelpers/runtime.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include <algorithm>
@@ -578,7 +579,16 @@ namespace MWPhysics
             const int key = static_cast<int>(std::lround(radius * 100.f));
             static std::mutex sCacheMutex;
             static std::unordered_map<int, JPH::ShapeRefC> sCache;
+            static bool sCacheHooked = false;
             std::lock_guard lock(sCacheMutex);
+            if (!sCacheHooked)
+            {
+                sCacheHooked = true;
+                PhysicsSystemHelpers::Runtime::addShutdownHook([] {
+                    std::lock_guard guard(sCacheMutex);
+                    sCache.clear();
+                });
+            }
             auto& cached = sCache[key];
             if (cached)
                 return cached;

@@ -493,7 +493,8 @@ namespace MWRender
                 if (mask == 0 || (mask & Mask_Actor) == 0)
                     return;
                 if (isForbiddenBranchNode(xform) || xform.getCullCallback() || xform.getEventCallback()
-                    || xform.getReferenceFrame() != osg::Transform::RELATIVE_RF)
+                    || xform.getReferenceFrame() != osg::Transform::RELATIVE_RF
+                    || xform.getName() == "BrutalNockedArrow")
                     return;
 
                 SceneUtil::Bone* prevBone = currentBone;
@@ -842,12 +843,20 @@ namespace MWRender
 
         if (hasTangents && tangArr)
         {
+            const auto transformTangent = [&](const osg::Vec3f& v) -> osg::Vec3f {
+                osg::Vec3f r(
+                    static_cast<float>(v.x() * localMatrix(0, 0) + v.y() * localMatrix(1, 0) + v.z() * localMatrix(2, 0)),
+                    static_cast<float>(v.x() * localMatrix(0, 1) + v.y() * localMatrix(1, 1) + v.z() * localMatrix(2, 1)),
+                    static_cast<float>(v.x() * localMatrix(0, 2) + v.y() * localMatrix(1, 2) + v.z() * localMatrix(2, 2)));
+                const float len = r.length();
+                return len > 1e-6f ? r / len : osg::Vec3f(1.f, 0.f, 0.f);
+            };
             const float handedSign = matrixDet3x3(localMatrix) < 0.0 ? -1.f : 1.f;
             proto->tangents.resize(n);
             for (std::size_t i = 0; i < n; ++i)
             {
                 const osg::Vec4f& t = (*tangArr)[i];
-                const osg::Vec3f tv = transformNormal(osg::Vec3f(t.x(), t.y(), t.z()));
+                const osg::Vec3f tv = transformTangent(osg::Vec3f(t.x(), t.y(), t.z()));
                 proto->tangents[i] = osg::Vec4f(tv.x(), tv.y(), tv.z(), t.w() * handedSign);
             }
         }

@@ -252,9 +252,13 @@ namespace MWRender
 
         void reset()
         {
-            occludedStreak.store(0, std::memory_order_release);
-            const unsigned int f = lastCullFrame.load(std::memory_order_relaxed);
-            resetFrame.store(f + 1, std::memory_order_release);
+            // Advance resetFrame monotonically; the draw thread owns occludedStreak
+            // and resets it whenever resetFrame changes, avoiding lost-update races.
+            const unsigned int target = lastCullFrame.load(std::memory_order_relaxed) + 1;
+            unsigned int prev = resetFrame.load(std::memory_order_relaxed);
+            while (prev < target && !resetFrame.compare_exchange_weak(prev, target, std::memory_order_release))
+            {
+            }
         }
     };
 
@@ -334,8 +338,11 @@ namespace MWRender
 
             if (eye.z() <= static_cast<double>(mWaterLevel) + 16.0 || cameraChanged)
             {
-                mOcclusion->occludedStreak.store(0, std::memory_order_release);
-                mOcclusion->resetFrame.store(frame, std::memory_order_release);
+                unsigned int prev = mOcclusion->resetFrame.load(std::memory_order_relaxed);
+                while (prev < frame
+                    && !mOcclusion->resetFrame.compare_exchange_weak(prev, frame, std::memory_order_release))
+                {
+                }
                 mHasRenderedOnce = true;
                 return true;
             }
@@ -428,6 +435,8 @@ namespace MWRender
             unsigned int frames[kRingSize]{};
             bool inFlight[kRingSize]{};
             int next = 0;
+            int streak = 0;
+            unsigned int lastResetFrame = 0;
             GLenum target = 0;
             bool initialized = false;
 
@@ -447,6 +456,8 @@ namespace MWRender
                     inFlight[i] = false;
                 }
                 next = 0;
+                streak = 0;
+                lastResetFrame = 0;
                 target = 0;
                 initialized = false;
             }
@@ -505,15 +516,19 @@ namespace MWRender
                     else if (ext->isARBOcclusionQuerySupported)
                         ctx.target = kSamplesPassed;
                     if (ctx.target != 0)
-                    {
                         ext->glGenQueries(kRingSize, ctx.ids);
-                        mOcclusion->supported.store(true, std::memory_order_release);
-                    }
                 }
                 if (ctx.target != 0)
                 {
+                    if (!mOcclusion->supported.load(std::memory_order_relaxed))
+                        mOcclusion->supported.store(true, std::memory_order_release);
                     const unsigned int frame = state->getFrameStamp()->getFrameNumber();
                     const unsigned int resetFrame = mOcclusion->resetFrame.load(std::memory_order_acquire);
+                    if (resetFrame != ctx.lastResetFrame)
+                    {
+                        ctx.streak = 0;
+                        ctx.lastResetFrame = resetFrame;
+                    }
                     // Poll completed queries non-blockingly in oldest-first order.
                     for (int offset = 0; offset < kRingSize; ++offset)
                     {
@@ -531,12 +546,10 @@ namespace MWRender
                         if (qFrame >= mOcclusion->lastResolvedFrame.load(std::memory_order_relaxed))
                         {
                             if (passed != 0 || qFrame < resetFrame)
-                                mOcclusion->occludedStreak.store(0, std::memory_order_release);
+                                ctx.streak = 0;
                             else
-                            {
-                                const int prev = mOcclusion->occludedStreak.load(std::memory_order_relaxed);
-                                mOcclusion->occludedStreak.store(std::min(prev + 1, 64), std::memory_order_release);
-                            }
+                                ctx.streak = std::min(ctx.streak + 1, 64);
+                            mOcclusion->occludedStreak.store(ctx.streak, std::memory_order_release);
                             mOcclusion->lastResolvedFrame.store(qFrame, std::memory_order_release);
                         }
                     }
@@ -545,7 +558,7 @@ namespace MWRender
                     for (int i = 0; i < kRingSize; ++i)
                     {
                         const int slot = (ctx.next + i) % kRingSize;
-                        if (!ctx.inFlight[slot])
+                        if (!ctx.inFlight[slot] && ctx.ids[slot] != 0)
                         {
                             activeQuery = ctx.ids[slot];
                             activeTarget = ctx.target;
@@ -862,7 +875,8 @@ namespace MWRender
 
     Water::~Water()
     {
-        mParent->removeChild(mWaterNode);
+        if (mSceneRoot)
+            mSceneRoot->removeChild(mWaterNode);
 
         if (mReflection)
         {

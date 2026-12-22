@@ -1459,6 +1459,10 @@ namespace MWRender
                             return;
                         // Fall through to the general paired orientation search when the
                         // diagonal wide-head family could not find any natural interception.
+                        // Convert best into GuardJointMetrics::score() units so the general
+                        // search compares apples-to-apples instead of pruning every candidate.
+                        best = desired.arms[0].metrics.score() + desired.arms[1].metrics.score()
+                            + desired.gripError * 1000.f;
                     }
                     // Prefer a cross-body intercept near the authored diagonal.
                     // Presenting the shaft end-on can put the tip through an

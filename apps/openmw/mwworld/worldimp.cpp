@@ -4977,14 +4977,17 @@ namespace MWWorld
             return true;
         };
 
-        const auto visitArmor = [&](const Ptr& item) {
+        const auto collectShieldProjectiles = [&](const Ptr& item) {
             const auto& links = item.getRefData().getAnimationState().mShieldProjectiles;
             for (const auto& link : links)
                 attachedShieldProjectiles.push_back(link.mReference);
-            return visit(item);
+            return true;
         };
 
-        for (CellStore* cell : mWorldScene->getActiveCells())
+        std::vector<CellStore*> candidateCells;
+        const auto& activeCells = mWorldScene->getActiveCells();
+        candidateCells.reserve(activeCells.size());
+        for (CellStore* cell : activeCells)
         {
             const auto* cellRecord = cell->getCell();
             if (cellRecord && cellRecord->isExterior())
@@ -4996,13 +4999,22 @@ namespace MWWorld
                     || cellMinY + cellSize < allMin.y() - coarseMargin || cellMinY > allMax.y() + coarseMargin)
                     continue;
             }
+            candidateCells.push_back(cell);
+        }
+        // Collect shield-embedded projectile refs across all active cells first so arrows
+        // straddling an exterior cell boundary aren't woken before their host shield is visited.
+        for (CellStore* cell : activeCells)
+            cell->forEachType<ESM::Armor>(collectShieldProjectiles);
+
+        for (CellStore* cell : candidateCells)
+        {
             cell->forEachType<ESM::Book>(visit);
             cell->forEachType<ESM::Miscellaneous>(visit);
             cell->forEachType<ESM::Potion>(visit);
             cell->forEachType<ESM::Ingredient>(visit);
             cell->forEachType<ESM::Apparatus>(visit);
             cell->forEachType<ESM::Clothing>(visit);
-            cell->forEachType<ESM::Armor>(visitArmor);
+            cell->forEachType<ESM::Armor>(visit);
             cell->forEachType<ESM::Weapon>(visit);
             cell->forEachType<ESM::Lockpick>(visit);
             cell->forEachType<ESM::Probe>(visit);

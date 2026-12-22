@@ -46,6 +46,7 @@ namespace MWLua
             return;
         {
             std::lock_guard<std::mutex> lk(mMutex);
+            mGcCycleCompleted = false;
             mUpdateRequest = UpdateRequest{ .mStatsEpoch = statsEpoch, .mFrameNumber = frameNumber, .mStats = &stats };
         }
         mCV.notify_one();
@@ -74,6 +75,8 @@ namespace MWLua
         }
         {
             std::lock_guard<std::mutex> lk(mMutex);
+            if (mGcCycleCompleted)
+                return;
             mGcDeadline = Misc::FrameClock::time_point::max();
         }
         mCV.notify_one();
@@ -135,6 +138,8 @@ namespace MWLua
                 }
                 lk.lock();
                 mGcInProgress = false;
+                if (cycleFinished)
+                    mGcCycleCompleted = true;
                 if (cycleFinished || (mGcDeadline && Misc::FrameClock::now() >= *mGcDeadline))
                     mGcDeadline.reset();
                 if (!mGcDeadline)

@@ -20,7 +20,9 @@ local function draw(state,visible)
         return
     end
     if not checked then
-        checked=true;shader=postprocessing.load('brutal_clinch_blur')
+        checked=true
+        local ok,loaded=pcall(postprocessing.load,'brutal_clinch_blur')
+        if ok then shader=loaded end
     end
     if not shader then return end
     local newlyEnabled=not shader:isEnabled()

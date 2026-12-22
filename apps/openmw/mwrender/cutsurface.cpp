@@ -76,6 +76,28 @@ namespace MWRender
         mLastBufferIndex = mDraw.size();
     }
 
+    void CutSurface::releaseGLObjects(osg::State* state) const
+    {
+        std::lock_guard lock(mMutex);
+        for (const auto& buffer : mDraw)
+            if (buffer)
+                buffer->releaseGLObjects(state);
+        if (mPick)
+            mPick->releaseGLObjects(state);
+        osg::Geometry::releaseGLObjects(state);
+    }
+
+    void CutSurface::resizeGLObjectBuffers(unsigned int maxSize)
+    {
+        std::lock_guard lock(mMutex);
+        for (const auto& buffer : mDraw)
+            if (buffer)
+                buffer->resizeGLObjectBuffers(maxSize);
+        if (mPick)
+            mPick->resizeGLObjectBuffers(maxSize);
+        osg::Geometry::resizeGLObjectBuffers(maxSize);
+    }
+
     osg::Geometry* CutSurface::pickBuffer() const
     {
         // The visitor's node path already contains the current anchor.
@@ -269,14 +291,23 @@ namespace MWRender
             return true;
         for (const auto& patch : mPatches)
         {
-            auto* surface = dynamic_cast<CutSurface*>(patch.skin.get());
-            if (!surface)
-                return false;
-            std::unique_lock<std::mutex> lock(surface->mMutex);
-            if (!surface->drawBuffer(frame))
-                return false;
-            if (surface->mPoseRevision == 0 || surface->mPoseRevision != patch.lastPoseRevision)
-                return false;
+            if (auto* surface = dynamic_cast<CutSurface*>(patch.skin.get()))
+            {
+                std::unique_lock<std::mutex> lock(surface->mMutex);
+                if (!surface->drawBuffer(frame))
+                    return false;
+                if (surface->mPoseRevision == 0 || surface->mPoseRevision != patch.lastPoseRevision)
+                    return false;
+            }
+            else
+            {
+                const auto* verts = patch.skin ? patch.skin->getVertexArray() : nullptr;
+                if (!verts)
+                    return false;
+                const std::uint64_t rev = static_cast<std::uint64_t>(verts->getModifiedCount()) + 1u;
+                if (patch.lastPoseRevision != rev)
+                    return false;
+            }
         }
         return true;
     }
@@ -295,6 +326,8 @@ namespace MWRender
                 mesh = surface->drawBuffer(frame);
                 patch.lastPoseRevision = surface->mPoseRevision;
             }
+            else if (mesh && mesh->getVertexArray())
+                patch.lastPoseRevision = static_cast<std::uint64_t>(mesh->getVertexArray()->getModifiedCount()) + 1u;
             if (!mesh)
                 return false;
             const auto& points = *static_cast<const osg::Vec3Array*>(mesh->getVertexArray());

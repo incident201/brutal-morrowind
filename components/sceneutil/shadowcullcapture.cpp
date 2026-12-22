@@ -93,6 +93,7 @@ namespace SceneUtil
         const osg::CullSettings::ComputeNearFarMode savedNearFarMode = cv.getComputeNearFarMode();
         cv.setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
 
+        osg::Polytope savedProjectionFrustum = cv.getProjectionCullingStack().back().getFrustum();
         cv.getProjectionCullingStack().back().setFrustum(mUnionOfShadowMapVolumes);
         cv.pushCullingSet();
         mDiscardedStage->reset();
@@ -111,6 +112,7 @@ namespace SceneUtil
         cv.popStateSet();
         cv.setCurrentRenderBin(shadowsBin);
         cv.popCullingSet();
+        cv.getProjectionCullingStack().back().setFrustum(savedProjectionFrustum);
         cv.setComputeNearFarMode(savedNearFarMode);
 
         computeBoundsInLightView();

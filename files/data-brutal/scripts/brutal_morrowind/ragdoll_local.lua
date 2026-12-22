@@ -25,7 +25,8 @@ local function capturePose()
     if types.Player.objectIsInstance(self) or not types.Actor.isDead(self) then return end
     if type(types.Actor.getRagdollPoseData) ~= 'function' then return end
     local pose = types.Actor.getRagdollPoseData(self)
-    if type(pose) == 'string' and #pose > 0 and #pose <= maxPoseBytes then
+    local hasLiveRagdoll = type(pose) == 'string' and #pose > 0 and #pose <= maxPoseBytes
+    if hasLiveRagdoll then
         if pose == ragdollPose then
             poseStableCount = poseStableCount + 1
         else
@@ -37,7 +38,7 @@ local function capturePose()
         local pin = types.Actor.getWallPinData(self)
         if type(pin) == 'table' and type(pin.data) == 'string' and #pin.data > 0 and pin.weapon and pin.weapon:isValid() then
             wallPin = { data = pin.data, weapon = pin.weapon, surface = pin.surface }
-        else
+        elseif hasLiveRagdoll then
             wallPin = nil
         end
     end

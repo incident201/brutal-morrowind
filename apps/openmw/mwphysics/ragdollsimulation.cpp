@@ -1154,8 +1154,9 @@ namespace MWPhysics
             // User-requested separation: central impulse changes head velocity only,
             // without another torque, transform write, or intermediate physics step.
             const float headLift = corpseCut ? float(55) : float(Misc::BrutalHeadSeparationSpeed);
-            detachedBody->AddImpulse(JPH::Vec3(0, 0, headLift)
-                / inverseMass(*detachedBody));
+            const float detachedInvMass = inverseMass(*detachedBody);
+            if (detachedInvMass > 0.f)
+                detachedBody->AddImpulse(JPH::Vec3(0, 0, headLift) / detachedInvMass);
             if (isCreature)
             {
                 // Some heads carry articulated jaws, horns or ears. Spinning
@@ -1171,40 +1172,43 @@ namespace MWPhysics
                         offset += (centerOfMass(*bodies[i]) - origin) * mass;
                         totalMass += mass;
                     }
-                offset /= totalMass;
-                JPH::Mat44 inertia = JPH::Mat44::sZero();
-                float limit = detachedBody->GetMotionProperties()->GetMaxAngularVelocity();
-                for (std::size_t i = 0; i < bodies.size(); ++i)
-                    if (split.detached(i) && inverseMass(*bodies[i]) > 0)
-                    {
-                        const auto& body = *bodies[i];
-                        JPH::MassProperties part;
-                        part.mMass = 1.f / inverseMass(body);
-                        part.mInertia = body.GetInverseInertia().Inversed3x3();
-                        part.Translate(centerOfMass(body) - origin - offset);
-                        inertia += part.mInertia;
-                        limit = std::min(limit, body.GetMotionProperties()->GetMaxAngularVelocity());
-                    }
-                // Bound the *added* rotational energy by the translational
-                // work of the cut. In particular a human torque on a tiny
-                // animal must not propel its ears across the room.
-                const auto linear = detachedBody->GetLinearVelocity();
-                auto delta = inertia.Inversed3x3().Multiply3x3(headAngularImpulse);
-                result.unclampedHeadAngularSpeed = (result.angularBefore + delta).Length();
-                const float energy = delta.Dot(headAngularImpulse);
-                const float budget = totalMass * cutVelocity.LengthSq();
-                if (energy > budget)
-                    delta *= std::sqrt(budget / energy);
-                const auto spin = RagdollEnhancement::clampMagnitude(result.angularBefore + delta, limit);
-                result.headAngularExpected = spin;
-                for (std::size_t i = 0; i < bodies.size(); ++i)
-                    if (split.detached(i) && inverseMass(*bodies[i]) > 0)
-                    {
-                        auto* body = bodies[i];
-                        body->SetLinearVelocityClamped(linear + spin.Cross(centerOfMass(*body) - origin - offset));
-                        body->SetAngularVelocityClamped(spin);
-                        mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
-                    }
+                if (totalMass > 0.f)
+                {
+                    offset /= totalMass;
+                    JPH::Mat44 inertia = JPH::Mat44::sZero();
+                    float limit = detachedBody->GetMotionProperties()->GetMaxAngularVelocity();
+                    for (std::size_t i = 0; i < bodies.size(); ++i)
+                        if (split.detached(i) && inverseMass(*bodies[i]) > 0)
+                        {
+                            const auto& body = *bodies[i];
+                            JPH::MassProperties part;
+                            part.mMass = 1.f / inverseMass(body);
+                            part.mInertia = body.GetInverseInertia().Inversed3x3();
+                            part.Translate(centerOfMass(body) - origin - offset);
+                            inertia += part.mInertia;
+                            limit = std::min(limit, body.GetMotionProperties()->GetMaxAngularVelocity());
+                        }
+                    // Bound the *added* rotational energy by the translational
+                    // work of the cut. In particular a human torque on a tiny
+                    // animal must not propel its ears across the room.
+                    const auto linear = detachedBody->GetLinearVelocity();
+                    auto delta = inertia.Inversed3x3().Multiply3x3(headAngularImpulse);
+                    result.unclampedHeadAngularSpeed = (result.angularBefore + delta).Length();
+                    const float energy = delta.Dot(headAngularImpulse);
+                    const float budget = totalMass * cutVelocity.LengthSq();
+                    if (energy > budget)
+                        delta *= std::sqrt(budget / energy);
+                    const auto spin = RagdollEnhancement::clampMagnitude(result.angularBefore + delta, limit);
+                    result.headAngularExpected = spin;
+                    for (std::size_t i = 0; i < bodies.size(); ++i)
+                        if (split.detached(i) && inverseMass(*bodies[i]) > 0)
+                        {
+                            auto* body = bodies[i];
+                            body->SetLinearVelocityClamped(linear + spin.Cross(centerOfMass(*body) - origin - offset));
+                            body->SetAngularVelocityClamped(spin);
+                            mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
+                        }
+                }
             }
             else
             {

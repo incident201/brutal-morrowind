@@ -15,8 +15,11 @@
 #endif
 
 #include <osg/Geometry>
+#include <osg/Group>
 #include <osg/observer_ptr>
+#include <osgUtil/CullVisitor>
 #include <osgUtil/RenderLeaf>
+#include <osgUtil/RenderStage>
 
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
@@ -220,5 +223,51 @@ namespace
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[1].mItem.mIndex, 99u);
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[1].mItem.mContentFile, -1);
         EXPECT_EQ(loadedFull.mBrutalDroppedGear[1].mSlot, 17);
+    }
+
+    TEST(BrutalShadowCullCapture, RestoresProjectionFrustumWhenFallbackOccurs)
+    {
+        osg::ref_ptr<SceneUtil::ShadowsBin> proto = new SceneUtil::ShadowsBin(SceneUtil::ShadowsBin::CastingPrograms{});
+        osgUtil::RenderBin::addRenderBinPrototype("TestReviewShadowsBin", proto.get());
+
+        osg::ref_ptr<osgUtil::CullVisitor> cv = new osgUtil::CullVisitor;
+        osg::ref_ptr<osgUtil::StateGraph> rootStateGraph = new osgUtil::StateGraph;
+        osg::ref_ptr<osgUtil::RenderStage> stage = new osgUtil::RenderStage;
+        osg::ref_ptr<osg::Viewport> viewport = new osg::Viewport(0, 0, 512, 512);
+        stage->setViewport(viewport.get());
+        cv->setStateGraph(rootStateGraph.get());
+        cv->setRenderStage(stage.get());
+        cv->reset();
+        osgUtil::RenderBin* bin = stage->find_or_insert(0, "TestReviewShadowsBin");
+        ASSERT_NE(bin, nullptr);
+        cv->setCurrentRenderBin(bin);
+
+        osg::ref_ptr<osg::RefMatrix> identity = new osg::RefMatrix;
+        cv->pushViewport(viewport.get());
+        cv->pushProjectionMatrix(identity.get());
+        cv->pushModelViewMatrix(identity.get(), osg::Transform::RELATIVE_RF);
+
+        osg::Polytope cascadeFrustum;
+        cascadeFrustum.add(osg::Plane(0.0, 0.0, 1.0, 10.0));
+        cascadeFrustum.setupMask();
+        cv->getProjectionCullingStack().back().setFrustum(cascadeFrustum);
+
+        osg::Polytope unionFrustum;
+        unionFrustum.add(osg::Plane(0.0, 0.0, 1.0, 500.0));
+        unionFrustum.setupMask();
+
+        osg::ref_ptr<osg::Group> emptyScene = new osg::Group;
+        SceneUtil::ShadowCullCapture capture;
+        capture.begin(unionFrustum);
+        // Empty scene has no scene root StateGraph, so splice/capture falls back cleanly.
+        EXPECT_FALSE(capture.cullInto(*cv, *emptyScene, cascadeFrustum));
+        ASSERT_EQ(cv->getProjectionCullingStack().back().getFrustum().getPlaneList().size(), 1u);
+        EXPECT_DOUBLE_EQ(cv->getProjectionCullingStack().back().getFrustum().getPlaneList().front()[3], 10.0);
+        capture.end();
+
+        cv->popModelViewMatrix();
+        cv->popProjectionMatrix();
+        cv->popViewport();
+        osgUtil::RenderBin::removeRenderBinPrototype(proto.get());
     }
 }

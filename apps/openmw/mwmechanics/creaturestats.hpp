@@ -121,6 +121,7 @@ namespace MWMechanics
         PowerStrike mPowerStrike;
         std::string mLastConsumedPowerStrikeToken;
         std::string mBrutalResistedPowerToken;
+        MWWorld::SafePtr mBrutalResistedPowerTarget;
         // Transient Lua presentation state: defer automatic arrest while adrenaline is visible.
         bool mBrutalAdrenalineEffectActive = false;
         // Transient: this guard left an arrest to fight an adrenaline-charged player who was

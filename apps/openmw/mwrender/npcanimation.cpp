@@ -8631,7 +8631,10 @@ namespace MWRender
             {
                 osg::Group* bone = arrow->getParent(0);
                 if (!mNockedArrow)
+                {
                     mNockedArrow = new osg::MatrixTransform;
+                    mNockedArrow->setName("BrutalNockedArrow");
+                }
                 if (mNockedArrow->getNumParents() > 0 && mNockedArrow->getParent(0) != bone)
                     mNockedArrow->getParent(0)->removeChild(mNockedArrow);
                 if (mNockedArrow->getNumParents() == 0)

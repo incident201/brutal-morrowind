@@ -111,6 +111,10 @@ local function restoreStance()
     pickupCuePlayed = false
     throwAfterPickup = false
     throwQueued, throwFromUse, menuInterruptedThrow = false, false, false
+    if throwId and not throwRequested and I.BrutalAdrenaline
+        and type(I.BrutalAdrenaline.cancelThrow) == 'function' then
+        I.BrutalAdrenaline.cancelThrow(throwId)
+    end
     releaseFired, throwAdrenaline = false, false
     throwId, throwRequested = nil, false
 end

@@ -965,7 +965,7 @@ namespace SceneUtil
         const auto& batch = skeleton.getDynamicSkinBatch();
         if (!batch || batch->incomplete || batch->structureVersion != skeleton.getStructureVersion()
             || !batch->cullFastPathBuilt || !batch->cullFastPathValid || !batch->unbatchedLeaves.empty()
-            || batch->partitions.empty())
+            || batch->cullExcludedMaskUnion != 0u || batch->partitions.empty())
             return false;
 
         osg::BoundingBox totalBox;
@@ -1253,15 +1253,16 @@ namespace SceneUtil
                     {
                         const auto type = static_cast<std::uint32_t>(u->getType());
                         part.worldPartitionKey.append(reinterpret_cast<const char*>(&type), sizeof(type));
-                        if (const osg::FloatArray* fa = u->getFloatArray())
+                        const osg::Array* arr = u->getFloatArray()
+                            ? static_cast<const osg::Array*>(u->getFloatArray())
+                            : (u->getIntArray() ? static_cast<const osg::Array*>(u->getIntArray())
+                                                : static_cast<const osg::Array*>(u->getUIntArray()));
+                        const std::uint32_t dataSize
+                            = arr ? static_cast<std::uint32_t>(arr->getTotalDataSize()) : 0u;
+                        part.worldPartitionKey.append(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
+                        if (arr && dataSize > 0u)
                             part.worldPartitionKey.append(
-                                reinterpret_cast<const char*>(fa->asVector().data()), fa->getTotalDataSize());
-                        else if (const osg::IntArray* ia = u->getIntArray())
-                            part.worldPartitionKey.append(
-                                reinterpret_cast<const char*>(ia->asVector().data()), ia->getTotalDataSize());
-                        else if (const osg::UIntArray* ua = u->getUIntArray())
-                            part.worldPartitionKey.append(
-                                reinterpret_cast<const char*>(ua->asVector().data()), ua->getTotalDataSize());
+                                reinterpret_cast<const char*>(arr->getDataPointer()), dataSize);
                     }
                 }
             }

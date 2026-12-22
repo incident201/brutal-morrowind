@@ -3900,7 +3900,15 @@ namespace MWPhysics
             PhysicsTaskScheduler& scheduler, const MWWorld::Ptr& item, const std::vector<osg::Vec3f>& vertices)
         {
             JPH::AABox bounds;
-            JPH::ShapeRefC hull = scheduler.getItemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            JPH::ShapeRefC hull;
+            try
+            {
+                hull = scheduler.getItemHull(vertices, item.getCellRef().getScale(), false, bounds);
+            }
+            catch (const std::exception&)
+            {
+                return {};
+            }
             if (!hull)
             {
                 if (!bounds.IsValid())

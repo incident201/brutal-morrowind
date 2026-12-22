@@ -1000,8 +1000,9 @@ namespace MWMechanics
         const bool brutalStamina = game.mBrutalEnabled && game.mBrutalStamina;
         const bool brutalCombat = brutalStamina && game.mBrutalStaminaCombat;
         const bool brutalRegen = player && brutalStamina && game.mBrutalStaminaRegen;
-        const bool npcBrutalRegen = !player && usesNpcMelee(ptr) && brutalStamina && game.mBrutalStaminaRegen
-            && game.mDarkMessiahNpcCombat && fatigue.getCurrent() >= 0.f;
+        const bool npcBrutalStamina = !player && usesNpcMelee(ptr) && brutalStamina && game.mBrutalStaminaRegen
+            && game.mDarkMessiahNpcCombat;
+        const bool npcBrutalRegen = npcBrutalStamina && fatigue.getCurrent() >= 0.f;
         const bool brutalSprint = player && game.mBrutalEnabled && game.mKineticPlayerMovement
             && (!brutalStamina || game.mBrutalStaminaSprint);
         const bool spendingSprintFatigue = sprinting && !sliding && brutalSprint
@@ -1009,7 +1010,7 @@ namespace MWMechanics
 
         float sustainedRestoreMag = 0.f;
         float burstRestoreMag = 0.f;
-        if (brutalRegen || npcBrutalRegen)
+        if (brutalRegen || npcBrutalStamina)
         {
             for (const auto& spell : stats.getActiveSpells())
             {
@@ -1047,7 +1048,7 @@ namespace MWMechanics
 
         float recoveryDuration = duration;
         const double simNow = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-        if (brutalCombat || brutalRegen || npcBrutalRegen || (brutalStamina && brutalSprint))
+        if (brutalCombat || brutalRegen || npcBrutalStamina || (brutalStamina && brutalSprint))
         {
             const auto actor = mIndex.find(ptr.mRef);
             const bool attacking = !attacksPaused && actor != mIndex.end()
@@ -1124,7 +1125,7 @@ namespace MWMechanics
             return;
         }
 
-        const float burstRecovered = (brutalRegen || npcBrutalRegen) && duration > 0.f && burstRestoreMag > 0.f
+        const float burstRecovered = (brutalRegen || npcBrutalStamina) && duration > 0.f && burstRestoreMag > 0.f
             ? BrutalStamina::burstRestoreRate(burstRestoreMag) * fatigue.getBase() * duration
             : 0.f;
 
@@ -1191,20 +1192,28 @@ namespace MWMechanics
         }
 
         duration = recoveryDuration;
-        if (duration <= 0.f)
-            return;
+        float passiveRecovered = 0.f;
+        if (duration > 0.f)
+        {
+            // Restore fatigue
+            const float endurance = stats.getAttribute(ESM::Attribute::Endurance).getModified();
+            const MWWorld::Store<ESM::GameSetting>& settings
+                = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
+            static const float fFatigueReturnBase = settings.find("fFatigueReturnBase")->mValue.getFloat();
+            static const float fFatigueReturnMult = settings.find("fFatigueReturnMult")->mValue.getFloat();
 
-        // Restore fatigue
-        const float endurance = stats.getAttribute(ESM::Attribute::Endurance).getModified();
-        const MWWorld::Store<ESM::GameSetting>& settings
-            = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
-        static const float fFatigueReturnBase = settings.find("fFatigueReturnBase")->mValue.getFloat();
-        static const float fFatigueReturnMult = settings.find("fFatigueReturnMult")->mValue.getFloat();
-
-        const float x = fFatigueReturnBase + fFatigueReturnMult * endurance;
-
-        fatigue.setCurrent(fatigue.getCurrent() + duration * x);
-        stats.setFatigue(fatigue);
+            const float sustainedMult = (brutalRegen || npcBrutalStamina)
+                ? BrutalStamina::sustainedRegenMultiplier(sustainedRestoreMag)
+                : 1.f;
+            const float x = (fFatigueReturnBase + fFatigueReturnMult * endurance) * sustainedMult;
+            passiveRecovered = duration * x;
+        }
+        const float totalRecovered = passiveRecovered + burstRecovered;
+        if (totalRecovered > 0.f)
+        {
+            fatigue.setCurrent(std::min(fatigue.getModified(), fatigue.getCurrent() + totalRecovered));
+            stats.setFatigue(fatigue);
+        }
     }
 
     bool Actors::isAttackPreparing(const MWWorld::Ptr& ptr) const

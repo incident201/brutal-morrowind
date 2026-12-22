@@ -511,7 +511,7 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
                 "Write operation failed (memory stream): " + std::generic_category().message(errno));
 
         // All good, atomically write to disk before publishing slot metadata.
-        const std::string data = stream.str();
+        const std::string data = std::move(stream).str();
         writeFileAtomically(targetPath, data);
 
         if (!slot)

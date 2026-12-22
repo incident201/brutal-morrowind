@@ -116,7 +116,8 @@ local function draw(exhausted)
     setHeartbeat(lastExhausted)
     if not checked then
         checked = true
-        shader = postprocessing.load('brutal_exhaustion')
+        local ok, loaded = pcall(postprocessing.load, 'brutal_exhaustion')
+        if ok then shader = loaded end
     end
     if not shader then return end
     -- Re-attach cleanly if PostProcessor::loadChain() cleared dynamic shaders

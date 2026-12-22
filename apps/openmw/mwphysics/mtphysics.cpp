@@ -1205,6 +1205,10 @@ namespace MWPhysics
                         const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
                         const float reservedForLater = static_cast<float>(stepsLeft - 1) * dt;
                         dynDt = std::clamp(totalToConsume - reservedForLater, 0.f, dt);
+                        const bool needsImmediateStep
+                            = anyKinematicActorActive || slidingPlayer || !pushes.motors().empty();
+                        if (needsImmediateStep && dynDt < dynamicsTargetDt)
+                            dynDt = std::min(dt, dynamicsTargetDt);
                         if (dynDt > 1e-4f)
                             mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                         else
@@ -1214,13 +1218,13 @@ namespace MWPhysics
                 else if (slidingPlayer || !pushes.motors().empty())
                 {
                     // Active slide or body-push: flush remaining dynamics debt up to dt
-                    // without double-counting time already advanced by a prior half-step.
+                    // without double-counting time already advanced by a prior half-step,
+                    // while never skipping or using a micro-step below dynamicsTargetDt.
                     const float available = std::max(0.f, mDynamicsTimeAccum - timeAccum);
                     dynDt = std::min(dt, available > 1e-4f ? available : mDynamicsTimeAccum);
-                    if (dynDt > 1e-4f)
-                        mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
-                    else
-                        dynDt = 0.f;
+                    if (dynDt < dynamicsTargetDt)
+                        dynDt = std::min(dt, dynamicsTargetDt);
+                    mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
                 else if (mDynamicsTimeAccum >= dt * 0.95f)
                 {
@@ -1234,18 +1238,20 @@ namespace MWPhysics
                     dynDt = dynamicsTargetDt;
                     mDynamicsTimeAccum -= dynDt;
                 }
-                else if (anyKinematicActorActive && mDynamicsTimeAccum > 1e-4f)
+                else if (anyKinematicActorActive)
                 {
-                    // Player/NPC actively pushing dynamic props via MoveKinematic: flush remainder.
-                    dynDt = mDynamicsTimeAccum;
-                    mDynamicsTimeAccum = 0.f;
+                    // Player/NPC actively pushing dynamic props via MoveKinematic: run at least
+                    // one dynamicsTargetDt step rather than skipping or stepping a tiny remainder
+                    // that would spike kinematic velocities.
+                    dynDt = std::min(dt, dynamicsTargetDt);
+                    mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
 
                 if (dynDt > 0.f)
                 {
                     if (kinematicDt > 0.f && anyKinematicActorActive && std::abs(dynDt - kinematicDt) > 1e-5f)
                     {
-                        const float velScale = kinematicDt / dynDt;
+                        const float velScale = std::clamp(kinematicDt / dynDt, 0.5f, 2.0f);
                         auto& bi = mWorld.GetBodyInterfaceNoLock();
                         for (auto& sim : simulations)
                         {
@@ -1264,7 +1270,7 @@ namespace MWPhysics
                         }
                     }
                     if (!pushes.motors().empty() && std::abs(dynDt - dt) > 1e-5f)
-                        pushes.rescaleSlideForces(dt / dynDt);
+                        pushes.rescaleForces(std::clamp(dt / dynDt, 0.5f, 2.0f));
                     mLastDynamicsStepDt = dynDt;
                     simulateDynamics(dynDt);
                     dynamicsStepped = true;
@@ -1484,13 +1490,13 @@ namespace MWPhysics
                     collisionSteps = 2;
             }
             thinProps.clear();
-            if (activePropBodies > 0)
+            if (activePropBodies > 0 || activeRagdollBodies > 0)
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
-                    if (!prop.isSheet && ThinPropSweep::applies(*body))
+                    if (!prop.isSheet && ThinPropSweep::isThinProp(*body))
                         thinProps.push_back({ body, body->GetCenterOfMassPosition(), body->GetRotation() });
-                    if (collisionSteps >= propStepCap)
+                    if (activePropBodies == 0 || collisionSteps >= propStepCap)
                         continue;
                     collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps, propStepCap);
                     if (body->IsActive() && body->GetObjectLayer() == ObjectLayers::FURNITURE)
@@ -1542,12 +1548,18 @@ namespace MWPhysics
                     mCrowdCalmTime += subDt;
                     if (mCrowdCalmTime >= 0.75f && mCrowdSleepCooldown <= 0.f)
                     {
+                        std::vector<JPH::Body*> eligibleBodies;
+                        eligibleBodies.reserve(activeNow);
+                        for (const auto* action : mRagdollActions)
+                            action->collectGlobalCrowdSleepBodies(eligibleBodies, mWaterEnabled, mWaterHeight);
                         std::vector<JPH::BodyID> toSleep;
-                        toSleep.reserve(activeNow);
+                        toSleep.reserve(eligibleBodies.size());
                         auto& iface = mWorld.GetBodyInterfaceNoLock();
-                        for (const auto& [body, _] : mRagdollTransforms)
+                        for (JPH::Body* body : eligibleBodies)
                         {
-                            if (!body->IsActive() || !body->IsDynamic())
+                            if (!body || !body->IsActive() || !body->IsDynamic())
+                                continue;
+                            if (const auto* holder = getUserPointer(body); holder && holder->isLivingRagdoll())
                                 continue;
                             iface.SetLinearAndAngularVelocity(
                                 body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());

@@ -2025,10 +2025,14 @@ namespace MWMechanics
                 if (!swordKey)
                     ++mBrutalAcceptedStrikes;
                 applyMeleeImpact(attackType, swordKey);
-                mBrutalWallBodyHit = !mAttackVictim.isEmpty();
+                const bool cancelled = !mReadyToHit || mAttackStrength < 0.f || mBrutalStrokeInterrupted
+                    || !mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
+                mBrutalWallBodyHit = !cancelled && !mAttackVictim.isEmpty();
                 mReadyToHit = false;
-                mBrutalOffhandType = hasBrutalOffhandDagger() || brutalStaffSecondStrike() ? attackType : -1;
-                mBrutalOffhandStrength = mAttackStrength;
+                mBrutalOffhandType = !cancelled && (hasBrutalOffhandDagger() || brutalStaffSecondStrike())
+                    ? attackType
+                    : -1;
+                mBrutalOffhandStrength = cancelled ? -1.f : mAttackStrength;
             }
         }
         else if (mBrutalOffhandType != -1 && (action == "chop swing2" || action == "slash swing2" || action == "thrust swing2" || action == "neutral swing2"))
@@ -2445,9 +2449,13 @@ namespace MWMechanics
         }
         cls.hit(mPtr, mAttackStrength, windUp, attackType, impact.mTarget, impact.mPosition, impact.mSuccessful,
             impact.mPart);
-        for (const auto& contact : contacts)
-            cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
-                contact.mPart, false, &weapon);
+        if (mReadyToHit && mAttackStrength >= 0.f && !mBrutalStrokeInterrupted
+            && cls.getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        {
+            for (const auto& contact : contacts)
+                cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
+                    contact.mPart, false, &weapon);
+        }
     }
 
     void CharacterController::finishSwordWallSweep(bool blocked)
@@ -3630,6 +3638,7 @@ namespace MWMechanics
             // external-AI suppression): fall through to an ordinary powered melee hit and
             // preserve this roll so Actor::hit applies the empowered critical without re-rolling.
             playerStats.mBrutalResistedPowerToken = token;
+            playerStats.mBrutalResistedPowerTarget = MWWorld::SafePtr(victim);
             return false;
         }
 

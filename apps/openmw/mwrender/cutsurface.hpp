@@ -20,6 +20,8 @@ namespace MWRender
 
         void prepare();
         void invalidatePose();
+        void releaseGLObjects(osg::State* state = nullptr) const override;
+        void resizeGLObjectBuffers(unsigned int maxSize) override;
         void accept(osg::NodeVisitor& visitor) override;
         void accept(osg::PrimitiveFunctor& functor) const override;
         void accept(osg::PrimitiveIndexFunctor& functor) const override;

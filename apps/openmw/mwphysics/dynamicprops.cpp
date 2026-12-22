@@ -50,17 +50,24 @@ namespace MWPhysics
         }
     }
 
-    bool ThinPropSweep::applies(const JPH::Body& body)
+    bool ThinPropSweep::isThinProp(const JPH::Body& body)
     {
-        if (body.GetObjectLayer() != ObjectLayers::PROP || !body.IsActive() || !body.IsDynamic())
+        if (body.GetObjectLayer() != ObjectLayers::PROP || !body.IsDynamic())
             return false;
         const auto* shape = body.GetShape();
         const float radius = shape->GetInnerRadius();
         return radius > 0.f && radius <= 2.f && shape->GetLocalBounds().GetExtent().ReduceMax() >= 4.f * radius;
     }
 
+    bool ThinPropSweep::applies(const JPH::Body& body)
+    {
+        return body.IsActive() && isThinProp(body);
+    }
+
     bool ThinPropSweep::recoverFloorCrossing(JPH::PhysicsSystem& world) const
     {
+        if (!body->IsActive())
+            return false;
         // An impact can accelerate a stationary blade during the solver step.
         // Check the actual displacement even if the predicted sweep was short.
         const JPH::Vec3 travel(body->GetCenterOfMassPosition() - center);

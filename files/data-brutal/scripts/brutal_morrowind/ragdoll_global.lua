@@ -171,6 +171,12 @@ return {
                         local decapPending = entry.decapitate and decapitate and not (state and state.headDetached)
                         local waistPending = entry.bisect and bisect and not (state and state.torsoDetached)
                         if not limbsPending and not decapPending and not waistPending then
+                            if entry.fromSave and entry.wallPin and world.restoreNpcWallPin
+                                and entry.wallPin.weapon and entry.wallPin.weapon:isValid() then
+                                local surf = entry.wallPin.surface
+                                if surf and not surf:isValid() then surf = nil end
+                                world.restoreNpcWallPin(actor, entry.wallPin.data, entry.wallPin.weapon, surf)
+                            end
                             pending[key]=nil
                         else
                             -- The limb snapshot covers the whole ragdoll. Queue it last, after

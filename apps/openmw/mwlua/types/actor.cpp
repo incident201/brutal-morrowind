@@ -2035,11 +2035,12 @@ namespace MWLua
                 // apply this action before the resulting Lua event has been delivered.
                 sol::table attack = context.sol().create_table();
                 for (const char* field : { "attacker", "weapon", "sourceType", "successful", "strength", "brutalAttackId",
-                         "brutalGroundFinisher", "brutalPowered", "brutalBlocked", "brutalAttackType", "brutalWeak", "brutalCharged",
-                         "brutalFast", "brutalRushStrike", "brutalFallStrike", "brutalRangedZone",
-                         "brutalPreDifficultyDamage", "brutalKick", "brutalBash",
-                         "brutalShieldRush", "brutalHeadHit", "brutalWaistHit", "brutalSlideAttack", "brutalLegHit",
-                         "brutalLegsAllowed", "brutalArmHit", "brutalClosestArm", "brutalImpactDirection", "brutalAimDirection" })
+                         "brutalGroundFinisher", "brutalPowered", "brutalPoweredResisted", "brutalBlocked",
+                         "brutalAttackType", "brutalWeak", "brutalCharged", "brutalFast", "brutalRushStrike",
+                         "brutalFallStrike", "brutalRangedZone", "brutalPreDifficultyDamage", "brutalKick",
+                         "brutalBash", "brutalShieldRush", "brutalHeadHit", "brutalWaistHit", "brutalWaistAllowed",
+                         "brutalSlideAttack", "brutalLegHit", "brutalLegsAllowed", "brutalArmHit", "brutalClosestArm",
+                         "brutalAnimalContact", "brutalImpactDirection", "brutalAimDirection" })
                     attack[field] = options.get<sol::object>(field);
                 receiptAttack = LuaUtil::serialize(attack, context.mSerializer);
             }

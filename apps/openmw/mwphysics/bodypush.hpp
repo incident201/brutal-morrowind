@@ -81,6 +81,17 @@ namespace MWPhysics
             mWorld.AddConstraint(motor);
         }
 
+        void rescaleForces(float factor)
+        {
+            if (factor <= 0.f || !std::isfinite(factor))
+                return;
+            for (const auto& motor : mMotors)
+            {
+                auto& settings = motor->GetMotorSettings(JPH::SixDOFConstraint::EAxis::TranslationX);
+                settings.SetForceLimits(0.f, settings.mMaxForceLimit * factor);
+            }
+        }
+
         void rescaleSlideForces(float factor)
         {
             if (factor <= 0.f || !std::isfinite(factor))

@@ -53,13 +53,13 @@ namespace MWLua
             return std::format("Shader({}, {})", mShader->getName(), mShader->getFileName().value());
         }
 
-        enum
+        enum QueuedAction
         {
             Action_None,
             Action_Enable,
             Action_Disable
-        } mQueuedAction
-            = Action_None;
+        };
+        std::shared_ptr<QueuedAction> mQueuedAction = std::make_shared<QueuedAction>(Action_None);
     };
 
     template <class T>
@@ -122,33 +122,33 @@ namespace MWLua
                     pos = optPos.value();
 
                 if (self.mShader && self.mShader->isValid())
-                    self.mQueuedAction = Shader::Action_Enable;
+                    *self.mQueuedAction = Shader::Action_Enable;
 
-                context.mLuaManager->addAction([=, &self] {
-                    self.mQueuedAction = Shader::Action_None;
+                context.mLuaManager->addAction([technique = self.mShader, queuedAction = self.mQueuedAction, pos] {
+                    *queuedAction = Shader::Action_None;
 
-                    if (MWBase::Environment::get().getWorld()->getPostProcessor()->enableTechnique(self.mShader, pos)
+                    if (MWBase::Environment::get().getWorld()->getPostProcessor()->enableTechnique(technique, pos)
                         == MWRender::PostProcessor::Status_Error)
-                        throw std::runtime_error(std::format("Failed enabling shader '{}'", self.mShader->getName()));
+                        throw std::runtime_error(std::format("Failed enabling shader '{}'", technique->getName()));
                 });
             };
 
             shader["disable"] = [context](Shader& self) {
-                self.mQueuedAction = Shader::Action_Disable;
+                *self.mQueuedAction = Shader::Action_Disable;
 
-                context.mLuaManager->addAction([&] {
-                    self.mQueuedAction = Shader::Action_None;
+                context.mLuaManager->addAction([technique = self.mShader, queuedAction = self.mQueuedAction] {
+                    *queuedAction = Shader::Action_None;
 
-                    if (MWBase::Environment::get().getWorld()->getPostProcessor()->disableTechnique(self.mShader)
+                    if (MWBase::Environment::get().getWorld()->getPostProcessor()->disableTechnique(technique)
                         == MWRender::PostProcessor::Status_Error)
-                        throw std::runtime_error(std::format("Failed disabling shader '{}'", self.mShader->getName()));
+                        throw std::runtime_error(std::format("Failed disabling shader '{}'", technique->getName()));
                 });
             };
 
             shader["isEnabled"] = [](const Shader& self) {
-                if (self.mQueuedAction == Shader::Action_Enable)
+                if (*self.mQueuedAction == Shader::Action_Enable)
                     return true;
-                else if (self.mQueuedAction == Shader::Action_Disable)
+                else if (*self.mQueuedAction == Shader::Action_Disable)
                     return false;
                 return MWBase::Environment::get().getWorld()->getPostProcessor()->isTechniqueEnabled(self.mShader);
             };

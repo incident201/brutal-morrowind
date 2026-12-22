@@ -106,7 +106,8 @@ local function draw(state, slideReady, runSpeed)
     sampleMovement(state, slideReady, runSpeed, core.getSimulationTime(), dt)
     if not checked then
         checked = true
-        shader = postprocessing.load('brutal_slide_speed')
+        local ok, loaded = pcall(postprocessing.load, 'brutal_slide_speed')
+        if ok then shader = loaded end
     end
     if not shader then return end
     -- Re-attach cleanly if PostProcessor::loadChain() cleared dynamic shaders

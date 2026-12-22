@@ -1812,7 +1812,7 @@ namespace MWMechanics
         auto& stats = actor.getClass().getCreatureStats(actor);
         const auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
-        const auto self = actor.getCellRef().getRefNum();
+        auto self = actor.getCellRef().getRefNum();
         const auto finish = [&] {
             cancelBrutalPickup(actor, storage);
             return false;
@@ -1896,6 +1896,7 @@ namespace MWMechanics
         if (item.isEmpty())
         {
             model->registerPtr(actor);
+            self = actor.getCellRef().getRefNum();
             const CreatureStats::BrutalDroppedGear* bestEntry = nullptr;
             MWWorld::Ptr bestPtr;
             float bestDist2 = std::numeric_limits<float>::max();
@@ -3153,7 +3154,8 @@ namespace MWMechanics
                         if (canSpendCounter && distToBounds <= 95.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackFast))
                             opts.push_back({ BrutalNpcAction::AttackFast, 5, (heldChargePunish || heavyRiposte) ? 1.4f : 0.8f });
-                        if ((!incomingAttack || heldChargePunish || heavyRiposte) && distToBounds <= mAttackRange)
+                        if (!externalMelee && (!incomingAttack || heldChargePunish || heavyRiposte)
+                            && distToBounds <= mAttackRange)
                             opts.push_back({ BrutalNpcAction::None, 9, (heldChargePunish || heavyRiposte) ? 1.3f : 0.9f });
                     }
                     else if (twoHanded)
@@ -3166,7 +3168,8 @@ namespace MWMechanics
                             && characterController.hasPairedNpcAction(BrutalNpcAction::WeaponCounter)
                             && (activeType != ESM::WeaponType::LongBladeTwoHand || NpcPairedCombat::hasSwingRoom(actor)))
                             opts.push_back({ BrutalNpcAction::WeaponCounter, 14, 4.2f });
-                        if ((!incomingAttack || heldChargePunish || heavyRiposte) && distToBounds <= mAttackRange)
+                        if (!externalMelee && (!incomingAttack || heldChargePunish || heavyRiposte)
+                            && distToBounds <= mAttackRange)
                             opts.push_back({ BrutalNpcAction::None, 9, 1.6f });
                         if (defensiveReserve && mDmDodgeCooldown <= 0.f
                             && (characterController.hasBrutalNpcAction(BrutalNpcAction::DodgeLeft)
@@ -3186,7 +3189,8 @@ namespace MWMechanics
                         if (canSpendCounter && (!incomingAttack || heldChargePunish) && distToBounds <= 95.f
                             && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackFast))
                             opts.push_back({ BrutalNpcAction::AttackFast, 5, 1.1f });
-                        if ((!incomingAttack || heldChargePunish || heavyRiposte) && distToBounds <= mAttackRange)
+                        if (!externalMelee && (!incomingAttack || heldChargePunish || heavyRiposte)
+                            && distToBounds <= mAttackRange)
                             opts.push_back({ BrutalNpcAction::None, 9, 1.0f });
                     }
                     const float triggerChance = (losingGuard || heldChargePunish) ? .88f
@@ -3222,6 +3226,7 @@ namespace MWMechanics
                             mDmChargeGuard = false;
                             mAttackCooldown = 0.f;
                             mDmImmediateAttack = true;
+                            mDmLastMove = 9;
                             startedGuardCounter = true;
                         }
                         else if (picked.moveId == 10)

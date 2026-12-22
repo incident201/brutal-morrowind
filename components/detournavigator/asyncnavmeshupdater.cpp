@@ -408,20 +408,21 @@ namespace DetourNavigator
                 return true;
             return !isAbsentTileTooClose(playerPosition, maxDistanceToPlayer, mPushed, mPresentTiles, mProcessingTiles);
         };
-        std::unique_lock<std::mutex> lock(mMutex);
-        if (!isAbsentTileTooClose(playerPosition, maxDistanceToPlayer, mPushed, mPresentTiles, mProcessingTiles)
-            || mJobs.empty())
-            return;
-        // Loading callbacks can render a frame. Let workers publish tiles
-        // while the main thread is drawing the progress bar.
-        lock.unlock();
+        {
+            std::unique_lock<std::mutex> lock(mMutex);
+            if (!isAbsentTileTooClose(playerPosition, maxDistanceToPlayer, mPushed, mPresentTiles, mProcessingTiles)
+                || mJobs.empty())
+                return;
+        }
+        // Loading callbacks can render a frame. Keep ScopedLoad outside the
+        // lock scope so ~ScopedLoad() never runs while mMutex is held.
         const Loading::ScopedLoad load(listener);
         if (listener != nullptr)
         {
             listener->setLabel("#{OMWEngine:BuildingNavigationMesh}");
             listener->setProgressRange(maxProgress);
         }
-        lock.lock();
+        std::unique_lock<std::mutex> lock(mMutex);
         while (!mDone.wait_for(lock, std::chrono::milliseconds(20), isDone))
         {
             if (listener == nullptr)
@@ -444,7 +445,6 @@ namespace DetourNavigator
             }
             lock.lock();
         }
-        lock.unlock();
     }
 
     void AsyncNavMeshUpdater::waitUntilAllJobsDone()

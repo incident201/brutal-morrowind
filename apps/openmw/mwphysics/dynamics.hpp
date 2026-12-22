@@ -52,6 +52,7 @@ namespace MWPhysics
         JPH::RVec3 center;
         JPH::Quat rotation;
 
+        static bool isThinProp(const JPH::Body& body);
         static bool applies(const JPH::Body& body);
         bool recoverFloorCrossing(JPH::PhysicsSystem& world) const;
     };

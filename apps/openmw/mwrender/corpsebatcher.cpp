@@ -71,11 +71,6 @@ namespace MWRender
                     outClockwise = cw;
                     continue;
                 }
-                if (const auto* attr = ss->getAttribute(osg::StateAttribute::FRONTFACE))
-                {
-                    if (const auto* ff = dynamic_cast<const osg::FrontFace*>(attr))
-                        outClockwise = ff->getMode() == osg::FrontFace::CLOCKWISE;
-                }
                 effective.push_back(ss);
             }
             if (effective.empty())
@@ -185,6 +180,15 @@ namespace MWRender
                 }
             }
 
+            const auto transformTangent = [&](const osg::Vec3f& v) -> osg::Vec3f {
+                osg::Vec3f r(
+                    static_cast<float>(v.x() * localToWorld(0, 0) + v.y() * localToWorld(1, 0) + v.z() * localToWorld(2, 0)),
+                    static_cast<float>(v.x() * localToWorld(0, 1) + v.y() * localToWorld(1, 1) + v.z() * localToWorld(2, 1)),
+                    static_cast<float>(v.x() * localToWorld(0, 2) + v.y() * localToWorld(1, 2) + v.z() * localToWorld(2, 2)));
+                const float len = r.length();
+                return len > 1e-6f ? r / len : osg::Vec3f(1.f, 0.f, 0.f);
+            };
+
             if (const auto* tangents = overrideTangs ? overrideTangs : layout->tangents)
             {
                 if (tangents->size() != n)
@@ -192,7 +196,7 @@ namespace MWRender
                 const float handedSign = flipWinding ? -1.f : 1.f;
                 piece.tangents.reserve(n);
                 for (const auto& t : *tangents)
-                    piece.tangents.emplace_back(transformNormal(osg::Vec3f(t.x(), t.y(), t.z())), t.w() * handedSign);
+                    piece.tangents.emplace_back(transformTangent(osg::Vec3f(t.x(), t.y(), t.z())), t.w() * handedSign);
             }
             for (unsigned int u = 0; u < 4; ++u)
             {

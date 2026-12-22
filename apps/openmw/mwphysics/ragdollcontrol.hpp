@@ -1071,6 +1071,24 @@ namespace MWPhysics
             }
         }
 
+        void collectGlobalCrowdSleepBodies(
+            std::vector<JPH::Body*>& outSleep, bool waterEnabled, float waterHeight) const override
+        {
+            if (mSimulatedAge < sSettlingTime || (mHasSettled && mActiveAge < sSettlingTime) || mWallPinned
+                || mWallPinCarry.status == WallPinCarryStatus::Carrying
+                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+                return;
+            for (auto* body : mBodies)
+            {
+                if (!body || !body->IsActive() || !body->IsDynamic())
+                    continue;
+                // Keep submerged bodies governed by buoyancy/per-fragment settling rather than freezing mid-water.
+                if (waterEnabled && body->GetWorldSpaceBounds().mMin.GetZ() < waterHeight)
+                    continue;
+                outSleep.push_back(body);
+            }
+        }
+
         void wakeAllForUnpin(const JPH::Vec3& nudge) override
         {
             mWallPinned = false;

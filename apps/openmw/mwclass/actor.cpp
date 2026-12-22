@@ -261,9 +261,11 @@ namespace MWClass
         {
             MWMechanics::BrutalAdrenalineCounterOutcome counter = MWMechanics::BrutalAdrenalineCounterOutcome::None;
             auto& attackerStats = getCreatureStats(ptr);
-            if (!brutalToken.empty() && attackerStats.mBrutalResistedPowerToken == brutalToken)
+            if (!brutalToken.empty() && attackerStats.mBrutalResistedPowerToken == brutalToken
+                && attackerStats.mBrutalResistedPowerTarget.ptrOrEmpty() == victim)
             {
                 attackerStats.mBrutalResistedPowerToken.clear();
+                attackerStats.mBrutalResistedPowerTarget = {};
                 counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
             }
             else

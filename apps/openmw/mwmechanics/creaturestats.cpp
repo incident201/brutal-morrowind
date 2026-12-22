@@ -160,9 +160,12 @@ namespace MWMechanics
                 fatigue.setModifier(newMod);
                 if (mBrutalFortifyFatigueBonus > 0.f && oldMax > 0.f)
                 {
-                    const float newMax = fatigue.getModified();
-                    const float ratio = fatigue.getCurrent() / oldMax;
-                    fatigue.setCurrent(newMax * ratio, fatigue.getCurrent() < 0.f, false);
+                    if (fatigue.getCurrent() > 0.f)
+                    {
+                        const float newMax = fatigue.getModified();
+                        const float ratio = fatigue.getCurrent() / oldMax;
+                        fatigue.setCurrent(newMax * ratio, false, true);
+                    }
                 }
                 else
                 {
@@ -647,6 +650,8 @@ namespace MWMechanics
         mBrutalBackstabEyeLift = 0.f;
         mPowerStrike = {};
         mLastConsumedPowerStrikeToken.clear();
+        mBrutalResistedPowerToken.clear();
+        mBrutalResistedPowerTarget = {};
         mBrutalAdrenalineEffectActive = false;
         // Paired actions and their receipts belong to the old live scene, never
         // to a saved actor. Lua reconfigures the supported player rig after load.

@@ -1405,6 +1405,8 @@ namespace MWLua
     void LuaManager::projectileFinisher(const MWWorld::Ptr& player, const MWWorld::Ptr& target, std::uint64_t attackId,
         std::string_view phase, std::string_view token)
     {
+        if (player.isEmpty() || target.isEmpty())
+            return;
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table data = view.newTable();
             data["target"] = LObject(target);

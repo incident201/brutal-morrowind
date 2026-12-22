@@ -23,7 +23,8 @@ local function draw(ready,visible,time,dt)
     if not checked then
         checked=true
         if vfs.fileExists('textures/brutal_dm/adrenaline_ready_atlas.png') then
-            shader=postprocessing.load('brutal_adrenaline')
+            local ok,loaded=pcall(postprocessing.load,'brutal_adrenaline')
+            if ok then shader=loaded end
         end
     end
     if shader and not warmed then

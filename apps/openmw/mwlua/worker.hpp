@@ -54,6 +54,7 @@ namespace MWLua
         // No deadline means no request. The frame tail uses time_point::max().
         std::optional<Misc::FrameClock::time_point> mGcDeadline;
         bool mGcInProgress = false;
+        bool mGcCycleCompleted = false;
         bool mJoinRequest = false;
         std::optional<std::thread> mThread;
     };
