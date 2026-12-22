@@ -33,6 +33,7 @@
 #include "actoranimation.hpp"
 #include "animation.hpp"
 #include "dynamicrigidbatcher.hpp"
+#include "npcblood.hpp"
 #include "objectpaging.hpp"
 #include "vismask.hpp"
 
@@ -371,8 +372,6 @@ namespace MWRender
                     bool cw = false;
                     auto ss = resolveEffectiveStateSet(mStateStack, cw, &mStateCache);
                     mValid = appendGeometryPiece(*morphed, mMatrixStack.back(), ss, cw, mOutPieces);
-                    if (pushedGeom)
-                        mStateStack.pop_back();
 
                     if (const auto* decals = morph->getSurfaceDecals(); mValid && decals && decals->patchCount() > 0)
                     {
@@ -397,6 +396,8 @@ namespace MWRender
                         }
                     }
 
+                    if (pushedGeom)
+                        mStateStack.pop_back();
                     if (pushedMorph)
                         mStateStack.pop_back();
                     return;
@@ -426,8 +427,6 @@ namespace MWRender
                     auto ss = resolveEffectiveStateSet(mStateStack, cw, &mStateCache);
                     mValid = appendGeometryPiece(*sourceGeom, mMatrixStack.back(), ss, cw, mOutPieces,
                         skin->positions.get(), skin->normals.get(), skin->normalBinding, skin->tangents.get());
-                    if (pushedGeom)
-                        mStateStack.pop_back();
 
                     if (const auto* decals = rig->getSurfaceDecals(); mValid && decals && decals->patchCount() > 0)
                     {
@@ -453,6 +452,8 @@ namespace MWRender
                         }
                     }
 
+                    if (pushedGeom)
+                        mStateStack.pop_back();
                     if (pushedRig)
                         mStateStack.pop_back();
                     return;
@@ -466,6 +467,28 @@ namespace MWRender
                     bool cw = false;
                     auto ss = resolveEffectiveStateSet(mStateStack, cw, &mStateCache);
                     mValid = appendGeometryPiece(*geom, mMatrixStack.back(), ss, cw, mOutPieces);
+                    if (const auto* decals = getRigidBloodSurfaceDecals(geom); mValid && decals && decals->patchCount() > 0)
+                    {
+                        for (std::size_t pi = 0; mValid && pi < decals->patchCount(); ++pi)
+                        {
+                            const auto& patch = decals->getPatch(pi);
+                            osg::ref_ptr<osg::Vec3Array> dPos = new osg::Vec3Array(patch.vertices.size());
+                            osg::ref_ptr<osg::Vec3Array> dNorm = new osg::Vec3Array(patch.vertices.size());
+                            if (!SceneUtil::SurfaceDecals::evaluate(*geom, patch, *dPos, *dNorm))
+                            {
+                                mValid = false;
+                                break;
+                            }
+                            const bool pushedDecal = patch.stateSet != nullptr;
+                            if (pushedDecal)
+                                mStateStack.push_back(patch.stateSet.get());
+                            bool dcw = false;
+                            auto dss = resolveEffectiveStateSet(mStateStack, dcw, &mStateCache);
+                            mValid = appendDecalPiece(*dPos, *dNorm, patch, mMatrixStack.back(), dss, dcw, mOutPieces);
+                            if (pushedDecal)
+                                mStateStack.pop_back();
+                        }
+                    }
                     if (pushedGeom)
                         mStateStack.pop_back();
                 }
@@ -886,6 +909,7 @@ namespace MWRender
             newGeom->setUseDisplayList(false);
             newGeom->setUseVertexBufferObjects(true);
             newGeom->setDataVariance(osg::Object::STATIC);
+            newGeom->setNodeMask(oldGeom->getNodeMask());
             if (oldGeom->getStateSet())
                 newGeom->setStateSet(oldGeom->getStateSet());
             if (oldGeom->getUserDataContainer())
@@ -1059,6 +1083,8 @@ namespace MWRender
         {
             if (!fe.geometry)
                 continue;
+            if (const auto* ss = fe.geometry->getStateSet(); ss && ss->getBinName() == "BloodDecal")
+                fe.geometry->setNodeMask(Mask_Effect);
             attachRefnumMarkers(*fe.geometry, fe.vertexSpans);
             group->addChild(fe.geometry);
 

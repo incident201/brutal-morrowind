@@ -10,6 +10,10 @@ namespace osg
 {
     class Geometry;
 }
+namespace SceneUtil
+{
+    class SurfaceDecals;
+}
 namespace MWRender
 {
     enum class BloodPoolOutlet : std::uint32_t
@@ -37,6 +41,7 @@ namespace MWRender
     // This exact rigid wrapper preserves the original arrays and transforms.
     // Garment coverage may accept it wherever it accepts ordinary Geometry.
     bool isRigidBloodSurface(const osg::Geometry* geometry);
+    const SceneUtil::SurfaceDecals* getRigidBloodSurfaceDecals(const osg::Geometry* geometry);
     std::string mergeNpcBloodDecalData(std::string_view saved, std::string_view recent);
 }
 #endif

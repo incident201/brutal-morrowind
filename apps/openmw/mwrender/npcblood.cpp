@@ -463,6 +463,12 @@ namespace MWRender
         return dynamic_cast<const BloodMarkedGeometry*>(geometry) != nullptr;
     }
 
+    const SceneUtil::SurfaceDecals* getRigidBloodSurfaceDecals(const osg::Geometry* geometry)
+    {
+        const auto* marked = dynamic_cast<const BloodMarkedGeometry*>(geometry);
+        return marked ? marked->decals.get() : nullptr;
+    }
+
     struct ActorAnimation::CutBloodFlow
     {
         struct Callback final : osg::NodeCallback
@@ -1065,6 +1071,7 @@ namespace MWRender
         if (!mBloodDecals || mBloodDecals->records.empty())
             return;
         auto& blood = *mBloodDecals;
+        setRagdollSleeping(false);
         for (auto& record : blood.records)
             record.patch.remove();
         if (!Settings::game().mNpcBloodDecals)

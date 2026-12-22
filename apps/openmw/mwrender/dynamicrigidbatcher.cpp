@@ -44,6 +44,7 @@
 
 #include "actoranimation.hpp"
 #include "animation.hpp"
+#include "npcblood.hpp"
 #include "vismask.hpp"
 
 namespace MWRender
@@ -230,7 +231,7 @@ namespace MWRender
                 || dynamic_cast<const osg::Sequence*>(&node) || dynamic_cast<const osg::Billboard*>(&node)
                 || dynamic_cast<const osg::LightSource*>(&node) || dynamic_cast<const osg::ClipNode*>(&node)
                 || dynamic_cast<const osg::OccluderNode*>(&node)
-                || dynamic_cast<const SceneUtil::SurfaceDecals*>(&node);
+                || (node.asDrawable() && isRigidBloodSurface(node.asDrawable()->asGeometry()));
         }
 
         bool isHarmlessRootCullCallback(const osg::Callback* cb)
