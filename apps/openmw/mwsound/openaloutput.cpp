@@ -296,7 +296,14 @@ namespace MWSound
 
         std::unique_ptr<Sound_Loudness> mLoudnessAnalyzer;
 
-        std::atomic<bool> mIsFinished;
+        mutable std::mutex mStateMutex;
+        std::vector<char> mScratchBuffer;
+        size_t mDecodedSampleOffset;
+        bool mDecoderEOF;
+        std::atomic<bool> mAbort;
+        bool mIsFinished;
+
+        float getStreamOffsetLocked() const;
 
         OpenAL_SoundStream(const OpenAL_SoundStream& rhs);
         OpenAL_SoundStream& operator=(const OpenAL_SoundStream& rhs);
@@ -308,6 +315,7 @@ namespace MWSound
         ~OpenAL_SoundStream();
 
         bool init(bool getLoudnessData = false);
+        void abort() { mAbort.store(true, std::memory_order_release); }
 
         bool isPlaying();
         double getStreamDelay() const;
@@ -326,10 +334,12 @@ namespace MWSound
     struct OpenALOutput::StreamThread
     {
         std::vector<OpenAL_SoundStream*> mStreams;
+        OpenAL_SoundStream* mProcessingStream = nullptr;
 
         std::atomic<bool> mQuitNow;
         std::mutex mMutex;
         std::condition_variable mCondVar;
+        std::condition_variable mDoneCondVar;
         std::thread mThread;
 
         StreamThread()
@@ -339,9 +349,14 @@ namespace MWSound
         }
         ~StreamThread()
         {
-            mQuitNow = true;
-            mMutex.lock();
-            mMutex.unlock();
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                mQuitNow = true;
+                for (OpenAL_SoundStream* stream : mStreams)
+                    stream->abort();
+                if (mProcessingStream != nullptr)
+                    mProcessingStream->abort();
+            }
             mCondVar.notify_all();
             mThread.join();
         }
@@ -352,16 +367,31 @@ namespace MWSound
             std::unique_lock<std::mutex> lock(mMutex);
             while (!mQuitNow)
             {
-                auto iter = mStreams.begin();
-                while (iter != mStreams.end())
+                std::size_t idx = 0;
+                while (!mQuitNow && idx < mStreams.size())
                 {
-                    if ((*iter)->process() == false)
-                        iter = mStreams.erase(iter);
-                    else
-                        ++iter;
+                    OpenAL_SoundStream* stream = mStreams[idx];
+                    mProcessingStream = stream;
+                    lock.unlock();
+
+                    const bool keep = stream->process();
+
+                    lock.lock();
+                    mProcessingStream = nullptr;
+                    mDoneCondVar.notify_all();
+
+                    auto iter = std::find(mStreams.begin(), mStreams.end(), stream);
+                    if (iter != mStreams.end())
+                    {
+                        if (!keep)
+                            mStreams.erase(iter);
+                        else
+                            idx = static_cast<std::size_t>(iter - mStreams.begin()) + 1;
+                    }
                 }
 
-                mCondVar.wait_for(lock, std::chrono::milliseconds(50));
+                if (!mQuitNow)
+                    mCondVar.wait_for(lock, std::chrono::milliseconds(50));
             }
         }
 
@@ -377,16 +407,23 @@ namespace MWSound
 
         void remove(OpenAL_SoundStream* stream)
         {
-            std::lock_guard<std::mutex> lock(mMutex);
+            stream->abort();
+            std::unique_lock<std::mutex> lock(mMutex);
             auto iter = std::find(mStreams.begin(), mStreams.end(), stream);
             if (iter != mStreams.end())
                 mStreams.erase(iter);
+            mDoneCondVar.wait(lock, [this, stream] { return mProcessingStream != stream; });
         }
 
         void removeAll()
         {
-            std::lock_guard<std::mutex> lock(mMutex);
+            std::unique_lock<std::mutex> lock(mMutex);
+            for (OpenAL_SoundStream* stream : mStreams)
+                stream->abort();
+            if (mProcessingStream != nullptr)
+                mProcessingStream->abort();
             mStreams.clear();
+            mDoneCondVar.wait(lock, [this] { return mProcessingStream == nullptr; });
         }
 
         StreamThread(const StreamThread& rhs) = delete;
@@ -461,6 +498,9 @@ namespace MWSound
         , mSilence(0)
         , mDecoder(std::move(decoder))
         , mLoudnessAnalyzer(nullptr)
+        , mDecodedSampleOffset(0)
+        , mDecoderEOF(false)
+        , mAbort(false)
         , mIsFinished(true)
     {
         mBuffers.fill(0);
@@ -512,16 +552,21 @@ namespace MWSound
         mFrameSize = static_cast<ALuint>(framesToBytes(1, chans, type));
         mBufferSize = static_cast<ALuint>(sBufferLength * mSampleRate);
         mBufferSize *= mFrameSize;
+        mScratchBuffer.resize(mBufferSize);
 
         if (getLoudnessData)
             mLoudnessAnalyzer = std::make_unique<Sound_Loudness>(sLoudnessFPS, mSampleRate, chans, type);
 
+        mDecodedSampleOffset = mDecoder->getSampleOffset();
+        mDecoderEOF = false;
+        mAbort.store(false, std::memory_order_relaxed);
         mIsFinished = false;
         return true;
     }
 
     bool OpenAL_SoundStream::isPlaying()
     {
+        std::lock_guard<std::mutex> lock(mStateMutex);
         ALint state;
 
         alGetSourcei(mSource, AL_SOURCE_STATE, &state);
@@ -552,7 +597,7 @@ namespace MWSound
         return d;
     }
 
-    float OpenAL_SoundStream::getStreamOffset() const
+    float OpenAL_SoundStream::getStreamOffsetLocked() const
     {
         ALint state = AL_STOPPED;
         ALint offset;
@@ -565,33 +610,47 @@ namespace MWSound
             ALint queued;
             alGetSourcei(mSource, AL_BUFFERS_QUEUED, &queued);
             ALint inqueue = mBufferSize / mFrameSize * queued - offset;
-            t = (mDecoder->getSampleOffset() - inqueue) / static_cast<float>(mSampleRate);
+            t = (mDecodedSampleOffset - inqueue) / static_cast<float>(mSampleRate);
         }
         else
         {
             /* Underrun, or not started yet. The decoder offset is where we'll play
              * next. */
-            t = mDecoder->getSampleOffset() / static_cast<float>(mSampleRate);
+            t = mDecodedSampleOffset / static_cast<float>(mSampleRate);
         }
 
         getALError();
         return t;
     }
 
+    float OpenAL_SoundStream::getStreamOffset() const
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        return getStreamOffsetLocked();
+    }
+
     float OpenAL_SoundStream::getCurrentLoudness() const
     {
+        std::lock_guard<std::mutex> lock(mStateMutex);
         if (!mLoudnessAnalyzer.get())
             return 0.f;
 
-        float time = getStreamOffset();
+        float time = getStreamOffsetLocked();
         return mLoudnessAnalyzer->getLoudnessAtTime(time);
     }
 
     bool OpenAL_SoundStream::process()
     {
+        if (mAbort.load(std::memory_order_acquire))
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            mIsFinished = true;
+            return false;
+        }
+
         try
         {
-            if (refillQueue() > 0)
+            if (refillQueue() > 0 && !mAbort.load(std::memory_order_acquire))
             {
                 ALint state;
                 alGetSourcei(mSource, AL_SOURCE_STATE, &state);
@@ -600,51 +659,69 @@ namespace MWSound
                     // Ensure all processed buffers are removed so we don't replay them.
                     refillQueue();
 
-                    alSourcePlay(mSource);
+                    if (!mAbort.load(std::memory_order_acquire))
+                        alSourcePlay(mSource);
                 }
             }
         }
         catch (const std::exception& e)
         {
             Log(Debug::Error) << "Error updating stream \"" << mDecoder->getName() << "\": " << e.what();
-            mIsFinished = true;
+            mDecoderEOF = true;
         }
-        return !mIsFinished;
+
+        if (mDecoderEOF || mAbort.load(std::memory_order_acquire))
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            mIsFinished = true;
+            return false;
+        }
+        return true;
     }
 
     ALint OpenAL_SoundStream::refillQueue()
     {
-        ALint processed;
-        alGetSourcei(mSource, AL_BUFFERS_PROCESSED, &processed);
-        while (processed > 0)
+        ALint queued = 0;
         {
-            ALuint buf;
-            alSourceUnqueueBuffers(mSource, 1, &buf);
-            --processed;
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            ALint processed = 0;
+            alGetSourcei(mSource, AL_BUFFERS_PROCESSED, &processed);
+            while (processed > 0)
+            {
+                ALuint buf;
+                alSourceUnqueueBuffers(mSource, 1, &buf);
+                --processed;
+            }
+            alGetSourcei(mSource, AL_BUFFERS_QUEUED, &queued);
         }
 
-        ALint queued;
-        alGetSourcei(mSource, AL_BUFFERS_QUEUED, &queued);
-        if (!mIsFinished && (ALuint)queued < mBuffers.size())
+        if (!mDecoderEOF && !mAbort.load(std::memory_order_acquire) && static_cast<ALuint>(queued) < mBuffers.size())
         {
-            std::vector<char> data(mBufferSize);
-            for (; !mIsFinished && (ALuint)queued < mBuffers.size(); ++queued)
+            for (; !mDecoderEOF && !mAbort.load(std::memory_order_acquire)
+                   && static_cast<ALuint>(queued) < mBuffers.size();)
             {
-                size_t got = mDecoder->read(data.data(), data.size());
-                if (got < data.size())
+                const size_t got = mDecoder->read(mScratchBuffer.data(), mScratchBuffer.size());
+                if (mAbort.load(std::memory_order_acquire))
+                    break;
+                if (got < mScratchBuffer.size())
                 {
-                    mIsFinished = true;
-                    std::fill(data.begin() + got, data.end(), mSilence);
+                    mDecoderEOF = true;
+                    std::fill(mScratchBuffer.begin() + got, mScratchBuffer.end(), mSilence);
                 }
                 if (got > 0)
                 {
+                    const size_t sampleOffset = mDecoder->getSampleOffset();
+                    std::lock_guard<std::mutex> lock(mStateMutex);
                     if (mLoudnessAnalyzer.get())
-                        mLoudnessAnalyzer->analyzeLoudness(data);
+                        mLoudnessAnalyzer->analyzeLoudness(mScratchBuffer);
 
                     ALuint bufid = mBuffers[mCurrentBufIdx];
-                    alBufferData(bufid, mFormat, data.data(), static_cast<ALsizei>(data.size()), mSampleRate);
+                    alBufferData(
+                        bufid, mFormat, mScratchBuffer.data(), static_cast<ALsizei>(mScratchBuffer.size()), mSampleRate);
                     alSourceQueueBuffers(mSource, 1, &bufid);
                     mCurrentBufIdx = (mCurrentBufIdx + 1) % mBuffers.size();
+                    mDecodedSampleOffset = sampleOffset;
+                    ++queued;
                 }
             }
         }
@@ -1465,7 +1542,6 @@ namespace MWSound
         if (!sound->mHandle)
             return 0.f;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        std::lock_guard<std::mutex> lock(mStreamThread->mMutex);
         return stream->getStreamOffset();
     }
 
@@ -1474,7 +1550,6 @@ namespace MWSound
         if (!sound->mHandle)
             return 0.0;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        std::lock_guard<std::mutex> lock(mStreamThread->mMutex);
         return stream->getCurrentLoudness();
     }
 
@@ -1483,7 +1558,6 @@ namespace MWSound
         if (!sound->mHandle)
             return false;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        std::lock_guard<std::mutex> lock(mStreamThread->mMutex);
         return stream->isPlaying();
     }
 

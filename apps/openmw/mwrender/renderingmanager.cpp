@@ -2481,7 +2481,7 @@ namespace MWRender
             if (ptr.getClass().isNpc())
             {
                 rootNode->setNodeMask(Mask_Actor);
-                animation = new NpcAnimation(ptr, osg::ref_ptr<osg::Group>(rootNode), mResourceSystem);
+                animation = new NpcAnimation(ptr, osg::ref_ptr<osg::Group>(rootNode), mResourceSystem, true);
             }
         }
 

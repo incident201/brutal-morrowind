@@ -373,7 +373,7 @@ namespace MWRender
         void resetBlinkTimer();
 
     public:
-        HeadAnimationTime(const MWWorld::Ptr& reference);
+        HeadAnimationTime(const MWWorld::Ptr& reference, bool usePrng = true);
 
         void updatePtr(const MWWorld::Ptr& updated);
 
@@ -391,16 +391,18 @@ namespace MWRender
 
     // --------------------------------------------------------------------------------------------------------------
 
-    HeadAnimationTime::HeadAnimationTime(const MWWorld::Ptr& reference)
+    HeadAnimationTime::HeadAnimationTime(const MWWorld::Ptr& reference, bool usePrng)
         : mReference(reference)
         , mTalkStart(0)
         , mTalkStop(0)
         , mBlinkStart(0)
         , mBlinkStop(0)
+        , mBlinkTimer(-2.0f)
         , mEnabled(true)
         , mValue(0)
     {
-        resetBlinkTimer();
+        if (usePrng)
+            resetBlinkTimer();
     }
 
     void HeadAnimationTime::updatePtr(const MWWorld::Ptr& updated)
@@ -1108,7 +1110,7 @@ namespace MWRender
     {
         mNpc = mPtr.get<ESM::NPC>()->mBase;
 
-        mHeadAnimationTime = std::make_shared<HeadAnimationTime>(mPtr);
+        mHeadAnimationTime = std::make_shared<HeadAnimationTime>(mPtr, !mSoundsDisabled);
         mWeaponAnimationTime = std::make_shared<WeaponAnimationTime>(this);
 
         for (size_t i = 0; i < ESM::PRT_Count; i++)

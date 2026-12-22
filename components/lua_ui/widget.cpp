@@ -23,7 +23,8 @@ namespace LuaUi
 {
     WidgetExtension::WidgetExtension()
         : mForcePosition(false)
-        , mForceSize(false)
+        , mForceWidth(false)
+        , mForceHeight(false)
         , mPropagateEvents(true)
         , mVisible(true)
         , mLua(nullptr)
@@ -291,7 +292,8 @@ namespace LuaUi
     void WidgetExtension::forceCoord(const MyGUI::IntCoord& offset)
     {
         mForcePosition = true;
-        mForceSize = true;
+        mForceWidth = true;
+        mForceHeight = true;
         mForcedCoord = offset;
     }
 
@@ -303,20 +305,32 @@ namespace LuaUi
 
     void WidgetExtension::forceSize(const MyGUI::IntSize& size)
     {
-        mForceSize = true;
+        mForceWidth = true;
+        mForceHeight = true;
         mForcedCoord = size;
+    }
+
+    void WidgetExtension::forceWidth(int width)
+    {
+        mForceWidth = true;
+        mForcedCoord.width = width;
+    }
+
+    void WidgetExtension::forceHeight(int height)
+    {
+        mForceHeight = true;
+        mForcedCoord.height = height;
     }
 
     void WidgetExtension::clearForced()
     {
         mForcePosition = false;
-        mForceSize = false;
+        mForceWidth = false;
+        mForceHeight = false;
     }
 
-    void WidgetExtension::updateCoord()
+    void WidgetExtension::updateSelfCoord()
     {
-        updateVisible();
-
         MyGUI::IntCoord oldCoord = mWidget->getCoord();
         MyGUI::IntCoord newCoord = calculateCoord();
 
@@ -325,7 +339,25 @@ namespace LuaUi
 
         if (mContentWidget)
             mContentWidget->setCoord(MyGUI::IntCoord(getContentOffset(), getContentSize()));
+    }
 
+    void WidgetExtension::updateSelfPosition(const MyGUI::IntSize& size)
+    {
+        const MyGUI::IntPoint newPos = calculatePosition(size);
+        if (mWidget->getPosition() != newPos)
+            mWidget->setPosition(newPos);
+    }
+
+    void WidgetExtension::updateTemplateChildrenCoord()
+    {
+        for (WidgetExtension* w : mTemplateChildren)
+            w->updateCoord();
+    }
+
+    void WidgetExtension::updateCoord()
+    {
+        updateVisible();
+        updateSelfCoord();
         updateChildrenCoord();
     }
 
@@ -448,7 +480,7 @@ namespace LuaUi
     MyGUI::IntSize WidgetExtension::calculateSize() const
     {
         MyGUI::IntSize newSize;
-        if (mForceSize)
+        if (mForceWidth && mForceHeight)
             newSize = mForcedCoord.size();
         else
         {
@@ -456,6 +488,10 @@ namespace LuaUi
             newSize = mAbsoluteCoord.size();
             newSize.width += static_cast<int>(mRelativeCoord.width * pSize.width);
             newSize.height += static_cast<int>(mRelativeCoord.height * pSize.height);
+            if (mForceWidth)
+                newSize.width = mForcedCoord.width;
+            if (mForceHeight)
+                newSize.height = mForcedCoord.height;
         }
         newSize.width = std::clamp(newSize.width, -sExtCalcSizeWidthCap, sExtCalcSizeWidthCap);
         newSize.height = std::clamp(newSize.height, -sExtCalcSizeHeightCap, sExtCalcSizeHeightCap);

@@ -842,13 +842,53 @@ bool MWWorld::ContainerStore::isResolved() const
     return mResolved;
 }
 
+void MWWorld::ContainerStore::clearActiveForResolution()
+{
+    auto& localScripts = MWBase::Environment::get().getWorld()->getLocalScripts();
+    mRechargingItems.clear();
+    mRechargingItemsUpToDate = false;
+
+    auto clearList = [&](auto& refList) {
+        for (auto it = refList.mList.begin(); it != refList.mList.end();)
+        {
+            if (it->mRef.getCount() == 0)
+            {
+                ++it;
+                continue;
+            }
+            if (mSelectedEnchantItem.getType() != -1 && mSelectedEnchantItem->getBase() == &*it)
+                mSelectedEnchantItem = end();
+            if (localScripts.isExecuting(&it->mRef))
+            {
+                it->mRef.setCount(0);
+                ++it;
+                continue;
+            }
+            localScripts.remove(&it->mRef);
+            it = refList.mList.erase(it);
+        }
+    };
+
+    clearList(mLists.mPotions);
+    clearList(mLists.mAppas);
+    clearList(mLists.mArmors);
+    clearList(mLists.mBooks);
+    clearList(mLists.mClothes);
+    clearList(mLists.mIngreds);
+    clearList(mLists.mLights);
+    clearList(mLists.mLockpicks);
+    clearList(mLists.mMiscItems);
+    clearList(mLists.mProbes);
+    clearList(mLists.mRepairs);
+    clearList(mLists.mWeapons);
+}
+
 void MWWorld::ContainerStore::resolve()
 {
     const Ptr& container = getPtr();
     if (!mResolved && !container.isEmpty() && container.getType() == ESM::REC_CONT)
     {
-        for (const auto&& ptr : *this)
-            ptr.getCellRef().setCount(0);
+        clearActiveForResolution();
         Misc::Rng::Generator prng{ mSeed };
         fill(container.get<ESM::Container>()->mBase->mInventory, ESM::RefId(), prng);
         addScripts(*this, container.mCell);
@@ -869,8 +909,7 @@ MWWorld::ResolutionHandle MWWorld::ContainerStore::resolveTemporarily()
     const Ptr& container = getPtr();
     if (!mResolved && !container.isEmpty() && container.getType() == ESM::REC_CONT)
     {
-        for (const auto&& ptr : *this)
-            ptr.getCellRef().setCount(0);
+        clearActiveForResolution();
         Misc::Rng::Generator prng{ mSeed };
         fill(container.get<ESM::Container>()->mBase->mInventory, ESM::RefId(), prng);
         addScripts(*this, container.mCell);
@@ -886,8 +925,7 @@ void MWWorld::ContainerStore::unresolve()
     const Ptr& container = getPtr();
     if (mResolved && !container.isEmpty() && container.getType() == ESM::REC_CONT)
     {
-        for (const auto&& ptr : *this)
-            ptr.getCellRef().setCount(0);
+        clearActiveForResolution();
         fillNonRandom(container.get<ESM::Container>()->mBase->mInventory, ESM::RefId(), mSeed);
         addScripts(*this, container.mCell);
         mResolved = false;

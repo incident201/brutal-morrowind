@@ -68,14 +68,14 @@ namespace SceneUtil
     void MorphGeometry::addMorphTarget(osg::Vec3Array* offsets, float weight)
     {
         mMorphTargets.push_back(MorphTarget(offsets, weight));
-        mMorphedBoundingBox = false;
+        mMorphedBoundingBox.store(false, std::memory_order_relaxed);
         dirty();
     }
 
     void MorphGeometry::dirty()
     {
         mDirty = true;
-        if (!mMorphedBoundingBox)
+        if (!mMorphedBoundingBox.load(std::memory_order_relaxed))
             dirtyBound();
     }
 
@@ -134,14 +134,14 @@ namespace SceneUtil
 
         // before the MorphGeometry has started animating, we will use a regular bounding box (this is required
         // for correct object placements, which uses the bounding box)
-        if (!mMorphedBoundingBox && !anyMorphTarget)
+        if (!mMorphedBoundingBox.load(std::memory_order_relaxed) && !anyMorphTarget)
         {
             return mSourceGeometry->getBoundingBox();
         }
         // once it animates, use a bounding box that encompasses all possible animations so as to avoid recalculating
         else
         {
-            mMorphedBoundingBox = true;
+            mMorphedBoundingBox.store(true, std::memory_order_relaxed);
 
             const osg::Vec3Array* sourceVerts = static_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
             if (mMorphTargets.size() != 0)

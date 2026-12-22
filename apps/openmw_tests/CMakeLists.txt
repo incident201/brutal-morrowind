@@ -16,6 +16,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwworld/testpositioncellgrid.cpp
     mwworld/testupstreamrc4wave1.cpp
     mwworld/testupstreamrc4wave2.cpp
+    mwworld/testupstreamrc4wave3.cpp
 
     mwmechanics/testactiontiming.cpp
     mwmechanics/testbrutalreviewfixes.cpp

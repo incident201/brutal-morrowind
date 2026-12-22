@@ -214,48 +214,46 @@ namespace Resource
 
     std::shared_ptr<const SceneUtil::KeyframeHolder> KeyframeManager::get(VFS::Path::NormalizedView name)
     {
-        if (auto cached = getIfCached(name))
-            return cached;
-
-        auto loaded = std::make_shared<SceneUtil::KeyframeHolder>();
-        constexpr VFS::Path::ExtensionView kf("kf");
-        if (name.extension() == kf)
-        {
-            auto file = std::make_shared<Nif::NIFFile>(name);
-            Nif::Reader reader(*file, mEncoder);
-            reader.parse(mVFS->get(name));
-            NifOsg::Loader::loadKf(*file, *loaded);
-
-            // Length prefixes keep arbitrary modded names unambiguous. Comparing
-            // this key avoids revisiting every controller on each NPC skeleton.
-            if (name.value().starts_with("animations/"))
+        return getOrLoad(name, [&]() -> std::shared_ptr<const SceneUtil::KeyframeHolder> {
+            auto loaded = std::make_shared<SceneUtil::KeyframeHolder>();
+            constexpr VFS::Path::ExtensionView kf("kf");
+            if (name.extension() == kf)
             {
-                auto& key = loaded->mControllerLayout;
-                const auto append = [&](const std::string& value) {
-                    key += std::to_string(value.size());
-                    key += ':';
-                    key += value;
-                };
-                for (const auto& [bone, controller] : loaded->mKeyframeControllers)
+                auto file = std::make_shared<Nif::NIFFile>(name);
+                Nif::Reader reader(*file, mEncoder);
+                reader.parse(mVFS->get(name));
+                NifOsg::Loader::loadKf(*file, *loaded);
+
+                // Length prefixes keep arbitrary modded names unambiguous. Comparing
+                // this key avoids revisiting every controller on each NPC skeleton.
+                if (name.value().starts_with("animations/"))
                 {
-                    append(bone);
-                    append(controller->getName());
+                    auto& key = loaded->mControllerLayout;
+                    const auto append = [&](const std::string& value) {
+                        key += std::to_string(value.size());
+                        key += ':';
+                        key += value;
+                    };
+                    for (const auto& [bone, controller] : loaded->mKeyframeControllers)
+                    {
+                        append(bone);
+                        append(controller->getName());
+                    }
                 }
             }
-        }
-        else
-        {
-            osg::ref_ptr<osg::Node> scene = const_cast<osg::Node*>(mSceneManager->getTemplate(name).get());
-            osg::ref_ptr<osgAnimation::BasicAnimationManager> bam
-                = dynamic_cast<osgAnimation::BasicAnimationManager*>(scene->getUpdateCallback());
-            if (bam)
+            else
             {
-                Resource::RetrieveAnimationsVisitor rav(*loaded, std::move(bam), name, *mVFS);
-                scene->accept(rav);
+                osg::ref_ptr<osg::Node> scene = const_cast<osg::Node*>(mSceneManager->getTemplate(name).get());
+                osg::ref_ptr<osgAnimation::BasicAnimationManager> bam
+                    = dynamic_cast<osgAnimation::BasicAnimationManager*>(scene->getUpdateCallback());
+                if (bam)
+                {
+                    Resource::RetrieveAnimationsVisitor rav(*loaded, std::move(bam), name, *mVFS);
+                    scene->accept(rav);
+                }
             }
-        }
-        mCache->addEntryToObjectCache(name.value(), loaded);
-        return loaded;
+            return loaded;
+        });
     }
 
     void KeyframeManager::reportStats(unsigned int frameNumber, osg::Stats* stats) const

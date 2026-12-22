@@ -66,10 +66,13 @@ namespace LuaUi
         MyGUI::IntCoord forcedCoord();
         void forceCoord(const MyGUI::IntCoord& offset);
         void forceSize(const MyGUI::IntSize& size);
+        void forceWidth(int width);
+        void forceHeight(int height);
         void forcePosition(const MyGUI::IntPoint& pos);
         void clearForced();
 
         virtual void updateCoord();
+        void updateSelfPosition(const MyGUI::IntSize& size);
         void updateCursors();
         static void refreshCursor();
 
@@ -159,8 +162,13 @@ namespace LuaUi
 
         virtual const std::vector<std::string_view>& allUsedProperties() const;
 
+        void updateVisible();
+        void updateSelfCoord();
+        void updateTemplateChildrenCoord();
+
         bool mForcePosition;
-        bool mForceSize;
+        bool mForceWidth;
+        bool mForceHeight;
         // offsets the position and size, used only in C++ widget code
         MyGUI::IntCoord mForcedCoord;
         // position and size in pixels
@@ -219,8 +227,6 @@ namespace LuaUi
         void mouseRelease(MyGUI::Widget*, int, int, MyGUI::MouseButton);
         void focusGain(MyGUI::Widget*, MyGUI::Widget*);
         void focusLoss(MyGUI::Widget*, MyGUI::Widget*);
-
-        void updateVisible();
 
         void detachChildrenIf(auto&& predicate, std::vector<WidgetExtension*>& children)
         {

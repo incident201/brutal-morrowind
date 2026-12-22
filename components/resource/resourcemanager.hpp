@@ -1,7 +1,14 @@
 #ifndef OPENMW_COMPONENTS_RESOURCE_MANAGER_H
 #define OPENMW_COMPONENTS_RESOURCE_MANAGER_H
 
+#include <condition_variable>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
 
 #include <osg/Node>
 #include <osg/ref_ptr>
@@ -97,6 +104,109 @@ namespace Resource
     protected:
         using GenericResourceManager<std::string, ValueType>::mCache;
         using GenericResourceManager<std::string, ValueType>::mVFS;
+
+        template <class Loader>
+        ValueType getOrLoad(VFS::Path::NormalizedView key, Loader&& loader)
+        {
+            if (ValueType cached = mCache->getRefFromObjectCache(key))
+                return cached;
+
+            std::shared_ptr<InFlightEntry> entry;
+            bool isOwner = false;
+            {
+                std::unique_lock<std::mutex> lock(mInFlightMutex);
+                if (ValueType cached = mCache->getRefFromObjectCache(key))
+                    return cached;
+
+                auto it = mInFlight.find(key.value());
+                if (it != mInFlight.end())
+                {
+                    entry = it->second;
+                    if (entry->mOwner == std::this_thread::get_id())
+                    {
+                        lock.unlock();
+                        ValueType value = loader();
+                        mCache->addEntryToObjectCache(key.value(), value);
+                        return value;
+                    }
+                }
+                else
+                {
+                    entry = std::make_shared<InFlightEntry>();
+                    entry->mOwner = std::this_thread::get_id();
+                    mInFlight.emplace(std::string(key.value()), entry);
+                    isOwner = true;
+                }
+            }
+
+            if (!isOwner)
+            {
+                std::unique_lock<std::mutex> lock(mInFlightMutex);
+                entry->mCv.wait(lock, [&entry] { return entry->mDone; });
+                if (entry->mSucceeded)
+                    return entry->mValue;
+                lock.unlock();
+                return getOrLoad(key, std::forward<Loader>(loader));
+            }
+
+            bool completed = false;
+            struct Cleanup
+            {
+                ResourceManager& mSelf;
+                std::string_view mKey;
+                std::shared_ptr<InFlightEntry>& mEntry;
+                bool& mCompleted;
+                ~Cleanup()
+                {
+                    if (!mCompleted)
+                    {
+                        std::lock_guard<std::mutex> lock(mSelf.mInFlightMutex);
+                        mEntry->mDone = true;
+                        mEntry->mSucceeded = false;
+                        if (auto it = mSelf.mInFlight.find(mKey);
+                            it != mSelf.mInFlight.end() && it->second == mEntry)
+                            mSelf.mInFlight.erase(it);
+                        mEntry->mCv.notify_all();
+                    }
+                }
+            } cleanup{ *this, key.value(), entry, completed };
+
+            ValueType value = loader();
+            mCache->addEntryToObjectCache(key.value(), value);
+
+            {
+                std::lock_guard<std::mutex> lock(mInFlightMutex);
+                entry->mValue = value;
+                entry->mDone = true;
+                entry->mSucceeded = true;
+                if (auto it = mInFlight.find(key.value()); it != mInFlight.end() && it->second == entry)
+                    mInFlight.erase(it);
+                completed = true;
+                entry->mCv.notify_all();
+            }
+            return value;
+        }
+
+    private:
+        struct InFlightEntry
+        {
+            std::condition_variable mCv;
+            std::thread::id mOwner;
+            ValueType mValue{};
+            bool mDone = false;
+            bool mSucceeded = false;
+        };
+
+        struct TransparentStringHash
+        {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+            std::size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+        };
+
+        std::mutex mInFlightMutex;
+        std::unordered_map<std::string, std::shared_ptr<InFlightEntry>, TransparentStringHash, std::equal_to<>>
+            mInFlight;
     };
 
 }

@@ -21,14 +21,12 @@ namespace Resource
 
     Nif::NIFFilePtr NifFileManager::get(VFS::Path::NormalizedView name)
     {
-        if (Nif::NIFFilePtr cached = mCache->getRefFromObjectCache(name))
-            return cached;
-
-        auto file = std::make_shared<Nif::NIFFile>(name);
-        Nif::Reader reader(*file, mEncoder);
-        reader.parse(mVFS->get(name));
-        mCache->addEntryToObjectCache(name.value(), file);
-        return file;
+        return getOrLoad(name, [&]() {
+            auto file = std::make_shared<Nif::NIFFile>(name);
+            Nif::Reader reader(*file, mEncoder);
+            reader.parse(mVFS->get(name));
+            return file;
+        });
     }
 
     void NifFileManager::reportStats(unsigned int frameNumber, osg::Stats* stats) const

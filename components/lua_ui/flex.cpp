@@ -63,6 +63,8 @@ namespace LuaUi
 
         int currentSecondaryAxisPosition = 0;
         size_t widgetIndex = 0;
+        MyGUI::IntSize finalChildrenSize;
+        std::vector<MyGUI::IntSize> trackSizes;
 
         while (widgetIndex < flexChildren.size())
         {
@@ -102,15 +104,21 @@ namespace LuaUi
             const int primaryAxisChildrenShift = alignSize(primary(flexSize), trackPrimarySizeAfterGrow, mAlign);
             int currentPrimaryAxisPosition = primaryAxisChildrenShift;
 
+            const size_t trackCount = widgetIndex - trackStart;
+            trackSizes.resize(trackCount);
+            bool trackSizeChanged = false;
+
             for (size_t j = trackStart; j < widgetIndex; ++j)
             {
                 auto* w = flexChildren[j];
                 MyGUI::IntPoint widgetPosition;
-                MyGUI::IntSize widgetSize = w->calculateSize();
+                const MyGUI::IntSize baseSize = w->calculateSize();
+                MyGUI::IntSize widgetSize = baseSize;
 
                 // Note: Grow is on the primary axis and stretch is "grow" on the cross/secondary axis
                 const float widgetGrowFactor = getGrow(w);
                 const float stretch = std::clamp(w->externalValue("stretch", 0.0f), 0.0f, 1.0f);
+                bool forcePrimaryAxis = false;
                 if (widgetGrowFactor > 0)
                 {
                     const int pixelsToExpandBy = std::clamp(
@@ -119,12 +127,16 @@ namespace LuaUi
                         0, primaryAxisSizeRemaining);
                     primary(widgetSize) += pixelsToExpandBy;
                     primaryAxisSizeRemaining -= pixelsToExpandBy;
+                    if (pixelsToExpandBy > 0)
+                        forcePrimaryAxis = true;
                 }
 
                 const int stretchTargetSecondary = mWrap ? secondaryAxisSize : secondary(flexSize);
-                secondary(widgetSize) = std::max(secondary(widgetSize),
+                const int stretchedSecondary = std::max(secondary(widgetSize),
                     std::clamp(
                         static_cast<int>(std::round(stretch * stretchTargetSecondary)), 0, stretchTargetSecondary));
+                const bool forceSecondaryAxis = stretchedSecondary > secondary(widgetSize);
+                secondary(widgetSize) = stretchedSecondary;
 
                 primary(widgetPosition) = currentPrimaryAxisPosition;
                 currentPrimaryAxisPosition += primary(widgetSize) + mGap;
@@ -132,15 +144,81 @@ namespace LuaUi
                 secondary(widgetPosition)
                     = currentSecondaryAxisPosition + alignSize(arrangeTargetSecondary, secondary(widgetSize), mArrange);
 
-                w->forceSize(widgetSize);
+                if (forcePrimaryAxis)
+                {
+                    if (mHorizontal)
+                        w->forceWidth(widgetSize.width);
+                    else
+                        w->forceHeight(widgetSize.height);
+                }
+                if (forceSecondaryAxis)
+                {
+                    if (mHorizontal)
+                        w->forceHeight(widgetSize.height);
+                    else
+                        w->forceWidth(widgetSize.width);
+                }
                 w->forcePosition(widgetPosition);
                 w->updateCoord();
+
+                const MyGUI::IntSize actualSize = w->calculateSize();
+                trackSizes[j - trackStart] = actualSize;
+                if (actualSize != widgetSize)
+                    trackSizeChanged = true;
             }
 
-            currentSecondaryAxisPosition += secondaryAxisSize + mGap;
+            int actualTrackPrimary = primaryAxisSize;
+            int actualTrackSecondary = secondaryAxisSize;
+            if (trackSizeChanged)
+            {
+                actualTrackPrimary = 0;
+                actualTrackSecondary = 0;
+                for (size_t k = 0; k < trackCount; ++k)
+                {
+                    actualTrackPrimary += primary(trackSizes[k]) + (k > 0 ? mGap : 0);
+                    actualTrackSecondary = std::max(actualTrackSecondary, secondary(trackSizes[k]));
+                }
+                int effectivePrimary = primary(flexSize);
+                int effectiveSecondary = secondary(flexSize);
+                if (mAutoSized)
+                {
+                    if (mHorizontal)
+                    {
+                        if (mAutoWidth)
+                            effectivePrimary = std::max(effectivePrimary, actualTrackPrimary);
+                        effectiveSecondary = std::max(effectiveSecondary, actualTrackSecondary);
+                    }
+                    else
+                    {
+                        effectivePrimary = std::max(effectivePrimary, actualTrackPrimary);
+                        if (mAutoWidth)
+                            effectiveSecondary = std::max(effectiveSecondary, actualTrackSecondary);
+                    }
+                }
+                const int shiftedPrimary = alignSize(effectivePrimary, actualTrackPrimary, mAlign);
+                int posPrimary = shiftedPrimary;
+                const int arrangeTargetSecondary = mWrap ? actualTrackSecondary : effectiveSecondary;
+                for (size_t k = 0; k < trackCount; ++k)
+                {
+                    auto* w = flexChildren[trackStart + k];
+                    MyGUI::IntPoint pos;
+                    primary(pos) = posPrimary;
+                    posPrimary += primary(trackSizes[k]) + mGap;
+                    secondary(pos)
+                        = currentSecondaryAxisPosition + alignSize(arrangeTargetSecondary, secondary(trackSizes[k]), mArrange);
+                    w->forcePosition(pos);
+                    w->updateSelfPosition(trackSizes[k]);
+                }
+            }
+
+            primary(finalChildrenSize) = std::max(primary(finalChildrenSize), actualTrackPrimary);
+            secondary(finalChildrenSize)
+                += actualTrackSecondary + (currentSecondaryAxisPosition > 0 ? mGap : 0);
+            currentSecondaryAxisPosition += actualTrackSecondary + mGap;
         }
 
-        mChildrenSize = childrenSize;
+        if (mAutoSized)
+            mChildrenSize = finalChildrenSize;
         WidgetExtension::updateChildren();
     }
 
@@ -167,8 +245,10 @@ namespace LuaUi
 
     void LuaFlex::updateCoord()
     {
+        updateVisible();
         updateChildren();
-        WidgetExtension::updateCoord();
+        updateSelfCoord();
+        updateTemplateChildrenCoord();
     }
 
     const std::vector<std::string_view>& LuaFlex::allUsedProperties() const

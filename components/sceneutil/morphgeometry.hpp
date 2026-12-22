@@ -3,6 +3,8 @@
 
 #include "surfacedecals.hpp"
 
+#include <atomic>
+
 #include <osg/Geometry>
 
 namespace SceneUtil
@@ -99,7 +101,7 @@ namespace SceneUtil
         unsigned int mLastFrameNumber;
         bool mDirty; // Have any morph targets changed?
 
-        mutable bool mMorphedBoundingBox;
+        mutable std::atomic<bool> mMorphedBoundingBox;
     };
 
 }

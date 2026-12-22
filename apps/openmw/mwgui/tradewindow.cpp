@@ -671,6 +671,11 @@ namespace MWGui
         // Make sure the window was actually closed and not temporarily hidden.
         if (MWBase::Environment::get().getWindowManager()->containsMode(GM_Barter))
             return;
+        if (mTradeModel)
+            mTradeModel->abort();
+        if (auto* inv = MWBase::Environment::get().getWindowManager()->getInventoryWindow())
+            if (auto* playerTradeModel = inv->getTradeModel())
+                playerTradeModel->abort();
         resetReference();
     }
 

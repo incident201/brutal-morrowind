@@ -20,6 +20,7 @@ namespace MWWorld
         ScriptList mScripts;
         ScriptList::iterator mIter;
         std::unordered_map<const MWWorld::CellRef*, ScriptList::iterator> mIndex;
+        const MWWorld::CellRef* mExecuting = nullptr;
         const MWWorld::ESMStore& mStore;
 
     public:
@@ -51,6 +52,9 @@ namespace MWWorld
 
         bool isRunning(const ESM::RefId&, const Ptr&) const;
         ///< Is the local script registered for an active object and not paused?
+
+        void setExecuting(const MWWorld::CellRef* ref) { mExecuting = ref; }
+        bool isExecuting(const MWWorld::CellRef* ref) const { return ref != nullptr && mExecuting == ref; }
     };
 }
 

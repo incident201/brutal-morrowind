@@ -151,6 +151,7 @@ namespace SceneUtil
         void accept(osg::NodeVisitor& nv) override;
         bool supports(const osg::PrimitiveFunctor&) const override { return true; }
         void accept(osg::PrimitiveFunctor&) const override;
+        osg::BoundingBox computeBoundingBox() const override;
 
         /// Pre-skin recently visible active RigGeometries in parallel before Cull traversal.
         static void flushParallelSkinning(unsigned int frameNumber);
@@ -293,6 +294,7 @@ namespace SceneUtil
         unsigned int mLastSkinnedPoseVersion{ 0 };
         unsigned int mLastBoundsPoseVersion{ 0 };
         bool mBoundsFirstFrame{ true };
+        osg::BoundingBox mTightBoundingBox;
 
         bool initFromParentSkeleton(osg::NodeVisitor* nv);
 

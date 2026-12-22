@@ -329,6 +329,7 @@ namespace SceneUtil
         mStreamedView.frameTag = mBatchedStreamFrame = 0;
         mLastSkinnedPoseVersion = 0;
         mLastBoundsPoseVersion = 0;
+        mTightBoundingBox.init();
         for (unsigned int i = 0; i < 2; ++i)
             mGeometry[i] = nullptr;
 
@@ -1742,6 +1743,8 @@ namespace SceneUtil
             box.expandBy(bs);
         }
 
+        mTightBoundingBox = box;
+
         // Hysteresis bounds for active skeletons: pad by 12u so tiny per-frame bone
         // motion doesn't trigger hundreds of dirtyBound() walks up Cell Root every frame.
         bool updateBox = false;
@@ -1959,6 +1962,15 @@ namespace SceneUtil
     osg::Geometry* RigGeometry::getGeometry(unsigned int frame) const
     {
         return mGeometry[frame % 2].get();
+    }
+
+    osg::BoundingBox RigGeometry::computeBoundingBox() const
+    {
+        if (mTightBoundingBox.valid())
+            return mTightBoundingBox;
+        if (mSourceGeometry)
+            return mSourceGeometry->getBoundingBox();
+        return {};
     }
 
 }
