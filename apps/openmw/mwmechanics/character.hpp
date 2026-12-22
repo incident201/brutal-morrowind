@@ -439,7 +439,6 @@ namespace MWMechanics
         void finishPlayerKnockdownRecovery();
         void refreshJumpAnims(JumpingState jump, bool force = false);
         void refreshMovementAnims(CharacterState movement, bool force = false);
-        bool usesNpcMeleeRig() const;
         bool usesBrutalNpcMeleeMovement() const;
         void refreshIdleAnims(CharacterState idle, bool force = false);
 
@@ -592,15 +591,18 @@ namespace MWMechanics
         bool isBrutalBowKicking() const;
         void updateRangedSearch(bool searching);
         void cancelMissileWindup();
+        bool usesNpcMeleeRig() const;
+        bool usesCreatureSpecials() const;
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
         bool hasPairedNpcAction(BrutalNpcAction action) const;
         float getNpcPairedReach() const;
-        bool startNpcApproach(const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed);
+        bool startNpcApproach(
+            const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed, bool forced = false);
         bool isApproaching() const { return mBrutalApproach.active(); }
         BrutalNpcCombat::Group getBrutalNpcGroup(const MWWorld::Ptr& target) const;
         bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
             BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary,
-            const BrutalNpcCombat::Group* attackers = nullptr);
+            const BrutalNpcCombat::Group* attackers = nullptr, bool forced = false);
         bool readyToDodgeBrutalKick() const;
         void cancelBrutalNpcAction();
         bool isBrutalNpcActionActive() const { return mBrutalNpcAction != BrutalNpcAction::None; }

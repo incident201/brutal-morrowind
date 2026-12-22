@@ -123,8 +123,11 @@ namespace MWMechanics
 
         bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) const;
         bool tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player);
+        bool tryForcePlayerGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player, std::string& reason);
         bool tryStartBrutalNpcCounterAction(
             const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action) const;
+        bool tryForceBrutalNpcMove(
+            const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason);
         void cancelPlayerAttackForKick(const MWWorld::Ptr& player) const;
         void armBrutalPlayerKick(const MWWorld::Ptr& player,
             const MWBase::MechanicsManager::BrutalPlayerKickConfig& config) const;
@@ -198,6 +201,7 @@ namespace MWMechanics
             float elapsed = 0.f;
             bool holding = false;
             bool counterGrab = false;
+            bool forced = false;
         };
         std::optional<PlayerGrab> mPlayerGrab;
         double mNextGrabCheck = 0.;

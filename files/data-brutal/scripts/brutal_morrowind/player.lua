@@ -32,6 +32,106 @@ local hasShieldBlock, setShieldBlock = pcall(function() return types.Actor.setSh
 local blockHeld = false
 local isBlockRaised = types.Actor.isShieldBlockRaised
 local bash, bashWindup, bashes, usePrev, guardPress = nil, nil, 0, false, nil
+local pendingNpcMove = nil
+local lastNpcMoveResult = nil
+
+local VALID_NPC_MOVES = { grab = true, jump = true, kick = true, bash = true }
+
+local function findNearbyActorByQuery(query)
+    local q = query:lower()
+    local bestExact, bestExactDist = nil, math.huge
+    local bestSub, bestSubDist = nil, math.huge
+    for _, actor in ipairs(nearby.actors) do
+        if actor ~= self and actor:isValid() and not types.Actor.isDead(actor) then
+            local id = (actor.recordId or ''):lower()
+            local dist = (actor.position - self.position):length()
+            if id == q and dist < bestExactDist then
+                bestExact, bestExactDist = actor, dist
+            elseif id:find(q, 1, true) and dist < bestSubDist then
+                bestSub, bestSubDist = actor, dist
+            end
+        end
+    end
+    return bestExact or bestSub
+end
+
+local function queueNpcMove(target, move)
+    if not VALID_NPC_MOVES[move] then
+        return false, 'unknown move (use grab, jump, kick, or bash)'
+    end
+    if not target or not target:isValid() or target == self or not types.Actor.objectIsInstance(target) then
+        return false, 'select an enemy actor in console (or pass actor id, e.g. "npcjump umbra")'
+    end
+    if types.Actor.isDead(target) then
+        return false, 'selected actor is dead'
+    end
+    lastNpcMoveResult = nil
+    pendingNpcMove = {
+        target = target,
+        move = move,
+        wait = 0,
+        engaged = false,
+        drawnAt = nil,
+    }
+    return true
+end
+
+local function updatePendingNpcMove(dt)
+    local req = pendingNpcMove
+    if not req then return end
+    local target = req.target
+    if not target or not target:isValid() or types.Actor.isDead(target) then
+        pendingNpcMove = nil
+        return
+    end
+    req.wait = req.wait + dt
+    if req.move ~= 'grab' and types.Actor.getStance(target) ~= types.Actor.STANCE.Weapon then
+        if not req.engaged then
+            req.engaged = true
+            core.sendGlobalEvent('BrutalNpcMovePrepare', { actor = target, player = self })
+        end
+        if req.wait < 1.25 then return end
+    elseif req.engaged and not req.drawnAt then
+        req.drawnAt = req.wait
+        return
+    elseif req.drawnAt and (req.wait - req.drawnAt) < 0.25 then
+        return
+    end
+    pendingNpcMove = nil
+    core.sendGlobalEvent('BrutalNpcMoveRequest', { actor = target, player = self, move = req.move })
+end
+
+local function handleNpcMoveConsole(mode, command, selectedObject)
+    if mode ~= '' then return end
+    local trimmed = command:match('^%s*(.-)%s*$')
+    if not trimmed or trimmed == '' then return end
+    local head, rest = trimmed:match('^(%S+)%s*(.-)$')
+    if not head then return end
+    head = head:lower()
+    local move, query = nil, rest
+    if head == 'npcgrab' then move = 'grab'
+    elseif head == 'npcjump' then move = 'jump'
+    elseif head == 'npckick' then move = 'kick'
+    elseif head == 'npcbash' then move = 'bash'
+    elseif head == 'npcmove' then
+        local m, q = rest:match('^(%S+)%s*(.-)$')
+        if not m then
+            ui.printToConsole('Usage: npcmove <grab|jump|kick|bash> [actor_id]  (or npcgrab / npcjump / npckick / npcbash)', ui.CONSOLE_COLOR.Info)
+            return
+        end
+        move, query = m:lower(), q
+    else
+        return
+    end
+    local target = (query and query ~= '') and findNearbyActorByQuery(query) or selectedObject
+    local ok, err = queueNpcMove(target, move)
+    if not ok then
+        ui.printToConsole('[Brutal] ' .. err, ui.CONSOLE_COLOR.Error)
+        return
+    end
+    ui.printToConsole(string.format('[Brutal] Queued "%s" on %s — close console to execute',
+        move, target.recordId or tostring(target)), ui.CONSOLE_COLOR.Info)
+end
 
 local function sliding()
     return I.BrutalSlide and I.BrutalSlide.status().phase ~= 0
@@ -712,6 +812,7 @@ local function update(dt)
     if not use then guardPress = nil end
     usePrev = use
     if dt <= 0 then return end
+    updatePendingNpcMove(dt)
     -- Kick timers and animation run in real time while the world is slowed.
     local scale = kickTimeScale()
     updateBash(dt, scale)
@@ -814,6 +915,8 @@ return {
         version = 1,
         kick = tryKick,
         bash = tryBash,
+        triggerNpcMove = queueNpcMove,
+        lastNpcMoveResult = function() return lastNpcMoveResult end,
         slideHit = function(target, direction, chargeStamina)
             if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) or not sliding() or not target or not target:isValid() or types.Actor.isDead(target)
                 or not types.Actor.objectIsInstance(target) or direction:length() < .01 then return false end
@@ -902,9 +1005,23 @@ return {
             -- Reward the fall (a third of the gauge) without changing simulation speed.
             self:sendEvent('BrutalAdrenalineBonus', {target = data and data.target})
         end,
+        BrutalNpcMoveResult = function(data)
+            lastNpcMoveResult = data
+            local name = data and data.actor and data.actor:isValid() and data.actor.recordId or 'actor'
+            local move = data and data.move or '?'
+            if data and data.ok then
+                ui.printToConsole(string.format('[Brutal] %s: %s started', name, move), ui.CONSOLE_COLOR.Success)
+            else
+                local msg = string.format('[Brutal] %s: %s failed (%s)', name, move,
+                    (data and data.reason and data.reason ~= '') and data.reason or 'rejected')
+                ui.printToConsole(msg, ui.CONSOLE_COLOR.Error)
+                ui.showMessage(msg)
+            end
+        end,
     },
     engineHandlers = {
         onUpdate = update,
+        onConsoleCommand = handleNpcMoveConsole,
         -- Save only cooldown. A pending attack is intentionally cancelled on reload.
         onSave = function() return {cooldown = cooldown} end,
         onLoad = function(data)
@@ -914,6 +1031,7 @@ return {
             cooldown = data and math.min(C.cooldown, math.max(0, data.cooldown or 0)) or 0
             windup, lastResult, pendingKickProps = nil, 'ready', nil
             bash, bashWindup = nil, nil
+            pendingNpcMove, lastNpcMoveResult = nil, nil
             lastKickContact, lastKickDirection = nil, nil
         end,
     },

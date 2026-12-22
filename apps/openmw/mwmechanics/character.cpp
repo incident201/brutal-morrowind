@@ -1270,6 +1270,11 @@ namespace MWMechanics
         return mPtr.getClass().isNpc() || (mAnimation && mAnimation->usesCreatureMelee());
     }
 
+    bool CharacterController::usesCreatureSpecials() const
+    {
+        return mAnimation && mAnimation->usesCreatureSpecials();
+    }
+
     bool CharacterController::usesBrutalNpcMeleeMovement() const
     {
         const auto& cls = mPtr.getClass();
@@ -7889,7 +7894,7 @@ namespace MWMechanics
     }
 
     bool CharacterController::startNpcApproach(
-        const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed)
+        const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed, bool forced)
     {
         // The corridor can be clear even when the capped lunge will fall
         // short. Use only travel up to the hit, never the recovery step.
@@ -7905,14 +7910,15 @@ namespace MWMechanics
                     return false;
             }
         }
-        if (!plan.active() || !startBrutalNpcAction(plan.action, target))
+        if (!plan.active()
+            || !startBrutalNpcAction(plan.action, target, BrutalNpcCombat::Intent::Ordinary, nullptr, forced))
             return false;
         mBrutalApproach = plan;
         return true;
     }
 
     bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
-        BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers)
+        BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers, bool forced)
     {
         const bool adrenalineCounter = intent == BrutalNpcCombat::Intent::AdrenalineCounter;
         // A dodge that still took the hit can flow into a counter.
@@ -7921,9 +7927,11 @@ namespace MWMechanics
             && (action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
                 || action == BrutalNpcAction::WeaponCheck);
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
-            || !usesNpcMeleeRig() || mPtr == getPlayer()
+            || (!usesNpcMeleeRig() && !(usesCreatureSpecials()
+                && (action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::MeleeKick)))
+            || mPtr == getPlayer()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
-            || (mBrutalNpcAction != BrutalNpcAction::None && !interruptDodge))
+            || (mBrutalNpcAction != BrutalNpcAction::None && !interruptDodge && !forced))
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
         // taking fatigue or replacing its weapon pose so AI can choose a blow.
@@ -7964,17 +7972,17 @@ namespace MWMechanics
             && (mUpperBodyState == UpperBodyState::AttackWindUp || mUpperBodyState == UpperBodyState::AttackEnd)
             && readyToDodgeBrutalKick();
         const bool wounded = isBrutalWoundedNpc(mPtr);
-        if (wounded && (intent == BrutalNpcCombat::Intent::Ordinary
-                || stats.mBrutalNpcCombat.mWoundedEscapeUsed))
+        if (!forced && wounded
+            && (intent == BrutalNpcCombat::Intent::Ordinary || stats.mBrutalNpcCombat.mWoundedEscapeUsed))
             return false;
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || isDead()
             || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || mAnimation->isRagdollPose()
-            || (mHitState != CharState_None && mHitState != CharState_Block && !minorRecovery)
-            || (stats.getHitRecovery() && !minorRecovery)
+            || (mHitState != CharState_None && mHitState != CharState_Block && !minorRecovery && !forced)
+            || (stats.getHitRecovery() && !minorRecovery && !forced)
             || stats.getDrawState() != DrawState::Weapon
-            || (mUpperBodyState != UpperBodyState::WeaponEquipped && !earlyWindup && !adrenalineCounter))
+            || (mUpperBodyState != UpperBodyState::WeaponEquipped && !earlyWindup && !adrenalineCounter && !forced))
             return false;
         const auto world = MWBase::Environment::get().getWorld();
         if (!world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr))
@@ -7986,6 +7994,8 @@ namespace MWMechanics
         if ((!rangedDodge && wt->mWeaponClass != ESM::WeaponType::Melee) || (!unarmed && mWeapon.isEmpty()))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
+        if (!oneHanded && usesCreatureSpecials())
+            return false;
         // A two-handed fighter can only borrow moves that were actually
         // baked for this grip. In particular there is no 1H combo fallback.
         const bool paired = !oneHanded && !unarmed && hasPairedNpcAction(action);
@@ -8036,9 +8046,10 @@ namespace MWMechanics
         }
         else if (approach && combatCosts)
             fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
-        if (!adrenalineCounter && (approach || (paired && !dodge)) && combatCosts && fatigue.getCurrent() < fatigueCost)
+        if (!forced && !adrenalineCounter && (approach || (paired && !dodge)) && combatCosts
+            && fatigue.getCurrent() < fatigueCost)
             return false;
-        const bool lowReserveEscape = adrenalineCounter
+        const bool lowReserveEscape = forced || adrenalineCounter
             || (defensiveDodge && intent == BrutalNpcCombat::Intent::KickDodge
                 && stats.mBrutalKicksTaken >= 2 && brutalSimulationTime() - stats.mBrutalLastKickTakenAt <= 20.);
         if (!lowReserveEscape && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
@@ -8067,10 +8078,10 @@ namespace MWMechanics
             stride = std::max(1.f, std::min(advance, maxStep) / travel);
         }
 
-        if (interruptDodge)
+        if (interruptDodge || (forced && mBrutalNpcAction != BrutalNpcAction::None))
             cancelBrutalNpcAction();
         mBrutalCounterStride = stride;
-        if (minorRecovery || mHitState == CharState_Block)
+        if (minorRecovery || forced || mHitState == CharState_Block)
         {
             // The stock shield recoil uses Priority_Block above the authored
             // full-body action. Its left-arm layer must not survive into bash

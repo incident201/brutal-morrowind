@@ -1149,6 +1149,29 @@ namespace MWLua
                     MWBase::Environment::get().getWorld()->wakeDynamicProp(ptr);
             }, "WakeDynamicProp");
         };
+        api["triggerBrutalNpcMove"] = [context](const GObject& npc, std::string move) {
+            std::transform(move.begin(), move.end(), move.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            context.mLuaManager->addAction([lua = context.mLua, manager = context.mLuaManager, npc, move = std::move(move)] {
+                const auto world = MWBase::Environment::get().getWorld();
+                const auto player = world->getPlayerPtr();
+                const auto npcPtr = npc.ptrOrEmpty();
+                std::string reason;
+                const bool ok = !npcPtr.isEmpty() && !player.isEmpty()
+                    && MWBase::Environment::get().getMechanicsManager()->tryForceBrutalNpcMove(
+                        npcPtr, player, move, reason);
+                if (player.isEmpty())
+                    return;
+                lua->protectedCall([&](LuaUtil::LuaView& view) {
+                    sol::table data = view.newTable();
+                    data["ok"] = ok;
+                    data["move"] = move;
+                    data["actor"] = npc;
+                    data["reason"] = reason;
+                    manager->sendLocalEvent(player, "BrutalNpcMoveResult", data);
+                });
+            }, "TriggerBrutalNpcMove");
+        };
         api["getPhysicsTelemetry"] = [lua = context.mLua]() -> sol::table {
             const auto t = MWBase::Environment::get().getWorld()->getPhysicsTelemetry();
             sol::table out(lua->unsafeState(), sol::create);

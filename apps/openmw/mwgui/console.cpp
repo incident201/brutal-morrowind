@@ -231,9 +231,14 @@ namespace MWGui
         else
             print(mConsoleMode + " " + command + "\n");
 
-        // Brutal Morrowind: "adrenaline [amount]" (fill or set the gauge) is a player Lua command.
-        const bool brutalCommand = Misc::StringUtils::ciEqual(command, "adrenaline")
-            || Misc::StringUtils::ciStartsWith(command, "adrenaline ");
+        // Brutal Morrowind: "adrenaline [amount]" and "npcgrab/npcjump/npckick/npcbash/npcmove ..." are player Lua commands.
+        const auto startsWord = [&](std::string_view word) {
+            return Misc::StringUtils::ciEqual(command, word)
+                || (command.size() > word.size() && Misc::StringUtils::ciStartsWith(command, word)
+                    && std::isspace(static_cast<unsigned char>(command[word.size()])));
+        };
+        const bool brutalCommand = startsWord("adrenaline") || startsWord("npcgrab") || startsWord("npcjump")
+            || startsWord("npckick") || startsWord("npcbash") || startsWord("npcmove");
         if (!mConsoleMode.empty() || brutalCommand
             || (command.size() >= 3 && std::string_view(command).substr(0, 3) == "lua"))
         {

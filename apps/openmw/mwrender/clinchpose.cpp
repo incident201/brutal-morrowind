@@ -262,7 +262,7 @@ namespace MWRender
             return;
         const auto npc = stats.mBrutalGrabber.ptrOrEmpty();
         auto* attacker = npc.isEmpty() ? nullptr
-            : dynamic_cast<NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(npc));
+            : MWBase::Environment::get().getWorld()->getAnimation(npc);
         if (!attacker)
             return;
         const auto hand = attacker->getBoneWorldMatrix("Bip01 L Hand");
@@ -292,8 +292,8 @@ namespace MWRender
             const osg::Vec3f pivot = shoulder->getTrans();
             const osg::Vec3f arm = palm - pivot;
             const float z = std::min(floor + height + 10.f - pivot.z(), arm.length() * .85f);
-            const auto upper = attacker->getNodeMap().find("Bip01 L UpperArm");
-            if (z > arm.z() && upper != attacker->getNodeMap().end())
+            auto* upper = attacker->getBoneTransform("Bip01 L UpperArm");
+            if (z > arm.z() && upper)
             {
                 osg::Vec3f desired(arm.x(), arm.y(), 0.f);
                 desired.normalize();
@@ -301,11 +301,11 @@ namespace MWRender
                 desired.z() = z;
                 osg::Quat rise;
                 rise.makeRotate(arm, desired);
-                mClinchSourcePose.emplace_back(upper->second, upper->second->getMatrix());
+                mClinchSourcePose.emplace_back(upper, upper->getMatrix());
                 attacker->setBoneWorldMatrix("Bip01 L UpperArm", *shoulder * osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(rise) * osg::Matrixf::translate(pivot));
-                if (attacker->mSkeleton)
-                    attacker->mSkeleton->bumpPoseVersion();
+                if (auto* skeleton = attacker->getSkeleton())
+                    skeleton->bumpPoseVersion();
                 palm = pivot + desired;
             }
         }

@@ -66,6 +66,7 @@ namespace MWRender
         Crowded,
     };
 
+    struct NpcAnimationClip;
     class CorpseBatcher;
     class ResetAccumRootCallback;
     class RotateController;
@@ -355,6 +356,9 @@ namespace MWRender
         // Only a compatible creature currently equipped for melee may consume
         // imported NPC groups. Spells, bows and other creatures retain their clips.
         bool mCreatureMelee = false;
+        // A custom rig can borrow selected full-body actions without replacing
+        // its own attacks, locomotion, hit reactions or guard geometry.
+        bool mCreatureSpecials = false;
         // Only bind the family an NPC actually equips. Controllers are local to the skeleton.
         std::string mNpcPairedFamily;
         float mNpcWeaponTip = 0.f;
@@ -426,6 +430,7 @@ namespace MWRender
         std::shared_ptr<AnimSource> addSingleAnimSource(
             VFS::Path::NormalizedView kfname, const std::string& baseModel, bool bodySyncOnly = false,
             AnimSourceBatch* batch = nullptr);
+        void addCreatureSpecial(NpcAnimationClip& clip, const std::string& baseModel);
         void useIdleShieldArm(const std::shared_ptr<AnimSource>& strikes);
 
         /** Adds an additional light to the given node using the specified ESM record. */
@@ -505,6 +510,7 @@ namespace MWRender
         // playing states those clips redefine; true when that changes the clips in use.
         bool setBrutalWounded(bool wounded);
         bool setNpcCombatWalking(bool inCombat);
+        bool usesCreatureSpecials() const;
         bool usesCreatureMelee() const { return mCreatureMelee; }
         std::string_view getNpcPairedFamily() const { return mNpcPairedFamily; }
         float getNpcWeaponTip() const { return mNpcWeaponTip; }
@@ -662,6 +668,7 @@ namespace MWRender
 
         // World transforms are applied parents first after physics moves the actor root.
         std::optional<osg::Matrixf> getBoneWorldMatrix(std::string_view bone) const;
+        osg::MatrixTransform* getBoneTransform(std::string_view bone);
         bool hasBoneController(std::string_view bone) const;
         std::optional<osg::Matrixf> sampleBoneInModelSpace(
             std::string_view group, std::string_view bone, float time) const;

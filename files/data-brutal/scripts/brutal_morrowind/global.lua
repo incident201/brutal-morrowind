@@ -188,5 +188,16 @@ return {
         elseif type(data.soundId) == 'string' and data.soundId ~= '' then
             core.sound.playSound3d(data.soundId, target, opts)
         end
+    end, BrutalNpcMovePrepare = function(data)
+        local actor, player = data and data.actor, data and data.player
+        if not actor or not actor:isValid() or not player or not player:isValid() then return end
+        if types.Actor.isDead(actor) then return end
+        actor:sendEvent('StartAIPackage', { type = 'Combat', target = player })
+    end, BrutalNpcMoveRequest = function(data)
+        if type(world.triggerBrutalNpcMove) ~= 'function' then return end
+        local actor, player = data and data.actor, data and data.player
+        if not actor or not actor:isValid() or not player or not player:isValid() or player ~= world.players[1] then return end
+        if type(data.move) ~= 'string' then return end
+        world.triggerBrutalNpcMove(actor, data.move)
     end},
 }

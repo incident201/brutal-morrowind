@@ -25,6 +25,7 @@
 #include <osgUtil/RenderStage>
 
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
+#include <apps/openmw/mwmechanics/npcapproach.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
 #include <apps/openmw/mwworld/refdata.hpp>
 #include <components/esm3/creaturestats.hpp>
@@ -533,5 +534,40 @@ namespace
         cv->popProjectionMatrix();
         cv->popViewport();
         osgUtil::RenderBin::removeRenderBinPrototype(proto.get());
+    }
+
+    TEST(BrutalNpcApproach, OpenGroundLeapThresholdMatchesEmpiricalTiers)
+    {
+        using MWMechanics::NpcApproach;
+
+        // Early/ordinary NPCs and low-tier fighters must keep obstacle/retreat-only leaps.
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 2, 22.f, 51.f, 26.f));  // Fargoth
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 10, 50.f, 38.f, 6.f));  // Dralas Gilu
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 9, 55.f, 58.f, 6.f));   // Alvis Teri
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 20, 75.f, 66.f, 7.f));  // Imperial Guard
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 20, 75.f, 66.f, 70.f)); // Guard with buffed Acrobatics
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 5, 51.f, 54.f, 41.f));  // DB Assassin 1a
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(true, 10, 90.f, 47.f, 6.f));  // BM Reaver 10
+
+        // Elite warriors (including low-Acrobatics warrior classes) qualify.
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 20, 90.f, 100.f, 7.f));  // Umbra
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 19, 67.f, 74.f, 7.f));   // Ordinator Bal Ur
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 20, 64.f, 80.f, 7.f));   // Bolvyn Venim
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 30, 84.f, 85.f, 8.f));   // BM Reaver 30
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 45, 100.f, 100.f, 59.f)); // Royal Guard
+
+        // Agile/acrobatic skirmishers qualify even below the warrior weapon-skill tier.
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 10, 58.f, 72.f, 48.f));  // DB Assassin 2
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(true, 20, 90.f, 91.f, 64.f));  // BM Berserker
+
+        // Ordinary humanoid creatures do not open-ground leap; elite ones do.
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(false, 3, 40.f, 50.f, 20.f));  // Skeleton
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(false, 7, 70.f, 50.f, 20.f));  // Skeleton Warrior
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(false, 9, 80.f, 50.f, 20.f));  // Dremora
+        EXPECT_FALSE(NpcApproach::canOpenGroundLeap(false, 10, 80.f, 50.f, 20.f)); // Vanilla Skeleton Champion
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 12, 90.f, 70.f, 20.f));  // Dremora Lord
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 20, 80.f, 50.f, 20.f));  // Golden Saint
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 16, 90.f, 75.f, 75.f));  // Worm Lord
+        EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 20, 100.f, 100.f, 20.f)); // BM Skeleton Champion
     }
 }

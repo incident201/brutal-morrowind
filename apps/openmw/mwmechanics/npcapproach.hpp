@@ -5,6 +5,11 @@
 
 #include <osg/Vec3f>
 
+namespace ESM
+{
+    struct Weapon;
+}
+
 namespace MWWorld
 {
     class Ptr;
@@ -14,6 +19,9 @@ namespace MWMechanics
 {
     struct NpcApproach
     {
+        static constexpr float MinDistance = 116.f;
+        static constexpr float MaxDistance = 310.f;
+
         BrutalNpcAction action = BrutalNpcAction::None;
         osg::Vec3f direction, landing;
         float run = 0.f;
@@ -26,8 +34,11 @@ namespace MWMechanics
 
         bool active() const { return action != BrutalNpcAction::None; }
         bool jump() const { return action == BrutalNpcAction::AttackJump; }
+        static bool canOpenGroundLeap(
+            bool isNpc, int level, float weaponSkill, float agility, float acrobatics);
+        static bool canOpenGroundLeap(const MWWorld::Ptr& actor, const ESM::Weapon& weapon);
         static NpcApproach plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
-            bool chasing, float reach, float roll);
+            bool chasing, float reach, float roll, bool openGroundLeap = false);
         bool launch(const MWWorld::Ptr& actor);
         float travel(float time) const;
     };

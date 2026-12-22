@@ -161,7 +161,8 @@ namespace MWMechanics
         return mWeapon.get<ESM::Weapon>()->mBase;
     }
 
-    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade)
+    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy,
+        WeaponPreference preference)
     {
         Spells& spells = actor.getClass().getCreatureStats(actor).getSpells();
 
@@ -200,6 +201,7 @@ namespace MWMechanics
             }
         }
 
+        MWWorld::Ptr blade;
         if (hasInventoryStore)
         {
             MWWorld::Ptr bestArrow;
@@ -208,7 +210,6 @@ namespace MWMechanics
             MWWorld::Ptr bestBolt;
             float bestBoltRating = rateAmmo(actor, enemy, bestBolt, ESM::WeaponType::Bolt);
 
-            MWWorld::Ptr blade;
             float bestMelee = 0.f;
             bool hasBackupRanged = false;
             for (MWWorld::ContainerStoreIterator it = store.begin(); it != store.end(); ++it)
@@ -244,7 +245,7 @@ namespace MWMechanics
             // FIGHT tick. Remember that native choice so we can reconsider
             // ranged combat when the opponent moves away. Preserve the rating.
             if (const auto* chosen = bestAction->getWeapon(); !blade.isEmpty() && chosen
-                && ((preferBlade && ArcherTactics::supports(chosen->mData.mType))
+                && ((preference == WeaponPreference::ArcherBackup && ArcherTactics::supports(chosen->mData.mType))
                     || (hasBackupRanged && chosen == blade.get<ESM::Weapon>()->mBase)))
                 bestAction = std::make_unique<ActionWeapon>(blade, MWWorld::Ptr{}, true);
         }
@@ -281,15 +282,24 @@ namespace MWMechanics
             }
         }
 
+        // Defer a cast (including a summoned blocker from an enchanted
+        // item) only if a usable one-handed melee weapon won the melee
+        // ratings. Keep potions and the normal flee decision intact.
+        if (preference == WeaponPreference::CreatureSpecial && !blade.isEmpty()
+            && (dynamic_cast<ActionSpell*>(bestAction.get()) || dynamic_cast<ActionEnchantedItem*>(bestAction.get()))
+            && !(getWeaponType(blade.get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded))
+            bestAction = std::make_unique<ActionWeapon>(blade);
+
         if (makeFleeDecision(actor, enemy, antiFleeRating))
             bestAction = std::make_unique<ActionFlee>();
 
         return bestAction;
     }
 
-    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade)
+    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy,
+        WeaponPreference preference)
     {
-        auto action = chooseNextAction(actor, enemy, preferBlade);
+        auto action = chooseNextAction(actor, enemy, preference);
         if (action)
             action->prepare(actor);
         return action;

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 
+#include <components/esm3/loadweap.hpp>
 #include <components/misc/constants.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -13,6 +14,7 @@
 
 #include "character.hpp"
 #include "creaturestats.hpp"
+#include "weapontype.hpp"
 
 namespace MWMechanics
 {
@@ -73,8 +75,38 @@ namespace MWMechanics
         };
     }
 
+    bool NpcApproach::canOpenGroundLeap(
+        bool isNpc, int level, float weaponSkill, float agility, float acrobatics)
+    {
+        if (isNpc)
+        {
+            // Elite/veteran warriors (often lacking Acrobatics as a class skill,
+            // e.g. Umbra, Ordinators, Bloodmoon Reavers) OR agile skirmishers
+            // (Assassins, Acrobats, Monks, Berserkers).
+            return agility >= 70.f
+                && (weaponSkill >= 60.f || (acrobatics >= 45.f && weaponSkill >= 50.f));
+        }
+        // Humanoid melee creatures (already gated by usesNpcMeleeRig()):
+        // Dremora Lords, Golden Saints, Worm Lords, Bloodmoon/TR Skeleton Champions.
+        return weaponSkill >= 80.f && (agility >= 70.f || level >= 15);
+    }
+
+    bool NpcApproach::canOpenGroundLeap(const MWWorld::Ptr& actor, const ESM::Weapon& weapon)
+    {
+        const auto* wt = getWeaponType(weapon.mData.mType);
+        if (!wt || wt->mWeaponClass != ESM::WeaponType::Melee
+            || weapon.mData.mType == ESM::WeaponType::SpearTwoWide)
+            return false;
+        const auto& cls = actor.getClass();
+        const auto& stats = cls.getCreatureStats(actor);
+        const float weaponSkill = wt->mSkill.empty() ? 0.f : cls.getSkill(actor, wt->mSkill);
+        const float agility = stats.getAttribute(ESM::Attribute::Agility).getModified();
+        const float acrobatics = cls.getSkill(actor, ESM::Skill::Acrobatics);
+        return canOpenGroundLeap(cls.isNpc(), stats.getLevel(), weaponSkill, agility, acrobatics);
+    }
+
     NpcApproach NpcApproach::plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
-        bool chasing, float reach, float roll)
+        bool chasing, float reach, float roll, bool openGroundLeap)
     {
         const auto start = actor.getRefData().getPosition().asVec3();
         const auto dest = target.getRefData().getPosition().asVec3();
@@ -83,7 +115,7 @@ namespace MWMechanics
         p.direction.z() = 0.f;
         const float distance = p.direction.normalize();
         const float yaw = actor.getRefData().getPosition().rot[2];
-        if (distance < 116.f || distance > 310.f || start.z() < dest.z() - 15.f
+        if (distance < MinDistance || distance > MaxDistance || start.z() < dest.z() - 15.f
             || p.direction * osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f) < .96f)
             return {};
 
@@ -99,10 +131,10 @@ namespace MWMechanics
         const auto probe = start + up * (Constants::sStepSizeUp + 2.f);
         const auto barrier = path.rays->castRay(probe, probe + p.direction * (distance - 25.f), solid);
         const bool ledge = start.z() - dest.z() > 32.f;
-        if (!ledge && !barrier.mHit && !chasing)
+        if (!ledge && !barrier.mHit && !chasing && !openGroundLeap)
             return {};
 
-        const bool lunge = !ledge && !barrier.mHit && roll > .25f;
+        const bool lunge = !ledge && !barrier.mHit && chasing && roll > .25f;
         float strike = std::clamp(reach * .65f, 65.f, 88.f);
         float twiceObstacleCenter = 0.f;
         if (barrier.mHit)

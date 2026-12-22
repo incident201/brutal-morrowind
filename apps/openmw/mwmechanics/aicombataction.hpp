@@ -103,10 +103,19 @@ namespace MWMechanics
         const ESM::Weapon* getWeapon() const override;
     };
 
+    enum class WeaponPreference
+    {
+        Default,
+        ArcherBackup,
+        CreatureSpecial,
+    };
+
     // Select without equipping, consuming or changing stance. Pickup uses the same priorities as combat.
-    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade = false);
+    std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy,
+        WeaponPreference preference = WeaponPreference::Default);
     float getBestActionRating(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
-    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool preferBlade = false);
+    std::unique_ptr<Action> prepareNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy,
+        WeaponPreference preference = WeaponPreference::Default);
 
     float getDistanceMinusHalfExtents(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool minusZDist = false);
     float getMaxAttackDistance(const MWWorld::Ptr& actor);

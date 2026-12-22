@@ -521,6 +521,7 @@ namespace
     {
     public:
         std::vector<ReleasedSource> sources;
+        bool hasParticles = false;
         std::map<std::string, uint32_t> ordinals;
 
         ReleasedSourcesVisitor() : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
@@ -536,7 +537,10 @@ namespace
             else
                 source = drawable.asGeometry();
             if (!source)
+            {
+                hasParticles |= dynamic_cast<const osgParticle::ParticleSystem*>(&drawable) != nullptr;
                 return;
+            }
             ReleasedSource entry;
             entry.plain = dynamic_cast<SceneUtil::RigGeometry*>(&drawable) == nullptr
                 && dynamic_cast<SceneUtil::MorphGeometry*>(&drawable) == nullptr;
@@ -550,13 +554,17 @@ namespace
         }
     };
 
-    osg::ref_ptr<osg::Group> restoreReleasedEquipment(
-        osg::Node& sourceRoot, const ESM::ReleasedEquipmentState& saved, bool keepParticles)
+    osg::ref_ptr<osg::Group> restoreReleasedEquipment(osg::Node& sourceRoot,
+        const ESM::ReleasedEquipmentState& saved, const MWWorld::Ptr& ptr, bool allowLight)
     {
         if (!saved.valid())
             throw std::runtime_error("Invalid released equipment render snapshot");
         ReleasedSourcesVisitor visitor;
         sourceRoot.accept(visitor);
+        // Hopesfire has a live emitter as well as solid geometry. Reattach
+        // the effect only if the solid parts still agree on a rigid pose.
+        bool keepParticles = (allowLight && ptr.getType() == ESM::Light::sRecordId)
+            || (visitor.hasParticles && ptr.getType() == ESM::Weapon::sRecordId);
         std::vector<std::pair<const ReleasedSource*, bool>> matches;
         matches.reserve(saved.mDrawables.size());
         std::set<const ReleasedSource*> used;
@@ -619,8 +627,7 @@ namespace
         }
         if (keepParticles && rigidRoot)
         {
-            // The solid meshes agree on one placement for the original light
-            // model. Keep its live particle controllers on the falling item.
+            // Keep the original particle controllers on the falling item.
             SceneUtil::AssignControllerSourcesVisitor assign(std::make_shared<SceneUtil::FrameTimeSource>());
             sourceRoot.accept(assign);
             osg::ref_ptr<osg::MatrixTransform> model = new osg::MatrixTransform(*rigidRoot);
@@ -1194,6 +1201,7 @@ namespace MWRender
         // Keys refer to the immutable keyframes held by the registered sources.
         std::unordered_map<std::string_view, std::shared_ptr<const Layout>> mLayouts;
         bool mAssignedSources = false;
+        bool mCreatureSpecial = false;
         NpcAnimationClip* mPrepared = nullptr;
     };
 
@@ -1587,6 +1595,30 @@ namespace MWRender
             loadAdditionalAnimations(kfname, baseModel);
     }
 
+    void Animation::addCreatureSpecial(NpcAnimationClip& clip, const std::string& baseModel)
+    {
+        AnimSourceBatch batch;
+        batch.mPrepared = &clip;
+        batch.mCreatureSpecial = true;
+        if (addSingleAnimSource(clip.mName, baseModel, false, &batch))
+            mCreatureSpecials = true;
+    }
+
+    bool Animation::usesCreatureSpecials() const
+    {
+        if (!mCreatureSpecials)
+            return false;
+        const auto& game = Settings::game();
+        return game.mBrutalEnabled && game.mDarkMessiahNpcCombat
+            && game.mUseAdditionalAnimSources && !game.mBrutalClassicNpcAnimations;
+    }
+
+    osg::MatrixTransform* Animation::getBoneTransform(std::string_view bone)
+    {
+        auto it = getNodeMap().find(bone);
+        return it == mNodeMap.end() ? nullptr : it->second.get();
+    }
+
     void Animation::useIdleShieldArm(const std::shared_ptr<AnimSource>& strikes)
     {
         if (!strikes)
@@ -1711,7 +1743,13 @@ namespace MWRender
         mAnimSources.push_back(animsrc);
 
         mSupportedDirections.clear();
-        if (!pairedNpc && !(mCreatureMelee && kfname.value().starts_with("animations/brutal_npc/")))
+        const bool special = batch && batch->mCreatureSpecial;
+        if (special)
+        {
+            const auto& groups = animsrc->getTextKeys().getGroups();
+            mNpcMeleeGroups.insert(groups.begin(), groups.end());
+        }
+        else if (!pairedNpc && !(mCreatureMelee && kfname.value().starts_with("animations/brutal_npc/")))
             for (const std::string& group : mAnimSources.back()->getTextKeys().getGroups())
                 mSupportedAnimations.insert(group);
 
@@ -1753,7 +1791,7 @@ namespace MWRender
 
         // This private NPC import opts into its own authored transition rules.
         // Do not enable global vanilla/player smoothing or inherit global rules.
-        animsrc->mCreatureMeleeSource = importedNpc && mCreatureMelee;
+        animsrc->mCreatureMeleeSource = special || (importedNpc && mCreatureMelee);
         const auto filename = kfname.filename().value();
         animsrc->mNpcCombatWalk = importedNpc && filename.starts_with("walk");
         animsrc->mNpcHumanGait = importedNpc && (filename.starts_with("walk") || filename.starts_with("run"))
@@ -1893,6 +1931,7 @@ namespace MWRender
 
         mAccumCtrl = nullptr;
 
+        mCreatureSpecials = false;
         mSupportedAnimations.clear();
         mSupportedDirections.clear();
         mAnimSources.clear();
@@ -1946,6 +1985,8 @@ namespace MWRender
     {
         // A creature can learn its one-handed set after the paired set.
         // Overlapping hit and attack names must not depend on load order.
+        if (source.mCreatureMeleeSource && mCreatureSpecials)
+            return usesCreatureSpecials();
         if (source.mCreatureMeleeSource && (!mCreatureMelee
                 || source.mNpcPairedFamily.empty() != mNpcPairedFamily.empty()
                 || mPtr.getClass().getCreatureStats(mPtr).getDrawState() != MWMechanics::DrawState::Weapon))
@@ -2001,7 +2042,7 @@ namespace MWRender
     {
         return mSupportedAnimations.contains(anim)
             || (mNpcMeleeGroups.contains(anim)
-                && (!mCreatureMelee
+                && (mCreatureSpecials ? usesCreatureSpecials() : !mCreatureMelee
                     || mPtr.getClass().getCreatureStats(mPtr).getDrawState() == MWMechanics::DrawState::Weapon));
     }
 
@@ -3023,6 +3064,9 @@ namespace MWRender
 
     bool Animation::usesNpcCombatPoseHistory() const
     {
+        if (usesCreatureSpecials())
+            return mPtr.getRefData().getCustomData() && !mPtr.getClass().getCreatureStats(mPtr).isDead()
+                && mPtr.getClass().getCreatureStats(mPtr).getDrawState() == MWMechanics::DrawState::Weapon;
         if (!mNpcCombatWalking || !Settings::game().mBrutalEnabled || !Settings::game().mDarkMessiahNpcCombat
             || mPtr.isEmpty() || mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr()
             || (!mPtr.getClass().isNpc() && !mCreatureMelee) || !mPtr.getRefData().getCustomData()
@@ -4782,8 +4826,7 @@ namespace MWRender
             setObjectRoot(released ? released->mModel : model, false, false, false);
             if (released)
             {
-                auto snapshot = restoreReleasedEquipment(
-                    *mObjectRoot, *released, allowLight && ptr.getType() == ESM::Light::sRecordId);
+                auto snapshot = restoreReleasedEquipment(*mObjectRoot, *released, ptr, allowLight);
                 mInsert->removeChild(mObjectRoot);
                 mObjectRoot = std::move(snapshot);
                 mSkeleton = nullptr;

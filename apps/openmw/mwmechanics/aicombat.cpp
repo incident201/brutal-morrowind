@@ -850,7 +850,7 @@ namespace MWMechanics
 
         bool tryStartApproach(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
             CharacterController& characterController, AiCombatStorage& storage, const ESM::Weapon* meleeWeapon,
-            double simNow)
+            double simNow, bool advancing = true)
         {
             auto& actorStats = actor.getClass().getCreatureStats(actor);
             const bool spear = meleeWeapon && meleeWeapon->mData.mType == ESM::WeaponType::SpearTwoWide;
@@ -876,9 +876,13 @@ namespace MWMechanics
                 && storage.mDmRetreatPursuit >= .45f && storage.mDmRetreatPursuit < 1.25f
                 && characterController.hasPairedNpcAction(BrutalNpcAction::AttackLong);
             const bool chase = earlyLunge || (storage.mDmRetreatPursuit >= 1.25f && storage.mDmTargetAwaySpeed > 24.f);
+            const bool openLeap = !spear && !chase && advancing && storage.mLOS
+                && !isTargetMagicallyHidden(target)
+                && NpcApproach::canOpenGroundLeap(actor, *meleeWeapon)
+                && Misc::Rng::rollProbability(rng) < .25f;
             const float roll = chase ? Misc::Rng::rollProbability(rng) : 0.f;
             const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
-                chase, storage.mAttackRange, spear || earlyLunge ? .26f + .74f * roll : roll);
+                chase, storage.mAttackRange, spear || earlyLunge ? .26f + .74f * roll : roll, openLeap);
             if (!plan.active() || (spear && plan.jump())
                 || !characterController.startNpcApproach(plan, target, storage.mDmTargetAwaySpeed))
                 return false;
@@ -1082,14 +1086,20 @@ namespace MWMechanics
                 else
                     plan.mCloseRangeUntil = 0.;
                 const bool keepDistance = brutalMelee && waitingForRangedWeapon(actor, target, storage, simNow);
-                if (!brutalMelee || keepDistance)
+                // A custom rig retains native pathing and weapon attacks. Only
+                // observe retreat and probe the same safe approach corridor.
+                const bool specialApproach = characterController.usesCreatureSpecials()
+                    && isMeleeWeaponAction(storage.mCurrentAction.get(), ranged) && isOneHandedMeleeWeapon(weapon)
+                    && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump);
+                if ((!brutalMelee && !specialApproach) || keepDistance)
                     resetPursuit(storage);
                 else
                 {
                     observePursuit(actor, target, storage, duration);
-                    updateBrutalPursuit(actor, target, storage);
+                    if (brutalMelee)
+                        updateBrutalPursuit(actor, target, storage);
                     const bool suppressed = luaControls && luaControls->mBrutalExternalAiSuppress;
-                    if (!blockNativeActions && !suppressed
+                    if (!blockNativeActions && !suppressed && (brutalMelee || characterController.readyToStartAttack())
                         && tryStartApproach(actor, target, characterController, storage,
                             storage.mCurrentAction->getWeapon(), simNow))
                         return false;
@@ -1444,7 +1454,8 @@ namespace MWMechanics
             // The post-action pause prevents another entry, but must not disable
             // reactive defence while the opponent is counterattacking.
             if (!luaControls.mBrutalExternalAiBlockNative
-                && tryStartApproach(actor, target, characterController, storage, weapon, now))
+                && tryStartApproach(actor, target, characterController, storage, weapon, now,
+                    /*advancing=*/luaControls.mMovement > 0.f))
                 return 3;
         }
         storage.updateDarkMessiah(duration, actor, target, characterController, /*externalMelee*/ true);
@@ -2302,6 +2313,7 @@ namespace MWMechanics
             actionCooldown = 0.f;
         }
 
+        bool drawingForLeap = false;
         if (!forceFlee)
         {
             if (actionCooldown > 0)
@@ -2309,7 +2321,29 @@ namespace MWMechanics
 
             if (characterController.readyToPrepareAttack())
             {
-                currentAction = prepareNextAction(actor, target, storage.mArcher.preferBlade(actor, target));
+                auto preference = storage.mArcher.preferBlade(actor, target)
+                    ? WeaponPreference::ArcherBackup : WeaponPreference::Default;
+                // A cast can occupy the entire approach window. Keep
+                // the sword drawn while a jump or guard break is available.
+                if (characterController.usesCreatureSpecials() && !blockNativeActions
+                    && !(luaControls && luaControls->mBrutalExternalAiSuppress) && !isTargetMagicallyHidden(target))
+                {
+                    const auto world = MWBase::Environment::get().getWorld();
+                    const auto delta = target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3();
+                    const float distance = std::hypot(delta.x(), delta.y());
+                    const bool leap = distance >= NpcApproach::MinDistance && distance <= NpcApproach::MaxDistance
+                        && delta.z() <= 15.f
+                        && world->getTimeManager()->getSimulationTime() >= stats.mBrutalNextApproach
+                        && characterController.hasBrutalNpcAction(BrutalNpcAction::AttackJump)
+                        && world->isOnGround(actor) && world->isOnGround(target);
+                    const bool kick = target.getClass().getCreatureStats(target).mBrutalBlockRaised
+                        && getDistanceToBounds(actor, target) <= 82.f && storage.mDmMeleeKickCooldown <= 0.f
+                        && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick);
+                    drawingForLeap = leap && !characterController.readyToStartAttack();
+                    if (leap || kick)
+                        preference = WeaponPreference::CreatureSpecial;
+                }
+                currentAction = prepareNextAction(actor, target, preference);
                 actionCooldown = currentAction->getActionCooldown();
             }
         }
@@ -2365,8 +2399,12 @@ namespace MWMechanics
         const bool dmMelee = darkMessiahMelee(actor, isRangedCombat)
             && isMeleeWeaponAction(currentAction.get(), isRangedCombat);
         if (!dmMelee)
+        {
+            // At a sprint she covers the gap before finishing the draw.
+            const bool walk = drawingForLeap && isOneHandedMeleeWeapon(weapon);
             stats.setMovementFlag(CreatureStats::Flag_Run,
-                !darkMessiahMelee(actor, isRangedCombat) || distToTarget > rangeAttack + DmYellowZone);
+                !walk && (!darkMessiahMelee(actor, isRangedCombat) || distToTarget > rangeAttack + DmYellowZone));
+        }
         else
         {
             if (const float reach = characterController.getNpcPairedReach(); weapon && reach > 0.f)
@@ -2925,18 +2963,22 @@ namespace MWMechanics
             && (!hasMeleeAction || !darkMessiahMelee(actor, ranged) || stats.getDrawState() != DrawState::Weapon
                 || (!externalMelee && isFleeing())))
             stopCombatMove();
-        if (!darkMessiahMelee(actor, ranged) || !hasMeleeAction || (!externalMelee && isFleeing()))
+        const bool fullMelee = darkMessiahMelee(actor, ranged) && hasMeleeAction && (externalMelee || !isFleeing());
+        const bool specials = characterController.usesCreatureSpecials() && hasMeleeAction && !isFleeing();
+        if (!fullMelee)
         {
             stats.mBrutalNpcGuardRequested = false;
             stats.mBrutalGuardBreakingAttack = false;
-            mDmTargetGuardTime = 0.f;
+            if (!specials)
+                mDmTargetGuardTime = 0.f;
             mDmCounter = {};
             mDmCounterTarget = {};
             mDmMissile = {};
             mDmMissileGuard = mDmMissileAimed = false;
             mDmImmediateAttack = false;
             publishCounterState(actor);
-            return;
+            if (!specials)
+                return;
         }
         const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
         const bool exhausted = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat
@@ -2944,7 +2986,7 @@ namespace MWMechanics
         const bool mobile = !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown()
             && !stats.inPairedAnimation() && now >= stats.mBrutalGuardBrokenUntil && mLOS;
         const bool able = mobile && !exhausted;
-        if (mDmCounterTarget.ptrOrEmpty() != target)
+        if (fullMelee && mDmCounterTarget.ptrOrEmpty() != target)
         {
             mDmCounter = {};
             mDmCounterTarget = MWWorld::SafePtr(target);
@@ -2958,7 +3000,7 @@ namespace MWMechanics
             mDmHaveTargetPosition = false;
             mDmBackstepCooldown = 0.f;
         }
-        if (mDmPressureTarget.ptrOrEmpty() != target)
+        if (fullMelee && mDmPressureTarget.ptrOrEmpty() != target)
         {
             if (!mDmPressureTarget.ptrOrEmpty().isEmpty())
             {
@@ -2969,6 +3011,20 @@ namespace MWMechanics
             mDmRecoveryAttack = false;
         }
         const float distToBounds = getDistanceToBounds(actor, target);
+        // Count only a continuous guard the NPC can see at close range. A
+        // newly raised guard starts over even if the lowered frame fell between updates.
+        const bool observingGuard = able && distToBounds <= mAttackRange + 32.f
+            && (target == getPlayer() ? targetStats.mBrutalBlockRequested : targetStats.mBrutalNpcGuardRequested)
+            && targetStats.mBrutalBlockRaised;
+        mDmTargetGuardTime = observingGuard
+            ? std::min(mDmTargetGuardTime + duration, static_cast<float>(now - targetStats.mBrutalBlockRaisedAt))
+            : 0.f;
+        mDmGuardBreakerCooldown = std::max(0.f, mDmGuardBreakerCooldown - duration);
+        mDmMeleeKickCooldown = std::max(0.f, mDmMeleeKickCooldown - duration);
+        // A custom rig shares guard observation for kicks, but retains
+        // its native defence, movement and attack clock.
+        if (!fullMelee)
+            return;
         // Once inside our stopping gap, engage the archer instead of waiting indefinitely for a shot.
         const bool missileEligible = able && MWMechanics::physicalProjectiles()
             && carriesShield(actor) && !holdsTwoHanded(actor) && hasMissileDrawn(target)
@@ -3018,20 +3074,10 @@ namespace MWMechanics
             if (!mAttack)
                 mDmImmediateAttack = true;
         }
-        // Count only a continuous guard the NPC can see at close range. A
-        // newly raised guard starts over even if the lowered frame fell between updates.
-        const bool observingGuard = able && distToBounds <= mAttackRange + 32.f
-            && (target == getPlayer() ? targetStats.mBrutalBlockRequested : targetStats.mBrutalNpcGuardRequested)
-            && targetStats.mBrutalBlockRaised;
-        mDmTargetGuardTime = observingGuard
-            ? std::min(mDmTargetGuardTime + duration, static_cast<float>(now - targetStats.mBrutalBlockRaisedAt))
-            : 0.f;
         auto& prng = MWBase::Environment::get().getWorld()->getPrng();
         mDmDodgeCooldown = std::max(0.f, mDmDodgeCooldown - duration);
         mDmPreventiveTimer = std::max(0.f, mDmPreventiveTimer - duration);
         mDmBlockAttackCooldown = std::max(0.f, mDmBlockAttackCooldown - duration);
-        mDmGuardBreakerCooldown = std::max(0.f, mDmGuardBreakerCooldown - duration);
-        mDmMeleeKickCooldown = std::max(0.f, mDmMeleeKickCooldown - duration);
         mDmKickDodgeCooldown = std::max(0.f, mDmKickDodgeCooldown - duration);
         mDmChargeInterruptCooldown = std::max(0.f, mDmChargeInterruptCooldown - duration);
         mDmBackstepCooldown = std::max(0.f, mDmBackstepCooldown - duration);
@@ -3808,7 +3854,9 @@ namespace MWMechanics
                 auto& prng = MWBase::Environment::get().getWorld()->getPrng();
                 const bool darkMessiah = darkMessiahMelee(actor, distantCombat) && meleeAction;
                 auto& stats = actor.getClass().getCreatureStats(actor);
-                const bool dmMeleeActive = darkMessiah && !isBrutalWoundedNpc(actor) && !mDmRecoveryAttack
+                const bool specials = characterController.usesCreatureSpecials() && meleeAction
+                    && isOneHandedMeleeWeapon(weapon);
+                const bool dmMeleeActive = (darkMessiah || specials) && !isBrutalWoundedNpc(actor) && !mDmRecoveryAttack
                     && !target.isEmpty();
                 const bool oneHanded = dmMeleeActive && isOneHandedMeleeWeapon(weapon);
                 const bool hasGuardBreakerClips = dmMeleeActive

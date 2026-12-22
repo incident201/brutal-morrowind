@@ -1,5 +1,9 @@
 #include "creatureanimation.hpp"
 #include "actoranimation.hpp"
+#include "npcweaponpreload.hpp"
+
+#include <components/nifosg/controller.hpp>
+#include <components/vfs/manager.hpp>
 #include "releasedequipmentcapture.hpp"
 
 #include <osg/MatrixTransform>
@@ -25,6 +29,115 @@
 
 namespace MWRender
 {
+
+    namespace
+    {
+        // The Tribunal warrior and xbase_anim share axes, but not link lengths
+        // or hip parents. Retarget before blending, on private controller copies.
+        class CreatureActionTrack final : public NifOsg::KeyframeController
+        {
+            osg::Vec3f mOffset;
+            osg::ref_ptr<const NifOsg::KeyframeController> mSpine;
+            std::optional<osg::Quat> mRoot;
+
+        public:
+            CreatureActionTrack() = default;
+            explicit CreatureActionTrack(const osg::Matrixf& root)
+                : mOffset(root.getTrans())
+                , mRoot(root.getRotate())
+            {
+            }
+            CreatureActionTrack(const NifOsg::KeyframeController& track, const osg::Vec3f& offset,
+                const NifOsg::KeyframeController* spine)
+                : NifOsg::KeyframeController(track, osg::CopyOp::SHALLOW_COPY)
+                , mOffset(offset)
+                , mSpine(spine)
+            {
+            }
+            CreatureActionTrack(const CreatureActionTrack& other, const osg::CopyOp& op)
+                : osg::Object(other, op)
+                , NifOsg::KeyframeController(other, op)
+                , mOffset(other.mOffset)
+                , mSpine(other.mSpine)
+                , mRoot(other.mRoot)
+            {
+            }
+            META_Object(MWRender, CreatureActionTrack)
+
+            osg::Vec3f getTranslation(float) const override { return mOffset; }
+
+            KfTransform getCurrentTransformation(osg::NodeVisitor* nv) override
+            {
+                if (!hasInput())
+                    return {};
+                if (mRoot)
+                    return { mOffset, mRoot, {} };
+                const float t = getInputValue(nv);
+                auto pose = sampleTransformation(t);
+                pose.mTranslation = mOffset;
+                // OSG composes child first. Thighs attach directly to the
+                // pelvis here, so fold the missing spine link into each thigh.
+                if (mSpine && pose.mRotation)
+                    if (const auto spine = mSpine->sampleTransformation(t).mRotation)
+                        pose.mRotation = *pose.mRotation * *spine;
+                return pose;
+            }
+        };
+
+        bool retargetCreatureAction(NpcAnimationClip& clip, const Animation::NodeMap& nodes)
+        {
+            const auto& original = *clip.mKeyframes;
+            const auto& tracks = original.mKeyframeControllers;
+            const auto spine = tracks.find("Bip01 Spine");
+            if (spine == tracks.end() || !tracks.contains("Bip01 Pelvis") || !tracks.contains("Bip01 L Thigh")
+                || !tracks.contains("Bip01 R Thigh") || original.mTextKeys.getGroups().size() != 1)
+                return false;
+            const auto* source = dynamic_cast<const NifOsg::KeyframeController*>(spine->second.get());
+            if (!source)
+                return false;
+            // Interpolators cache their last key. Never sample the shared resource.
+            osg::ref_ptr<NifOsg::KeyframeController> parent = osg::clone(source, osg::CopyOp::SHALLOW_COPY);
+            auto result = std::make_shared<SceneUtil::KeyframeHolder>();
+            result->mTextKeys = original.mTextKeys;
+            auto& out = result->mKeyframeControllers;
+            // The pelvis supplies vertical movement. Do not retain the root
+            // tilt from the last native running frame, or animate the sword
+            // mount which the native KF would never reset on exit.
+            out["Bip01"] = new CreatureActionTrack(nodes.at("bip01")->getMatrix());
+            for (const auto& [name, track] : tracks)
+            {
+                if (name == "Bip01" || name == "Shield Bone" || name == "Weapon Bone")
+                    continue;
+                const auto node = nodes.find(name);
+                const auto* kf = dynamic_cast<const NifOsg::KeyframeController*>(track.get());
+                if (node == nodes.end() || !kf)
+                    return false;
+                if (name == "Bip01 Pelvis")
+                    out[name] = track;
+                else
+                {
+                    const bool hip = name == "Bip01 L Thigh" || name == "Bip01 R Thigh";
+                    out[name] = new CreatureActionTrack(*kf, node->second->getMatrix().getTrans(),
+                        hip ? parent.get() : nullptr);
+                }
+            }
+            clip.mKeyframes = std::move(result);
+            return true;
+        }
+
+        bool hasWarriorRig(const Animation::NodeMap& nodes)
+        {
+            const auto link = [&](std::string_view name, std::string_view parent) {
+                const auto it = nodes.find(name);
+                const auto up = nodes.find(parent);
+                return it != nodes.end() && up != nodes.end() && it->second->getNumParents() == 1
+                    && it->second->getParent(0) == up->second.get();
+            };
+            return link("Bip01 Pelvis", "Bip01") && link("Bip01 Spine", "Bip01 Pelvis")
+                && link("Bip01 L Thigh", "Bip01 Pelvis") && link("Bip01 R Thigh", "Bip01 Pelvis")
+                && link("Weapon Bone", "Bip01 R Hand") && link("Bip01 L Hand", "Bip01 L Forearm");
+        }
+    }
 
     CreatureAnimation::CreatureAnimation(
         const MWWorld::Ptr& ptr, const std::string& model, Resource::ResourceSystem* resourceSystem, bool animated)
@@ -68,6 +181,21 @@ namespace MWRender
                 && (ref->mBase->mFlags & ESM::Creature::Bipedal)
                 && !(ref->mBase->mFlags & ESM::Creature::Flies) && hasHumanoidRig())
                 mNpcPairedModel = model;
+            else if (animated && Settings::game().mUseAdditionalAnimSources
+                && model == "meshes/r/xalmelexia_warrior.nif" && hasWarriorRig(getNodeMap()))
+            {
+                SceneUtil::AnimBlendRules::ParseCache parsed;
+                for (const char* group : { "brutal_npc_attack_jump", "brutal_npc_kick", "brutal_npc_grab" })
+                {
+                    const auto path = VFS::Path::toNormalized(std::string("animations/brutal_npc/") + group + ".kf");
+                    if (!resourceSystem->getVFS()->exists(path) || hasAnimation(group))
+                        continue;
+                    NpcAnimationClip clip{ path, {}, {} };
+                    clip.load(*resourceSystem, parsed);
+                    if (clip.mKeyframes && clip.mKeyframes->mTextKeys.hasGroupStart(group) && retargetCreatureAction(clip, getNodeMap()))
+                        addCreatureSpecial(clip, model);
+                }
+            }
 
             equipmentChanged();
         }
@@ -483,7 +611,8 @@ namespace MWRender
         };
         ReleasedEquipmentCapture capture(*saved, root->getNode(),
             !ammunition && mAmmunition ? mAmmunition->getNode().get() : nullptr, itemRoot, bones,
-            mPtr.getRefData().getBaseNode(), item->getType() == ESM::Light::sRecordId);
+            mPtr.getRefData().getBaseNode(),
+            item->getType() == ESM::Light::sRecordId || item->getType() == ESM::Weapon::sRecordId);
         capture.snapshot();
         maxWorldVertexError = capture.maxWorldVertexError;
         if (!saved->valid())

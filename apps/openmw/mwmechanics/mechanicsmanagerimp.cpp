@@ -775,6 +775,12 @@ namespace MWMechanics
         return mActors.tryStartBrutalNpcCounterAction(npc, target, action);
     }
 
+    bool MechanicsManager::tryForceBrutalNpcMove(
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason)
+    {
+        return mActors.tryForceBrutalNpcMove(npc, target, move, reason);
+    }
+
     void MechanicsManager::cancelPlayerAttackForKick()
     {
         mActors.cancelPlayerAttackForKick(getPlayer());

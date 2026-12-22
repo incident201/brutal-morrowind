@@ -15,10 +15,12 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/settings/values.hpp>
 
+#include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadstat.hpp>
+#include <components/esm3/loadweap.hpp>
 
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
@@ -63,10 +65,12 @@
 #include "creaturestats.hpp"
 #include "greetingstate.hpp"
 #include "movement.hpp"
+#include "npcapproach.hpp"
 #include "npcstats.hpp"
 #include "spelleffects.hpp"
 #include "steering.hpp"
 #include "summoning.hpp"
+#include "weapontype.hpp"
 
 namespace
 {
@@ -2845,6 +2849,174 @@ namespace MWMechanics
         return iter != mIndex.end()
             && iter->second->getCharacterController().startBrutalNpcAction(
                 action, target, BrutalNpcCombat::Intent::AdrenalineCounter);
+    }
+
+    bool Actors::tryForceBrutalNpcMove(
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason)
+    {
+        reason.clear();
+        if (npc.isEmpty() || target.isEmpty() || npc == target || !npc.getClass().isActor())
+        {
+            reason = "target is not an enemy actor";
+            return false;
+        }
+        const auto iter = mIndex.find(npc.mRef);
+        if (iter == mIndex.end())
+        {
+            reason = "actor is not active";
+            return false;
+        }
+        const auto& game = Settings::game();
+        if (!game.mBrutalEnabled || !game.mDarkMessiahNpcCombat || game.mBrutalClassicNpcAnimations
+            || !game.mUseAdditionalAnimSources)
+        {
+            reason = "Dark Messiah NPC combat is disabled in settings";
+            return false;
+        }
+        if (move == "grab")
+            return tryForcePlayerGrab(npc, target, reason);
+
+        auto& ctrl = iter->second->getCharacterController();
+        auto& stats = npc.getClass().getCreatureStats(npc);
+        const auto world = MWBase::Environment::get().getWorld();
+        if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || ctrl.isDead() || ctrl.isKnockedDown()
+            || ctrl.isKnockedOut())
+        {
+            reason = "actor is dead or incapacitated";
+            return false;
+        }
+        if (!world->isOnGround(npc) || world->isSwimming(npc) || world->isFlying(npc))
+        {
+            reason = "actor must be standing on ground";
+            return false;
+        }
+        if (!ctrl.usesNpcMeleeRig() && !(ctrl.usesCreatureSpecials() && (move == "jump" || move == "kick")))
+        {
+            reason = "actor's rig does not support this Dark Messiah combat move";
+            return false;
+        }
+
+        MWWorld::Ptr existingTarget;
+        auto& ai = stats.getAiSequence();
+        if (!ai.getCombatTarget(existingTarget) || existingTarget != target)
+            ai.stack(AiCombat(target), npc);
+
+        if (stats.getDrawState() != DrawState::Weapon)
+        {
+            stats.setDrawState(DrawState::Weapon);
+            reason = "weapon not drawn yet";
+            return false;
+        }
+
+        const auto delta = target.getRefData().getPosition().asVec3() - npc.getRefData().getPosition().asVec3();
+        const float horizDist = std::hypot(delta.x(), delta.y());
+        if (horizDist > 1e-3f)
+            world->rotateObject(npc, { 0.f, 0.f, std::atan2(delta.x(), delta.y()) });
+
+        auto& inv = npc.getClass().getInventoryStore(npc);
+        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        const ESM::Weapon* meleeWeapon = nullptr;
+        if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+        {
+            const auto* w = right->get<ESM::Weapon>()->mBase;
+            const auto* wt = getWeaponType(w->mData.mType);
+            if (wt && wt->mWeaponClass == ESM::WeaponType::Melee)
+                meleeWeapon = w;
+        }
+
+        if (move == "jump")
+        {
+            if (!meleeWeapon)
+            {
+                reason = "jump attack requires a melee weapon";
+                return false;
+            }
+            if (meleeWeapon->mData.mType == ESM::WeaponType::SpearTwoWide)
+            {
+                reason = "spears do not support jump attacks";
+                return false;
+            }
+            if (!ctrl.hasBrutalNpcAction(BrutalNpcAction::AttackJump))
+            {
+                reason = "actor has no brutal_npc_attack_jump animation";
+                return false;
+            }
+            if (horizDist < NpcApproach::MinDistance || horizDist > NpcApproach::MaxDistance)
+            {
+                reason = "distance is " + std::to_string(static_cast<int>(std::round(horizDist)))
+                    + "u (jump attack requires 116..310u)";
+                return false;
+            }
+            if (delta.z() > 15.f)
+            {
+                reason = "target is too high above actor";
+                return false;
+            }
+            if (!world->isOnGround(target) || world->isSwimming(target) || world->isFlying(target))
+            {
+                reason = "target must be standing on ground";
+                return false;
+            }
+            const float reach = meleeWeapon->mData.mReach * 100.f;
+            const auto plan = NpcApproach::plan(npc, target, 0.f, true, std::max(72.f, reach), 0.f);
+            if (!plan.active() || !plan.jump())
+            {
+                reason = "no clear jump arc, ceiling clearance, or solid landing floor";
+                return false;
+            }
+            if (!ctrl.startNpcApproach(plan, target, 0.f, true))
+            {
+                reason = "actor busy or could not start jump attack";
+                return false;
+            }
+            const double simNow = world->getTimeManager()->getSimulationTime();
+            target.getClass().getCreatureStats(target).mBrutalLeapReservedUntil
+                = simNow + std::max(1.9f, plan.flight + .8f);
+            return true;
+        }
+
+        if (move == "kick")
+        {
+            if (!ctrl.hasBrutalNpcAction(BrutalNpcAction::MeleeKick))
+            {
+                reason = "actor has no brutal_npc_kick animation";
+                return false;
+            }
+            if (!ctrl.startBrutalNpcAction(BrutalNpcAction::MeleeKick, target, BrutalNpcCombat::Intent::Ordinary, nullptr, true))
+            {
+                reason = "could not start kick (actor busy or incompatible weapon state)";
+                return false;
+            }
+            return true;
+        }
+
+        if (move == "bash")
+        {
+            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            const bool hasShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId
+                && left->get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+            const bool twoHanded = meleeWeapon && (getWeaponType(meleeWeapon->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
+            if (!hasShield || twoHanded)
+            {
+                reason = twoHanded ? "shield bash requires a one-handed weapon with shield"
+                                   : "actor has no shield equipped";
+                return false;
+            }
+            if (!ctrl.hasBrutalNpcAction(BrutalNpcAction::ShieldBash))
+            {
+                reason = "actor has no brutal_npc_bash animation";
+                return false;
+            }
+            if (!ctrl.startBrutalNpcAction(BrutalNpcAction::ShieldBash, target, BrutalNpcCombat::Intent::Ordinary, nullptr, true))
+            {
+                reason = "could not start shield bash (actor busy)";
+                return false;
+            }
+            return true;
+        }
+
+        reason = "unknown move (use grab, jump, kick, or bash)";
+        return false;
     }
 
     void Actors::cancelPlayerAttackForKick(const MWWorld::Ptr& player) const

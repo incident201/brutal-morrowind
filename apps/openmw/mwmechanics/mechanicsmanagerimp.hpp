@@ -145,6 +145,8 @@ namespace MWMechanics
         bool tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player) override;
         bool tryStartBrutalNpcCounterAction(
             const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action) override;
+        bool tryForceBrutalNpcMove(
+            const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason) override;
         void cancelPlayerAttackForKick() override;
         void armBrutalPlayerKick(const BrutalPlayerKickConfig& config) override;
         void cancelBrutalPlayerKick() override;

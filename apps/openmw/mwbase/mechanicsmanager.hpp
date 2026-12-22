@@ -183,6 +183,12 @@ namespace MWBase
         {
             return false;
         }
+        virtual bool tryForceBrutalNpcMove(
+            const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason)
+        {
+            reason = "unsupported";
+            return false;
+        }
 
         /// Abandon the player's current weapon action so a kick can take over at once.
         virtual void cancelPlayerAttackForKick() = 0;

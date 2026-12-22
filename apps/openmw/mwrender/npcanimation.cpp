@@ -6630,7 +6630,8 @@ namespace MWRender
             };
         ReleasedEquipmentCapture capture(*saved, root->getNode(),
             !ammunition && mAmmunition ? mAmmunition->getNode().get() : nullptr, itemRoot, bones,
-            mPtr.getRefData().getBaseNode(), item->getType() == ESM::Light::sRecordId);
+            mPtr.getRefData().getBaseNode(),
+            item->getType() == ESM::Light::sRecordId || item->getType() == ESM::Weapon::sRecordId);
         // The dropped shield is restored from its own model. Projectiles stuck
         // to the actor's shield are separate visual attachments.
         if (left)
