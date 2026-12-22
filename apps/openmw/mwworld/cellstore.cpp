@@ -309,7 +309,8 @@ namespace
                         // corpse movement, living actors or disposed references.
                         const auto original = iter->mRef.getPosition();
                         const auto offset = state.mPosition.asVec3() - original.asVec3();
-                        repairCorpse = record->mNpdtType == ESM::NPC::NPC_DEFAULT && record->mNpdt.mHealth == 0
+                        repairCorpse = !state.mCreatureStats.mHasSavedCorpsePosition
+                            && record->mNpdtType == ESM::NPC::NPC_DEFAULT && record->mNpdt.mHealth == 0
                             && state.mHasCustomState && state.mCreatureStats.mDead && state.mEnabled
                             && state.mRef.mCount > 0 && !iter->mData.isDeletedByContentFile()
                             && std::abs(offset.z()) > 8192.f && offset.length2() > 8192.f * 8192.f;

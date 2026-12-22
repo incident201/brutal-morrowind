@@ -137,7 +137,8 @@ namespace MWWorld
         , mPhysicsPostponed(false)
         , mChanged(true)
     {
-        if (objectState.mReleasedEquipment || objectState.mReleasedMotion.mState != ESM::ReleasedEquipmentMotion::State::Unknown)
+        if (objectState.mRef.mCount != 0 && (objectState.mReleasedEquipment
+            || objectState.mReleasedMotion.mState != ESM::ReleasedEquipmentMotion::State::Unknown))
             mReleasedEquipment = std::make_unique<ReleasedEquipment>(
                 objectState.mReleasedEquipment, objectState.mReleasedMotion);
         // Brutal 0.5.2 used bit 3 before OpenMW assigned it to paused local scripts.

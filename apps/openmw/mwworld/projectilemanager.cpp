@@ -1711,6 +1711,10 @@ namespace MWWorld
             state.mAttackStrength = projectile.mAttackStrength;
             state.mAttackWindUp = projectile.mAttackWindUp;
             state.mFinisherAttackId = projectile.mFinisherAttackId;
+            state.mFinisherCounterChecked = projectile.mFinisherCounterChecked;
+            // A successful dodge clears homing, but the original target can still be hit.
+            if (projectile.mFinisherResisted)
+                state.mResistedTarget = projectile.mResistedTarget.id();
             if (projectile.mTouchedWater && projectile.mAirLaunchSpeed > 0.f)
                 state.mAirLaunchSpeed = projectile.mAirLaunchSpeed;
             if (projectile.mFinisher)
@@ -1766,6 +1770,12 @@ namespace MWWorld
             state.mAirLaunchSpeed
                 = esm.mAirLaunchSpeed > 0.f ? esm.mAirLaunchSpeed : osg::Vec3f(esm.mVelocity).length();
             state.mFinisherAttackId = esm.mFinisherAttackId;
+            state.mFinisherCounterChecked = esm.mFinisherCounterChecked;
+            if (esm.mResistedTarget.isSet())
+            {
+                state.mResistedTarget = SafePtr(esm.mResistedTarget);
+                state.mFinisherResisted = true;
+            }
             MWMechanics::restoreCombatAttackId(state.mFinisherAttackId);
             if (esm.mFinisherTarget.isSet() && esm.mFinisherAttackId != 0 && std::isfinite(esm.mFinisherSpeed)
                 && esm.mFinisherSpeed > 0.f && std::isfinite(esm.mFinisherTimeLeft) && esm.mFinisherTimeLeft > 0.f)
@@ -1773,6 +1783,7 @@ namespace MWWorld
                 // Lua resets its slow-motion lease on load. Let the restored shot request it again on approach.
                 state.mFinisher = ProjectileState::Finisher{
                     SafePtr(esm.mFinisherTarget), esm.mFinisherSpeed, esm.mFinisherTimeLeft };
+                state.mFinisher->mCounterChecked = state.mFinisherCounterChecked;
             }
             state.mToDelete = false;
 

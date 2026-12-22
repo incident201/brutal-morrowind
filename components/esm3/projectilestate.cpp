@@ -68,6 +68,10 @@ namespace ESM
             esm.writeHNT("BFID", mFinisherAttackId);
         if (mAirLaunchSpeed > 0.f)
             esm.writeHNT("BWAS", mAirLaunchSpeed);
+        if (mFinisherCounterChecked)
+            esm.writeHNT("BFCC", mFinisherCounterChecked);
+        if (mResistedTarget.isSet())
+            esm.writeFormId(mResistedTarget, true, "BFRT");
     }
 
     void ProjectileState::load(ESMReader& esm)
@@ -95,6 +99,15 @@ namespace ESM
         esm.getHNOT(mFinisherAttackId, "BFID");
         mAirLaunchSpeed = 0.f;
         esm.getHNOT(mAirLaunchSpeed, "BWAS");
+        mFinisherCounterChecked = false;
+        esm.getHNOT(mFinisherCounterChecked, "BFCC");
+        mResistedTarget = {};
+        if (esm.peekNextSub("BFRT"))
+        {
+            mResistedTarget = esm.getFormId(true, "BFRT");
+            if (!esm.applyContentFileMapping(mResistedTarget))
+                mResistedTarget = {};
+        }
     }
 
 }

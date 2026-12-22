@@ -1042,8 +1042,9 @@ namespace MWMechanics
                         burstRestoreMag += effect.mMagnitude * weight;
                 }
             }
-            burstRestoreMag += BrutalStamina::consumeInstantBurstMagnitude(stats.mBrutalStamina, duration);
         }
+        const float burstRecovered = BrutalStamina::consumeBurstFraction(
+            stats.mBrutalStamina, duration, burstRestoreMag, brutalRegen || npcBrutalStamina) * fatigue.getBase();
         const float delayScale = BrutalStamina::sustainedDelayMultiplier(sustainedRestoreMag);
 
         float recoveryDuration = duration;
@@ -1054,9 +1055,10 @@ namespace MWMechanics
             const bool attacking = !attacksPaused && actor != mIndex.end()
                 && actor->second->getCharacterController().isBrutalMeleeAttackActive();
             const double now = simNow;
-            if (npcBrutalRegen)
+            if (npcBrutalStamina)
             {
-                if (attacking)
+                // Below zero keep OpenMW's recovery speed, but respect the existing combat pause.
+                if (attacking && npcBrutalRegen)
                 {
                     BrutalStamina::delayNpcRecovery(
                         stats.mBrutalStamina, now, BrutalStamina::NpcAttackRecoveryDelay, delayScale);
@@ -1092,8 +1094,10 @@ namespace MWMechanics
         else
         {
             const double lastJumpAt = stats.mBrutalStamina.mLastJumpAt;
+            auto pending = std::move(stats.mBrutalStamina.mInstantRestores);
             stats.mBrutalStamina = {};
             stats.mBrutalStamina.mLastJumpAt = lastJumpAt;
+            stats.mBrutalStamina.mInstantRestores = std::move(pending);
         }
 
         // A fortify effect can raise current fatigue above its base value.
@@ -1124,10 +1128,6 @@ namespace MWMechanics
             // Both sustained and tactical Restore Fatigue are strictly 0% while sprinting.
             return;
         }
-
-        const float burstRecovered = (brutalRegen || npcBrutalStamina) && duration > 0.f && burstRestoreMag > 0.f
-            ? BrutalStamina::burstRestoreRate(burstRestoreMag) * fatigue.getBase() * duration
-            : 0.f;
 
         if ((sliding || kicking || bashing) && (brutalCombat || brutalRegen))
         {

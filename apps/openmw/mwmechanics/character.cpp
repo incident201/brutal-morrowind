@@ -2449,12 +2449,14 @@ namespace MWMechanics
         }
         cls.hit(mPtr, mAttackStrength, windUp, attackType, impact.mTarget, impact.mPosition, impact.mSuccessful,
             impact.mPart);
-        if (mReadyToHit && mAttackStrength >= 0.f && !mBrutalStrokeInterrupted
-            && cls.getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+        for (const auto& contact : contacts)
         {
-            for (const auto& contact : contacts)
-                cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
-                    contact.mPart, false, &weapon);
+            // Any previous contact can break the weapon, interrupt the stroke or start a clinch.
+            if (!mReadyToHit || !(mAttackStrength >= 0.f) || mBrutalStrokeInterrupted
+                || !cls.getCreatureStats(mPtr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+                break;
+            cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
+                contact.mPart, false, &weapon);
         }
     }
 
@@ -8463,9 +8465,9 @@ namespace MWMechanics
         auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const MWWorld::ContainerStoreIterator taken
             = inventory.add(item, item.getCellRef().getCount(), false);
-        world->deleteObject(item);
         if (taken == inventory.end())
             return false;
+        world->deleteObject(item);
         const MWWorld::Ptr held = *taken;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         stats.eraseBrutalDroppedGear(itemRef);

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <filesystem>
 #include <sstream>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -12,6 +13,22 @@
 #include <components/esm3/esmreader.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/misc/utf8stream.hpp>
+
+namespace
+{
+    // Match both the old <slot>.omwsave.tmp.<pid>.<seq> and the shorter temporary name.
+    bool isTemporarySave(std::u8string_view name)
+    {
+        constexpr std::u8string_view marker = u8".omwsave.tmp.";
+        const auto pos = name.rfind(marker);
+        if (pos == name.npos)
+            return false;
+        name.remove_prefix(pos + marker.size());
+        const auto dot = name.find_first_not_of(u8"0123456789");
+        return dot != name.npos && dot > 0 && name[dot] == u8'.' && dot + 1 < name.size()
+            && name.find_first_not_of(u8"0123456789", dot + 1) == name.npos;
+    }
+}
 
 bool MWState::operator<(const Slot& left, const Slot& right)
 {
@@ -108,6 +125,9 @@ MWState::Character::Character(const std::filesystem::path& saves, const std::str
         {
             try
             {
+                // An interrupted atomic write can leave a complete but uncommitted slot.
+                if (isTemporarySave(iter.path().filename().u8string()))
+                    continue;
                 addSlot(iter, game);
             }
             catch (const std::exception& e)

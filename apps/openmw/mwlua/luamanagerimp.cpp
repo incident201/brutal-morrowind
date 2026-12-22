@@ -1026,7 +1026,7 @@ namespace MWLua
                 data["brutalGuardPoint"] = guard->mPoint;
                 data["brutalGuardTexture"] = guard->mTexture;
             }
-            data["brutalPerfectBlock"] = brutalBlocked && victim.getClass().isActor()
+            data["brutalPerfectBlock"] = brutalBlocked && !victim.isEmpty() && victim.getClass().isActor()
                 && victim.getClass().getCreatureStats(victim).mBrutalPerfectShieldBlock;
             data["brutalAttackType"] = sourceType != MWMechanics::DamageSourceType::Melee ? ""
                 : attackType == ESM::Weapon::AT_Slash ? "slash"
@@ -1238,6 +1238,8 @@ namespace MWLua
 
     void LuaManager::npcKickRagdoll(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target)
     {
+        if (attacker.isEmpty() || target.isEmpty())
+            return;
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table data = view.newTable();
             data["target"] = LObject(target);

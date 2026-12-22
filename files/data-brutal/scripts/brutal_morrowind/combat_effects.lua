@@ -24,6 +24,7 @@ local limbMask, confirmedLimbMask, limbPose, limbPoseWait, restoreLimbs = 0, 0, 
 local limbAssembly
 local cutState, cutStateWait, confirmWait = nil, 0, 0
 local corpseCutCooldown, corpseCutPending = 0, false
+local lethalCutWait = 0
 -- A selected cut is only a request. Only a cut the engine actually made is saved
 -- and restored, so a corpse that stayed whole never splits later (on load, on
 -- becoming active again or after its clothes change through looting).
@@ -469,6 +470,7 @@ return {
                 local chosen = armEligible and selectedLimb or selectedLeg
                 if chosen ~= 0 and limbMask==0 and not decapSelected and not torsoSelected then
                     pendingLethalBlood = nil
+                    lethalCutWait = .25
                     limbMask = chosen
                     limbSelections, legRoll = limbSelections+1, draw
                     requestLimbs(limbMask, attack.brutalImpactDirection or attack.brutalAimDirection or direction(attack))
@@ -484,6 +486,7 @@ return {
                 bisectionEligible = bisectionEligible + 1
                 if waistSelected and not decapSelected and not torsoSelected and limbMask==0 then
                     pendingLethalBlood = nil
+                    lethalCutWait = .25
                     torsoSelected, bisectionSelections = true, bisectionSelections + 1
                     local forceDirection = attack.brutalImpactDirection or attack.brutalAimDirection or direction(attack)
                     requestBisection(forceDirection * (250 * 1.84265547703229), forceDirection)
@@ -502,6 +505,7 @@ return {
             decapEligible, decapRoll, decapAttackId = decapEligible + 1, draw, data.attackId
             if selected and limbMask==0 and not torsoSelected then
                 pendingLethalBlood = nil
+                lethalCutWait = .25
                 decapSelected, decapSelections = true, decapSelections + 1
                 local outward = direction(attack)
                 local planar = util.vector3(outward.x, outward.y, 0)
@@ -571,6 +575,7 @@ return {
             wasDeadIdle = dead
             if not dead then
                 corpseCutPending = false
+                lethalCutWait = 0
                 deadIdleWait = 0
                 if not pendingLethalBlood and corpseCutCooldown == 0 and not restoreBloodDecals
                     and not requestAvailability and not cutState and not decapSelected and not torsoSelected
@@ -583,7 +588,11 @@ return {
                 and cutMask() == 0 and not headDone and not decapSelected and not torsoSelected and limbMask == 0 then
                 deadIdleWait = 1.5 + corpseStagger()
             end
-            if corpseCutPending and corpseCutCooldown == 0 then
+            -- A lethal request can fail too. Stop polling every frame after the
+            -- normal confirmation window without delaying subsequent corpse hits.
+            local waitExpired = lethalCutWait > 0 and lethalCutWait <= dt
+            lethalCutWait = math.max(0, lethalCutWait - dt)
+            if (corpseCutPending or waitExpired) and corpseCutCooldown == 0 then
                 corpseCutPending = false
                 confirmCuts()
                 if not headDone then decapSelected = false end
@@ -616,8 +625,11 @@ return {
             if cutMask() ~= 0 then
                 cutStateWait = math.max(0, cutStateWait - dt)
                 if cutStateWait == 0 or (cutState and not validCutState(cutState)) then
+                    local previous = cutState
                     captureCuts()
-                    cutStateWait = .25
+                    -- Identical snapshots are common once all fragments have settled.
+                    -- onSave always takes a fresh snapshot, irrespective of this delay.
+                    cutStateWait = cutState and cutState == previous and 1 or .25
                 end
             end
             if not cutState and headDone then
@@ -738,7 +750,7 @@ return {
             restoreBisection = torsoSelected
             headDone, torsoDone, limbsDone = decapSelected, torsoSelected, confirmedLimbMask~=0
             cutState = data and validCutState(data.cutState) and data.cutState or nil
-            cutStateWait, confirmWait = 0, 0
+            cutStateWait, confirmWait, lethalCutWait = 0, 0, 0
         end,
         onActive = function()
             confirmCuts()

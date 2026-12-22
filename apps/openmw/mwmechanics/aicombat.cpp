@@ -2027,7 +2027,7 @@ namespace MWMechanics
         auto& stats = actor.getClass().getCreatureStats(actor);
         const auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
-        const auto self = actor.getCellRef().getRefNum();
+        auto self = actor.getCellRef().getRefNum();
         const auto finish = [&](bool reject) {
             if (storage.mBrutalPickupItem.isSet())
             {
@@ -2159,6 +2159,7 @@ namespace MWMechanics
                         return finish(false);
             }
             model->registerPtr(actor);
+            self = actor.getCellRef().getRefNum();
             item = findBrutalPickup(actor, target, wantShield, now, storage.mBrutalPickupRejected);
             if (item.isEmpty())
                 return false;
@@ -3614,6 +3615,7 @@ namespace MWMechanics
                         else if (picked.moveId == 9)
                         {
                             mDmChargeInterruptCooldown = 2.2f * guardCooldownScale;
+                            mDmLastMove = picked.moveId;
                             mAttackCooldown = 0.f;
                             mDmImmediateAttack = true;
                         }

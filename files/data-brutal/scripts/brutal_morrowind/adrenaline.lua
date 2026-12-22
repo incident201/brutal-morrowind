@@ -460,7 +460,12 @@ local function reserveSuperKick(id)
     return true
 end
 local function superKickResolved(e)
-    if not settings.get('adrenalineEnabled') or not settings.get('superKickEnabled') then pendingKick=nil;return end
+    -- A confirmed native hit has already consumed the charge in combat, even if
+    -- the player disabled kicks between contact and delivery of this event.
+    if not settings.get('adrenalineEnabled') or (not settings.get('superKickEnabled') and not (e and e.native)) then
+        pendingKick=nil
+        return
+    end
     local id=e and e.kickId
     if type(id)~='number' or id<1 then return end
     if e.native==true then

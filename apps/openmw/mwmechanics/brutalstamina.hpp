@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
+
+#include <components/esm3/instantrestore.hpp>
 
 namespace MWMechanics::BrutalStamina
 {
@@ -57,8 +60,7 @@ namespace MWMechanics::BrutalStamina
         int mBlockedFastSeries = 0;
         int mFastSeries = 0;
         float mSwingCost = 0.f; // Current stroke's ordinary fee, replaced by a guard fee on contact.
-        float mInstantBurstMagnitude = 0.f; // Rate-limited 1s window for 0s instant Restore Fatigue effects.
-        float mInstantBurstTimeLeft = 0.f;
+        std::vector<ESM::InstantRestore> mInstantRestores; // Earliest expiry first.
         bool mExhausted = false;
         bool mGrabAttempted = false; // One opportunity shared by the player's opponents until actual recovery.
         bool mGuardCostPaid = false; // Reset for each independent native melee stroke.
@@ -146,30 +148,38 @@ namespace MWMechanics::BrutalStamina
 
     inline void queueInstantRestore(State& state, float magnitude)
     {
-        if (magnitude <= 0.f)
+        if (!(magnitude > 0.f) || !std::isfinite(magnitude))
             return;
-        if (state.mInstantBurstTimeLeft <= 0.f)
-            state.mInstantBurstMagnitude = magnitude;
+        auto& pending = state.mInstantRestores;
+        if (!pending.empty() && pending.back().mTimeLeft == InstantBurstWindow)
+            pending.back().mMagnitude += magnitude;
         else
-            state.mInstantBurstMagnitude += magnitude;
-        state.mInstantBurstTimeLeft = InstantBurstWindow;
+            pending.push_back({ magnitude, InstantBurstWindow });
     }
 
-    inline float consumeInstantBurstMagnitude(State& state, float dt)
+    // Integrate the capped rate between expirations. A new effect adds its
+    // strength only during overlap and never extends an earlier effect.
+    inline float consumeBurstFraction(State& state, float dt, float shortEffectMagnitude, bool enabled)
     {
-        if (state.mInstantBurstTimeLeft <= 0.f || state.mInstantBurstMagnitude <= 0.f)
-        {
-            state.mInstantBurstMagnitude = 0.f;
-            state.mInstantBurstTimeLeft = 0.f;
+        if (!(dt > 0.f))
             return 0.f;
+        auto& pending = state.mInstantRestores;
+        float fraction = 0.f;
+        float end = dt;
+        float magnitude = shortEffectMagnitude;
+        for (auto it = pending.rbegin(); it != pending.rend(); ++it)
+        {
+            if (enabled && it->mTimeLeft < end)
+            {
+                fraction += burstRestoreRate(magnitude) * (end - it->mTimeLeft);
+                end = it->mTimeLeft;
+            }
+            magnitude += it->mMagnitude;
+            it->mTimeLeft -= dt;
         }
-        const float used = dt > 0.f ? std::min(dt, state.mInstantBurstTimeLeft) : 0.f;
-        const float weight = dt > 0.f ? (used / dt) : 0.f;
-        const float mag = state.mInstantBurstMagnitude * weight;
-        state.mInstantBurstTimeLeft = std::max(0.f, state.mInstantBurstTimeLeft - used);
-        if (state.mInstantBurstTimeLeft <= 0.f)
-            state.mInstantBurstMagnitude = 0.f;
-        return mag;
+        pending.erase(pending.begin(), std::find_if(pending.begin(), pending.end(),
+            [](const auto& restore) { return restore.mTimeLeft > 0.f; }));
+        return enabled ? fraction + burstRestoreRate(magnitude) * end : 0.f;
     }
 
     // Synchronize the F2 fortified fatigue modifier and scale current fatigue safely:

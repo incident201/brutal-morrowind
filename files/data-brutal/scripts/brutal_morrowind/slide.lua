@@ -288,8 +288,8 @@ local function update(dt, state)
         end
         return
     end
-    local adrenalineBowling = settings.get('adrenalineEnabled') and I.BrutalAdrenaline
-        and I.BrutalAdrenaline.status().ready == true
+    local adrenalineReady = I.BrutalAdrenaline and I.BrutalAdrenaline.status().ready == true
+    local adrenalineBowling = settings.get('adrenalineEnabled') and adrenalineReady
     if not adrenalineBowling and impacted then return end
     -- Sword ownership suppresses foot damage, never the physical knockdown.
     -- An NPC must yield to the slide while the real blade is still preparing.
@@ -310,8 +310,7 @@ local function update(dt, state)
     end
     -- An adrenaline slide with a one-handed weapon is a clean trip: the boot
     -- leaves health alone so that a click can still deliver the finisher.
-    local finisherReady = handOwned or (settings.get('finisherEnabled') and hasHandWeapon() and I.BrutalAdrenaline
-        and I.BrutalAdrenaline.status().ready)
+    local finisherReady = handOwned or (settings.get('finisherEnabled') and hasHandWeapon() and adrenalineReady)
     local targets
     if adrenalineBowling then
         targets = {}

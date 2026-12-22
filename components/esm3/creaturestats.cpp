@@ -4,6 +4,7 @@
 
 #include <components/esm3/loadmgef.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -202,6 +203,8 @@ namespace ESM
         }
         mBrutalFleeUntil = 0.0;
         esm.getHNOT(mBrutalFleeUntil, "BFLE");
+        mHasSavedCorpsePosition = false;
+        esm.getHNOT(mHasSavedCorpsePosition, "BCPS");
         mWristWound = {};
         if (esm.isNextSub("BWST"))
         {
@@ -209,6 +212,10 @@ namespace ESM
             esm.getHNT(mWristWound.mDeadline, "BWDL");
             esm.getHNT(mWristWound.mPowered, "BWPO");
             esm.getHNT(mWristWound.mHands, "BWHN");
+            // Zero is the normal pre-physics pose. Keep the wound and its deadline.
+            if (std::any_of(mWristWound.mHands.begin(), mWristWound.mHands.end(),
+                    [](float value) { return !std::isfinite(value); }))
+                mWristWound.mHands = {};
             mWristWound.mMask = 3;
             esm.getHNOT(mWristWound.mMask, "BWMK");
             if ((mWristWound.mMask & 3u) == 0)
@@ -225,19 +232,19 @@ namespace ESM
         mBrutalStaminaExhausted = false;
         esm.getHNOT(mBrutalStaminaExhausted, "BSXE");
 
-        mBrutalInstantBurstMagnitude = 0.f;
-        mBrutalInstantBurstTimeLeft = 0.f;
-        if (esm.isNextSub("BSBM"))
+        mBrutalInstantRestores.clear();
+        // A single pair also reads the original one-window format.
+        while (esm.isNextSub("BSBM"))
         {
-            esm.getHT(mBrutalInstantBurstMagnitude);
-            esm.getHNT(mBrutalInstantBurstTimeLeft, "BSBT");
-            if (!std::isfinite(mBrutalInstantBurstMagnitude) || !std::isfinite(mBrutalInstantBurstTimeLeft)
-                || mBrutalInstantBurstMagnitude <= 0.f || mBrutalInstantBurstTimeLeft <= 0.f)
-            {
-                mBrutalInstantBurstMagnitude = 0.f;
-                mBrutalInstantBurstTimeLeft = 0.f;
-            }
+            InstantRestore restore;
+            esm.getHT(restore.mMagnitude);
+            esm.getHNT(restore.mTimeLeft, "BSBT");
+            if (std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
+                && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f)
+                mBrutalInstantRestores.push_back(restore);
         }
+        std::sort(mBrutalInstantRestores.begin(), mBrutalInstantRestores.end(),
+            [](const auto& a, const auto& b) { return a.mTimeLeft < b.mTimeLeft; });
 
         mBrutalDroppedGear.clear();
         while (esm.isNextSub("BDRP"))
@@ -366,6 +373,9 @@ namespace ESM
             esm.writeHNT("NOAC", mMissingACDT);
         if (mBrutalFleeUntil > 0.0)
             esm.writeHNT("BFLE", mBrutalFleeUntil);
+        // Pre-fix saves may contain an erroneous masked-root ragdoll displacement.
+        if (mDead)
+            esm.writeHNT("BCPS", true);
         if (mWristWound.active())
         {
             esm.writeHNT("BWST", mWristWound.mStart);
@@ -378,10 +388,10 @@ namespace ESM
             esm.writeHNT("BFFB", mBrutalFortifyFatigueBonus);
         if (mBrutalStaminaExhausted)
             esm.writeHNT("BSXE", mBrutalStaminaExhausted);
-        if (mBrutalInstantBurstMagnitude > 0.f && mBrutalInstantBurstTimeLeft > 0.f)
+        for (const auto& restore : mBrutalInstantRestores)
         {
-            esm.writeHNT("BSBM", mBrutalInstantBurstMagnitude);
-            esm.writeHNT("BSBT", mBrutalInstantBurstTimeLeft);
+            esm.writeHNT("BSBM", restore.mMagnitude);
+            esm.writeHNT("BSBT", restore.mTimeLeft);
         }
         for (const auto& entry : mBrutalDroppedGear)
         {
@@ -398,8 +408,8 @@ namespace ESM
         mWristWound = {};
         mBrutalFortifyFatigueBonus = 0.f;
         mBrutalStaminaExhausted = false;
-        mBrutalInstantBurstMagnitude = 0.f;
-        mBrutalInstantBurstTimeLeft = 0.f;
+        mBrutalInstantRestores.clear();
+        mHasSavedCorpsePosition = false;
         mBrutalDroppedGear.clear();
         mTradeTime.mHour = 0;
         mTradeTime.mDay = 0;

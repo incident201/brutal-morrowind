@@ -163,8 +163,8 @@ namespace MWMechanics
                     if (fatigue.getCurrent() > 0.f)
                     {
                         const float newMax = fatigue.getModified();
-                        const float ratio = fatigue.getCurrent() / oldMax;
-                        fatigue.setCurrent(newMax * ratio, false, true);
+                        if (!mBrutalStamina.mExhausted || newMax < oldMax)
+                            fatigue.setCurrent(newMax * (fatigue.getCurrent() / oldMax), false, true);
                     }
                 }
                 else
@@ -576,8 +576,7 @@ namespace MWMechanics
         state.mBrutalFleeUntil = mBrutalFleeUntil;
         state.mBrutalFortifyFatigueBonus = mBrutalFortifyFatigueBonus;
         state.mBrutalStaminaExhausted = mBrutalStamina.mExhausted;
-        state.mBrutalInstantBurstMagnitude = mBrutalStamina.mInstantBurstMagnitude;
-        state.mBrutalInstantBurstTimeLeft = mBrutalStamina.mInstantBurstTimeLeft;
+        state.mBrutalInstantRestores = mBrutalStamina.mInstantRestores;
         state.mBrutalDroppedGear.clear();
         state.mBrutalDroppedGear.reserve(mBrutalDroppedGear.size());
         for (const auto& entry : mBrutalDroppedGear)
@@ -788,8 +787,7 @@ namespace MWMechanics
         mBrutalFleeUntil = state.mBrutalFleeUntil;
         mBrutalFortifyFatigueBonus = state.mBrutalFortifyFatigueBonus;
         mBrutalStamina.mExhausted = state.mBrutalStaminaExhausted;
-        mBrutalStamina.mInstantBurstMagnitude = state.mBrutalInstantBurstMagnitude;
-        mBrutalStamina.mInstantBurstTimeLeft = state.mBrutalInstantBurstTimeLeft;
+        mBrutalStamina.mInstantRestores = state.mBrutalInstantRestores;
         mBrutalDroppedGear.clear();
         mBrutalDroppedGear.reserve(state.mBrutalDroppedGear.size());
         for (const auto& entry : state.mBrutalDroppedGear)

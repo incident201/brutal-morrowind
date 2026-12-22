@@ -53,6 +53,8 @@ namespace ESM
         float mFinisherTimeLeft = 0.f;
         std::uint64_t mFinisherAttackId = 0;
         float mAirLaunchSpeed = 0.f;
+        bool mFinisherCounterChecked = false;
+        RefNum mResistedTarget;
 
         void load(ESMReader& esm);
         void save(ESMWriter& esm) const;

@@ -855,6 +855,13 @@ return {
             end
         end,
         BrutalPlayerKickResolved = function(data)
+            if data.superKickId and data.superKickId > 0 and I.BrutalAdrenaline then
+                self:sendEvent('BrutalSuperKickResolved', {
+                    kickId = data.superKickId,
+                    accepted = data.superKickAccepted == true,
+                    native = true,
+                })
+            end
             if not settings.get('kickEnabled') then return end
             if not data.secondary then
                 lastResult = data.result or 'miss'
@@ -865,13 +872,6 @@ return {
                 lastResult = data.result
                 lastKickContact = data.hitPos
                 lastKickDirection = data.direction
-            end
-            if data.superKickId and data.superKickId > 0 and I.BrutalAdrenaline then
-                self:sendEvent('BrutalSuperKickResolved', {
-                    kickId = data.superKickId,
-                    accepted = data.superKickAccepted == true,
-                    native = true,
-                })
             end
         end,
         -- The engine confirmed that this kick struck a ragdoll corpse or severed head.

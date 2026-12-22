@@ -1071,8 +1071,11 @@ namespace MWWorld
                 mLocalScripts.remove(ptr);
                 removeContainerScripts(ptr);
             }
-            if (!ptr.getCellRef().hasContentFile())
+            // Undelete restores the ordinary model at its saved position.
+            if (ptr.getRefData().getReleasedMotion())
                 ptr.getRefData().setReleasedEquipment(nullptr);
+            if (ptr.getType() == ESM::Armor::sRecordId)
+                ptr.getRefData().getAnimationState().mShieldProjectiles.clear();
         }
     }
 
@@ -1149,6 +1152,13 @@ namespace MWWorld
                 bool newCellActive = mWorldScene->isCellActive(*newCell);
                 if (!currCellActive && newCellActive)
                 {
+                    // Tear down the remote fragments before the normal actor node is installed.
+                    if (auto it = mSeparatedCorpses.find(ptr.getCellRef().getRefNum());
+                        it != mSeparatedCorpses.end() && it->second.displayOnly)
+                    {
+                        captureSeparatedCorpse(ptr, it->second);
+                        removeFragmentDisplay(ptr, it->second);
+                    }
                     newPtr = currCell->moveTo(ptr, newCell);
                     if (newPtr.getRefData().isEnabled())
                         mWorldScene->addObjectToScene(newPtr);
@@ -3893,9 +3903,14 @@ namespace MWWorld
             else
                 record.destinations[fragment] = destination;
             mFragmentCellsChanged = true;
+            // The final returning fragment still needs its resident bodies restored.
+            // Updating may also remove the record if a script resurrected its owner.
             updateSeparatedCorpses();
-            if (record.destinations.empty())
-                mSeparatedCorpses.erase(it);
+            const auto updated = mSeparatedCorpses.find(id);
+            if (updated == mSeparatedCorpses.end())
+                return;
+            if (updated->second.destinations.empty())
+                mSeparatedCorpses.erase(updated);
             if (!mPhysics->holdObject(item, player, nullptr, fragment))
             {
                 Log(Debug::Warning) << "Unable to rebind held fragment " << fragment << " of " << id;
@@ -4727,15 +4742,23 @@ namespace MWWorld
 
         if (!mPhysics->lockRagdollWallPin(ptr, rec.part, rec.pinWorldPos, rec.pinDir, rec.wallNormal, false))
             return false;
+        // Crossing an exterior boundary preserves the reference but changes its cell.
+        // Capture the registry revision before the move, as in updateWallPins.
+        rec.weapon = SafePtr(weapon);
         syncDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot, rec.weaponOrigin, rec.weaponRot, true);
-        mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
-        mPhysics->excludeWeaponFromRagdoll(weapon, ptr);
+        const Ptr movedWeapon = rec.weapon.ptrOrEmpty();
+        if (movedWeapon.isEmpty() || !movedWeapon.isInCell() || movedWeapon.mRef->isDeleted())
+        {
+            mPhysics->releaseRagdollWallPin(ptr, false);
+            return false;
+        }
+        mPhysics->stickDynamicObject(movedWeapon, rec.weaponOrigin, rec.weaponRot);
+        mPhysics->excludeWeaponFromRagdoll(movedWeapon, ptr);
 
         std::erase_if(mWallPins, [&](const WallPinRecord& existing) {
-            return existing.victim.ptrOrEmpty() == ptr || existing.weapon.ptrOrEmpty() == weapon;
+            return existing.victim.ptrOrEmpty() == ptr || existing.weapon.ptrOrEmpty() == movedWeapon;
         });
         rec.victim = SafePtr(ptr);
-        rec.weapon = SafePtr(weapon);
         if (!surface.isEmpty() && surface.isInCell() && !surface.mRef->isDeleted())
         {
             rec.surface = SafePtr(surface);
@@ -4942,10 +4965,27 @@ namespace MWWorld
             return false;
         };
 
+        const auto& activeCells = mWorldScene->getActiveCells();
         std::vector<ESM::RefNum> attachedShieldProjectiles;
+        bool shieldsChecked = false;
+        const auto collectShieldProjectiles = [&](const Ptr& item) {
+            const auto& links = item.getRefData().getAnimationState().mShieldProjectiles;
+            for (const auto& link : links)
+                attachedShieldProjectiles.push_back(link.mReference);
+            return true;
+        };
+
         const auto isAttachedShieldProjectile = [&](const Ptr& item) {
-            if (attachedShieldProjectiles.empty() || item.getType() != ESM::REC_WEAP)
+            if (item.getType() != ESM::REC_WEAP)
                 return false;
+            if (!shieldsChecked)
+            {
+                // Only a promotable weapon needs this scan. Its host shield may
+                // be across a cell boundary, outside the promotion boxes.
+                for (CellStore* cell : activeCells)
+                    cell->forEachType<ESM::Armor>(collectShieldProjectiles);
+                shieldsChecked = true;
+            }
             const auto refNum = item.getCellRef().getRefNum();
             return std::find(attachedShieldProjectiles.begin(), attachedShieldProjectiles.end(), refNum)
                 != attachedShieldProjectiles.end();
@@ -4977,15 +5017,7 @@ namespace MWWorld
             return true;
         };
 
-        const auto collectShieldProjectiles = [&](const Ptr& item) {
-            const auto& links = item.getRefData().getAnimationState().mShieldProjectiles;
-            for (const auto& link : links)
-                attachedShieldProjectiles.push_back(link.mReference);
-            return true;
-        };
-
         std::vector<CellStore*> candidateCells;
-        const auto& activeCells = mWorldScene->getActiveCells();
         candidateCells.reserve(activeCells.size());
         for (CellStore* cell : activeCells)
         {
@@ -5001,11 +5033,6 @@ namespace MWWorld
             }
             candidateCells.push_back(cell);
         }
-        // Collect shield-embedded projectile refs across all active cells first so arrows
-        // straddling an exterior cell boundary aren't woken before their host shield is visited.
-        for (CellStore* cell : activeCells)
-            cell->forEachType<ESM::Armor>(collectShieldProjectiles);
-
         for (CellStore* cell : candidateCells)
         {
             cell->forEachType<ESM::Book>(visit);

@@ -13,8 +13,8 @@ end
 local function draw(state,visible)
     -- Menus suspend presentation without restarting the same loss on resume.
     if not visible then
+        if shader and weight~=0 then shader:setFloat('brutalClinchHistory',0) end
         weight=0
-        if shader then shader:setFloat('brutalClinchHistory',0) end
         setActive(false)
         warmFrames=0
         return

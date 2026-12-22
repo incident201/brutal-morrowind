@@ -245,8 +245,7 @@ namespace MWState
         for (int attempt = 0; attempt < 1024; ++attempt)
         {
             const std::uint64_t seq = tempCounter.fetch_add(1, std::memory_order_relaxed);
-            std::filesystem::path candidate = targetPath;
-            candidate += ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
+            auto candidate = parentDir / (".omwsave.tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq));
             handle = CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (handle != INVALID_HANDLE_VALUE)
             {
@@ -305,8 +304,7 @@ namespace MWState
         for (int attempt = 0; attempt < 1024; ++attempt)
         {
             const std::uint64_t seq = tempCounter.fetch_add(1, std::memory_order_relaxed);
-            std::filesystem::path candidate = targetPath;
-            candidate += ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq);
+            auto candidate = parentDir / (".omwsave.tmp." + std::to_string(getpid()) + "." + std::to_string(seq));
             fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
             if (fd >= 0)
             {

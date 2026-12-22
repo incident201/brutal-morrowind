@@ -3,6 +3,7 @@
 
 #include <array>
 #include <map>
+#include "instantrestore.hpp"
 #include "wristwound.hpp"
 #include <string>
 #include <vector>
@@ -81,8 +82,8 @@ namespace ESM
         double mBrutalFleeUntil = 0.0; // Deadline on the saved simulation clock (LUAM/LUAW).
         float mBrutalFortifyFatigueBonus = 0.f;
         bool mBrutalStaminaExhausted = false;
-        float mBrutalInstantBurstMagnitude = 0.f;
-        float mBrutalInstantBurstTimeLeft = 0.f;
+        std::vector<InstantRestore> mBrutalInstantRestores;
+        bool mHasSavedCorpsePosition = false;
         struct DroppedGear
         {
             RefNum mItem;

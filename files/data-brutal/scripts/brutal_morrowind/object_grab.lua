@@ -93,6 +93,14 @@ local function cancelAnims()
     end
 end
 
+local function cancelReservedThrow()
+    if throwId and not throwRequested and I.BrutalAdrenaline
+        and type(I.BrutalAdrenaline.cancelThrow) == 'function' then
+        I.BrutalAdrenaline.cancelThrow(throwId)
+        throwId = nil
+    end
+end
+
 local function restoreStance()
     cancelAnims()
     if types.Actor.setBrutalCarryingObject then
@@ -111,10 +119,7 @@ local function restoreStance()
     pickupCuePlayed = false
     throwAfterPickup = false
     throwQueued, throwFromUse, menuInterruptedThrow = false, false, false
-    if throwId and not throwRequested and I.BrutalAdrenaline
-        and type(I.BrutalAdrenaline.cancelThrow) == 'function' then
-        I.BrutalAdrenaline.cancelThrow(throwId)
-    end
+    cancelReservedThrow()
     releaseFired, throwAdrenaline = false, false
     throwId, throwRequested = nil, false
 end
@@ -204,9 +209,7 @@ local function startDrop(immediate)
         if immediate then restoreStance() end
         return false
     end
-    if state == 'throwing' and not throwRequested and throwAdrenaline then
-        I.BrutalAdrenaline.cancelThrow(throwId)
-    end
+    if state == 'throwing' and throwAdrenaline then cancelReservedThrow() end
     fireRelease(0, false)
     heldItem, requestedItem = nil, nil
     stats.drops = stats.drops + 1
