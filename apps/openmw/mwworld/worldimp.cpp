@@ -2586,19 +2586,19 @@ namespace MWWorld
 
         const auto* baseNode = player.getRefData().getBaseNode();
         const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
-        const float bootRadius = 8.5f * heightScale;
 
-        // The boot sample is halfway between ankle and toe. Allow a little
-        // extra reach in front of it, especially on steep ground kicks, and
-        // sweep the sole height below the lifted toe so prone bodies on slight
-        // downhill slopes are not missed overhead.
+        // The boot sample is halfway between ankle and toe. Allow generous
+        // forward/vertical collider forgiveness on low floor kicks so prone
+        // bodies and floor props connect reliably without distorting leg/pelvis
+        // anatomy, while keeping lateral width tight enough to miss beside-boot props.
         const float extension = std::clamp((input.mKickTime - 0.18f) / 0.09f, 0.f, 1.f);
         const float downward = std::clamp(
             (-input.mKickElevRad - osg::DegreesToRadians(35.f)) / osg::DegreesToRadians(20.f), 0.f, 1.f);
         const float groundExtra = std::clamp(
-            (-input.mKickElevRad - osg::DegreesToRadians(54.f)) / osg::DegreesToRadians(10.f), 0.f, 1.f);
-        const float toeReach = (8.f + 4.f * downward + 7.f * groundExtra) * heightScale * extension;
-        const float soleDrop = 7.f * groundExtra * heightScale;
+            (-input.mKickElevRad - osg::DegreesToRadians(40.f)) / osg::DegreesToRadians(12.f), 0.f, 1.f);
+        const float bootRadius = 8.5f * heightScale;
+        const float toeReach = (8.f + 4.f * downward + 11.f * groundExtra) * heightScale * extension;
+        const float soleDrop = 10.f * groundExtra * heightScale;
         const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt, soleDrop };
         return processPlayerStrike(player, input.mHipWorld, std::span(&path, 1), bootRadius, input,
             false, checkActors);
