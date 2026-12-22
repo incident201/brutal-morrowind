@@ -112,24 +112,37 @@ Sharpshooter's belt follows the pelvis. Hircine's spear has its own
 animation and drops onto the scenery as a separate Jolt body. It cannot
 support the corpse or turn into an extra inventory item.
 
-### Two-handed wrist wounds
+### Wrist wounds
 
-With ragdolls and dismemberment enabled, a player can chop or slash across
-both wrists of an NPC holding a two-handed melee weapon. Use a short blade,
-long blade or axe. The two wrists must be close enough for a single cut.
-Thrusts, blunt attacks and shield blocks cannot trigger the effect.
+With ragdolls and dismemberment enabled, chop or slash at an NPC's wrist
+with a short blade, long blade or axe. Thrusts, blunt attacks and shield
+blocks cannot trigger the effect.
 
+* With a spell ready or fists raised, either wrist is exposed. Aim near
+  the hand, wrist or nearby forearm. Each wrist is checked separately
+  even when the hands come together. Lowered hands are excluded.
+* A one-handed melee weapon exposes the weapon wrist. A close two-handed
+  grip lets one blow sever both hands. With a wide grip each wrist is
+  checked separately.
+* A single swing can take both wrists when the blade crosses both zones.
+  Each zone follows the animated hand with a radius of 16 game units.
+  A two-handed grip spans the space between the hands when they are at
+  most 32 units apart. Both distances scale with the NPC.
+* When a slash also reaches the waist, the closer target to the aim line
+  wins. Aim near the waist to split the torso or near a wrist or the grip
+  to sever every wrist caught in the swing. The two cuts cannot stack.
 * Against a two-handed guard, an adrenaline strike disarms the defender
   above 30% health. At 30% or below, a strike through the grip can sever
   both hands. This threshold is independent of the wounded animation setting.
-* Against an exposed grip, an adrenaline finisher can trigger the cut at
+* Against exposed wrists, an adrenaline finisher can trigger the cut at
   any health. An ordinary lethal blow uses the configured quick or charged
   dismemberment chance.
 
-The NPC drops the weapon and retreats with both forearms held together.
+The NPC drops a drawn weapon and retreats with both forearms held together.
+A spellcaster keeps any sheathed weapon.
 Health stays at 1 until the next damaging hit or the end of a 6–10 second
 timer. The game retains control of the retreat even with Mercy enabled.
-Saving preserves the original deadline and the poses of both hands.
+Saving preserves the original deadline and which hands were severed.
 Gauntlets remain in the NPC's inventory. The reaction uses existing disarm
 and wounded movement clips with a procedural arm pose.
 

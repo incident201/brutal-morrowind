@@ -653,7 +653,7 @@ namespace MWRender
         void fitNockedArrow();
         bool canFitSwordClinchPose(NpcAnimation& opponent);
         const SwordClinchGeometry& getSwordClinchGeometryForAudit() const { return mSwordClinchGeometry; }
-        bool getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right) const;
+        bool getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right, bool armed) const;
 
         void configureSwordWallSweep(std::uint64_t swing, std::string_view group, std::string_view key);
         enum class HeldGripResult { Waiting, Placed, Occluded };

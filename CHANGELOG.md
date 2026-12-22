@@ -16,8 +16,10 @@ Brutal Morrowind nextgen (unreleased)
     Melee NPCs can leap from ledges, vault low obstacles and lunge after retreating opponents.
     A well-timed kick, shield bash, charged blow or heavy thrown object can knock them out of the air.
     Jump attacks, lunges and grab throws also work with Mercy combat AI.
-    A cutting blow in the region of an NPC's wrist(s) can sever one wrist against a one-handed melee weapon or both wrists against a two-handed grip. Against a weapon guard, an adrenaline hit disarms above 30% health and can sever the wrist(s) at 30% or below. Shield blocks are excluded.
-    The injured NPC drops the weapon and retreats with a wounded walk at 1 HP for 6–10 seconds or until taking more damage. Saving and loading preserves the severed hand mask and remaining time.
+    A swing can sever either or both wrists of a spellcaster, a fist fighter or an NPC with a wide two-handed grip. A close two-handed grip exposes both wrists together. A one-handed melee weapon exposes the weapon hand.
+    If the same slash can also split the torso, aiming closer to the waist selects the torso. Aiming closer to a wrist or the grip cuts the wrists crossed by the blade.
+    An adrenaline hit against a weapon guard disarms above 30% health and can sever wrists at 30% or below. Shield blocks are excluded.
+    The injured NPC drops any drawn weapon and retreats at 1 HP for 6–10 seconds or until taking more damage. A spellcaster keeps any sheathed weapon. Saving and loading preserves which hands were cut and the remaining time.
     Because nextgen introduces major changes and new defaults, upgrading from an earlier version resets the Brutal Morrowind script settings once to the new defaults; subsequent user changes are preserved.
     Dropped weapons and shields collide with living characters as they fall. Walking and sliding can push them along the ground without stopping the player.
     Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.

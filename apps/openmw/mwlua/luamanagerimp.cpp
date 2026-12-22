@@ -1066,21 +1066,31 @@ namespace MWLua
                     if (caps.canBisect)
                         waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
                     limbContact = classifyMeleeLimbContact(*animation, caps, hitPos, contactPart);
-                    if (successful && !brutalBlocked && !brutalGroundFinisher && isHealth && damage > 0
+                    const bool protectedPart = contactPart == ESM::PRT_Shield || contactPart == ESM::PRT_Head
+                        || contactPart == ESM::PRT_Hair || contactPart == ESM::PRT_Neck
+                        || (contactPart >= ESM::PRT_RFoot && contactPart <= ESM::PRT_LLeg);
+                    if (!protectedPart && successful && !brutalBlocked && !brutalGroundFinisher && isHealth && damage > 0
                         && brutalAttackId && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
                     {
                         const auto skill = weapon.getClass().getEquipmentSkill(weapon);
                         if (skill == ESM::Skill::ShortBlade || skill == ESM::Skill::LongBlade || skill == ESM::Skill::Axe)
                         {
                             const auto [eye, aim] = MWMechanics::getMeleeAim(attacker);
-                            const float guardReach = contactPart == ESM::PRT_Weapon
-                                ? MWMechanics::getMeleeWeaponReach(attacker, weapon)
-                                    + MWBase::Environment::get().getWorld()->getHalfExtents(attacker).y()
-                                : 0.f;
-                            const unsigned wristMask = MWMechanics::wristContact(
-                                victim, eye, aim, attackType, &hitPos, guardReach, contactPart);
+                            const float reach = MWMechanics::getMeleeWeaponReach(attacker, weapon)
+                                + MWBase::Environment::get().getWorld()->getHalfExtents(attacker).y();
+                            const bool canBisect = attackType == ESM::Weapon::AT_Slash
+                                && waistContact.hit && !limbContact.legHit;
+                            const bool competingCut = contactPart != ESM::PRT_Weapon && !canBisect
+                                && (limbContact.legHit || headContact.point
+                                    || (attackType == ESM::Weapon::AT_Chop && limbContact.armHit));
+                            const unsigned wristMask = MWMechanics::wristContact(victim, eye, aim, attackType,
+                                &hitPos, reach, competingCut, canBisect ? &waistContact.center : nullptr);
                             data["brutalWristContact"] = wristMask != 0u;
                             data["brutalWristMask"] = wristMask;
+                            // Keep the anatomical hit for observers, but never roll
+                            // a second cut on the torso after a failed wrist roll.
+                            if (canBisect && wristMask)
+                                data["brutalWaistAllowed"] = false;
                         }
                     }
                 }

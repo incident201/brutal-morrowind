@@ -55,8 +55,10 @@ namespace MWMechanics
     void restoreCombatAttackId(std::uint64_t id);
     bool supportsRangedFinisher(ESM::RefId weaponType);
 
+    // Supply the waist center only when the same swing can also bisect the target.
     unsigned wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
-        const osg::Vec3f* contact = nullptr, float guardReach = 0.f, int contactPart = -1);
+        const osg::Vec3f* contact = nullptr, float reach = 0.f, bool competingCut = false,
+        const osg::Vec3f* waistCenter = nullptr);
     bool startWristWound(const MWWorld::Ptr& target, bool powered, unsigned handMask = 0u);
     bool isPairedHitProtected(const MWWorld::Ptr& actor);
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor);

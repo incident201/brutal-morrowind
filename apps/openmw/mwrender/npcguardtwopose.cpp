@@ -2039,9 +2039,11 @@ namespace MWRender
             && mNpcTwoHandGuardPose->item.valid() && getPartNode(ESM::PRT_Weapon) == mNpcTwoHandGuardPose->item.get();
     }
 
-    bool NpcAnimation::getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right) const
+    bool NpcAnimation::getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right, bool armed) const
     {
-        if (!mShowWeapons || !mObjectParts[ESM::PRT_Weapon] || isRagdollPose())
+        // Draw state can change before the animation attaches or hides the weapon.
+        const bool showingWeapon = mShowWeapons && mObjectParts[ESM::PRT_Weapon];
+        if (showingWeapon != armed || isRagdollPose())
             return false;
         // A balancing hand can pass close to the other wrist while the
         // shaft is in one hand. It is not a two-wrist target until regrip.

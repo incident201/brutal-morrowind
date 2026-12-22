@@ -1,6 +1,7 @@
 
 #include "combat.hpp"
 #include "weapontype.hpp"
+#include "wristcontact.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2928,126 +2929,40 @@ namespace MWMechanics
 
     namespace
     {
-        // Bit 0 = left hand, bit 1 = right hand. One-handed melee weapons can
-        // lose their weapon wrist; two-handed melee weapons can lose both.
-        unsigned heldMeleeWristMask(const MWWorld::Ptr& target)
+        struct WristTargets
+        {
+            unsigned mask = 0u; // Bit 0 = left hand, bit 1 = right hand.
+            bool armed = false;
+        };
+
+        WristTargets getWristTargets(const MWWorld::Ptr& target)
         {
             if (target.isEmpty() || !target.getClass().isNpc() || target == getPlayer()
                 || target.getClass().getNpcStats(target).isWerewolf())
-                return 0u;
+                return {};
             const auto& stats = target.getClass().getCreatureStats(target);
             if (stats.isDead() || stats.mWristWound.active() || stats.getKnockedDown() || stats.inPairedAnimation()
                 || stats.mBrutalNpcLeapDrop || stats.mBrutalBackstabVictim || stats.mBrutalGroundFinisherVictim
-                || stats.mBrutalAdrenalineFinisherVictim || stats.getDrawState() != DrawState::Weapon)
-                return 0u;
-            const auto& inv = target.getClass().getInventoryStore(target);
-            const auto held = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-            if (held == inv.end() || held->getType() != ESM::Weapon::sRecordId)
-                return 0u;
-            const auto* type = getWeaponType(held->get<ESM::Weapon>()->mBase->mData.mType);
+                || stats.mBrutalAdrenalineFinisherVictim || stats.getDrawState() == DrawState::Nothing)
+                return {};
+            // A caster can still have a sheathed weapon in CarriedRight.
+            ESM::RefId weaponType;
+            getActiveWeapon(target, &weaponType);
+            if (weaponType == ESM::WeaponType::Spell || weaponType == ESM::WeaponType::HandToHand)
+                return { 3u, false };
+            if (!isWeaponType(weaponType))
+                return {};
+            const auto* type = getWeaponType(weaponType);
             if (type->mWeaponClass != ESM::WeaponType::Melee)
-                return 0u;
-            return (type->mFlags & ESM::WeaponType::TwoHanded) ? 3u : 2u;
+                return {};
+            return { (type->mFlags & ESM::WeaponType::TwoHanded) ? 3u : 2u, true };
         }
-    }
-
-    unsigned wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
-        const osg::Vec3f* contact, float guardReach, int contactPart)
-    {
-        const unsigned allowed = heldMeleeWristMask(target);
-        if (!allowed || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
-            || !Settings::game().mBrutalDismemberment
-            || (type != ESM::Weapon::AT_Slash && type != ESM::Weapon::AT_Chop))
-            return 0u;
-        const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
-            MWBase::Environment::get().getWorld()->getAnimation(target));
-        osg::Vec3f left, right;
-        if (!animation || !animation->getMeleeWrists(left, right))
-            return 0u;
-        auto across = aim ^ osg::Vec3f(0, 0, 1);
-        if (across.normalize() < .01f)
-            return 0u;
-        const auto normal = type == ESM::Weapon::AT_Chop ? across : across ^ aim;
-        const float scale = std::clamp(target.getCellRef().getScale(), .6f, 1.6f);
-
-        const auto matchesWrist = [&](const osg::Vec3f& wrist, bool isLeft) -> bool {
-            const osg::Vec3f w = wrist - origin;
-            if (w * aim <= 0.f)
-                return false;
-            const float rayGap = (w ^ aim).length();
-            const float planeOff = std::abs(w * normal);
-            if (!contact)
-                return rayGap <= 13.f * scale && planeOff <= 15.f * scale;
-            const float hitDist = (*contact - wrist).length();
-            const bool directHand = isLeft
-                ? (contactPart == ESM::PRT_LHand || contactPart == ESM::PRT_LWrist)
-                : (contactPart == ESM::PRT_RHand || contactPart == ESM::PRT_RWrist);
-            if (directHand && hitDist <= 28.f * scale)
-                return true;
-            const bool directForearm = isLeft ? contactPart == ESM::PRT_LForearm : contactPart == ESM::PRT_RForearm;
-            if (directForearm && hitDist <= 24.f * scale)
-                return true;
-            if (guardReach > 0.f)
-            {
-                const float reach = guardReach + 8.f * scale;
-                if (w.length2() > reach * reach)
-                    return false;
-                return rayGap <= 16.f * scale && planeOff <= 16.f * scale && hitDist <= 36.f * scale;
-            }
-            if (hitDist <= 14.f * scale)
-                return true;
-            if (hitDist <= 18.f * scale && planeOff <= 14.f * scale && rayGap <= 18.f * scale)
-                return true;
-            return hitDist <= 24.f * scale && rayGap <= 13.f * scale && planeOff <= 14.f * scale;
-        };
-
-        unsigned matched = 0u;
-        if ((allowed & 1u) && matchesWrist(left, true))
-            matched |= 1u;
-        if ((allowed & 2u) && matchesWrist(right, false))
-            matched |= 2u;
-
-        // For a close two-handed grip, a strike into either wrist or across the
-        // grip span between them severs both wrists. Wide two-handed grips (spear/
-        // staff) sever whichever wrist(s) the blow actually reached.
-        if (allowed == 3u)
-        {
-            const bool closeGrip = (left - right).length() <= 32.f * scale;
-            if (matched != 0u)
-                return closeGrip ? 3u : matched;
-            if (closeGrip)
-            {
-                const osg::Vec3f l = left - origin, r = right - origin;
-                if (l * aim > 0.f && r * aim > 0.f)
-                {
-                    const auto a = l ^ aim, b = r ^ aim;
-                    const float t = std::clamp(-(a * (b - a)) / std::max(.001f, (b - a).length2()), 0.f, 1.f);
-                    const float gap = (a + (b - a) * t).length();
-                    const float minOff = std::min(std::abs(l * normal), std::abs(r * normal));
-                    if (!contact)
-                        return (gap <= 13.f * scale && minOff <= 15.f * scale) ? 3u : 0u;
-                    const auto grip = right - left;
-                    const float u = std::clamp(((*contact - left) * grip) / std::max(.001f, grip.length2()), 0.f, 1.f);
-                    const float segDist = (*contact - left - grip * u).length();
-                    if (guardReach > 0.f)
-                    {
-                        const float reach = guardReach + 8.f * scale;
-                        if (std::min(l.length2(), r.length2()) <= reach * reach
-                            && gap <= 16.f * scale && minOff <= 16.f * scale && segDist <= 36.f * scale)
-                            return 3u;
-                    }
-                    else if (segDist <= 18.f * scale && minOff <= 14.f * scale && gap <= 18.f * scale)
-                        return 3u;
-                }
-            }
-        }
-        return matched;
     }
 
     bool startWristWound(const MWWorld::Ptr& target, bool powered, unsigned handMask)
     {
-        const unsigned allowed = heldMeleeWristMask(target);
-        const unsigned mask = handMask ? (handMask & allowed) : allowed;
+        const auto targets = getWristTargets(target);
+        const unsigned mask = handMask ? (handMask & targets.mask) : targets.mask;
         if (!mask || !Settings::game().mBrutalEnabled
             || !Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll)
             return false;
@@ -3069,10 +2984,13 @@ namespace MWMechanics
         stats.mBrutalNpcGuardRequested = stats.mBrutalGuardBreakRecoil = stats.mBrutalParried = false;
         stats.mBrutalGuardUntil = 0;
         stats.mBrutalWoundedFall = {};
-        auto away = target.getRefData().getPosition().asVec3() - getPlayer().getRefData().getPosition().asVec3();
-        away.normalize();
-        if (!world->disarmNpcWeapon(target, away * 88.f + osg::Vec3f(0, 0, 45)))
-            target.getClass().getInventoryStore(target).unequipSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        if (targets.armed)
+        {
+            auto away = target.getRefData().getPosition().asVec3() - getPlayer().getRefData().getPosition().asVec3();
+            away.normalize();
+            if (!world->disarmNpcWeapon(target, away * 88.f + osg::Vec3f(0, 0, 45)))
+                target.getClass().getInventoryStore(target).unequipSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        }
         stats.setDrawState(DrawState::Nothing);
         animation->startLimbSeveringBloodFlow(.45f);
         return true;
@@ -3238,32 +3156,37 @@ namespace MWMechanics
             return std::min(slash, chop);
         }
 
-        // Symmetric 6-degree steps through zero, closed by the exact ends.
-        std::vector<float> getSwingSteps(float low, float high)
+        // A body hit needs the nearest ray first. Wrists only need the union
+        // of the very same rays, without allocating or sorting a second fan.
+        template <class Visit>
+        void visitCutRays(std::string_view swing, const SwingShape& shape, Visit visit)
         {
-            std::vector<float> steps{ low, high };
-            for (float step = 0.f; step < high; step += 6.f)
-                steps.push_back(step);
-            for (float step = -6.f; step > low; step -= 6.f)
-                steps.push_back(step);
-            return steps;
+            // Symmetric 6-degree steps through zero, closed by the exact ends.
+            const auto steps = [](float edge, auto sample) {
+                sample(-edge);
+                sample(edge);
+                for (float step = 0.f; step < edge; step += 6.f)
+                    sample(step);
+                for (float step = -6.f; step > -edge; step -= 6.f)
+                    sample(step);
+            };
+            if (swing == "slash" || swing == "any")
+                steps(shape.mYaw + sSwingRayMargin, [&](float yaw) {
+                    for (float pitch : { -8.f, 0.f, 8.f })
+                        visit(osg::Vec2f(yaw, pitch));
+                });
+            if (swing == "chop" || swing == "any")
+                steps(shape.mPitch + sSwingRayMargin, [&](float pitch) {
+                    for (float yaw : { -6.f, 0.f, 6.f })
+                        visit(osg::Vec2f(yaw, pitch));
+                });
         }
 
         // Angular offsets swept from the aim for one player swing, nearest first.
-        // A slash crosses the view, a chop falls through it and a thrust stays near
-        // the point.
         std::vector<osg::Vec2f> getSwingFan(std::string_view swing, const SwingShape& shape, bool reverseSlash)
         {
             std::vector<osg::Vec2f> fan;
-            const bool any = swing == "any";
-            if (swing == "slash" || any)
-                for (float yaw : getSwingSteps(-shape.mYaw - sSwingRayMargin, shape.mYaw + sSwingRayMargin))
-                    for (float pitch : { -8.f, 0.f, 8.f })
-                        fan.emplace_back(yaw, pitch);
-            if (swing == "chop" || any)
-                for (float pitch : getSwingSteps(-shape.mPitch - sSwingRayMargin, shape.mPitch + sSwingRayMargin))
-                    for (float yaw : { -6.f, 0.f, 6.f })
-                        fan.emplace_back(yaw, pitch);
+            visitCutRays(swing, shape, [&](const osg::Vec2f& offset) { fan.push_back(offset); });
             if (swing == "thrust")
                 for (int yaw = -10; yaw <= 10; yaw += 5)
                     for (int pitch = -10; pitch <= 10; pitch += 5)
@@ -3276,6 +3199,25 @@ namespace MWMechanics
             });
             fan.erase(std::unique(fan.begin(), fan.end()), fan.end());
             return fan;
+        }
+
+        bool clearMeleeContact(MWBase::World& world, const osg::Vec3f& origin, const osg::Vec3f& point,
+            const MWWorld::Ptr& target)
+        {
+            constexpr int coverMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+                | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD;
+            // A victim's own physical limb hulls may lie outside its rendered
+            // skin. Ignore that victim, while retaining intervening cover.
+            const auto cover = world.getRayCasting()->castRay(origin, point, { target }, {}, coverMask);
+            return !cover.mHit || (cover.mHitPos - origin).length() + .05f >= (point - origin).length();
+        }
+
+        osg::Vec3f swingDirection(const osg::Vec3f& aim, const osg::Vec3f& right, const osg::Vec3f& up,
+            const osg::Vec2f& offset)
+        {
+            const float yaw = osg::DegreesToRadians(offset.x()), pitch = osg::DegreesToRadians(offset.y());
+            return aim * (std::cos(pitch) * std::cos(yaw)) + right * (std::cos(pitch) * std::sin(yaw))
+                + up * std::sin(pitch);
         }
 
         // The area a swing covers, with tolerance beyond its ray fan (degrees).
@@ -3292,6 +3234,63 @@ namespace MWMechanics
                 return yaw * yaw + pitch * pitch <= 16.f * 16.f;
             return slash || chop;
         }
+    }
+
+    unsigned wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
+        const osg::Vec3f* contact, float reach, bool competingCut, const osg::Vec3f* waistCenter)
+    {
+        const auto targets = getWristTargets(target);
+        if (!targets.mask || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
+            || !Settings::game().mBrutalDismemberment
+            || (type != ESM::Weapon::AT_Slash && type != ESM::Weapon::AT_Chop))
+            return 0u;
+        auto world = MWBase::Environment::get().getWorld();
+        const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(world->getAnimation(target));
+        osg::Vec3f left, right;
+        if (!animation || !animation->getMeleeWrists(left, right, targets.armed))
+            return 0u;
+        const float scale = std::clamp(target.getCellRef().getScale(), .6f, 1.6f);
+        WristContact::Sweep sweep(left - origin, right - origin, targets.mask, targets.armed, scale);
+        if (!contact)
+        {
+            // The paired-finisher precheck has only an aim line, no confirmed swing.
+            sweep.trace(aim, std::numeric_limits<float>::max());
+            return sweep.hit;
+        }
+
+        // The accepted ray can also be an extra slide sample or a skeleton
+        // fallback. Classic targeting has no fan, only the contact itself.
+        const auto point = *contact - origin;
+        if (point.length2() <= reach * reach)
+            for (const auto& zone : sweep.zones)
+                if (zone.mask && zone.distance2(point) <= sweep.radius2)
+                    sweep.hit |= zone.mask;
+        if (Settings::game().mBrutalMeleeGeometry && sweep.hit != targets.mask)
+        {
+            const unsigned direct = sweep.hit;
+            sweep.trace(aim, reach);
+            // A distant edge of the fan must not steal an aimed head, leg
+            // or upper-arm cut. Waist overlaps are settled below instead.
+            if (competingCut && !sweep.hit)
+                return 0u;
+            auto across = aim ^ osg::Vec3f(0, 0, 1);
+            if (sweep.hit != targets.mask && across.normalize() > .001f)
+            {
+                const auto up = across ^ aim;
+                const auto swing = type == ESM::Weapon::AT_Slash ? "slash" : "chop";
+                visitCutRays(swing, getSwingShape(), [&](const osg::Vec2f& offset) {
+                    if (sweep.hit != targets.mask)
+                        sweep.trace(swingDirection(aim, across, up, offset), reach);
+                });
+            }
+            // Only the accepted contact was already checked against scenery.
+            for (const auto& zone : sweep.zones)
+                if ((sweep.hit & zone.mask) && !(direct & zone.mask)
+                    && !clearMeleeContact(*world, origin, origin + (zone.a + zone.b) * .5f, target))
+                    sweep.hit &= ~zone.mask;
+        }
+        const osg::Vec3f waist = waistCenter ? *waistCenter - origin : osg::Vec3f();
+        return sweep.select(aim, waistCenter ? &waist : nullptr);
     }
 
     std::pair<MWWorld::Ptr, osg::Vec3f> getVanillaHitContact(const MWWorld::Ptr& actor, float reach)
@@ -3415,13 +3414,8 @@ namespace MWMechanics
         const MWWorld::Store<ESM::GameSetting>& store = world->getStore().get<ESM::GameSetting>();
 
         const auto [aimOrigin,aimDirection] = getMeleeAim(actor);
-        constexpr int coverMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
-            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD;
         const auto clearContact = [&](const osg::Vec3f& point, const MWWorld::Ptr& target) {
-            // A victim's own physical limb hulls may lie outside its rendered
-            // skin. Ignore that victim, while retaining intervening cover.
-            const auto cover = world->getRayCasting()->castRay(aimOrigin,point,{target},{},coverMask);
-            return !cover.mHit || (cover.mHitPos-aimOrigin).length()+.05f >= (point-aimOrigin).length();
+            return clearMeleeContact(*world, aimOrigin, point, target);
         };
         if (Settings::game().mBrutalMeleeGeometry && actor == getPlayer())
         {
@@ -3515,10 +3509,7 @@ namespace MWMechanics
             });
             std::pair<MWWorld::Ptr, osg::Vec3f> firstContact;
             const auto rayEnd = [&](const osg::Vec2f& offset) {
-                const float yaw = osg::DegreesToRadians(offset.x()), pitch = osg::DegreesToRadians(offset.y());
-                const osg::Vec3f direction = aimDirection * (std::cos(pitch) * std::cos(yaw))
-                    + right * (std::cos(pitch) * std::sin(yaw)) + up * std::sin(pitch);
-                return aimOrigin + direction * length;
+                return aimOrigin + swingDirection(aimDirection, right, up, offset) * length;
             };
             const auto accept = [&](const MWWorld::Ptr& target, int part, const osg::Vec3f& point) {
                 if (target.isEmpty() || !target.getClass().isActor() || target.getClass().getCreatureStats(target).isDead()

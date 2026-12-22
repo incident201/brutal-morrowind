@@ -17,6 +17,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     mwmechanics/testactiontiming.cpp
     mwmechanics/testbrutalreviewfixes.cpp
+    mwmechanics/testwristcontact.cpp
 
     mwrender/testbrutalblood.cpp
     mwrender/testcutsurface.cpp
