@@ -103,6 +103,58 @@
 
 namespace
 {
+    constexpr std::string_view sFirstPersonDir = "animations/xbase_anim.1st/";
+
+    // ReAnimation 3.3.2 ships replacement groups even with both Lua plugins
+    // unchecked. FBA replaces 89 of the same files. Match both the file list
+    // and its winning VFS provider so merged data directories, N'Garde and
+    // unrelated first-person packs keep their own animations.
+    std::vector<std::string_view> findReAnimationSources(const VFS::Manager& vfs)
+    {
+        static constexpr std::string_view clips[] = {
+            "_xreanimationv1.kf", "x1haltattacks.kf", "x1hidle.kf", "x1hjump.kf", "x1hmovement.kf", "x1hsneakidle.kf",
+            "x1hsneakmovement.kf", "x1smovement.kf", "x1tmovement.kf", "x1tsneakmovement.kf", "x1tstarmovement.kf",
+            "x1tstarsneakmovement.kf", "x2cchop.kf", "x2cchopalt.kf", "x2cchopkatana.kf", "x2cchopkatanaalt.kf",
+            "x2cchopsub.kf", "x2cequneq.kf", "x2cidle.kf", "x2cidlesneak.kf", "x2cjump.kf", "x2cmovement.kf",
+            "x2cslash.kf", "x2cslashalt.kf", "x2cslashkatana.kf", "x2csneakmovement.kf", "x2cthrust.kf",
+            "x2cthrustalt.kf", "x2hstaffspearguard.kf", "x2hstaffspearrecoil.kf", "x2wchop.kf", "x2wchopalt.kf",
+            "x2wequneq.kf", "x2widle.kf", "x2widlesneak.kf", "x2wjump.kf", "x2wmovement.kf", "x2wslash.kf",
+            "x2wslashalt.kf", "x2wslashsub.kf", "x2wsneakmovement.kf", "x2wthrust.kf", "x2wthrustsub.kf",
+            "x2wthrustsub2.kf", "x2wthrustsub3.kf", "x2wthrustsub4.kf", "xbowidle.kf", "xbowjump.kf",
+            "xbowmovement.kf", "xbowshoot.kf", "xbowsneakidle.kf", "xbowsneakmovement.kf", "xbowtensionidle.kf",
+            "xcrossbowidle.kf", "xcrossbowjump.kf", "xcrossbowmovement.kf", "xcrossbowshoot.kf",
+            "xcrossbowsneakidle.kf", "xcrossbowsneakmovement.kf", "xdaggeridle.kf", "xdaggerjump.kf",
+            "xdaggershieldidle.kf", "xdaggershieldrun.kf", "xdaggersneakidle.kf", "xdaggersneakmovement.kf",
+            "xdaggertorch.kf", "xh2hchop.kf", "xh2hchopmirrored.kf", "xh2hequneq.kf", "xh2hidle.kf",
+            "xh2hidlesneak.kf", "xh2hjump.kf", "xh2hslash.kf", "xh2hslashmirrored.kf", "xh2hthrust.kf",
+            "xh2hthrustmirrored.kf", "xhhmovement.kf", "xhhsneakmovement.kf", "xrunbounce.kf", "xrunbouncev2.kf",
+            "xshieldrun.kf", "xthrownknifeequneq.kf", "xthrownknifeidle.kf", "xthrownknifeidlesneak.kf",
+            "xthrownknifejump.kf", "xthrownknifethrow.kf", "xthrownknifethrowalt.kf", "xthrownshieldidle.kf",
+            "xthrownshieldrun.kf", "xthrownstarequneq.kf", "xthrownstaridle.kf", "xthrownstaridlesneak.kf",
+            "xthrownstarjump.kf", "xthrownstarthrow.kf", "xthrownstarthrowalt.kf", "xthrowntorch.kf"
+        };
+        static_assert(std::ranges::is_sorted(clips));
+        std::set<std::string> providers;
+        for (const char* marker : { "scripts/maxyari/reanimation_v3/animationoverrides.lua",
+                 "reanimation_fba_compatibility.txt", "animations/xbase_anim.1st/_xreanimationv1.kf" })
+        {
+            const VFS::Path::Normalized path(marker);
+            if (vfs.exists(path))
+                providers.insert(vfs.getArchive(path));
+        }
+        std::vector<std::string_view> result;
+        if (!providers.empty())
+        {
+            for (const auto clip : clips)
+            {
+                const VFS::Path::Normalized path(std::string(sFirstPersonDir).append(clip));
+                if (vfs.exists(path) && providers.contains(vfs.getArchive(path)))
+                    result.push_back(clip);
+            }
+        }
+        return result;
+    }
+
     // The native digitigrade torso leans farther forward than the imported
     // viewmodel's standing eye. Leave room for the chest and its armor.
     constexpr double sBeastBodyRetreat = 14.;
@@ -1837,6 +1889,11 @@ namespace MWRender
             updateParts();
         }
 
+        // The VFS stays fixed across equipment changes and master toggles.
+        if (is1stPerson && !mReAnimationSources)
+            mReAnimationSources = std::make_unique<std::vector<std::string_view>>(
+                findReAnimationSources(*mResourceSystem->getVFS()));
+
         if (!base.empty())
             addAnimSource(base, smodel);
 
@@ -2029,6 +2086,9 @@ namespace MWRender
         // the digitigrade versions separately from brutal_beast_body.
         // A wounded beast likewise keeps its stance and walk and fights with the wounded attacks.
         const std::string_view path = kf.value();
+        if (mReAnimationSources && !mReAnimationSources->empty() && Settings::game().mBrutalEnabled
+            && path.starts_with(sFirstPersonDir))
+            return std::ranges::binary_search(*mReAnimationSources, path.substr(sFirstPersonDir.size()));
         if (path.starts_with("animations/brutal_paired/"))
             return !NpcAnimationClip::matchesPairedSkeleton(path, mBeastRace);
         if (!mBeastRace)

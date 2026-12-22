@@ -18,7 +18,9 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <vector>
 #include <osg/observer_ptr>
 
 namespace ESM
@@ -468,6 +470,7 @@ namespace MWRender
             BrutalViewmodel_Crossbow,
         };
         static constexpr std::string_view sBrutalLeftWeaponBone = "Brutal Left Weapon";
+        std::unique_ptr<std::vector<std::string_view>> mReAnimationSources;
         BrutalViewmodel mViewmodelSet = BrutalViewmodel_Default; // Clip set loaded for the first-person rig.
         osg::Vec3f mStableCrossbowEyeLocal{ 0.f, 0.f, 124.37f };
         // Dark Messiah bow: the nock in the right hand's frame and the arrow rest in the left hand's frame.

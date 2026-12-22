@@ -736,7 +736,9 @@ namespace MWLua
                     if (left != inventory.end() && left->getType() == ESM::Weapon::sRecordId)
                         inventory.unequipSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
                 }
-                if (oldDual != MWMechanics::brutalDualWield() || oldClassic != g.mBrutalClassicFirstPerson || oldBody != g.mBrutalFirstPersonBody)
+                // The master switch also changes which external first-person KFs are bound in classic mode.
+                if (name == "enabled" || oldDual != MWMechanics::brutalDualWield()
+                    || oldClassic != g.mBrutalClassicFirstPerson || oldBody != g.mBrutalFirstPersonBody)
                     reload(player);
                 else if (oldBlock != g.mPlayerActiveShieldBlock || oldCombo != g.mDarkMessiahComboAttacks || oldFast != g.mBrutalFastAttacks)
                     mechanics->forceStateUpdate(player);

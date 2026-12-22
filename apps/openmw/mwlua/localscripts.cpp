@@ -260,7 +260,7 @@ namespace MWLua
 
     const VFS::Path::Normalized& LocalScripts::entryPoint(const VFS::Path::Normalized& path) const
     {
-        // Only HRA's two actor scripts. The adapters require the original modules in
+        // The adapters require the original actor modules in
         // their own sandboxes. Menu, global settings and shared MSS stay independent.
         if (path.value() == "scripts/maxyari/hit reactions/hitreactingactor.lua")
         {
@@ -271,6 +271,16 @@ namespace MWLua
         {
             static const VFS::Path::Normalized stagger("scripts/brutal_morrowind/hra_stagger.lua");
             return stagger;
+        }
+        if (path.value() == "scripts/maxyari/reanimation_v3/reanimationapi.lua")
+        {
+            static const VFS::Path::Normalized api("scripts/brutal_morrowind/reanimation_api.lua");
+            return api;
+        }
+        if (path.value() == "scripts/maxyari/reanimation_v3/animationoverrides.lua")
+        {
+            static const VFS::Path::Normalized overrides("scripts/brutal_morrowind/reanimation_overrides.lua");
+            return overrides;
         }
         return path;
     }

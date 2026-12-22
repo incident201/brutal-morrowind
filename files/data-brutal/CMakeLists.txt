@@ -53,6 +53,9 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/player.lua
     scripts/brutal_morrowind/ragdoll_global.lua
     scripts/brutal_morrowind/ragdoll_local.lua
+    scripts/brutal_morrowind/reanimation_api.lua
+    scripts/brutal_morrowind/reanimation_compat.lua
+    scripts/brutal_morrowind/reanimation_overrides.lua
     scripts/brutal_morrowind/settings.lua
     scripts/brutal_morrowind/settings_menu.lua
     scripts/brutal_morrowind/settings_player.lua
