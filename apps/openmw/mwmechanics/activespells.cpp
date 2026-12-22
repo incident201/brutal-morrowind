@@ -375,6 +375,8 @@ namespace MWMechanics
         const MWWorld::Ptr& ptr, float duration, Collection::iterator& spellIt, UpdateContext& context)
     {
         const auto caster = MWBase::Environment::get().getWorldModel()->getPtr(spellIt->mCaster);
+        const ESM::RefId sourceSpellId = spellIt->mSourceSpellId;
+        const ESM::RefNum item = spellIt->mItem;
         const MWWorld::Ptr player = MWMechanics::getPlayer();
         const auto& health = ptr.getClass().getCreatureStats(ptr).getHealth();
         bool removedSpell = false;
@@ -430,8 +432,8 @@ namespace MWMechanics
                 animation->addEffect(reflectStaticModel, ESM::MagicEffect::Reflect.getValue(), false);
             }
             auto reflectCaster = Settings::game().mClassicReflectedAbsorbSpellsBehavior ? caster : ptr;
-            MWBase::Environment::get().getLuaManager()->applyMagicEffects(spellIt->mSourceSpellId, reflectCaster,
-                spellIt->mItem, caster, reflectedEffects, true, true, false, true);
+            MWBase::Environment::get().getLuaManager()->applyMagicEffects(sourceSpellId, reflectCaster,
+                item, caster, reflectedEffects, true, true, false, true);
         }
         if (removedSpell)
             return true;
@@ -600,6 +602,7 @@ namespace MWMechanics
                                 if (isCurrentSpell)
                                 {
                                     *currentSpell = spellIt;
+                                    currentEffect = nullptr;
                                     removedCurrentSpell = true;
                                 }
                                 for (const auto& effect : params.mEffects)
@@ -619,7 +622,7 @@ namespace MWMechanics
                                     if (isCurrentSpell && currentEffect)
                                     {
                                         auto distance = std::distance(spellIt->mEffects.begin(), *currentEffect);
-                                        if (effectIt <= *currentEffect)
+                                        if (effectIt < *currentEffect)
                                             distance--;
                                         effectIt = spellIt->mEffects.erase(effectIt);
                                         *currentEffect = spellIt->mEffects.begin() + distance;

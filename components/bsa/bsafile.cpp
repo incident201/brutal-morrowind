@@ -140,7 +140,7 @@ void BSAFile::readHeader(std::istream& input)
     // Each file must take up at least 21 bytes of data in the bsa. So
     // if files*21 overflows the file size then we are guaranteed that
     // the archive is corrupt.
-    if (filenum * 21 > fsize - 12 || dirsize + 8 * filenum > fsize - 12)
+    if (filenum * 21 > fsize - 12 || dirsize + 8 * filenum > fsize - 12 || dirsize < 12 * filenum)
         fail("Directory information larger than entire archive");
 
     // Read the offset info into a temporary buffer

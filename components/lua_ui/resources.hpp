@@ -60,9 +60,7 @@ namespace LuaUi
     public:
         std::shared_ptr<TextureResource> registerTexture(TextureData data)
         {
-            TextureResources& list = mTextures[data.mPath];
-            list.push_back(std::make_shared<TextureResource>(std::move(data)));
-            return list.back();
+            return std::make_shared<TextureResource>(std::move(data));
         }
 
         std::shared_ptr<CursorResource> registerCursor(CursorData data)
@@ -115,23 +113,16 @@ namespace LuaUi
             return findCursor(CursorResource::resourceName(name, true));
         }
 
-        void clear()
-        {
-            mTextures.clear();
-            mCursors.clear();
-        }
+        void clear() { mCursors.clear(); }
 
         void clearGameResources()
         {
-            mTextures.clear();
             std::erase_if(mCursors, [](const auto& entry) { return !entry.second->mPersistent; });
         }
 
     private:
-        using TextureResources = std::vector<std::shared_ptr<TextureResource>>;
         using CursorResources = std::unordered_map<std::string, std::shared_ptr<CursorResource>,
             Misc::StringUtils::StringHash, std::equal_to<>>;
-        std::unordered_map<VFS::Path::Normalized, TextureResources, VFS::Path::Hash> mTextures;
         CursorResources mCursors;
         std::size_t mNextCursorId = 0;
     };

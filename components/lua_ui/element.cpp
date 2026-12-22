@@ -326,10 +326,16 @@ namespace LuaUi
                 }
                 else
                 {
-                    auto children = parent->children();
+                    const bool isTemplate = oldRoot->isTemplateChild();
+                    auto children = isTemplate ? parent->templateChildren() : parent->children();
                     auto it = std::find(children.begin(), children.end(), oldRoot);
                     assert(it != children.end());
 
+                    if (isTemplate)
+                    {
+                        parent->detachTemplateChildrenIf([&](WidgetExtension* child) { return child == oldRoot; });
+                        parent->updateTemplate();
+                    }
                     destroyRoot(oldRoot);
                     try
                     {
@@ -340,12 +346,18 @@ namespace LuaUi
                     {
                         // Remove the old root from its parent's children even if we couldn't replace it.
                         children.erase(it);
-                        parent->setChildren(children);
+                        if (isTemplate)
+                            parent->setTemplateChildren(children);
+                        else
+                            parent->setChildren(children);
                         mRoot = nullptr;
                         mState = New;
                         throw;
                     }
-                    parent->setChildren(children);
+                    if (isTemplate)
+                        parent->setTemplateChildren(children);
+                    else
+                        parent->setChildren(children);
                 }
             }
             else
@@ -369,7 +381,15 @@ namespace LuaUi
                 // If someone decided to destroy an element used as another element's content, we need to detach it
                 // first so the parent doesn't end up holding a stale pointer
                 if (WidgetExtension* parent = mRoot->getParent())
-                    parent->detachChildrenIf([&](WidgetExtension* child) { return child == mRoot; });
+                {
+                    if (mRoot->isTemplateChild())
+                    {
+                        parent->detachTemplateChildrenIf([&](WidgetExtension* child) { return child == mRoot; });
+                        parent->updateTemplate();
+                    }
+                    else
+                        parent->detachChildrenIf([&](WidgetExtension* child) { return child == mRoot; });
+                }
                 destroyRoot(mRoot);
                 mRoot = nullptr;
             }

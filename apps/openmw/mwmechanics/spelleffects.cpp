@@ -1287,8 +1287,10 @@ namespace MWMechanics
                 }
                 // Note that we remove the effects, but keep the params
                 target.getClass().getCreatureStats(target).getActiveSpells().purge(
-                    [&spellParams](
-                        const ActiveSpells::ActiveSpellParams& params, const auto&) { return &spellParams == &params; },
+                    [activeSpellId = spellParams.getActiveSpellId()](
+                        const ActiveSpells::ActiveSpellParams& params, const auto&) {
+                        return !activeSpellId.empty() && params.getActiveSpellId() == activeSpellId;
+                    },
                     target);
             }
         }

@@ -125,18 +125,30 @@ namespace LuaUi
         widget()->setVisible(inheritedVisible);
     }
 
-    void WidgetExtension::attach(WidgetExtension* ext)
+    void WidgetExtension::detachFromPreviousParent(WidgetExtension* ext, bool asTemplate)
     {
-        if (ext->mParent != this)
+        if (ext->mParent != this || ext->mTemplateChild != asTemplate)
         {
-            if (ext->mParent)
+            if (WidgetExtension* oldParent = ext->mParent)
             {
-                auto children = ext->mParent->children();
-                std::erase(children, ext);
-                ext->mParent->setChildren(children);
+                if (ext->mTemplateChild)
+                {
+                    std::erase(oldParent->mTemplateChildren, ext);
+                    oldParent->updateTemplate();
+                }
+                else
+                {
+                    std::erase(oldParent->mChildren, ext);
+                    oldParent->updateChildren();
+                }
             }
             ext->detachFromParent();
         }
+    }
+
+    void WidgetExtension::attach(WidgetExtension* ext)
+    {
+        detachFromPreviousParent(ext, false);
         ext->mParent = this;
         ext->mTemplateChild = false;
         ext->widget()->attachToWidget(mSlot->contentWidget());
@@ -145,6 +157,7 @@ namespace LuaUi
 
     void WidgetExtension::attachTemplate(WidgetExtension* ext)
     {
+        detachFromPreviousParent(ext, true);
         ext->mParent = this;
         ext->mTemplateChild = true;
         ext->widget()->attachToWidget(widget());

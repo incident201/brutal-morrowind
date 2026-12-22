@@ -76,41 +76,57 @@ namespace DetourNavigator
 
     void TileCachedRecastMeshManager::setRange(const TilesPositionsRange& range, const UpdateGuard* guard)
     {
+        const MaybeLockGuard lock(mMutex, guard);
+
         if (mRange == range)
             return;
 
         bool changed = false;
         if (mRange != infiniteRange)
         {
-            for (const auto& [id, data] : mObjects)
-            {
-                const TilesPositionsRange objectRange
-                    = makeTilesPositionsRange(data->mObject.getShape(), data->mObject.getTransform(), mSettings);
-
-                getTilesPositions(getIntersection(mRange, objectRange), [&](const TilePosition& v) {
-                    if (!isInTilesPositionsRange(range, v))
-                    {
+            const auto addStripChanges = [&](const TilesPositionsRange& strip) {
+                if (strip.mBegin.x() >= strip.mEnd.x() || strip.mBegin.y() >= strip.mEnd.y())
+                    return;
+                const auto query = boost::geometry::index::intersects(makeIndexBox(strip));
+                for (auto it = mObjectIndex.qbegin(query); it != mObjectIndex.qend(); ++it)
+                {
+                    getTilesPositions(getIntersection(strip, it->second->mRange), [&](const TilePosition& v) {
                         addChangedTile(v);
                         changed = true;
-                    }
-                });
+                    });
+                }
+            };
 
-                getTilesPositions(getIntersection(range, objectRange), [&](const TilePosition& v) {
-                    if (!isInTilesPositionsRange(mRange, v))
-                    {
-                        addChangedTile(v);
-                        changed = true;
-                    }
+            const auto addDiffChanges = [&](const TilesPositionsRange& from, const TilesPositionsRange& excluded) {
+                const TilesPositionsRange inter = getIntersection(from, excluded);
+                if (inter.mBegin.x() >= inter.mEnd.x() || inter.mBegin.y() >= inter.mEnd.y())
+                {
+                    addStripChanges(from);
+                    return;
+                }
+                addStripChanges(TilesPositionsRange{
+                    .mBegin = from.mBegin,
+                    .mEnd = TilePosition(inter.mBegin.x(), from.mEnd.y()),
                 });
-            }
+                addStripChanges(TilesPositionsRange{
+                    .mBegin = TilePosition(inter.mEnd.x(), from.mBegin.y()),
+                    .mEnd = from.mEnd,
+                });
+                addStripChanges(TilesPositionsRange{
+                    .mBegin = TilePosition(inter.mBegin.x(), from.mBegin.y()),
+                    .mEnd = TilePosition(inter.mEnd.x(), inter.mBegin.y()),
+                });
+                addStripChanges(TilesPositionsRange{
+                    .mBegin = TilePosition(inter.mBegin.x(), inter.mEnd.y()),
+                    .mEnd = TilePosition(inter.mEnd.x(), from.mEnd.y()),
+                });
+            };
 
-            getTilesPositions(mRange, [&](const TilePosition& v) {
-                if (!isInTilesPositionsRange(range, v))
-                    mCache.erase(v);
-            });
+            addDiffChanges(mRange, range);
+            addDiffChanges(range, mRange);
+
+            std::erase_if(mCache, [&](const auto& entry) { return !isInTilesPositionsRange(range, entry.first); });
         }
-
-        const MaybeLockGuard lock(mMutex, guard);
 
         if (changed)
             ++mRevision;
@@ -121,9 +137,9 @@ namespace DetourNavigator
     TilesPositionsRange TileCachedRecastMeshManager::getLimitedObjectsRange() const
     {
         std::optional<TilesPositionsRange> result;
-        if (!mWater.empty())
+        if (!mWaterIndex.empty())
             result = getIndexRange(mWaterIndex);
-        if (!mHeightfields.empty())
+        if (!mHeightfieldIndex.empty())
         {
             const TilesPositionsRange range = getIndexRange(mHeightfieldIndex);
             if (result.has_value())
@@ -131,7 +147,7 @@ namespace DetourNavigator
             else
                 result = range;
         }
-        if (!mObjects.empty())
+        if (!mObjectIndex.empty())
         {
             const TilesPositionsRange range = getIndexRange(mObjectIndex);
             if (result.has_value())
@@ -154,8 +170,13 @@ namespace DetourNavigator
         ++mRevision;
         mObjectIndex.clear();
         mObjects.clear();
+        mWaterIndex.clear();
         mWater.clear();
+        mInfiniteWater = mWater.end();
+        mHeightfieldIndex.clear();
         mHeightfields.clear();
+        mInfiniteHeightfield = mHeightfields.end();
+        mChangedTiles.clear();
         mReportedTiles.clear();
         mCache.clear();
     }
@@ -529,6 +550,7 @@ namespace DetourNavigator
         using Object = std::tuple<std::shared_ptr<const Resource::PhysicsShape>, ObjectTransform,
             JPH::ShapeRefC, osg::Matrixd, AreaType>;
         std::vector<Object> objects;
+        objects.reserve(64);
         Version version;
         bool hasInput = false;
         {
@@ -545,7 +567,6 @@ namespace DetourNavigator
                 std::visit(AddHeightfield{ cellPosition, data.mCellSize, builder }, data.mShape);
                 hasInput = true;
             }
-            objects.reserve(mObjects.size());
             for (auto it = mObjectIndex.qbegin(makeIndexQuery(tilePosition)); it != mObjectIndex.qend(); ++it)
             {
                 const auto& object = it->second->mObject;

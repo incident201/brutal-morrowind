@@ -688,7 +688,7 @@ namespace MWWorld
         if (mState == State_Preloaded)
             return std::binary_search(mIds.begin(), mIds.end(), id);
 
-        return searchConst(id).isEmpty();
+        return !searchConst(id).isEmpty();
     }
 
     template <typename PtrType>

@@ -6,7 +6,6 @@
 #include "recastmesh.hpp"
 #include "tileposition.hpp"
 
-#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <list>
@@ -47,14 +46,21 @@ namespace DetourNavigator
     class NavMeshTilesCache
     {
     public:
+        struct Item;
+
+        using ItemIterator = std::list<Item>::iterator;
+        using ValueMap = std::map<std::tuple<AgentBounds, TilePosition, std::reference_wrapper<const RecastMeshData>>,
+            ItemIterator, std::less<>>;
+
         struct Item
         {
-            std::atomic<std::int64_t> mUseCount;
+            std::int64_t mUseCount;
             AgentBounds mAgentBounds;
             TilePosition mChangedTile;
             RecastMeshData mRecastMeshData;
             std::unique_ptr<PreparedNavMeshData> mPreparedNavMeshData;
             std::size_t mSize;
+            ValueMap::iterator mValueIterator;
 
             Item(const AgentBounds& agentBounds, const TilePosition& changedTile, RecastMeshData&& recastMeshData,
                 std::size_t size)
@@ -66,8 +72,6 @@ namespace DetourNavigator
             {
             }
         };
-
-        using ItemIterator = std::list<Item>::iterator;
 
         class Value
         {
@@ -103,6 +107,9 @@ namespace DetourNavigator
 
             Value& operator=(Value&& other)
             {
+                if (this == &other)
+                    return *this;
+
                 if (mOwner)
                     mOwner->releaseItem(mIterator);
 
@@ -141,11 +148,9 @@ namespace DetourNavigator
         std::size_t mGetCount;
         std::list<Item> mBusyItems;
         std::list<Item> mFreeItems;
-        std::map<std::tuple<AgentBounds, TilePosition, std::reference_wrapper<const RecastMeshData>>, ItemIterator,
-            std::less<>>
-            mValues;
+        ValueMap mValues;
 
-        void removeLeastRecentlyUsed();
+        void removeLeastRecentlyUsed(std::list<Item>& evicted);
 
         void acquireItemUnsafe(ItemIterator iterator);
 

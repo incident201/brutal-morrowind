@@ -38,16 +38,20 @@ namespace DetourNavigator
         const auto itemSize = sizeof(RecastMesh) + getSize(recastMesh)
             + (value == nullptr ? 0 : sizeof(PreparedNavMeshData) + getSize(*value));
 
+        if (itemSize > mMaxNavMeshDataSize)
+            return Value();
+
+        std::list<Item> evicted;
+        RecastMeshData key{ recastMesh.getMesh(), recastMesh.getWater(), recastMesh.getHeightfields(),
+            recastMesh.getFlatHeightfields() };
+
         const std::lock_guard<std::mutex> lock(mMutex);
 
         if (itemSize > mFreeNavMeshDataSize + (mMaxNavMeshDataSize - mUsedNavMeshDataSize))
             return Value();
 
         while (!mFreeItems.empty() && mUsedNavMeshDataSize + itemSize > mMaxNavMeshDataSize)
-            removeLeastRecentlyUsed();
-
-        RecastMeshData key{ recastMesh.getMesh(), recastMesh.getWater(), recastMesh.getHeightfields(),
-            recastMesh.getFlatHeightfields() };
+            removeLeastRecentlyUsed(evicted);
 
         const auto iterator = mFreeItems.emplace(mFreeItems.end(), agentBounds, changedTile, std::move(key), itemSize);
         const auto emplaced = mValues.emplace(
@@ -55,13 +59,14 @@ namespace DetourNavigator
 
         if (!emplaced.second)
         {
-            mFreeItems.erase(iterator);
+            evicted.splice(evicted.end(), mFreeItems, iterator);
             acquireItemUnsafe(emplaced.first->second);
             ++mGetCount;
             ++mHitCount;
             return Value(*this, emplaced.first->second);
         }
 
+        iterator->mValueIterator = emplaced.first;
         iterator->mPreparedNavMeshData = std::move(value);
         ++iterator->mUseCount;
         mUsedNavMeshDataSize += itemSize;
@@ -84,19 +89,15 @@ namespace DetourNavigator
         return result;
     }
 
-    void NavMeshTilesCache::removeLeastRecentlyUsed()
+    void NavMeshTilesCache::removeLeastRecentlyUsed(std::list<Item>& evicted)
     {
-        const auto& item = mFreeItems.back();
+        const auto lastIt = std::prev(mFreeItems.end());
 
-        const auto value = mValues.find(std::tie(item.mAgentBounds, item.mChangedTile, item.mRecastMeshData));
-        if (value == mValues.end())
-            return;
+        mUsedNavMeshDataSize -= lastIt->mSize;
+        mFreeNavMeshDataSize -= lastIt->mSize;
 
-        mUsedNavMeshDataSize -= item.mSize;
-        mFreeNavMeshDataSize -= item.mSize;
-
-        mValues.erase(value);
-        mFreeItems.pop_back();
+        mValues.erase(lastIt->mValueIterator);
+        evicted.splice(evicted.end(), mFreeItems, lastIt);
     }
 
     void NavMeshTilesCache::acquireItemUnsafe(ItemIterator iterator)
@@ -110,10 +111,10 @@ namespace DetourNavigator
 
     void NavMeshTilesCache::releaseItem(ItemIterator iterator)
     {
+        const std::lock_guard<std::mutex> lock(mMutex);
+
         if (--iterator->mUseCount > 0)
             return;
-
-        const std::lock_guard<std::mutex> lock(mMutex);
 
         mFreeItems.splice(mFreeItems.begin(), mBusyItems, iterator);
         mFreeNavMeshDataSize += iterator->mSize;

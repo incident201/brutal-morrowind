@@ -37,6 +37,7 @@ namespace LuaUi
         MyGUI::Widget* widget() const { return mWidget; }
 
         bool isRoot() const { return mElementRoot; }
+        bool isTemplateChild() const { return mTemplateChild; }
         bool isMenu() const { return mMenu; }
         ResourceManager* resourceManager() const { return mResources; }
         WidgetExtension* getParent() const { return mParent; }
@@ -52,6 +53,7 @@ namespace LuaUi
 
         const std::vector<WidgetExtension*>& templateChildren() { return mTemplateChildren; }
         void setTemplateChildren(const std::vector<WidgetExtension*>&);
+        virtual void updateTemplate();
 
         void setCallback(const std::string&, const LuaUtil::Callback&);
         void clearCallbacks();
@@ -115,7 +117,6 @@ namespace LuaUi
         WidgetExtension* findDeepInTemplates(std::string_view flagName);
         std::vector<WidgetExtension*> findAllInTemplates(std::string_view flagName);
 
-        virtual void updateTemplate();
         virtual void updateProperties();
         virtual void updateChildren() {}
 
@@ -195,6 +196,7 @@ namespace LuaUi
         ResourceManager* mResources = nullptr;
         bool mHasCursor;
 
+        void detachFromPreviousParent(WidgetExtension* ext, bool asTemplate);
         void attach(WidgetExtension* ext);
         void attachTemplate(WidgetExtension* ext);
         bool setCursor(const std::string& cursor);

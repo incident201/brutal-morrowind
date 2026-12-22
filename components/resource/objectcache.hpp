@@ -116,8 +116,17 @@ namespace Resource
 
                     // update last usage timestamp if item is being referenced externally
                     // or initialize if not set
-                    if (useCount(item.mValue) > 1 || item.mLastUsage == 0)
+                    if (useCount(item.mValue) > 1)
+                    {
                         item.mLastUsage = referenceTime;
+                        return false;
+                    }
+                    if (item.mLastUsage == 0)
+                    {
+                        item.mLastUsage = referenceTime;
+                        if (expiryDelay <= 0.0)
+                            return false;
+                    }
 
                     // skip items that have been accessed since expiryTime
                     if (item.mLastUsage > expiryTime)
